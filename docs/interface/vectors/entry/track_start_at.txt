@@ -1,0 +1,23 @@
+TRACK START AT a point, display sequence 14
+EntryRequest {
+    display_seq: 14,
+    kind: 111,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        Point {
+            lat_e7: 413000000,
+            lon_e7: -879000000,
+        },
+    ],
+}

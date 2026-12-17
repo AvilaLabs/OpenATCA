@@ -134,6 +134,24 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 94 | centre by | north i32, east i32 (hundredths of a nautical mile) |
 | 95 | viewing profile | pixel pitch micrometres u32, viewing distance millimetres u32 (each 1 to 65535) |
 | 100 | special use area | area name text (type letter R, P, W, A, M or U, a hyphen, the designation; 3 to 16 bytes), u8 (0 active, 1 inactive) |
+| 110 | track start | none; acts on the selected aircraft |
+| 111 | track start at | point; the point must be on the globe |
+| 112 | track drop | none; acts on the selected aircraft |
+| 113 | track suspend | none; acts on the selected aircraft |
+| 114 | track coast | callsign (one to eight uppercase letters or digits) of a flight not in surveillance, point of its last report, age of the report in seconds u32 (0 to 7200), speed in knots u32 (1 to 700); names its flight by callsign and acts on no selection |
+| 115 | track free | none; acts on the selected aircraft |
+| 120 | departure release | none; acts on the selected flight |
+| 121 | departure withdraw | none; acts on the selected flight |
+| 122 | departure hold for release | expected delay in minutes u32 (0 for none stated, to 1440); acts on the selected flight |
+| 123 | departure release time | minutes ahead u32 (1 to 1440); acts on the selected flight |
+| 124 | departure clearance void time | minutes ahead u32 (1 to 1440); acts on the selected flight |
+| 125 | track tag | callsign (one to eight uppercase letters or digits) of the flight, key u32 of the target (an aircraft address 1 to 0xFFFFFF or a radar handle 0x40000000 to 0x7FFFFFFF); names its flight by callsign and its target by key |
+| 126 | track tag at | callsign of the flight, point; the first target that reports within 2 NM takes the tag |
+| 130 | auto-acquisition area | area name (one to eight uppercase letters or digits), u8 (0 on, 1 off) |
+
+The track entries (110 to 113, 115, 120 to 124) name no aircraft in the request: they act on the aircraft
+the position has selected, and are refused when another position owns it (`docs/design/TRACK_CONTROL.md`).
+The coast entry (114) names its flight by callsign, since a flight not in surveillance cannot be selected. The tag entries (125, 126) name it by callsign too, and the target by key or point, since a target that carries no flight cannot be selected.
 
 Hold fields, in order: fix name, course degrees u32 (1 to 360), turn u8 (0 right, 1 left), leg
 kind u8 (0 seconds, 1 tenths of a nautical mile), leg u32 (0 to 65535), has altitude u8, altitude
@@ -230,6 +248,11 @@ did.
 | `range_and_bearing` | an anchor that is an address and an anchor that is a point |
 | `group_suppression` | a control entry with a text and a run of addresses, no claim |
 | `hold_enter` | a name, flags and optional fields |
+| `track_drop` | a track entry with no argument |
+| `track_start_at` | a track entry with a point |
+| `track_coast` | a track entry with a name, a point and two numbers |
+| `track_tag` | a track entry with a name and a key |
+| `track_tag_at` | a track entry with a name and a point |
 | `refused_bad_magic` | refused: `request_bad_magic` |
 | `refused_major_two` | refused: `request_version_not_supported` |
 | `refused_unknown_kind` | refused: `request_unknown_kind` |

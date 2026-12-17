@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-456",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A track entry for an aircraft another position owns, or for an aircraft whose owner is in doubt, would let a position that does not control the aircraft change what the controller who does sees of it. Each entry is refused with its own numbered message and the refusal is audited."
+}

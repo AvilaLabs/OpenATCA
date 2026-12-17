@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-455",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A controller's start, drop or suspend that takes effect in the tracker but not in the net the controller sees, or a held-off report that is later read as a track, leaves the scope and the safety nets saying different things about the same aircraft. Every report passes one gate that is a single test when no entry is made, so a session with no entry is the session it was."
+}

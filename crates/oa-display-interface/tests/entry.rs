@@ -88,6 +88,20 @@ const KINDS: &[u16] = &[
     k::VIEW_CENTRE_BY,
     k::VIEW_PROFILE,
     k::SUA_SET,
+    k::TRACK_START,
+    k::TRACK_START_AT,
+    k::TRACK_DROP,
+    k::TRACK_SUSPEND,
+    k::TRACK_COAST,
+    k::TRACK_FREE,
+    k::DEPARTURE_RELEASE,
+    k::DEPARTURE_WITHDRAW,
+    k::DEPARTURE_HOLD,
+    k::DEPARTURE_TIME,
+    k::DEPARTURE_VOID,
+    k::TRACK_TAG,
+    k::TRACK_TAG_AT,
+    k::ACQ_AREA,
 ];
 
 fn random_name(r: &mut Rng) -> [u8; 8] {
@@ -328,6 +342,12 @@ fn read_hex(path: &PathBuf) -> Vec<u8> {
 
 /// The vectors: name, what it holds, the request.
 fn vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
+    let mut all = base_vectors();
+    all.extend(tag_vectors());
+    all
+}
+
+fn base_vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
     vec![
         (
             "select",
@@ -407,6 +427,79 @@ fn vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
                     Arg::U8(1),
                     Arg::U8(14),
                     Arg::U8(30),
+                ],
+                ..select()
+            },
+        ),
+        (
+            "track_drop",
+            "TRACK DROP of the selected flight's track, display sequence 13, no argument",
+            EntryRequest {
+                display_seq: 13,
+                kind: k::TRACK_DROP,
+                args: vec![],
+                ..select()
+            },
+        ),
+        (
+            "track_start_at",
+            "TRACK START AT a point, display sequence 14",
+            EntryRequest {
+                display_seq: 14,
+                kind: k::TRACK_START_AT,
+                args: vec![Arg::Point {
+                    lat_e7: 413_000_000,
+                    lon_e7: -879_000_000,
+                }],
+                ..select()
+            },
+        ),
+        (
+            "track_coast",
+            "TRACK COAST of a flight by callsign, the point and age of its last report and its speed, display sequence 15",
+            EntryRequest {
+                display_seq: 15,
+                kind: k::TRACK_COAST,
+                args: vec![
+                    Arg::Name(*b"UAL12\0\0\0"),
+                    Arg::Point {
+                        lat_e7: 413_000_000,
+                        lon_e7: -879_000_000,
+                    },
+                    Arg::U32(60),
+                    Arg::U32(360),
+                ],
+                ..select()
+            },
+        ),
+    ]
+}
+
+/// The vectors of the tag entries.
+fn tag_vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
+    vec![
+        (
+            "track_tag",
+            "TRACK TAG of a flight by callsign onto the target of a key, display sequence 16",
+            EntryRequest {
+                display_seq: 16,
+                kind: k::TRACK_TAG,
+                args: vec![Arg::Name(*b"UAL12\0\0\0"), Arg::U32(0x4000_0007)],
+                ..select()
+            },
+        ),
+        (
+            "track_tag_at",
+            "TRACK TAG of a flight by callsign onto the first target near a point, display sequence 17",
+            EntryRequest {
+                display_seq: 17,
+                kind: k::TRACK_TAG_AT,
+                args: vec![
+                    Arg::Name(*b"UAL12\0\0\0"),
+                    Arg::Point {
+                        lat_e7: 413_000_000,
+                        lon_e7: -879_000_000,
+                    },
                 ],
                 ..select()
             },

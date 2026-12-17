@@ -129,6 +129,9 @@ pub const DOUBT_RADARS_SPLIT: u32 = 1 << 17;
 pub const DOUBT_FIRST_REPORT: u32 = 1 << 18;
 /// The position check holds the aircraft's reported position suspect (the scope's `POS?`).
 pub const DOUBT_POSITION: u32 = 1 << 19;
+/// The controller suspended the track's data block (JO 7110.65 5-14-8): the block is not drawn.
+/// Presentation only; nothing else about the track changes.
+pub const DOUBT_BLOCK_SUSPENDED: u32 = 1 << 20;
 /// The bits of 7, 8, 9, 12 and 13 (ground, flight plan, CA inhibited, duplicate code) and 2 (callsign
 /// conflict) are the scope's, which a profile that draws no scope does not make: the engine did
 /// not state them for this track.
@@ -585,6 +588,12 @@ pub const OVERLAY_SECTORS_KNOWN: u8 = 10;
 /// the fields are those of [`OVERLAY_OWNERSHIP`], `a` always 0 (the owner stated) and `b` 1, 2, 3
 /// or 4 (the phase of its hand-off).
 pub const OVERLAY_BASE_OWNERSHIP: u8 = 11;
+/// One coast track of a flight not in surveillance (JO 7110.65 5-13-8): `a`, `b` latitude and
+/// longitude of its estimated position along the flight's route, `c` the seconds since the report
+/// it starts from, `d` the speed in knots, `id` the callsign, `state` 1 when the route ended before
+/// the distance the speed gives (the point is the route's last), the text its basis. The position is
+/// an estimate; it is not a track and no safety net reads it.
+pub const OVERLAY_COAST_TRACK: u8 = 12;
 
 /// `OVERLAY_STRIP` pieces. One record each, except the names, which are one record a name, in the
 /// order the engine ranks them.

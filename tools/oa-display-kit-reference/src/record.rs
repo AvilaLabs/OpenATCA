@@ -514,6 +514,32 @@ fn entry_round_trip(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+fn track_control_round_trip(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "track_control_round_trip",
+        "the controller selects an aircraft and drops its track; the display sends the request, and the frames that follow answer it, recording, then refused because another position owns the aircraft",
+    );
+    let quiet = b.base(0)?;
+    w.frame(&encode(&quiet)?, "");
+    w.line(&format!(
+        "enter: seq=8 kind={} position=1 principal=ALICE args=",
+        dif::request_kind::TRACK_DROP
+    ));
+    let states = [
+        (dif::ENTRY_RECORDING, "RECORDING"),
+        (
+            dif::ENTRY_REFUSED,
+            "TRACK REFUSED: another position owns the aircraft",
+        ),
+    ];
+    for (n, (state, words)) in states.into_iter().enumerate() {
+        let mut frame = b.base(1 + n)?;
+        entry(&mut frame, state, words);
+        w.frame(&encode(&frame)?, "answers-entry");
+    }
+    Ok(w.finish())
+}
+
 fn unknown_required_section(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "unknown_required_section",
@@ -549,6 +575,7 @@ pub fn record() -> Result<Files, String> {
         terrain,
         statuses,
         entry_round_trip,
+        track_control_round_trip,
         unknown_required_section,
     ] {
         files.extend(make(&mut builder)?);

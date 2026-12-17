@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-086",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-002",
+  "rationale": "A departure release is a controller decision that must be time-bound and audited, so it is an entry with a state, applied only to a flight that has not departed, kept to 64 flights and forgotten when the flight departs."
+}

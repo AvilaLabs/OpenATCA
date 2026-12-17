@@ -2055,6 +2055,55 @@ pub fn route_issue_with_performance(
     ))
 }
 
+/// The latitude and longitude of the points of the route a flight's plan has at `now_ns`, in
+/// order, for a coast track (OA-TRK-457): the newest route revision the store holds for the flight
+/// that is usable. Why it is not usable, in the words of the coast entry's refusals. A leg the route
+/// leaves open or vectored is read as the straight line between its points, which the coast track
+/// states as its basis.
+pub(crate) fn coast_route_points(
+    store: &RouteStore,
+    view: &SharedFlightView,
+    now_ns: i64,
+) -> Result<Vec<(i32, i32)>, &'static str> {
+    use crate::track_control as tc;
+    let cutoff_ms = now_ns.div_euclid(1_000_000);
+    let key = flight_key(view);
+    let evidence: Vec<_> = store
+        .revisions
+        .iter()
+        .filter(|r| r.evidence.key == key)
+        .map(|r| r.evidence)
+        .collect();
+    let selected = t::select_revision_evidence(key, cutoff_ms, &evidence);
+    if selected.available == t::Availability::Unavailable || selected.selected.key != key {
+        return Err(tc::COAST_NO_ROUTE);
+    }
+    if route_refusal_blocks(store, selected.selected, cutoff_ms).unwrap_or(true) {
+        return Err(tc::COAST_ROUTE_BLOCKED);
+    }
+    let revision = store
+        .revisions
+        .iter()
+        .find(|r| r.evidence == selected.selected)
+        .ok_or(tc::COAST_NO_ROUTE)?;
+    if revision.report.failure != RouteFailure::None {
+        return Err(tc::COAST_ROUTE_UNRESOLVED);
+    }
+    let n = usize::from(revision.converted.len);
+    let points: Vec<(i32, i32)> = revision
+        .converted
+        .lat_e7
+        .iter()
+        .zip(&revision.converted.lon_e7)
+        .take(n)
+        .map(|(lat, lon)| (*lat, *lon))
+        .collect();
+    if points.len() < 2 {
+        return Err(tc::COAST_ROUTE_SHORT);
+    }
+    Ok(points)
+}
+
 /// Converts a receipt nanosecond timestamp through the shared exact-millisecond gate.
 pub(crate) fn receipt_cutoff_ms(cutoff_ns: i64) -> Result<i64, String> {
     ms(cutoff_ns).map_err(String::from)

@@ -149,6 +149,7 @@ pub mod sua;
 mod sua_tests;
 pub mod surveillance;
 pub mod terrain_volumes;
+pub mod track_control;
 pub mod track_counts;
 pub mod wait_split;
 pub mod wake_session;

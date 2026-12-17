@@ -984,6 +984,9 @@ fn tracks(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
         if surv::position_doubtful(s, track.address) {
             doubt |= dif::DOUBT_POSITION;
         }
+        if surv::surveillance_control(s).is_suspended(track.address) {
+            doubt |= dif::DOUBT_BLOCK_SUSPENDED;
+        }
         let age_ms = input.time_ns.saturating_sub(track.newest_source_ns) / 1_000_000;
         let reported = flags & O_HAS_ALT != 0 && track.altitude_ft != NONE_I32;
         let velocity =

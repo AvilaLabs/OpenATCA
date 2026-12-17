@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-108",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-002",
+  "rationale": "A track entry and the area file's digest are written to the input log and replayed so a session with such entries is rebuilt to the same state; a log written before the records existed replays as it did."
+}

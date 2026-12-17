@@ -7397,6 +7397,507 @@ held = false
 technician = true
 why = "the cause is a display that cannot show what the engine requires, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
+[[message]]
+id = "MSG-569"
+text = "TRACK REFUSED: unexpected evidence"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK REFUSED: unexpected evidence"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-570"
+text = "TRACK requires a completed current frame; enter NEXT"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK requires a completed current frame; enter NEXT"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-571"
+text = "TRACK requires a selected flight; SELECT one"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK requires a selected flight; SELECT one"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-572"
+text = "TRACK requires an ACTOR; enter ACTOR 1 or ACTOR 2"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK requires an ACTOR; enter ACTOR 1 or ACTOR 2"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-573"
+text = "TRACK selection is not current"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK selection is not current"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-574"
+text = "TRACK selection is not the flight now at that address; SELECT the flight again"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK selection is not the flight now at that address; SELECT the flight again"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-575"
+text = "ACQ area needs one to eight uppercase letters or digits"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ area needs one to eight uppercase letters or digits"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-576"
+text = "ACQ refused: the area is already in that state"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ refused: the area is already in that state"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-577"
+text = "ACQ refused: this run was given no auto-acquisition area file; start with --acquisition-file"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ refused: this run was given no auto-acquisition area file; start with --acquisition-file"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-578"
+text = "ACQ refused: this run's area file has no area of that name"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ refused: this run's area file has no area of that name"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-579"
+text = "ACQ takes an area name and ON or OFF"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ takes an area name and ON or OFF"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-580"
+text = "AREA has no name"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: AREA has no name"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-581"
+text = "DEPARTURE RELEASE refused: the flight is already released"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE RELEASE refused: the flight is already released"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-582"
+text = "DEPARTURE refused: the flight is not waiting to depart; a release applies to a flight before it departs"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE refused: the flight is not waiting to depart; a release applies to a flight before it departs"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-583"
+text = "TRACK FREE refused: the track is already free of its flight"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK FREE refused: the track is already free of its flight"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-584"
+text = "TRACK START AT refused: 8 start points are waiting; wait for one to be taken or to expire"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK START AT refused: 8 start points are waiting; wait for one to be taken or to expire"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-585"
+text = "a file has at most 16 areas"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: a file has at most 16 areas"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-586"
+text = "a line is AREA name lat,lon lat,lon lat,lon ..."
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: a line is AREA name lat,lon lat,lon lat,lon ..."
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-587"
+text = "a vertex is not lat,lon in decimal degrees"
+condition = "a track-control entry or file breaks a rule of it: a vertex is not lat,lon in decimal degrees"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-588"
+text = "an area has at most 16 vertices"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: an area has at most 16 vertices"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-589"
+text = "an area needs at least 3 vertices"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: an area needs at least 3 vertices"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-590"
+text = "auto-acquisition areas are already set"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: auto-acquisition areas are already set"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-591"
+text = "auto-acquisition file holds no area; put at least one AREA line in it"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: auto-acquisition file holds no area; put at least one AREA line in it"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-592"
+text = "auto-acquisition file is {} bytes, over the {MAX_FILE_BYTES} allowed; shorten the file and start again"
+condition = "a track-control entry or file breaks a rule of it: auto-acquisition file is {} bytes, over the {MAX_FILE_BYTES} allowed; shorten the file and start again"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-593"
+text = "the area name is repeated; give each area once"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: the area name is repeated; give each area once"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-594"
+text = "track audit append: {error:?}; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-595"
+text = "track entry refused: 128 aircraft already hold a track entry; enter TRACK START on one first"
+condition = "the table of track entries is full"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-596"
+text = "track entry refused: another position owns the aircraft; the owner enters it, or hands the aircraft off first"
+condition = "a track, release or acquisition entry names an aircraft another position owns"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-597"
+text = "track entry refused: the aircraft has no flight in the flight table; SELECT another aircraft"
+condition = "a track entry names an aircraft with no flight in the flight table"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-598"
+text = "track entry refused: the aircraft has no live track; SELECT another aircraft"
+condition = "a track entry needs a live track and the aircraft has none"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-599"
+text = "track entry refused: the owner of the aircraft is in doubt; ask the controller who holds it"
+condition = "a track entry names an aircraft whose owner is in doubt"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-600"
+text = "track principal refused: {error:?}; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-601"
+text = "command time is in a sealed window; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-602"
+text = "command time overflows; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-603"
+text = "the command is dated before the session clock; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-604"
+text = "the position must be unit 1 or 2"
+condition = "the entry names a position that is neither unit 1 nor unit 2"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-605"
+text = "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-606"
+text = "audit principal and timestamp must be positive; REPORT TO TECHNICIAN"
+condition = "the audit record of a track entry cannot be made or its stamp is not usable"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
 [[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
@@ -7953,3 +8454,484 @@ why = "the name of a control kind"
 source = "crates/oa-display/src/core/safety.rs"
 text = " NO END BY "
 why = "the scope's label for an inhibition with no end time, then the principal"
+[[message]]
+id = "MSG-607"
+text = "ACQ refused: the last area on cannot be turned off; every aircraft outside one would show no flight"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ refused: the last area on cannot be turned off; every aircraft outside one would show no flight"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-608"
+text = "DEPARTURE HOLD refused: the flight is already held for release"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE HOLD refused: the flight is already held for release"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-609"
+text = "DEPARTURE minutes must be 1 to 1440"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE minutes must be 1 to 1440"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-610"
+text = "DEPARTURE refused: 64 flights hold a release; withdraw one or wait for a flight to depart"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE refused: 64 flights hold a release; withdraw one or wait for a flight to depart"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-611"
+text = "DEPARTURE refused: the flight has no release to change or withdraw"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE refused: the flight has no release to change or withdraw"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-612"
+text = "DEPARTURE takes RELEASE, WITHDRAW, HOLD, TIME minutes or VOID minutes"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE takes RELEASE, WITHDRAW, HOLD, TIME minutes or VOID minutes"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-613"
+text = "TRACK COAST callsign needs one to eight uppercase letters or digits"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST callsign needs one to eight uppercase letters or digits"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-614"
+text = "TRACK COAST refused: 16 coast tracks are held; wait for one to end"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: 16 coast tracks are held; wait for one to end"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-615"
+text = "TRACK COAST refused: a refused amendment makes the route unavailable; send the route again"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: a refused amendment makes the route unavailable; send the route again"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-616"
+text = "TRACK COAST refused: more than one live flight has that callsign; coordinate which flight is meant"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: more than one live flight has that callsign; coordinate which flight is meant"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-617"
+text = "TRACK COAST refused: no live flight has that callsign; check the callsign"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: no live flight has that callsign; check the callsign"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-618"
+text = "TRACK COAST refused: the filed route did not resolve to a path; amend the route"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the filed route did not resolve to a path; amend the route"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-619"
+text = "TRACK COAST refused: the flight already has a coast track; it ends when the aircraft is tracked"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the flight already has a coast track; it ends when the aircraft is tracked"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-620"
+text = "TRACK COAST refused: the flight has no plan at this centre; check the callsign"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the flight has no plan at this centre; check the callsign"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-621"
+text = "TRACK COAST refused: the flight has no route in the route store; enter the route first"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the flight has no route in the route store; enter the route first"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-622"
+text = "TRACK COAST refused: the flight is in surveillance; a coast track is for a flight that is not (5-13-8)"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the flight is in surveillance; a coast track is for a flight that is not (5-13-8)"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-623"
+text = "TRACK COAST refused: the flight is not active; a coast track follows an active or departed flight"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the flight is not active; a coast track follows an active or departed flight"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-624"
+text = "TRACK COAST refused: the report point is more than 25 NM from the route; check the point"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the report point is more than 25 NM from the route; check the point"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-625"
+text = "TRACK COAST refused: the route has fewer than two points; amend the route"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST refused: the route has fewer than two points; amend the route"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-626"
+text = "TRACK COAST takes an age of 0 to 7200 seconds and a speed of 1 to 700 knots"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK COAST takes an age of 0 to 7200 seconds and a speed of 1 to 700 knots"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-627"
+text = "TRACK DROP refused: the aircraft is already dropped"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK DROP refused: the aircraft is already dropped"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-628"
+text = "TRACK START refused: the aircraft is dropped, suspended or free of nothing; there is nothing to start"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK START refused: the aircraft is dropped, suspended or free of nothing; there is nothing to start"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-629"
+text = "TRACK START refused: the target already carries another flight; the other flight must be dropped first"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK START refused: the target already carries another flight; the other flight must be dropped first"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-630"
+text = "TRACK SUSPEND refused: the data block is already suspended"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK SUSPEND refused: the data block is already suspended"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-631"
+text = "TRACK point must be lat,lon in decimal degrees"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK point must be lat,lon in decimal degrees"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-632"
+text = "TRACK takes START, START AT lat,lon, DROP, SUSPEND, FREE, COAST callsign lat,lon age speed or TAG"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK takes START, START AT lat,lon, DROP, SUSPEND, FREE, COAST callsign lat,lon age speed or TAG"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-633"
+text = "TRACK TAG refused: no live flight has that callsign; check the callsign"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: no live flight has that callsign; check the callsign"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-634"
+text = "TRACK TAG refused: more than one live flight has that callsign; coordinate which flight is meant"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: more than one live flight has that callsign; coordinate which flight is meant"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-635"
+text = "TRACK TAG refused: the flight is not active; a tag is for an active or departed flight"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: the flight is not active; a tag is for an active or departed flight"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-636"
+text = "TRACK TAG refused: no live track has that key; check the key"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: no live track has that key; check the key"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-637"
+text = "TRACK TAG refused: the target already carries another flight; drop it first"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: the target already carries another flight; drop it first"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-638"
+text = "TRACK TAG refused: the target already carries that flight"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: the target already carries that flight"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-639"
+text = "TRACK TAG refused: the flight is already associated with the live track of key"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: the flight is already associated with the live track of key"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+template = "TRACK TAG refused: the flight is already associated with the live track of key {key}"
+
+[[message]]
+id = "MSG-640"
+text = "TRACK TAG refused: 128 targets already carry a manual tag; drop or free one first"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: 128 targets already carry a manual tag; drop or free one first"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-641"
+text = "TRACK TAG refused: 8 tag points are waiting; wait for one to be taken or to expire"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: 8 tag points are waiting; wait for one to be taken or to expire"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-642"
+text = "TRACK TAG takes a callsign and a target key in hex, or a callsign and AT lat,lon"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG takes a callsign and a target key in hex, or a callsign and AT lat,lon"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-643"
+text = "TRACK TAG key must be hex digits of an aircraft address or a radar handle"
+condition = "a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG key must be hex digits of an aircraft address or a radar handle"
+next_action = "the text says what to enter"
+source = "tools/oa-regional-session/src/track_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false

@@ -57,7 +57,12 @@
     "OA-DSP-144",
     "OA-REG-100",
     "OA-TRK-453",
-    "OA-TRK-454"
+    "OA-TRK-454",
+    "OA-TRK-455",
+    "OA-TRK-456",
+    "OA-TRK-457",
+    "OA-TRK-458",
+    "OA-TRK-459"
   ],
   "source_refs": [
     {
@@ -740,6 +745,131 @@
       "requirement_id": "OA-TRK-453",
       "file": "crates/oa-track/tests/velocity_publication.rs",
       "test_name": "a_gap_under_the_coast_rule_or_a_velocity_report_after_it_keeps_the_speed"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "with_no_entry_and_no_area_no_aircraft_is_unassociated_and_nothing_is_asked"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_drop_makes_the_aircraft_unassociated_and_holds_until_a_start_or_the_plan_changes"
+    },
+    {
+      "requirement_id": "OA-TRK-457",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_suspend_is_a_mark_of_the_block_and_nothing_else_and_ends_with_the_track"
+    },
+    {
+      "requirement_id": "OA-TRK-457",
+      "file": "tools/oa-regional-session/tests/track_control_nets.rs",
+      "test_name": "a_suspend_and_an_area_around_the_aircraft_leave_every_net_as_it_was"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "start_lifts_a_drop_a_suspension_and_a_free_and_is_refused_when_nothing_holds_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/tests/track_control_nets.rs",
+      "test_name": "a_dropped_aircraft_is_still_tracked_and_drawn_and_the_intruder_alert_reads_it"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "every_entry_that_names_an_aircraft_is_refused_when_another_position_owns_it"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "an_owner_in_doubt_and_a_missing_flight_are_refused_before_the_state_of_the_track"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "an_entry_on_an_aircraft_with_no_track_is_refused_and_a_radar_fusion_run_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-TRK-457",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_coast_entry_is_refused_for_each_reason_it_cannot_follow_a_route"
+    },
+    {
+      "requirement_id": "OA-TRK-457",
+      "file": "tools/oa-regional-session/tests/operator_track_control.rs",
+      "test_name": "a_coast_entry_for_a_tracked_flight_or_an_unknown_callsign_is_refused"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "the_table_of_marks_refuses_a_new_aircraft_when_full_and_an_aircraft_already_in_it"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "the_receipt_line_names_the_unit_the_entry_the_aircraft_and_the_record"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/tests/operator_track_control.rs",
+      "test_name": "another_positions_aircraft_is_refused_and_the_owner_is_taken_and_audited"
+    },
+    {
+      "requirement_id": "OA-TRK-456",
+      "file": "tools/oa-regional-session/tests/operator_track_control.rs",
+      "test_name": "an_entry_with_no_actor_or_no_selection_is_refused_before_the_chain"
+    },
+    {
+      "requirement_id": "OA-TRK-457",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_coast_track_follows_its_route_at_its_speed_and_ends_when_the_aircraft_is_tracked"
+    },
+    {
+      "requirement_id": "OA-TRK-458",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_free_marks_the_track_free_of_its_flight_and_start_restores_it"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "an_area_file_is_read_and_a_malformed_one_is_refused_whole_by_its_line"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "an_aircraft_outside_every_area_is_untagged_and_an_aircraft_inside_one_is_tagged_once"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/tests/track_control_nets.rs",
+      "test_name": "a_target_outside_every_area_is_tracked_and_shown_without_a_flight"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "an_area_turned_off_tags_nothing_and_the_last_area_on_cannot_be_turned_off"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_start_point_tags_the_first_aircraft_near_it_once_and_expires"
+    },
+    {
+      "requirement_id": "OA-TRK-459",
+      "file": "tools/oa-regional-session/tests/operator_track_control.rs",
+      "test_name": "an_area_file_gates_acquisition_and_is_part_of_the_replay"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_tag_is_refused_for_each_reason_it_cannot_hold_and_is_otherwise_taken"
+    },
+    {
+      "requirement_id": "OA-TRK-455",
+      "file": "tools/oa-regional-session/src/input_log_radar_tests.rs",
+      "test_name": "a_tag_gives_a_radar_only_track_its_flight_and_the_conflict_alert_reads_the_plan_after_it"
     }
   ],
   "proof_refs": [

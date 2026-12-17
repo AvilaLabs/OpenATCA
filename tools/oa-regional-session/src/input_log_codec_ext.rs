@@ -10,6 +10,7 @@ use crate::liveview::{ViewCommand, ViewRequest};
 use crate::sectors::{SectorCommand, SectorRequest};
 use crate::signin::{Preferences, SignInCommand, SignInRequest};
 use crate::sua::{SuaCommand, SuaRequest, SuaStatus};
+use crate::track_control::{TrackCommand, TrackOp};
 use oa_audit_core::Role;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind};
 use oa_flight::trajectory::{FlightKey, PerformanceEnvelope, PerformanceSource, PerformanceStatus};
@@ -744,6 +745,114 @@ pub fn decode_sua_command(dec: &mut Dec<'_>) -> Result<SuaCommand, CodecError> {
         principal,
         time_ns,
         request: SuaRequest { id, status },
+    })
+}
+
+pub fn encode_track_command(enc: &mut Enc, command: &TrackCommand) {
+    enc.u64(command.principal);
+    enc.i64(command.time_ns);
+    enc.u8(command.op.code());
+    match command.op {
+        TrackOp::StartAt { lat_e7, lon_e7 } => {
+            enc.i32(lat_e7);
+            enc.i32(lon_e7);
+        }
+        TrackOp::Area { id, on } => {
+            enc.raw(&id);
+            enc.u8(u8::from(on));
+        }
+        TrackOp::Coast {
+            callsign,
+            lat_e7,
+            lon_e7,
+            age_s,
+            speed_kt,
+        } => {
+            enc.raw(&callsign);
+            enc.i32(lat_e7);
+            enc.i32(lon_e7);
+            enc.u32(age_s);
+            enc.u32(speed_kt);
+        }
+        TrackOp::Tag { callsign, key } => {
+            enc.raw(&callsign);
+            enc.u32(key);
+        }
+        TrackOp::TagAt {
+            callsign,
+            lat_e7,
+            lon_e7,
+        } => {
+            enc.raw(&callsign);
+            enc.i32(lat_e7);
+            enc.i32(lon_e7);
+        }
+        TrackOp::Hold { delay_min: n }
+        | TrackOp::ReleaseTime { minutes: n }
+        | TrackOp::Void { minutes: n } => enc.u32(n),
+        _ => {}
+    }
+    enc.u32(command.address);
+    enc.raw(&command.gufi.to_le_bytes());
+}
+
+pub fn decode_track_command(dec: &mut Dec<'_>) -> Result<TrackCommand, CodecError> {
+    let principal = dec.u64()?;
+    let time_ns = dec.i64()?;
+    let op = match dec.u8()? {
+        1 => TrackOp::Start,
+        2 => TrackOp::StartAt {
+            lat_e7: dec.i32()?,
+            lon_e7: dec.i32()?,
+        },
+        3 => TrackOp::Drop,
+        4 => TrackOp::Suspend,
+        5 => TrackOp::Coast {
+            callsign: dec.arr()?,
+            lat_e7: dec.i32()?,
+            lon_e7: dec.i32()?,
+            age_s: dec.u32()?,
+            speed_kt: dec.u32()?,
+        },
+        13 => TrackOp::Tag {
+            callsign: dec.arr()?,
+            key: dec.u32()?,
+        },
+        14 => TrackOp::TagAt {
+            callsign: dec.arr()?,
+            lat_e7: dec.i32()?,
+            lon_e7: dec.i32()?,
+        },
+        10 => TrackOp::Hold {
+            delay_min: dec.u32()?,
+        },
+        11 => TrackOp::ReleaseTime {
+            minutes: dec.u32()?,
+        },
+        12 => TrackOp::Void {
+            minutes: dec.u32()?,
+        },
+        6 => TrackOp::Free,
+        7 => TrackOp::Release,
+        8 => TrackOp::Withdraw,
+        9 => TrackOp::Area {
+            id: dec.arr()?,
+            on: match dec.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(CodecError::BadValue("track area state")),
+            },
+        },
+        _ => return Err(CodecError::BadValue("track operation")),
+    };
+    let address = dec.u32()?;
+    let gufi = u128::from_le_bytes(dec.arr()?);
+    Ok(TrackCommand {
+        principal,
+        time_ns,
+        op,
+        address,
+        gufi,
     })
 }
 

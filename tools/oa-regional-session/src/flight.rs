@@ -1742,6 +1742,103 @@ pub struct FlightOwnership {
     pub ident: [u8; 8],
 }
 
+/// What a track entry checks of the flight `gufi`: its owner, whether the owner is in doubt, and
+/// this centre's plan state (OA-TRK-456). `None` when the table holds no such flight. No counter
+/// moves.
+pub(crate) fn flight_control_facts(
+    driver: &FlightDriver,
+    gufi: u128,
+    centre: [u8; 4],
+) -> Option<crate::track_control::FlightFacts> {
+    let flight = flight_get(&driver.table, &key_gufi(gufi))?;
+    Some(crate::track_control::FlightFacts {
+        owner: flight.owner,
+        owner_in_doubt: flight.doubt & DOUBT_OWNER != 0,
+        plan_state: oa_flight::view_of(&flight, &centre).map_or(oa_flight::ST_NONE, |v| v.state),
+        address: if flight.address <= ICAO_ADDRESS_MAX {
+            flight.address
+        } else {
+            0
+        },
+        code: flight.beacon,
+    })
+}
+
+/// What the plan of a flight states now, its address and assigned code, `None` when the table
+/// holds no such flight. A drop holds until these change (OA-TRK-455). No counter moves.
+pub(crate) fn flight_plan_fingerprint(driver: &FlightDriver, gufi: u128) -> Option<(u32, u16)> {
+    let flight = flight_get(&driver.table, &key_gufi(gufi))?;
+    let address = if flight.address <= ICAO_ADDRESS_MAX {
+        flight.address
+    } else {
+        0
+    };
+    Some((address, flight.beacon))
+}
+
+/// The live flights of the facility whose callsign is `callsign` (NUL or space padded), each with
+/// the address its plan states. A flight with a full TFMS key and no GUFI is not listed.
+pub(crate) fn live_flights_by_callsign(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    callsign: [u8; 8],
+) -> Vec<(u128, u32)> {
+    let trim = |c: &[u8; 8]| {
+        let end = c
+            .iter()
+            .rposition(|b| *b != 0 && *b != b' ')
+            .map_or(0, |at| at + 1);
+        c.get(..end).unwrap_or(&[]).to_vec()
+    };
+    let want = trim(&callsign);
+    let mut out = Vec::new();
+    for flight in &driver.table.flights {
+        if flight.key.kind != oa_flight::KEY_GUFI || !plan_view_live(flight, &centre) {
+            continue;
+        }
+        let Some(view) = view_for_flight(flight, centre) else {
+            continue;
+        };
+        if trim(&view.callsign) == want {
+            let address = if flight.address <= ICAO_ADDRESS_MAX {
+                flight.address
+            } else {
+                0
+            };
+            out.push((flight.key.gufi, address));
+        }
+    }
+    out
+}
+
+/// Whether a live plan other than the one of `gufi` states `address`: the aircraft carries another
+/// flight by the address join (OA-TRK-455).
+pub(crate) fn address_carries_other(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    address: u32,
+    gufi: u128,
+) -> bool {
+    address != 0
+        && driver.table.flights.iter().any(|flight| {
+            flight.key.kind == oa_flight::KEY_GUFI
+                && flight.key.gufi != gufi
+                && flight.address == address
+                && plan_view_live(flight, &centre)
+        })
+}
+
+/// The view of the flight of `gufi` at `centre`, counting no query: for the readers of the track
+/// entries.
+pub(crate) fn flight_view_for_gufi_quiet(
+    driver: &FlightDriver,
+    gufi: u128,
+    centre: [u8; 4],
+) -> Option<SharedFlightView> {
+    let flight = flight_get(&driver.table, &key_gufi(gufi))?;
+    view_for_flight(&flight, centre)
+}
+
 /// The ownership line the display draws for one flight, read from the authoritative table record
 /// (never from a transport acknowledgment) without touching any query counter. `None` only when
 /// the flight is not held. The owner shown is always the record's; a handoff pending in it is

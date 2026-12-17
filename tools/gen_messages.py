@@ -79,6 +79,7 @@ SOURCES = {
     R + "text.rs": ("err",),
     "crates/oa-relief/src/shell/registry.rs": ("refusal", "err"),
     S + "sua.rs": ("refusal", "err", "bare", "const"),
+    S + "track_control.rs": ("refusal", "err", "const"),
     S + "liveview.rs": ("refusal", "err", "bare"),
     S + "alert_control.rs": ("refusal", "err", "arm", "bare"),
     S + "ca_console.rs": ("err", "const"),

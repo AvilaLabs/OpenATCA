@@ -15,6 +15,7 @@ use crate::liveview::{ViewAction, ViewRequest};
 use crate::operator::Action;
 use crate::sector_console::{SectorAction, SectorNames};
 use crate::sua::{SuaAction, SuaRequest, SuaStatus, MAX_ID};
+use crate::track_control::{TrackAction, TrackOp};
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind, MAX_HALO_TENTHS};
 use oa_display::interaction::Intent;
 use oa_display_interface::request_kind as k;
@@ -151,6 +152,7 @@ pub fn request_for(
                 Arg::U8(u8::from(s.request.status == SuaStatus::Inactive)),
             ],
         ),
+        Action::Track(t) => track_parts(&t.op),
         Action::Quit => (k::QUIT, vec![]),
     };
     EntryRequest {
@@ -160,6 +162,48 @@ pub fn request_for(
         position,
         principal,
         args,
+    }
+}
+
+fn track_parts(op: &TrackOp) -> (u16, Vec<Arg>) {
+    match *op {
+        TrackOp::Start => (k::TRACK_START, vec![]),
+        TrackOp::StartAt { lat_e7, lon_e7 } => {
+            (k::TRACK_START_AT, vec![Arg::Point { lat_e7, lon_e7 }])
+        }
+        TrackOp::Drop => (k::TRACK_DROP, vec![]),
+        TrackOp::Suspend => (k::TRACK_SUSPEND, vec![]),
+        TrackOp::Coast {
+            callsign,
+            lat_e7,
+            lon_e7,
+            age_s,
+            speed_kt,
+        } => (
+            k::TRACK_COAST,
+            vec![
+                Arg::Name(callsign),
+                Arg::Point { lat_e7, lon_e7 },
+                Arg::U32(age_s),
+                Arg::U32(speed_kt),
+            ],
+        ),
+        TrackOp::Free => (k::TRACK_FREE, vec![]),
+        TrackOp::Release => (k::DEPARTURE_RELEASE, vec![]),
+        TrackOp::Withdraw => (k::DEPARTURE_WITHDRAW, vec![]),
+        TrackOp::Tag { callsign, key } => (k::TRACK_TAG, vec![Arg::Name(callsign), Arg::U32(key)]),
+        TrackOp::TagAt {
+            callsign,
+            lat_e7,
+            lon_e7,
+        } => (
+            k::TRACK_TAG_AT,
+            vec![Arg::Name(callsign), Arg::Point { lat_e7, lon_e7 }],
+        ),
+        TrackOp::Hold { delay_min } => (k::DEPARTURE_HOLD, vec![Arg::U32(delay_min)]),
+        TrackOp::ReleaseTime { minutes } => (k::DEPARTURE_TIME, vec![Arg::U32(minutes)]),
+        TrackOp::Void { minutes } => (k::DEPARTURE_VOID, vec![Arg::U32(minutes)]),
+        TrackOp::Area { id, on } => (k::ACQ_AREA, vec![Arg::Name(id), Arg::U8(u8::from(!on))]),
     }
 }
 
@@ -700,7 +744,79 @@ fn console_action(kind: u16, a: &mut Args<'_>) -> Result<Action, String> {
                 request: SuaRequest { id, status },
             })
         }
+        k::TRACK_START..=k::TRACK_FREE
+        | k::DEPARTURE_RELEASE
+        | k::DEPARTURE_WITHDRAW
+        | k::DEPARTURE_HOLD..=k::DEPARTURE_VOID
+        | k::TRACK_TAG..=k::TRACK_TAG_AT
+        | k::ACQ_AREA => Action::Track(TrackAction {
+            op: track_op(kind, a)?,
+        }),
         _ => return Err(ARGUMENT_OUT_OF_RANGE.to_owned()),
+    })
+}
+
+/// The track entry of a kind, its values checked by the rules the grammar holds.
+fn track_op(kind: u16, a: &mut Args<'_>) -> Result<TrackOp, String> {
+    Ok(match kind {
+        k::TRACK_START => TrackOp::Start,
+        k::TRACK_START_AT => match a.next()? {
+            Arg::Point { lat_e7, lon_e7 } => {
+                let (lat_e7, lon_e7) = crate::track_control::check_point(*lat_e7, *lon_e7)?;
+                TrackOp::StartAt { lat_e7, lon_e7 }
+            }
+            _ => return Err(ARGUMENT_OUT_OF_RANGE.to_owned()),
+        },
+        k::TRACK_DROP => TrackOp::Drop,
+        k::TRACK_SUSPEND => TrackOp::Suspend,
+        k::TRACK_COAST => {
+            let callsign = crate::track_control::parse_callsign(&name_str(&a.name()?))?;
+            let Arg::Point { lat_e7, lon_e7 } = *a.next()? else {
+                return Err(ARGUMENT_OUT_OF_RANGE.to_owned());
+            };
+            let (lat_e7, lon_e7) = crate::track_control::check_point(lat_e7, lon_e7)?;
+            let (age_s, speed_kt) = crate::track_control::check_coast_values(a.u32()?, a.u32()?)?;
+            TrackOp::Coast {
+                callsign,
+                lat_e7,
+                lon_e7,
+                age_s,
+                speed_kt,
+            }
+        }
+        k::TRACK_FREE => TrackOp::Free,
+        k::TRACK_TAG => TrackOp::Tag {
+            callsign: crate::track_control::parse_callsign(&name_str(&a.name()?))?,
+            key: crate::track_control::check_key(a.u32()?)?,
+        },
+        k::TRACK_TAG_AT => {
+            let callsign = crate::track_control::parse_callsign(&name_str(&a.name()?))?;
+            let Arg::Point { lat_e7, lon_e7 } = *a.next()? else {
+                return Err(ARGUMENT_OUT_OF_RANGE.to_owned());
+            };
+            let (lat_e7, lon_e7) = crate::track_control::check_point(lat_e7, lon_e7)?;
+            TrackOp::TagAt {
+                callsign,
+                lat_e7,
+                lon_e7,
+            }
+        }
+        k::DEPARTURE_RELEASE => TrackOp::Release,
+        k::DEPARTURE_WITHDRAW => TrackOp::Withdraw,
+        k::DEPARTURE_HOLD => TrackOp::Hold {
+            delay_min: crate::track_control::check_minutes(a.u32()?, true)?,
+        },
+        k::DEPARTURE_TIME => TrackOp::ReleaseTime {
+            minutes: crate::track_control::check_minutes(a.u32()?, false)?,
+        },
+        k::DEPARTURE_VOID => TrackOp::Void {
+            minutes: crate::track_control::check_minutes(a.u32()?, false)?,
+        },
+        _ => {
+            let id = crate::track_control::parse_area_id(&name_str(&a.name()?))?;
+            let on = crate::track_control::area_state_from_code(a.u8()?)?;
+            TrackOp::Area { id, on }
+        }
     })
 }
 

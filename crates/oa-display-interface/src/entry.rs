@@ -164,6 +164,20 @@ pub mod kind {
     pub const VIEW_CENTRE_BY: u16 = 94;
     pub const VIEW_PROFILE: u16 = 95;
     pub const SUA_SET: u16 = 100;
+    pub const TRACK_START: u16 = 110;
+    pub const TRACK_START_AT: u16 = 111;
+    pub const TRACK_DROP: u16 = 112;
+    pub const TRACK_SUSPEND: u16 = 113;
+    pub const TRACK_COAST: u16 = 114;
+    pub const TRACK_FREE: u16 = 115;
+    pub const DEPARTURE_RELEASE: u16 = 120;
+    pub const DEPARTURE_WITHDRAW: u16 = 121;
+    pub const DEPARTURE_HOLD: u16 = 122;
+    pub const DEPARTURE_TIME: u16 = 123;
+    pub const DEPARTURE_VOID: u16 = 124;
+    pub const TRACK_TAG: u16 = 125;
+    pub const TRACK_TAG_AT: u16 = 126;
+    pub const ACQ_AREA: u16 = 130;
 }
 
 use ArgKind::{Anchor, Name, Point, Text as TextArg, I32, U32, U64, U8};
@@ -177,7 +191,8 @@ pub const fn schema(kind: u16) -> Option<Schema> {
     use self::kind::*;
     Some(match kind {
         NEXT | CLEAR_ASSIGNED | CLEAR_INTERIM | UNDO_LAST | UNDO | ENTER | QUIT | SECTORS_LIST
-        | SECTORS_UNDO | HOLD_NO_EFC | HOLD_CANCEL | HOLD_LIST => fixed(&[]),
+        | SECTORS_UNDO | HOLD_NO_EFC | HOLD_CANCEL | HOLD_LIST | TRACK_START | TRACK_DROP
+        | TRACK_SUSPEND | TRACK_FREE | DEPARTURE_RELEASE | DEPARTURE_WITHDRAW => fixed(&[]),
         SELECT | ACTOR | OFFER_HANDOFF | ACCEPT_HANDOFF | TAKE_HANDOFF | CANCEL_HANDOFF
         | REQUEST_POINT_OUT | APPROVE_POINT_OUT | REFUSE_POINT_OUT | CANCEL_POINT_OUT
         | CA_SUPPRESS | CA_RESTORE | SIGN_OUT | RELIEF_CANCEL => fixed(&[U32]),
@@ -187,7 +202,12 @@ pub const fn schema(kind: u16) -> Option<Schema> {
         CTL_TRAIL | CTL_CLEAR | VIEW_RANGE_STEP => fixed(&[U8]),
         CTL_LOOK | HOLD_STACK | VIEW_CENTRE_FIX => fixed(&[Name]),
         SUA_SET => fixed(&[TextArg, U8]),
-        VIEW_CENTRE => fixed(&[Point]),
+        ACQ_AREA => fixed(&[Name, U8]),
+        TRACK_COAST => fixed(&[Name, Point, U32, U32]),
+        TRACK_TAG => fixed(&[Name, U32]),
+        TRACK_TAG_AT => fixed(&[Name, Point]),
+        DEPARTURE_HOLD | DEPARTURE_TIME | DEPARTURE_VOID => fixed(&[U32]),
+        VIEW_CENTRE | TRACK_START_AT => fixed(&[Point]),
         VIEW_CENTRE_BY => fixed(&[I32, I32]),
         SIGN_IN | RELIEF | RELIEF_ACCEPT => fixed(&[U32, Name]),
         HOLD_EFC => fixed(&[U8, U8]),

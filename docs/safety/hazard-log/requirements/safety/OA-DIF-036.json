@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-036",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-002",
+  "rationale": "A display that sends a track, release or area entry as a request must be read by the rules the console grammar reads, with the same refusal texts, or the display and the console would differ on what the entry means."
+}

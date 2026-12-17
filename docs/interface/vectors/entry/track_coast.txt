@@ -1,0 +1,41 @@
+TRACK COAST of a flight by callsign, the point and age of its last report and its speed, display sequence 15
+EntryRequest {
+    display_seq: 15,
+    kind: 114,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        Name(
+            [
+                85,
+                65,
+                76,
+                49,
+                50,
+                0,
+                0,
+                0,
+            ],
+        ),
+        Point {
+            lat_e7: 413000000,
+            lon_e7: -879000000,
+        },
+        U32(
+            60,
+        ),
+        U32(
+            360,
+        ),
+    ],
+}

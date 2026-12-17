@@ -112,7 +112,9 @@ low quality, 7 on the ground, 8 ground state unknown, 9 flight plan doubt, 10 me
 measurement age unknown, 12 conflict alert inhibited, 13 duplicate code, 14 two aircraft
 possible. Then 15 RCAP (the position radius is held to its cap), 16 reacquired, 17 radars split,
 18 first report, 19 position doubt (the position check holds the reported position suspect: the scope's
-`POS?`). Bit 31 says bits 0 to 14 were not made for this frame (a profile that draws no
+`POS?`), 20 data block suspended (the controller suspended the block, JO 7110.65 5-14-8: a
+presentation choice, not a doubt; a display draws the symbol, the vector and the alert and doubt tags and not the rest of
+the block, and nothing else about the track changes). Bit 31 says bits 0 to 14 were not made for this frame (a profile that draws no
 scope); the other bits are then the tracker's own. A set bit says the engine doubts that fact; a
 display shows doubt and does not clear it.
 
@@ -297,12 +299,12 @@ draws no scope target for it. The 65 bytes: `alt_ft` i32 (`i32::MIN` none), `ide
 `r95_m` f32 bits u32, `callsign` 8, `track_ddeg` u16, `gs_dkt` u16, `reacq_age_s` u16, `ident` u16,
 `flags` u16 (the scope's target flags), `vrate_fpm` i16, `ident_state` u8, `meas_age_s` u16,
 `trail_len` u8, `detail` u8 (0 full, 1 altitude only, 2 symbol only), `ground` u8 (0 not reported,
-1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed),
+1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed, 3 position doubt, 4 block suspended),
 `held` u8 (bit 0 callsign, 1 assigned altitude, 2 interim altitude, 3 owner, 4 plan in doubt),
 `flight_callsign` 8, `assigned_ft` i32, `interim_ft` i32, `owner` 8, `ring` u8 (bit 0: 3 NM separation applies
 to the aircraft, inside a 3 NM area and eligible, so a ring may be drawn at it). A trail longer than 16 is
 refused. The `claims` byte carries the position doubt too (bit 3); a display reads that doubt from bit 19 of
-the track's doubt word.
+the track's doubt word, and the suspended block (bit 4) from bit 20.
 
 ### 3.9 Alert tail (minor 1)
 
@@ -347,6 +349,7 @@ on a display and whether it fits are the display's.
 | 9 | one sector the position of this scope holds | `id` the unit |
 | 10 | the sectors the position holds are known (the position may hold none): the picture then counts as owned by those sectors and not by the display's own unit | none |
 | 11 | the ownership status line of a picture finished with one, drawn with the base of the picture | as kind 7, with `a` 0 and `b` 1 to 4 |
+| 12 | one coast track of a flight not in surveillance (JO 7110.65 5-13-8), at most 16 | `a`, `b` latitude and longitude of the estimated position along the flight's route, `c` the seconds since the report it starts from, `d` the speed in knots, `id` the callsign, `state` 1 when the route ended before the distance the speed gives (the point is the route's last); the text the basis, `FLAT ROUTE ESTIMATE`. The position is an estimate: no safety net reads it |
 
 The log, alert-end and point-out lines of the strip, the count of tracks held at 5 NM (ISR) and the
 capacity notices are statuses (section 4), not overlays. A profile that draws no scope has no overlays.

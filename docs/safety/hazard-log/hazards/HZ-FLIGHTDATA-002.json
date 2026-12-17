@@ -9,7 +9,8 @@
   "effect": "A controller may be shown a crossing time on the wrong day, a plan the receiving centre now works may be changed by the sending centre, or a coordination message may be lost or attributed to the wrong flight.",
   "mitigation_requirement_ids": [
     "OA-NAM-042",
-    "OA-NAM-043"
+    "OA-NAM-043",
+    "OA-FLT-086"
   ],
   "source_refs": [
     {
@@ -66,6 +67,26 @@
       "requirement_id": "OA-NAM-042",
       "file": "tools/oa-regional-session/src/nam_flight/tests/inbox_tests.rs",
       "test_name": "the_newest_32_are_held_and_each_one_dropped_for_a_newer_is_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-086",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_departure_release_is_made_for_a_flight_not_yet_departed_and_withdrawn_or_repeated_by_state"
+    },
+    {
+      "requirement_id": "OA-FLT-086",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "the_release_table_holds_sixty_four_and_forgets_the_flights_that_have_gone"
+    },
+    {
+      "requirement_id": "OA-FLT-086",
+      "file": "tools/oa-regional-session/tests/operator_track_control.rs",
+      "test_name": "a_departure_release_is_taken_once_and_withdrawn"
+    },
+    {
+      "requirement_id": "OA-FLT-086",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_hold_a_release_time_and_a_void_time_follow_4_3_4_and_the_status_is_read_at_a_time"
     }
   ]
 }

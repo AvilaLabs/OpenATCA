@@ -654,6 +654,9 @@ pub struct Surveillance {
     wake: Option<Box<WakeDraw>>,
     /// The special use areas the run carries and their status (OA-DSP-136); `None` without a file.
     sua: Option<Box<crate::sua::SuaSet>>,
+    /// The controller's track entries and the auto-acquisition areas (OA-TRK-455 to 459); empty
+    /// until an entry or an area file, and then every report passes it before the tracker.
+    control: crate::track_control::TrackControl,
     /// The owner sectors the position of this scope holds (OA-FLT-063); `None` unless the run has
     /// a sector config and the console has said which position it is. When set, a flight is owned
     /// if its owner is one of these, instead of the profile's `scope_unit`.
@@ -1237,13 +1240,19 @@ fn list_rows(l: &oa_display::core::list::DisplayList, rows: &mut crate::scale_me
     rows.string(RUNTIME, name, &l.text);
 }
 
-pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
+/// The alert and event logs of a checkpoint, their lists copied to the capacity of the source's.
+fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::EventLog), String> {
     let mut alerts = source.alerts.clone();
     alerts.items =
         crate::checkpoint::clone_vec(&source.alerts.items, source.alerts.items.capacity())?;
     let mut events = source.events.clone();
     events.items =
         crate::checkpoint::clone_vec(&source.events.items, source.events.items.capacity())?;
+    Ok((alerts, events))
+}
+
+pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
+    let (alerts, events) = checkpoint_logs(source)?;
     if source.fusion.is_some() {
         return Err("a session with radar fusion has no transaction checkpoint".into());
     }
@@ -1348,6 +1357,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         crda: source.crda.clone(),
         wake: source.wake.clone(),
         sua: source.sua.clone(),
+        control: source.control.clone(),
         scope_sectors: source.scope_sectors.clone(),
         pointout_pending: source.pointout_pending.clone(),
         pointout_unrecorded: source.pointout_unrecorded.clone(),
@@ -2744,6 +2754,11 @@ pub(crate) fn surveillance_track_codes(
     out.clear();
     let tracker = s.trk();
     for (key, _) in tracker_live_iter(tracker) {
+        // An aircraft the controller dropped, or an area file leaves untagged, is joined to no
+        // plan by the automatic joins; it is a track all the same (OA-TRK-455).
+        if s.control.unassociated(key) {
+            continue;
+        }
         let Some((code, conflict, at)) = oa_track_core::tracker_held_ident(tracker, key) else {
             continue;
         };
@@ -2878,11 +2893,7 @@ pub fn surveillance_new_with_profile_and_ca(
     let scope = new_regional_scope(model, cfg, profile)?;
     let ca_config = regional_ca_config(profile, preset.map(|(p, _)| p));
     let ca_run = CaRunSettings {
-        source: if preset.is_some() {
-            CaSource::Preset
-        } else {
-            CaSource::Development
-        },
+        source: preset.map_or(CaSource::Development, |_| CaSource::Preset),
         default_h_m: ca_config.default_volume.h_m,
         default_v_ft: ca_config.default_volume.v_ft,
         look_ahead_ns: ca_config.look_ahead_ns,
@@ -2940,6 +2951,7 @@ pub fn surveillance_new_with_profile_and_ca(
         crda: None,
         wake: None,
         sua: None,
+        control: crate::track_control::TrackControl::default(),
         scope_sectors: None,
         pointout_pending: Vec::new(),
         pointout_unrecorded: Vec::new(),
@@ -6083,6 +6095,7 @@ fn run_frame_products(
                     {
                         policy.identity_claims |= oa_display::core::traffic::MARK_POSITION_DOUBT;
                     }
+                    policy.identity_claims |= s.control.block_mark(track.address);
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -7578,6 +7591,51 @@ pub(crate) fn surveillance_sua_mut(s: &mut Surveillance) -> Option<&mut crate::s
     s.sua.as_deref_mut()
 }
 
+/// The controller's track entries (OA-TRK-455).
+pub(crate) fn surveillance_control(s: &Surveillance) -> &crate::track_control::TrackControl {
+    &s.control
+}
+
+pub(crate) fn surveillance_control_mut(
+    s: &mut Surveillance,
+) -> &mut crate::track_control::TrackControl {
+    &mut s.control
+}
+
+/// Whether the aircraft has a live track in the tracker the session reads (OA-TRK-455), under the
+/// radar fusion too.
+pub(crate) fn surveillance_track_live(s: &Surveillance, address: u32) -> bool {
+    oa_track_core::tracker_is_confirmed(s.trk(), address)
+}
+
+/// Ends the marks of tracks that ended and the drops whose plan changed, and tags the aircraft
+/// that are inside an area or at a start point (OA-TRK-455, OA-TRK-459). `plan` is what the plan of
+/// a flight states now. Nothing is done, and nothing is read from the tracker, while the table is
+/// empty and no area file is loaded.
+pub(crate) fn surveillance_refresh_control(
+    s: &mut Surveillance,
+    now_ns: i64,
+    plan: &dyn Fn(u128) -> Option<(u32, u16)>,
+    active: &dyn Fn(u128) -> bool,
+) {
+    if s.control.idle() {
+        return;
+    }
+    let (control, tracker) = match &s.fusion {
+        Some(radar) => (&mut s.control, radar.tracker()),
+        None => (&mut s.control, &s.tracker),
+    };
+    control.refresh(|a| oa_track_core::tracker_has_key(tracker, a), plan, active);
+    for (key, _) in tracker_live_iter(tracker) {
+        if !control.wants_position(key) {
+            continue;
+        }
+        if let Some((row, _, _)) = oa_track_core::tracker_predict(tracker, key, now_ns) {
+            control.note_position(key, (row.lat_e7, row.lon_e7), now_ns);
+        }
+    }
+}
+
 /// Has a frame without surveillance keep its rows, for a reader that needs them whatever the mode
 /// shows; they are read with `surveillance_withheld_rows` after the frame.
 pub(crate) fn surveillance_keep_withheld_rows(s: &mut Surveillance, keep: bool) {
@@ -8999,6 +9057,7 @@ fn surveillance_present_controls_inner(
     force_data_blocks(s);
     controls::append_outlines(&mut s.scope, &mut s.display_scratch, frame)?;
     controls::append_ghosts(&mut s.scope, &mut s.display_scratch, frame)?;
+    controls::append_coasts(&mut s.scope, frame)?;
     controls::append_wake(&mut s.scope, &mut s.display_scratch, frame)?;
     controls::append_strip_notices(
         &mut s.scope,

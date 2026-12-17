@@ -97,6 +97,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `terrain` | two terrain warnings and a caution |
 | `statuses` | every failure status (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the one status that is not required (kind 19) |
 | `entry_round_trip` | the controller selects an aircraft; the frames that follow answer the request, recording, recording late, then accepted |
+| `track_control_round_trip` | the controller drops a track; the frames that follow answer the request, recording, then refused because another position owns the aircraft |
 | `unknown_required_section` | a frame with an unknown section that is not required, which is drawn, and one with an unknown required section, which is refused |
 
 In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes

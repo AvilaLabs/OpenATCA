@@ -1,0 +1,7 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: track_control_round_trip
+exercises: the controller selects an aircraft and drops its track; the display sends the request, and the frames that follow answer it, recording, then refused because another position owns the aircraft
+frame: track_control_round_trip_1.hex
+enter: seq=8 kind=112 position=1 principal=ALICE args=
+frame: track_control_round_trip_2.hex answers-entry
+frame: track_control_round_trip_3.hex answers-entry

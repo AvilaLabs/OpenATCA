@@ -38,8 +38,8 @@ use oa_display::core::safety::{
 };
 use oa_display::core::traffic::{
     flash_at, targets_clear, targets_columns, AlertState, BlockAlertMark, BlockPointOut, Target,
-    TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, TrafficStats, MARK_POSITION_DOUBT,
-    T_CA_INHIBITED, T_R95_CLAMPED,
+    TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, TrafficStats, MARK_BLOCK_SUSPENDED,
+    MARK_POSITION_DOUBT, T_CA_INHIBITED, T_R95_CLAMPED,
 };
 use oa_display_interface as dif;
 use oa_scope_core::frame::{replay_build_published, PictureInputs, Replay};
@@ -235,9 +235,14 @@ fn policy_of(track: &dif::TrackRecord, scope: &dif::ScopeTarget) -> TrafficBlock
         },
         flight_plan_in_doubt: scope.held & dif::HELD_PLAN_DOUBT != 0,
         // The position doubt is the frame's doubt bit; the claims byte carries the other marks.
-        identity_claims: (scope.claims & !MARK_POSITION_DOUBT)
+        identity_claims: (scope.claims & !(MARK_POSITION_DOUBT | MARK_BLOCK_SUSPENDED))
             | if track.doubt & dif::DOUBT_POSITION != 0 {
                 MARK_POSITION_DOUBT
+            } else {
+                0
+            }
+            | if track.doubt & dif::DOUBT_BLOCK_SUSPENDED != 0 {
+                MARK_BLOCK_SUSPENDED
             } else {
                 0
             },

@@ -24,9 +24,10 @@ use crate::input_log_codec::{
 };
 use crate::input_log_codec_ext::{
     decode_alert_command, decode_ctl, decode_envelopes, decode_hold_command, decode_input_error,
-    decode_sector_command, decode_signin_command, decode_sua_command, decode_view_command,
-    encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command, encode_input_error,
-    encode_sector_command, encode_signin_command, encode_sua_command, encode_view_command,
+    decode_sector_command, decode_signin_command, decode_sua_command, decode_track_command,
+    decode_view_command, encode_alert_command, encode_ctl, encode_envelopes, encode_hold_command,
+    encode_input_error, encode_sector_command, encode_signin_command, encode_sua_command,
+    encode_track_command, encode_view_command,
 };
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_handoff, apply_nam_local, apply_nam_peer, apply_nam_receive,
@@ -56,6 +57,7 @@ use crate::sectors::{SectorCommand, SectorReceipt, SectorRefusal};
 use crate::session::RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
 use crate::signin::{SignInCommand, SignInReceipt, SignInRefusal};
 use crate::sua::{SuaCommand, SuaReceipt, SuaRefusal};
+use crate::track_control::{TrackCommand, TrackReceipt, TrackRefusal};
 use crate::ReceiptBatch;
 use oa_display::core::ctl_tools::CtlCommand;
 use oa_display::interaction::{FlightIdentity, PendingTake, TakeConfirm};
@@ -208,6 +210,14 @@ pub enum LogInput {
     },
     /// One special use area set active or inactive (OA-DSP-136).
     Sua(SuaCommand),
+    /// The SHA-256 of the auto-acquisition area file the run was given (OA-TRK-459), logged before
+    /// the first step so a replay given another file, or none, is refused by name.
+    AcquisitionFile {
+        sha256: [u8; 32],
+    },
+    /// One track entry: a start, drop, suspend, coast or free of a track, a departure release, or
+    /// an auto-acquisition area turned on or off (OA-TRK-455).
+    Track(TrackCommand),
     /// The SHA-256 of the adapted terrain volume file the run was given (OA-CA-062), logged before
     /// the first step so a replay given other volumes, or none, is refused by name.
     TerrainVolumes {
@@ -428,6 +438,14 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             encode_sua_command(enc, command);
             33
         }
+        LogInput::Track(command) => {
+            encode_track_command(enc, command);
+            42
+        }
+        LogInput::AcquisitionFile { sha256 } => {
+            enc.raw(sha256);
+            43
+        }
         LogInput::RadarSetup {
             sha256,
             registration,
@@ -584,6 +602,8 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         31 => LogInput::View(decode_view_command(dec)?),
         32 => LogInput::SuaFile { sha256: dec.arr()? },
         33 => LogInput::Sua(decode_sua_command(dec)?),
+        42 => LogInput::Track(decode_track_command(dec)?),
+        43 => LogInput::AcquisitionFile { sha256: dec.arr()? },
         34 => LogInput::RadarSetup {
             sha256: dec.arr()?,
             registration: match dec.u8()? {
@@ -1150,6 +1170,8 @@ pub enum Outcome {
     View(Box<Result<ViewReceipt, ViewRefusal>>),
     /// The receipt or the refusal of a special use area command.
     Sua(Box<Result<SuaReceipt, SuaRefusal>>),
+    /// The receipt or the refusal of a track entry.
+    Track(Box<Result<TrackReceipt, TrackRefusal>>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -1377,6 +1399,11 @@ pub fn apply_with(
                 .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
+        LogInput::Track(command) => apply_track(runtime, command),
+        LogInput::AcquisitionFile { sha256 } => done_evidence(
+            crate::runtime::regional_check_acquisition_file(runtime, sha256)
+                .map(|()| format!("acquisition file {}", oa_sha256::to_hex(sha256))),
+        ),
         LogInput::EntryRequest(bytes) => done_evidence(
             oa_display_interface::decode_request(bytes)
                 .map(|r| format!("entry request {} kind {}", r.display_seq, r.kind))
@@ -1629,6 +1656,29 @@ fn apply_sua(runtime: &mut RegionalRuntime, command: &SuaCommand) -> Applied {
     };
     let mut applied = done_evidence(evidence);
     applied.outcome = Outcome::Sua(Box::new(result));
+    applied
+}
+
+/// A track entry: the runtime's own entry chain audits it, and the evidence carries the chain
+/// position and what the entry did.
+fn apply_track(runtime: &mut RegionalRuntime, command: &TrackCommand) -> Applied {
+    let result = crate::runtime::regional_track_entry(runtime, command);
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let evidence = match &result {
+        Ok(receipt) => Ok(format!(
+            "accepted audit={} op={} address={:06x} {chain}",
+            receipt.audit_sequence,
+            receipt.op.word(),
+            receipt.address,
+        )),
+        Err(refusal) => Err(format!(
+            "{} audited={} {chain}",
+            refusal.reason, refusal.audited
+        )),
+    };
+    let mut applied = done_evidence(evidence);
+    applied.outcome = Outcome::Track(Box::new(result));
     applied
 }
 
@@ -2532,6 +2582,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::CodeBank { .. }
             | LogInput::RadarSetup { .. }
             | LogInput::SuaFile { .. }
+            | LogInput::AcquisitionFile { .. }
             | LogInput::TerrainVolumes { .. }
             | LogInput::SetPosition { .. }
             | LogInput::EnableSyntheticMsaw

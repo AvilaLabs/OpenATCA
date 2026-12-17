@@ -663,7 +663,7 @@ pub fn append_unplaced_marks(list: &mut DisplayList, counts: &BlockCounts) -> Re
     Ok(())
 }
 
-/// The addresses whose policy is symbol-only and that have no tag to show: the targets drawn with
+/// The addresses whose policy is symbol-only, or whose block the controller suspended, and that have no tag to show: the targets drawn with
 /// no block at all. A symbol-only target with a doubt tag has a one-line block like any other.
 pub fn blockless_targets(
     displayed: &oa_display::core::traffic::TargetColumns<'_>,
@@ -678,7 +678,8 @@ pub fn blockless_targets(
                 .binary_search_by_key(&address, |policy| policy.address)
                 .ok()
                 .and_then(|index| policies?.get(index))?;
-            (policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
+            ((policy.detail == oa_display::core::traffic::TrafficBlockDetail::SymbolOnly
+                || policy.identity_claims & oa_display::core::traffic::MARK_BLOCK_SUSPENDED != 0)
                 && !oa_display::core::traffic::doubt_or_claim_present(
                     policy_flags(flags, policy),
                     policy.identity_claims,

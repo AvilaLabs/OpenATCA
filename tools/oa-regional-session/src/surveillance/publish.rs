@@ -18,6 +18,9 @@ pub(crate) struct OverlayOut<'a> {
     pub clipped: &'a mut u64,
 }
 
+/// What a coast track's position rests on.
+const COAST_BASIS: &str = "FLAT ROUTE ESTIMATE";
+
 /// One overlay before it is pushed: the fields a kind does not use stay at their defaults.
 #[derive(Default)]
 struct Piece<'a> {
@@ -175,6 +178,22 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
         if let Some(text) = &crda.status {
             out.strip(dif::STRIP_CRDA, text, 0);
         }
+    }
+    // The coast tracks of flights not in surveillance (OA-TRK-457): an estimate along the route.
+    for coast in s.control.coast_points() {
+        out.push(Piece {
+            kind: dif::OVERLAY_COAST_TRACK,
+            state: u8::from(coast.at_route_end),
+            abcd: [
+                coast.lat_e7,
+                coast.lon_e7,
+                i32::try_from(coast.age_s).unwrap_or(i32::MAX),
+                i32::try_from(coast.speed_kt).unwrap_or(i32::MAX),
+            ],
+            id: coast.callsign,
+            text: COAST_BASIS,
+            ..Piece::default()
+        });
     }
     if let Some(line) = &s.ownership {
         ownership_piece(out, dif::OVERLAY_OWNERSHIP, line);

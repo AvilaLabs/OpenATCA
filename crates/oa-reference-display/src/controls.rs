@@ -157,6 +157,45 @@ pub fn append_ghosts(
     Ok(())
 }
 
+/// The coast tracks (JO 7110.65 5-13-8), each drawn as a mark with its tag `CST callsign`: an
+/// estimate along the route, not a track. Nothing is drawn with none in the frame.
+pub fn append_coasts(scope: &mut Replay, frame: &dif::PresentationFrame) -> Result<(), String> {
+    if overlays_of(frame, dif::OVERLAY_COAST_TRACK)
+        .next()
+        .is_none()
+    {
+        return Ok(());
+    }
+    let err = |e: oa_display::list::DisplayError| format!("{e:?}");
+    let mut labels = [oa_display::core::text::text_new(); MAX_GHOSTS];
+    let mut marks = [GhostMark {
+        lat_e7: 0,
+        lon_e7: 0,
+        label: "",
+    }; MAX_GHOSTS];
+    let coasts = overlays_of(frame, dif::OVERLAY_COAST_TRACK).take(MAX_GHOSTS);
+    let mut n = 0;
+    for ((label, overlay), slot) in labels.iter_mut().zip(coasts).zip(marks.iter_mut()) {
+        oa_display::core::text::text_push_str(label, "CST ");
+        for b in overlay.id.iter().take_while(|b| **b != 0) {
+            oa_display::core::text::text_push_char(label, *b);
+        }
+        slot.lat_e7 = overlay.a;
+        slot.lon_e7 = overlay.b;
+        n += 1;
+    }
+    for (slot, label) in marks.iter_mut().zip(&labels) {
+        slot.label = oa_display::core::text::text_str(label);
+    }
+    append_crda_ghosts(
+        &mut scope.list,
+        &scope.view.proj,
+        marks.get(..n).unwrap_or(&[]),
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 /// The state of a wake cue as the frame states it.
 fn cue_state(state: u8) -> CueState {
     match state & 0x7F {

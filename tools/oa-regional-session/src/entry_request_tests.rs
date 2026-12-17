@@ -101,6 +101,23 @@ const LINES: &[&str] = &[
     "PROFILE 250 600",
     "SUA R-2508 ACTIVE",
     "SUA W-1 INACTIVE",
+    "TRACK START",
+    "TRACK START AT 41.5,-87.25",
+    "TRACK START AT -33.1234567,179.9999999",
+    "TRACK DROP",
+    "TRACK SUSPEND",
+    "TRACK COAST UAL12 41.5,-87.25 60 360",
+    "TRACK FREE",
+    "DEPARTURE RELEASE",
+    "DEPARTURE WITHDRAW",
+    "TRACK TAG UAL12 40000007",
+    "TRACK TAG UAL12 ABC123",
+    "TRACK TAG UAL12 AT 41.5,-87.25",
+    "DEPARTURE HOLD 15",
+    "DEPARTURE TIME 10",
+    "DEPARTURE VOID 30",
+    "ACQ NORTH ON",
+    "ACQ A1 OFF",
 ];
 
 fn name(s: &str) -> [u8; 8] {
@@ -733,3 +750,104 @@ fn a_log_written_before_the_request_record_replays_to_the_same_state() {
 }
 
 const OLD_LOG_SHA256: &str = "0ace3a41700079882ffb179b7142603c172e49f958f3cf80969d11b8e14cae9b";
+
+// REQ: OA-DIF-012, OA-DIF-036
+#[test]
+fn every_boundary_value_of_a_track_entry_is_accepted_or_refused_alike_typed_and_as_a_request() {
+    // The point of a start: either side of the globe's edge, and a name with no point.
+    for (typed, lat, lon) in [
+        ("TRACK START AT 90,180", 900_000_000, 1_800_000_000),
+        ("TRACK START AT 90.0000001,0", 900_000_001, 0),
+        ("TRACK START AT 0,180.0000001", 0, 1_800_000_001),
+        ("TRACK START AT -90,-180", -900_000_000, -1_800_000_000),
+    ] {
+        same_rule(typed, "TRACK START AT 41.5,-87.25", |r| {
+            r.args[0] = Arg::Point {
+                lat_e7: lat,
+                lon_e7: lon,
+            }
+        });
+    }
+    // The age and speed of a coast, and the minutes of a release time: either side of each bound.
+    for (typed, age, speed) in [
+        ("TRACK COAST UAL12 41.5,-87.25 0 360", 0, 360),
+        ("TRACK COAST UAL12 41.5,-87.25 7200 360", 7200, 360),
+        ("TRACK COAST UAL12 41.5,-87.25 7201 360", 7201, 360),
+        ("TRACK COAST UAL12 41.5,-87.25 60 1", 60, 1),
+        ("TRACK COAST UAL12 41.5,-87.25 60 0", 60, 0),
+        ("TRACK COAST UAL12 41.5,-87.25 60 700", 60, 700),
+        ("TRACK COAST UAL12 41.5,-87.25 60 701", 60, 701),
+    ] {
+        same_rule(typed, "TRACK COAST UAL12 41.5,-87.25 60 360", |r| {
+            r.args[2] = Arg::U32(age);
+            r.args[3] = Arg::U32(speed);
+        });
+    }
+    // The key of a tag: the edges of an aircraft address and of a radar handle.
+    for (typed, key) in [
+        ("TRACK TAG UAL12 0", 0),
+        ("TRACK TAG UAL12 1", 1),
+        ("TRACK TAG UAL12 FFFFFF", 0x00FF_FFFF),
+        ("TRACK TAG UAL12 1000000", 0x0100_0000),
+        ("TRACK TAG UAL12 3FFFFFFF", 0x3FFF_FFFF),
+        ("TRACK TAG UAL12 40000000", 0x4000_0000),
+        ("TRACK TAG UAL12 7FFFFFFF", 0x7FFF_FFFF),
+        ("TRACK TAG UAL12 80000000", 0x8000_0000),
+    ] {
+        same_rule(typed, "TRACK TAG UAL12 40000007", |r| {
+            r.args[1] = Arg::U32(key)
+        });
+    }
+    for (typed, minutes) in [
+        ("DEPARTURE TIME 0", 0),
+        ("DEPARTURE TIME 1", 1),
+        ("DEPARTURE TIME 1440", 1440),
+        ("DEPARTURE TIME 1441", 1441),
+    ] {
+        same_rule(typed, "DEPARTURE TIME 10", |r| {
+            r.args[0] = Arg::U32(minutes)
+        });
+    }
+    for (typed, minutes) in [
+        ("DEPARTURE HOLD 0", 0),
+        ("DEPARTURE HOLD 1440", 1440),
+        ("DEPARTURE HOLD 1441", 1441),
+    ] {
+        same_rule(typed, "DEPARTURE HOLD 15", |r| {
+            r.args[0] = Arg::U32(minutes)
+        });
+    }
+    // The state of an area: the two codes and the one past them.
+    for (typed, code) in [
+        ("ACQ NORTH ON", 0u8),
+        ("ACQ NORTH OFF", 1),
+        ("ACQ NORTH MAYBE", 2),
+    ] {
+        same_rule(typed, "ACQ NORTH ON", |r| r.args[1] = Arg::U8(code));
+    }
+    // The name of an area: eight letters or digits, and one past them or a lower case letter.
+    for (typed, id) in [
+        ("ACQ ABCDEFGH ON", "ABCDEFGH"),
+        ("ACQ ABCDEFGHI ON", "ABCDEFGHI"),
+        ("ACQ north ON", "north"),
+    ] {
+        let mut request = parse_request("ACQ NORTH ON", 1, 0, [0; 8]).unwrap();
+        let mut named = [0u8; 8];
+        for (to, from) in named.iter_mut().zip(id.bytes()) {
+            *to = from;
+        }
+        request.args[0] = Arg::Name(named);
+        let read = parse_action(typed);
+        if id.len() <= 8 {
+            let mut bytes = Vec::new();
+            encode_request(&request, &mut bytes).unwrap();
+            assert_eq!(
+                read,
+                action_for(&decode_request(&bytes).unwrap()),
+                "{typed}"
+            );
+        } else {
+            assert!(read.is_err(), "{typed}");
+        }
+    }
+}

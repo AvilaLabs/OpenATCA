@@ -1,0 +1,34 @@
+TRACK TAG of a flight by callsign onto the target of a key, display sequence 16
+EntryRequest {
+    display_seq: 16,
+    kind: 125,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        Name(
+            [
+                85,
+                65,
+                76,
+                49,
+                50,
+                0,
+                0,
+                0,
+            ],
+        ),
+        U32(
+            1073741831,
+        ),
+    ],
+}

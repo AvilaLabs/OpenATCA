@@ -1840,3 +1840,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     a text over 110 characters, and a label without why each fail; the real table and page are current),
     `core::interaction::tests::every_refusal_names_what_to_do_next_and_is_drawn_on_the_smallest_scope`, run in the
     `check` job beside the capacity table test.
+
+- **OA-REG-108** A track entry is written to the input log as a record (tag 42) and the digest of the
+  auto-acquisition area file as a setup record (tag 43), and the session replays both. A replay without the file, or
+  under another one, is refused at its first record. A log written before the records existed replays as it did
+  (`old_log_replay.rs`).
+  - **Tests.** `track_control_tests.rs` (`a_track_command_is_written_to_the_input_log_and_read_back_whole`);
+    `operator_track_control.rs` (`an_area_file_gates_acquisition_and_is_part_of_the_replay`).

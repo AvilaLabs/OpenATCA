@@ -792,3 +792,18 @@ wording therefore stay ours, and a source found in one of those documents replac
     it, the limit after it, a raised alert, a changed route, short and absent flags, the last point, two segments);
     `tools/oa-regional-session/src/route_conform_vectors_tests.rs` (the session's lookup of the flags and its decisions
     through and after the segment); `active_leg.rs` (no leg in the segment).
+
+- **OA-FLT-086** A departure release (JO 7110.65 4-3-4) is an entry on the selected flight, kept in a table of at most
+  64 flights by GUFI with the unit, the time and a state: `DEPARTURE RELEASE` (a, "released"), `DEPARTURE HOLD [minutes]`
+  (b, hold for release, with the expected delay the controller states), `DEPARTURE TIME minutes` (c, released for
+  departure that many minutes after the entry), `DEPARTURE VOID minutes` (f, the clearance is void that many minutes
+  after the entry; the status reads void at that time) and `DEPARTURE WITHDRAW`. A hold, a release time and a void time
+  are entries of the release, so each is audited and time-bound. It applies only to a flight whose plan state is proposed
+  or active, is refused for another position's flight, a flight already released or held, a void or withdraw with no
+  release, and a row is forgotten once its flight departs. No net reads it. Not built, and why: EDCT windows (d) and
+  call for release (e) read an external traffic management time we do not take as an input. The aircraft and departure
+  list is 13-1-5, which is a different paragraph.
+  - **Tests.** `track_control_tests.rs` (`a_departure_release_is_made_for_a_flight_not_yet_departed_and_withdrawn_or_repeated_by_state`,
+    `a_hold_a_release_time_and_a_void_time_follow_4_3_4_and_the_status_is_read_at_a_time`,
+    `the_release_table_holds_sixty_four_and_forgets_the_flights_that_have_gone`); `operator_track_control.rs`
+    (`a_departure_release_is_taken_once_and_withdrawn`).

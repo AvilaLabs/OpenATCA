@@ -2599,3 +2599,13 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   which either class is stated under its floor (OA-DIF-030), naming the class and the size; a class stated as 0 is not
   checked, and a run whose reports are of minor 0 or 1, or state no text in any frame, is not checkable and says why. The
   kit's floors are the interface crate's, which the engine counts against.
+
+- **OA-DIF-036** The track entries, the departure release and the auto-acquisition area are entry request kinds
+  (110 to 115, 120 to 124, 125, 126 and 130; `ENTRY_REQUEST.md`). A request is read by the rules the console grammar reads:
+  the point of a start, a coast or a tag by the one range rule, the name of an area or a callsign (of a coast or a tag, with the key of a tag by its own range) by the one name rule, the
+  state of an area by the one state rule, and the age, the speed and the minutes by the grammar's own bounds, with the
+  grammar's texts. A typed line and the request made from it give the same action or the same
+  refusal. The conformance kit has a scenario, `track_control_round_trip`, in which a drop is requested and refused
+  because another position owns the aircraft.
+  - **Tests.** `oa-regional-session` `entry_request_tests.rs`
+    (`every_boundary_value_of_a_track_entry_is_accepted_or_refused_alike_typed_and_as_a_request`); `oa-display-kit-reference` `reference.rs`.

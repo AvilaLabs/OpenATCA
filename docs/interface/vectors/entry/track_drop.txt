@@ -1,0 +1,18 @@
+TRACK DROP of the selected flight's track, display sequence 13, no argument
+EntryRequest {
+    display_seq: 13,
+    kind: 112,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [],
+}

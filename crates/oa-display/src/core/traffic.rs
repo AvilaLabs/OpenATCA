@@ -1589,6 +1589,12 @@ pub const CLAIM_CS_CHANGED: u8 = 4;
 /// position and no association, and is not an alert.
 pub const MARK_POSITION_DOUBT: u8 = 8;
 
+/// The controller suspended the aircraft's data block (JO 7110.65 5-14-8): the symbol, the velocity
+/// vector, the alert tags and the doubt tags are drawn, and the rest of the block is not. Carried
+/// with the claims for the same reason as [`MARK_POSITION_DOUBT`]. A presentation choice: the
+/// engine reads nothing from it, and the policy's detail stays what the correlation made it.
+pub const MARK_BLOCK_SUSPENDED: u8 = 16;
+
 /// Both ground bits (128 and 256); a test checks it against the two flags.
 const GROUND_FLAGS: u16 = 0b1_1000_0000;
 
@@ -3740,7 +3746,10 @@ fn build_traffic_inner(
                 .ok()
                 .and_then(|index| entries.get(index))
         });
-        let detail = entry.map_or(TrafficBlockDetail::Full, |entry| entry.detail);
+        let mut detail = entry.map_or(TrafficBlockDetail::Full, |entry| entry.detail);
+        if entry.is_some_and(|entry| entry.identity_claims & MARK_BLOCK_SUSPENDED != 0) {
+            detail = TrafficBlockDetail::SymbolOnly;
+        }
         if let Some(entry) = entry {
             t.flags = policy_flags(t.flags, entry);
             if let Some(callsign) = entry.flight_callsign {

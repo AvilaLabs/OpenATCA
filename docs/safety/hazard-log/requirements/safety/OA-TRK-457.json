@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-457",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A coast entered by the controller marks the track coasting for the scope, conflict alert and the minimum safe altitude warning, which widen their limits for a coasting track, so the safety nets stay conservative while the controller's entry holds."
+}

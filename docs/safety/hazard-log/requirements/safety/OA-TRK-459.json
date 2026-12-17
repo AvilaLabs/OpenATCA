@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-459",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "Auto-acquisition from an adapted area file takes a track only where the area is on, so a malformed area, an unlisted area or the last area turned off cannot leave the run without tracks unannounced; the file's digest is logged and a replay under another file is refused."
+}

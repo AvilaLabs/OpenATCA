@@ -7,7 +7,9 @@
   "severity_status": "engineering_candidate",
   "severity_rationale": "As HZ-ENTRY-001: an entry with a wrong value misleads coordination and separation decisions; severity is judged by the aircraft effect, not by controller workload. Held down by one function for each value rule, called by both the console grammar and the single entry point, and a test that feeds each boundary value through both.",
   "mitigation_requirement_ids": [
-    "OA-DIF-012"
+    "OA-DIF-012",
+    "OA-DIF-036",
+    "OA-REG-108"
   ],
   "source_refs": [
     {
@@ -30,6 +32,16 @@
       "requirement_id": "OA-DIF-012",
       "file": "tools/oa-regional-session/src/entry_request_tests.rs",
       "test_name": "every_boundary_value_of_a_control_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    },
+    {
+      "requirement_id": "OA-DIF-036",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "every_boundary_value_of_a_track_entry_is_accepted_or_refused_alike_typed_and_as_a_request"
+    },
+    {
+      "requirement_id": "OA-REG-108",
+      "file": "tools/oa-regional-session/src/track_control_tests.rs",
+      "test_name": "a_track_command_is_written_to_the_input_log_and_read_back_whole"
     }
   ],
   "proof_refs": []

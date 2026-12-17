@@ -1614,3 +1614,92 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   landing or take-off roll reports on the ground at 50 to 100 kt.
   - **Tests.** `oa-track` `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
     (`a_ground_report_holds_the_airborne_track_of_its_address_still`).
+- **OA-TRK-455** A controller's track entry, or an auto-acquisition area file, never stops an aircraft's reports from
+  being tracked, drawn or read by the nets that cover aircraft with no flight (row w4-34;
+  `docs/design/TRACK_CONTROL.md`). Track control changes the association of a flight with a target, the
+  presentation and the controller's tracking, and nothing of surveillance: no report is refused or held off, the
+  tracker and the radar fusion see every report, and in a radar fusion run every entry works. With no entry and no area
+  file the table is one test and every pinned digest is what it was.
+  - **Drop** (JO 7110.65 5-14-4) ends the controller's tracking: the flight's association with the target ends, and the
+    aircraft is an unassociated target, still tracked, drawn and read by the nets exactly as any unassociated aircraft
+    is (the intruder alert reads it as an aircraft with no controlled track; conflict alert follows the existing join
+    rules). There is no hold on the reports and no "track lost" notice: the console says `TRACK DROPPED BY POSITION n`.
+    The automatic address and code joins are held off for that aircraft, not its reports, until the controller starts
+    it again or the flight's address or code changes. **Start** (5-14-4 c, 5-3-4) associates the selected flight with the
+    target again and lifts a drop, a suspension or a free; it is refused when another position owns the flight or the
+    target already carries another flight by the address join. **Start at** a position tags the first untagged target
+    that reports within 2 NM of it (up to 8 points, each for 60 s).
+  - **Tag** (5-14-4 c, 5-3-4 a) is the same association for a target no join reaches, a radar-only or Mode A-only
+    aircraft with no address and no unique code that the controller has identified: `TRACK TAG callsign key` (the key
+    in hex, an aircraft address or a radar handle) associates the named flight with that target whatever the joins
+    say, and `TRACK TAG callsign AT lat,lon` does so for the first target within 2 NM of the point (up to 8 points,
+    each for 60 s). It is refused, each with a numbered message, when another position owns the flight, when the target
+    already carries another flight, when the flight is already associated with a live track elsewhere (the message
+    names that track's key; the flight is never moved silently), when the flight is not active or departed, when no
+    live flight or two have the callsign, when no live track has the key, and when the table of 128 tags or the 8 points
+    are full. The tag holds until a drop, a free, the end of the track or the end of the flight's activity. While it
+    holds an automatic join that names another flight for the target is refused and counted, and the controller's tag
+    is not overwritten; a join that names the same flight agrees with it and the tag is kept. Conflict alert's plan
+    predicate follows the tag exactly as it follows a join, so a tagged radar-only track is eligible for conflict alert
+    as a track with a plan is.
+  - **Safety nets.** A dropped aircraft is selectable, so a start can name it. Each entry is audited before it applies.
+  - **Tests.** `oa-regional-session` `track_control_tests.rs`
+    (`with_no_entry_and_no_area_no_aircraft_is_unassociated_and_nothing_is_asked`,
+    `a_drop_makes_the_aircraft_unassociated_and_holds_until_a_start_or_the_plan_changes`,
+    `start_lifts_a_drop_a_suspension_and_a_free_and_is_refused_when_nothing_holds_the_aircraft`,
+    `a_tag_is_refused_for_each_reason_it_cannot_hold_and_is_otherwise_taken`,
+    `a_tag_holds_until_a_drop_a_free_the_track_or_the_flight_ends_and_beats_the_area_gate`,
+    `a_tag_point_tags_the_first_target_near_it_once_and_expires`);
+    `input_log_radar_tests.rs` (`a_tag_gives_a_radar_only_track_its_flight_and_the_conflict_alert_reads_the_plan_after_it`);
+    `track_control_nets.rs` (`a_dropped_aircraft_is_still_tracked_and_drawn_and_the_intruder_alert_reads_it`);
+    `operator_track_control.rs`.
+- **OA-TRK-456** An entry that names an aircraft is refused, with a numbered message and an audit record of the refusal,
+  when another position owns the flight, when its owner is in doubt, when the aircraft has no flight in the flight
+  table, when the track is in a state that forbids the entry (no live track; already dropped, suspended or free; nothing
+  to start; a target that carries another flight), and when the table of 128 entries is full. A flight whose owner is
+  not stated may be entered for by any position. The ownership, the track state and the table are read inside the
+  entry, so a replay reaches the same answer. A radar fusion run refuses none of them.
+  - **Tests.** `track_control_tests.rs` (`every_entry_that_names_an_aircraft_is_refused_when_another_position_owns_it`,
+    `an_owner_in_doubt_and_a_missing_flight_are_refused_before_the_state_of_the_track`,
+    `an_entry_on_an_aircraft_with_no_track_is_refused_and_a_radar_fusion_run_changes_nothing`,
+    `the_table_of_marks_refuses_a_new_aircraft_when_full_and_an_aircraft_already_in_it`);
+    `operator_track_control.rs` (`another_positions_aircraft_is_refused_and_the_owner_is_taken_and_audited`).
+- **OA-TRK-457** Suspend and coast. **Suspend** (JO 7110.65 5-14-8, used only when data block overlap in holding
+  patterns or near the final approach makes the picture unworkable) is presentation only: the frame carries a per-track
+  flag (`DOUBT_BLOCK_SUSPENDED`) and the display draws the symbol, the velocity vector, the alert tags and the doubt tags
+  without the rest of the block. Tracking, association and every net are unchanged, shown by identical open-alert
+  digests, intruder pairs, tracks and flights with and without a suspend; a start lifts it. The order the order gives
+  (tracks without an automatic altitude readout first) is controller procedure, stated and not enforced.
+  **Coast** (5-13-8) is a flight-plan-aided track for a flight not in surveillance: `TRACK COAST callsign lat,lon age
+  speed` names the flight by callsign, the point and age of the departure message or progress report it follows (b),
+  and the speed, which the engine does not keep from the plan; its position is carried along the flight's resolved
+  route (w2-51 route store) from the point nearest the report, at that speed. It is refused when the flight has a live
+  track (the order's coast is for a flight not in surveillance), when no live flight has the callsign or two do, when
+  the flight is not active, and, naming the reason, when it has no route in the store, the route did not resolve, a
+  refused amendment blocks it, it has fewer than two points, or the report is more than 25 NM off it. It ends, handed
+  to surveillance, as soon as the aircraft has a track (c), counted. It is drawn as a coast mark `CST callsign` with its
+  basis (`OVERLAY_COAST_TRACK`). Its position is an estimate: it is not given to conflict alert or to the terrain
+  warning as surveillance, which is a stated limit of ours.
+  - **Tests.** `track_control_tests.rs` (`a_suspend_is_a_mark_of_the_block_and_nothing_else_and_ends_with_the_track`,
+    `a_coast_entry_is_refused_for_each_reason_it_cannot_follow_a_route`,
+    `a_coast_track_follows_its_route_at_its_speed_and_ends_when_the_aircraft_is_tracked`);
+    `track_control_nets.rs` (`a_suspend_and_an_area_around_the_aircraft_leave_every_net_as_it_was`);
+    `operator_track_control.rs` (`a_coast_entry_for_a_tracked_flight_or_an_unknown_callsign_is_refused`).
+- **OA-TRK-458** A free (JO 7110.65 5-13-8 a, a track kept without flight plan data, as a reminder that the aircraft is
+  under control) shows the aircraft's track without its flight on the scope, and the minimum conflict claim rule treats it
+  as untracked. The flight stays what the session reads, so no alert is removed and the aircraft stays selectable; a
+  start associates a flight with it again and lifts the free. A free ends with the track.
+  - **Tests.** `track_control_tests.rs` (`a_free_marks_the_track_free_of_its_flight_and_start_restores_it`).
+- **OA-TRK-459** Auto-acquisition (JO 7110.65 5-3-4 a: the automatic tagging of a target with its flight plan by
+  beacon code) with an adapted file (`--acquisition-file`, at most 16 areas of 3 to 16 vertices, 4096 bytes) decides only
+  the automatic flight association, never whether a target is tracked or shown. Inside an area that is on, the address
+  and code joins tag a target; outside every area the target is tracked and shown unassociated until the controller
+  starts it (or a start point takes it). A tag stays for the life of the track. A malformed file stops the start with
+  the line and the reason. A controller turns an area on or off by name; the last area on cannot be turned off. A radar
+  fusion run takes the file. The file's digest is logged and a replay under another file is refused.
+  - **Tests.** `track_control_tests.rs` (`an_area_file_is_read_and_a_malformed_one_is_refused_whole_by_its_line`,
+    `an_aircraft_outside_every_area_is_untagged_and_an_aircraft_inside_one_is_tagged_once`,
+    `an_area_turned_off_tags_nothing_and_the_last_area_on_cannot_be_turned_off`,
+    `a_start_point_tags_the_first_aircraft_near_it_once_and_expires`); `track_control_nets.rs`
+    (`a_target_outside_every_area_is_tracked_and_shown_without_a_flight`); `operator_track_control.rs`
+    (`an_area_file_gates_acquisition_and_is_part_of_the_replay`).

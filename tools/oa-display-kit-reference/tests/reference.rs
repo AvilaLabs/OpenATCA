@@ -52,6 +52,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
             "quiet",
             "statuses",
             "terrain",
+            "track_control_round_trip",
             "unknown_required_section"
         ]
     );
@@ -145,6 +146,13 @@ fn the_scenarios_exercise_what_the_design_lists() {
             dif::ENTRY_ACCEPTED
         ]
     );
+    // A track entry: one request, answered by recording and then by a refusal.
+    let states: Vec<u8> = frames("track_control_round_trip")
+        .iter()
+        .filter(|(_, answers, _)| *answers)
+        .flat_map(|(f, ..)| f.entries.iter().map(|e| e.state))
+        .collect();
+    assert_eq!(states, [dif::ENTRY_RECORDING, dif::ENTRY_REFUSED]);
     // An unknown required section: one frame the version rule refuses, and one with an unknown
     // section that is not required, which is drawn.
     let unknown = frames("unknown_required_section");

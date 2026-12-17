@@ -184,8 +184,13 @@ fn a_code_joined_track_has_a_plan_and_is_untracked_again_when_its_code_becomes_1
         let frame = regional_step(&mut runtime, &pair_batch(at, squawk)).expect("cutoff");
         let buffers = runtime.frame_buffers.as_ref().expect("buffers");
         seen.push((
-            track_has_plan(&buffers.claimed, &buffers.join, AIRCRAFT),
-            track_has_plan(&buffers.claimed, &buffers.join, OTHER),
+            track_has_plan(
+                &buffers.claimed,
+                &buffers.join,
+                &Default::default(),
+                AIRCRAFT,
+            ),
+            track_has_plan(&buffers.claimed, &buffers.join, &Default::default(), OTHER),
             regional_join_last(&runtime)
                 .expect("join")
                 .ended_code_changed,
@@ -215,9 +220,9 @@ fn a_code_joined_track_has_a_plan_and_is_untracked_again_when_its_code_becomes_1
 #[test]
 fn a_track_has_a_plan_when_the_table_claims_its_address_or_a_code_joins_it() {
     let join = crate::plan_join::PlanJoin::new(4, 4);
-    assert!(track_has_plan(&[3, 7], &join, 7));
-    assert!(!track_has_plan(&[3, 7], &join, 5));
-    assert!(!track_has_plan(&[], &join, 7));
+    assert!(track_has_plan(&[3, 7], &join, &Default::default(), 7));
+    assert!(!track_has_plan(&[3, 7], &join, &Default::default(), 5));
+    assert!(!track_has_plan(&[], &join, &Default::default(), 7));
 }
 
 // The frame says how the plan is joined, and the code the track holds; both follow the cutoffs.

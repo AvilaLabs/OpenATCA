@@ -166,6 +166,18 @@ fn a_change_of_a_frame_field_the_display_draws_moves_pixels() {
             ..dif::Overlay::default()
         });
     });
+    with("coast track", &|f| {
+        f.overlays.push(dif::Overlay {
+            kind: dif::OVERLAY_COAST_TRACK,
+            a: 410_500_000,
+            b: -870_500_000,
+            c: 60,
+            d: 360,
+            id: *b"UAL12\0\0\0",
+            first_point: u32::try_from(f.overlay_points.len()).unwrap(),
+            ..dif::Overlay::default()
+        });
+    });
     with("alert end not audited", &|f| {
         let mut status = dif::StatusRecord {
             kind: dif::STATUS_ALERT_END_NOT_AUDITED,
@@ -199,4 +211,22 @@ fn a_change_of_a_frame_field_the_display_draws_moves_pixels() {
         .unwrap()
         .iter()
         .any(|row| row.text.contains("POS?")));
+    // A suspended block draws no more than the symbol and its tags: the pixels move, and the track
+    // keeps its record.
+    let mut suspended = held.clone();
+    suspended.tracks[0].doubt |= dif::DOUBT_BLOCK_SUSPENDED;
+    let hidden = surveillance_draw_published(&mut s, &suspended)
+        .expect("the base is drawn")
+        .digest;
+    assert_ne!(base, hidden, "the suspended block moved no pixel");
+    let blocks = |s: &_| {
+        surveillance_text_rows(s)
+            .unwrap()
+            .iter()
+            .filter(|row| row.text.contains("UAL1"))
+            .count()
+    };
+    let hidden_blocks = blocks(&s);
+    surveillance_draw_published(&mut s, &held).expect("the base is drawn");
+    assert_eq!(blocks(&s), hidden_blocks + 1, "one block is not drawn");
 }

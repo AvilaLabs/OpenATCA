@@ -120,6 +120,8 @@ pub enum Action {
     View(crate::liveview::ViewAction),
     /// A special use area set active or inactive (OA-DSP-136).
     Sua(crate::sua::SuaAction),
+    /// A track entry, a departure release, or an auto-acquisition area on or off (OA-TRK-455).
+    Track(crate::track_control::TrackAction),
     Quit,
 }
 
@@ -194,6 +196,9 @@ pub struct ConsoleOptions {
     pub code_bank: Option<PathBuf>,
     /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
     pub sua_file: Option<PathBuf>,
+    /// The auto-acquisition area file (OA-TRK-459); without it every report that begins a track is
+    /// taken and `ACQ` is refused.
+    pub acquisition_file: Option<PathBuf>,
     /// The adapted terrain volume file (OA-CA-062); without it every `TERRAIN_INHIBIT` is refused.
     pub terrain_volumes: Option<PathBuf>,
     /// The controller registry file (OA-FLT-066); without it there is no sign-in.
@@ -215,6 +220,7 @@ pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
     pub sua_file: Option<&'a Path>,
+    pub acquisition_file: Option<&'a Path>,
     pub terrain_volumes: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
     pub preferences: Option<&'a Path>,
@@ -248,6 +254,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
+    let mut acquisition_file = None;
     let (mut controllers, mut preferences) = (None, None);
     let mut scope = None;
     let mut scalar_sha256 = false;
@@ -312,6 +319,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
+            "--acquisition-file" if acquisition_file.is_none() => {
+                acquisition_file = Some(path(&mut index)?)
+            }
             "--terrain-volumes" if terrain_volumes.is_none() => {
                 terrain_volumes = Some(path(&mut index)?)
             }
@@ -370,6 +380,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         sector_config,
         code_bank,
         sua_file,
+        acquisition_file,
         terrain_volumes,
         controllers,
         preferences,
@@ -592,6 +603,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::sua::parse_sua(&fields) {
         return parsed.map(Action::Sua);
     }
+    if let Some(parsed) = crate::track_control::parse_track(&fields) {
+        return parsed.map(Action::Track);
+    }
     if let ["PREVIEW", entry @ ..] = fields.as_slice() {
         return match parse_action(&entry.join(" "))? {
             Action::Intent(intent) => Ok(Action::Preview(intent)),
@@ -615,6 +629,13 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
 }
 
 pub(crate) use oa_display::console::{parse_address, parse_degrees_e7};
+
+const TRACK_NO_ACTOR: &str = "TRACK requires an ACTOR; enter ACTOR 1 or ACTOR 2";
+const TRACK_NO_FRAME: &str = "TRACK requires a completed current frame; enter NEXT";
+const TRACK_NO_SELECTION: &str = "TRACK requires a selected flight; SELECT one";
+const TRACK_SELECTION_STALE: &str = "TRACK selection is not current";
+const TRACK_SELECTION_MOVED: &str =
+    "TRACK selection is not the flight now at that address; SELECT the flight again";
 
 /// The console row's name of a hold entry.
 fn hold_label(request: &crate::holds::HoldRequest) -> String {
@@ -1872,6 +1893,7 @@ impl SessionRunner {
             Action::SignIn(action) => self.signin_action(action, ordinal, stamp)?,
             Action::View(action) => self.view_action(action, ordinal, stamp)?,
             Action::Sua(action) => self.sua_action(action, ordinal, stamp)?,
+            Action::Track(action) => self.track_action(action, ordinal, stamp)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -2752,6 +2774,79 @@ impl SessionRunner {
         self.update_overlay(&line, ordinal, stamp)
     }
 
+    /// The aircraft and flight a track entry acts on: the selection, which must still be the flight
+    /// now at that address on the current frame. The refusal says what to enter.
+    fn selected_aircraft(&self) -> Result<(u32, u128), String> {
+        let frame = self.current_frame.as_ref().ok_or(TRACK_NO_FRAME)?;
+        let selected = self.selected.ok_or(TRACK_NO_SELECTION)?;
+        let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
+        let current = selected_target(
+            &frame.controller_views,
+            selected.view.address,
+            view_sequence,
+        )
+        .map_err(|reason| format!("{TRACK_SELECTION_STALE}: {reason}"))?;
+        if current.identity != selected.identity {
+            return Err(TRACK_SELECTION_MOVED.into());
+        }
+        Ok((
+            selected.view.address,
+            u128::from_be_bytes(current.identity.gufi),
+        ))
+    }
+
+    /// A track entry, a departure release or an auto-acquisition area entry. It acts on the
+    /// selected flight's aircraft as the actor unit, is dated by the session clock of the current
+    /// frame and is audited before it takes effect; a refusal says why on the console row.
+    fn track_action(
+        &mut self,
+        action: crate::track_control::TrackAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, TRACK_NO_ACTOR);
+        };
+        let Some(time_ns) = self
+            .current_frame
+            .as_ref()
+            .map(|frame| frame.surveillance.time_ns)
+        else {
+            return self.refusal(ordinal, TRACK_NO_FRAME);
+        };
+        let (address, gufi) = if action.op.names_aircraft() {
+            match self.selected_aircraft() {
+                Ok(found) => found,
+                Err(reason) => return self.refusal(ordinal, &reason),
+            }
+        } else {
+            (0, 0)
+        };
+        let command = crate::track_control::TrackCommand {
+            principal: u64::from(unit),
+            time_ns,
+            op: action.op,
+            address,
+            gufi,
+        };
+        let applied = self.input(&LogInput::Track(command))?;
+        let Outcome::Track(outcome) = applied.outcome else {
+            return self.refusal(ordinal, "TRACK REFUSED: unexpected evidence");
+        };
+        let line = match *outcome {
+            Ok(receipt) => crate::track_control::receipt_line(unit, &receipt),
+            Err(refusal) => return self.refusal(ordinal, &refusal.reason),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "TRACK\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
     /// Keeps `saved` as `name`'s preferences, in the file when the run has one. The reason it
     /// could not, when it could not; a file that was unreadable at the start is never rewritten.
     fn save_preferences(
@@ -2849,6 +2944,16 @@ impl SessionRunner {
             return Ok(());
         };
         self.strict(&LogInput::SuaFile { sha256 }).map(|_| ())
+    }
+
+    /// Logs the digest of the auto-acquisition area file once at the start, so a replay given
+    /// another file or none is refused by name. Nothing without a file: no byte.
+    fn log_acquisition_file(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_acquisition_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::AcquisitionFile { sha256 })
+            .map(|_| ())
     }
 
     /// Logs and applies one scope setting; the reason when the session refused it.
@@ -3679,6 +3784,7 @@ struct Loaded<'a> {
     sectors: Option<&'a crate::sectors::SectorConfig>,
     code_bank: Option<&'a crate::code_bank_session::CodeBankConfig>,
     sua: Option<&'a crate::sua::SuaConfig>,
+    acquisition: Option<&'a crate::track_control::AcqConfig>,
     terrain_volumes: Option<&'a crate::terrain_volumes::TerrainVolumesConfig>,
     signin: Option<&'a SignInSetup>,
     /// The scope's size when it is not the 1200x604 default.
@@ -3696,6 +3802,9 @@ impl Loaded<'_> {
         }
         if let Some(config) = self.sua {
             crate::runtime::regional_enable_sua(runtime, config)?;
+        }
+        if let Some(config) = self.acquisition {
+            crate::runtime::regional_enable_acquisition(runtime, config)?;
         }
         if let Some(config) = self.terrain_volumes {
             crate::runtime::regional_enable_terrain_volumes(runtime, config)?;
@@ -3888,6 +3997,7 @@ fn init_runner_with_holds(
     runner.log_sector_config()?;
     runner.log_code_bank()?;
     runner.log_sua_file()?;
+    runner.log_acquisition_file()?;
     runner.log_terrain_volumes()?;
     runner.log_signin_config()?;
     Ok((runner, model_sha, executable_sha))
@@ -4167,6 +4277,18 @@ fn load_sua(path: Option<&Path>) -> Result<Option<crate::sua::SuaConfig>, String
     .transpose()
 }
 
+/// The auto-acquisition area file the caller named, read once through the guard and checked, or
+/// none.
+fn load_acquisition(
+    path: Option<&Path>,
+) -> Result<Option<crate::track_control::AcqConfig>, String> {
+    path.map(|path| {
+        let bytes = crate::cli::read_guarded(path, crate::track_control::MAX_FILE_BYTES)?;
+        crate::track_control::parse_file(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    })
+    .transpose()
+}
+
 /// The terrain volume file the caller named, read once through the guard and checked, or none.
 fn load_terrain_volumes(
     path: Option<&Path>,
@@ -4230,6 +4352,7 @@ pub fn run_script_session_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let acquisition = load_acquisition(files.acquisition_file)?;
     let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
@@ -4249,6 +4372,7 @@ pub fn run_script_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             sua: sua.as_ref(),
+            acquisition: acquisition.as_ref(),
             terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: files.scope,
@@ -4572,6 +4696,7 @@ pub fn run_device_session_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let acquisition = load_acquisition(files.acquisition_file)?;
     let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let NativeConsoleConfig {
@@ -4609,6 +4734,7 @@ pub fn run_device_session_with_files(
             sectors: sectors.as_ref(),
             code_bank: code_bank.as_ref(),
             sua: sua.as_ref(),
+            acquisition: acquisition.as_ref(),
             terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: Some(scope),
@@ -5065,12 +5191,14 @@ pub fn replay_input_log_with_files(
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
+    let acquisition = load_acquisition(files.acquisition_file)?;
     let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
     let loaded = Loaded {
         sectors: sectors.as_ref(),
         code_bank: code_bank.as_ref(),
         sua: sua.as_ref(),
+        acquisition: acquisition.as_ref(),
         terrain_volumes: terrain_volumes.as_ref(),
         signin: signin.as_ref(),
         scope: files.scope,

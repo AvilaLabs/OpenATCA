@@ -153,8 +153,13 @@ struct RuntimeFrameBuffers {
 /// sorted), or a live plan is joined to the track by its assigned beacon code (OA-FLT-083). The
 /// code join ends the frame its code goes, so a track that turns to 1200 is untracked again at
 /// the next frame.
-fn track_has_plan(claimed: &[u32], join: &crate::plan_join::PlanJoin, address: u32) -> bool {
-    claimed.binary_search(&address).is_ok() || join.joined(address)
+fn track_has_plan(
+    claimed: &[u32],
+    join: &crate::plan_join::PlanJoin,
+    control: &crate::track_control::TrackControl,
+    address: u32,
+) -> bool {
+    claimed.binary_search(&address).is_ok() || join.joined(address) || control.has_tag(address)
 }
 
 impl RuntimeFrameBuffers {
@@ -361,6 +366,14 @@ struct FlightFreshness {
     drop_after_ns: i64,
     cutoff_ms: i64,
 }
+
+/// The result of a flight query that found no flight: what a track the scope shows flight-less
+/// is read as.
+const NO_FLIGHT_VIEW: FlightViewResult = FlightViewResult {
+    status: FlightViewStatus::UnknownFlight,
+    claimants: 0,
+    views_written: 0,
+};
 
 fn traffic_detail_for_current_view(
     track: &crate::surveillance::ObservedTrack,
@@ -582,6 +595,7 @@ pub struct RegionalRuntime {
     /// The digest of the special use area file the run loaded (OA-DSP-136); `None` when it gave
     /// none, and then no area is drawn and nothing is logged.
     sua_sha256: Option<[u8; 32]>,
+    /// The digest of the auto-acquisition area file (OA-TRK-459), `None` when the run had none.
     /// The digest of the adapted terrain volume file the session was given (OA-CA-062).
     terrain_volumes_sha256: Option<[u8; 32]>,
     /// Inputs applied without a record since the input log stopped; the strip says so from the
@@ -3467,6 +3481,327 @@ pub fn regional_enable_sua(
     Ok(())
 }
 
+/// Gives the session the auto-acquisition areas the file carries (OA-TRK-459). Called once, before
+/// the first frame; without it every aircraft the joins can tag is tagged, as it always was, and
+/// `ACQ` is refused. The areas decide only the automatic flight association: an aircraft outside
+/// every area is tracked and shown, without a flight, until the controller starts it. The radar
+/// fusion changes nothing here.
+pub fn regional_enable_acquisition(
+    runtime: &mut RegionalRuntime,
+    config: &crate::track_control::AcqConfig,
+) -> Result<(), String> {
+    if regional_acquisition_sha256(runtime).is_some() {
+        return Err("auto-acquisition file is already set".into());
+    }
+    let capacity = runtime.profile.surveillance.max_tracks;
+    surveillance::surveillance_control_mut(&mut runtime.surveillance)
+        .install_areas(config, capacity)?;
+    Ok(())
+}
+
+/// The digest of the auto-acquisition area file, `None` when the run loaded none.
+pub fn regional_acquisition_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
+    surveillance::surveillance_control(&runtime.surveillance).areas_sha256()
+}
+
+/// Checks the digest of the area file a log was written under against this session's. A session
+/// with none, or another file, refuses and names both.
+pub(crate) fn regional_check_acquisition_file(
+    runtime: &RegionalRuntime,
+    logged: &[u8; 32],
+) -> Result<(), String> {
+    match regional_acquisition_sha256(runtime) {
+        Some(own) if own == *logged => Ok(()),
+        Some(own) => Err(format!(
+            "the log was written under auto-acquisition file {} and this session was given {}",
+            oa_sha256::to_hex(logged),
+            oa_sha256::to_hex(&own)
+        )),
+        None => Err(format!(
+            "the log was written under auto-acquisition file {} and this session was given none",
+            oa_sha256::to_hex(logged)
+        )),
+    }
+}
+
+/// The session's track entries, for a reader of the tables (OA-TRK-455).
+pub fn regional_track_control(runtime: &RegionalRuntime) -> &crate::track_control::TrackControl {
+    surveillance::surveillance_control(&runtime.surveillance)
+}
+
+/// Takes one track entry on the session's own entry chain, audited before it takes effect. Refused,
+/// unaudited, when the session keeps no chain. The ownership of the aircraft, the state of its
+/// track and the table are checked here, not by the caller, so a replay of the same inputs reaches
+/// the same answer. See [`crate::track_control`].
+pub fn regional_track_entry(
+    runtime: &mut RegionalRuntime,
+    command: &crate::track_control::TrackCommand,
+) -> Result<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal> {
+    use crate::track_control::{Facts, TrackOp, TrackRefusal};
+    if runtime.failed {
+        return Err(TrackRefusal {
+            reason: "session failed; reconstruct before a track entry".to_owned(),
+            audited: false,
+        });
+    }
+    let Some(mut audit) = runtime.entry_audit.take() else {
+        return Err(TrackRefusal {
+            reason: "no audit chain for this session".to_owned(),
+            audited: false,
+        });
+    };
+    let actor = usize::try_from(command.principal)
+        .ok()
+        .and_then(|unit| unit.checked_sub(1))
+        .and_then(|ix| crate::commands::UNITS.get(ix))
+        .copied()
+        .unwrap_or([0; 8]);
+    // A coast entry names its flight by callsign; the flight, and so the address, is the table's.
+    let mut command = *command;
+    let mut callsign_matches = 0;
+    if let TrackOp::Coast { callsign, .. }
+    | TrackOp::Tag { callsign, .. }
+    | TrackOp::TagAt { callsign, .. } = command.op
+    {
+        let found = flight::live_flights_by_callsign(&runtime.flights, runtime.centre, callsign);
+        callsign_matches = found.len();
+        if let [(gufi, address)] = found.as_slice() {
+            command.gufi = *gufi;
+            command.address = *address;
+        }
+        // The target of a tag is named by its key, not by the flight's address.
+        command.address = match command.op {
+            TrackOp::Tag { key, .. } => key,
+            TrackOp::TagAt { .. } => 0,
+            _ => command.address,
+        };
+    }
+    let flight_facts = (command.op.names_aircraft() || command.gufi != 0)
+        .then(|| flight::flight_control_facts(&runtime.flights, command.gufi, runtime.centre))
+        .flatten();
+    let live = command.address != 0
+        && surveillance::surveillance_track_live(&runtime.surveillance, command.address);
+    let carries_other = command.op == TrackOp::Start
+        && flight::address_carries_other(
+            &runtime.flights,
+            runtime.centre,
+            command.address,
+            command.gufi,
+        );
+    let route_problem = match command.op {
+        TrackOp::Coast { lat_e7, lon_e7, .. } if flight_facts.is_some() => {
+            coast_route(runtime, command.gufi, (lat_e7, lon_e7)).err()
+        }
+        _ => None,
+    };
+    let facts = Facts {
+        live,
+        flight: flight_facts,
+        actor,
+        carries_other,
+        callsign_matches,
+        route_problem,
+        tag: match command.op {
+            TrackOp::Tag { key, .. } if flight_facts.is_some() => {
+                tag_facts(runtime, key, command.gufi)
+            }
+            TrackOp::TagAt { .. } if flight_facts.is_some() => tag_facts(runtime, 0, command.gufi),
+            _ => Default::default(),
+        },
+    };
+    if matches!(command.op, TrackOp::Release | TrackOp::Hold { .. }) {
+        // A release is kept while its flight waits to depart.
+        let (flights, centre) = (&runtime.flights, runtime.centre);
+        surveillance::surveillance_control_mut(&mut runtime.surveillance).prune_releases(|gufi| {
+            flight::flight_control_facts(flights, gufi, centre).is_some_and(|f| {
+                matches!(f.plan_state, oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE)
+            })
+        });
+    }
+    let outcome =
+        surveillance::surveillance_control(&runtime.surveillance).decide(&command, &facts);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let result = crate::track_control::run(outcome, clock, &mut audit, &command);
+    runtime.entry_audit = Some(audit);
+    let receipt = result.map_err(|mut refusal| {
+        // The refusal of a tag for a flight tracked elsewhere names the other track.
+        if let (true, Some(key)) = (
+            refusal.reason == crate::track_control::TAG_ELSEWHERE,
+            facts.tag.elsewhere,
+        ) {
+            refusal.reason = format!("{} {key:08X}", refusal.reason);
+        }
+        refusal
+    })?;
+    // The record is on the chain; the table follows it.
+    surveillance::surveillance_control_mut(&mut runtime.surveillance)
+        .apply(&command, &facts)
+        .map_err(|reason| TrackRefusal {
+            reason: format!("{reason} after the record"),
+            audited: true,
+        })?;
+    Ok(receipt)
+}
+
+/// Gives the rows of the dropped aircraft the view of the flight each was dropped from, and says
+/// which rows. Nothing is done while no aircraft is dropped.
+fn retain_dropped_selection(
+    runtime: &RegionalRuntime,
+    flights: &mut [FlightEvidence],
+) -> Vec<usize> {
+    let control = surveillance::surveillance_control(&runtime.surveillance);
+    let mut kept = Vec::new();
+    for (address, gufi) in control.dropped() {
+        let Some(at) = flights
+            .iter()
+            .position(|row| row.address == address && row.view.is_none())
+        else {
+            continue;
+        };
+        let Some(view) = flight::flight_view_for_gufi_quiet(&runtime.flights, gufi, runtime.centre)
+        else {
+            continue;
+        };
+        if let Some(row) = flights.get_mut(at) {
+            row.view = Some(Box::new(view));
+            row.claimants = 1;
+            kept.push(at);
+        }
+    }
+    kept
+}
+
+/// Counts, for each manually tagged target, the frame in which an automatic join names another
+/// flight than the controller's: the tag stands (OA-TRK-455).
+fn refuse_joins_over_tags(runtime: &mut RegionalRuntime, join: &crate::plan_join::PlanJoin) {
+    let control = surveillance::surveillance_control(&runtime.surveillance);
+    if control.idle() {
+        return;
+    }
+    let mut refused = 0u32;
+    for (key, gufi) in control.tags() {
+        let Some(row) = join.row(key) else { continue };
+        let names_other = [row.by_address, row.by_code]
+            .into_iter()
+            .filter(|slot| *slot != crate::plan_join::NO_SLOT)
+            .any(|slot| flight::plan_gufi(&runtime.flights, slot).is_some_and(|g| g != gufi));
+        refused += u32::from(names_other || row.address_claims > 1);
+    }
+    for _ in 0..refused {
+        surveillance::surveillance_control_mut(&mut runtime.surveillance).note_join_refused();
+    }
+}
+
+/// Carries the coast tracks to the frame's time: ends those whose aircraft is tracked or whose
+/// flight is no longer active, and places the rest along their routes.
+fn advance_coasts(runtime: &mut RegionalRuntime, now_ns: i64) {
+    let coasts = surveillance::surveillance_control(&runtime.surveillance)
+        .coasts()
+        .to_vec();
+    if coasts.is_empty() {
+        return;
+    }
+    let tracked: Vec<u32> = coasts
+        .iter()
+        .filter(|c| {
+            c.address != 0
+                && surveillance::surveillance_track_live(&runtime.surveillance, c.address)
+        })
+        .map(|c| c.address)
+        .collect();
+    let active: Vec<u128> = coasts
+        .iter()
+        .filter(|c| {
+            flight::flight_control_facts(&runtime.flights, c.gufi, runtime.centre).is_some_and(
+                |f| matches!(f.plan_state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED),
+            )
+        })
+        .map(|c| c.gufi)
+        .collect();
+    let control = surveillance::surveillance_control_mut(&mut runtime.surveillance);
+    control.refresh_coasts(|a| tracked.contains(&a), |g| active.contains(&g));
+    let kept = control.coasts().to_vec();
+    let points: Vec<crate::track_control::CoastPoint> = kept
+        .iter()
+        .filter_map(|c| {
+            let route = route_points(runtime, c.gufi).ok()?;
+            crate::track_control::propagate(&route, c, now_ns)
+        })
+        .collect();
+    surveillance::surveillance_control_mut(&mut runtime.surveillance)
+        .set_coast_points(points.into_iter());
+}
+
+/// What the newest frame's joins and the manual tags say of a target and a flight: whether the
+/// target carries the flight or another, and the key of another live track the flight is joined
+/// to (`key` 0 asks of the flight alone). Nothing is read from a frame that has not been made.
+fn tag_facts(runtime: &RegionalRuntime, key: u32, gufi: u128) -> crate::track_control::TagFacts {
+    let Some(buffers) = runtime.frame_buffers.as_ref() else {
+        return Default::default();
+    };
+    let control = surveillance::surveillance_control(&runtime.surveillance);
+    let named = |slot: u32| flight::plan_gufi(&runtime.flights, slot);
+    let mut facts = crate::track_control::TagFacts::default();
+    if let Some(row) = buffers.join.row(key) {
+        for slot in [row.by_address, row.by_code] {
+            if slot != crate::plan_join::NO_SLOT {
+                match named(slot) {
+                    Some(g) if g == gufi => facts.target_same = true,
+                    _ => facts.target_other = true,
+                }
+            }
+        }
+        facts.target_other |= row.address_claims > 1;
+    }
+    for row in buffers.join.rows().iter().filter(|row| row.key != key) {
+        if [row.by_address, row.by_code]
+            .into_iter()
+            .any(|slot| slot != crate::plan_join::NO_SLOT && named(slot) == Some(gufi))
+            && !control.unassociated(row.key)
+        {
+            facts.elsewhere = Some(row.key);
+            break;
+        }
+    }
+    if facts.elsewhere.is_none() {
+        facts.elsewhere = control
+            .tag_key_of_flight(gufi)
+            .filter(|other| *other != key);
+    }
+    facts
+}
+
+/// The coordinates of the route of a flight's plan, from the route store, at the frame's time:
+/// why it cannot be used when it cannot.
+fn route_points(runtime: &RegionalRuntime, gufi: u128) -> Result<Vec<(i32, i32)>, &'static str> {
+    let now_ns = surveillance::surveillance_clock_ns(&runtime.surveillance).unwrap_or(0);
+    let view = flight::flight_view_for_gufi_quiet(&runtime.flights, gufi, runtime.centre)
+        .ok_or(crate::track_control::COAST_NO_PLAN)?;
+    route::coast_route_points(&runtime.routes, &view, now_ns)
+}
+
+/// Whether a flight's route can carry a coast track from `point`.
+fn coast_route(
+    runtime: &RegionalRuntime,
+    gufi: u128,
+    point: (i32, i32),
+) -> Result<(), &'static str> {
+    let points = route_points(runtime, gufi)?;
+    let probe = crate::track_control::CoastTrack {
+        gufi,
+        address: 0,
+        callsign: [0; 8],
+        lat_e7: point.0,
+        lon_e7: point.1,
+        report_ns: 0,
+        speed_kt: 1,
+        unit: 0,
+    };
+    crate::track_control::propagate(&points, &probe, 0)
+        .map(|_| ())
+        .ok_or(crate::track_control::COAST_OFF_ROUTE)
+}
+
 /// Brings the special use areas to the frame's time: a scheduled area takes the state its window
 /// gives and an INACTIVE past its time expires, each expiry on the entry chain, then the probe
 /// follows. The lines the console says of the expiries, for the frame to carry. It runs in the
@@ -4885,6 +5220,23 @@ fn execute(
         })
         .collect();
     surveillance::surveillance_set_flight_status(&mut runtime.surveillance, status);
+    // The controller's marks end with their tracks, a drop ends with its plan's change, and the
+    // aircraft inside an area or at a start point are tagged (OA-TRK-455, OA-TRK-459); the coast
+    // tracks are carried along their routes (OA-TRK-457). The join below reads the result.
+    {
+        let flights = &runtime.flights;
+        surveillance::surveillance_refresh_control(
+            &mut runtime.surveillance,
+            batch.receipt_ns,
+            &|gufi| flight::flight_plan_fingerprint(flights, gufi),
+            &|gufi| {
+                flight::flight_control_facts(flights, gufi, runtime.centre).is_some_and(|f| {
+                    matches!(f.plan_state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED)
+                })
+            },
+        );
+    }
+    advance_coasts(runtime, batch.receipt_ns);
     // The join of the plans to the tracks, by address and by assigned beacon code (OA-FLT-083),
     // made once from the flight table and the codes the tracks hold at this cutoff, before any
     // product of the frame asks whether a track has a plan.
@@ -4903,6 +5255,7 @@ fn execute(
             .join
             .compute(&runtime.flights, runtime.centre, tally);
     }
+    refuse_joins_over_tags(runtime, &buffers.join);
     buffers
         .confirm
         .begin(buffers.join.code_joins(), buffers.join.refused_picks());
@@ -4913,6 +5266,9 @@ fn execute(
         let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
+        // The controller's marks and the area tags, as they are at this frame: a copy, since the
+        // finish below borrows the session whole. Nothing is allocated while none is set.
+        let control = surveillance::surveillance_control(&runtime.surveillance).clone();
         // Whether a track has a plan, for the conflict alert's pairs of untracked aircraft
         // (OA-CA-078): any plan that claims its address, flying or not, of any centre, or a live
         // plan joined to it by its assigned beacon code (OA-FLT-083).
@@ -4921,7 +5277,7 @@ fn execute(
         let join = &buffers.join;
         let confirm = &mut buffers.confirm;
         let airports = &buffers.airports;
-        let plan_joined = |address: u32| track_has_plan(&claimed, join, address);
+        let plan_joined = |address: u32| track_has_plan(&claimed, join, &control, address);
         let flight_driver = &mut runtime.flights;
         let routes = &runtime.routes;
         let known_flights = &runtime.known_flights;
@@ -4942,24 +5298,46 @@ fn execute(
                 flight_cutoff_ms,
                 &mut views,
             );
+            // An aircraft the controller dropped, or an area file leaves untagged, has no flight
+            // anywhere: it is a track like any other without one (OA-TRK-455, OA-TRK-459). A free
+            // changes only what the scope shows (OA-TRK-458), a suspend only the data block
+            // (OA-TRK-457): the flight stays what the session reads.
+            let unassociated = control.unassociated(observed.address);
+            let result = if unassociated {
+                FlightViewResult {
+                    status: FlightViewStatus::UnknownFlight,
+                    claimants: 0,
+                    views_written: 0,
+                }
+            } else {
+                result
+            };
             // The position check of a code join (OA-FLT-084) is made for every code join, so the
             // run counts them all. Its plan is the track's only when the address names none.
-            let code_view = check_code_join(
-                confirm,
-                &CodePlans {
-                    driver: &*flight_driver,
-                    routes,
-                    airports,
-                    centre: runtime_centre,
-                    cutoff_ms: flight_cutoff_ms,
-                    known: known_flights,
-                    now_ns: flight_liveness_now_ns,
-                    drop_after_ns: track_drop_after_ns,
-                    diagnose: tally_on,
-                },
-                observed,
-            )
-            .filter(|_| result.status != FlightViewStatus::Found);
+            // The controller's tag is the association whatever the joins say; an automatic join
+            // for the target is not read (OA-TRK-455).
+            let tagged = control.tag_of(observed.address);
+            let code_view = if let Some(gufi) = tagged {
+                flight::flight_view_for_gufi_quiet(&*flight_driver, gufi, runtime_centre)
+                    .filter(|_| !unassociated)
+            } else {
+                check_code_join(
+                    confirm,
+                    &CodePlans {
+                        driver: &*flight_driver,
+                        routes,
+                        airports,
+                        centre: runtime_centre,
+                        cutoff_ms: flight_cutoff_ms,
+                        known: known_flights,
+                        now_ns: flight_liveness_now_ns,
+                        drop_after_ns: track_drop_after_ns,
+                        diagnose: tally_on,
+                    },
+                    observed,
+                )
+                .filter(|_| !unassociated && result.status != FlightViewStatus::Found)
+            };
             let by_code = code_view.is_some();
             let result = if by_code {
                 FlightViewResult {
@@ -5033,19 +5411,33 @@ fn execute(
                 });
             let view = candidate.filter(|_| identity_corroborated);
             let conformance_levels = view.map_or((None, None), |row| conformance_levels(&row));
-            let detail = traffic_detail_for_current_view(
-                observed,
-                result,
-                candidate,
-                runtime_centre,
-                identity_corroborated,
-                identity_corroborated
-                    && candidate.is_some_and(|row| {
-                        quick_looks.iter().any(|&name| {
-                            oa_display::core::ctl_tools::owner_matches(row.owner_unit, name)
-                        })
-                    }),
-            );
+            // What the scope draws of a free track is what it draws of one with no flight.
+            let flightless = control.is_freed(observed.address);
+            let detail = if flightless {
+                traffic_detail_for_current_view(
+                    observed,
+                    NO_FLIGHT_VIEW,
+                    None,
+                    runtime_centre,
+                    false,
+                    false,
+                )
+            } else {
+                traffic_detail_for_current_view(
+                    observed,
+                    result,
+                    candidate,
+                    runtime_centre,
+                    identity_corroborated,
+                    identity_corroborated
+                        && candidate.is_some_and(|row| {
+                            quick_looks.iter().any(|&name| {
+                                oa_display::core::ctl_tools::owner_matches(row.owner_unit, name)
+                            })
+                        }),
+                )
+            };
+
             let place = match view {
                 Some(found) => {
                     let mut kept = corroborated_views.borrow_mut();
@@ -5066,17 +5458,20 @@ fn execute(
             Ok(oa_display::core::traffic::TrafficBlockPolicy {
                 address: observed.address,
                 detail,
-                flight_callsign: (detail == oa_display::core::traffic::TrafficBlockDetail::Full)
+                flight_callsign: (detail == oa_display::core::traffic::TrafficBlockDetail::Full
+                    && !flightless)
                     .then(|| view.map(|row| row.callsign))
                     .flatten(),
                 // The session sets the ground state when it takes the policy.
                 ground: oa_display::core::traffic::TrafficGround::NotReported,
-                flight_plan_in_doubt: flight_plan_in_doubt(result, identity_matched)
-                    || plan_key_shared,
+                flight_plan_in_doubt: !flightless
+                    && (flight_plan_in_doubt(result, identity_matched) || plan_key_shared),
                 identity_claims: 0,
-                assigned_ft: conformance_levels.0,
-                interim_ft: conformance_levels.1,
-                owner_unit: view.and_then(|row| stated_owner(&row)),
+                assigned_ft: conformance_levels.0.filter(|_| !flightless),
+                interim_ft: conformance_levels.1.filter(|_| !flightless),
+                owner_unit: view
+                    .and_then(|row| stated_owner(&row))
+                    .filter(|_| !flightless),
             })
         };
         // The route conformance asks the same corroborated flight views the level bust alert
@@ -5327,14 +5722,25 @@ fn execute(
         return Err("test fault: controller views refused".into());
     }
     let views_mark = stage_clock::enter(Stage::ControllerViews);
-    commands::current_views_into(
+    // An aircraft the controller dropped is shown with no flight, but its selection still names
+    // the flight it was dropped from, so that a start can name it: the rows carry that flight for
+    // the view of the controller alone (OA-TRK-455).
+    let kept = retain_dropped_selection(runtime, &mut flights);
+    let built = commands::current_views_into(
         &runtime.views,
         &flights,
         &mut runtime.next_generation,
         runtime.profile.surveillance.max_tracks,
         &mut buffers.by_address,
         &mut buffers.target_views,
-    )?;
+    );
+    for at in kept {
+        if let Some(row) = flights.get_mut(at) {
+            row.view = None;
+            row.claimants = 0;
+        }
+    }
+    built?;
     std::mem::swap(&mut runtime.views, &mut buffers.target_views);
     buffers.flight_views = views;
     buffers.current = current_flight_views;
@@ -5433,6 +5839,17 @@ fn execute(
         // reserved buffer; each track is then one binary search.
         let mut claims = mci.take_claims();
         flight::controlled_addresses(&runtime.flights, runtime.centre, &mut claims);
+        // A flight the controller freed from its track, or dropped, or an area file leaves
+        // untagged, is not a controlled track's, so the intruder check reads the aircraft as one
+        // with no controlled track, which it covers (OA-TRK-458).
+        let control = surveillance::surveillance_control(&runtime.surveillance);
+        if !control.idle() {
+            claims.retain(|entry| {
+                u32::try_from(entry >> 8).map_or(true, |address| {
+                    !control.unassociated(address) && !control.is_freed(address)
+                })
+            });
+        }
         mci.evaluate_rows_with_ground(
             // The rows are there when the mode withheld them from the display as well.
             surveillance.track_product == surveillance::ProductAvailability::Available
@@ -6135,6 +6552,16 @@ pub(crate) fn regional_key_rename_evidence(runtime: &RegionalRuntime) -> Option<
     surveillance::surveillance_key_rename_evidence(&runtime.surveillance)
 }
 
+/// The keys of the tracks the radar fusion holds, in the tracker's order.
+#[cfg(test)]
+pub(crate) fn regional_radar_keys(runtime: &RegionalRuntime) -> Vec<u32> {
+    surveillance::surveillance_radar(&runtime.surveillance).map_or_else(Vec::new, |radar| {
+        oa_track_core::tracker_live_iter(radar.tracker())
+            .map(|(key, _)| key)
+            .collect()
+    })
+}
+
 /// Every key change the session applied to its per-key state (OA-REG-100), and the count the
 /// record had no room for.
 #[cfg(test)]
@@ -6466,6 +6893,7 @@ pub fn regional_plan_joined(runtime: &RegionalRuntime, key: u32) -> bool {
         .frame_buffers
         .as_ref()
         .is_some_and(|buffers| buffers.join.joined(key))
+        || surveillance::surveillance_control(&runtime.surveillance).has_tag(key)
 }
 
 /// What the join of plans to tracks found at the newest cutoff, `None` before the first frame.

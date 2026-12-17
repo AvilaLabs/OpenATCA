@@ -454,3 +454,123 @@ fn the_runtimes_fusion_drill_sets_the_fusions_rate() {
 fn radar_drill(runtime: &RegionalRuntime) -> Option<u32> {
     crate::runtime::regional_radar_drill(runtime)
 }
+
+/// Twenty seconds of the key-change aircraft seen by the two radars alone (no ADS-B), with a
+/// flight with no address and no assigned code, UAL12, active from the first second. After the
+/// frame of `tag_after` s the controller tags the radar track with the flight. Returns, per
+/// second after the first radar track is held, whether the plan join reaches the track (the
+/// predicate conflict alert reads), and the track's key.
+fn radar_only_run(tag_after: i64) -> (Vec<bool>, u32, Result<(), String>) {
+    use crate::runtime::{regional_offer_radar, regional_plan_joined, regional_step};
+    use crate::track_control::{TrackCommand, TrackOp};
+    let sites = two_sites();
+    let mut runtime = radar_runtime_two_sites();
+    let dir = std::env::temp_dir().join(format!("oa-radar-tag-{}-{tag_after}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    crate::runtime::regional_set_entry_audit(
+        &mut runtime,
+        crate::alert_control::AlertControlAudit {
+            audit_log: dir.join("entry-audit.log"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: crate::entry_audit::local_unit_registry().unwrap(),
+        },
+    );
+    let (mut joined, mut key, mut entry) = (Vec::new(), 0u32, Ok(()));
+    for input in key_change_inputs(&sites, 999, 0o1234)
+        .into_iter()
+        .take_while(
+            |input| !matches!(input, LogInput::Step { batch, .. } if batch.receipt_ns > 20 * S),
+        )
+    {
+        match input {
+            LogInput::Radar(rows) => regional_offer_radar(&mut runtime, &rows).unwrap(),
+            LogInput::Step { mut batch, .. } => {
+                let second = batch.receipt_ns / S;
+                if second == 1 {
+                    for (n, body) in [
+                        "FLIGHT\tPLAN\tPLAN00000001\t2",
+                        "FLIGHT\tIDENTITY_PARTIAL\tUAL12\t-\t-",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let line = format!(
+                            "v1\t{t}\t{t}\t{}\tFLIGHT\t{:032X}\t000000\tZAU1\t{body}",
+                            n + 1,
+                            1u128,
+                            t = batch.receipt_ns
+                        );
+                        batch.events.push(crate::parse_event_line(&line).unwrap());
+                    }
+                }
+                let frame = regional_step(&mut runtime, &batch).unwrap();
+                let _ = frame;
+                if let Some(live) = crate::runtime::regional_radar_keys(&runtime)
+                    .first()
+                    .copied()
+                {
+                    key = live;
+                    joined.push(regional_plan_joined(&runtime, key));
+                }
+                if second == tag_after && key != 0 {
+                    entry = crate::runtime::regional_track_entry(
+                        &mut runtime,
+                        &TrackCommand {
+                            principal: 1,
+                            time_ns: batch.receipt_ns + 1,
+                            op: TrackOp::Tag {
+                                callsign: *b"UAL12\0\0\0",
+                                key,
+                            },
+                            address: key,
+                            gufi: 0,
+                        },
+                    )
+                    .map(|_| ())
+                    .map_err(|refusal| refusal.reason);
+                    // The flight is not moved to another target: the refusal names this one.
+                    let again = crate::runtime::regional_track_entry(
+                        &mut runtime,
+                        &TrackCommand {
+                            principal: 1,
+                            time_ns: batch.receipt_ns + 2,
+                            op: TrackOp::Tag {
+                                callsign: *b"UAL12\0\0\0",
+                                key: key + 1,
+                            },
+                            address: key + 1,
+                            gufi: 0,
+                        },
+                    )
+                    .unwrap_err();
+                    assert_eq!(
+                        again.reason,
+                        format!("{} {key:08X}", crate::track_control::TAG_ELSEWHERE)
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    (joined, key, entry)
+}
+
+// A radar-only track under radar fusion has no plan join: no address names it and no code is
+// assigned. The conflict alert's plan predicate reads false before the controller tags it with
+// the flight and true after, and the tag is the only thing that changed (OA-TRK-455).
+// REQ: OA-TRK-455
+#[test]
+fn a_tag_gives_a_radar_only_track_its_flight_and_the_conflict_alert_reads_the_plan_after_it() {
+    let (untagged, key, none) = radar_only_run(0);
+    assert!(key >= oa_track_core::RADAR_KEY_BASE, "{key:#x}");
+    assert_eq!(none, Ok(()));
+    assert!(untagged.len() > 5 && untagged.iter().all(|joined| !joined));
+    let (tagged, same, entry) = radar_only_run(12);
+    assert_eq!(key, same);
+    assert_eq!(entry, Ok(()), "{entry:?}");
+    // The track is held from the 11th second; the tag is entered after the 12th frame.
+    assert_eq!(tagged.len(), untagged.len());
+    assert!(tagged[..2].iter().all(|joined| !joined), "{tagged:?}");
+    assert!(tagged[2..].iter().all(|joined| *joined), "{tagged:?}");
+}
