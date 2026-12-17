@@ -167,3 +167,107 @@ fn the_name_test_finds_whole_words_only() {
     assert!(!has_word("oa-track-core", "oa-track"));
     assert!(!has_word("my_oa_track", "oa_track"));
 }
+
+// Derivation: the SPARK crate (`dissimilar/spark`) is held to the same rule as the Rust thread: its
+// Alire manifest depends on the compiler, the prover and the builder only; it has no Cargo manifest and
+// no Rust file; an Ada unit's context clauses name its own units, Ada.*, Interfaces and System only; no
+// non-comment line of it names a crate of the main workspace; and nothing of the Rust thread names it.
+// REQ: OA-DIS-033
+#[test]
+fn the_spark_crate_depends_on_nothing_else() {
+    let spark = root().join("dissimilar").join("spark");
+    let mut files = Vec::new();
+    walk(&spark, &mut files);
+    files.retain(|f| {
+        !f.strip_prefix(&spark).unwrap().components().any(|c| {
+            ["obj", "bin", "alire", "config"].contains(&c.as_os_str().to_string_lossy().as_ref())
+        })
+    });
+    let own: Vec<String> = files
+        .iter()
+        .filter(|f| matches!(f.extension().and_then(|e| e.to_str()), Some("ads" | "adb")))
+        .map(|f| f.file_stem().unwrap().to_string_lossy().to_lowercase())
+        .collect();
+    assert!(own.len() >= 10, "found {} Ada units", own.len());
+    let crates = main_crates();
+    let mut bad = Vec::new();
+    for f in &files {
+        let ext = f
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let name = f.file_name().unwrap().to_string_lossy().to_string();
+        if ext == "rs" || name == "Cargo.toml" {
+            bad.push(format!("{}: Rust in the SPARK crate", f.display()));
+        }
+        if !["ads", "adb", "gpr", "toml"].contains(&ext.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(f).unwrap();
+        let mut section = String::new();
+        let mut context = true;
+        for (n, raw) in text.lines().enumerate() {
+            let line = if ext == "toml" {
+                raw.split('#').next().unwrap()
+            } else {
+                raw
+            };
+            let s = line.trim();
+            if ext != "toml" && s.starts_with("--") {
+                continue;
+            }
+            let at = format!("{}:{}", f.display(), n + 1);
+            for c in &crates {
+                if has_word(s, c) || has_word(s, &c.replace('-', "_")) {
+                    bad.push(format!("{at}: names {c}"));
+                }
+            }
+            if ext == "toml" {
+                if s.starts_with('[') {
+                    section = s.trim_matches(|c| c == '[' || c == ']').to_string();
+                } else if section == "depends-on" && s.contains('=') {
+                    let dep = s.split('=').next().unwrap().trim();
+                    if !["gnat_native", "gnatprove", "gprbuild"].contains(&dep) {
+                        bad.push(format!("{at}: dependency {dep}"));
+                    }
+                }
+            } else if ext != "gpr" {
+                let lower = s.to_lowercase();
+                if ["package", "procedure", "function", "generic"]
+                    .iter()
+                    .any(|k| lower.starts_with(k))
+                {
+                    context = false;
+                }
+                if context {
+                    if let Some(rest) = lower.strip_prefix("with ") {
+                        let head: String = rest
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        if !["ada", "interfaces", "system"].contains(&head.as_str())
+                            && !own.contains(&head)
+                        {
+                            bad.push(format!("{at}: with of {head}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The Rust thread does not name the SPARK crate.
+    let mut rust = Vec::new();
+    walk(&root().join("dissimilar").join("dis-thread"), &mut rust);
+    for f in &rust {
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        if ext == "rs" || ext == "toml" {
+            for (n, line) in std::fs::read_to_string(f).unwrap().lines().enumerate() {
+                let s = line.trim();
+                if !s.starts_with("//") && (s.contains("dis_spark") || s.contains("dis-spark")) {
+                    bad.push(format!("{}:{}: names the SPARK crate", f.display(), n + 1));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

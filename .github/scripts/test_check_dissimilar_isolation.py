@@ -45,6 +45,34 @@ class Isolation(unittest.TestCase):
             lib.write_text(text)
             self.assertTrue(any(why in b for b in c.check()), text)
 
+    # Derivation: the SPARK crate is held to the same rule: an Alire manifest with the compiler, prover
+    # and builder only, Ada units that `with` their own units and the standard ones, and nothing of the
+    # Rust thread naming it; a library dependency, an outside `with`, a Rust file, a main crate's name
+    # in code and a Rust thread naming the crate are each found.
+    # REQ: OA-DIS-033
+    def test_spark_crate_is_isolated(self):
+        spark = self.root / "dissimilar" / "spark"
+        (spark / "src").mkdir(parents=True)
+        manifest = spark / "alire.toml"
+        manifest.write_text('name = "dis_spark"\n\n[[depends-on]]\ngnat_native = "=16.1.0"\ngprbuild = "=26.0.1"\n')
+        unit = spark / "src" / "dis_a.ads"
+        unit.write_text("--  oa-track in a comment\nwith Dis_B;\nwith Interfaces;\nwith Ada.Text_IO;\npackage Dis_A is\nend Dis_A;\n")
+        (spark / "src" / "dis_b.ads").write_text("package Dis_B is\nend Dis_B;\n")
+        self.assertEqual(c.check(), [])
+        manifest.write_text('name = "dis_spark"\n\n[[depends-on]]\naunit = "*"\n')
+        self.assertTrue(any("a dependency other than" in b for b in c.check()))
+        manifest.write_text('name = "dis_spark"\n')
+        unit.write_text("with GNAT.Sockets;\npackage Dis_A is\nend Dis_A;\n")
+        self.assertTrue(any("with of GNAT.Sockets" in b for b in c.check()))
+        unit.write_text("package Dis_A is\n   X : Integer := oa_track;\nend Dis_A;\n")
+        self.assertTrue(any("names a crate" in b for b in c.check()))
+        unit.write_text("package Dis_A is\nend Dis_A;\n")
+        (spark / "src" / "x.rs").write_text("fn main() {}\n")
+        self.assertTrue(any("Rust file" in b for b in c.check()))
+        (spark / "src" / "x.rs").unlink()
+        (self.root / "dissimilar" / "dis-thread" / "src" / "lib.rs").write_text("fn f() { dis_spark::x(); }\n")
+        self.assertTrue(any("names the SPARK crate" in b for b in c.check()))
+
 
 if __name__ == "__main__":
     unittest.main()

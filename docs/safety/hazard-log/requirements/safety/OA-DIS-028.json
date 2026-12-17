@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-028",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: In the SPARK thread a pair of two aircraft on code 1200 raises no alert, a code counting for 36 s after its report, the edge inclusive (OA-DIS-021); the contracts of `Dis_Rules` state it."
+}

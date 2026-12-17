@@ -888,6 +888,9 @@ This check is a library. No product binary runs it yet, and it has been run only
 - **OA-TRC-104** For Python source, `oa-trace` discovers only `test_*.py` modules and links a `# REQ:` tag directly above a
   Python `def test_*` as a test (not a proof), and reports malformed IDs and tags attached to non-test
   definitions.
+- **OA-TRC-105** For Ada source (`.ads`, `.adb`), `oa-trace` links a `-- REQ:` tag directly above a package,
+  procedure or function (comments, blank lines and `with`, `use` and `pragma` lines may sit between) as a
+  test, not a proof, and reports malformed IDs and tags attached to anything else.
 - **OA-TRC-200** `cargo run -p oa-trace` reads the class of every workspace member and passes a workspace
   whose crates are all classified and whose core code is clean (RULESET B7 to B9). Core code excludes
   top-level `src/bin/`, `src/main.rs` and test-only items.

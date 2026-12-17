@@ -75,7 +75,60 @@ main one is not asked about. Minima are 5 NM and 1,000 ft en route, strictly les
 same paragraph the main alert cites); the 3 NM terminal minimum is not applied, because the thread has no
 terminal-area adaptation. Both are engineering values, not operational minima.
 
-### Later increment: Ada/SPARK on ARM64
+### Stage 2: the SPARK backup (built, in this repository)
+
+A third implementation, in Ada/SPARK, is built in `dissimilar/spark/` (`dissimilar/spark/README.md`) as a
+backup of the Rust thread. It was written from `SPEC.md`, `FORMAT.md`, the frozen vectors and the
+requirement text, not from the Rust thread's source or tests, and it writes the same `DIS2` stream, so the
+comparator and the drill take it unchanged. The ambiguities of the spec and the reading it took of each
+are in `dissimilar/spark/SPEC-NOTES.md` (OA-DIS-024 to OA-DIS-033).
+
+| | Rust thread | SPARK thread |
+|---|---|---|
+| language, compiler | Rust 1.89, rustc | Ada 2022 subset (SPARK), FSF GNAT 16.1.0 through Alire 2.1.1 |
+| arithmetic | integers, no float | integers only, ranges in the types |
+| tables | fixed size, refusals counted | fixed size, refusals counted, proved free of run-time error |
+| assurance | unit tests and the vectors | the same vectors and unit tests, plus 971 proved checks, none unproved (Silver) |
+| contracts proved (Gold) | none | conflict test = the strict minima predicate; shown 3 s exclusive and held 120 s inclusive; code 1200 for 36 s |
+| outside the proof | all of it, as ordinary Rust | the body of `Dis_IO` (system calls) and the main subprogram |
+
+Measured on the same recorded hour (10 Dec 2026, 15:00 to 16:00 UTC, ZJX), at the session's 1,300 m and
+300 ft, with the same comparator (`dis-compare` for each against the session, `dis-compare-streams` for
+the two threads against each other):
+
+| pair | track agreement | pair-seconds | pair agreement |
+|---|---|---|---|
+| SPARK against the session | 97.65 % | session 99,392, SPARK 57,189, both 21,429 | 15.86 % |
+| Rust against the session | 97.65 % | session 99,392, Rust 57,110, both 21,427 | 15.86 % |
+| SPARK against Rust | 100.00 % | both 57,002, Rust only 108, SPARK only 187 | 99.49 % |
+
+The threads agree with each other far more than either does with the session. That says the two
+implementations read the spec the same way where it is explicit; it does not say either is right, and
+the choices the spec leaves open (the challenger rule, the derived-velocity interval, the quality
+tables) were made by the same team in both. The remaining 0.5 % are borderline segments (a first
+conflict one 2 s segment apart on about 47 alerts) and one aircraft whose reports alternate between two
+places 100 km apart.
+
+The kill drill was run once with the SPARK thread as the backup (`dis-drill --scenario kill
+--inject-update 600 --thread-bin dissimilar/spark/bin/dis_spark --thread-arg --min-h-m --thread-arg 1300
+--thread-arg --min-v-ft --thread-arg 300`, the session binary of stage 1): detection 3,012 ms, no input gap
+in 3,600 cycles, longest wall time between two writes 103 ms, 6 pairs open at the mark against the
+session's 19 (the Rust thread: 9). The count of open pairs at the mark is the part of the takeover
+that is not the same on every run: it depends on which pairs happen to be in conflict at that input
+second.
+
+CI (`dissimilar-spark` in `.github/workflows/ci.yml`) installs the pinned Alire, builds, proves with
+`gnatprove` (any unproved or justified check fails the job), runs the Ada unit tests and the 28 vectors on
+x86-64 and arm64, and compares the SHA-256 of the records of the vectors across the two. It was not run on
+GitHub at the time of writing; the arm64 leg in particular has not run anywhere.
+
+**Recorded hole: worst-case execution time on ARM64 with ECC memory.** Not measured and not attempted
+here. The SPARK thread ran the real hour on the development laptop (x86-64) in about 14 s, 3,600 cycles; the
+arm64 CI runner reports a wall time for the vectors, which is not a worst-case time and not the
+evaluation hardware. The frozen deadline of the evaluation platform stays open until a worst-case time is
+measured on that hardware.
+
+### Later increment: Ada/SPARK on ARM64 (the platform and the separate repository)
 
 Use an ARMv8-A, AArch64 Linux server with ECC memory and hardware watchdog for the first alternate
 evaluation. This gives a different processor architecture from the x86-64 primary evaluation
@@ -246,7 +299,7 @@ does not itself authorize a transfer.
 - **Independent surveillance feed.** The sensor fan-out, alternate feed, source timing, and failure
   isolation available at the intended facility are unknown. Next step: document the actual network,
   gateway, time, power, and facility dependency graph before selecting hardware.
-- **Selected evaluation platform (later increment).** The baseline is FSF GNAT and FSF SPARK via Alire on ARM64 Linux;
+- **Selected evaluation platform (later increment).** The SPARK thread is built and proved (stage 2 above), but its worst-case time on the ARM64 server with ECC memory is a hole: not measured. The baseline is FSF GNAT and FSF SPARK via Alire on ARM64 Linux;
   the exact board, distribution, runtime profile, compiler and SPARK releases, dependency/index
   revisions, compiler options, safety evidence, and execution performance remain open. GNAT Pro
   is an optional supported alternative. Next step: freeze and reproduce the selected open toolchain

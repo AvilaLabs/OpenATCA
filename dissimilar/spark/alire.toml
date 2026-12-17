@@ -1,0 +1,21 @@
+name = "dis_spark"
+description = "SPARK backup of the OpenATCA dissimilar thread (from the same spec)"
+version = "0.1.0"
+
+authors = ["Connor Avila"]
+maintainers = ["Connor Avila <Connoravila@gmail.com>"]
+maintainers-logins = []
+licenses = "Apache-2.0"
+website = "https://github.com/AvilaLabs/OpenATCA"
+tags = ["spark", "air-traffic"]
+
+executables = ["dis_spark"]
+
+[configuration]
+disabled = true
+
+# An outside compiler and prover only: no Ada library is used beyond the compiler's own runtime.
+[[depends-on]]
+gnat_native = "=16.1.0"
+gnatprove = "=16.1.0"
+gprbuild = "=26.0.1"

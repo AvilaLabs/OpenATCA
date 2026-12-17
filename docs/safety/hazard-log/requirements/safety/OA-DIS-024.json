@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIS-024",
+  "function": "surveillance_tracking_and_conflict_alert_common_mode",
+  "hazard_id": "HZ-DISSIMILAR-001",
+  "rationale": "Engineering safety candidate: this register clause constrains the second, simple tracker and conflict alert; its failure can contribute to the stated hazard. Register clause: The SPARK thread (`dissimilar/spark`, Ada, written from the spec, the format notes, the vectors and the requirements, not from the Rust thread) reads the same input, keeps the same tracks and alerts in integer arithmetic only (positions in 1e-7 degree, velocities in mm/s, altitudes in thousandths of a foot, times in ms), with every table of fixed size and a counted refusal when one is full, and writes the DIS2 stream that the comparator and the drill accept unchanged. Its minima come from `--min-h-m` and `--min-v-ft` on the same terms as OA-DIS-023."
+}

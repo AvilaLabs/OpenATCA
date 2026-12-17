@@ -1,0 +1,18 @@
+--  The unit tests of the SPARK thread: one program that runs them all and exits 1 when one fails.
+--  Build and run with `alr build -- -P dis_tests.gpr` is not used; see README.md.
+project Dis_Tests is
+   for Source_Dirs use ("src", "tests");
+   for Object_Dir use "obj/tests";
+   for Exec_Dir use "bin";
+   for Main use ("dis_tests.adb");
+   for Create_Missing_Dirs use "True";
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O1", "-gnat2022", "-gnatwa", "-gnatwJ", "-gnato", "-gnata", "-fstack-check");
+   end Compiler;
+
+   package Binder is
+      for Switches ("Ada") use ("-Es");
+   end Binder;
+end Dis_Tests;

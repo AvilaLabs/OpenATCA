@@ -21,7 +21,17 @@
     "OA-DIS-012",
     "OA-DIS-021",
     "OA-DIS-022",
-    "OA-DIS-023"
+    "OA-DIS-023",
+    "OA-DIS-024",
+    "OA-DIS-025",
+    "OA-DIS-026",
+    "OA-DIS-027",
+    "OA-DIS-028",
+    "OA-DIS-029",
+    "OA-DIS-030",
+    "OA-DIS-031",
+    "OA-DIS-032",
+    "OA-DIS-033"
   ],
   "source_refs": [
     {
@@ -30,7 +40,7 @@
     },
     {
       "document": "docs/requirements/dissimilar.md",
-      "locator": "OA-DIS-001 through OA-DIS-012, OA-DIS-021 through OA-DIS-023"
+      "locator": "OA-DIS-001 through OA-DIS-012, OA-DIS-021 through OA-DIS-033"
     }
   ],
   "verification_refs": [
@@ -318,6 +328,151 @@
       "requirement_id": "OA-DIS-023",
       "file": "dissimilar/dis-thread/tests/process.rs",
       "test_name": "the_minima_of_a_run_are_stated_in_its_second_line"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Trig_Table"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Degree_Lengths"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Track_Life"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Gate_And_Challenger"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Table_Capacity"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Alert_Order_And_Cells"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Clock_And_Cycles"
+    },
+    {
+      "requirement_id": "OA-DIS-024",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Block_Format"
+    },
+    {
+      "requirement_id": "OA-DIS-025",
+      "file": ".github/scripts/test_check_spark_proof.py",
+      "test_name": "test_clean_table_passes"
+    },
+    {
+      "requirement_id": "OA-DIS-025",
+      "file": ".github/scripts/test_check_spark_proof.py",
+      "test_name": "test_unproved_and_justified_fail"
+    },
+    {
+      "requirement_id": "OA-DIS-025",
+      "file": ".github/scripts/test_check_spark_proof.py",
+      "test_name": "test_missing_total_and_small_runs_fail"
+    },
+    {
+      "requirement_id": "OA-DIS-026",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Minima_Are_Strict"
+    },
+    {
+      "requirement_id": "OA-DIS-026",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Segments_And_Intervals"
+    },
+    {
+      "requirement_id": "OA-DIS-026",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Horizon_Box_Is_Sound"
+    },
+    {
+      "requirement_id": "OA-DIS-027",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Shown_And_Held"
+    },
+    {
+      "requirement_id": "OA-DIS-027",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Alert_Opens_Holds_And_Closes"
+    },
+    {
+      "requirement_id": "OA-DIS-028",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Code_1200"
+    },
+    {
+      "requirement_id": "OA-DIS-028",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Alert_Skips_Two_On_1200"
+    },
+    {
+      "requirement_id": "OA-DIS-028",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_1200_Alert_Is_Not_Extended"
+    },
+    {
+      "requirement_id": "OA-DIS-029",
+      "file": "dissimilar/spark/tests/test_vectors.py",
+      "test_name": "test_a_clear_vector_with_an_alert_fails_and_a_positive_one_needs_its_pair"
+    },
+    {
+      "requirement_id": "OA-DIS-030",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Crc"
+    },
+    {
+      "requirement_id": "OA-DIS-030",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Reader_Resynchronises"
+    },
+    {
+      "requirement_id": "OA-DIS-030",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Payload_Classes"
+    },
+    {
+      "requirement_id": "OA-DIS-030",
+      "file": "dissimilar/spark/tests/dis_tests.adb",
+      "test_name": "Test_Record_Reading"
+    },
+    {
+      "requirement_id": "OA-DIS-031",
+      "file": ".github/scripts/test_dissimilar_spark_records.py",
+      "test_name": "test_the_records_hold_no_wall_clock_value"
+    },
+    {
+      "requirement_id": "OA-DIS-031",
+      "file": ".github/scripts/test_dissimilar_spark_records.py",
+      "test_name": "test_a_changed_record_changes_the_digest"
+    },
+    {
+      "requirement_id": "OA-DIS-032",
+      "file": "tools/oa-dis-compare/src/stream_pair.rs",
+      "test_name": "a_cycle_reads_as_a_session_update"
+    },
+    {
+      "requirement_id": "OA-DIS-033",
+      "file": "tools/oa-dis-compare/tests/isolation.rs",
+      "test_name": "the_spark_crate_depends_on_nothing_else"
+    },
+    {
+      "requirement_id": "OA-DIS-033",
+      "file": ".github/scripts/test_check_dissimilar_isolation.py",
+      "test_name": "test_spark_crate_is_isolated"
     }
   ],
   "proof_refs": []

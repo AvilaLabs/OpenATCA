@@ -67,6 +67,46 @@ certified or independently developed system.
   without them the minima are 5 NM and 1,000 ft. The second line of the stream states the minima and the
   look-ahead of the run.
 
+### The SPARK backup (dissimilar/spark, stage 2)
+
+- **OA-DIS-024** The SPARK thread (`dissimilar/spark`, Ada, written from the spec, the format notes, the
+  vectors and the requirements, not from the Rust thread) reads the same input, keeps the same tracks
+  and alerts in integer arithmetic only (positions in 1e-7 degree, velocities in mm/s, altitudes in
+  thousandths of a foot, times in ms), with every table of fixed size and a counted refusal when one is
+  full, and writes the DIS2 stream that the comparator and the drill accept unchanged. Its minima come
+  from `--min-h-m` and `--min-v-ft` on the same terms as OA-DIS-023.
+- **OA-DIS-025** The SPARK thread is proved at SPARK Silver: `gnatprove` reports no unproved check (no
+  possible run-time error, no unproved contract, no flow fault) in any unit but the two named below, and
+  the CI job fails on one. The only code outside SPARK is the body of `Dis_IO` (the operating system's
+  read, write, poll and clock calls) and the main subprogram.
+- **OA-DIS-026** The test of whether two aircraft are in conflict is, in the SPARK thread's contracts, the
+  strict minima predicate: a pair is in conflict in a 2 s segment when some point of the segment's
+  position interval lies strictly inside the horizontal minimum and, when both altitudes are known,
+  strictly inside the vertical minimum; exactly the minimum is not a loss (OA-DIS-009, OA-DIS-023). The
+  contracts state it as `Test_Pair`'s postcondition and prove the intervals' nearest point is exact.
+- **OA-DIS-027** In the SPARK thread an alert is shown while its pair is in conflict and for 3 s after
+  the last cycle in which it was, the 3 s exclusive, and held for 120 s after that, the 120 s inclusive
+  (OA-DIS-022); the contracts of `Dis_Rules` state it and the lemmas relating shown to held are proved.
+- **OA-DIS-028** In the SPARK thread a pair of two aircraft on code 1200 raises no alert, a code counting
+  for 36 s after its report, the edge inclusive (OA-DIS-021); the contracts of `Dis_Rules` state it.
+- **OA-DIS-029** The SPARK thread passes all 28 frozen synthetic vectors of OA-DIS-012 (14 positive, 14
+  control), checked by `dissimilar/spark/tests/test_vectors.py` and in CI on both architectures.
+- **OA-DIS-030** The SPARK thread's reader takes OAF1 frames and ADS payloads on the terms of OA-DIS-001
+  and OA-DIS-002 with a parser of its own: a bad magic, kind, reserved field, length or CRC is never
+  passed on and the bytes skipped are counted, and a payload of another kind or length is counted and
+  not read.
+- **OA-DIS-031** The SPARK thread's records of the frozen vectors, with the wall-clock fields removed, are
+  byte-for-byte the same on x86-64 and on arm64, compared in CI by digest. Timing on arm64 (the
+  worst case on error-correcting hardware) is a recorded hole in docs/design/DISSIMILAR_THREAD.md, not a
+  claim.
+- **OA-DIS-032** The comparator reads two simple-thread streams against each other
+  (`dis-compare-streams`), and the drill runs any thread binary with its own arguments
+  (`--thread-bin`, `--thread-arg`), so the SPARK thread is compared with the session and with the Rust
+  thread by the same tools.
+- **OA-DIS-033** Nothing under `dissimilar/spark/` depends on a crate of the main workspace, on the Rust
+  thread or on an Ada library beyond the compiler's runtime, and nothing under `dissimilar/dis-thread/`
+  depends on the SPARK crate; the Alire toolchain is pinned by version and by lock file.
+
 ### Comparison and takeover drill (tools/oa-dis-compare)
 
 - **OA-DIS-013** The comparator reads the simple thread's stream as it grows: a partial line waits, a

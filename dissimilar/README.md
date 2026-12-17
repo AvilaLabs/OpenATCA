@@ -94,6 +94,13 @@ later in input time.
   not: 36,600 of them with the pair more than 1,000 ft apart (the session bounds an unknown vertical
   rate widely, OA-CA-064), 28,100 with an aircraft the thread holds no track for, and 13,200 other, not explained by a requirement.
 
+## The SPARK backup
+
+`spark/` holds a third implementation in Ada/SPARK, written from the spec and not from this thread's source,
+that writes the same `DIS2` stream. It has its own README, its own spec notes and its own CI job, and nothing
+in this Cargo workspace depends on it. Real-hour agreement and the kill drill are in
+`docs/design/DISSIMILAR_THREAD.md`.
+
 ## Build and test
 
 ```

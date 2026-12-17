@@ -9,3 +9,4 @@ pub mod drill;
 pub mod live;
 pub mod main_tail;
 pub mod simple_tail;
+pub mod stream_pair;

@@ -5,7 +5,8 @@
 //! `REQUIREMENTS.md` is the index and holds none. `docs/requirements/RETIRED.txt` lists IDs that are
 //! never reused. Rust tests carry a
 //! `// REQ: ID[, ID...]` line above the test; Python tests in `test_*.py` modules carry
-//! `# REQ: ID[, ID...]` directly above `def test_*`. A Kani proof harness carries its Rust tag the same
+//! `# REQ: ID[, ID...]` directly above `def test_*`; Ada sources (`.ads`, `.adb`) carry `-- REQ: ID[, ID...]`
+//! above a package, procedure or function (see `parse_ada_tags`). A Kani proof harness carries its Rust tag the same
 //! way and counts as a proof, reported apart from tests.
 //!
 //! A Rust tag attaches to the next code item: comments, blank lines and further attributes
@@ -497,6 +498,88 @@ fn parse_python_tags(file: &str, text: &str, errors: &mut Vec<TagError>) -> Vec<
     tags
 }
 
+/// Extract the tags of an Ada source file (`.ads`, `.adb`): a `-- REQ: ID[, ID...]` comment that
+/// sits above a `package`, `procedure` or `function`, with only comments, blank lines and
+/// `with`/`use`/`pragma` lines between. A tag on a package or subprogram of a SPARK unit says the
+/// unit's contracts carry the requirement and the CI proof step discharges them; a tag on a
+/// `Test_*` procedure of a test program says the test shows it. Both count as covered here, as the
+/// Ada test program and the proof run in the same CI job.
+fn parse_ada_tags(file: &str, text: &str, errors: &mut Vec<TagError>) -> Vec<Tag> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut tags = Vec::new();
+    for (i, raw) in lines.iter().enumerate() {
+        let Some(list) = raw
+            .trim()
+            .strip_prefix("--")
+            .and_then(|rest| rest.trim_start().strip_prefix("REQ:"))
+        else {
+            continue;
+        };
+        let line = i + 1;
+        let mut bad = false;
+        let mut ids = Vec::new();
+        for tok in list.split(',') {
+            let tok = tok.trim();
+            if is_valid_id(tok) {
+                ids.push(tok.to_string());
+            } else {
+                bad = true;
+                errors.push(TagError {
+                    file: file.to_string(),
+                    line,
+                    message: format!("malformed requirement ID {tok:?}"),
+                });
+            }
+        }
+        let name = lines
+            .iter()
+            .skip(i + 1)
+            .map(|l| l.trim())
+            .find(|l| {
+                !l.is_empty()
+                    && !l.starts_with("--")
+                    && !l.starts_with("with ")
+                    && !l.starts_with("use ")
+                    && !l.starts_with("pragma ")
+            })
+            .and_then(ada_unit_name);
+        if name.is_none() {
+            bad = true;
+            errors.push(TagError {
+                file: file.to_string(),
+                line,
+                message: "tag is not directly followed by a package, procedure or function"
+                    .to_string(),
+            });
+        }
+        if !bad {
+            if let Some(test_name) = name {
+                tags.push(Tag {
+                    line,
+                    ids,
+                    test_name,
+                    proof: false,
+                    never_run: None,
+                    data_run: false,
+                });
+            }
+        }
+    }
+    tags
+}
+
+/// The name declared by an Ada `package`, `procedure` or `function` line, if it is one.
+fn ada_unit_name(line: &str) -> Option<String> {
+    let rest = ["package body ", "package ", "procedure ", "function "]
+        .iter()
+        .find_map(|kw| line.strip_prefix(kw))?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 fn python_test_name(line: &str) -> Option<String> {
     let rest = line.strip_prefix("def ")?;
     let name = rest.split_once('(')?.0;
@@ -529,7 +612,9 @@ fn collect_test_sources(dir: &Path, out: &mut Vec<PathBuf>, io: &mut Vec<String>
             }
             collect_test_sources(&path, out, io);
         } else if ft.is_file()
-            && (path.extension().is_some_and(|e| e == "rs")
+            && (path
+                .extension()
+                .is_some_and(|e| e == "rs" || e == "ads" || e == "adb")
                 || (path.extension().is_some_and(|e| e == "py")
                     && path
                         .file_name()
@@ -579,6 +664,11 @@ pub fn analyze_with_registry(root: &Path, registry: Result<ProofRegistry, String
         };
         let tags = if path.extension().is_some_and(|ext| ext == "py") {
             parse_python_tags(&rel, &text, &mut rep.malformed)
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "ads" || ext == "adb")
+        {
+            parse_ada_tags(&rel, &text, &mut rep.malformed)
         } else {
             parse_tags(&rel, &text, &mut rep.malformed)
         };
@@ -1357,6 +1447,41 @@ mod tests {
         assert_eq!(report.malformed.len(), 3, "{:?}", report.malformed);
         assert_eq!(report.untested, vec!["OA-AAA-001", "OA-AAA-002"]);
         assert!(report.covered.is_empty());
+    }
+
+    // REQ: OA-TRC-105
+    #[test]
+    fn ada_tags_link_packages_and_test_procedures() {
+        let t = Tmp::new();
+        t.register("- **OA-AAA-001** one\n- **OA-AAA-002** two\n");
+        t.write(
+            "unit/src/u.ads",
+            "--  A unit.\n--\n--  REQ: OA-AAA-001\n\nwith Dis_Types; use Dis_Types;\n\npackage U\n  with SPARK_Mode\nis\nend U;\n",
+        );
+        t.write(
+            "unit/tests/t.adb",
+            "procedure T is\n   -- REQ: OA-AAA-002\n   procedure Test_One is\n   begin\n      null;\n   end Test_One;\nbegin\n   null;\nend T;\n",
+        );
+        let report = fixture_report(&t.0);
+        assert!(report.malformed.is_empty(), "{:?}", report.malformed);
+        assert_eq!(report.covered["OA-AAA-001"][0].name, "U");
+        assert_eq!(report.covered["OA-AAA-001"][0].file, "unit/src/u.ads");
+        assert_eq!(report.covered["OA-AAA-002"][0].name, "Test_One");
+        assert!(report.untested.is_empty());
+    }
+
+    // REQ: OA-TRC-105
+    #[test]
+    fn ada_tags_reject_bad_ids_and_tags_on_nothing() {
+        let t = Tmp::new();
+        t.register("- **OA-AAA-001** one\n");
+        t.write(
+            "unit/src/bad.adb",
+            "--  REQ: BAD-ID\npackage body B is\nend B;\n\n--  REQ: OA-AAA-001\nx : Integer := 0;\n",
+        );
+        let report = fixture_report(&t.0);
+        assert_eq!(report.malformed.len(), 2, "{:?}", report.malformed);
+        assert_eq!(report.untested, vec!["OA-AAA-001"]);
     }
 
     // REQ: OA-TRC-101
