@@ -33,11 +33,13 @@ FIGURES = [
     "drift / address shown, the reports carry a callsign",
 ]
 # Leader lines through another block's box for each leader line drawn, on the recorded 17 November
-# 2026 hour with the block placement of OA-DSP-149: 0.8719, the rate when the total of 186,844 lines
-# was set (it was 244,730 lines before the placement). The total grew only because alerted aircraft
-# now draw full blocks; the rate fell from 0.872 to 0.869. A rise above the rate fails the job. It is
-# compared as integers, crossings * 10,000 against drawn lines * 8,719, so no rounding decides it.
-LEADER_RATE_PER_10000 = 8719
+# 2026 hour with the block placement of OA-DSP-149. It was 0.8719 on the 962 x 600 frame (186,844
+# of 214,296 lines). Connor decided on 17 December 2026 to measure it again on the least frame of
+# 1200 x 604 that the 10 px safety row needs (OA-DIS-034): 211,574 of 230,570 lines, 0.917612,
+# rounded up to 0.9177. The rise comes from the wider frame alone; on the same seconds the old code
+# at 1200 x 600 reads the same as the new code at 1200 x 604. A rise above the rate fails the job. It
+# is compared as integers, crossings * 10,000 against drawn lines * 9,177, so no rounding decides it.
+LEADER_RATE_PER_10000 = 9177
 LEADER_ROW = re.compile(
     r"^leader crossings: (\d+) leader lines drawn, (\d+) through another block's box, "
     r"(\d+) pairs of leader lines crossing\s*$",
@@ -94,12 +96,12 @@ def main(argv):
         drawn, through, pairs = crossings
         print(
             f"leader crossings: {through} through another block's box of {drawn} leader lines drawn, "
-            f"a rate of {rate_text(through, drawn)} (at most 0.8719), {pairs} pairs of leader lines crossing (figure only)"
+            f"a rate of {rate_text(through, drawn)} (at most 0.9177), {pairs} pairs of leader lines crossing (figure only)"
         )
         if over_the_rate(through, drawn):
             print(
                 f"::error::{through} leader lines through another block's box of {drawn} drawn, a rate of "
-                f"{rate_text(through, drawn)} above 0.8719 (OA-DSP-149)"
+                f"{rate_text(through, drawn)} above 0.9177 (OA-DSP-149)"
             )
             failed = True
     return 1 if failed else 0
