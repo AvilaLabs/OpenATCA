@@ -326,58 +326,85 @@ impl ScaleLoad {
         self.plans.iter().map(|p| p.address).collect()
     }
 
-    /// The report rows (normalized input lines) of receipt second `second` (at least 1). An
-    /// aircraft reports when `second` is its phase modulo its interval; its source time is
-    /// 50..750 ms before the receipt cutoff. Rows are in source-time order.
-    pub fn lines(&self, second: u32) -> Vec<String> {
-        let mut rows: Vec<(i64, u32, String)> = Vec::with_capacity(self.plans.len() / 2);
-        for plan in &self.plans {
+    /// The reports of receipt second `second` (at least 1) as (source time, address, plan index),
+    /// in source-time order, in `keys` (emptied first). An aircraft reports when `second` is its
+    /// phase modulo its interval; its source time is 50..750 ms before the receipt cutoff.
+    fn report_keys(&self, second: u32, keys: &mut Vec<(i64, u32, usize)>) {
+        keys.clear();
+        keys.reserve(self.plans.len() / 2);
+        for (index, plan) in self.plans.iter().enumerate() {
             if second % plan.interval_s != plan.phase_s {
                 continue;
             }
             let mut mix = Mix(plan.salt.rotate_left(17) ^ u64::from(second));
             let latency_ms = mix.range(50, 750);
-            let receipt_ns = i64::from(second) * SECOND_NS;
-            let source_ns = receipt_ns - latency_ms * 1_000_000;
-            let (lat, lon, alt, vrate) =
-                report_state(plan, (source_ns / 1_000_000) % LEG_MS, second);
-            let callsign = String::from_utf8_lossy(&plan.callsign).into_owned();
-            rows.push((
-                source_ns,
-                plan.address,
-                format!(
-                    "{receipt_ns}\t{source_ns}\t{{seq}}\tSURVEILLANCE\t{:032X}\t{:06X}\tZAU1\tPOS\t{lat}\t{lon}\t{alt}\t{}\t{}\t{vrate}\tCALLSIGN\t{}\tACCURACY\t10000\t2000\t0\tOK",
-                    0,
-                    plan.address,
-                    plan.east_mmps,
-                    plan.north_mmps,
-                    callsign
-                ),
-            ));
+            let source_ns = i64::from(second) * SECOND_NS - latency_ms * 1_000_000;
+            keys.push((source_ns, plan.address, index));
         }
-        rows.sort_by_key(|(source_ns, address, _)| (*source_ns, *address));
+        // The plan index breaks a tie as the order of generation did, so the order is the same
+        // as a stable sort on the source time and the address.
+        keys.sort_unstable();
+    }
+
+    /// The input line of one report, with sequence number `seq`, written to `out` (emptied first).
+    fn write_line(&self, second: u32, key: (i64, u32, usize), seq: u64, out: &mut String) {
+        use std::fmt::Write;
+        let (source_ns, _, index) = key;
+        out.clear();
+        let Some(plan) = self.plans.get(index) else {
+            return;
+        };
+        let receipt_ns = i64::from(second) * SECOND_NS;
+        let (lat, lon, alt, vrate) = report_state(plan, (source_ns / 1_000_000) % LEG_MS, second);
+        let callsign = String::from_utf8_lossy(&plan.callsign);
+        // Writing to a `String` cannot fail.
+        let _ = write!(
+            out,
+            "v1\t{receipt_ns}\t{source_ns}\t{seq}\tSURVEILLANCE\t{:032X}\t{:06X}\tZAU1\tPOS\t{lat}\t{lon}\t{alt}\t{}\t{}\t{vrate}\tCALLSIGN\t{}\tACCURACY\t10000\t2000\t0\tOK",
+            0, plan.address, plan.east_mmps, plan.north_mmps, callsign
+        );
+    }
+
+    /// The report rows (normalized input lines) of receipt second `second` (at least 1), in
+    /// source-time order.
+    pub fn lines(&self, second: u32) -> Vec<String> {
+        let mut keys = Vec::new();
+        self.report_keys(second, &mut keys);
         let base = u64::from(second) << 20;
-        rows.into_iter()
+        keys.iter()
             .enumerate()
-            .map(|(i, (_, _, line))| {
-                format!(
-                    "v1\t{}",
-                    line.replace("{seq}", &(base + i as u64 + 1).to_string())
-                )
+            .map(|(i, &key)| {
+                let mut line = String::new();
+                self.write_line(second, key, base + i as u64 + 1, &mut line);
+                line
             })
             .collect()
     }
 
     /// The receipt batch of second `second`, every row read back through the session's parser.
     pub fn batch(&self, second: u32) -> Result<ReceiptBatch, String> {
+        self.batch_with(second, &mut LoadScratch::default())
+    }
+
+    /// [`ScaleLoad::batch`] built in the buffers of `scratch`: a second allocates no block of the
+    /// size of its rows once [`ScaleLoad::recycle`] has handed a batch back.
+    pub fn batch_with(
+        &self,
+        second: u32,
+        scratch: &mut LoadScratch,
+    ) -> Result<ReceiptBatch, String> {
         let mut route_text = crate::input::RouteTexts::new();
-        let lines = self.lines(second);
+        self.report_keys(second, &mut scratch.keys);
+        let mut events = std::mem::take(&mut scratch.events);
+        events.clear();
         // Sized exactly: a collect through a `Result` loses the length, and the doubling it then
         // does each second leaves freed holes in the heap that count against the peak resident.
-        let mut events = Vec::with_capacity(lines.len());
-        for line in &lines {
+        events.reserve_exact(scratch.keys.len());
+        let base = u64::from(second) << 20;
+        for (i, &key) in scratch.keys.iter().enumerate() {
+            self.write_line(second, key, base + i as u64 + 1, &mut scratch.line);
             events.push(
-                crate::input::parse_event_line_into(line, &mut route_text)
+                crate::input::parse_event_line_into(&scratch.line, &mut route_text)
                     .map_err(|e| format!("generated row refused: {e:?}"))?,
             );
         }
@@ -388,6 +415,21 @@ impl ScaleLoad {
             route_text,
         })
     }
+
+    /// Takes back the events of a batch the step has finished with, for the next second's.
+    pub fn recycle(&self, scratch: &mut LoadScratch, batch: ReceiptBatch) {
+        if batch.events.capacity() > scratch.events.capacity() {
+            scratch.events = batch.events;
+        }
+    }
+}
+
+/// The buffers a load keeps between seconds. A7.2: cold struct; one per run.
+#[derive(Default)]
+pub struct LoadScratch {
+    keys: Vec<(i64, u32, usize)>,
+    line: String,
+    events: Vec<crate::input::NormalizedEvent>,
 }
 
 #[cfg(test)]
@@ -456,6 +498,30 @@ mod tests {
         let (la, lo, _, _) = report_state(plan, 90_000 % LEG_MS, 1);
         let (lb, lp, _, _) = report_state(plan, (90_000 + 3 * LEG_MS) % LEG_MS, 1);
         assert!(near(la, lb) && near(lo, lp));
+    }
+
+    // REQ: OA-REG-064
+    #[test]
+    fn a_batch_built_in_kept_buffers_is_the_batch_of_its_lines() {
+        let load = ScaleLoad::new(spec(LoadVariant::Conus, 300));
+        let mut scratch = LoadScratch::default();
+        let mut buffer = (std::ptr::null(), 0);
+        for second in 1..=8 {
+            let batch = load.batch_with(second, &mut scratch).unwrap();
+            let expected: Vec<String> = load
+                .lines(second)
+                .iter()
+                .map(|line| format!("{:?}", crate::input::parse_event_line(line).unwrap()))
+                .collect();
+            let events: Vec<String> = batch.events.iter().map(|e| format!("{e:?}")).collect();
+            assert_eq!(events, expected, "second {second}");
+            if batch.events.len() <= buffer.1 {
+                // A second that fits the buffer of the one before is built in that buffer.
+                assert_eq!(batch.events.as_ptr(), buffer.0, "second {second}");
+            }
+            buffer = (batch.events.as_ptr(), batch.events.capacity());
+            load.recycle(&mut scratch, batch);
+        }
     }
 
     // REQ: OA-REG-061

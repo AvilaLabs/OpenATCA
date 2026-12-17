@@ -4478,7 +4478,10 @@ fn execute(
     );
     let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
-    let mut flight_operations = Vec::with_capacity(budget.limit().min(batch.events.len()));
+    let mut flight_operations = spare_operations(
+        &mut runtime.spare_frame.operations,
+        budget.limit().min(batch.events.len()),
+    );
     // Only controller commands add to it, a few of a cutoff's rows: it grows as they come.
     let mut controller_dispatches = Vec::new();
     let mut prepared = PreparedCutoff::with_buffer(
@@ -5149,7 +5152,7 @@ fn execute(
     // profile's track capacity.
     let mut flights = std::mem::take(&mut runtime.spare_frame.flights);
     flights.clear();
-    flights.reserve(surveillance.tracks.len());
+    flights.reserve_exact(surveillance.tracks.len());
     // One profile per flight with a matched envelope, so the offered rows bound the table.
     let mut vertical_profiles = VerticalProfileTable::with_capacity(
         performance.map_or(0, |rows| rows.len().min(runtime.profile.max_flights)),
@@ -5577,6 +5580,15 @@ pub fn regional_inject_tracker_failure(runtime: &mut RegionalRuntime, on: bool) 
 struct SpareFrame {
     flights: Vec<FlightEvidence>,
     views: Vec<oa_display::interaction::TargetView>,
+    operations: Vec<FlightApplyOutcome>,
+}
+
+/// The operations buffer a frame handed back, emptied, with room for `rows`.
+fn spare_operations(spare: &mut Vec<FlightApplyOutcome>, rows: usize) -> Vec<FlightApplyOutcome> {
+    let mut buffer = std::mem::take(spare);
+    buffer.clear();
+    buffer.reserve_exact(rows);
+    buffer
 }
 
 /// A copy of `views` in the buffer a frame handed back, when it left one.
@@ -5597,9 +5609,13 @@ pub fn regional_reclaim(runtime: &mut RegionalRuntime, frame: RegionalFrame) {
     let RegionalFrame {
         flights,
         controller_views,
+        flight_operations,
         mut surveillance,
         ..
     } = frame;
+    if flight_operations.capacity() > runtime.spare_frame.operations.capacity() {
+        runtime.spare_frame.operations = flight_operations;
+    }
     if flights.capacity() > runtime.spare_frame.flights.capacity() {
         runtime.spare_frame.flights = flights;
     }

@@ -1,16 +1,12 @@
 # Allocating sites of the whole-session count at 500 aircraft, 40 warm-up and 20 measured seconds.
 # A site's ceiling is its measured calls plus a quarter; a site not listed fails the check.
 # Remove or lower a line when a fix lands; never raise one without a recorded decision.
-(unattributed)	175
+(unattributed)	25
 oa_reference_display::controls::append_strip_notices	50
 oa_reference_display::declutter::collect_priority_text_bounds	125
 oa_reference_display::declutter::yield_map_labels_against_appended_text	50
-oa_regional_session::msaw_bridge::evaluate_cycle	25
-oa_regional_session::runtime::execute	75
-oa_regional_session::runtime::views_copy	25
-oa_regional_session::surveillance::spare_rows	50
+oa_regional_session::runtime::execute	25
 oa_regional_session::surveillance::feed_statuses_with_track_period	50
-oa_regional_session::surveillance::measurement_times	25
 oa_regional_session::surveillance::scope_warnings	150
 oa_regional_session::surveillance::strip_notice_parts	100
 oa_regional_session::surveillance::surveillance_current_warnings	50

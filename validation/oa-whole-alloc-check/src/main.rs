@@ -20,7 +20,7 @@ mod allocator;
 use oa_regional_measure::scale_clip::{Ticker, STOP};
 use oa_regional_session::recordings_reader::RecordingSource;
 use oa_regional_session::recordings_stream::{stream_normalized_events, StreamInput};
-use oa_regional_session::runtime::regional_step;
+use oa_regional_session::runtime::{regional_reclaim, regional_step};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use oa_regional_session::session::ReceiptBatch;
@@ -186,6 +186,8 @@ fn run_synthetic(args: &Args, aircraft: usize) -> Result<Run, String> {
             texts = batch.route_text;
             let frame = stepped?;
             fold(&mut run.digest, &frame.surveillance.frame_sha256);
+            // The frame's rows go back to the runtime, as the session's own reader does.
+            regional_reclaim(&mut runtime, frame);
             Ok(())
         });
         let after = allocator::counts();

@@ -588,8 +588,9 @@ fn run_profile(
     };
     let mut previous_rows = 0;
     let mut last_warning = String::new();
+    let mut scratch = crate::scale_load::LoadScratch::default();
     for second in 1..=total {
-        let batch = load.batch(second)?;
+        let batch = load.batch_with(second, &mut scratch)?;
         let (mut sample, frame) = measure_step(&mut runtime, &batch, second, &mut previous_rows)?;
         sample.ca_reference_ns = reference.as_mut().map_or(0, |r| r.time_cycle(&frame));
         if let Some(text) = frame.surveillance.warnings.first() {
@@ -609,6 +610,9 @@ fn run_profile(
         observe(&frame);
         sink(&sample);
         frames.push(sample);
+        // The frame's rows go back to the runtime, as the session's own reader does.
+        crate::runtime::regional_reclaim(&mut runtime, frame);
+        load.recycle(&mut scratch, batch);
     }
     if let Some(sampler) = memory {
         sampler.clone_probe(&runtime)?;

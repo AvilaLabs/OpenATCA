@@ -214,6 +214,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Evidence.** On the pinned 10,000-aircraft load, peak resident memory fell from 98,700 KiB to
     52,620 KiB on the GitHub runner, with the scale output and every recorded frame digest
     unchanged.
+  - **Scale run buffers.** The synthetic scale run hands each frame's rows back to the runtime and
+    builds each second's batch in buffers kept from the second before, and the terrain-warning
+    lists of a cycle's frame and the flight operations of a cutoff are kept the same way, so a
+    second allocates no block of the size of its rows. The rows, the batches and every frame
+    digest are the same.
   - **Allocator setting.** On Linux with glibc, the session programs (`oa-regional-session`,
     `oa-regional-console`, `regional-recording-import`, `regional-scale-load` and its recovery
     worker) fix the large-block threshold at 131,072 bytes (`mallopt`, `M_MMAP_THRESHOLD`) as the

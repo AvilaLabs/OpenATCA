@@ -179,6 +179,42 @@ pub struct RegionalMsaw {
     chart: Option<regional::ChartIdentity>,
     /// The CIFP the session loaded, or `None` when it runs without one.
     cifp: Option<regional::CifpIdentity>,
+    /// The alert and skip lists a frame handed back, emptied, for the next cycle's frame to fill.
+    spare: SpareLists,
+}
+
+/// The lists of a cycle's frame, kept for the next. A7.2: cold struct; one per service.
+#[derive(Default)]
+struct SpareLists {
+    open: Vec<Alert>,
+    closed: Vec<Alert>,
+    skipped: Vec<Skipped>,
+}
+
+/// A copy of `rows` in the spare buffer (emptied first), so a cycle allocates no block of its lists'
+/// size once a frame has been handed back.
+fn copy_into_spare<T: Clone>(spare: &mut Vec<T>, rows: &[T]) -> Vec<T> {
+    let mut buffer = std::mem::take(spare);
+    buffer.clear();
+    buffer.reserve_exact(rows.len());
+    buffer.extend_from_slice(rows);
+    buffer
+}
+
+/// Takes back the lists of a frame its reader has finished with, the larger buffer of each kind.
+pub fn regional_msaw_reclaim(service: &mut RegionalMsaw, frame: &mut RegionalMsawFrame) {
+    let open = std::mem::take(&mut frame.open);
+    if open.capacity() > service.spare.open.capacity() {
+        service.spare.open = open;
+    }
+    let closed = std::mem::take(&mut frame.closed);
+    if closed.capacity() > service.spare.closed.capacity() {
+        service.spare.closed = closed;
+    }
+    let skipped = std::mem::take(&mut frame.skipped);
+    if skipped.capacity() > service.spare.skipped.capacity() {
+        service.spare.skipped = skipped;
+    }
 }
 
 /// The sizes of the MSAW service's buffers, for the scale tool's memory report. The floors' hash maps
@@ -203,6 +239,7 @@ pub(crate) fn memory_rows(service: &RegionalMsaw, rows: &mut crate::scale_memory
 
 pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, String> {
     Ok(RegionalMsaw {
+        spare: SpareLists::default(),
         state: oa_msaw::msaw_checkpoint(&service.state)
             .ok_or("MSAW state checkpoint allocation refused")?,
         settings: service.settings.clone(),
@@ -443,6 +480,7 @@ fn assemble(
     let alerts = alert_log_new(settings.alert_log_capacity).map_err(str::to_owned)?;
     let skips = skip_log_new(settings.skip_log_capacity).map_err(str::to_owned)?;
     Ok(RegionalMsaw {
+        spare: SpareLists::default(),
         state,
         settings,
         floors,
@@ -862,9 +900,9 @@ fn evaluate_cycle(
         open_table_refused: cycle.stats.open_full,
         open_table_refused_caution: cycle.stats.open_full_caution,
         open_table_refused_warning: cycle.stats.open_full_warning,
-        open: msaw_open(&service.state).to_vec(),
-        closed: service.alerts.items.clone(),
-        skipped: service.skips.items.clone(),
+        open: copy_into_spare(&mut service.spare.open, msaw_open(&service.state)),
+        closed: copy_into_spare(&mut service.spare.closed, &service.alerts.items),
+        skipped: copy_into_spare(&mut service.spare.skipped, &service.skips.items),
         provenance_sha256: service.provenance_sha256,
         synthetic: service.synthetic,
         submitted_rows: pressure_rows.len(),
@@ -927,9 +965,9 @@ pub fn regional_msaw_cycle(
                 open_table_refused: 0,
                 open_table_refused_caution: 0,
                 open_table_refused_warning: 0,
-                open: msaw_open(&service.state).to_vec(),
-                closed: service.alerts.items.clone(),
-                skipped: service.skips.items.clone(),
+                open: copy_into_spare(&mut service.spare.open, msaw_open(&service.state)),
+                closed: copy_into_spare(&mut service.spare.closed, &service.alerts.items),
+                skipped: copy_into_spare(&mut service.spare.skipped, &service.skips.items),
                 provenance_sha256: service.provenance_sha256,
                 synthetic: service.synthetic,
                 submitted_rows: pressure_rows.len(),

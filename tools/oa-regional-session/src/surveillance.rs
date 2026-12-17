@@ -5325,6 +5325,7 @@ struct SpareRows {
     tracks: Vec<ObservedTrack>,
     flags: Vec<u16>,
     policies: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
+    measured: Vec<i64>,
 }
 
 /// The spare buffer in `spare`, emptied, with room for `rows`; the buffer a frame handed back is
@@ -5346,6 +5347,9 @@ pub fn surveillance_reclaim(s: &mut Surveillance, frame: &mut SurveillanceFrame)
     let flags = std::mem::take(&mut frame.flags);
     if flags.capacity() > s.spare_rows.flags.capacity() {
         s.spare_rows.flags = flags;
+    }
+    if let (Some(service), Some(msaw)) = (s.msaw.as_mut(), frame.msaw.as_mut()) {
+        crate::msaw_bridge::regional_msaw_reclaim(service, msaw);
     }
 }
 
@@ -6436,6 +6440,7 @@ fn prepare_raw_scope(
 
 /// The time of the newest measurement applied to each snapshot row's track (OA-DSP-099); a row
 /// without a track in the session's list has none (0), which the scope shows as `OLD?`.
+#[cfg(test)]
 fn measurement_times(snapshot: &TrackOutput, tracks: &[ObservedTrack]) -> Vec<i64> {
     let mut times = Vec::with_capacity(snapshot.addr.len());
     measurement_times_into(&mut times, snapshot, tracks);
@@ -6611,16 +6616,20 @@ pub(crate) fn surveillance_check_redraws(s: &mut Surveillance, on: bool) -> Resu
 
 /// Adds the frame's rows to `store` (emptied for the frame) for the scope build, unless the frame
 /// has no surveillance.
-fn fill_scope_rows(store: &mut RowStore, context: &ScopeRenderContext<'_>) -> Result<(), String> {
+fn fill_scope_rows(
+    store: &mut RowStore,
+    meas_ns: &mut Vec<i64>,
+    context: &ScopeRenderContext<'_>,
+) -> Result<(), String> {
     if !context.include_surveillance {
         return Ok(());
     }
     let measured_mark = stage_clock::enter(Stage::ScopeMeasured);
-    let meas_ns = measurement_times(context.snapshot, context.tracks);
+    measurement_times_into(meas_ns, context.snapshot, context.tracks);
     stage_clock::leave(measured_mark);
     let store_mark = stage_clock::enter(Stage::ScopeStore);
     let stats =
-        store_add_output(store, context.snapshot, Some(&meas_ns), context.time_ns).map_err(err)?;
+        store_add_output(store, context.snapshot, Some(meas_ns), context.time_ns).map_err(err)?;
     if stats.kept != stats.rows_in || store_finish(store) != 0 {
         return Err("scope input snapshot lost rows".into());
     }
@@ -6637,7 +6646,10 @@ fn prepare_published(s: &mut Surveillance, context: &ScopeRenderContext<'_>) -> 
     let mut store = std::mem::take(&mut s.scope_rows);
     store_reset(&mut store);
     let rows_mark = stage_clock::enter(Stage::ScopeRows);
-    if let Err(e) = fill_scope_rows(&mut store, context) {
+    let mut measured = std::mem::take(&mut s.spare_rows.measured);
+    let filled = fill_scope_rows(&mut store, &mut measured, context);
+    s.spare_rows.measured = measured;
+    if let Err(e) = filled {
         s.scope_rows = store;
         return Err(e);
     }
