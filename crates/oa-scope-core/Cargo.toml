@@ -1,0 +1,26 @@
+[package]
+name = "oa-scope-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+# Workspace crates only (RULESET F1). The scope's pure chain from rows and published inputs to a
+# picture: no tracker, no decoder, no safety net's logic, so a display links this and not the
+# replay (`oa-scope-replay` re-exports it).
+[dependencies]
+oa-display = { path = "../oa-display", default-features = false }
+oa-net-state = { path = "../oa-net-state" }
+oa-geo = { path = "../oa-geo" }
+oa-math = { path = "../oa-math" }
+oa-ieee = { path = "../oa-ieee" }
+oa-sha256 = { path = "../oa-sha256" }
+oa-airspace = { path = "../oa-airspace" }
+
+[package.metadata.openatca]
+class = "split"
+role = "product"

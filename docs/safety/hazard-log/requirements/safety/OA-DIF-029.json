@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-029",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the display that links no engine drew or reported differently from the one hosted in the session, the kit's verdicts and the web demo would speak for a display nobody ships, and a required alert could be hidden by the one while the other passed."
+}

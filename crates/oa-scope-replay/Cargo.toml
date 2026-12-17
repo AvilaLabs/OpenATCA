@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 oa-sealed = { path = "../oa-sealed" }
 oa-display = { path = "../oa-display" }
+# The scope's pure chain, re-exported here.
+oa-scope-core = { path = "../oa-scope-core" }
 oa-safety = { path = "../oa-safety" }
 oa-track = { path = "../oa-track" }
 # Shared interval scoring configuration is owned by the reusable tracker.

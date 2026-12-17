@@ -7,12 +7,12 @@
     clippy::indexing_slicing
 )]
 
+use oa_display::core::workstation::*;
 use oa_display::interaction::interaction_new;
 use oa_display::list::*;
 use oa_display::palette as pal;
 use oa_display::project::{projection_new, Projection};
 use oa_display::traffic::{targets_new, TargetSet, DEFAULT_STYLE};
-use oa_display::workstation::*;
 use oa_workstation::{
     position_new, EntryFidelity, EntryOutcome, EntryReceipt, EvidenceConfidence, Position, D_SIDE,
     R_SIDE,

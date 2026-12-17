@@ -53,7 +53,7 @@
 //! Every inhibition in force is drawn as a closed outline in the alert colour with a label at its
 //! highest vertex: the net, the end time in UTC, the author and the reason cut to 16 characters.
 //! Edges are straight on the glass between the projected vertices (the same straight edges in
-//! latitude and longitude that suppression tests, see `oa_safety::geom`). Labels do not avoid
+//! latitude and longitude that suppression tests, see `oa_net_state::geom`). Labels do not avoid
 //! one another or the data blocks (LS-401).
 //!
 //! # Budgets (A7.1)
@@ -78,12 +78,12 @@ use crate::core::text::{
     TextBuf, TEXT_BYTES,
 };
 use crate::core::traffic::{targets_columns, TargetSet, MAX_TARGETS};
-use oa_safety::geom::MAX_VERTICES;
-use oa_safety::inhibit::{
+use oa_net_state::geom::MAX_VERTICES;
+use oa_net_state::inhibit::{
     events_overflow, in_force, inhibits_expired_waiting, inhibits_slice, suppressed_overflow,
     text_of, InhibitTable, Inhibition, INHIBIT_CAP, OPEN_END,
 };
-use oa_safety::net::{
+use oa_net_state::net::{
     net_index, net_name, net_statuses, reason_text, state_rejected, status_needs_banner,
     AlsoReasons, Area, NetId, NetState, NetStatus, Reason, StateTable, NETS, REASONS,
 };
@@ -112,7 +112,7 @@ pub const FEED_NAME_BYTES: usize = 8;
 /// under the banner, the "more states" line that replaces a last one, and the two lines of a
 /// display that does not present what it was sent.
 pub const MAX_BANNER_LINES: usize =
-    1 + 1 + 2 * oa_safety::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1 + 2;
+    1 + 1 + 2 * oa_net_state::net::NET_COUNT + 2 + MAX_FEEDS + 1 + 1 + 2;
 
 /// Longest a net's "also" line is written before it says how many reasons it left out, bytes: the
 /// 119 characters of the longest net line less the "more" tail (at most nine bytes, ` +13 MORE`),
@@ -2160,7 +2160,7 @@ pub fn build_ca_status_with(
     place: CaStatusPlace,
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
-    let status = oa_safety::net::net_status(states, inhibits, NetId::ConflictAlert, now_ns);
+    let status = oa_net_state::net::net_status(states, inhibits, NetId::ConflictAlert, now_ns);
     let mut line = text_new();
     let (label, colour) = match status.state {
         NetState::Running => (
@@ -2296,8 +2296,8 @@ mod banner_tests {
         build_traffic, caps_add, targets_new, targets_push, traffic_caps, Target, TrafficStyle,
         DEFAULT_STYLE, IDENT_UNKNOWN, NO_IDENT, NO_REACQ, NO_U16,
     };
-    use oa_safety::inhibit::inhibits_new;
-    use oa_safety::net::state_table_new;
+    use oa_net_state::inhibit::inhibits_new;
+    use oa_net_state::net::state_table_new;
 
     fn assert_border_stays_before_overflow(
         plan: &super::super::status_strip::RegionalStatusPlan,

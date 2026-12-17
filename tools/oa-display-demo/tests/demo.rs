@@ -8,10 +8,10 @@
     clippy::panic
 )]
 
-use oa_display_demo::bridge::{serve, Notes};
+use oa_display_bridge::{serve, Notes};
 use oa_display_demo::engine::Engine;
 use oa_display_interface as dif;
-use oa_display_kit_reference::ReferenceDisplay;
+use oa_display_kit_reference::{reference_display, synthetic_adaptation};
 use oa_display_stream::websocket::{accept_key, read_frame_unmasked, Opcode};
 use oa_display_stream::{serve_display, Config, IncomingKind};
 use std::io::{Read, Write};
@@ -57,7 +57,7 @@ fn a_display_on_the_stream_reports_each_frame_and_the_engine_takes_each_report_i
     let mut engine = Engine::new(&socket, Config::default()).unwrap();
     let path = socket.clone();
     let display = std::thread::spawn(move || {
-        let mut d = ReferenceDisplay::new().unwrap();
+        let mut d = reference_display().unwrap();
         serve_display(&path, 1, &mut d).unwrap()
     });
     wait_for("the display", || !engine.server.connected().is_empty());
@@ -85,7 +85,7 @@ fn a_display_that_disconnects_is_named_not_presenting_after_the_missed_report_li
     let path = socket.clone();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let display = std::thread::spawn(move || {
-        let mut d = ReferenceDisplay::new().unwrap();
+        let mut d = reference_display().unwrap();
         let mut client = oa_display_stream::Client::connect(&path, 1).unwrap();
         // Presents three frames and goes.
         let mut n = 0;
@@ -240,7 +240,8 @@ fn a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_en
     let port = listener.local_addr().unwrap().port();
     let notes = Arc::new(Notes::default());
     let (n, s) = (Arc::clone(&notes), socket.clone());
-    std::thread::spawn(move || serve(&listener, &s, &n));
+    let adaptation = Arc::new(synthetic_adaptation().unwrap());
+    std::thread::spawn(move || serve(&listener, &s, &n, &adaptation));
     // The page itself is served on /.
     let mut get = TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(get, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();

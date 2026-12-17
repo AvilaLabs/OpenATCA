@@ -12,3 +12,7 @@ workspace = true
 [package.metadata.openatca]
 class = "core"
 role = "product"
+
+[dependencies]
+# The state itself; this crate re-exports it under its old name.
+oa-net-state = { path = "../oa-net-state" }

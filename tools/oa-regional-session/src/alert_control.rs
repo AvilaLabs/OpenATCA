@@ -34,7 +34,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// Characters reserved on the strip for the controls notice (the text is at most 40).
-pub const NOTICE_MAX_CHARS: usize = 40;
+pub use oa_reference_display::setup::NOTICE_MAX_CHARS;
 
 /// How long a control that ended stays counted on the strip: the window for its review.
 pub const ENDED_NOTICE_NS: i64 = 60 * SECOND_NS;

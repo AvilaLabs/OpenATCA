@@ -117,7 +117,7 @@ class Fixture:
         self.root = Path(self.tmp.name)
         self.write("crates/x/lib.rs", src)
         self.write("docs/guide/reference/limits.toml", limits)
-        self.write("crates/oa-safety/src/net.rs", NET_RS)
+        self.write("crates/oa-net-state/src/net.rs", NET_RS)
         self.write("docs/requirements/safety-nets.md", REQS)
         self.write("docs/requirements/RETIRED.txt", "# c\nOA-OLD-001\n")
         self.write("crates/oa-display/src/core/console.rs", CONSOLE_RS)
@@ -245,13 +245,13 @@ class Tests(unittest.TestCase):
 
     def test_net_table_consistency(self):
         for old, new, msg in [
-            ("NET_COUNT: usize = 2", "NET_COUNT: usize = 3", "crates/oa-safety/src/net.rs: NET_COUNT does not equal the NetId variants"),
-            ("[Reason; 1]", "[Reason; 2]", "crates/oa-safety/src/net.rs: REASONS does not list every Reason variant"),
-            ('        NetId::Msaw => "MSAW",\n', "", "crates/oa-safety/src/net.rs: net_name has no text for NetId::Msaw"),
-            ('        Reason::BudgetExceeded => "BUDGET EXCEEDED",\n', "", "crates/oa-safety/src/net.rs: reason_text has no text for Reason::BudgetExceeded"),
+            ("NET_COUNT: usize = 2", "NET_COUNT: usize = 3", "crates/oa-net-state/src/net.rs: NET_COUNT does not equal the NetId variants"),
+            ("[Reason; 1]", "[Reason; 2]", "crates/oa-net-state/src/net.rs: REASONS does not list every Reason variant"),
+            ('        NetId::Msaw => "MSAW",\n', "", "crates/oa-net-state/src/net.rs: net_name has no text for NetId::Msaw"),
+            ('        Reason::BudgetExceeded => "BUDGET EXCEEDED",\n', "", "crates/oa-net-state/src/net.rs: reason_text has no text for Reason::BudgetExceeded"),
         ]:
             f = self.fx()
-            f.write("crates/oa-safety/src/net.rs", NET_RS.replace(old, new))
+            f.write("crates/oa-net-state/src/net.rs", NET_RS.replace(old, new))
             self.assertEqual(f.run(), [msg])
 
     def test_requirement_table_rows(self):

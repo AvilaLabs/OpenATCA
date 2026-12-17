@@ -2,11 +2,11 @@
 //! Exits non-zero when a check fails.
 
 use oa_display_kit::{main_with, ExitCode};
-use oa_display_kit_reference::ReferenceDisplay;
+use oa_display_kit_reference::reference_display;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match ReferenceDisplay::new() {
+    match reference_display() {
         Ok(mut display) => main_with(&mut display, &args),
         Err(e) => {
             eprintln!("the reference display did not start: {e}");

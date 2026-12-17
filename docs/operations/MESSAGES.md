@@ -127,21 +127,21 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-114 | `RDOF?` | a target may squawk the radio failure code | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
 | MSG-115 | `MODE A CONFLICT` | a Mode A code conflicts with another target's | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
 | MSG-116 | `MODE A INVALID` | a Mode A code is not valid | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
-| MSG-117 | `ALTIMETER REFUSED - REPORT TO TECHNICIAN` | a net refused the altimeter setting | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-118 | `ALTITUDE MISSING - REPORT TO TECHNICIAN` | a net has no altitude | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-119 | `BUDGET EXCEEDED - REPORT TO TECHNICIAN` | a net ran past its time budget | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-120 | `CYCLE FAILED - REPORT TO TECHNICIAN` | a net's cycle failed | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-121 | `DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN` | a net runs with development settings | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-122 | `INPUT MISSING - REPORT TO TECHNICIAN` | a net lacks an input | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-123 | `MAINTENANCE - REPORT TO TECHNICIAN` | a net is in maintenance | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-124 | `NEVER REPORTED - REPORT TO TECHNICIAN` | a net has never reported | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-125 | `OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN` | the obstacle data is out of date | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-126 | `OBSTACLES REJECTED - REPORT TO TECHNICIAN` | the obstacle data was rejected | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-127 | `STATE DATED AHEAD - REPORT TO TECHNICIAN` | a net's state is dated ahead of the picture | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-128 | `STATE STALE - REPORT TO TECHNICIAN` | a net's state is stale | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-129 | `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` | the suppression log is full | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-130 | `SURVEILLANCE LOST - REPORT TO TECHNICIAN` | a net has lost surveillance | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
-| MSG-131 | `UNCERTAINTY CAPPED - REPORT TO TECHNICIAN` | a net's position uncertainty is capped | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
+| MSG-117 | `ALTIMETER REFUSED - REPORT TO TECHNICIAN` | a net refused the altimeter setting | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-118 | `ALTITUDE MISSING - REPORT TO TECHNICIAN` | a net has no altitude | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-119 | `BUDGET EXCEEDED - REPORT TO TECHNICIAN` | a net ran past its time budget | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-120 | `CYCLE FAILED - REPORT TO TECHNICIAN` | a net's cycle failed | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-121 | `DEVELOPMENT SETTINGS - REPORT TO TECHNICIAN` | a net runs with development settings | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-122 | `INPUT MISSING - REPORT TO TECHNICIAN` | a net lacks an input | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-123 | `MAINTENANCE - REPORT TO TECHNICIAN` | a net is in maintenance | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-124 | `NEVER REPORTED - REPORT TO TECHNICIAN` | a net has never reported | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-125 | `OBSTACLE OUT OF DATE - REPORT TO TECHNICIAN` | the obstacle data is out of date | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-126 | `OBSTACLES REJECTED - REPORT TO TECHNICIAN` | the obstacle data was rejected | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-127 | `STATE DATED AHEAD - REPORT TO TECHNICIAN` | a net's state is dated ahead of the picture | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-128 | `STATE STALE - REPORT TO TECHNICIAN` | a net's state is stale | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-129 | `SUPPRESSION LOG FULL - REPORT TO TECHNICIAN` | the suppression log is full | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-130 | `SURVEILLANCE LOST - REPORT TO TECHNICIAN` | a net has lost surveillance | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
+| MSG-131 | `UNCERTAINTY CAPPED - REPORT TO TECHNICIAN` | a net's position uncertainty is capped | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
 | MSG-132 | `--check-evidence needs --replay-log` | the technician starts the console with --check-evidence alone | the text names the missing option | `tools/oa-regional-session/src/operator.rs` |
 | MSG-133 | `--hold-efc-warn-s and --hold-max-efc-ahead-s are given together or not at all` | only one of the two hold limit options is given | the text says to give both or neither | `tools/oa-regional-session/src/operator.rs` |
 | MSG-134 | `--input is required` | start without --input | the text names the option to give | `tools/oa-regional-session/src/operator.rs` |
@@ -520,7 +520,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-507 | `the relief briefing could not be built; correct the cause on the row and enter RELIEF again` | a relief offer is made and its briefing cannot be built from the session | correct the cause on the row and enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
 | MSG-508 | `the relief offered at unit {} is to {}, not {}; enter ACCEPT RELIEF {} {}` | ACCEPT RELIEF names a controller other than the one offered the relief | enter ACCEPT RELIEF with the offered controller | `crates/oa-relief/src/core/signin.rs` |
 | MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
-| MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-safety/src/net.rs` |
+| MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
 | MSG-511 | `REG NOTICES +{radars} MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
 | MSG-512 | ` MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-515 | `{verb} takes unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |

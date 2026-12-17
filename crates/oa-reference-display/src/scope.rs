@@ -42,8 +42,8 @@ use oa_display::core::traffic::{
     T_CA_INHIBITED, T_R95_CLAMPED,
 };
 use oa_display_interface as dif;
-use oa_scope_replay::frame::{replay_build_published, PictureInputs, Replay};
-use oa_scope_replay::rows::ConvertStats;
+use oa_scope_core::frame::{replay_build_published, PictureInputs, Replay};
+use oa_scope_core::rows::ConvertStats;
 
 /// The label every conflict and terrain list row is drawn at, and the stamp of the frame.
 const STAMP: &str = "REGIONAL RESEARCH";
@@ -702,7 +702,7 @@ fn raw_failure_notice(scope: &mut Replay, frame: &dif::PresentationFrame) -> Res
     let (Some(banner), Some(age)) = (line(0), line(1)) else {
         return Err("the raw picture has no notice in the frame".into());
     };
-    oa_scope_replay::frame::replay_raw_failure_banner(scope, banner, age).map_err(err)
+    oa_scope_core::frame::replay_raw_failure_banner(scope, banner, age).map_err(err)
 }
 
 /// Fills the coast list of the replay from the rows the engine published (list 7); returns the

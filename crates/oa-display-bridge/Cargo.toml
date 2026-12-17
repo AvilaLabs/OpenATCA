@@ -1,0 +1,22 @@
+[package]
+name = "oa-display-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The web demo's bridge: one page and a WebSocket, a display of the local stream drawn with the reference display (OA-DIF-027)"
+
+[lints]
+workspace = true
+
+# Nothing of the engine: the stream, the interface and the reference display.
+[dependencies]
+oa-display-stream = { path = "../oa-display-stream" }
+oa-display-interface = { path = "../oa-display-interface" }
+oa-reference-adapter = { path = "../oa-reference-adapter" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: the demonstration's page and bridge; the demo program links it.
+role = "demo"

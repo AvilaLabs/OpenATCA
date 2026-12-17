@@ -34,6 +34,7 @@ pub mod text;
 pub mod toolbar;
 pub mod traffic;
 pub mod wake_cue;
+#[cfg(feature = "workstation-demo")]
 pub mod workstation;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.

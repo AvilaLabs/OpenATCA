@@ -50,7 +50,9 @@
     "OA-DIF-019",
     "OA-DIF-020",
     "OA-DIF-021",
-    "OA-DIF-022"
+    "OA-DIF-022",
+    "OA-DIF-028",
+    "OA-DIF-029"
   ],
   "source_refs": [
     {
@@ -858,6 +860,16 @@
       "requirement_id": "OA-DIF-019",
       "file": "tools/oa-regional-session/src/display_report_tests.rs",
       "test_name": "the_rows_a_report_states_are_read_and_not_acted_on"
+    },
+    {
+      "requirement_id": "OA-DIF-028",
+      "file": "crates/oa-reference-display/tests/boundary.rs",
+      "test_name": "no_engine_crate_is_reachable_from_the_reference_display_or_the_web_bridge"
+    },
+    {
+      "requirement_id": "OA-DIF-029",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_display_without_the_engine_reports_what_the_one_in_the_session_reports"
     }
   ],
   "proof_refs": []

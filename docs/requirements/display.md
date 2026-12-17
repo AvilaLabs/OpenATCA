@@ -2571,3 +2571,12 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   has; the bridge then sends the engine the report, timed from the frame's arrival to the page's word. The page's entries
   are sent as entry requests, and a request the interface does not take is not sent. The page is a demonstration of the
   round trip and not a controller workstation.
+- **OA-DIF-028** No engine crate is reachable from the reference display (`oa-reference-display`), its adapter for the kit
+  (`oa-reference-adapter`) or the web bridge (`oa-display-bridge`): a test reads each one's normal dependencies through
+  `cargo tree` and fails, naming the crate, when one is a crate that tracks, runs a safety net, reads a feed, holds the flight
+  table or the session, or is any crate outside a stated list of the display's own, the readers of the adaptation and
+  arithmetic. The state of the safety nets is in `oa-net-state`, which has no dependency; the scope's picture from plain inputs
+  is in `oa-scope-core`.
+- **OA-DIF-029** The reference display built from an adaptation as bytes and a plain description of the scope
+  (`oa_reference_display::display::Display`) draws and reports each frame of the kit's scenarios as the display hosted in the
+  session's scope state does: the same report items and the same list rows.

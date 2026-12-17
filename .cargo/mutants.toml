@@ -75,10 +75,10 @@ exclude_re = [
   '^crates/oa-track/src/shell/fusion\.rs:1985:83: replace \* with [+/] in radar_backs_report$',
   # `max_duration_ns > 0` is implied by the rest of `control_window`: `start < end` and a span of at
   # most the limit refuse a limit of 0 or less, so `>` and `>=` refuse the same windows.
-  '^crates/oa-safety/src/inhibit\.rs:475:21: replace > with >= in control_window$',
+  '^crates/oa-net-state/src/inhibit\.rs:475:21: replace > with >= in control_window$',
   # The address swap that puts a pair in canonical order differs between `<` and `<=` only for equal
   # addresses, where both branches give the same pair (and `pair_suppress_create` refuses it next).
-  '^crates/oa-safety/src/inhibit\.rs:(492:40: replace < with <= in pair_suppress_create|642:38: replace < with <= in alert_control_suppress|1252:38: replace < with <= in inhibit_suppress_pair)$',
+  '^crates/oa-net-state/src/inhibit\.rs:(492:40: replace < with <= in pair_suppress_create|642:38: replace < with <= in alert_control_suppress|1252:38: replace < with <= in inhibit_suppress_pair)$',
   # `resolve_item15_with` refuses an empty element list (Capacity), so a probe of no elements is
   # never `Ok`. With one element every drop probe of `resolve_nas_route` is on no elements and no
   # drop is made, as it is when the guard keeps the single element out (`> 1` to `>= 1` or to

@@ -10,9 +10,9 @@
 
 use crate::json::{field_str, field_u64, quote};
 use oa_display_interface as dif;
-use oa_display_kit_reference::{encode_report, refusal_words, Drawn, ReferenceDisplay};
 use oa_display_stream::websocket::{handshake_reply, read_frame, write_frame, Opcode};
 use oa_display_stream::{Client, FromEngine};
+use oa_reference_adapter::{encode_report, refusal_words, Adaptation, Drawn, ReferenceDisplay};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,12 +54,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Serves the page and its WebSocket on `listener` until the process ends; each connection has a
 /// thread of its own. `socket` is the engine's stream.
-pub fn serve(listener: &TcpListener, socket: &Path, notes: &Arc<Notes>) {
+pub fn serve(
+    listener: &TcpListener,
+    socket: &Path,
+    notes: &Arc<Notes>,
+    adaptation: &Arc<Adaptation>,
+) {
     for stream in listener.incoming().flatten() {
         let socket: PathBuf = socket.to_path_buf();
         let notes = Arc::clone(notes);
+        let adaptation = Arc::clone(adaptation);
         std::thread::spawn(move || {
-            let _ = connection(stream, &socket, &notes);
+            let _ = connection(stream, &socket, &notes, &adaptation);
         });
     }
 }
@@ -77,7 +83,12 @@ fn read_head(stream: &mut TcpStream) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
-fn connection(mut stream: TcpStream, socket: &Path, notes: &Arc<Notes>) -> io::Result<()> {
+fn connection(
+    mut stream: TcpStream,
+    socket: &Path,
+    notes: &Arc<Notes>,
+    adaptation: &Adaptation,
+) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let head = read_head(&mut stream)?;
     let target = head
@@ -100,7 +111,7 @@ fn connection(mut stream: TcpStream, socket: &Path, notes: &Arc<Notes>) -> io::R
             Some(reply) => {
                 stream.write_all(reply.as_bytes())?;
                 stream.set_read_timeout(None)?;
-                page_session(stream, socket, notes)
+                page_session(stream, socket, notes, adaptation)
             }
             None => stream.write_all(
                 b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -133,8 +144,13 @@ fn send_text(shared: &Shared, text: &str) -> io::Result<()> {
 
 /// One page: this thread reads the engine's frames and sends the page what was placed, and a
 /// second reads the page's words.
-fn page_session(stream: TcpStream, socket: &Path, notes: &Arc<Notes>) -> io::Result<()> {
-    let mut display = ReferenceDisplay::new().map_err(io::Error::other)?;
+fn page_session(
+    stream: TcpStream,
+    socket: &Path,
+    notes: &Arc<Notes>,
+    adaptation: &Adaptation,
+) -> io::Result<()> {
+    let mut display = ReferenceDisplay::new(adaptation).map_err(io::Error::other)?;
     let mut client = Client::connect(socket, POSITION)?;
     let shared = Arc::new(Shared {
         out: Mutex::new(client.try_clone()?),

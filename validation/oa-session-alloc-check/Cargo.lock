@@ -139,7 +139,7 @@ dependencies = [
  "oa-geo",
  "oa-ieee",
  "oa-math",
- "oa-safety",
+ "oa-net-state",
  "oa-sealed",
  "oa-sha256",
  "oa-workstation",
@@ -260,6 +260,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-net-state"
+version = "0.0.1"
+
+[[package]]
 name = "oa-notam"
 version = "0.0.1"
 dependencies = [
@@ -278,10 +282,11 @@ dependencies = [
 name = "oa-reference-display"
 version = "0.0.1"
 dependencies = [
+ "oa-airspace",
  "oa-display",
  "oa-display-interface",
  "oa-math",
- "oa-scope-replay",
+ "oa-scope-core",
 ]
 
 [[package]]
@@ -399,6 +404,22 @@ dependencies = [
 [[package]]
 name = "oa-safety"
 version = "0.0.1"
+dependencies = [
+ "oa-net-state",
+]
+
+[[package]]
+name = "oa-scope-core"
+version = "0.0.1"
+dependencies = [
+ "oa-airspace",
+ "oa-display",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+ "oa-net-state",
+ "oa-sha256",
+]
 
 [[package]]
 name = "oa-scope-replay"
@@ -413,6 +434,7 @@ dependencies = [
  "oa-ieee",
  "oa-math",
  "oa-safety",
+ "oa-scope-core",
  "oa-sealed",
  "oa-sha256",
  "oa-time-window",

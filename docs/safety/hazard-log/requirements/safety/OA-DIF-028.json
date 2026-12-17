@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-028",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a display that is the reference for every other could reach the tracker, a safety net, a feed or the session, its drawing could depend on engine state the frame does not carry, and a display built from the interface alone would draw something else; a closure that grows unseen is how that happens."
+}

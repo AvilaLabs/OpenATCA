@@ -4,10 +4,12 @@
 //! its scenarios at the reference display, and the tool that records the scenarios from the
 //! session and checks the committed bytes against a fresh recording.
 //!
-//! Class: shell. The kit crate stays free of the engine because the adapter is here: the reference
-//! display draws through the session's scope state, so the adapter links the session.
+//! Class: shell. The kit crate stays free of the engine, and so does the reference display
+//! (`oa-reference-adapter`): the session is linked here, to record the scenarios and to give the
+//! display the adaptation they were recorded on.
 
-mod adapter;
+mod adaptation;
 pub mod record;
 
-pub use adapter::{encode_report, refusal_words, Drawn, ReferenceDisplay};
+pub use adaptation::{reference_display, synthetic_adaptation};
+pub use oa_reference_adapter::{encode_report, refusal_words, Drawn, ReferenceDisplay};

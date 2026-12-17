@@ -9,7 +9,7 @@
 
 use oa_display_interface as dif;
 use oa_display_kit::{evaluate, load_dir, play, render, DisplayUnderTest, Reply, Status, Step};
-use oa_display_kit_reference::{record::record, ReferenceDisplay};
+use oa_display_kit_reference::{record::record, reference_display, ReferenceDisplay};
 use std::path::PathBuf;
 
 fn committed() -> PathBuf {
@@ -157,7 +157,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
 
 fn kit_on_reference() -> (oa_display_kit::Recording, Vec<oa_display_kit::Verdict>) {
     let scenarios = load_dir(&committed()).unwrap();
-    let mut display = ReferenceDisplay::new().unwrap();
+    let mut display = reference_display().unwrap();
     let recording = play(&mut display, &scenarios);
     let verdicts = evaluate(&recording);
     (recording, verdicts)
@@ -211,7 +211,7 @@ impl DisplayUnderTest for Liar {
 fn verdicts_of_liar(lie: fn(&mut dif::PresentationReport)) -> Vec<(&'static str, Status)> {
     let scenarios = load_dir(&committed()).unwrap();
     let mut display = Liar {
-        inner: ReferenceDisplay::new().unwrap(),
+        inner: reference_display().unwrap(),
         lie,
     };
     evaluate(&play(&mut display, &scenarios))
@@ -258,4 +258,44 @@ fn the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie() {
     // Shows its list upside down.
     let v = verdicts_of_liar(|r| r.rows.reverse());
     assert_eq!(status(&v, "list_order"), Status::Fail);
+}
+
+// The display that links nothing of the engine draws what the display hosted in the session's
+// scope state draws: every frame of every scenario gives the same report from both.
+// REQ: OA-DIF-029
+#[test]
+fn the_display_without_the_engine_reports_what_the_one_in_the_session_reports() {
+    use oa_display_interface as dif;
+    use oa_display_kit::Step;
+    use oa_reference_display::report::ReportId;
+    use oa_regional_session::runtime::regional_draw_and_report;
+    use oa_regional_session::scale_load::LoadVariant;
+    use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+
+    let mut hosted = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false).unwrap();
+    let mut alone = reference_display().unwrap();
+    let mut frames = 0;
+    for scenario in load_dir(&committed()).unwrap() {
+        for step in scenario.steps {
+            let Step::Frame { bytes, .. } = step else {
+                continue;
+            };
+            let Ok((decoded, info)) = dif::decode(&bytes) else {
+                continue;
+            };
+            let id = ReportId {
+                frame_digest: info.digest,
+                position: 1,
+                display_seq: 1,
+                visible_ns: 0,
+            };
+            let want = regional_draw_and_report(&mut hosted, &decoded, &id).unwrap();
+            let got = alone.draw(&bytes).unwrap().report;
+            assert_eq!(got.items, want.items, "{}", scenario.name);
+            assert_eq!(got.rows, want.rows, "{}", scenario.name);
+            assert_eq!(got.frame_digest, want.frame_digest);
+            frames += 1;
+        }
+    }
+    assert!(frames >= 20, "{frames} frames compared");
 }

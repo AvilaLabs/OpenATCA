@@ -29,8 +29,10 @@ workspace = true
 # The decoded presentation frame the display draws from.
 oa-display-interface = { path = "../oa-display-interface" }
 # Plain scope inputs, the display list and the raster fingerprints.
-oa-display = { path = "../oa-display" }
+oa-display = { path = "../oa-display", default-features = false }
 # The scope's placement and build of a picture from published inputs.
-oa-scope-replay = { path = "../oa-scope-replay" }
+oa-scope-core = { path = "../oa-scope-core" }
+# The adaptation the scope is built from: a model, read from a snapshot.
+oa-airspace = { path = "../oa-airspace" }
 # The distance of a data block from the text it was moved past.
 oa-math = { path = "../oa-math" }

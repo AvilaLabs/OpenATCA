@@ -1,7 +1,7 @@
 //! Tracker rows to displayed targets (**core**, B1, B2): pure functions of plain columns, the
 //! callsigns and the time asked for. Every public function here is core. The functions that build
 //! the store and the callsigns (`store_add`, `store_finish`, `callsigns_build`) are shell
-//! ([`crate::shell::store`]): they allocate and run once per drain, before the frames (C1, C6).
+//! (`oa_scope_replay::store`): they allocate and run once per drain, before the frames (C1, C6).
 //! This module owns the data types and [`targets_at`], which allocates nothing.
 //!
 //! The core sees no tracker or decoder type (D3): the shell hands over [`RowColumns`], plain
@@ -213,23 +213,23 @@ const _: () = assert!(core::mem::size_of::<Row>() == 48);
 /// (shell) has run. Visible to this crate only, for the shell's builder (A4, A5).
 // A7.2: cold struct, size guard waived (one per address, struct-of-arrays).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AddrRows {
-    pub(crate) t_ns: Vec<i64>,
-    pub(crate) ident: Vec<u16>,
-    pub(crate) ident_ns: Vec<i64>,
-    pub(crate) meas_lag_ms: Vec<u32>,
-    pub(crate) ident_conflict: Vec<u8>,
-    pub(crate) lat_e7: Vec<i32>,
-    pub(crate) lon_e7: Vec<i32>,
-    pub(crate) alt_ft: Vec<i32>,
-    pub(crate) r95_m: Vec<f32>,
-    pub(crate) gs_dkt: Vec<u16>,
-    pub(crate) track_ddeg: Vec<u16>,
-    pub(crate) vrate_fpm: Vec<i16>,
-    pub(crate) flags: Vec<u16>,
+pub struct AddrRows {
+    pub t_ns: Vec<i64>,
+    pub ident: Vec<u16>,
+    pub ident_ns: Vec<i64>,
+    pub meas_lag_ms: Vec<u32>,
+    pub ident_conflict: Vec<u8>,
+    pub lat_e7: Vec<i32>,
+    pub lon_e7: Vec<i32>,
+    pub alt_ft: Vec<i32>,
+    pub r95_m: Vec<f32>,
+    pub gs_dkt: Vec<u16>,
+    pub track_ddeg: Vec<u16>,
+    pub vrate_fpm: Vec<i16>,
+    pub flags: Vec<u16>,
     /// The times of the rows flagged `RF_REACQUIRED`, in time order once finished: the newest one
     /// at or before a time is found by binary search (C7).
-    pub(crate) reacq_t: Vec<i64>,
+    pub reacq_t: Vec<i64>,
 }
 
 /// Rows by address. Capacities: [`MAX_STORE_ADDRESSES`], [`MAX_ROWS_PER_ADDRESS`],
@@ -237,8 +237,8 @@ pub(crate) struct AddrRows {
 // A7.2: cold struct, size guard waived (one per run); the per-address columns are SoA (A3).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowStore {
-    pub(crate) by_addr: BTreeMap<u32, AddrRows>,
-    pub(crate) rows: usize,
+    pub by_addr: BTreeMap<u32, AddrRows>,
+    pub rows: usize,
 }
 
 /// Rows in the store.
@@ -309,7 +309,7 @@ pub fn store_loss(s: &StoreStats) -> u64 {
 
 /// An altitude as whole feet, rounded down (toward lower altitude, so that the block never shows
 /// more than was measured), clamped to `NO_ALT + 1 ..= i32::MAX`; the flag says it was clamped.
-pub(crate) fn alt_to_ft(alt: f32) -> (i32, bool) {
+pub fn alt_to_ft(alt: f32) -> (i32, bool) {
     let r = oa_ieee::floor(f64::from(alt));
     let lo = f64::from(NO_ALT) + 1.0;
     if r < lo {
@@ -325,21 +325,21 @@ pub(crate) fn alt_to_ft(alt: f32) -> (i32, bool) {
 /// `callsign`, or two different ones were heard at exactly that instant (`conflict`).
 // A7.2: cold struct, size guard waived (one per address, struct-of-arrays).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct AddrCalls {
-    pub(crate) t_ns: Vec<i64>,
-    pub(crate) callsign: Vec<[u8; 8]>,
-    pub(crate) conflict: Vec<bool>,
+pub struct AddrCalls {
+    pub t_ns: Vec<i64>,
+    pub callsign: Vec<[u8; 8]>,
+    pub conflict: Vec<bool>,
 }
 
 /// Callsigns by address.
 // A7.2: cold struct, size guard waived (one per run); the per-address columns are SoA (A3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Callsigns {
-    pub(crate) by_addr: BTreeMap<u32, AddrCalls>,
+    pub by_addr: BTreeMap<u32, AddrCalls>,
     /// The one callsign a caller that keeps the table current holds for an address, by address:
     /// what the address last reported, at whatever instant is asked. An address in `by_addr` is
     /// read from there instead.
-    pub(crate) held: Vec<(u32, [u8; 8])>,
+    pub held: Vec<(u32, [u8; 8])>,
 }
 
 /// What building the callsigns did, by reason (E6).

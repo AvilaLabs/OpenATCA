@@ -215,6 +215,7 @@ dependencies = [
  "oa-geo",
  "oa-ieee",
  "oa-math",
+ "oa-net-state",
  "oa-safety",
  "oa-sealed",
  "oa-sha256",
@@ -222,13 +223,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-bridge"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-stream",
+ "oa-reference-adapter",
+]
+
+[[package]]
 name = "oa-display-demo"
 version = "0.0.1"
 dependencies = [
+ "oa-display-bridge",
  "oa-display-interface",
  "oa-display-kit",
  "oa-display-kit-reference",
  "oa-display-stream",
+ "oa-reference-adapter",
  "oa-regional-session",
 ]
 
@@ -252,6 +264,7 @@ version = "0.0.1"
 dependencies = [
  "oa-display-interface",
  "oa-display-kit",
+ "oa-reference-adapter",
  "oa-reference-display",
  "oa-regional-session",
  "oa-sha256",
@@ -429,6 +442,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-net-state"
+version = "0.0.1"
+
+[[package]]
 name = "oa-notam"
 version = "0.0.1"
 dependencies = [
@@ -467,13 +484,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-reference-adapter"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-kit",
+ "oa-reference-display",
+]
+
+[[package]]
 name = "oa-reference-display"
 version = "0.0.1"
 dependencies = [
+ "oa-airspace",
  "oa-display",
  "oa-display-interface",
  "oa-math",
- "oa-scope-replay",
+ "oa-scope-core",
 ]
 
 [[package]]
@@ -622,6 +649,22 @@ dependencies = [
 [[package]]
 name = "oa-safety"
 version = "0.0.1"
+dependencies = [
+ "oa-net-state",
+]
+
+[[package]]
+name = "oa-scope-core"
+version = "0.0.1"
+dependencies = [
+ "oa-airspace",
+ "oa-display",
+ "oa-geo",
+ "oa-ieee",
+ "oa-math",
+ "oa-net-state",
+ "oa-sha256",
+]
 
 [[package]]
 name = "oa-scope-replay"
@@ -636,6 +679,7 @@ dependencies = [
  "oa-ieee",
  "oa-math",
  "oa-safety",
+ "oa-scope-core",
  "oa-sealed",
  "oa-sha256",
  "oa-time-window",

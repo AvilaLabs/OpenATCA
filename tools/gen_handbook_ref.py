@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GUIDE = Path("docs/guide")
 REF = GUIDE / "reference"
 LIMITS = REF / "limits.toml"
-NET_SRC = Path("crates/oa-safety/src/net.rs")
+NET_SRC = Path("crates/oa-net-state/src/net.rs")
 REQ_DIR = Path("docs/requirements")
 SAFETY_REQ = REQ_DIR / "safety-nets.md"
 RETIRED = REQ_DIR / "RETIRED.txt"
@@ -95,6 +95,10 @@ def module_file(root, src_dir, modules):
     return None
 
 
+# Crates that hold no module of their own and re-export those of another.
+REEXPORTS = {"oa_safety": "oa_net_state", "oa_scope_replay": "oa_scope_core"}
+
+
 def imports(root, rel):
     """{name: file} of the names a file imports with `use crate::m::{..}` or `use oa_x::m::NAME`."""
     src = (root / rel).read_text(encoding="utf-8")
@@ -109,6 +113,12 @@ def imports(root, rel):
                 continue
             src_dir = Path(dirs[0]) / path[0].replace("_", "-") / "src"
         target = module_file(root, src_dir, path[1:])
+        if target is None and path[0] in REEXPORTS:
+            # A crate that re-exports the modules of another (`oa_safety` of `oa_net_state`).
+            alias = REEXPORTS[path[0]].replace("_", "-")
+            alias_dirs = [d for d in ("crates", "tools") if (root / d / alias / "src").is_dir()]
+            if alias_dirs:
+                target = module_file(root, Path(alias_dirs[0]) / alias / "src", path[1:])
         if target is None:
             continue
         for name in re.findall(r"\b[A-Z][A-Z0-9_]*\b", m.group(2)):

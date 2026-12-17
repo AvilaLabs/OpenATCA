@@ -63,7 +63,7 @@ SOURCES = {
     D + "status_area.rs": ("arm",),
     D + "ownership.rs": ("push",),
     D + "traffic.rs": ("push", "const"),
-    "crates/oa-safety/src/net.rs": ("arm",),
+    "crates/oa-net-state/src/net.rs": ("arm",),
     S + "surveillance.rs": ("msaw_word",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),

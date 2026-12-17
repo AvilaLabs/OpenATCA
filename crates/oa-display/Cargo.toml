@@ -15,13 +15,27 @@ oa-math = { path = "../oa-math" }
 oa-ieee = { path = "../oa-ieee" }
 oa-sha256 = { path = "../oa-sha256" }
 oa-airspace = { path = "../oa-airspace" }
-oa-safety = { path = "../oa-safety" }
-# F1: core-only dependency for the shared workstation position model.
-oa-workstation = { path = "../oa-workstation" }
+# The state of the safety nets the banner draws; the crate has no dependency of its own.
+oa-net-state = { path = "../oa-net-state" }
+# F1: core-only dependency for the shared workstation position model; only the R-side demonstration
+# composition (`core::workstation`) uses it, so a display that does not draw that does not link the
+# flight table it stands on.
+oa-workstation = { path = "../oa-workstation", optional = true }
+
+# On by default so every existing user keeps the module; a display that draws without the demo
+# composition names the crate with `default-features = false`.
+[features]
+default = ["workstation-demo"]
+workstation-demo = ["dep:oa-workstation"]
 
 [target.'cfg(not(all(target_arch = "wasm32", target_pointer_width = "32", target_os = "unknown", target_vendor = "unknown")))'.dependencies]
 # The browser engine uses only `core`; the file-backed CLI is not compiled for wasm.
 oa-sealed = { path = "../oa-sealed" }
+
+[dev-dependencies]
+# The tests of the R-side composition and the nets read the state through the engine's names.
+oa-safety = { path = "../oa-safety" }
+oa-workstation = { path = "../oa-workstation" }
 
 [package.metadata.openatca]
 class = "split"

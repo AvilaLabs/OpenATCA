@@ -61,7 +61,7 @@ the next frame and its first good report clears the status. No state of the stre
 
 ## 5. The web demo
 
-`oa-display-demo` steps the session's synthetic dense scene (the kit's), serves the stream on a socket in a directory
+`oa-display-demo` (the engine's end) steps the session's synthetic dense scene (the kit's), serves the stream on a socket in a directory
 of its own, and serves on 127.0.0.1 (default port 8765) one page and `/ws`. The bridge is a display of the stream for
 each page: it draws each frame with the reference display (the session's scope state, as the kit's reference does),
 sends the page what was placed (tracks, alerts, statuses, and the rows of each list in the order they were drawn), and

@@ -1,9 +1,4 @@
-//! The core (RULESET B1, B2): pure functions of plain data. No file, clock, environment or thread
-//! appears under this module, and no tracker or ADS-B wire type appears in a signature (D3): the
-//! shell hands over plain columns. Every module states its class in its header; the modules are
-//! re-exported at the crate root.
+//! The core of this crate lives in `oa-scope-core`, which holds no tracker or decoder type (D3) so
+//! that a display can link it alone; the modules are re-exported here under their old paths.
 
-pub mod frame;
-pub mod position;
-pub mod raw;
-pub mod rows;
+pub use oa_scope_core::core::{frame, position, raw, rows};

@@ -3,8 +3,9 @@
 //! steps the session one frame each period (default one second). Open the address it prints in a
 //! browser; the page is a display of the stream, and what it enters and reports reaches the engine.
 
-use oa_display_demo::bridge::{serve, Notes, PAGE};
+use oa_display_bridge::{serve, Notes, PAGE};
 use oa_display_demo::engine::Engine;
+use oa_display_kit_reference::synthetic_adaptation;
 use oa_display_stream::Config;
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -47,7 +48,8 @@ fn run(port: u16, period: Duration) -> Result<(), String> {
     );
     let notes = Arc::new(Notes::default());
     let (for_bridge, socket_for_bridge) = (Arc::clone(&notes), socket.clone());
-    std::thread::spawn(move || serve(&listener, &socket_for_bridge, &for_bridge));
+    let adaptation = Arc::new(synthetic_adaptation()?);
+    std::thread::spawn(move || serve(&listener, &socket_for_bridge, &for_bridge, &adaptation));
     let mut next = Instant::now();
     loop {
         engine.tick()?;

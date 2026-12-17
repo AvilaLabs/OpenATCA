@@ -675,10 +675,11 @@ fn the_constants_and_texts_copied_from_the_product_are_the_products_as_it_stands
     let read = |path: &str| std::fs::read_to_string(format!("../../{path}")).unwrap();
     let fallback = read("tools/oa-regional-session/src/raw_fallback.rs");
     assert!(fallback.contains("pub(crate) const RECOVERY_FRAMES: u32 = 10;"));
-    let raw = read("crates/oa-scope-replay/src/core/raw.rs");
+    let raw = read("crates/oa-scope-core/src/core/raw.rs");
     assert!(raw.contains("pub const RAW_STALE_CUTOFF_NS: i64 = 3 * 1_000_000_000;"));
     let surveillance = read("tools/oa-regional-session/src/surveillance.rs");
-    assert!(surveillance.contains(
+    let setup = read("crates/oa-reference-display/src/setup.rs");
+    assert!(setup.contains(
         "pub const RAW_FAILURE_BANNER: &str = \"TRACKING FAILED - RAW POSITIONS ONLY\";"
     ));
     assert!(surveillance.contains("\"NEWEST REPORT {}.{} S OLD\""));

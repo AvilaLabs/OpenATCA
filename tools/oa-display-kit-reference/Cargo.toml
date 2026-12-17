@@ -18,7 +18,9 @@ workspace = true
 oa-display-kit = { path = "../../crates/oa-display-kit" }
 # The frame, the report and the request, which the adapter reads and writes.
 oa-display-interface = { path = "../../crates/oa-display-interface" }
-# The identity a report carries.
+# The reference display as the kit's display under test.
+oa-reference-adapter = { path = "../../crates/oa-reference-adapter" }
+# The identity a report carries (the test that holds the display to the session's).
 oa-reference-display = { path = "../../crates/oa-reference-display" }
 # The reference display draws through the session's scope state (`regional_draw_and_report`), and
 # the scenarios are recorded from the session's own frames.

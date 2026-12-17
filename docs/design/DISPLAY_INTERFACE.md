@@ -170,6 +170,12 @@ later and goes through the gateway design (w5-08).
    bridge (`tools/oa-display-demo`). The controller web demo of w6-11 is not moved: the page of step 6 shows the
    round trip and is not a workstation.
 
+7. **The reference display and the web demo's page link no engine** (OA-DIF-028, OA-DIF-029): the state of the safety nets
+   moved to `oa-net-state` (no dependency; `oa-safety` re-exports it), the scope's pure chain to `oa-scope-core`
+   (`oa-scope-replay` re-exports it), the scope's construction to `oa_reference_display::setup`, and the display's own state to
+   `oa_reference_display::display`, so a display is built from an adaptation as bytes. The session keeps its own scope state and
+   draws with the same functions. A test fails when an engine crate becomes reachable from the display, its adapter or the bridge.
+
 Each step lands on its own, with the reference display unchanged in what it shows.
 
 ## Not decided here

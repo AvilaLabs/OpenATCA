@@ -1,30 +1,52 @@
+#![forbid(unsafe_code)]
 //! The reference display as a display under test: it reads the frame as bytes, draws it with the
-//! reference display's drawing, and answers with the report it builds from what it placed.
+//! reference display's drawing, and answers with the report it builds from what it placed. It
+//! links nothing of the engine: the adaptation it draws on is given to it as bytes
+//! ([`Adaptation`]).
 
 use oa_display_interface as dif;
 use oa_display_kit::{DisplayUnderTest, Reply};
+use oa_reference_display::display::{Display, DisplaySetup};
 use oa_reference_display::report::ReportId;
-use oa_regional_session::runtime::{regional_draw_and_report, RegionalRuntime};
-use oa_regional_session::scale_load::LoadVariant;
-use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+use oa_reference_display::setup::{ScopeProfile, ScopeView};
 use std::time::Instant;
 
 /// The position the reference display reports itself as.
 const POSITION: u32 = 1;
 
-/// The reference display on the scenes of the kit: a drawn runtime of the synthetic adaptation,
-/// the scope of the dense terminal cluster.
+/// What the display is given to draw on: the bytes of an airspace snapshot, where the scope looks
+/// and the profile of its frame.
+#[derive(Clone, Debug)]
+pub struct Adaptation {
+    pub snapshot: Vec<u8>,
+    pub view: ScopeView,
+    pub profile: ScopeProfile,
+    pub msaw_marker_budget: usize,
+}
+
+/// The reference display on an adaptation.
 pub struct ReferenceDisplay {
-    runtime: RegionalRuntime,
+    display: Display,
     /// The display's own number of its last report.
     report_seq: u64,
 }
 
+/// A frame as the reference display drew it, and the report of the draw.
+pub struct Drawn {
+    pub frame: dif::PresentationFrame,
+    pub report: dif::PresentationReport,
+}
+
 impl ReferenceDisplay {
-    pub fn new() -> Result<Self, String> {
-        let runtime = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?;
+    pub fn new(adaptation: &Adaptation) -> Result<Self, String> {
+        let display = Display::new(&DisplaySetup {
+            snapshot: &adaptation.snapshot,
+            view: adaptation.view,
+            profile: adaptation.profile,
+            msaw_marker_budget: adaptation.msaw_marker_budget,
+        })?;
         Ok(Self {
-            runtime,
+            display,
             report_seq: 0,
         })
     }
@@ -41,7 +63,9 @@ impl ReferenceDisplay {
             display_seq: self.report_seq,
             visible_ns: 0,
         };
-        let report = regional_draw_and_report(&mut self.runtime, &decoded, &id)?;
+        self.display.draw(&decoded)?;
+        let mut report = dif::PresentationReport::default();
+        self.display.report(&decoded, &id, &mut report);
         Ok(Drawn {
             frame: decoded,
             report,
@@ -57,12 +81,6 @@ impl ReferenceDisplay {
         drawn.report.visible_ns = drawn.frame.header.engine_time_ns.saturating_add(took);
         encode_report(&drawn.report)
     }
-}
-
-/// A frame as the reference display drew it, and the report of the draw.
-pub struct Drawn {
-    pub frame: dif::PresentationFrame,
-    pub report: dif::PresentationReport,
 }
 
 /// The bytes of a report.

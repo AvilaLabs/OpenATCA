@@ -25,7 +25,7 @@ use oa_display::core::status_strip::StatusStripRow;
 use oa_display::core::traffic::targets_columns;
 use oa_display::core::wake_cue::{append_wake_cues, CueMark, CueState, MAX_CUES};
 use oa_display_interface as dif;
-use oa_scope_replay::frame::Replay;
+use oa_scope_core::frame::Replay;
 
 /// The radius of the selected aircraft's 3 NM ring, tenths of a nautical mile.
 const RING_TENTHS_NM: u16 = 30;

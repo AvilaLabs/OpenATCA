@@ -9,20 +9,20 @@ use std::path::{Path, PathBuf};
 
 /// The crates the drawing may depend on directly: the frame it reads, the display's own plain
 /// scope inputs and build, and arithmetic.
-const ALLOWED: [&str; 4] = [
+const ALLOWED: [&str; 5] = [
     "oa-display-interface",
     "oa-display",
-    "oa-scope-replay",
+    "oa-scope-core",
+    "oa-airspace",
     "oa-math",
 ];
 
 /// The crates and names of the engine's own state, none of which the drawing may use.
-const ENGINE_NAMES: [&str; 22] = [
+const ENGINE_NAMES: [&str; 21] = [
     "oa_ca",
     "oa_safety",
     "oa_track",
     "oa_adsb",
-    "oa_airspace",
     "oa_flight",
     "oa_msaw",
     "oa_runway",
@@ -127,5 +127,114 @@ fn the_base_and_the_controls_are_drawn_from_the_decoded_frame() {
         let source = fs::read_to_string(crate_dir().join("src").join(name)).unwrap();
         assert!(source.contains("oa_display_interface as dif"), "{name}");
         assert!(source.contains("frame: &dif::PresentationFrame"), "{name}");
+    }
+}
+
+/// The crates a display may reach, through everything it links: the frame and the report, the
+/// drawing and the display's own plain inputs, the readers of the adaptation, arithmetic, the
+/// state of the safety nets without their logic, and the kit and the stream a display is tested
+/// and fed through. Nothing that tracks, runs a net, reads a feed or holds a session is here.
+const DISPLAY_CLOSURE: [&str; 20] = [
+    "oa-airspace",
+    "oa-arinc424",
+    "oa-csv",
+    "oa-display",
+    "oa-display-bridge",
+    "oa-display-interface",
+    "oa-display-kit",
+    "oa-display-stream",
+    "oa-geo",
+    "oa-ieee",
+    "oa-math",
+    "oa-nasr",
+    "oa-net-state",
+    "oa-reference-adapter",
+    "oa-reference-display",
+    "oa-scope-core",
+    "oa-sealed",
+    "oa-sha256",
+    "oa-time-window",
+    "oa-zip",
+];
+
+/// The crates that hold the engine: tracking, the nets, the feeds, the flight table and the
+/// session. Named so a failure says which one came back.
+const ENGINE_CRATES: [&str; 14] = [
+    "oa-ca",
+    "oa-safety",
+    "oa-track",
+    "oa-track-core",
+    "oa-truth",
+    "oa-workstation",
+    "oa-flight",
+    "oa-adsb",
+    "oa-asterix",
+    "oa-feed",
+    "oa-msaw",
+    "oa-scope-replay",
+    "oa-regional-session",
+    "oa-demo-engine",
+];
+
+/// The crates `package` links, from `cargo tree` (normal dependencies, not the tests').
+fn closure(package: &str) -> Vec<String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let out = std::process::Command::new(cargo)
+        .current_dir(crate_dir())
+        .args([
+            "tree",
+            "-p",
+            package,
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut names: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+// No engine crate is reachable from the reference display, its adapter or the web bridge: the
+// drawing of the demo's page is the drawing of a display, and a change that links the tracker, a
+// net or the session into it fails here by name.
+// REQ: OA-DIF-028
+#[test]
+fn no_engine_crate_is_reachable_from_the_reference_display_or_the_web_bridge() {
+    for package in [
+        "oa-reference-display",
+        "oa-reference-adapter",
+        "oa-display-bridge",
+    ] {
+        let linked = closure(package);
+        assert!(
+            linked.len() >= 8,
+            "{package}: the closure was not read: {linked:?}"
+        );
+        for engine in ENGINE_CRATES {
+            assert!(
+                !linked.iter().any(|name| name == engine),
+                "{package} reaches the engine crate {engine}: {linked:?}"
+            );
+        }
+        for name in &linked {
+            assert!(
+                DISPLAY_CLOSURE.contains(&name.as_str()),
+                "{package} reaches {name}, which a display may not link; add it to DISPLAY_CLOSURE only if it holds no engine"
+            );
+        }
     }
 }

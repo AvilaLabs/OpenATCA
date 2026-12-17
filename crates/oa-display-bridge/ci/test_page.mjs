@@ -2,7 +2,7 @@
 // Usage: node test_page.mjs [path to oa-display-demo]   (OPENATCA_DATA must name a data root; CHROME names the browser)
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {launch} from '../../oa-web-demo/ci/browser.mjs';
+import {launch} from '../../../tools/oa-web-demo/ci/browser.mjs';
 
 const binary = process.argv[2] || 'target/debug/oa-display-demo';
 const port = 20000 + (process.pid % 20000);

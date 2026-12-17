@@ -165,7 +165,7 @@ pub fn raw_targets_at(
 
 /// As [`raw_targets_at`], with one optional after-gap bit per row. The plain public columns
 /// stay unchanged for existing callers; raw CLI input can preserve the ADS-B stale flag here.
-pub(crate) fn raw_targets_at_with_after_gap(
+pub fn raw_targets_at_with_after_gap(
     columns: &RawObservationColumns<'_>,
     after_gap: Option<&[bool]>,
     as_of_ns: i64,

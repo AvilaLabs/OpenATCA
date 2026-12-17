@@ -244,7 +244,7 @@ pub const MAX_FURNITURE_WIDTH_PX: i32 = 8_192;
 /// size, the gap, the step line's size and 2 px more.
 pub fn furniture_min_height_px(layout: FurnitureLayout) -> i32 {
     let footer = layout.coast_bottom_px.max(layout.status_bottom_px)
-        + oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX
+        + oa_scope_core::frame::STAMP_FROM_BOTTOM_PX
         + 2;
     let notice = layout.status_bottom_px + 2 + 2 + layout.lost_unit_px + 2;
     footer.max(notice)
@@ -519,7 +519,7 @@ pub fn render_ca_pairs(
 /// The safety accounting of a built frame, or the reason the frame cannot be shown: nothing
 /// refused, malformed, clipped or unrepresentable, and no target under the banner.
 pub fn checked_scope_info(
-    info: &oa_scope_replay::frame::FrameInfo,
+    info: &oa_scope_core::frame::FrameInfo,
     raw_picture: bool,
 ) -> Result<SafetyStats, String> {
     let safety_stats = info
@@ -1764,7 +1764,7 @@ pub fn footer_stamp_bounds(
 ) -> Result<Option<TextBounds>, String> {
     let y = i32::try_from(projection.height)
         .unwrap_or(i32::MAX)
-        .saturating_sub(oa_scope_replay::frame::STAMP_FROM_BOTTOM_PX)
+        .saturating_sub(oa_scope_core::frame::STAMP_FROM_BOTTOM_PX)
         .saturating_mul(16);
     for row in 0..start.min(list.texts.x.len()) {
         if list.texts.layer.get(row) == Some(&LAYER_BLOCK)

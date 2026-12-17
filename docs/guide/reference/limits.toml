@@ -283,21 +283,21 @@ why = "Largest per-cycle track capacity that can be configured."
 
 [[limit]]
 key = "oa_safety::MAX_VERTICES"
-file = "crates/oa-safety/src/geom.rs"
+file = "crates/oa-net-state/src/geom.rs"
 group = "Conflict alert, MSAW and area limits"
 unit = "vertices"
 why = "Most vertices of an inhibition or alerting-volume polygon; a larger polygon is refused."
 
 [[limit]]
 key = "oa_safety::REASON_BYTES"
-file = "crates/oa-safety/src/inhibit.rs"
+file = "crates/oa-net-state/src/inhibit.rs"
 group = "Conflict alert, MSAW and area limits"
 unit = "bytes"
 why = "Longest reason text on an inhibition request."
 
 [[limit]]
 key = "oa_safety::AUTHOR_BYTES"
-file = "crates/oa-safety/src/inhibit.rs"
+file = "crates/oa-net-state/src/inhibit.rs"
 group = "Conflict alert, MSAW and area limits"
 unit = "bytes"
 why = "Longest author identifier on an inhibition request."

@@ -2,7 +2,7 @@
 //! stream, and the two runs compared (OA-DIF-026).
 
 use oa_display_kit::{run_dir, DisplayUnderTest};
-use oa_display_kit_reference::ReferenceDisplay;
+use oa_display_kit_reference::reference_display;
 use oa_display_stream::{serve_display, Config, DisplayStats, Server, StreamDisplay};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -49,7 +49,7 @@ pub fn comparable(output: &str) -> String {
 /// Plays the scenarios of `dir` at the reference display in process, and again at a second
 /// reference display on a stream of a socket in a directory of its own.
 pub fn compare(dir: &Path) -> Result<Comparison, String> {
-    let mut local = ReferenceDisplay::new()?;
+    let mut local = reference_display()?;
     let (in_process, failed_local) =
         run_dir(&mut local as &mut dyn DisplayUnderTest, dir, &[]).map_err(|e| e.to_string())?;
 
@@ -63,7 +63,7 @@ pub fn compare(dir: &Path) -> Result<Comparison, String> {
     let server = Server::bind(&socket, Config::default()).map_err(|e| e.to_string())?;
     let display_socket = socket.clone();
     let display = std::thread::spawn(move || {
-        let mut display = ReferenceDisplay::new()?;
+        let mut display = reference_display()?;
         serve_display(&display_socket, 1, &mut display).map_err(|e| e.to_string())
     });
     let started = Instant::now();

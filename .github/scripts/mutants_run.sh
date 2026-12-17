@@ -44,6 +44,7 @@ case "${MUTANTS_SET:-blocking}" in
       --package oa-nam
       --package oa-regional-input
       --package oa-runway
+      --package oa-net-state
       --package oa-safety
       --package oa-sealed
       --package oa-track

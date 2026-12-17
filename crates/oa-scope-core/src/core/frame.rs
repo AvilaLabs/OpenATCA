@@ -56,8 +56,8 @@ use oa_display::core::traffic::{
     TargetSet, TrafficBlockPolicy, TrafficStats, TrafficStyle, LAYER_BLOCK,
     MAX_TARGET_SYMBOL_RADIUS_PX,
 };
-use oa_safety::inhibit::InhibitTable;
-use oa_safety::net::StateTable;
+use oa_net_state::inhibit::InhibitTable;
+use oa_net_state::net::StateTable;
 use std::fmt;
 
 /// The frame's own text: current valid position candidates and actually drawn targets, bottom right.
@@ -483,7 +483,7 @@ pub fn replay_raw_failure_banner(
 }
 
 /// Raw replay for a shell that has after-gap metadata alongside the stable public columns.
-pub(crate) fn replay_build_raw_with_after_gap(
+pub fn replay_build_raw_with_after_gap(
     r: &mut Replay,
     observations: &RawObservationColumns<'_>,
     after_gap: Option<&[bool]>,
