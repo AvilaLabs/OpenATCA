@@ -47,7 +47,7 @@ class WheelBackendTests(unittest.TestCase):
             self.assertIn("Name: openatca\n", metadata)
             self.assertIn("Version: 0.1.0\n", metadata)
             self.assertIn("Requires-Python: >=3.10\n", metadata)
-            self.assertIn("License-Expression: Apache-2.0\n", metadata)
+            self.assertIn("License-Expression: GPL-2.0-only\n", metadata)
             self.assertIn("Project-URL: Repository, https://github.com/AvilaLabs/OpenATCA\n", metadata)
             self.assertIn(
                 "Project-URL: Documentation, https://github.com/AvilaLabs/OpenATCA/tree/main/python\n",

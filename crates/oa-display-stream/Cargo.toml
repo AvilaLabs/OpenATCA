@@ -2,7 +2,7 @@
 name = "oa-display-stream"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 rust-version.workspace = true
 authors.workspace = true
 description = "The local stream transport of the display interface: frames out, requests and reports back, over a Unix socket (OA-DIF-023 to OA-DIF-027)"

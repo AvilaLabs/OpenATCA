@@ -2,7 +2,7 @@
 name = "oa-reference-display"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 rust-version.workspace = true
 authors.workspace = true
 description = "The reference display's drawing of the scope from the decoded presentation frame (OA-DIF-007)"

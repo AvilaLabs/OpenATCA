@@ -10,9 +10,12 @@ maintainers, without losing data, function or time. It answers the no-lock-in re
 
 ## 1. Source
 
-All OpenATCA source is public under the Apache License 2.0. Anyone may copy, modify, build and
-operate it, a competitor or the FAA included, with no licence fee and no permission needed. The
-licence cannot be withdrawn from a copy already received.
+All OpenATCA source is public. The engine is under the GNU General Public License version 2 only,
+the display interface carries the Classpath exception so closed displays may link it, and the
+reference display is under the MIT licence (README, License). Anyone may copy, modify, build and
+operate it, a competitor or the FAA included, with no licence fee and no permission needed.
+Whoever ships a changed engine ships its source with it. The licence cannot be withdrawn from a
+copy already received.
 
 The product depends on no third-party crates. `Cargo.lock` has no registry source, and CI checks
 this. The software bill of materials generated in CI lists every crate, and all of them are in

@@ -9,12 +9,12 @@ version = "0.1.0"
 description = "Provisional ctypes binding for selected L0 math, integrity, geodesy, XML, JSON, and CSV operations"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "Apache-2.0"
+license = "GPL-2.0-only"
 license-files = ["LICENSE"]
 authors = [{ name = "Avila Labs" }]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
-  "License :: OSI Approved :: Apache Software License",
+  "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: 10",

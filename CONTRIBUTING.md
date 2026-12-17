@@ -64,8 +64,8 @@ where the class is `safety`, `non-safety` or `withdrawn`. A test link goes in th
 
 Every commit carries a `Signed-off-by:` line (`git commit -s`). It certifies the
 [Developer Certificate of Origin](https://developercertificate.org/): that you wrote the change,
-or have the right to submit it under the project's licence. Contributions are under the
-[Apache License 2.0](LICENSE), like the rest of the project.
+or have the right to submit it under the project's licence. A contribution is under the
+licence of the files it changes, as the License section of the [README](README.md) sets out.
 
 Use your real name. Air traffic software has to show where every line came from.
 

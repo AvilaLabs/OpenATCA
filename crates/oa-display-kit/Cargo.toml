@@ -2,7 +2,7 @@
 name = "oa-display-kit"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
 rust-version.workspace = true
 authors.workspace = true
 description = "The conformance kit: checks what a display says it did against the display interface (OA-DIF-020 to OA-DIF-022)"

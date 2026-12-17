@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright 2026 Avila Labs. Licensed under the Apache License, Version 2.0. -->
+<!-- Copyright 2026 Avila Labs. Licensed under the MIT License (LICENSE in this directory). -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -13,8 +13,8 @@
   <description>Adapter process: consumes one SWIM SCDS Solace queue and writes OAF1 frames to stdout.</description>
   <licenses>
     <license>
-      <name>Apache-2.0</name>
-      <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+      <name>MIT</name>
+      <url>https://opensource.org/license/mit</url>
     </license>
   </licenses>
 

@@ -47,7 +47,7 @@ fuzz/make_corpora.py     builds the local corpora from the raw data (stays out o
 
 Corpora and crash artifacts live outside the repository, because the real samples are not ours to
 redistribute (the ASTERIX captures are GPL-2.0, adsb.lol is ODbL, the rest has its own terms) and
-the repository is Apache-2.0:
+the repository carries only code under its own licences:
 
 ```
 $OPENATCA_DATA/fuzz/<target>/corpus/       grows as libFuzzer finds new coverage

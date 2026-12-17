@@ -2,7 +2,7 @@
 name = "oa-reference-adapter"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 rust-version.workspace = true
 authors.workspace = true
 description = "The reference display as a display under the conformance kit: it reads a frame as bytes, draws it and answers with its report (OA-DIF-020, OA-DIF-027)"

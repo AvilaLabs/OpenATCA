@@ -1,4 +1,4 @@
-// Copyright 2026 Avila Labs. Licensed under the Apache License, Version 2.0.
+// Copyright 2026 Avila Labs. Licensed under the MIT License (adapters/scds-bridge/LICENSE).
 package org.avilalabs.openatca.scds;
 
 import java.io.IOException;

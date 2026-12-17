@@ -146,8 +146,19 @@ Information Services.
 
 ## License
 
-Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)). Unless you state otherwise,
-any contribution you submit for inclusion is licensed under the same terms, without additional
-terms or conditions.
+OpenATCA is licensed the way Linux is. The engine is under the GNU General Public License version 2
+only ([LICENSE](LICENSE)), so whoever ships a changed engine ships its source with it.
+
+The display interface stays open to closed displays. The crates a display links to talk to the
+engine (`oa-display-interface`, `oa-display-stream`, `oa-display-kit` and `oa-sha256`) carry the
+same licence with the Classpath exception, the one OpenJDK uses, so a display built on them may be
+under any licence. The reference display (`oa-reference-display` and `oa-reference-adapter`) is
+under the MIT licence, and so is the SWIM bridge in `adapters/scds-bridge`, which links Solace's
+closed JMS client. The interface documents and test vectors are CC0. The licence texts are
+[GPL-2.0-only](LICENSES/GPL-2.0-only.txt), the
+[Classpath exception](LICENSES/Classpath-exception-2.0.txt) and [MIT](LICENSES/MIT.txt).
+
+Versions published before 17 December 2026 were released under the Apache License 2.0 and stay
+under it. A contribution is under the licence of the files it changes.
 
 Copyright 2026 Avila Labs.

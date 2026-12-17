@@ -3,7 +3,7 @@ name = "oa-bundle-sign"
 version = "0.0.1"
 edition = "2021"
 rust-version = "1.89"
-license = "Apache-2.0"
+license = "GPL-2.0-only"
 publish = false
 description = "Signs and verifies a facility bundle's MANIFEST with ECDSA P-384 and ML-DSA-87"
 

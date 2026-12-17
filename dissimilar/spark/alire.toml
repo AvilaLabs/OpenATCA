@@ -5,7 +5,7 @@ version = "0.1.0"
 authors = ["Connor Avila"]
 maintainers = ["Connor Avila <Connoravila@gmail.com>"]
 maintainers-logins = []
-licenses = "Apache-2.0"
+licenses = "GPL-2.0-only"
 website = "https://github.com/AvilaLabs/OpenATCA"
 tags = ["spark", "air-traffic"]
 

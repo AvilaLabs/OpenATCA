@@ -4,7 +4,7 @@
 name = "oa-fuzz"
 version = "0.0.1"
 edition = "2021"
-license = "Apache-2.0"
+license = "GPL-2.0-only"
 publish = false
 
 [package.metadata]

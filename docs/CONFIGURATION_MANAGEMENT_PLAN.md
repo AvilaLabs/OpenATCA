@@ -71,7 +71,8 @@ its releases.
   `Release evidence` workflow when a release is published.
 - The build environment is recorded with each release: the toolchain version, the host and the
   build provenance written by the supply-chain evidence step.
-- The software is Apache-2.0 and the shipped workspace has no third-party crates, so the
+- The software is GPL-2.0-only (the display interface with the Classpath exception, the
+  reference display MIT) and the shipped workspace has no third-party crates, so the
   library is complete in itself. The one exception is outside the shipped workspace: the
   separate fuzzing workspace (`fuzz/`) uses the `libfuzzer-sys` crate to drive fuzz targets. It
   is test tooling and is never part of a release build. A copy of the repository and its releases is everything needed to rebuild. The exit

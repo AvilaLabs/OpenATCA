@@ -16,7 +16,7 @@ for automated accuracy tests.
 - **Not a hold-out day.** 14 November is a development day. The sealed hold-out days are never used
   here.
 - **Licence.** ODbL 1.0, in [`LICENSE`](LICENSE). It covers this directory's data only; the code
-  stays Apache-2.0. A database derived from this excerpt must be shared under the ODbL.
+  stays under its own licences. A database derived from this excerpt must be shared under the ODbL.
 
 ## Onset excerpt of the speed rule
 
