@@ -385,6 +385,47 @@ pub struct ObservedTrack {
 }
 const _: () = assert!(core::mem::size_of::<ObservedTrack>() == 48);
 
+/// Whether row `row` of the frame's ground column (`Surveillance::ground`, one byte for each
+/// observed track in the same order) says the aircraft reports on the ground. A column too short
+/// or empty, or a state not known, is not this: the nets keep evaluating a track whose ground
+/// state is not known (OA-CA-079).
+pub(crate) fn on_ground_at(ground: &[u8], row: usize) -> bool {
+    ground.get(row) == Some(&oa_ca::ON_GROUND)
+}
+
+/// What the ground rule (OA-CA-079) keeps beside the tracks.
+struct GroundRule {
+    /// The ground state of each track of the last frame, one byte in the order of the frame's
+    /// tracks (`oa_ca::ON_GROUND` for a ground report under [`GROUND_EXPIRY_NS`] old, else
+    /// `oa_ca::GROUND_UNKNOWN`): a column beside the tracks, as the status flags are, reserved for
+    /// the profile's tracks and rewritten each frame.
+    col: Vec<u8>,
+    /// Tracks with an assigned or interim altitude left out of the altitude conformance on the last
+    /// frame because their own report puts them on the ground.
+    alt_on_ground: u32,
+    /// Level bust alerts raised since the start: a track entering the alert state, each time.
+    alt_alerts_raised: u64,
+}
+
+impl GroundRule {
+    fn new(max_tracks: usize) -> Self {
+        Self {
+            col: reserved_vec(max_tracks),
+            alt_on_ground: 0,
+            alt_alerts_raised: 0,
+        }
+    }
+
+    /// A copy with the column's room kept.
+    fn copy(&self) -> Result<Self, String> {
+        Ok(Self {
+            col: crate::checkpoint::clone_vec(&self.col, self.col.capacity())?,
+            alt_on_ground: self.alt_on_ground,
+            alt_alerts_raised: self.alt_alerts_raised,
+        })
+    }
+}
+
 /// One track's altitude conformance: the memory, the newest measurement it has folded in (the
 /// decision runs once for each track update, not once a frame) and the alert it gave.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -445,10 +486,9 @@ pub struct Surveillance {
     /// allocating and freeing them; `None` until the first frame, and after a frame that failed.
     frame_scratch: Option<FrameScratch>,
     /// The track and flag rows of the frame before, handed back by its reader
-    /// ([`surveillance_reclaim`]) and refilled in place by the next frame.
+    /// ([`surveillance_reclaim`]) and refilled in place by the next frame, and the frame's traffic
+    /// block policies, kept between frames and refilled in place.
     spare_rows: SpareRows,
-    /// The frame's traffic block policies, kept between frames and refilled in place.
-    policy_buffer: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
     /// The frame's address index buffers, kept like `frame_scratch`.
     frame_index: Option<FrameIndex>,
     /// The callsigns the frame's conflict and terrain lists read, refilled each frame in place.
@@ -565,6 +605,8 @@ pub struct Surveillance {
     /// The frame on which each raised level bust alert was first raised, by address: the order of
     /// the strip's `ALT` line (longest raised first). Only raised alerts have an entry.
     alt_raised: BTreeMap<u32, u64>,
+    /// The ground rule's state: the column and the level bust counts (OA-CA-079).
+    ground: GroundRule,
     /// The aircraft named on the strip's `ALT` line this frame, in its order (OA-DSP-118).
     notice_alt: Vec<String>,
     /// The route conformance (OA-FLT-062), present only when the run gave every setting.
@@ -710,7 +752,7 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     rows.vec(
         RUNTIME,
         "frame traffic block policies (policy_buffer)",
-        &s.policy_buffer,
+        &s.spare_rows.policies,
     );
     rows.vec(
         RUNTIME,
@@ -746,6 +788,7 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         rows.vec(RUNTIME, "display: final monitor markers", &d.final_markers);
         rows.vec(RUNTIME, "display: held sectors", &d.held);
     }
+    rows.vec(RUNTIME, "frame ground states (ground_col)", &s.ground.col);
     rows.vec(
         RUNTIME,
         "frame deviation tags (altitude_marks_last)",
@@ -1207,7 +1250,6 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         completed: source.completed,
         failed: source.failed,
         frame_scratch: None,
-        policy_buffer: Vec::new(),
         spare_rows: SpareRows::default(),
         frame_index: None,
         names_scratch: CaNames::new(),
@@ -1270,6 +1312,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
+        ground: source.ground.copy()?,
         notice_alt: source.notice_alt.clone(),
         route_conform: source.route_conform.clone(),
         notice_route: source.notice_route.clone(),
@@ -2681,6 +2724,7 @@ impl crate::memory_guard::ReservedTables for Surveillance {
         visit("events.items", &mut self.events.items);
         visit("ca_listed", &mut self.ca_listed);
         visit("altitude_marks_last", &mut self.altitude_marks_last);
+        visit("ground_col", &mut self.ground.col);
         visit("drain.t_ns", &mut self.drain.t_ns);
         visit("drain.addr", &mut self.drain.addr);
         visit("drain.ident", &mut self.drain.ident);
@@ -2924,6 +2968,7 @@ pub fn surveillance_new_with_profile_and_ca(
         scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
+        ground: GroundRule::new(profile.max_tracks),
         notice_alt: Vec::new(),
         route_conform: None,
         notice_route: None,
@@ -2975,7 +3020,6 @@ pub fn surveillance_new_with_profile_and_ca(
         completed: true,
         failed: false,
         frame_scratch: None,
-        policy_buffer: Vec::new(),
         spare_rows: SpareRows::default(),
         frame_index: None,
         names_scratch: CaNames::new(),
@@ -5333,6 +5377,17 @@ pub(crate) fn alt_conform_tracks(s: &Surveillance) -> usize {
     s.alt_conform.len()
 }
 
+/// The tracks with an assigned or interim altitude that the last frame left out of the altitude
+/// conformance because their own report puts them on the ground (OA-CA-079).
+pub(crate) fn alt_conform_on_ground(s: &Surveillance) -> u32 {
+    s.ground.alt_on_ground
+}
+
+/// The level bust alerts raised since the start.
+pub(crate) fn alt_alerts_raised(s: &Surveillance) -> u64 {
+    s.ground.alt_alerts_raised
+}
+
 fn prepare_current_frame_rows(
     s: &mut Surveillance,
     time_ns: i64,
@@ -5340,6 +5395,8 @@ fn prepare_current_frame_rows(
     // The mark is left whether the rows were built or not: a frame that cannot be built no longer
     // ends the session (OA-DSP-146).
     let rows_mark = stage_clock::enter(Stage::PrepareRows);
+    // A frame that cannot be built leaves no ground column from the one before.
+    s.ground.col.clear();
     let rows = build_current_frame_rows(s, time_ns);
     stage_clock::leave(rows_mark);
     rows
@@ -5503,6 +5560,7 @@ fn build_current_frame_rows(
         }
     }
     s.frame_index = Some(index);
+    fill_ground_column(s, &prepared.tracks, time_ns);
     settle_first_reports(s, time_ns, &prepared.live_now);
     Ok(prepared)
 }
@@ -5512,6 +5570,7 @@ fn build_current_frame_rows(
 struct SpareRows {
     tracks: Vec<ObservedTrack>,
     flags: Vec<u16>,
+    policies: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
 }
 
 /// The spare buffer in `spare`, emptied, with room for `rows`; the buffer a frame handed back is
@@ -5533,6 +5592,18 @@ pub fn surveillance_reclaim(s: &mut Surveillance, frame: &mut SurveillanceFrame)
     let flags = std::mem::take(&mut frame.flags);
     if flags.capacity() > s.spare_rows.flags.capacity() {
         s.spare_rows.flags = flags;
+    }
+}
+
+/// The ground column, one byte for each of the frame's tracks and in their order (OA-CA-079).
+fn fill_ground_column(s: &mut Surveillance, tracks: &[ObservedTrack], time_ns: i64) {
+    s.ground.col.clear();
+    for track in tracks {
+        s.ground.col.push(ground_state_for_track(
+            &s.ground_transitions,
+            track.address,
+            time_ns,
+        ));
     }
 }
 
@@ -5963,6 +6034,7 @@ fn altitude_deviation_marks(
     s.alt_conform
         .retain(|address, _| tracks.binary_search_by_key(address, |t| t.address).is_ok());
     let mut marks = Vec::new();
+    s.ground.alt_on_ground = 0;
     for policy in policies {
         let Ok(index) = tracks.binary_search_by_key(&policy.address, |t| t.address) else {
             continue;
@@ -5972,6 +6044,13 @@ fn altitude_deviation_marks(
         };
         if policy.assigned_ft.is_none() && policy.interim_ft.is_none() {
             s.alt_conform.remove(&policy.address);
+            continue;
+        }
+        // An aircraft on the ground holds no level to bust: its memory and any alert end, and it is
+        // counted (OA-CA-079).
+        if on_ground_at(&s.ground.col, index) {
+            s.alt_conform.remove(&policy.address);
+            s.ground.alt_on_ground = s.ground.alt_on_ground.saturating_add(1);
             continue;
         }
         if !s.alt_conform.contains_key(&policy.address)
@@ -6013,6 +6092,9 @@ fn altitude_deviation_marks(
     let alerting: Vec<u32> = marks.iter().map(|mark| mark.address).collect();
     s.alt_raised.retain(|address, _| alerting.contains(address));
     for address in &alerting {
+        if !s.alt_raised.contains_key(address) {
+            s.ground.alt_alerts_raised = s.ground.alt_alerts_raised.saturating_add(1);
+        }
         s.alt_raised.entry(*address).or_insert(s.frames as u64);
     }
     let mut order: Vec<(u64, u32)> = s.alt_raised.iter().map(|(a, f)| (*f, *a)).collect();
@@ -6038,7 +6120,7 @@ fn route_deviation_marks(
     };
     match (policies, source) {
         (Some(policies), Some(source)) => {
-            let marks = route.run(tracks, policies, source);
+            let marks = route.run_with_ground(tracks, &s.ground.col, policies, source);
             s.notice_route = Some(route.status().clone());
             marks
         }
@@ -6220,7 +6302,7 @@ fn run_frame_products(
     let traffic_block_policies = if context.include_surveillance {
         match context.policy_for_track.as_deref_mut() {
             Some(select) => {
-                let mut policies = std::mem::take(&mut s.policy_buffer);
+                let mut policies = std::mem::take(&mut s.spare_rows.policies);
                 policies.clear();
                 policies.reserve(context.tracks.len());
                 for track in context.tracks {
@@ -6257,6 +6339,7 @@ fn run_frame_products(
         None => {
             s.alt_conform.clear();
             s.alt_raised.clear();
+            s.ground.alt_on_ground = 0;
             Vec::new()
         }
     };
@@ -7718,6 +7801,11 @@ pub(crate) fn surveillance_keep_withheld_rows(s: &mut Surveillance, keep: bool) 
     s.keep_withheld_rows = keep;
 }
 
+/// The ground column of the last frame: one byte for each of its tracks, in their order (OA-CA-079).
+pub(crate) fn surveillance_ground(s: &Surveillance) -> &[u8] {
+    &s.ground.col
+}
+
 /// The rows of the last frame that the mode withheld, when they were asked for.
 pub(crate) fn surveillance_withheld_rows(s: &Surveillance) -> Option<(&[ObservedTrack], &[u16])> {
     s.withheld_held
@@ -7785,14 +7873,25 @@ pub(crate) struct MsawListEntry {
     pub(crate) place: MsawPlace,
 }
 
-/// The order of the MSAW list: no marker first, then warnings and protection losses before
-/// cautions; a stable sort of the entries in address order. The scope's list and the order the
-/// presentation frame publishes are both this key.
-pub(crate) fn msaw_list_key(entry: &MsawListEntry) -> (bool, bool) {
-    (
-        entry.place == MsawPlace::OnMap,
-        entry.state == oa_display::core::alert_markers::MarkerState::Caution,
-    )
+/// The order of the MSAW list in one tier: warnings and protection losses before cautions, then (in
+/// [`surveillance_terrain_rows`]) sooner time to impact, longer open, and the address last. Where a
+/// marker stands says nothing of how severe an alert is, so it is no key of the order.
+pub(crate) fn msaw_list_key(entry: &MsawListEntry) -> bool {
+    entry.state == oa_display::core::alert_markers::MarkerState::Caution
+}
+
+/// The order of two open terrain alerts: severity (warning and protection lost before caution), the
+/// shorter shortest time to violation first (`ttv_min_s`, zero is below the floor now), the longer
+/// open (the earlier `start_ns`), then the lower aircraft address.
+pub(crate) fn msaw_order_cmp(
+    a: (&MsawListEntry, &oa_msaw::Alert),
+    b: (&MsawListEntry, &oa_msaw::Alert),
+) -> core::cmp::Ordering {
+    msaw_list_key(a.0)
+        .cmp(&msaw_list_key(b.0))
+        .then(oa_math::cmp_canon_f32(a.1.ttv_min_s, b.1.ttv_min_s))
+        .then(a.1.start_ns.cmp(&b.1.start_ns))
+        .then(a.0.address.cmp(&b.0.address))
 }
 
 /// What the engine states of one open MSAW alert: the marker state and the doubt. Where the marker
@@ -7866,26 +7965,27 @@ pub(crate) fn msaw_list_row_into(
 }
 
 /// The open terrain alerts of `frame` in the order the engine publishes them, into `out`: the
-/// marker state and doubt of each, in address order and then warnings and protection losses before
-/// cautions. Where a marker stands, and so whether it comes first in a display's list, is the
-/// display's to say.
+/// marker state and doubt of each, warnings and protection losses before cautions, then the sooner
+/// time to impact, the longer open and the lower address (the written order of OA-CA-074). Where a
+/// marker stands is the display's to say; it is no key of the order.
 pub(crate) fn surveillance_terrain_rows(
     frame: &crate::msaw_bridge::RegionalMsawFrame,
     out: &mut Vec<MsawListEntry>,
 ) {
     out.clear();
-    for alert in &frame.open {
-        out.push(msaw_entry_unplaced(frame, alert));
-    }
-    out.sort_by_key(|entry| entry.address);
-    out.sort_by_key(msaw_list_key);
+    let mut rows: Vec<(MsawListEntry, &oa_msaw::Alert)> = frame
+        .open
+        .iter()
+        .map(|alert| (msaw_entry_unplaced(frame, alert), alert))
+        .collect();
+    rows.sort_by(|a, b| msaw_order_cmp((&a.0, a.1), (&b.0, b.1)));
+    out.extend(rows.into_iter().map(|(entry, _)| entry));
 }
 
 /// The MSAW list, at the top left of the scope below the status band: a heading `LA <n>` (n the
-/// active alerts, marker or not) and one row per alert, laid out as the CA list is. Alerts whose
-/// marker cannot be drawn come first, then by severity, so the rows left off when they run out
-/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope. Nothing is
-/// drawn for no alerts.
+/// active alerts, marker or not) and one row per alert, laid out as the CA list is, in severity
+/// order and otherwise the engine's, so the rows left off when they run out
+/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts. Nothing is drawn for no alerts.
 #[cfg(test)]
 fn render_msaw_list(
     list: &mut oa_display::core::list::DisplayList,
@@ -7911,7 +8011,7 @@ fn render_msaw_list_with(
         return Ok(CaListStats::default());
     }
     let mut order: Vec<&MsawListEntry> = entries.iter().collect();
-    // Stable: no marker first, then warnings and protection losses before cautions.
+    // Stable: warnings and protection losses before cautions, each tier in the engine's order.
     order.sort_by_key(|entry| msaw_list_key(entry));
     let listed = order.len().min(MSAW_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
@@ -8206,7 +8306,7 @@ fn surveillance_finish_with_policy(
     )?;
     if let Some(mut policies) = traffic_block_policies {
         policies.clear();
-        s.policy_buffer = policies;
+        s.spare_rows.policies = policies;
     }
     // Every open conflict, suppressed or not: a suppressed one is still a conflict.
     let alerting: Vec<u32> = ca_open(&s.ca)
@@ -12041,6 +12141,64 @@ mod tests {
         let last = got.last().ok_or("no frames")?;
         assert_eq!((last.1, last.2), (0, false), "cleared on return: {got:?}");
         Ok(())
+    }
+
+    // An aircraft on the ground holds no level to bust: its memory and its alert end at once, and a
+    // ground report that gives out (an unknown state) lets it be judged again from no memory.
+    // REQ: OA-CA-079
+    #[test]
+    fn a_track_reporting_on_the_ground_holds_no_level_bust_alert_and_no_memory() {
+        use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy};
+        let policy = TrafficBlockPolicy {
+            address: 0x123456,
+            detail: TrafficBlockDetail::AltitudeOnly,
+            flight_callsign: None,
+            ground: oa_display::core::traffic::TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            identity_claims: 0,
+            assigned_ft: Some(30_000),
+            interim_ft: None,
+            owner_unit: None,
+        };
+        let at = |update: i64, altitude_ft: i32| ObservedTrack {
+            state_ns: update * ALT_STEP_NS,
+            newest_source_ns: update * ALT_STEP_NS,
+            address: 0x123456,
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            altitude_ft,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let mut s = new_surveillance();
+        let mut marks = Vec::new();
+        // Level at the assigned altitude, then 400 ft high for the hold.
+        for update in 1..=9 {
+            let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
+            let track = at(update, altitude_ft);
+            s.ground.col = vec![oa_ca::GROUND_UNKNOWN];
+            marks = altitude_deviation_marks(&mut s, &[track], &[policy]);
+        }
+        assert_eq!(marks.len(), 1, "400 ft high for the hold is the alert");
+        assert_eq!(s.alt_conform.len(), 1);
+        assert_eq!((s.ground.alt_on_ground, s.ground.alt_alerts_raised), (0, 1));
+        // The aircraft reports on the ground: no mark, and the memory goes with the alert.
+        s.ground.col = vec![oa_ca::ON_GROUND];
+        let marks = altitude_deviation_marks(&mut s, &[at(10, 30_400)], &[policy]);
+        assert!(marks.is_empty());
+        assert_eq!(s.alt_conform.len(), 0);
+        assert_eq!(s.ground.alt_on_ground, 1);
+        // On the ground from the first update: never an alert.
+        let mut s = new_surveillance();
+        for update in 1..=9 {
+            let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
+            let track = at(update, altitude_ft);
+            s.ground.col = vec![oa_ca::ON_GROUND];
+            assert!(altitude_deviation_marks(&mut s, &[track], &[policy]).is_empty());
+        }
+        assert_eq!(s.alt_conform.len(), 0);
     }
 
     /// A source that gives every track the one route, 5 degrees north of the test track's
@@ -17819,6 +17977,68 @@ mod tests {
         (list_texts(&list), stats)
     }
 
+    // The order the presentation frame ranks conflict alerts in is the scope's list order on every
+    // alert, past the eight rows: the pairs the frame takes are the whole written order, and a
+    // suppressed pair is among them in its place.
+    // REQ: OA-CA-074, OA-DIF-004
+    #[test]
+    fn the_frames_conflict_pairs_are_in_the_written_order_past_the_rows_of_the_list() {
+        let (mut s, template, _) = pair_session();
+        let sec = 1_000_000_000i64;
+        let spec: [(u32, i64, f32); 12] = [
+            (1, 900, 100.0),
+            (2, 950, 5.0),
+            (3, 800, 70.0),
+            (4, 900, 45.0),
+            (5, 900, 5.0),
+            (6, 700, 90.0),
+            (7, 900, 25.0),
+            (8, 990, 70.0),
+            (9, 900, 35.0),
+            (10, 900, 55.0),
+            (11, 900, 110.0),
+            (12, 800, 60.0),
+        ];
+        let alerts: Vec<oa_ca::Alert> = spec
+            .iter()
+            .map(|&(n, start, ttl)| oa_ca::Alert {
+                addr_a: 0x1000 + n,
+                addr_b: 0x2000 + n,
+                start_ns: start * sec,
+                end_ns: 1_000 * sec,
+                ttl_first_s: ttl,
+                ttl_peak_s: ttl,
+                flags: 0,
+                ..template
+            })
+            .collect();
+        // Alert 7 (a warning) is suppressed: it keeps its place, marked.
+        s.published.ca_suppressed_open = vec![alerts[6]];
+        let drawn: Vec<oa_ca::Alert> = alerts
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != 6)
+            .map(|(_, a)| *a)
+            .collect();
+        let mut out = Vec::new();
+        surveillance_ca_pairs_into(&s, &drawn, &mut out);
+        let order: Vec<u32> = out.iter().map(|(a, _)| a.addr_a - 0x1000).collect();
+        assert_eq!(order, [5, 2, 7, 9, 4, 10, 12, 3, 8, 6, 1, 11]);
+        assert_eq!(
+            out.iter()
+                .filter(|(_, st)| *st == CaPairState::Suppressed)
+                .count(),
+            1
+        );
+        assert_eq!(out[2].1, CaPairState::Suppressed);
+        // The input order changes nothing.
+        let mut reversed = drawn;
+        reversed.reverse();
+        let mut again = Vec::new();
+        surveillance_ca_pairs_into(&s, &reversed, &mut again);
+        assert_eq!(again, out);
+    }
+
     // The list is in the written order of OA-CA-074 on a frame with more alerts than rows, and the
     // heading counts the ones left off. Mutation killed: an order by input, by address or by time
     // open alone, a list that drops the most severe alert, or a heading that does not count.
@@ -18706,6 +18926,128 @@ mod tests {
         }
     }
 
+    // The terrain list is in its written order on a frame with more alerts than rows: warnings and
+    // protection losses before cautions, each tier in the order the engine gives the entries, wherever
+    // the marker stands, and the heading counts the four left off, the last cautions.
+    // REQ: OA-CA-074, OA-DSP-095
+    #[test]
+    fn the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit() {
+        let s = new_surveillance();
+        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
+            lines: 0,
+            rects: 0,
+            circles: 0,
+            polylines: 0,
+            poly_vertices: 0,
+            texts: 16,
+            text_bytes: 1024,
+        })
+        .expect("list for the MSAW list");
+        let kinds = [
+            (MarkerState::Caution, MsawPlace::OnMap),
+            (MarkerState::Warning, MsawPlace::OnMap),
+            (MarkerState::Caution, MsawPlace::NoPosition),
+            (MarkerState::ProtectionLost, MsawPlace::OnMap),
+            (MarkerState::Caution, MsawPlace::OnMap),
+            (MarkerState::Warning, MsawPlace::OffMap),
+            (MarkerState::Caution, MsawPlace::OnMap),
+            (MarkerState::Warning, MsawPlace::OnMap),
+            (MarkerState::Caution, MsawPlace::OnMap),
+            (MarkerState::ProtectionLost, MsawPlace::OnMap),
+            (MarkerState::Caution, MsawPlace::OnMap),
+            (MarkerState::Warning, MsawPlace::OnMap),
+        ];
+        let entries: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(at, &(state, place))| entry(at as u32 + 1, state, false, place))
+            .collect();
+        let stats = render_msaw_list(&mut list, &s.scope.view.proj, &entries, &CaNames::new())
+            .expect("rows fit");
+        assert_eq!(
+            stats,
+            CaListStats {
+                total: 12,
+                not_listed: 4
+            }
+        );
+        let shown = list_texts(&list);
+        assert_eq!(shown[0], "LA 12 (+4 NOT LISTED)");
+        let order: Vec<u32> = shown[1..]
+            .iter()
+            .map(|row| u32::from_str_radix(&row[4..6], 16).unwrap())
+            .collect();
+        assert_eq!(order, [2, 4, 6, 8, 10, 12, 1, 3], "{shown:?}");
+    }
+
+    fn terrain_alert(addr: u32, ttv_min_s: f32, start_ns: i64) -> oa_msaw::Alert {
+        oa_msaw::Alert {
+            addr,
+            start_ns,
+            end_ns: start_ns,
+            caution_ns: None,
+            warning_ns: None,
+            peak: oa_msaw::Grade::Caution,
+            lat_e7: 0,
+            lon_e7: 0,
+            alt_ft: 0.0,
+            vrate_fpm: 0.0,
+            speed_mps: 0.0,
+            worst_margin_ft: 0.0,
+            worst_floor_ft: 0,
+            worst_kind: oa_msaw::FloorKind::Terrain,
+            worst_lat_e7: 0,
+            worst_lon_e7: 0,
+            worst_radius_m: 0.0,
+            worst_k: 0,
+            worst_ns: start_ns,
+            worst_flags: 0,
+            r95_m: 0.0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            ttv_min_s,
+            track_deg: -1,
+            worst_kinds: 0,
+            cycles: 1,
+            flags: 0,
+            end_reason: oa_msaw::END_CLEAR,
+            protect_ns: 0,
+        }
+    }
+
+    // The written order of the terrain list (OA-CA-074): severity (warning and protection lost before
+    // caution), the sooner time to impact, the longer open, the lower address last, and where the marker
+    // stands in none of them. Eight alerts, every key decided in turn.
+    // REQ: OA-CA-074, OA-DSP-095
+    #[test]
+    fn the_terrain_order_is_severity_then_time_to_impact_then_time_open_then_address() {
+        let rows = [
+            // (address, state, place, time to impact in s, start in ns)
+            (1, MarkerState::Caution, MsawPlace::OnMap, 10.0, 5),
+            (2, MarkerState::Warning, MsawPlace::NoPosition, 40.0, 5),
+            (3, MarkerState::Warning, MsawPlace::OnMap, 20.0, 9),
+            (4, MarkerState::ProtectionLost, MsawPlace::OffMap, 20.0, 9),
+            (5, MarkerState::Warning, MsawPlace::OnMap, 20.0, 4),
+            (6, MarkerState::Caution, MsawPlace::OnMap, 10.0, 5),
+            (7, MarkerState::Caution, MsawPlace::OnMap, 90.0, 1),
+            (8, MarkerState::Caution, MsawPlace::NoPosition, 30.0, 1),
+        ];
+        let mut listed: Vec<(MsawListEntry, oa_msaw::Alert)> = rows
+            .iter()
+            .map(|&(address, state, place, ttv, start)| {
+                (
+                    entry(address, state, false, place),
+                    terrain_alert(address, ttv, start),
+                )
+            })
+            .collect();
+        listed.sort_by(|a, b| msaw_order_cmp((&a.0, &a.1), (&b.0, &b.1)));
+        let order: Vec<u32> = listed.iter().map(|(e, _)| e.address).collect();
+        // Warnings: 5 (open longest of the three at 20 s), 3 and 4 (tied, address), then 2 at 40 s; cautions: 1 and 6
+        // (tied, address), 8 at 30 s, 7 at 90 s.
+        assert_eq!(order, [5, 3, 4, 2, 1, 6, 8, 7]);
+    }
+
     // Mutation killed: drop the doubt mark or the reason from a row, or name a state wrongly.
     // REQ: OA-DSP-095
     #[test]
@@ -18740,7 +19082,7 @@ mod tests {
     }
 
     // Mutation killed: leave an active alert out of the list, count the heading wrongly at the
-    // row limit, list drawn cautions ahead of alerts that cannot be seen, or draw for no alerts.
+    // row limit, or draw for no alerts.
     // REQ: OA-DSP-095
     #[test]
     fn msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit() {
@@ -18761,8 +19103,8 @@ mod tests {
         let mut names = CaNames::new();
         names.insert(1, callsign("AAL1"));
         let mut list = new_list();
-        // One alert of each kind, caution drawn first in the input: no marker first (off the map,
-        // then no position, each in input order), then the warning, then the drawn caution.
+        // One alert of each kind, caution first in the input: the warnings first (the marker is no key),
+        // then the cautions, each tier in input order.
         let entries = [
             entry(1, MarkerState::Caution, false, MsawPlace::OnMap),
             entry(2, MarkerState::Warning, true, MsawPlace::OffMap),
@@ -18782,9 +19124,9 @@ mod tests {
             [
                 "LA 4",
                 "000002 WARNING? OFF MAP",
-                "000003 CAUTION NO POSITION",
                 "000004 WARNING",
                 "AAL1 CAUTION",
+                "000003 CAUTION NO POSITION",
             ]
         );
         // Left aligned 8 px from the left edge, first row 8 px below the status band and 16 px
@@ -18826,10 +19168,12 @@ mod tests {
             let shown = list_texts(&list);
             assert_eq!(shown[0], expected_heading);
             assert_eq!(shown.len(), 1 + 8);
-            assert_eq!(shown[1], "000900 CAUTION NO POSITION");
+            assert_eq!(shown[1], "000100 CAUTION");
             if count == 9 {
-                assert_eq!(shown[8], "000106 CAUTION");
-                assert!(!shown.iter().any(|row| row.contains("000107")));
+                assert_eq!(shown[8], "000107 CAUTION");
+                assert!(!shown.iter().any(|row| row.contains("000900")));
+            } else {
+                assert_eq!(shown[8], "000900 CAUTION NO POSITION");
             }
         }
         // No active alert: nothing at all is drawn.

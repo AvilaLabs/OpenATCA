@@ -242,10 +242,14 @@ pub enum NotChecked {
     /// An aircraft inside the region on the map is outside the final's altitude limits. It is
     /// not on the final and is left out of every pair; this counts aircraft, not pairs.
     OutOfAltBand,
+    /// An aircraft inside the region on the map reports on the ground (OA-CA-079). It has landed
+    /// or has not left, is not on the final and is left out of every pair; this counts aircraft,
+    /// not pairs.
+    OnGround,
 }
 
 /// Every [`NotChecked`], in the order of [`WakeFrame::not_checked`] and of the status row.
-pub const NOT_CHECKED: [NotChecked; 12] = [
+pub const NOT_CHECKED: [NotChecked; 13] = [
     NotChecked::NoType,
     NotChecked::TypeNotInTable,
     NotChecked::NoWakeMinimum,
@@ -258,6 +262,7 @@ pub const NOT_CHECKED: [NotChecked; 12] = [
     NotChecked::NotPlaced,
     NotChecked::OverCapacity,
     NotChecked::OutOfAltBand,
+    NotChecked::OnGround,
 ];
 
 fn not_checked_index(why: NotChecked) -> usize {
@@ -274,6 +279,7 @@ fn not_checked_index(why: NotChecked) -> usize {
         NotChecked::NotPlaced => 9,
         NotChecked::OverCapacity => 10,
         NotChecked::OutOfAltBand => 11,
+        NotChecked::OnGround => 12,
     }
 }
 
@@ -292,6 +298,7 @@ pub fn not_checked_name(why: NotChecked) -> &'static str {
         NotChecked::NotPlaced => "NOT PLACED",
         NotChecked::OverCapacity => "OVER CAPACITY",
         NotChecked::OutOfAltBand => "OUT OF ALT BAND",
+        NotChecked::OnGround => "ON GROUND",
     }
 }
 
@@ -304,6 +311,7 @@ fn from_stopped(why: Stopped) -> NotChecked {
         Stopped::FlagsUnknown => NotChecked::FlagsUnknown,
         Stopped::NoAltitude => NotChecked::NoAltitude,
         Stopped::NotPlaced => NotChecked::NotPlaced,
+        Stopped::OnGround => NotChecked::OnGround,
     }
 }
 
@@ -1001,6 +1009,7 @@ impl WakeSession {
     /// the tracks, the tracker's flag for each, and the type of each flight live at the centre,
     /// sorted by address): for each final, each pair of neighbours, kept as a cue or counted by
     /// name; then the alert log.
+    #[cfg(test)]
     pub(crate) fn evaluate_rows(
         &mut self,
         time_ns: i64,
@@ -1009,6 +1018,19 @@ impl WakeSession {
         flags: &[u16],
         types: &[(u32, [u8; 4])],
     ) {
+        self.evaluate_rows_with_ground(time_ns, available, (tracks, flags, &[]), types);
+    }
+
+    /// [`Self::evaluate_rows`] with the frame's ground column, one byte for each track in its
+    /// order (`rows` are the tracks, their flags and that column; OA-CA-079).
+    pub(crate) fn evaluate_rows_with_ground(
+        &mut self,
+        time_ns: i64,
+        available: bool,
+        rows: (&[ObservedTrack], &[u16], &[u8]),
+        types: &[(u32, [u8; 4])],
+    ) {
+        let (tracks, flags, ground) = rows;
         self.frame.clear();
         self.paired.now.clear();
         if !available {
@@ -1022,6 +1044,7 @@ impl WakeSession {
                     Inputs {
                         tracks,
                         flags,
+                        ground,
                         types,
                     },
                     &self.held,
@@ -1185,6 +1208,10 @@ fn members_of(
         ) else {
             continue;
         };
+        if crate::surveillance::on_ground_at(inputs.ground, row) {
+            frame.count(NotChecked::OnGround, 1);
+            continue;
+        }
         let trouble = if track.altitude_ft == NONE_I32 {
             Some(NotChecked::NoAltitude)
         } else if track.altitude_ft < fin.floor_ft || track.altitude_ft > fin.ceiling_ft {
@@ -1277,6 +1304,8 @@ fn far_end(fin: &FinalGeometry, follower: &Member, required_m: f64) -> Option<(i
 struct Inputs<'a> {
     tracks: &'a [ObservedTrack],
     flags: &'a [u16],
+    /// The ground state of each track, in its order (empty: none known).
+    ground: &'a [u8],
     /// The type of each flight live at the centre, sorted by address.
     types: &'a [(u32, [u8; 4])],
 }

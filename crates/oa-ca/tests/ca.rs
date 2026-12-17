@@ -3903,3 +3903,38 @@ fn the_list_is_sorted_and_what_does_not_fit_is_left_out_to_keep_alerting() {
         ca_buffers(&r.st).untracked.capacity()
     );
 }
+
+// A grade never changes the moment an alert fires: the alert opens at the grade of the loss its own
+// first cycle found (the first and the soonest time are one), the same pair on the next cycle has
+// the grade it fired at, and only a cycle that finds the loss sooner past a limit raises it.
+// REQ: OA-CA-074
+#[test]
+fn an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next() {
+    use oa_ca::grade::{grade_at, Grade};
+    // (half the gap in metres, grade). Closing at 400 m/s to a 5 km limit: 45 s, 87.5 s and 22.5 s.
+    for (half_m, want) in [
+        (11_500.0, Grade::Caution),
+        (20_000.0, Grade::Advisory),
+        (7_000.0, Grade::Warning),
+    ] {
+        let mut r = rig();
+        let rows = |t: f64| {
+            [
+                trk(1, -half_m + 200.0 * t, 0.0, 200.0, 0.0, 10_000.0),
+                trk(2, half_m - 200.0 * t, 0.0, -200.0, 0.0, 10_000.0),
+            ]
+        };
+        step(&mut r, 0, &rows(0.0));
+        let fired = ca_open(&r.st)[0];
+        assert_eq!(
+            fired.ttl_first_s, fired.ttl_peak_s,
+            "the alert fires on one finding"
+        );
+        assert_eq!(grade_at(&fired), want, "{half_m}");
+        // One cycle later the loss is 1 s nearer; the grade is the one it fired at.
+        step(&mut r, 1, &rows(1.0));
+        let next = ca_open(&r.st)[0];
+        assert_eq!(next.start_ns, fired.start_ns);
+        assert_eq!(grade_at(&next), want, "{half_m} on the next cycle");
+    }
+}

@@ -63,7 +63,9 @@ const PRESENTATION_ENTRY_UPDATES: usize = 16;
 /// The last console redraws, kept for the rows that refuse an entry and for input-loss notices.
 const PRESENTATION_REFUSAL_RESERVE: usize = 128;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
+// 512 MiB from 256 (17 Dec 2026): the debug test executable passed 256 MiB; it is hashed
+// incrementally, so the bound limits only the read.
+const MAX_EXECUTABLE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_PROCESSOR_REPORT_BYTES: usize = 1024 * 1024;
 const NATIVE_IDLE_LIMIT_SECONDS: u64 = 300;
@@ -3788,8 +3790,7 @@ fn init_runner_with_holds(
         }
     }
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
-    let executable_sha =
-        oa_sha256::sha256(&crate::cli::read_guarded(&current, MAX_EXECUTABLE_BYTES)?);
+    let executable_sha = crate::cli::hash_guarded(&current, MAX_EXECUTABLE_BYTES)?;
     fs::create_dir(output).map_err(|e| format!("create new output: {e}"))?;
     let settings = format!("OA_OPERATED_SETTINGS\t1\nmode\tRECORDED_REPLAY\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", oa_sha256_ni::path().name());
     let settings_sha256 = oa_sha256::sha256(settings.as_bytes());
@@ -5309,7 +5310,7 @@ mod entry_console_tests {
     #[test]
     fn the_size_limits_on_the_files_the_operator_reads_are_these() {
         assert_eq!(MAX_SNAPSHOT_BYTES, 67_108_864);
-        assert_eq!(MAX_EXECUTABLE_BYTES, 268_435_456);
+        assert_eq!(MAX_EXECUTABLE_BYTES, 536_870_912);
     }
 
     // REQ: OA-REG-072
@@ -7447,8 +7448,8 @@ mod entry_console_tests {
     // The run hashes its own executable, which a debug test build makes large, and reads a snapshot.
     // REQ: OA-REG-008
     #[test]
-    fn the_executable_may_be_256_mebibytes_and_a_snapshot_64() {
-        assert_eq!(MAX_EXECUTABLE_BYTES, 256 * 1024 * 1024);
+    fn the_executable_may_be_512_mebibytes_and_a_snapshot_64() {
+        assert_eq!(MAX_EXECUTABLE_BYTES, 512 * 1024 * 1024);
         assert_eq!(MAX_SNAPSHOT_BYTES, 64 * 1024 * 1024);
     }
 

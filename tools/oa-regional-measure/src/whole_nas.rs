@@ -33,10 +33,10 @@ use crate::recordings_stream::{
 };
 use crate::runtime::{
     regional_enable_mci, regional_enable_route_conform, regional_enable_synthetic_msaw,
-    regional_level_bust_tracks, regional_mci_totals, regional_msaw_floor_stats,
-    regional_msaw_refused_tiles, regional_new_with_final_monitor_for_facility,
-    regional_release_scope_background, regional_route_conform_last, regional_route_conform_totals,
-    RegionalFrame, RegionalRuntime,
+    regional_level_bust_alerts_raised, regional_level_bust_on_ground, regional_level_bust_tracks,
+    regional_mci_totals, regional_msaw_floor_stats, regional_msaw_refused_tiles,
+    regional_new_with_final_monitor_for_facility, regional_release_scope_background,
+    regional_route_conform_last, regional_route_conform_totals, RegionalFrame, RegionalRuntime,
 };
 use crate::scale_clip::Ticker;
 use crate::scale_load::LoadVariant;
@@ -513,11 +513,22 @@ pub struct NetCounts {
     pub final_pair_updates: u64,
     pub final_tracks: u64,
     pub final_alerts: u64,
+    /// Tracks in a pair's final corridor left out because their own report puts them on the
+    /// ground (OA-CA-079), summed over the pair-updates.
+    pub final_on_ground: u64,
+    /// Conflict probe: flights left out of a cycle because their aircraft reports on the ground.
+    pub probe_on_ground: u64,
+    /// Route conformance: tracks left out for the same reason.
+    pub route_on_ground: u64,
     /// Route conformance: track-updates of a flight put to the route check (not all are judged: a flight with no route is not), and tracks decided with no flight.
     pub route_judged: u64,
     pub route_unassociated: u64,
     /// Level bust: tracks holding an altitude-conformance memory.
     pub level_bust_tracks: u64,
+    /// Level bust: track-updates left out because the aircraft reports on the ground (OA-CA-079),
+    /// and the alerts raised over the run (set once, when the run ends).
+    pub level_bust_on_ground: u64,
+    pub level_bust_alerts: u64,
     /// Scope: updates on which the scope was drawn, and the tracks shown on them.
     pub scope_frames: u64,
     pub scope_displayed: u64,
@@ -538,6 +549,7 @@ impl NetCounts {
             msaw_evaluated: sample.counters.msaw_evaluated,
             msaw_no_coverage: sample.counters.msaw_no_coverage,
             level_bust_tracks: regional_level_bust_tracks(runtime) as u64,
+            level_bust_on_ground: u64::from(regional_level_bust_on_ground(runtime)),
             scope_frames: u64::from(s.raster_rendered),
             scope_displayed: u64::from(s.displayed),
             ..Self::default()
@@ -547,6 +559,7 @@ impl NetCounts {
             counts.probe_flights = u64::from(probe.active_flights);
             counts.probe_probed = u64::from(probe.probed_flights);
             counts.probe_pairs = u64::from(probe.pairs_probed);
+            counts.probe_on_ground = u64::from(probe.on_ground);
             for alert in probe.aircraft.iter().flat_map(|row| &row.alerts) {
                 counts.probe_alerts += 1;
                 match (&alert.target, alert.status) {
@@ -568,10 +581,17 @@ impl NetCounts {
             .iter()
             .map(|pair| u64::from(pair.tracks))
             .sum();
+        counts.final_on_ground = frame
+            .final_monitor
+            .pairs
+            .iter()
+            .map(|pair| u64::from(pair.on_ground))
+            .sum();
         counts.final_alerts = frame.final_monitor.alerts.len() as u64;
         if let Some(work) = regional_route_conform_last(runtime) {
             counts.route_judged = u64::from(work.judged);
             counts.route_unassociated = u64::from(work.unassociated);
+            counts.route_on_ground = u64::from(work.on_ground);
         }
         counts
     }
@@ -594,6 +614,11 @@ impl NetCounts {
             (&mut self.final_pair_updates, other.final_pair_updates),
             (&mut self.final_tracks, other.final_tracks),
             (&mut self.final_alerts, other.final_alerts),
+            (&mut self.final_on_ground, other.final_on_ground),
+            (&mut self.probe_on_ground, other.probe_on_ground),
+            (&mut self.route_on_ground, other.route_on_ground),
+            (&mut self.level_bust_on_ground, other.level_bust_on_ground),
+            (&mut self.level_bust_alerts, other.level_bust_alerts),
             (&mut self.route_judged, other.route_judged),
             (&mut self.route_unassociated, other.route_unassociated),
             (&mut self.level_bust_tracks, other.level_bust_tracks),
@@ -1264,6 +1289,7 @@ pub fn run_whole_nas_events_marked(
         None => None,
     };
     let mci = regional_mci_totals(runtime).cloned().unwrap_or_default();
+    stepper.nets.level_bust_alerts = regional_level_bust_alerts_raised(runtime);
     let frames = stepper.frames.take().map(FrameWriter::finish).transpose()?;
     Ok(WholeNasRun {
         updates: stepper.updates,
@@ -1561,9 +1587,10 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             adaptation: "built-in development separation (5 NM, 1,000 ft), the special-use volumes of the snapshot (schedules as it gives them, unknown ones probed as active)".to_string(),
             evaluations: n.probe_cycles,
             detail: format!(
-                "cycles run {}, active flights {}, flights probed {}, pairs probed {}, conflicts (pairs predicted in loss) {}, alerts {} (airspace {}, pairs not evaluated {})",
+                "cycles run {}, active flights {}, flights probed {}, pairs probed {}, conflicts (pairs predicted in loss) {}, alerts {} (airspace {}, pairs not evaluated {}), flights left out on the ground {}",
                 n.probe_cycles, n.probe_flights, n.probe_probed, n.probe_pairs,
-                n.probe_conflicts, n.probe_alerts, n.probe_airspace_alerts, n.probe_not_evaluated
+                n.probe_conflicts, n.probe_alerts, n.probe_airspace_alerts, n.probe_not_evaluated,
+                n.probe_on_ground
             ),
             gated: true,
             missing: no_plans(run, "no flight plans, so no flight is probed and no pair is evaluated"),
@@ -1580,8 +1607,8 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             },
             evaluations: n.final_tracks,
             detail: format!(
-                "pair-updates {}, tracks on a final segment {}, alerts {}",
-                n.final_pair_updates, n.final_tracks, n.final_alerts
+                "pair-updates {}, tracks on a final segment {}, alerts {}, tracks left out on the ground {}",
+                n.final_pair_updates, n.final_tracks, n.final_alerts, n.final_on_ground
             ),
             gated: true,
             missing: if run.snapshot.is_some() {
@@ -1595,11 +1622,14 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             adaptation: "made-up limits (60 s, 1,000 ft base, 5,000 m, 1,000 ft)".to_string(),
             evaluations: mci_seen,
             detail: format!(
-                "target-updates judged or counted {} (controlled {}, untracked {}), pairs formed {}",
+                "target-updates judged or counted {} (controlled {}, untracked {}), pairs formed {}, alerts (episodes) {}, controlled and untracked target-updates left out on the ground {} and {}",
                 mci_seen,
                 run.mci.controlled.total(),
                 run.mci.untracked.total(),
-                run.mci.pairs_formed
+                run.mci.pairs_formed,
+                run.mci.episodes,
+                run.mci.on_ground().0,
+                run.mci.on_ground().1
             ),
             gated: true,
             missing: no_plans(run, "no flight plans, so no track is controlled and no pair is formed"),
@@ -1609,8 +1639,8 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             adaptation: "made-up limits (5 km, 3 updates to raise, 3 to end, 256 flights an update)".to_string(),
             evaluations: n.route_judged.saturating_add(n.route_unassociated),
             detail: format!(
-                "track-updates of a flight put to the route check {} (one whose flight holds no route is not judged), tracks with no flight {}",
-                n.route_judged, n.route_unassociated
+                "track-updates of a flight put to the route check {} (one whose flight holds no route is not judged), tracks with no flight {}, tracks left out on the ground {}",
+                n.route_judged, n.route_unassociated, n.route_on_ground
             ),
             gated: true,
             missing: match &run.plans {
@@ -1626,7 +1656,10 @@ pub fn net_rows(run: &WholeNasRun) -> Vec<NetRow> {
             name: "level bust",
             adaptation: "built-in rule".to_string(),
             evaluations: n.level_bust_tracks,
-            detail: format!("track-updates held to an altitude {}", n.level_bust_tracks),
+            detail: format!(
+                "track-updates held to an altitude {}, alerts raised {}, track-updates left out on the ground {}",
+                n.level_bust_tracks, n.level_bust_alerts, n.level_bust_on_ground
+            ),
             gated: false,
             missing: no_plans(run, "no flight plans, so no assigned altitude: it cannot look at any track"),
         },

@@ -1,7 +1,7 @@
 {
   "id": "HZ-NET-STATE-001",
   "function": "safety_net_state_and_display",
-  "cause": "A safety net is stale, degraded, unavailable, or inhibited without the state being correctly published and shown. A failure message that does not say what failed and what to do next has the same effect.",
+  "cause": "A safety net is stale, degraded, unavailable, or inhibited without the state being correctly published and shown. A failure message that does not say what failed and what to do next has the same effect. A net that reads a track held on the ground as traffic, or leaves out an airborne aircraft on a wrong ground report, is also a net whose state is not what the display says (OA-CA-079): only a current ground report leaves a track out, an unknown ground state is evaluated, and the tracks left out are counted where the net keeps a count.",
   "effect": "A controller may believe a warning function is active when it is not, or misunderstand why an alert was suppressed.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -29,7 +29,8 @@
     "OA-SAF-019",
     "OA-SAF-024",
     "OA-SAF-025",
-    "OA-L23-001"
+    "OA-L23-001",
+    "OA-CA-079"
   ],
   "source_refs": [
     {
@@ -43,6 +44,10 @@
     {
       "document": "docs/requirements/operations.md",
       "locator": "OA-L23-001"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-079"
     }
   ],
   "verification_refs": [
@@ -220,6 +225,41 @@
       "requirement_id": "OA-SAF-024",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "a_full_suppression_log_in_a_surveillance_cycle_stays_latched_and_on_the_banner"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/final_monitor.rs",
+      "test_name": "an_aircraft_reporting_on_the_ground_in_the_zone_is_left_out_and_an_unknown_one_is_not"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "a_flight_whose_aircraft_reports_on_the_ground_is_not_probed_and_gives_no_alert"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/mci_session_tests.rs",
+      "test_name": "a_track_reporting_on_the_ground_is_not_judged_on_either_side_and_an_unknown_one_is"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_track_reporting_on_the_ground_holds_no_level_bust_alert_and_no_memory"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/route_conform.rs",
+      "test_name": "a_track_reporting_on_the_ground_is_not_judged_and_its_alert_ends"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/wake_session_tests.rs",
+      "test_name": "an_aircraft_reporting_on_the_ground_is_left_out_of_the_order_and_counted"
+    },
+    {
+      "requirement_id": "OA-CA-079",
+      "file": "tools/oa-regional-session/src/crda_session_tests.rs",
+      "test_name": "an_aircraft_reporting_on_the_ground_gets_no_ghost_and_is_counted"
     }
   ],
   "proof_refs": []

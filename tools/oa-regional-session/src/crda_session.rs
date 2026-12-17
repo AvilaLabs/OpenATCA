@@ -358,10 +358,13 @@ pub enum Stopped {
     NoAltitude,
     /// The ghost's position has no plane or does not fit the coordinates the session keeps.
     NotPlaced,
+    /// The aircraft's own report puts it on the ground (OA-CA-079): a held track on the ground is
+    /// no traffic on the approach.
+    OnGround,
 }
 
 /// Every [`Stopped`], in the order of [`CrdaFrame::stopped`] and of the status row.
-pub const STOPPED: [Stopped; 7] = [
+pub const STOPPED: [Stopped; 8] = [
     Stopped::Coasting,
     Stopped::Uncertain,
     Stopped::MoveUnconfirmed,
@@ -369,6 +372,7 @@ pub const STOPPED: [Stopped; 7] = [
     Stopped::FlagsUnknown,
     Stopped::NoAltitude,
     Stopped::NotPlaced,
+    Stopped::OnGround,
 ];
 
 fn stopped_index(why: Stopped) -> usize {
@@ -380,6 +384,7 @@ fn stopped_index(why: Stopped) -> usize {
         Stopped::FlagsUnknown => 4,
         Stopped::NoAltitude => 5,
         Stopped::NotPlaced => 6,
+        Stopped::OnGround => 7,
     }
 }
 
@@ -393,6 +398,7 @@ pub fn stopped_name(why: Stopped) -> &'static str {
         Stopped::FlagsUnknown => "FLAGS UNKNOWN",
         Stopped::NoAltitude => "NO ALTITUDE",
         Stopped::NotPlaced => "NOT PLACED",
+        Stopped::OnGround => "ON GROUND",
     }
 }
 
@@ -733,19 +739,31 @@ impl CrdaSession {
     /// on the other approach, kept or counted by name. Work is at most tracks times
     /// `2 * MAX_PAIRS` library calls and [`MAX_GHOSTS`] moves per kept ghost; nothing is
     /// allocated.
-    pub fn evaluate(&mut self, frame: &SurveillanceFrame) {
+    pub fn evaluate(&mut self, frame: &SurveillanceFrame, ground: &[u8]) {
         let available = frame.track_product == ProductAvailability::Available;
-        self.evaluate_rows(available, &frame.tracks, &frame.flags);
+        self.evaluate_rows_with_ground(available, (&frame.tracks, &frame.flags, ground));
     }
 
     /// [`Self::evaluate`] on the frame's own columns: whether the tracker product is available,
     /// the tracks and the tracker's flag for each (a track with no flag is counted, not shown).
+    #[cfg(test)]
     pub(crate) fn evaluate_rows(
         &mut self,
         available: bool,
         tracks: &[ObservedTrack],
         flags: &[u16],
     ) {
+        self.evaluate_rows_with_ground(available, (tracks, flags, &[]));
+    }
+
+    /// [`Self::evaluate_rows`] with the frame's ground column, one byte for each track in its
+    /// order (`rows` are the tracks, their flags and that column; OA-CA-079).
+    pub(crate) fn evaluate_rows_with_ground(
+        &mut self,
+        available: bool,
+        rows: (&[ObservedTrack], &[u16], &[u8]),
+    ) {
+        let (tracks, flags, ground) = rows;
         self.frame.clear();
         if !available {
             self.frame.tracks_unavailable = true;
@@ -793,6 +811,11 @@ impl CrdaSession {
                         continue;
                     }
                     if track.altitude_ft < floor_ft || track.altitude_ft > ceiling_ft {
+                        continue;
+                    }
+                    // An aircraft reporting on the ground is no traffic on the approach (OA-CA-079).
+                    if crate::surveillance::on_ground_at(ground, row) {
+                        self.frame.stop(Stopped::OnGround);
                         continue;
                     }
                     let Some(flags) = flags else {

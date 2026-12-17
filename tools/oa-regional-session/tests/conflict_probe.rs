@@ -83,6 +83,8 @@ fn position(spec: &Spec, seconds: i64) -> (i64, i64) {
 
 struct Feed {
     specs: Vec<Spec>,
+    /// Addresses whose aircraft report on the ground in every frame.
+    ground: Vec<u32>,
     surveillance_sequence: u64,
     flight_sequence: u64,
     route_sequence: u64,
@@ -92,6 +94,7 @@ impl Feed {
     fn new(specs: &[Spec]) -> Self {
         Self {
             specs: specs.to_vec(),
+            ground: Vec::new(),
             surveillance_sequence: 0,
             flight_sequence: 0,
             route_sequence: 0,
@@ -99,13 +102,25 @@ impl Feed {
     }
 
     fn event(t: i64, sequence: u64, source: &str, spec: &Spec, body: &str) -> NormalizedEvent {
+        Self::event_from(t, t, sequence, source, spec, body)
+    }
+
+    /// A row received at `receipt` and stamped `source_ns` by its source.
+    fn event_from(
+        receipt: i64,
+        source_ns: i64,
+        sequence: u64,
+        source: &str,
+        spec: &Spec,
+        body: &str,
+    ) -> NormalizedEvent {
         let gufi = if source == "SURVEILLANCE" {
             0
         } else {
             spec.number
         };
         parse_event_line(&format!(
-            "v1\t{t}\t{t}\t{sequence}\t{source}\t{gufi:032X}\t{:06X}\tZAU1\t{body}",
+            "v1\t{receipt}\t{source_ns}\t{sequence}\t{source}\t{gufi:032X}\t{:06X}\tZAU1\t{body}",
             spec.address
         ))
         .expect("valid synthetic row")
@@ -119,8 +134,12 @@ impl Feed {
         for spec in self.specs.clone() {
             let (lat, lon) = position(&spec, second - 1);
             self.surveillance_sequence += 1;
-            tracks.push(Self::event(
+            // The ground report is stamped after the position of its aircraft: at an equal source
+            // time the two resolve to an unknown ground state.
+            let grounded = self.ground.contains(&spec.address);
+            tracks.push(Self::event_from(
                 t,
+                if grounded { t - SECOND / 10 } else { t },
                 self.surveillance_sequence,
                 "SURVEILLANCE",
                 &spec,
@@ -130,6 +149,16 @@ impl Feed {
                     callsign(&spec)
                 ),
             ));
+            if grounded {
+                self.surveillance_sequence += 1;
+                tracks.push(Self::event(
+                    t,
+                    self.surveillance_sequence,
+                    "SURVEILLANCE",
+                    &spec,
+                    "GROUND",
+                ));
+            }
             if second != 1 {
                 continue;
             }
@@ -250,6 +279,37 @@ fn volume(schedule: SuaSchedule) -> SuaVolume {
         sua_id: None,
         controller: None,
     }
+}
+
+// A flight whose aircraft reports on the ground has no trajectory to probe: it is not probed, the
+// flight that would have met it has no alert, and the same flight in the air does (OA-CA-079).
+// REQ: OA-CA-079
+#[test]
+fn a_flight_whose_aircraft_reports_on_the_ground_is_not_probed_and_gives_no_alert() {
+    let a = east_flight(1, 41.0, -87.0);
+    let b = west_flight(2, 41.0, -85.0);
+    let mut engine = runtime();
+    let frames = run(&mut engine, &[a, b], 5);
+    let cycle = cycle_frame(&frames);
+    assert_eq!((cycle.active_flights, cycle.probed_flights), (2, 2));
+    assert_eq!(cycle.on_ground, 0);
+    assert_eq!(row(cycle, a.address).alerts.len(), 1);
+
+    let mut engine = runtime();
+    let mut feed = Feed::new(&[a, b]);
+    feed.ground.push(b.address);
+    let frames: Vec<RegionalFrame> = (1..=5)
+        .map(|second| regional_step(&mut engine, &feed.batch(second)).unwrap())
+        .collect();
+    let cycle = cycle_frame(&frames);
+    assert_eq!((cycle.active_flights, cycle.probed_flights), (1, 1));
+    assert_eq!(cycle.on_ground, 1);
+    assert_eq!(cycle.pairs_probed, 0);
+    assert!(cycle.aircraft.iter().all(|row| row.alerts.is_empty()));
+    assert!(cycle
+        .aircraft
+        .iter()
+        .all(|row| row.key.aircraft_address != b.address));
 }
 
 // REQ: OA-ENC-023, OA-REG-073

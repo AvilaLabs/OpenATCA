@@ -886,7 +886,7 @@ frame of their feed has been fed (as the ADS-B table is).
   text size, centred in the scope area; text that does not fit refuses the frame.
 - **OA-DSP-095** The MSAW list, headed `LA <n>`, has one row per retained open alert: callsign or
   address, WARNING, CAUTION or LOST, `?` for doubt, and `OFF MAP` or `NO POSITION`. It lists alerts
-  without a marker first, then by severity; rows that do not fit are counted as `(+k NOT LISTED)`.
+  in the engine's order (severity, sooner time to impact, longer open, address; where a marker stands is no key); rows that do not fit are counted as `(+k NOT LISTED)`.
 - **OA-DSP-096** Status-strip notices that share a row are joined with ` | ` in the alert colour and
   fit within the profile's minimum width.
 - **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
@@ -1257,9 +1257,12 @@ frame of their feed has been fed (as the ADS-B table is).
     a position jump no second report has confirmed, or is contradicted by a radar gets no ghost, because a ghost of a
     position nobody trusts would show a runway conflict nobody can check. A track with no flag on the frame is also not
     given one. Other flags (a tick row, an altitude, an unconfirmed identity, a reacquired track) do not stop it.
+  - **On the ground (OA-CA-079).** An aircraft inside the region and the limits whose own report puts it on the ground
+    gets no ghost and is counted `ON GROUND`, after the altitude limits and before the flags; a held track on the ground
+    is no traffic on the approach, and an unknown ground state is not stopped.
   - **Counted by name.** Every ghost not kept is counted by its reason in the status row `CRDA n GHOSTS, m NOT DRAWN`
     followed by each reason that has a count (` COASTING 2`): `COASTING`, `UNCERTAIN`, `MOVE UNCONFIRMED`,
-    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, `NOT PLACED`, `OVER CAPACITY`, and the library's twelve refusals by name
+    `RADAR DISAGREES`, `FLAGS UNKNOWN`, `NO ALTITUDE`, `NOT PLACED`, `ON GROUND`, `OVER CAPACITY`, and the library's twelve refusals by name
     (`POSITION NOT FINITE` and the rest). A frame with no tracker product gives `CRDA NO TRACK PRODUCT, NO GHOSTS`.
   - **Capacity.** At most 32 ghosts a frame (our own choice), the lowest keys kept (the aircraft address, then the pair,
     then the approach the ghost is on) whatever the order of the tracks; the rest are `OVER CAPACITY`. The session
@@ -1471,6 +1474,8 @@ frame of their feed has been fed (as the ADS-B table is).
     as conflict alert widens them, for every track whatever its flags: the horizontal limit by each track's 95 %
     position radius (each held to 5,000 m, our own choice, so a very long coast is under-covered beyond that) and the
     vertical limit by `COAST_V_ALLOWANCE_FT` for each coasting or uncertain track.
+  - **On the ground (OA-CA-079).** A track whose aircraft reports on the ground is not judged on either side and is counted
+    `OnGround`; it is not kept placed, so no target near it is read as not clear.
   - **Who is judged.** A pair is one controlled track (a flight plan associated and a code that is not VFR) and one
     untracked target (no plan, or a VFR code) that reports an altitude above the base altitude. A target at or below
     the base altitude is not judged; the base altitude is not applied to the controlled track. Every target not
@@ -1869,6 +1874,8 @@ frame of their feed has been fed (as the ADS-B table is).
     the far end's place, the figures' rounding) and `tests/wake_session.rs` (a cue drawn in each state, and a replay).
 - **OA-DSP-158** The status area speaks of the wake check only when a cue cannot be drawn, and every alert start and end is
   in the alert log.
+  - **On the ground (OA-CA-079).** An aircraft inside the region that reports on the ground is left out of every pair and
+    counted by aircraft as `ON GROUND`, after `OUT OF ALT BAND` on the row.
   - **Status.** After the CRDA notice on the track-loss row, `WAKE n CUES, m NOT DRAWN` and each reason by name with
     its count (`NO TYPE`, `TYPE NOT IN TABLE`, `NO WAKE MINIMUM`, the position reasons, `NOT PLACED`, `OVER CAPACITY`,
     `OUT OF ALT BAND` (aircraft, not pairs), the library refusals), then `GATED LATERAL n` and `GATED VERTICAL n` for pairs the gate

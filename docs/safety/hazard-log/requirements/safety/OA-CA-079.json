@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-079",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A track held on the ground rests at the place and level the aircraft landed at; read as traffic by the final monitor, conflict probe, Mode C intruder alert, altitude and route conformance, wake or the converging runway aid, it raises alerts for an aircraft that is not flying and buries those that are. Leaving a track out on a ground report is unsafe if the report is wrong, so only a current ground report (under 15 s old) does, an unknown ground state is evaluated, and a later airborne position clears it."
+}

@@ -284,6 +284,8 @@ pub struct CutoffWork {
     pub unassociated: u32,
     /// Tracks with an alert raised.
     pub alerts: u32,
+    /// Tracks left out because the aircraft reports on the ground (OA-CA-079).
+    pub on_ground: u32,
 }
 
 #[cfg(test)]
@@ -600,9 +602,22 @@ impl RouteConform {
     /// Runs one cutoff over `tracks` (strictly increasing by address) and returns the `RTE`
     /// mark of each track with an alert, in address order. A track that has left the list takes
     /// its memory with it.
+    #[cfg(test)]
     pub fn run(
         &mut self,
         tracks: &[ObservedTrack],
+        policies: &[TrafficBlockPolicy],
+        source: &mut dyn RouteSource,
+    ) -> Vec<BlockAlertMark> {
+        self.run_with_ground(tracks, &[], policies, source)
+    }
+
+    /// [`Self::run`] with the frame's ground column (one byte for each track, in its order): a
+    /// track reporting on the ground is left out and counted (OA-CA-079).
+    pub fn run_with_ground(
+        &mut self,
+        tracks: &[ObservedTrack],
+        ground: &[u8],
         policies: &[TrafficBlockPolicy],
         source: &mut dyn RouteSource,
     ) -> Vec<BlockAlertMark> {
@@ -613,6 +628,12 @@ impl RouteConform {
         self.candidates.clear();
         let mut work = CutoffWork::default();
         for (index, track) in tracks.iter().enumerate() {
+            // An aircraft on the ground flies no route: its memory and any alert end (OA-CA-079).
+            if crate::surveillance::on_ground_at(ground, index) {
+                self.slots.remove(&track.address);
+                work.on_ground = work.on_ground.saturating_add(1);
+                continue;
+            }
             if !self.slots.contains_key(&track.address) {
                 if self.slots.len() >= self.max_tracks {
                     self.table_full = self.table_full.saturating_add(1);
@@ -837,6 +858,29 @@ mod tests {
         // Counted under the library's reason for a missing route, once for each of the two and
         // none for the associated flight, which was judged.
         assert_eq!(c.not_judged(Reason::NoRoute), 2);
+    }
+
+    // An aircraft on the ground flies no route: it is left out and counted, it holds no memory, and
+    // an alert it had ends. One whose ground state is not known is judged as before.
+    // REQ: OA-CA-079
+    #[test]
+    fn a_track_reporting_on_the_ground_is_not_judged_and_its_alert_ends() {
+        let mut c = RouteConform::new(setup(), 4).unwrap();
+        let mut source = all(&[7]);
+        for second in 1..=2 {
+            c.run(&[off(7, second)], &[], &mut source);
+        }
+        assert_eq!((c.last().alerts, c.last().on_ground), (1, 0));
+        let judged = source.routed.len();
+        let marks = c.run_with_ground(&[off(7, 3)], &[oa_ca::ON_GROUND], &[], &mut source);
+        assert!(marks.is_empty());
+        assert_eq!((c.last().alerts, c.last().on_ground), (0, 1));
+        assert_eq!(c.last().judged, 0);
+        assert_eq!(source.routed.len(), judged);
+        // Back in the air with the ground report gone: judged afresh, from no memory.
+        c.run_with_ground(&[off(7, 4)], &[oa_ca::GROUND_UNKNOWN], &[], &mut source);
+        assert_eq!((c.last().judged, c.last().on_ground), (1, 0));
+        assert_eq!(c.last().alerts, 0);
     }
 
     // REQ: OA-FLT-062, OA-DSP-126

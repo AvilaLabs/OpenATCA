@@ -5387,10 +5387,16 @@ fn execute(
             .unwrap_or(u32::MAX);
     stage_clock::leave(data_mark);
     let monitor_mark = stage_clock::enter(Stage::FinalMonitor);
-    runtime.final_monitor_display = runtime.final_monitor.evaluate(&surveillance);
+    runtime.final_monitor_display = runtime.final_monitor.evaluate_with_ground(
+        &surveillance,
+        surveillance::surveillance_ground(&runtime.surveillance),
+    );
     let sua_expired = advance_sua(runtime, surveillance.time_ns)?;
     if let Some(crda) = runtime.crda.as_deref_mut() {
-        crda.evaluate(&surveillance);
+        crda.evaluate(
+            &surveillance,
+            surveillance::surveillance_ground(&runtime.surveillance),
+        );
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
     }
     if let Some(wake) = runtime.wake.as_deref_mut() {
@@ -5398,11 +5404,14 @@ fn execute(
         // directly so the cue runs in every automation mode.
         let mut types = wake.take_types();
         flight::aircraft_types(&runtime.flights, runtime.centre, &mut types);
-        wake.evaluate_rows(
+        wake.evaluate_rows_with_ground(
             surveillance.time_ns,
             surveillance.track_product == surveillance::ProductAvailability::Available,
-            &surveillance.tracks,
-            &surveillance.flags,
+            (
+                &surveillance.tracks,
+                &surveillance.flags,
+                surveillance::surveillance_ground(&runtime.surveillance),
+            ),
             &types,
         );
         wake.put_types(types);
@@ -5421,12 +5430,15 @@ fn execute(
         // reserved buffer; each track is then one binary search.
         let mut claims = mci.take_claims();
         flight::controlled_addresses(&runtime.flights, runtime.centre, &mut claims);
-        mci.evaluate_rows(
+        mci.evaluate_rows_with_ground(
             // The rows are there when the mode withheld them from the display as well.
             surveillance.track_product == surveillance::ProductAvailability::Available
                 || withheld.is_some(),
-            tracks,
-            flags,
+            (
+                tracks,
+                flags,
+                surveillance::surveillance_ground(&runtime.surveillance),
+            ),
             &claims,
         );
         mci.put_claims(claims);
@@ -5441,7 +5453,10 @@ fn execute(
         probe_cycle::run_frame_cycle(
             &runtime.routes,
             &flights,
-            &surveillance.tracks,
+            (
+                &surveillance.tracks,
+                surveillance::surveillance_ground(&runtime.surveillance),
+            ),
             batch.receipt_ns,
             runtime.frame_sequence,
             (
@@ -6439,6 +6454,17 @@ pub fn regional_route_conform_totals(
 /// an assigned or interim altitude (OA-REG-097).
 pub fn regional_level_bust_tracks(runtime: &RegionalRuntime) -> usize {
     surveillance::alt_conform_tracks(&runtime.surveillance)
+}
+
+/// The tracks with an assigned or interim altitude the last frame left out of the level bust
+/// alert because their own report puts them on the ground (OA-CA-079).
+pub fn regional_level_bust_on_ground(runtime: &RegionalRuntime) -> u32 {
+    surveillance::alt_conform_on_ground(&runtime.surveillance)
+}
+
+/// The level bust alerts raised since the start of the run.
+pub fn regional_level_bust_alerts_raised(runtime: &RegionalRuntime) -> u64 {
+    surveillance::alt_alerts_raised(&runtime.surveillance)
 }
 
 /// A runtime whose parallel-final monitor runs on `adaptation` (an `OAFM-1` body for facility
@@ -10064,10 +10090,11 @@ mod memory_guard_tests {
         // beacon code and its stamp (OA-FLT-083): the same 16 flight slots, each 32 bytes larger (816
         // to 848). The join's lists are reserved with the frame buffers at the first cutoff, so they
         // are in neither count. Another 7,424 for the two lists the presentation frame reads, 64
-        // slots each (row w2-73): the conflict pairs in list order and the altitude marks.
+        // slots each (row w2-73): the conflict pairs in list order and the altitude marks. Another 16
+        // for the ground state of a track (OA-CA-079): one byte for each of the 16 track slots.
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_624_608, 64, 8_624_544)
+            (8_624_624, 64, 8_624_560)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -10127,8 +10154,9 @@ mod memory_guard_tests {
         // 256 bytes more for the liveness stamp: 16 flight slots of 16 bytes (OA-REG-002). Another 64
         // for the conflict alert's list of untracked aircraft: 16 track slots of 4 bytes (OA-CA-078).
         // Another 512 for the beacon code and its stamp: 16 flight slots of 32 bytes (OA-FLT-083).
-        // Another 7,424 for the presentation frame's two lists (row w2-73).
-        assert_eq!((reserved, prefaulted), (9_075_040, 9_074_976));
+        // Another 7,424 for the presentation frame's two lists (row w2-73). Another 16 for the ground
+        // state of a track: 16 track slots of 1 byte (OA-CA-079).
+        assert_eq!((reserved, prefaulted), (9_075_056, 9_074_992));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

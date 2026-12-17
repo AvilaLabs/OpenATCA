@@ -408,6 +408,9 @@ pub struct ProbeCycle {
     /// Of `pairs_prefiltered`, the pairs whose paths overlap in the plane but are provably clear
     /// at every shared instant (segment boxes, `probe_segments`). Never deferred.
     pub pairs_prefiltered_by_segments: u32,
+    /// Flights with a matched view left out of the cycle because their aircraft's own report puts
+    /// them on the ground (OA-CA-079); they are not in `active_flights`.
+    pub on_ground: u32,
     /// Flights not bucketed for the box scan (a position the box test always admits, or a path box
     /// wider than the bucket limit). Their pairs are tested exhaustively, so nothing is dropped;
     /// the scan is only slower.
@@ -1503,6 +1506,7 @@ pub(crate) fn probe_cycle(
         state: ProbeState::Complete,
         pairs_prefiltered: 0,
         pairs_prefiltered_by_segments: 0,
+        on_ground: 0,
         flights_off_grid: 0,
         sua_volumes: count_of(volumes.len()),
         sua_inactive: count_of(sua_inactive),
@@ -1644,7 +1648,7 @@ fn tally_reasons(
 pub(crate) fn run_frame_cycle(
     store: &route::RouteStore,
     flights: &[FlightEvidence],
-    observed: &[ObservedTrack],
+    (observed, ground): (&[ObservedTrack], &[u8]),
     cutoff_ns: i64,
     frame_sequence: u64,
     (volumes, sua_not_loaded, leg_limit_m): (&[SuaVolume], SuaNotLoaded, Option<f64>),
@@ -1660,7 +1664,8 @@ pub(crate) fn run_frame_cycle(
     let mut r95_mm: Vec<u32> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     let max_age_ms = route::max_track_age_ms(workspace.source_interval_ms);
-    for (row, track) in flights.iter().zip(observed) {
+    let mut on_ground = 0u32;
+    for (at, (row, track)) in flights.iter().zip(observed).enumerate() {
         if let Some(tally) = workspace.tally.as_deref_mut() {
             let bucket = age_bucket(state_ms, track.newest_source_ns);
             if let Some(count) = tally.track_age_all.get_mut(bucket) {
@@ -1674,6 +1679,12 @@ pub(crate) fn run_frame_cycle(
         let Some(view) = row.view.as_ref() else {
             continue;
         };
+        // A flight whose aircraft reports on the ground has no trajectory to probe: the track is
+        // held where it stands (OA-CA-079).
+        if crate::surveillance::on_ground_at(ground, at) {
+            on_ground = on_ground.saturating_add(1);
+            continue;
+        }
         if let Some(tally) = workspace.tally.as_deref_mut() {
             let kind = owner_state_code(view);
             tally.owner_cycle.insert(track.address, kind);
@@ -1769,7 +1780,7 @@ pub(crate) fn run_frame_cycle(
             r95_mm: *r95_mm,
         })
         .collect();
-    let cycle = probe_cycle(
+    let mut cycle = probe_cycle(
         frame_sequence,
         state_ms,
         &cycle_flights,
@@ -1778,6 +1789,7 @@ pub(crate) fn run_frame_cycle(
         sua_not_loaded,
         workspace,
     );
+    cycle.on_ground = on_ground;
     if let Some(tally) = workspace.tally.as_deref_mut() {
         for row in &workspace.probeable {
             if let Some(address) = addresses.get(*row as usize) {

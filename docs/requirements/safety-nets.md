@@ -571,6 +571,42 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     controllers asking for a more salient conflict alert and a change of colour inside 3 miles. Neither gives a
     grade or a threshold: the three grades and the two times (`WARNING_TTL_S`, `CAUTION_TTL_S`) are Avila Labs' own, labelled ours, for a facility to adapt. The 20 s a controller needs to call
     and an aircraft to start to move (the FAA's nuisance criterion, HFES 2008) is the basis of the 30 s.
+  - **Order of each list.** Conflict alert list, banner and the frame's rank (`list_order_cmp`, then the pair that cannot be
+    drawn, then the session's order): grade, sooner time to loss, longer open; a pair held under suppression keeps its
+    place. Terrain list (OA-DSP-095) and the frame's terrain rank: warnings
+    and protection losses before cautions, then the sooner time to impact (`ttv_min_s`, the shortest time to violation over the
+    alert, zero when it is below the floor now), then the longer open (`start_ns`), then the lower address last; Avila Labs' own,
+    unsourced, and the same keys as the conflict list (a margin in feet is no time and is no key). Where a marker stands (on the
+    map, off it, no position) is no key: it says where the alert shows, not how severe it is, so an alert with no marker takes the
+    place its severity gives it, its row still tagged `OFF MAP` or `NO POSITION`, and when the list is full the rows left off
+    are the least severe whichever of them have a marker (the heading counts them, `LA n (+k NOT LISTED)`). It was the first
+    key until 16 December 2026 (row w2-72); the order of the engine is the order of the list, and the display's own sort
+    is by severity alone, stable. The other nets rank within themselves without a list: the final monitor by time to the
+    entry, the conflict probe by time left (none last), the others by address (OA-DIF-004). A grade never changes the
+    moment an alert fires: an alert opens at the grade of its first cycle and is raised only by a later cycle that
+    finds the loss sooner (`an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next`, `crates/oa-ca/tests/ca.rs`; the rise and the never falling are `grade.rs`).
+  - **Sound grades.** The sound row (w2-69) is not on main; its work in progress takes the grades 1 to 3 of
+    `oa_ca::grade::Grade` for the conflict alert and the same numbers for terrain and final monitor cautions and
+    warnings, so the visual and sound grades are one answer by construction. To be tested when that row lands.
+  - **Approach runway verification (JO 7110.65 5-14-9).** Not built; held pending Connor's decision (held 9 Dec as a terminal
+    function). It would need the runway and approach clearance state of the flight, the final approach course of
+    each runway, and an alert list of its own with its own order.
+  - **Measured load and nuisance.** 16 December 2026, `regional-nuisance` on the nationwide clip of 19 November 2026 (20:50
+    to 22:00 UTC, 16,174 aircraft; this row changes no conflict alert or terrain warning, so one run serves main and
+    this change). Alerts raised 149,359. Open per frame: mean 2,201.7, most 2,465 (4,198 of 4,201 frames with 32 or more); the
+    list holds 8 rows: 8 alerts held a row when they opened, 112 waited for one, 149,239 never held one, and the worst wait
+    for a row is at least 1,949 s (still waiting at the end of the clip). The FAA's seven categories, each alert in the first
+    that fits: tracking error 69,641 (46.6 %), repeat 360, obnoxious (under 20 s) 2,052, no action needed 4,590, already
+    addressing, someone else's problem and other separation type 0 each (they need a controller), needed (loss or near)
+    47,882 (32.1 %), unverifiable 24,834 (16.6 %). The ZJX hour of 12 December 2026 (15:30 to 16:30 UTC) has 9,068 alerts: open
+    per second mean 92.1, most 279; from the alert file, with the grade of each alert at its end and the list rows by the
+    written order each second, the worst wait for a row is 322 s and 8,610 alerts never held a row. The nationwide hour is a
+    flood of tracking-error alerts, not a count of what a controller would see; the clip's per-frame list is the measurement
+    this row's list order is judged on.
+  - **Tests of order.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit`,
+    `the_frames_conflict_pairs_are_in_the_written_order_past_the_rows_of_the_list` and
+    `the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
+    `the_terrain_order_is_severity_then_time_to_impact_then_time_open_then_address` (`surveillance.rs`).
   - **Tests.** `crates/oa-ca/tests/grade.rs`.
 - **OA-CA-075** `oa_ca::grade::pair_diverging` says whether the horizontal distance of two tracks is not shrinking on the
   straight lines the alert predicts: the time of closest approach of the solver (`closest_time`) is now. Today it is a
@@ -724,6 +760,66 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `the_pair_of_two_aircraft_on_code_1200_is_left_out_on_the_radar_path_and_the_fused_path`. The flight table's
     addresses (`tools/oa-regional-session/src/flight.rs`):
     `the_claimed_addresses_are_those_of_every_flight_held_once_and_sorted`.
+
+- **OA-CA-079** Every net that judges or draws an aircraft in the air reads the track's ground state, and leaves out a track whose
+  aircraft reports on the ground (row w2-72). The frame carries a ground column beside the tracks, one byte for each track in its order (`oa_ca::ON_GROUND` for a ground
+  report under 15 s old, `GROUND_UNKNOWN` otherwise; the evidence is the session's, OA-REG-022), the field conflict alert
+  (OA-CA-016) and the terrain warning (OA-MSAW-002) already read through their own rows. A track held on the ground
+  (OA-TRK-453) rests at the place and level the aircraft landed at and would be read as traffic by a net that does not
+  look. An unknown ground state is still evaluated, as in OA-CA-016. Per net, with the reason:
+  - **Final approach monitor.** Left out of the pair's tracks and counted (`RegionalFinalMonitorPair::on_ground`, those in
+    the pair's corridor). An aircraft on the ground inside the corridor has landed or has not left; it is no approach. It
+    does not hide the alert of another aircraft in the zone.
+  - **Conflict probe.** Not probed and counted (`ProbeCycle::on_ground`): its flight is not active for the cycle and no
+    trajectory is issued from a track held where it stands.
+  - **Mode C intruder alert.** Not judged on either side, counted `Reason::OnGround`; unlike a controlled track that is
+    not judged for another reason it is not kept placed, so no untracked target near it is read as not clear.
+  - **Altitude conformance.** The track's memory is dropped, any alert ends and it is counted (the tracks with an assigned
+    or interim altitude, `alt_on_ground`): the level of an aircraft on the ground is the field's, not a level to bust.
+  - **Route conformance.** The track's memory is dropped, any alert ends and it is counted (`CutoffWork::on_ground`): an
+    aircraft on the ground flies no route.
+  - **Wake.** Left out of every pair and counted by aircraft as `ON GROUND`, as an aircraft outside the final's altitude
+    band is: a wake cue is of an aircraft in the air behind another.
+  - **Converging runway display aid (CRDA).** An aircraft in a region and within its altitude limits that reports on the
+    ground gets no ghost and is counted, `ON GROUND` in the status row (`Stopped::OnGround`, after the altitude limits and
+    before the track flags): a held track on the ground is no traffic on the approach. The wake check reads that stop list
+    and names it the same.
+  - **Source.** Ours: no document names the ground state a net reads.
+  - **Residual risk.** An airborne aircraft whose ground report is wrong (one `ground` altitude string) is left out of
+    seven nets for up to 15 s after it, and is evaluated again when a later position or the expiry clears the report;
+    every net counts what it left out, so a count that stays high away from an airport is the sign (HZ-NET-STATE-001's
+    field indicator).
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Measured.** 16 December 2026, ZJX, SFDPS 12 December 2026, 15:30 to 16:30 UTC (whole-NAS run with the grader's files),
+    main (22f0194, with OA-TRK-453, and the two counts below added to its report) and this change, one run each, under load,
+    gate PASS on both. Alerts of the nets that did not move: conflict alert 9,068 and 9,068 (open per second, mean 92.14
+    and 92.14, most 279 and 279), terrain warning 3,368 opened and 3,368, conflict probe 1,216 and 1,216, final approach
+    monitor 3,716 and 3,716, route conformance 17 and 17, level bust alerts raised 2 and 2. One alert set moves: the Mode C
+    intruder alert's episodes (a pair newly in alert) 726 on main and 716 here, ten fewer, from the 661 controlled and 9,665
+    untracked target-updates left out on the ground. What the nets judged and left out (main, then this change): tracks on
+    a final segment 37,655 and 37,645, 10 left out; probe active flights 48,835 and 48,814, 21 left out; Mode C intruder pairs
+    formed 10,401,303 and 10,391,014 (-10,289); level bust track-updates held to an altitude 235,983 and 235,867, 116 left
+    out; route conformance track-updates put to the check 24,198 and 24,203 and tracks with no flight 696,123 and 696,244
+    (the ground tracks no longer hold slots of the table), 10,326 left out. The safety digest is `5a1c257e...f472` on both
+    (the conflict alert's open and closed alerts, altitude losses and suppressions are identical; the tracks it hashes carry no
+    new field, the ground state is a column beside them).
+    The frames digest (the drawn frames, chained) is `0c459078...55e5` on main, `ed74a089...a094` with the ground rule
+    alone and `10071e3f...b08d` with the terrain order of OA-CA-074 as well (the only change between those two runs that
+    draws). Peak resident 293,028 KiB on main and 293,544 KiB here (292,864 on the run before the ground state became a column; the run to run spread on main was 293,028 and 292,932). The wake
+    check and the converging runway display aid did not run in it (no aircraft types, no config).
+  - **Pins moved.** `ObservedTrack` stays 48 bytes; the ground state is a column of one byte for each track slot, reserved with
+    the session's tables and rewritten each frame (no allocation per frame: the session allocation check at 500 aircraft is
+    10 calls and 157,680 bytes a frame, as on main). The session's reserved and prefaulted bytes move by the column's room
+    (8,624,608 to 8,624,624, 9,075,040 to 9,075,056; `memory_guard_tests`). The input log's evidence digest, the excerpt's
+    output digest, the six text digests of `flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical` and
+    `step_copy_identity.rs` stand at the values recorded before the rule.
+  - **Tests.** `an_aircraft_reporting_on_the_ground_gets_no_ghost_and_is_counted` (`crda_session_tests.rs`),
+    `an_aircraft_reporting_on_the_ground_in_the_zone_is_left_out_and_an_unknown_one_is_not`
+    (`final_monitor.rs`), `a_flight_whose_aircraft_reports_on_the_ground_is_not_probed_and_gives_no_alert`
+    (`tests/conflict_probe.rs`), `a_track_reporting_on_the_ground_is_not_judged_on_either_side_and_an_unknown_one_is`
+    (`mci_session_tests.rs`), `a_track_reporting_on_the_ground_holds_no_level_bust_alert_and_no_memory` (`surveillance.rs`),
+    `a_track_reporting_on_the_ground_is_not_judged_and_its_alert_ends` (`route_conform.rs`) and
+    `an_aircraft_reporting_on_the_ground_is_left_out_of_the_order_and_counted` (`wake_session_tests.rs`).
 
 - **OA-CA-073** A flood of forged tracks cannot take the conflict-alert cycle's time or leave the real aircraft
   unscanned or unevaluated for long. The cycle is bounded in three places, each counted and each shown by the

@@ -310,6 +310,17 @@ pub struct MciTotals {
     pub r95_max_m: [f64; 2],
 }
 
+impl MciTotals {
+    /// The target-updates left out because the track's own report puts it on the ground
+    /// (OA-CA-079): the controlled side and the untracked side.
+    pub fn on_ground(&self) -> (u64, u64) {
+        (
+            u64::from(self.controlled.count(Reason::OnGround)),
+            u64::from(self.untracked.count(Reason::OnGround)),
+        )
+    }
+}
+
 /// The width of a bin of the radius distribution, metres.
 pub const R95_BIN_M: f64 = 100.0;
 /// The bins of the radius distribution: up to 200 km, then one more for the rest.
@@ -560,6 +571,7 @@ impl MciSession {
 
     /// Judges every pair of the frame. `claims` is the entry of every controlled flight, sorted
     /// (`flight::controlled_addresses`): an address twice is an ambiguous claim.
+    #[cfg(test)]
     pub(crate) fn evaluate_rows(
         &mut self,
         available: bool,
@@ -567,10 +579,22 @@ impl MciSession {
         flags: &[u16],
         claims: &[u64],
     ) {
+        self.evaluate_rows_with_ground(available, (tracks, flags, &[]), claims);
+    }
+
+    /// [`Self::evaluate_rows`] with the frame's ground column, one byte for each track in its
+    /// order (`rows` are the tracks, their flags and that column; OA-CA-079).
+    pub(crate) fn evaluate_rows_with_ground(
+        &mut self,
+        available: bool,
+        rows: (&[ObservedTrack], &[u16], &[u8]),
+        claims: &[u64],
+    ) {
+        let (tracks, flags, ground) = rows;
         self.frame = MciFrame::default();
         self.current.clear();
         if available {
-            self.sort_tracks(tracks, flags, claims);
+            self.sort_tracks(tracks, flags, ground, claims);
             self.judge_pairs();
         } else {
             self.frame.tracks_unavailable = true;
@@ -632,7 +656,13 @@ impl MciSession {
     /// judged on its side before any pair is made. The untracked are sorted by latitude.
     /// `claims` is the sorted address of every controlled flight; a track is looked up by binary
     /// search.
-    fn sort_tracks(&mut self, tracks: &[ObservedTrack], flags: &[u16], claims: &[u64]) {
+    fn sort_tracks(
+        &mut self,
+        tracks: &[ObservedTrack],
+        flags: &[u16],
+        ground: &[u8],
+        claims: &[u64],
+    ) {
         self.controlled.clear();
         self.untracked.clear();
         self.skipped.clear();
@@ -677,6 +707,12 @@ impl MciSession {
                     why
                 }
             };
+            // An aircraft on the ground is neither a controlled track in the air nor an intruder.
+            // It is not kept placed either: nothing near it is read as not clear (OA-CA-079).
+            if crate::surveillance::on_ground_at(ground, row) {
+                side.add(&Judgement::NotJudged(Reason::OnGround));
+                continue;
+            }
             let flag_bits = flags.get(row).copied();
             let poor = flag_bits.is_some_and(|f| f & (O_COAST | O_UNCERTAIN) != 0);
             let (vx, vy, still) = if track.east_mmps == NONE_I32 || track.north_mmps == NONE_I32 {

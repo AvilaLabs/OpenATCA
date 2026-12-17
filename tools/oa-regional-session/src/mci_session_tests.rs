@@ -58,6 +58,20 @@ fn run(
     s.frame().clone()
 }
 
+/// [`run`] with the frame's ground column.
+fn run_grounded(
+    s: &mut MciSession,
+    tracks: &[ObservedTrack],
+    ground: &[u8],
+    planned: &[u32],
+) -> crate::mci_session::MciFrame {
+    let mut claims: Vec<u64> = planned.iter().map(|a| u64::from(*a) << 8).collect();
+    claims.sort_unstable();
+    let flags = vec![0u16; tracks.len()];
+    s.evaluate_rows_with_ground(true, (tracks, &flags, ground), &claims);
+    s.frame().clone()
+}
+
 // REQ: OA-DSP-134
 #[test]
 fn the_config_is_read_exactly_and_its_digest_is_the_files() {
@@ -236,6 +250,51 @@ fn an_unknown_altitude_rate_or_velocity_is_judged_as_the_conflict_alert_judges_i
         (2, 1, 1)
     );
     assert_eq!(f.alerts.len(), 2);
+}
+
+// An aircraft whose own report puts it on the ground is neither a controlled track in the air nor
+// an intruder: it is counted by its own reason on its side, makes no pair and no alert, and leaves
+// nothing near it unjudged; a track whose ground state is not known is judged.
+// REQ: OA-CA-079
+#[test]
+fn a_track_reporting_on_the_ground_is_not_judged_on_either_side_and_an_unknown_one_is() {
+    let mut s = MciSession::new(&config(), 0);
+    let f = run(
+        &mut s,
+        &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+        &[0; 2],
+        &[1],
+    );
+    assert_eq!((f.pairs, f.alerts.len()), (1, 1));
+    // The intruder on the ground.
+    let f = run_grounded(
+        &mut s,
+        &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+        &[oa_ca::GROUND_UNKNOWN, oa_ca::ON_GROUND],
+        &[1],
+    );
+    assert_eq!(f.untracked.count(Reason::OnGround), 1);
+    assert_eq!((f.pairs, f.alerts.len()), (0, 0));
+    // The controlled aircraft on the ground: no pair, and the intruder near it is not read as
+    // skipped (it is judged against the other tracks, of which there are none).
+    let f = run_grounded(
+        &mut s,
+        &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+        &[oa_ca::ON_GROUND, oa_ca::GROUND_UNKNOWN],
+        &[1],
+    );
+    assert_eq!(f.controlled.count(Reason::OnGround), 1);
+    assert_eq!(f.untracked.count(Reason::SkippedNeighbour), 0);
+    assert_eq!((f.pairs, f.alerts.len()), (0, 0));
+    // A ground state that is not known (the default of a row built without it) is judged.
+    let f = run_grounded(
+        &mut s,
+        &[at(1, 0, 5_000), at(2, 10_000, 5_000)],
+        &[oa_ca::GROUND_UNKNOWN; 2],
+        &[1],
+    );
+    assert_eq!(f.untracked.count(Reason::OnGround), 0);
+    assert_eq!(f.alerts.len(), 1);
 }
 
 // REQ: OA-DSP-134

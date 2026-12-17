@@ -222,6 +222,7 @@ mod tests {
             state: ProbeState::Complete,
             pairs_prefiltered: 0,
             pairs_prefiltered_by_segments: 0,
+            on_ground: 0,
             flights_off_grid: 0,
             sua_volumes: 10,
             sua_inactive: 2,

@@ -610,6 +610,21 @@
       "requirement_id": "OA-DIF-007",
       "file": "crates/oa-reference-display/tests/boundary.rs",
       "test_name": "the_base_and_the_controls_are_drawn_from_the_decoded_frame"
+    },
+    {
+      "requirement_id": "OA-CA-074",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_frames_conflict_pairs_are_in_the_written_order_past_the_rows_of_the_list"
+    },
+    {
+      "requirement_id": "OA-CA-074",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit"
+    },
+    {
+      "requirement_id": "OA-CA-074",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next"
     }
   ],
   "proof_refs": []

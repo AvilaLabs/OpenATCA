@@ -1001,9 +1001,9 @@ fn draw_terrain(
 }
 
 /// The terrain list, at the top left of the scope below the status band: a heading `LA <n>` and one
-/// row per alert. Alerts whose marker cannot be drawn come first, then warnings and protection
-/// losses before cautions, each group in the engine's order, so the rows left off when they run out
-/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts that show on the scope.
+/// row per alert, in the engine's order (warnings and protection losses before cautions, then sooner
+/// time to impact, longer open, lower address). Where a marker stands is no key of the order, so the
+/// rows left off when they run out (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts.
 fn draw_terrain_list(
     list: &mut oa_display::core::list::DisplayList,
     projection: &oa_display::core::project::Projection,
@@ -1016,8 +1016,8 @@ fn draw_terrain_list(
         return Ok(());
     }
     let mut order: Vec<&(&dif::AlertRecord, Place)> = entries.iter().collect();
-    // Stable: no marker first, then warnings and protection losses before cautions.
-    order.sort_by_key(|(alert, place)| (*place == Place::OnMap, alert.state == dif::MARK_CAUTION));
+    // Stable: warnings and protection losses before cautions, each tier in the engine's order.
+    order.sort_by_key(|(alert, _)| alert.state == dif::MARK_CAUTION);
     let listed = order.len().min(MSAW_LIST_ROWS);
     let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
     let heading = if not_listed == 0 {

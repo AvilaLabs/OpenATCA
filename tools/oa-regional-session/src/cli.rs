@@ -30,7 +30,9 @@ use std::time::Instant;
 
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 // Debug executables include symbols; hash them incrementally rather than retaining the image.
-const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
+// 512 MiB (from 256 on 17 Dec 2026, when the session's debug-assertions test executable passed
+// 256 MiB): the bound only limits how long the hash reads, since no image is kept.
+const MAX_EXECUTABLE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_SESSION_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SESSION_SETTINGS_BYTES: usize = 64 * 1024;
@@ -420,7 +422,7 @@ pub fn verify_session_settings(output: &Path) -> Result<Vec<u8>, String> {
     Ok(settings)
 }
 
-fn hash_guarded(path: &Path, max: usize) -> Result<[u8; 32], String> {
+pub(crate) fn hash_guarded(path: &Path, max: usize) -> Result<[u8; 32], String> {
     let (file, len) = oa_sealed::open_regular(path).map_err(|e| format!("guarded input: {e}"))?;
     let cap = u64::try_from(max).map_err(|_| "byte limit width")?;
     if len > cap {

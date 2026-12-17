@@ -420,6 +420,15 @@ id = "HZ-NET-STATE-001"
   target = "Any nonzero value means a net ran degraded in that run and is shown on the scope."
   basis = "requirement"
   source = "OA-CA-011, OA-MSAW-017"
+  [[hazard.indicator]]
+  means = "Tracks left out of a net because their aircraft reports on the ground, counted by each net: final monitor tracks in a corridor, conflict probe flights, Mode C intruder target-updates, level bust and route conformance tracks, wake aircraft and converging runway ghosts."
+  names = ["on_ground"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/route_conform.rs"
+  target = "No figure yet; a count that stays high away from an airport is read with the controller's report of an aircraft that was flying."
+  basis = "ours"
+  why = "No requirement states a count, and there is no in-service baseline."
+  next = "Read the count against the traffic of the first facility display and set the figure."
 
 [[hazard]]
 id = "HZ-STRUCTURED-INPUT-001"

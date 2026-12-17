@@ -411,6 +411,38 @@ fn a_ghost_is_where_the_geometry_puts_it_on_both_approaches_and_both_modes() {
     }
 }
 
+// An aircraft whose own report puts it on the ground in a region (within its altitude limits) is no
+// traffic on the approach: no ghost, and counted as `ON GROUND`. One whose ground state is unknown, or
+// that reports airborne, keeps its ghost.
+// REQ: OA-CA-079, OA-DSP-130
+#[test]
+fn an_aircraft_reporting_on_the_ground_gets_no_ghost_and_is_counted() {
+    let mut s = session();
+    let o = oracle(0);
+    for (ground, ghosts, counted) in [
+        (oa_ca::GROUND_UNKNOWN, 1, 0),
+        (oa_ca::AIRBORNE, 1, 0),
+        (oa_ca::ON_GROUND, 0, 1),
+    ] {
+        let t = o.track(7, 0, 2_000.0, 0.0);
+        s.evaluate_rows_with_ground(true, (&[t], &[0], &[ground]));
+        let frame = s.frame().clone();
+        let on_pair = frame.ghosts.iter().filter(|g| g.pair == 0).count();
+        assert!(
+            on_pair >= ghosts && (ghosts == 0) == (on_pair == 0),
+            "{ground}"
+        );
+        let at = STOPPED
+            .iter()
+            .position(|w| *w == Stopped::OnGround)
+            .unwrap();
+        assert!(
+            frame.stopped[at] >= counted && (counted == 0) == (frame.stopped[at] == 0),
+            "{ground}"
+        );
+    }
+}
+
 // A track outside every region has no ghost and is not a count of any kind.
 // REQ: OA-DSP-130
 #[test]
@@ -607,7 +639,8 @@ fn the_status_row_names_every_reason_with_its_count() {
             "RADAR DISAGREES",
             "FLAGS UNKNOWN",
             "NO ALTITUDE",
-            "NOT PLACED"
+            "NOT PLACED",
+            "ON GROUND"
         ]
     );
     let refused: Vec<&str> = REFUSALS.iter().map(|r| refusal_name(*r)).collect();

@@ -143,10 +143,13 @@ pub enum Reason {
     /// An untracked target within the reach of a controlled track that was not judged: it is judged
     /// against the other tracks only, so it is never read as clear.
     SkippedNeighbour,
+    /// The track's aircraft reports on the ground (OA-CA-079): not an intruder and not controlled
+    /// in the air, so it is not judged and does not make its neighbours not clear.
+    OnGround,
 }
 
 /// Every reason, in the order of [`Counts::not_judged`].
-pub const REASONS: [Reason; 21] = [
+pub const REASONS: [Reason; 22] = [
     Reason::NotControlled,
     Reason::UnderControl,
     Reason::NoAltitude,
@@ -168,6 +171,7 @@ pub const REASONS: [Reason; 21] = [
     Reason::PairBudget,
     Reason::AmbiguousFlight,
     Reason::SkippedNeighbour,
+    Reason::OnGround,
 ];
 
 /// The slot of a reason in [`Counts::not_judged`].

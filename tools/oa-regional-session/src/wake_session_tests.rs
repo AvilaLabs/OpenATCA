@@ -123,6 +123,19 @@ fn run(
     s.frame().clone()
 }
 
+/// [`run`] with the frame's ground column.
+fn run_grounded(
+    s: &mut WakeSession,
+    time_ns: i64,
+    tracks: &[ObservedTrack],
+    ground: &[u8],
+    list: &[(u32, [u8; 4])],
+) -> WakeFrame {
+    let flags = vec![0u16; tracks.len()];
+    s.evaluate_rows_with_ground(time_ns, true, (tracks, &flags, ground), &types(list));
+    s.frame().clone()
+}
+
 fn one_hot(frame: &WakeFrame, why: NotChecked, count: u32) {
     for other in NOT_CHECKED {
         let want = if other == why { count } else { 0 };
@@ -652,6 +665,47 @@ fn an_untrusted_position_keeps_its_place_and_its_pairs_are_counted_by_reason() {
     assert_eq!(frame.not_drawn(), 2);
 }
 
+// An aircraft inside the region that reports on the ground has landed or not left: it is not on the
+// final, is left out of every pair and counted by aircraft, and the aircraft behind it is compared
+// with the one that is now ahead of it. A ground state that is not known is evaluated.
+// REQ: OA-CA-079
+#[test]
+fn an_aircraft_reporting_on_the_ground_is_left_out_of_the_order_and_counted() {
+    let list = [(1, A388), (2, B744), (3, B738)];
+    let tracks = [
+        track(1, 0, 3_000.0, 3_000),
+        track(2, 0, 3_000.0 + 7_000.0, 3_000),
+        track(3, 0, 3_000.0 + A_F_M + 500.0, 3_000),
+    ];
+    let mut s = session();
+    let frame = run(&mut s, 1, &tracks, &list);
+    assert_eq!(frame.cues.len(), 2);
+    assert_eq!(frame.not_drawn(), 0);
+    // The middle aircraft on the ground: 3 is now behind 1 directly.
+    let mut s = session();
+    let frame = run_grounded(
+        &mut s,
+        1,
+        &tracks,
+        &[
+            oa_ca::GROUND_UNKNOWN,
+            oa_ca::ON_GROUND,
+            oa_ca::GROUND_UNKNOWN,
+        ],
+        &list,
+    );
+    assert_eq!(frame.cues.len(), 1);
+    assert_eq!((frame.cues[0].leader, frame.cues[0].follower), (1, 3));
+    one_hot(&frame, NotChecked::OnGround, 1);
+    // A ground state that is not known, or airborne, is evaluated as before.
+    for ground in [oa_ca::GROUND_UNKNOWN, oa_ca::AIRBORNE] {
+        let mut s = session();
+        let frame = run_grounded(&mut s, 1, &tracks, &[0, ground, 0], &list);
+        assert_eq!(frame.cues.len(), 2, "ground {ground}");
+        assert_eq!(frame.not_drawn(), 0, "ground {ground}");
+    }
+}
+
 // An aircraft that leaves the region (above the ceiling, below the floor or past the end) is no
 // longer in the order: the aircraft behind it is compared with the one that is now ahead of it.
 // REQ: OA-DSP-156
@@ -909,9 +963,9 @@ fn the_status_row_speaks_only_when_a_cue_cannot_be_drawn_and_gives_each_count() 
     f.trail.refused[1] = 6;
     f.trail.refused[9] = 7;
     f.log_lost = 8;
-    let want = "WAKE 0 CUES, 100 NOT DRAWN NO TYPE 1 TYPE NOT IN TABLE 2 NO WAKE MINIMUM 3 COASTING 4 \
+    let want = "WAKE 0 CUES, 113 NOT DRAWN NO TYPE 1 TYPE NOT IN TABLE 2 NO WAKE MINIMUM 3 COASTING 4 \
 UNCERTAIN 5 MOVE UNCONFIRMED 6 RADAR DISAGREES 7 FLAGS UNKNOWN 8 NO ALTITUDE 9 NOT PLACED 10 \
-OVER CAPACITY 11 OUT OF ALT BAND 12 POSITION NOT FINITE 4 STAGGER OUT OF RANGE 5 DUPLICATE ADDRESS 6 HORIZON OUT OF RANGE 7 ALERT LOG FULL 8";
+OVER CAPACITY 11 OUT OF ALT BAND 12 ON GROUND 13 POSITION NOT FINITE 4 STAGGER OUT OF RANGE 5 DUPLICATE ADDRESS 6 HORIZON OUT OF RANGE 7 ALERT LOG FULL 8";
     assert_eq!(f.status_text(), want);
     assert_eq!(f.strip_text(0).as_deref(), Some(want));
     // Only a lost log record, or only a refusal, is enough to speak.
@@ -980,6 +1034,7 @@ fn every_refusal_has_its_own_name() {
             "NOT PLACED",
             "OVER CAPACITY",
             "OUT OF ALT BAND",
+            "ON GROUND",
         ]
     );
 }

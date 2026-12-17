@@ -787,5 +787,5 @@ fn a_controlled_track_with_a_radius_over_the_cap_is_judged_on_all_of_it_and_neve
     let mut far = target(1_000.0, 0.0, 5_000);
     far.r95_m = 1.0e9;
     assert!(state_of(judge_pair(&controlled(0.0, 0.0, 5_000), &far, &p)).is_some());
-    assert_eq!(REASONS.len(), 21);
+    assert_eq!(REASONS.len(), 22);
 }

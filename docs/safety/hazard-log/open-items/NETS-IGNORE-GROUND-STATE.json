@@ -1,6 +1,0 @@
-{
-  "type": "UNMET",
-  "id": "NETS-IGNORE-GROUND-STATE",
-  "revisit": true,
-  "detail": "OA-DSP-088, OA-TRK-454: a track whose address reports on the ground is held still and its speed published as not provided, and conflict alert (OA-CA-016) and the terrain warning leave it out through the ground field of CaTrack. The final approach monitor, the conflict probe, the Mode C intruder net, altitude conformance, wake and route adherence read ObservedTrack, which has no ground field, so they do not ignore an ON_GROUND track: a held track still sits at the position and altitude the aircraft landed at and can be read by them as traffic. Next step: add the ground state to ObservedTrack (or to the rows these nets take), decide for each net whether an ON_GROUND track is left out, and test each; this is work for row w2-72 (alert order and nuisance), not done in the tracker-speed lane. Mitigates HZ-SURV-STATE-001 and HZ-DISPLAY-001 when closed."
-}

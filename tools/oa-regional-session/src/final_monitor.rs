@@ -4,7 +4,7 @@
 //! is handed the tracks on its final segment and its alerts and degraded aircraft go to the
 //! display. A session with no pair runs no monitor and says so on every frame.
 
-use crate::surveillance::{ObservedTrack, ProductAvailability, SurveillanceFrame};
+use crate::surveillance::{on_ground_at, ObservedTrack, ProductAvailability, SurveillanceFrame};
 use oa_airspace::model::{point_kind, str_or_empty, Model};
 use oa_runway::adaptation::{
     prepare_threshold_pair, reciprocal_end, FinalAdaptation, PairSpec, ThresholdEnd,
@@ -86,6 +86,9 @@ pub struct RegionalFinalMonitorPair {
     pub status: FinalMonitorStatus,
     /// Tracks on the pair's final segment handed to the monitor.
     pub tracks: u16,
+    /// Tracks in the pair's final corridor left out because their own report puts them on the
+    /// ground (OA-CA-079): not handed to the monitor, and not counted in `tracks`.
+    pub on_ground: u16,
     /// Tracks left out of the evaluation, and shown as not monitored, because their uncertainty
     /// exceeds the pair's adapted clearance.
     pub unusable_uncertainty: u16,
@@ -220,6 +223,7 @@ struct PairFrame {
     degraded: Vec<RegionalFinalMonitorDegradedTrack>,
     timing: Option<RegionalFinalMonitorTiming>,
     tracks: u16,
+    on_ground: u16,
     unusable_uncertainty: u16,
     stale: u16,
     over_capacity: u16,
@@ -389,13 +393,22 @@ fn degradation(result: core::UpdateResult) -> FinalMonitorDegradation {
 
 impl ConfiguredPair {
     /// The tracks on the pair's segment, sorted by address, or why they cannot be handed over.
-    fn feed(&self, tracks: &[ObservedTrack]) -> Result<Vec<FeedTrack>, FinalMonitorDegradation> {
+    fn feed(
+        &self,
+        tracks: &[ObservedTrack],
+        ground: &[u8],
+    ) -> Result<Vec<FeedTrack>, FinalMonitorDegradation> {
         let mut feed = Vec::new();
         feed.try_reserve_exact(tracks.len())
             .map_err(|_| FinalMonitorDegradation::CoreRefusal)?;
-        for track in tracks {
+        for (row, track) in tracks.iter().enumerate() {
             if track.address == 0 {
                 return Err(FinalMonitorDegradation::InvalidPrediction);
+            }
+            // An aircraft whose own report puts it on the ground is not on the final (OA-CA-079):
+            // one that has landed or not yet left rests inside the corridor and is no approach.
+            if on_ground_at(ground, row) {
+                continue;
             }
             let geo = Geo {
                 lat_deg: f64::from(track.lat_e7) / 1.0e7,
@@ -463,6 +476,7 @@ impl ConfiguredPair {
                 .collect(),
             timing,
             tracks: u16::try_from(feed.len()).unwrap_or(u16::MAX),
+            on_ground: 0,
             unusable_uncertainty: 0,
             stale: 0,
             over_capacity: 0,
@@ -476,16 +490,63 @@ impl ConfiguredPair {
     /// pair's adapted clearance is treated the same way, counted by itself, so one report of poor
     /// quality cannot blind the monitor for the others. The pair is then not shown healthy when
     /// such an aircraft could be in the zone.
+    #[cfg(test)]
     fn evaluate(
         &mut self,
         time_ns: i64,
         tracks: &[ObservedTrack],
         surveillance_unavailable: bool,
     ) -> PairFrame {
+        self.evaluate_with_ground(time_ns, tracks, &[], surveillance_unavailable)
+    }
+
+    /// [`Self::evaluate`] with the frame's ground column (one byte for each track, in its order).
+    fn evaluate_with_ground(
+        &mut self,
+        time_ns: i64,
+        tracks: &[ObservedTrack],
+        ground: &[u8],
+        surveillance_unavailable: bool,
+    ) -> PairFrame {
+        let mut frame = self.evaluate_feed(time_ns, tracks, ground, surveillance_unavailable);
+        frame.on_ground = self.count_on_ground(tracks, ground);
+        frame
+    }
+
+    /// The tracks in the pair's final corridor whose own report puts them on the ground: the ones
+    /// [`Self::feed`] leaves out for it (OA-CA-079).
+    fn count_on_ground(&self, tracks: &[ObservedTrack], ground: &[u8]) -> u16 {
+        let count = tracks
+            .iter()
+            .enumerate()
+            .filter(|(row, _)| on_ground_at(ground, *row))
+            .filter(|(_, track)| {
+                to_local(
+                    &self.plane,
+                    Geo {
+                        lat_deg: f64::from(track.lat_e7) / 1.0e7,
+                        lon_deg: f64::from(track.lon_e7) / 1.0e7,
+                    },
+                )
+                .is_some_and(|local| {
+                    core::in_final_corridor(&self.pair, local.east_m, local.north_m)
+                })
+            })
+            .count();
+        u16::try_from(count).unwrap_or(u16::MAX)
+    }
+
+    fn evaluate_feed(
+        &mut self,
+        time_ns: i64,
+        tracks: &[ObservedTrack],
+        ground: &[u8],
+        surveillance_unavailable: bool,
+    ) -> PairFrame {
         if surveillance_unavailable {
             return self.degrade(FinalMonitorDegradation::SurveillanceUnavailable, &[], None);
         }
-        let feed = match self.feed(tracks) {
+        let feed = match self.feed(tracks, ground) {
             Ok(feed) => feed,
             Err(reason) => return self.degrade(reason, &[], None),
         };
@@ -595,6 +656,7 @@ impl ConfiguredPair {
                 degraded: Vec::new(),
                 timing,
                 tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+                on_ground: 0,
                 unusable_uncertainty: 0,
                 stale: 0,
                 over_capacity: 0,
@@ -606,6 +668,7 @@ impl ConfiguredPair {
             degraded: Vec::new(),
             timing,
             tracks: u16::try_from(rows).unwrap_or(u16::MAX),
+            on_ground: 0,
             unusable_uncertainty: 0,
             stale: 0,
             over_capacity: 0,
@@ -897,8 +960,18 @@ impl FinalMonitorSession {
         text
     }
 
-    /// Evaluate every pair on one tracker frame.
+    /// Evaluate every pair on one tracker frame, with no ground state for its tracks.
     pub fn evaluate(&mut self, frame: &SurveillanceFrame) -> RegionalFinalMonitorFrame {
+        self.evaluate_with_ground(frame, &[])
+    }
+
+    /// Evaluate every pair on one tracker frame; `ground` is the frame's ground column, one byte
+    /// for each track in its order (OA-CA-079).
+    pub fn evaluate_with_ground(
+        &mut self,
+        frame: &SurveillanceFrame,
+        ground: &[u8],
+    ) -> RegionalFinalMonitorFrame {
         if self.pairs.is_empty() {
             return RegionalFinalMonitorFrame::not_configured();
         }
@@ -913,11 +986,13 @@ impl FinalMonitorSession {
         };
         let mut degraded = Vec::new();
         for configured in &mut self.pairs {
-            let result = configured.evaluate(frame.time_ns, &frame.tracks, unavailable);
+            let result =
+                configured.evaluate_with_ground(frame.time_ns, &frame.tracks, ground, unavailable);
             out.pairs.push(RegionalFinalMonitorPair {
                 id: configured.pair.id,
                 status: result.status,
                 tracks: result.tracks,
+                on_ground: result.on_ground,
                 unusable_uncertainty: result.unusable_uncertainty,
                 stale: result.stale,
                 over_capacity: result.over_capacity,
@@ -1350,7 +1425,7 @@ mod tests {
         let pair = &session.pairs[0];
         // 3 km out on the 27R final, flying west at 70 m/s, with a 50 m position radius.
         let on_final = |address, newest| observed(address, 420_028_308, -878_628_000, newest);
-        let feed = pair.feed(&[on_final(5, 0)]).unwrap();
+        let feed = pair.feed(&[on_final(5, 0)], &[]).unwrap();
         assert_eq!(feed.len(), 1);
         let row = &feed[0];
         assert_eq!((row.address, row.newest_source_ns), (5, 0));
@@ -1363,22 +1438,23 @@ mod tests {
         assert!(row.velocity_north_mps.abs() < 0.5);
         assert_eq!(row.r95_m, 50.0);
         // Rows come back sorted by address, whatever the order they were given in.
-        let feed = pair.feed(&[on_final(9, 1), on_final(5, 2)]).unwrap();
+        let feed = pair.feed(&[on_final(9, 1), on_final(5, 2)], &[]).unwrap();
         assert_eq!(
             feed.iter().map(|row| row.address).collect::<Vec<_>>(),
             [5, 9]
         );
         // Refusals: no address, a negative time, a repeated address.
         let refused = Err(FinalMonitorDegradation::InvalidPrediction);
-        assert_eq!(pair.feed(&[on_final(0, 1)]).map(|_| ()), refused);
-        assert_eq!(pair.feed(&[on_final(5, -1)]).map(|_| ()), refused);
+        assert_eq!(pair.feed(&[on_final(0, 1)], &[]).map(|_| ()), refused);
+        assert_eq!(pair.feed(&[on_final(5, -1)], &[]).map(|_| ()), refused);
         assert_eq!(
-            pair.feed(&[on_final(5, 1), on_final(5, 2)]).map(|_| ()),
+            pair.feed(&[on_final(5, 1), on_final(5, 2)], &[])
+                .map(|_| ()),
             refused
         );
         // An aircraft beside the segment is not handed over, so it cannot be refused either.
         let beside = observed(6, 420_028_308 + 400_000, -878_628_000, -1);
-        assert_eq!(pair.feed(&[beside]).map(|rows| rows.len()), Ok(0));
+        assert_eq!(pair.feed(&[beside], &[]).map(|rows| rows.len()), Ok(0));
     }
 
     // Mutation killed: treat an input of exactly 4.8 s as stale, or one 1 ns older as fresh.
@@ -1496,6 +1572,45 @@ mod tests {
             result.status,
             FinalMonitorStatus::Degraded(FinalMonitorDegradation::UnusableUncertainty)
         );
+    }
+
+    // An aircraft whose own report puts it on the ground rests where it landed, inside the corridor:
+    // it is no approach and gives no alert, and one whose ground state is not known still does.
+    // REQ: OA-CA-079
+    #[test]
+    fn an_aircraft_reporting_on_the_ground_in_the_zone_is_left_out_and_an_unknown_one_is_not() {
+        let adaptation = final_adaptation_parse(BODY, "ZAU").unwrap();
+        let mut session =
+            FinalMonitorSession::configure(&kord_model(), &adaptation, [7; 32], 128).unwrap();
+        let pair = &mut session.pairs[0];
+        for (at, (ground, alerts, tracks, on_ground)) in [
+            (oa_ca::GROUND_UNKNOWN, 1, 1, 0),
+            (oa_ca::AIRBORNE, 1, 1, 0),
+            (oa_ca::ON_GROUND, 0, 0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = pair.evaluate_with_ground(
+                100_000_000_000 + at as i64 * 1_000_000_000,
+                &[row_at(pair, 5, 0.0, 20_000)],
+                &[ground],
+                false,
+            );
+            assert_eq!(result.alerts.len(), alerts, "ground {ground}");
+            assert_eq!(result.tracks, tracks, "ground {ground}");
+            assert_eq!(result.on_ground, on_ground, "ground {ground}");
+        }
+        // The one on the ground does not hide the alert of another in the zone.
+        let result = pair.evaluate_with_ground(
+            103_000_000_000,
+            &[row_at(pair, 5, 0.0, 20_000), row_at(pair, 9, 100.0, 20_000)],
+            &[oa_ca::GROUND_UNKNOWN, oa_ca::ON_GROUND],
+            false,
+        );
+        let alerts: Vec<_> = result.alerts.iter().map(|a| a.address).collect();
+        assert_eq!(alerts, [5]);
+        assert_eq!((result.tracks, result.on_ground), (1, 1));
     }
 
     // Mutation killed: degrade the pair for an excluded target far from the zone, or lose the
@@ -1646,6 +1761,7 @@ mod tests {
             id: pair_id(),
             status: FinalMonitorStatus::Available,
             tracks: 0,
+            on_ground: 0,
             unusable_uncertainty,
             stale,
             over_capacity,

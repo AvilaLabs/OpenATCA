@@ -1354,8 +1354,8 @@ fn ca_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
 }
 
 /// Terrain alerts, in the order of the terrain list: warnings and protection losses before
-/// cautions, then by aircraft address. Where a marker stands is the display's to say, and so
-/// whether the alert comes first on its list.
+/// cautions, then the sooner time to impact, the longer open and the lower address. Where a marker
+/// stands is the display's to say and is no key of the order.
 fn terrain_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
     let Some(msaw) = input.msaw else {
         return;
