@@ -105,7 +105,6 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Interfaces to systems OpenATCA does not control |
 | [docs/LEGACY_SHORTCOMINGS.md](docs/LEGACY_SHORTCOMINGS.md) | Documented ERAM and STARS failures, each tied to a requirement or test |
 | [docs/resilience/README.md](docs/resilience/README.md) | Disaster scenarios OpenATCA must survive, with every run's result |
-| [docs/design/BITCOIN_CORE_LESSONS.md](docs/design/BITCOIN_CORE_LESSONS.md) | Bitcoin Core's security mechanisms, and the decision OpenATCA takes from each |
 | [docs/UNKNOWNS.md](docs/UNKNOWNS.md) | Open questions, each with its next step |
 | [DATA.md](DATA.md) | Input datasets, with sources and SHA-256 |
 
@@ -146,19 +145,16 @@ Information Services.
 
 ## License
 
-OpenATCA is licensed the way Linux is. The engine is under the GNU General Public License version 2
-only ([LICENSE](LICENSE)), so whoever ships a changed engine ships its source with it.
+The engine is under the GNU General Public License version 2 only ([LICENSE](LICENSE)), so
+whoever ships a changed engine ships its source with it.
 
 The display interface stays open to closed displays. The crates a display links to talk to the
 engine (`oa-display-interface`, `oa-display-stream`, `oa-display-kit` and `oa-sha256`) carry the
-same licence with the Classpath exception, the one OpenJDK uses, so a display built on them may be
-under any licence. The reference display (`oa-reference-display` and `oa-reference-adapter`) is
-under the MIT licence, and so is the SWIM bridge in `adapters/scds-bridge`, which links Solace's
-closed JMS client. The interface documents and test vectors are CC0. The licence texts are
+same licence with the Classpath exception, so a display built on them may be under any licence.
+The reference display (`oa-reference-display` and `oa-reference-adapter`) is under the MIT
+licence, and so is the SWIM bridge in `adapters/scds-bridge`, which links Solace's closed JMS
+client. The interface documents and test vectors are CC0. The licence texts are
 [GPL-2.0-only](LICENSES/GPL-2.0-only.txt), the
 [Classpath exception](LICENSES/Classpath-exception-2.0.txt) and [MIT](LICENSES/MIT.txt).
-
-Versions published before 17 December 2026 were released under the Apache License 2.0 and stay
-under it. A contribution is under the licence of the files it changes.
 
 Copyright 2026 Avila Labs.
