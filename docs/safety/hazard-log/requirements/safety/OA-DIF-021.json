@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-021",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the scenarios did not hold every required status, the grades past the list rows, the intruder pairs, the terrain alerts and the unknown required section, a display could pass the kit and fail in the case that was left out, and a scenario that drifted from the engine would test a picture the engine no longer sends."
+}

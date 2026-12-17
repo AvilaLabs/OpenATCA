@@ -69,4 +69,6 @@ PresentationReport {
             reason: 0,
         },
     ],
+    rows_stated: false,
+    rows: [],
 }

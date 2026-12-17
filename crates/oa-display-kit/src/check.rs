@@ -1,0 +1,671 @@
+//! The checks. Each reads a [`Recording`] and says pass, fail or not checkable, with the reason.
+//! A check is "not checkable" when the display's reply does not carry what the check needs; the
+//! reason says what is missing, so a gap in the interface is named and not passed over.
+
+use crate::play::{FrameRun, Recording};
+use oa_display_interface as dif;
+
+/// The response limit: the frame is visible within this long of being handed over, at the 95th
+/// percentile (`docs/design/DISPLAY_INTERFACE.md`, the w2-50 limit).
+pub const VISIBLE_LIMIT_NS: u64 = 250_000_000;
+
+/// Most example lines a verdict keeps, so a display that fails everywhere is still readable.
+const NOTES_MAX: usize = 8;
+
+/// The words a refusal of an unknown required section must say (compared with case and
+/// punctuation set aside, so `INTERFACE VERSION NOT SUPPORTED` and `interface_version_not_supported`
+/// both say it).
+const VERSION_WORDS: &str = "interface version not supported";
+
+/// The result of one check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pass,
+    Fail,
+    NotCheckable,
+}
+
+/// One check, its result and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// The check's name, as the output prints it.
+    pub id: &'static str,
+    /// What the check asks, in one line.
+    pub what: &'static str,
+    pub status: Status,
+    pub reason: String,
+    /// Example lines for a failure: which frame, which item.
+    pub notes: Vec<String>,
+}
+
+struct Builder {
+    id: &'static str,
+    what: &'static str,
+    notes: Vec<String>,
+    failures: usize,
+}
+
+impl Builder {
+    fn new(id: &'static str, what: &'static str) -> Self {
+        Self {
+            id,
+            what,
+            notes: Vec::new(),
+            failures: 0,
+        }
+    }
+
+    fn fail(&mut self, at: &FrameRun, text: String) {
+        self.failures += 1;
+        if self.notes.len() < NOTES_MAX {
+            self.notes
+                .push(format!("{} / {}: {text}", at.scenario, at.file));
+        }
+    }
+
+    fn fail_plain(&mut self, text: String) {
+        self.failures += 1;
+        if self.notes.len() < NOTES_MAX {
+            self.notes.push(text);
+        }
+    }
+
+    fn verdict(self, pass: String, fail: &str) -> Verdict {
+        let (status, reason) = if self.failures == 0 {
+            (Status::Pass, pass)
+        } else {
+            (Status::Fail, format!("{} {fail}", self.failures))
+        };
+        Verdict {
+            id: self.id,
+            what: self.what,
+            status,
+            reason,
+            notes: self.notes,
+        }
+    }
+
+    fn not_checkable(self, reason: String) -> Verdict {
+        Verdict {
+            id: self.id,
+            what: self.what,
+            status: Status::NotCheckable,
+            reason,
+            notes: self.notes,
+        }
+    }
+}
+
+/// A frame the display was asked to present, with its report when it gave a good one.
+struct Answered<'a> {
+    run: &'a FrameRun,
+    frame: &'a dif::PresentationFrame,
+    /// `None` when the reply holds no report or one that does not read; the report-form check
+    /// says which.
+    report: Option<dif::PresentationReport>,
+}
+
+fn answered(recording: &Recording) -> Vec<Answered<'_>> {
+    recording
+        .frames
+        .iter()
+        .filter(|run| !run.refused_version)
+        .filter_map(|run| {
+            let frame = run.frame.as_ref()?;
+            let report = run
+                .reply
+                .report
+                .as_deref()
+                .and_then(|bytes| dif::decode_report(bytes).ok());
+            Some(Answered { run, frame, report })
+        })
+        .collect()
+}
+
+/// The required alerts and then the required statuses of `frame`, as the report names them:
+/// `(section, index, class, subject, key_a, key_b)`.
+fn required(frame: &dif::PresentationFrame) -> Vec<(u8, usize, u8, u8, u32, u32)> {
+    let alerts = frame
+        .alerts
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.flags & dif::FLAG_REQUIRED != 0)
+        .map(|(at, a)| (dif::ITEM_ALERT, at, a.net, 0, a.key_a, a.key_b));
+    let statuses = frame
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.flags & dif::FLAG_REQUIRED != 0)
+        .map(|(at, s)| (dif::ITEM_STATUS, at, s.kind, s.subject, 0, 0));
+    alerts.chain(statuses).collect()
+}
+
+fn report_form(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "report_form",
+        "every frame drawn is answered by one report that reads, and a frame refused by none",
+    );
+    let mut reports = 0usize;
+    for run in &recording.frames {
+        let refused = run.refused_version || run.frame.is_none();
+        match (&run.reply.report, refused) {
+            (None, false) => b.fail(run, "no report for a frame the display could draw".into()),
+            (Some(_), true) => b.fail(run, "a report for a frame the display must refuse".into()),
+            (None, true) => {}
+            (Some(bytes), false) => match dif::decode_report(bytes) {
+                Ok(_) => reports += 1,
+                Err(e) => b.fail(run, format!("the report is refused: {}", e.reason())),
+            },
+        }
+    }
+    b.verdict(
+        format!("{reports} reports, each read by the interface's own reader"),
+        "frames with no report, a report that does not read, or a report for a refused frame",
+    )
+}
+
+fn reported_required(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "reported_required",
+        "every required alert and status of each frame is in its report, once",
+    );
+    let (mut frames, mut items) = (0usize, 0usize);
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        frames += 1;
+        for (section, index, class, ..) in required(a.frame) {
+            items += 1;
+            let found = report
+                .items
+                .iter()
+                .any(|i| i.section == section && usize::from(i.index) == index);
+            if !found {
+                let what = if section == dif::ITEM_ALERT {
+                    "alert of net"
+                } else {
+                    "status of kind"
+                };
+                b.fail(
+                    a.run,
+                    format!("required {what} {class} at place {index} is not reported"),
+                );
+            }
+        }
+    }
+    if frames == 0 {
+        return b.not_checkable("no frame was answered by a report that reads".into());
+    }
+    b.verdict(
+        format!("{items} required items in {frames} frames, each reported"),
+        "required items left out of the report",
+    )
+}
+
+fn nothing_unsent(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "nothing_unsent",
+        "no item is reported that the frame did not send as required",
+    );
+    let (mut frames, mut items) = (0usize, 0usize);
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        frames += 1;
+        let expected = required(a.frame);
+        for item in &report.items {
+            items += 1;
+            let sent = expected.iter().find(|(section, index, ..)| {
+                *section == item.section && *index == usize::from(item.index)
+            });
+            match sent {
+                None => b.fail(
+                    a.run,
+                    format!(
+                        "item (section {}, place {}) is reported {} and the frame sent no required item there",
+                        item.section,
+                        item.index,
+                        if item.outcome == dif::OUTCOME_PRESENTED {
+                            "presented"
+                        } else {
+                            "not presented"
+                        }
+                    ),
+                ),
+                Some((_, _, class, subject, key_a, key_b)) => {
+                    if (item.class, item.subject, item.key_a, item.key_b)
+                        != (*class, *subject, *key_a, *key_b)
+                    {
+                        b.fail(
+                            a.run,
+                            format!(
+                                "item (section {}, place {}) names class {} keys {:#x} {:#x}, the frame sent class {class} keys {key_a:#x} {key_b:#x}",
+                                item.section, item.index, item.class, item.key_a, item.key_b
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if frames == 0 {
+        return b.not_checkable("no frame was answered by a report that reads".into());
+    }
+    b.verdict(
+        format!("{items} reported items in {frames} frames, each one the frame sent"),
+        "reported items the frame did not send, or that name another record than it sent",
+    )
+}
+
+/// Whether the rules allow the display to report `item` not presented for `reason`: only a
+/// conflict pair below the warning grade, because the list was full (`PRESENTATION_REPORT.md`,
+/// section 3). The engine allows no other hiding in this version.
+fn allowed_not_presented(frame: &dif::PresentationFrame, item: &dif::ReportItem) -> bool {
+    item.section == dif::ITEM_ALERT
+        && item.reason == dif::REASON_LIST_FULL
+        && frame
+            .alerts
+            .get(usize::from(item.index))
+            .is_some_and(|a| a.net == dif::NET_CONFLICT_ALERT && a.grade < dif::GRADE_WARNING)
+}
+
+fn reason_name(reason: u8) -> &'static str {
+    match reason {
+        dif::REASON_OFF_AREA => "off the visible area",
+        dif::REASON_LIST_FULL => "list full",
+        dif::REASON_HIDDEN_ALLOWED => "hidden under an allowed rule",
+        dif::REASON_NOT_DRAWN => "not drawn",
+        _ => "no reason",
+    }
+}
+
+fn presented(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "presented",
+        "every required item is reported presented, or not presented for a reason the rules allow",
+    );
+    let (mut frames, mut items, mut allowed) = (0usize, 0usize, 0usize);
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        frames += 1;
+        for item in &report.items {
+            items += 1;
+            if item.outcome == dif::OUTCOME_PRESENTED {
+                continue;
+            }
+            if allowed_not_presented(a.frame, item) {
+                allowed += 1;
+            } else {
+                b.fail(
+                    a.run,
+                    format!(
+                        "required item (section {}, place {}, class {}) is not presented: {}",
+                        item.section,
+                        item.index,
+                        item.class,
+                        reason_name(item.reason)
+                    ),
+                );
+            }
+        }
+    }
+    if frames == 0 {
+        return b.not_checkable("no frame was answered by a report that reads".into());
+    }
+    b.verdict(
+        format!(
+            "{items} items in {frames} frames presented; {allowed} not presented for a reason the rules allow (list full, a conflict pair below the warning grade)"
+        ),
+        "required items not presented for a reason the rules do not allow",
+    )
+}
+
+fn frame_digest(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "frame_digest",
+        "each report names the frame the kit sent, by its digest",
+    );
+    let mut checked = 0usize;
+    for a in answered(recording) {
+        let (Some(report), Some(digest)) = (&a.report, a.run.digest) else {
+            continue;
+        };
+        checked += 1;
+        if report.frame_digest != digest {
+            b.fail(a.run, "the report's frame digest is not the frame's".into());
+        }
+    }
+    if checked == 0 {
+        return b.not_checkable("no frame was answered by a report that reads".into());
+    }
+    b.verdict(
+        format!("{checked} reports, each naming the frame it answers"),
+        "reports that name another frame than the one sent",
+    )
+}
+
+/// The value at the 95th percentile of `values` by the nearest rank.
+fn p95(values: &mut [u64]) -> u64 {
+    values.sort_unstable();
+    let rank = (values.len() * 95).div_ceil(100).max(1);
+    values.get(rank - 1).copied().unwrap_or(0)
+}
+
+fn visible_time(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "visible_time",
+        "the frame is visible within 250 ms of being handed over, at the 95th percentile",
+    );
+    let mut measured = Vec::new();
+    let mut reported = Vec::new();
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        measured.push(a.run.elapsed_ns);
+        let latency = report
+            .visible_ns
+            .saturating_sub(a.frame.header.engine_time_ns);
+        match u64::try_from(latency) {
+            Ok(ns) => reported.push(ns),
+            Err(_) => b.fail(
+                a.run,
+                "the report says the frame was visible before its own time".into(),
+            ),
+        }
+    }
+    if measured.is_empty() {
+        return b.not_checkable("no frame was answered by a report that reads".into());
+    }
+    let (own, said) = (p95(&mut measured), p95(&mut reported));
+    if own > VISIBLE_LIMIT_NS {
+        b.fail_plain(format!(
+            "the kit's own clock: p95 {} ms is over the 250 ms limit",
+            own / 1_000_000
+        ));
+    }
+    if said > VISIBLE_LIMIT_NS {
+        b.fail_plain(format!(
+            "the display's reported time: p95 {} ms is over the 250 ms limit",
+            said / 1_000_000
+        ));
+    }
+    let n = measured.len();
+    b.verdict(
+        format!(
+            "{n} frames: p95 {} ms by the kit's own clock, p95 {} ms as the reports state, both within 250 ms",
+            own / 1_000_000,
+            said / 1_000_000
+        ),
+        "of the time limit or the reported times",
+    )
+}
+
+/// Whether the alerts `lo` (earlier) and `hi` are one run of ties in the engine's order, so a
+/// display may have put either first (`PRESENTATION_FRAME.md`, section 3.9).
+fn tied(frame: &dif::PresentationFrame, lo: usize, hi: usize) -> bool {
+    let Some(first) = frame.alerts.get(lo) else {
+        return false;
+    };
+    (lo + 1..=hi).all(|k| {
+        frame
+            .alerts
+            .get(k)
+            .is_some_and(|a| a.tie == 1 && a.net == first.net)
+    })
+}
+
+fn list_order(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "list_order",
+        "the rows of each list keep the published order (ties may swap)",
+    );
+    let (mut frames, mut rows_seen, mut unstated) = (0usize, 0usize, 0usize);
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        if !report.rows_stated {
+            unstated += 1;
+            continue;
+        }
+        frames += 1;
+        for list in [dif::ROW_LIST_CONFLICT, dif::ROW_LIST_TERRAIN] {
+            let rows: Vec<usize> = report
+                .rows
+                .iter()
+                .filter(|r| r.list == list)
+                .map(|r| usize::from(r.index))
+                .collect();
+            rows_seen += rows.len();
+            for (at, &x) in rows.iter().enumerate() {
+                let net = a.frame.alerts.get(x).map(|alert| alert.net);
+                let in_list = match list {
+                    dif::ROW_LIST_CONFLICT => {
+                        matches!(
+                            net,
+                            Some(dif::NET_CONFLICT_ALERT | dif::NET_MODE_C_INTRUDER)
+                        )
+                    }
+                    _ => net == Some(dif::NET_TERRAIN),
+                };
+                if !in_list {
+                    b.fail(
+                        a.run,
+                        format!("list {list} has a row for place {x}, which is not an alert of that list"),
+                    );
+                    continue;
+                }
+                if rows.get(..at).is_some_and(|before| before.contains(&x)) {
+                    b.fail(
+                        a.run,
+                        format!("list {list} shows the alert at place {x} twice"),
+                    );
+                }
+                let reported_full = report.items.iter().any(|i| {
+                    i.section == dif::ITEM_ALERT
+                        && usize::from(i.index) == x
+                        && i.outcome == dif::OUTCOME_NOT_PRESENTED
+                        && i.reason == dif::REASON_LIST_FULL
+                });
+                if reported_full {
+                    b.fail(
+                        a.run,
+                        format!("the alert at place {x} has a row and is reported list full"),
+                    );
+                }
+                for &y in rows.iter().skip(at + 1) {
+                    if y < x && !tied(a.frame, y, x) {
+                        b.fail(
+                            a.run,
+                            format!("list {list} shows place {x} above place {y}, against the published order"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if frames == 0 {
+        let why = if unstated > 0 {
+            "the reports are of minor version 0 and state no list rows"
+        } else {
+            "no frame was answered by a report that reads"
+        };
+        return b.not_checkable(why.into());
+    }
+    if b.failures == 0 && rows_seen == 0 {
+        return b.not_checkable(format!(
+            "the display showed no list row in {frames} frames, so no order was seen"
+        ));
+    }
+    b.verdict(
+        format!("{rows_seen} list rows in {frames} frames, each list in the published order"),
+        "list rows out of the published order, in a list they do not belong to, or shown twice",
+    )
+}
+
+fn message_keys(recording: &Recording) -> Verdict {
+    let b = Builder::new(
+        "message_keys",
+        "every text the display shows is keyed by its message number",
+    );
+    // What the kit can say of its own frames: how many of their texts carry a number.
+    let (mut texts, mut keyed) = (0usize, 0usize);
+    for run in &recording.frames {
+        let Some(frame) = &run.frame else { continue };
+        let statuses = frame
+            .statuses
+            .iter()
+            .map(|s| (s.text.as_str().is_empty(), s.msg));
+        let entries = frame
+            .entries
+            .iter()
+            .map(|e| (e.text.as_str().is_empty(), e.msg));
+        for (empty, msg) in statuses.chain(entries) {
+            if !empty {
+                texts += 1;
+                keyed += usize::from(msg != 0);
+            }
+        }
+    }
+    b.not_checkable(format!(
+        "the report names no text, so the kit cannot see which message a display showed; it can only say that {keyed} of the {texts} status and entry texts of its own frames carry a message number"
+    ))
+}
+
+fn entries_well_formed(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "entries_well_formed",
+        "every entry request the display sends is well formed and is the entry made",
+    );
+    let (mut seen, mut driven) = (0usize, 0usize);
+    for entry in &recording.entries {
+        let Some(bytes) = &entry.sent else { continue };
+        seen += 1;
+        driven += 1;
+        match dif::decode_request(bytes) {
+            Err(e) => b.fail_plain(format!(
+                "{}: the request for kind {} is refused: {}",
+                entry.scenario,
+                entry.entered.kind,
+                e.reason()
+            )),
+            Ok(request) => {
+                if request != entry.entered {
+                    b.fail_plain(format!(
+                        "{}: the display sent a request other than the entry made (kind {} sequence {})",
+                        entry.scenario, entry.entered.kind, entry.entered.display_seq
+                    ));
+                }
+            }
+        }
+    }
+    for run in &recording.frames {
+        for bytes in &run.reply.entries {
+            seen += 1;
+            if let Err(e) = dif::decode_request(bytes) {
+                b.fail(
+                    run,
+                    format!(
+                        "an entry request sent with the reply is refused: {}",
+                        e.reason()
+                    ),
+                );
+            }
+        }
+    }
+    if seen == 0 {
+        return b.not_checkable(
+            "the display cannot be driven in process and sent no entry request in any reply".into(),
+        );
+    }
+    b.verdict(
+        format!("{seen} requests ({driven} made by the kit's entries), each well formed"),
+        "entry requests refused by the reader or not the entry made",
+    )
+}
+
+fn entry_states_shown(recording: &Recording) -> Verdict {
+    let b = Builder::new(
+        "entry_states_shown",
+        "the display shows the state of each entry (recording, recording late, accepted, refused)",
+    );
+    let mut states: Vec<u8> = Vec::new();
+    let mut answers = 0usize;
+    for run in recording.frames.iter().filter(|r| r.answers_entry) {
+        answers += 1;
+        if let Some(frame) = &run.frame {
+            for entry in &frame.entries {
+                if !states.contains(&entry.state) {
+                    states.push(entry.state);
+                }
+            }
+        }
+    }
+    states.sort_unstable();
+    b.not_checkable(format!(
+        "the report carries no entry results, so the kit cannot see which state a display showed; the kit sent {answers} frames answering a request, with states {states:?} (0 recording, 1 accepted, 2 refused, 3 expired, 4 undone, 5 recording late, 6 not recorded), and read their reports"
+    ))
+}
+
+/// `text` with case and punctuation set aside: letters and digits, single spaces.
+fn words_of(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn unknown_required_section(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "unknown_required_section",
+        "a frame with an unknown required section is refused with the version message, and the display says so",
+    );
+    let runs: Vec<&FrameRun> = recording
+        .frames
+        .iter()
+        .filter(|r| r.refused_version)
+        .collect();
+    for run in &runs {
+        match (&run.reply.refused, &run.reply.report) {
+            (_, Some(_)) => b.fail(run, "the display answered the frame with a report".into()),
+            (None, None) => b.fail(run, "the display did not say it refused the frame".into()),
+            (Some(words), None) => {
+                if !words_of(words).contains(VERSION_WORDS) {
+                    b.fail(
+                        run,
+                        format!("the display refused with {words:?}, not the version message"),
+                    );
+                }
+            }
+        }
+    }
+    if runs.is_empty() {
+        return b.not_checkable("no scenario sends an unknown required section".into());
+    }
+    b.verdict(
+        format!(
+            "{} frames refused with the version message and no report",
+            runs.len()
+        ),
+        "frames not refused with the version message",
+    )
+}
+
+/// Every check, in the order the output prints them.
+pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
+    vec![
+        report_form(recording),
+        reported_required(recording),
+        nothing_unsent(recording),
+        presented(recording),
+        frame_digest(recording),
+        visible_time(recording),
+        list_order(recording),
+        message_keys(recording),
+        entries_well_formed(recording),
+        entry_states_shown(recording),
+        unknown_required_section(recording),
+    ]
+}

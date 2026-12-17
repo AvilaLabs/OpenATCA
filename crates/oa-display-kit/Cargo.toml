@@ -1,0 +1,22 @@
+[package]
+name = "oa-display-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The conformance kit: checks what a display says it did against the display interface (OA-DIF-020 to OA-DIF-022)"
+
+[lints]
+workspace = true
+
+# The kit names the interface and nothing else: an outside display builder links the kit and this
+# crate, and nothing of the engine (OA-DIF-020).
+[dependencies]
+# The frame, the report and the entry request, read and written as the specification says.
+oa-display-interface = { path = "../oa-display-interface" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: built and run by an outside display's maker and by CI; the engine does not link it.
+role = "support"

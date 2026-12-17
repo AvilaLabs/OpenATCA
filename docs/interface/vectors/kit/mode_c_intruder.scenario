@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: mode_c_intruder
+exercises: mode C intruder pairs after a conflict pair: each has a connector tagged MCI and a row in the conflict list after the pairs
+frame: mode_c_intruder_1.hex
+frame: mode_c_intruder_2.hex

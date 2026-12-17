@@ -38,4 +38,6 @@ PresentationReport {
     ],
     visible_ns: 1800000000100000000,
     items: [],
+    rows_stated: false,
+    rows: [],
 }

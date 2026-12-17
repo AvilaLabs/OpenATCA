@@ -131,7 +131,9 @@ transport) and reads the presentation reports and the entries it receives. It ch
   recording late;
 - an unknown required section refused with the version message.
 
-It cannot check pixels on someone else's screen. It checks what the display says it did, and a
+(Built in step 5: the report carries the rows of the lists it shows, in minor 1; it carries neither the texts
+shown nor the states of the entries, so those two checks are named not checkable in the kit's output until a
+later minor version adds them.) It cannot check pixels on someone else's screen. It checks what the display says it did, and a
 display that lies defeats it; the kit says so in its own output.
 
 ## Transport
@@ -156,7 +158,11 @@ later and goes through the gateway design (w5-08).
    OA-DIF-013 to OA-DIF-018): the report is a versioned binary message, the reference display builds it from
    what it placed, the engine takes it through one entry point and logs it, and a display that reported and
    stops is named after 4 frames.
-5. **The conformance kit,** run in CI against the reference display.
+5. **The conformance kit** (`docs/interface/CONFORMANCE_KIT.md`, OA-DIF-019 to OA-DIF-022), run in CI against the
+   reference display: the crate `oa-display-kit` (the trait a display implements, the checks and the program),
+   scenarios recorded from the session in `docs/interface/vectors/kit/`, and the report's list rows (minor 1) that the
+   order check reads. Two checks are not checkable on the report as it stands, and the kit says so: the text shown by
+   message number, and the state shown for each entry.
 6. **Local stream transport,** and the web demo moved onto the interface.
 
 Each step lands on its own, with the reference display unchanged in what it shows.

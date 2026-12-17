@@ -1,0 +1,558 @@
+//! The scenarios of the kit, recorded from the session (`docs/interface/vectors/kit/`).
+//!
+//! Each scenario starts from the frames of the session's synthetic dense scene (14 aircraft near
+//! the terminal cluster, the scale test's own load and adaptation: no FAA data) and sets the
+//! alerts, statuses and entry results it exercises, the way the engine would publish them. The
+//! header's build id and adaptation are fixed, so the bytes depend on the session's output and not
+//! on the commit that built it. [`record`] returns every file; the `oa-display-kit-record` program
+//! writes them or checks that the committed ones are the same.
+
+use oa_display_interface as dif;
+use oa_display_interface::{AlertRecord, EntryResult, PresentationFrame, StatusRecord};
+use oa_regional_session::runtime::{message_numbers, regional_step};
+use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
+use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+
+/// The seed and size of the synthetic scene.
+const SEED: u64 = 20_261_216;
+const AIRCRAFT: usize = 14;
+/// The seconds of the scene the frames are taken from.
+const FIRST_SECOND: u32 = 6;
+const SECONDS: u32 = 6;
+
+/// The files of the directory: name and text.
+pub type Files = Vec<(String, String)>;
+
+/// The frames of the scene, one for each second from [`FIRST_SECOND`].
+fn scene() -> Result<Vec<PresentationFrame>, String> {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: AIRCRAFT,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?;
+    let mut frames = Vec::new();
+    for second in 1..FIRST_SECOND + SECONDS {
+        regional_step(&mut runtime, &load.batch(second)?)?;
+        if second >= FIRST_SECOND {
+            frames.push(
+                runtime
+                    .presentation_frame()
+                    .ok_or("the session published no frame")?
+                    .clone(),
+            );
+        }
+    }
+    Ok(frames)
+}
+
+fn msg(text: &str) -> u16 {
+    message_numbers(&[text]).first().copied().unwrap_or(0)
+}
+
+fn text(s: &str) -> dif::Text {
+    dif::Text::from_str_clipped(s).0
+}
+
+/// Builds the frames of one scenario from the scene's.
+struct Builder {
+    scene: Vec<PresentationFrame>,
+    /// The number of the next frame, over all the scenarios.
+    sequence: u64,
+    /// The aircraft of the scene, by address.
+    keys: Vec<u32>,
+}
+
+impl Builder {
+    /// The scene's frame of `second` with no alert, no status and no entry result, and the picture
+    /// facts the display needs to draw the nets.
+    fn base(&mut self, second: usize) -> Result<PresentationFrame, String> {
+        let mut frame = self
+            .scene
+            .get(second)
+            .ok_or("the scene has no such second")?
+            .clone();
+        frame.alerts.clear();
+        frame.statuses.clear();
+        frame.entries.clear();
+        frame.header.build_id = oa_sha256::sha256(b"openatca display kit scenarios 1");
+        frame.header.adaptation = oa_sha256::sha256(b"synthetic scale adaptation");
+        self.sequence += 1;
+        frame.header.sequence = self.sequence;
+        let facts = frame.facts.get_or_insert_with(Default::default);
+        facts.flags |= dif::FACT_TERRAIN;
+        Ok(frame)
+    }
+
+    fn key(&self, at: usize) -> Result<u32, String> {
+        self.keys
+            .get(at)
+            .copied()
+            .ok_or_else(|| "the scene has too few aircraft".to_owned())
+    }
+}
+
+fn alert(net: u8, key_a: u32, key_b: u32, grade: u8, rank: u16, margin: i32) -> AlertRecord {
+    AlertRecord {
+        net,
+        key_a,
+        key_b,
+        start_ns: 0,
+        grade,
+        flags: dif::FLAG_REQUIRED,
+        rank,
+        mark_a: key_a,
+        mark_b: key_b,
+        margin,
+        ..AlertRecord::default()
+    }
+}
+
+/// A conflict pair as the engine writes it: the grade word and the two identities.
+fn conflict_pair(a: u32, b: u32, grade: u8, rank: u16, tenths: i32) -> AlertRecord {
+    let word = match grade {
+        dif::GRADE_WARNING => "WARN",
+        2 => "CAUT",
+        _ => "ADV",
+    };
+    let row = format!("{word} {a:06X}/{b:06X}");
+    AlertRecord {
+        msg: msg(&row),
+        text: text(&row),
+        ..alert(dif::NET_CONFLICT_ALERT, a, b, grade, rank, tenths)
+    }
+}
+
+fn terrain_alert(aircraft: u32, state: u8, rank: u16, feet: i32) -> AlertRecord {
+    let word = if state == dif::MARK_CAUTION {
+        "CAUTION"
+    } else {
+        "WARNING"
+    };
+    let row = format!("{aircraft:06X} {word}");
+    AlertRecord {
+        state,
+        msg: msg(&row),
+        text: text(&row),
+        ..alert(dif::NET_TERRAIN, aircraft, 0, 0, rank, feet)
+    }
+}
+
+fn status(frame: &mut PresentationFrame, kind: u8, subject: u8, words: &str) {
+    let rank = u16::try_from(frame.statuses.len()).unwrap_or(u16::MAX);
+    frame.statuses.push(StatusRecord {
+        rank,
+        kind,
+        subject,
+        // The count of tracks not eligible for reduced separation states a number and no failure.
+        flags: if kind == dif::STATUS_ISR {
+            0
+        } else {
+            dif::FLAG_REQUIRED
+        },
+        next_step: u8::from(words.contains("REPORT TO TECHNICIAN")),
+        msg: msg(words),
+        text: text(words),
+    });
+}
+
+fn entry(frame: &mut PresentationFrame, state: u8, words: &str) {
+    frame.entries.push(EntryResult {
+        entry_seq: 0,
+        channel: dif::ENTRY_CHANNEL_CONSOLE,
+        state,
+        next_step: 0,
+        msg: msg(words),
+        text: text(words),
+    });
+}
+
+fn encode(frame: &PresentationFrame) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    dif::encode(frame, &mut bytes).map_err(|e| format!("{e:?}"))?;
+    Ok(bytes)
+}
+
+/// `bytes` of a frame with one more section of the unknown tag `tag`, required or not, written as
+/// a later version would (an empty body), with the length, the count and the digest set again.
+fn with_unknown_section(bytes: &[u8], tag: u16, required: bool) -> Result<Vec<u8>, String> {
+    let mut out = bytes.to_vec();
+    out.extend_from_slice(&tag.to_le_bytes());
+    out.extend_from_slice(&u16::from(required).to_le_bytes());
+    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let len = u32::try_from(out.len()).map_err(|_| "frame too long")?;
+    let sections = out
+        .get(12..16)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(u32::from_le_bytes)
+        .ok_or("not a frame")?;
+    let patch = |out: &mut Vec<u8>, at: usize, with: &[u8]| -> Result<(), String> {
+        out.get_mut(at..at + with.len())
+            .ok_or("not a frame")?
+            .copy_from_slice(with);
+        Ok(())
+    };
+    patch(&mut out, 8, &len.to_le_bytes())?;
+    patch(&mut out, 12, &(sections + 1).to_le_bytes())?;
+    patch(&mut out, 96, &[0; 32])?;
+    let digest = dif::frame_digest(&out).ok_or("not a frame")?;
+    patch(&mut out, 96, &digest)?;
+    Ok(out)
+}
+
+/// 32 bytes to a line, as the other vectors are written.
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .chunks(32)
+        .map(|line| line.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n")
+        .collect()
+}
+
+/// One scenario being written: its manifest and its frame files.
+struct Writer {
+    name: &'static str,
+    manifest: String,
+    files: Files,
+    frames: usize,
+}
+
+impl Writer {
+    fn new(name: &'static str, exercises: &str) -> Self {
+        Self {
+            name,
+            manifest: format!(
+                "# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.\nname: {name}\nexercises: {exercises}\n"
+            ),
+            files: Vec::new(),
+            frames: 0,
+        }
+    }
+
+    /// Adds a frame step; `flags` are the manifest's words after the file name.
+    fn frame(&mut self, bytes: &[u8], flags: &str) {
+        self.frames += 1;
+        let file = format!("{}_{}.hex", self.name, self.frames);
+        self.manifest.push_str(&format!(
+            "frame: {file}{}{flags}\n",
+            if flags.is_empty() { "" } else { " " }
+        ));
+        self.files.push((file, hex(bytes)));
+    }
+
+    fn line(&mut self, line: &str) {
+        self.manifest.push_str(line);
+        self.manifest.push('\n');
+    }
+
+    fn finish(self) -> Files {
+        let mut files = self.files;
+        files.push((format!("{}.scenario", self.name), self.manifest));
+        files
+    }
+}
+
+/// The failure statuses of the interface, in the groups a display can draw at once: a banner has
+/// room for its lines, the track-loss row for its words.
+const STATUS_GROUPS: &[&[(u8, u8, &str)]] = &[
+    &[
+        (
+            dif::STATUS_FROZEN,
+            0,
+            "PICTURE FROZEN, NO TRACK UPDATE - REPORT TO TECHNICIAN",
+        ),
+        (
+            dif::STATUS_TIME_INCONSISTENT,
+            0,
+            "PICTURE TIME INCONSISTENT - REPORT TO TECHNICIAN",
+        ),
+        (
+            dif::STATUS_RECORD_INCOMPLETE,
+            0,
+            "SAFETY RECORD INCOMPLETE - REPORT TO TECHNICIAN: 2 ALERT ENDS",
+        ),
+        (dif::STATUS_NET, 0, "CA UNAVAILABLE: INPUT DEGRADED"),
+        (
+            dif::STATUS_NET_ALSO,
+            0,
+            "MSAW UNAVAILABLE: TERRAIN NOT LOADED",
+        ),
+        (
+            dif::STATUS_PROBE_DEGRADED,
+            0,
+            "PROBE DEGRADED - REPORT TO TECHNICIAN: 3 PAIRS NOT EVALUATED",
+        ),
+        (dif::STATUS_PROBE_SUA, 0, "PROBE: SUA"),
+    ],
+    &[
+        (
+            dif::STATUS_FEED,
+            1,
+            "FEED RADAR1 HEALTH INCONSISTENT - REPORT TO TECHNICIAN",
+        ),
+        (dif::STATUS_SURVEILLANCE_LOST, 0, "SURVEILLANCE LOST"),
+        (
+            dif::STATUS_NOT_PROVIDED,
+            2,
+            "NOT PROVIDED - REPORT TO TECHNICIAN: MSAW",
+        ),
+        (dif::STATUS_ISR, 0, "ISR 3"),
+    ],
+    &[(dif::STATUS_MODE, 0, "MODE FLIGHT DATA ONLY | FUSION OFF")],
+    &[
+        (dif::STATUS_LOG_STOPPED, 0, "INPUT LOG STOPPED 4"),
+        (dif::STATUS_LOG_BEHIND, 0, "INPUT LOG BEHIND 12 S"),
+        (
+            dif::STATUS_ALERT_END_NOT_AUDITED,
+            0,
+            "ALERT END NOT AUDITED 2",
+        ),
+        (
+            dif::STATUS_POINTOUT_NOT_RECORDED,
+            0,
+            "PO END NOT RECORDED 1",
+        ),
+        (dif::STATUS_CAPACITY, 2, "12 TRACKS NOT SHOWN"),
+    ],
+    &[
+        (
+            dif::STATUS_DISPLAY_NOT_PRESENTING,
+            0,
+            "DISPLAY NOT PRESENTING - REPORT TO TECHNICIAN",
+        ),
+        (
+            dif::STATUS_REQUIRED_NOT_PRESENTED,
+            0,
+            "REQUIRED NOT PRESENTED 3 (NOT DRAWN 3) - REPORT TO TECHNICIAN",
+        ),
+    ],
+];
+
+fn quiet(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "quiet",
+        "frames with traffic and no alert, no status and no entry result: no required item, so the report names none",
+    );
+    for second in 0..2 {
+        let frame = b.base(second)?;
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
+fn conflict_mixed(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "conflict_mixed",
+        "twelve conflict alerts at mixed grades, four past the eight rows of the list: the pairs the list has no row for are below the warning grade, so the display may report them list full",
+    );
+    let (a, c, d, e) = (b.key(0)?, b.key(1)?, b.key(2)?, b.key(3)?);
+    for second in 0..2usize {
+        let mut frame = b.base(second)?;
+        // Grade first, then the sooner time to loss: two warnings, four cautions, six advisories.
+        // The pairs of the aircraft in the scene have a connector; the others name aircraft that
+        // are not in the frame and so have a place in the list only.
+        let grades = [3u8, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1];
+        for (rank, grade) in grades.into_iter().enumerate() {
+            let at = u32::try_from(rank).map_err(|_| "rank")?;
+            let tenths = i32::try_from(rank).map_err(|_| "rank")? * 40
+                + 300
+                + i32::try_from(second).map_err(|_| "second")? * 10;
+            let (x, y) = match rank {
+                // A warning, and the advisory past the rows, on aircraft the picture has.
+                1 => (a, c),
+                10 => (d, e),
+                _ => (0xA1_0000 + at, 0xA2_0000 + at),
+            };
+            frame.alerts.push(conflict_pair(
+                x,
+                y,
+                grade,
+                u16::try_from(rank).map_err(|_| "rank")?,
+                tenths,
+            ));
+        }
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
+fn mode_c_intruder(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "mode_c_intruder",
+        "mode C intruder pairs after a conflict pair: each has a connector tagged MCI and a row in the conflict list after the pairs",
+    );
+    for second in 0..2usize {
+        let mut frame = b.base(second)?;
+        frame.alerts.push(conflict_pair(
+            b.key(0)?,
+            b.key(1)?,
+            2,
+            0,
+            420 - 10 * second as i32,
+        ));
+        for (rank, pair) in [(2usize, 3usize), (4, 5), (3, 5)].into_iter().enumerate() {
+            let mut a = alert(
+                dif::NET_MODE_C_INTRUDER,
+                b.key(pair.0)?,
+                b.key(pair.1)?,
+                0,
+                u16::try_from(rank).map_err(|_| "rank")?,
+                1_500 + 100 * i32::try_from(rank).map_err(|_| "rank")?,
+            );
+            a.start_ns = frame.header.engine_time_ns;
+            frame.alerts.push(a);
+        }
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
+fn terrain(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "terrain",
+        "terrain alerts of two warnings and a caution on aircraft the picture has: each is a row of the terrain list or a marker on the map, the warnings first",
+    );
+    for second in 0..2usize {
+        let mut frame = b.base(second)?;
+        for (rank, (key, state)) in [
+            (b.key(2)?, dif::MARK_WARNING),
+            (b.key(0)?, dif::MARK_WARNING),
+            (b.key(1)?, dif::MARK_CAUTION),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let feet = -200 + 150 * i32::try_from(rank).map_err(|_| "rank")?;
+            frame.alerts.push(terrain_alert(
+                key,
+                state,
+                u16::try_from(rank).map_err(|_| "rank")?,
+                feet,
+            ));
+        }
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
+fn statuses(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "statuses",
+        "every failure status of the interface (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the count of tracks not eligible for reduced separation, which is not required and is not reported",
+    );
+    for (n, group) in STATUS_GROUPS.iter().enumerate() {
+        let mut frame = b.base(n % 2)?;
+        for (kind, subject, words) in *group {
+            status(&mut frame, *kind, *subject, words);
+        }
+        w.frame(&encode(&frame)?, "");
+    }
+    // Kind 10 stands with the raw picture, and kind 13 with the area of its inhibition.
+    let mut raw = b.base(0)?;
+    raw.facts.get_or_insert_with(Default::default).flags |= dif::FACT_RAW_PICTURE;
+    status(
+        &mut raw,
+        dif::STATUS_RAW_FALLBACK,
+        0,
+        "TRACKING FAILED - RAW POSITIONS ONLY",
+    );
+    status(
+        &mut raw,
+        dif::STATUS_RAW_FALLBACK,
+        1,
+        "NEWEST REPORT 4.2 S OLD",
+    );
+    w.frame(&encode(&raw)?, "");
+    let mut inhibit = b.base(1)?;
+    let label = "CA INHIBITED BY ALICE: SYNTHETIC DRILL";
+    let first_vertex = u32::try_from(inhibit.inhibit_points.len()).map_err(|_| "vertices")?;
+    for (lat, lon) in [(0, 0), (0, 10_000_000), (10_000_000, 10_000_000)] {
+        let centre = inhibit.tracks.first().ok_or("no track")?;
+        inhibit.inhibit_points.push(dif::TrailPoint {
+            lat_e7: centre.lat_e7.saturating_add(lat),
+            lon_e7: centre.lon_e7.saturating_add(lon),
+        });
+    }
+    inhibit.inhibits.push(dif::InhibitArea {
+        net: 0,
+        start_ns: 0,
+        end_ns: i64::MAX,
+        first_vertex,
+        vertex_count: 3,
+        label: text(label),
+    });
+    status(&mut inhibit, dif::STATUS_INHIBIT, 0, label);
+    w.frame(&encode(&inhibit)?, "");
+    Ok(w.finish())
+}
+
+fn entry_round_trip(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "entry_round_trip",
+        "the controller selects an aircraft; the display sends the request, and the frames that follow answer it, recording, then recording late, then accepted",
+    );
+    let target = b.key(0)?;
+    let quiet = b.base(0)?;
+    w.frame(&encode(&quiet)?, "");
+    w.line(&format!(
+        "enter: seq=7 kind={} position=1 principal=ALICE args=u32:{target}",
+        dif::request_kind::SELECT
+    ));
+    let states = [
+        (dif::ENTRY_RECORDING, "RECORDING"),
+        (
+            dif::ENTRY_RECORDING_LATE,
+            "COMMAND SELECT RECORDING LATE, OVER 10 S, NOT ACCEPTED",
+        ),
+        (dif::ENTRY_ACCEPTED, "ACCEPTED"),
+    ];
+    for (n, (state, words)) in states.into_iter().enumerate() {
+        let mut frame = b.base(1 + n)?;
+        entry(&mut frame, state, words);
+        w.frame(&encode(&frame)?, "answers-entry");
+    }
+    Ok(w.finish())
+}
+
+fn unknown_required_section(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "unknown_required_section",
+        "a frame with a section of an unknown tag that is not required is drawn as if it were not there; one with an unknown required section is refused with the version message and not drawn",
+    );
+    let base = encode(&b.base(0)?)?;
+    w.frame(&with_unknown_section(&base, 11, false)?, "");
+    let refused = encode(&b.base(1)?)?;
+    w.frame(
+        &with_unknown_section(&refused, 11, true)?,
+        "refused-version",
+    );
+    Ok(w.finish())
+}
+
+/// Every file of the scenarios directory, recorded from the session.
+pub fn record() -> Result<Files, String> {
+    let scene = scene()?;
+    let keys: Vec<u32> = scene
+        .first()
+        .map(|f| f.tracks.iter().map(|t| t.key).collect())
+        .unwrap_or_default();
+    let mut builder = Builder {
+        scene,
+        sequence: 0,
+        keys,
+    };
+    let mut files = Vec::new();
+    for make in [
+        quiet,
+        conflict_mixed,
+        mode_c_intruder,
+        terrain,
+        statuses,
+        entry_round_trip,
+        unknown_required_section,
+    ] {
+        files.extend(make(&mut builder)?);
+    }
+    files.sort();
+    Ok(files)
+}

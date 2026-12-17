@@ -57,13 +57,24 @@ fn random_report(seed: u64) -> PresentationReport {
             index += 1 + r.below(3) as u16;
         }
     }
-    PresentationReport {
+    let mut report = PresentationReport {
         display_seq: r.word(),
         position: r.word() as u32,
         frame_digest: r.bytes(),
         visible_ns: r.word() as i64,
         items,
+        rows_stated: r.below(2) == 0,
+        rows: Vec::new(),
+    };
+    if report.rows_stated {
+        report.rows = (0..r.below(30))
+            .map(|_| ReportRow {
+                list: 1 + r.below(2) as u8,
+                index: r.word() as u16,
+            })
+            .collect();
     }
+    report
 }
 
 // REQ: OA-DIF-013
@@ -72,9 +83,14 @@ fn decode_of_encode_is_the_report_and_encode_of_decode_is_the_bytes() {
     for seed in 1..=3_000u64 {
         let report = random_report(seed);
         let bytes = bytes_of(&report);
+        let rows = if report.rows_stated {
+            2 + REPORT_ROW_LEN * report.rows.len()
+        } else {
+            0
+        };
         assert_eq!(
             bytes.len(),
-            REPORT_HEADER_LEN + REPORT_ITEM_LEN * report.items.len()
+            REPORT_HEADER_LEN + REPORT_ITEM_LEN * report.items.len() + rows
         );
         assert_eq!(&bytes[..4], b"OAPR");
         assert_eq!(
@@ -107,6 +123,30 @@ fn good() -> PresentationReport {
             },
             item(ITEM_STATUS, STATUS_FEED, 0, OUTCOME_PRESENTED, REASON_NONE),
         ],
+        rows_stated: false,
+        rows: Vec::new(),
+    }
+}
+
+/// `good()` as a report of minor 1, with the rows of a conflict list in the engine's order.
+fn good_rows() -> PresentationReport {
+    PresentationReport {
+        rows_stated: true,
+        rows: vec![
+            ReportRow {
+                list: ROW_LIST_CONFLICT,
+                index: 0,
+            },
+            ReportRow {
+                list: ROW_LIST_CONFLICT,
+                index: 2,
+            },
+            ReportRow {
+                list: ROW_LIST_TERRAIN,
+                index: 5,
+            },
+        ],
+        ..good()
     }
 }
 
@@ -182,15 +222,86 @@ fn a_malformed_report_is_refused_by_its_named_reason() {
 // REQ: OA-DIF-013
 #[test]
 fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
-    let mut b = bytes_of(&good());
-    b[6] = 1;
+    // Minor 2 holds the rows of minor 1, then bytes this version does not know.
+    let mut b = bytes_of(&good_rows());
+    b[6] = 2;
     b.extend_from_slice(&[0xEE; 5]);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode_report(&b).unwrap(), good());
-    // The same extra bytes in a minor 0 report are refused.
-    b[6] = 0;
+    assert_eq!(decode_report(&b).unwrap(), good_rows());
+    // The same extra bytes in a minor 1 report are refused, and in a minor 0 report.
+    b[6] = 1;
     assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
+    let mut a = bytes_of(&good());
+    a.extend_from_slice(&[0xEE; 5]);
+    let len = a.len() as u32;
+    a[8..12].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(decode_report(&a), Err(ReportError::TrailingBytes));
+    // A report of minor 0 is read with no rows stated, and one of minor 1 with none is read as
+    // stating that no list is shown.
+    assert!(!decode_report(&bytes_of(&good())).unwrap().rows_stated);
+    let mut none = good_rows();
+    none.rows.clear();
+    let back = decode_report(&bytes_of(&none)).unwrap();
+    assert!(back.rows_stated && back.rows.is_empty());
+}
+
+// REQ: OA-DIF-019
+#[test]
+fn the_rows_of_a_report_are_refused_by_their_named_reason() {
+    use ReportError as E;
+    let bytes = bytes_of(&good_rows());
+    let at = REPORT_HEADER_LEN + 2 * REPORT_ITEM_LEN;
+    let with = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = bytes.clone();
+        edit(&mut b);
+        decode_report(&b)
+    };
+    assert_eq!(decode_report(&bytes).unwrap(), good_rows());
+    assert_eq!(bytes.len(), at + 2 + 3 * REPORT_ROW_LEN);
+    // Minor 1 with no room for the count of rows.
+    let mut short = bytes[..at].to_vec();
+    short[8..12].copy_from_slice(&(at as u32).to_le_bytes());
+    assert_eq!(decode_report(&short), Err(E::RowsTruncated));
+    // A count of four over the bytes of three rows; a count of two leaves a row's bytes over.
+    assert_eq!(with(&|b| b[at] = 4), Err(E::RowsTruncated));
+    assert_eq!(with(&|b| b[at] = 2), Err(E::TrailingBytes));
+    // A count over the limit.
+    assert_eq!(
+        with(&|b| b[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes())),
+        Err(E::RowsTruncated)
+    );
+    // A list that is neither of the two.
+    assert_eq!(with(&|b| b[at + 2] = 0), Err(E::BadRowList { list: 0 }));
+    assert_eq!(with(&|b| b[at + 5] = 3), Err(E::BadRowList { list: 3 }));
+    // The same refusals on writing.
+    let mut bad = good_rows();
+    bad.rows[1].list = 9;
+    assert_eq!(
+        encode_report(&bad, &mut Vec::new()),
+        Err(E::BadRowList { list: 9 })
+    );
+    let mut unstated = good();
+    unstated.rows = good_rows().rows;
+    assert_eq!(
+        encode_report(&unstated, &mut Vec::new()),
+        Err(E::RowsTruncated)
+    );
+    let mut many = good_rows();
+    many.rows = (0..=REPORT_ROWS_MAX as u16)
+        .map(|index| ReportRow {
+            list: ROW_LIST_TERRAIN,
+            index,
+        })
+        .collect();
+    assert_eq!(encode_report(&many, &mut Vec::new()), Err(E::RowsTruncated));
+    many.rows.pop();
+    let longest = bytes_of(&many);
+    assert_eq!(
+        longest.len(),
+        REPORT_HEADER_LEN + 2 * REPORT_ITEM_LEN + 2 + REPORT_ROWS_MAX * REPORT_ROW_LEN
+    );
+    assert_eq!(decode_report(&longest).unwrap(), many);
 }
 
 // REQ: OA-DIF-013
@@ -268,7 +379,15 @@ fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
         subject: 2,
         ..item(ITEM_STATUS, STATUS_NET, 1, OUTCOME_PRESENTED, REASON_NONE)
     });
+    // The same report of minor 1, with the rows of the conflict list and the terrain list.
+    let mut rows = good_rows();
+    rows.display_seq = 10;
     vec![
+        (
+            "rows_listed",
+            "a conflict alert and a status presented, the rows of the conflict list (alerts 0 and 2) and the terrain list (alert 5), display sequence 10 (minor 1)",
+            rows,
+        ),
         (
             "all_presented",
             "a conflict alert and two statuses, each presented, display sequence 7",

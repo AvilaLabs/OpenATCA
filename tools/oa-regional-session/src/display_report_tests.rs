@@ -280,6 +280,39 @@ fn a_report_for_a_frame_the_engine_never_sent_is_refused_and_counted() {
     assert_eq!(rig.runtime.display_report_counts().refused, [1, 1, 1, 0]);
 }
 
+// REQ: OA-DIF-019
+#[test]
+fn the_rows_a_report_states_are_read_and_not_acted_on() {
+    let mut rig = Rig::new(60);
+    rig.step();
+    let good = rig.report(10_000_000);
+    // The reference display states its rows (minor 1), and the engine takes the report.
+    let mut report = dif::decode_report(&good).expect("a report");
+    assert!(report.rows_stated);
+    let counts = |rig: &Rig| rig.runtime.display_report_counts();
+    // Rows within the room kept for them are taken whatever they say.
+    report.rows = (0..8)
+        .map(|index| dif::ReportRow {
+            list: dif::ROW_LIST_TERRAIN,
+            index: 900 + index,
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    dif::encode_report(&report, &mut bytes).expect("encodes");
+    assert!(rig.accept(&bytes).is_ok());
+    assert_eq!(counts(&rig).refused, [0; 4]);
+    // Rows are not part of what makes a report good: a report with none, or of minor 0, is taken
+    // as one with rows is.
+    rig.step();
+    let mut report = dif::decode_report(&rig.report(10_000_000)).expect("a report");
+    report.rows.clear();
+    report.rows_stated = false;
+    report.rows.clear();
+    let mut bytes = Vec::new();
+    dif::encode_report(&report, &mut bytes).expect("encodes");
+    assert!(rig.accept(&bytes).is_ok());
+}
+
 // REQ: OA-DIF-016
 #[test]
 fn a_report_goes_to_the_log_as_its_bytes_and_a_replay_raises_what_the_run_raised() {

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-020",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the kit left a required item unreported, accepted a reason the rules do not allow, took a report for another frame, or timed a slow display as fast, a display that hides an alert from the controller would be called conformant."
+}

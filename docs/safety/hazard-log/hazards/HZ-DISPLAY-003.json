@@ -46,7 +46,11 @@
     "OA-DIF-015",
     "OA-DIF-016",
     "OA-DIF-017",
-    "OA-DIF-018"
+    "OA-DIF-018",
+    "OA-DIF-019",
+    "OA-DIF-020",
+    "OA-DIF-021",
+    "OA-DIF-022"
   ],
   "source_refs": [
     {
@@ -68,6 +72,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-013 through OA-DIF-018"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-019 through OA-DIF-022"
     }
   ],
   "verification_refs": [
@@ -745,6 +753,111 @@
       "requirement_id": "OA-DIF-018",
       "file": "tools/oa-regional-session/src/display_report_tests.rs",
       "test_name": "the_two_statuses_not_presented_are_counted_and_do_not_raise_the_status_again"
+    },
+    {
+      "requirement_id": "OA-DIF-019",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "the_rows_of_a_report_are_refused_by_their_named_reason"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "an_honest_display_fails_no_check_and_the_gaps_are_named_not_checkable"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "a_required_item_left_out_or_an_item_not_sent_is_named"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "a_required_item_not_presented_needs_a_reason_the_rules_allow"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "a_report_that_names_another_frame_is_a_fail"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "visible_time_is_held_to_250_ms_by_the_kits_clock_and_by_the_report"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "p95_of_twenty_frames_is_the_nineteenth_so_one_slow_frame_is_allowed"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "rows_out_of_the_published_order_fail_and_a_tie_may_swap"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "an_unknown_required_section_must_be_refused_with_the_version_message_and_not_drawn"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "an_entry_request_must_be_well_formed_and_be_the_entry_made"
+    },
+    {
+      "requirement_id": "OA-DIF-020",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "a_frame_that_answers_an_entry_carries_the_sequence_of_the_request_the_display_sent"
+    },
+    {
+      "requirement_id": "OA-DIF-022",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "the_output_says_what_the_kit_cannot_do_first_and_one_line_for_each_check"
+    },
+    {
+      "requirement_id": "OA-DIF-021",
+      "file": "crates/oa-display-kit/tests/scenarios.rs",
+      "test_name": "a_manifest_names_its_frames_entries_and_flags"
+    },
+    {
+      "requirement_id": "OA-DIF-021",
+      "file": "crates/oa-display-kit/tests/scenarios.rs",
+      "test_name": "a_manifest_that_cannot_be_read_is_refused_by_the_line_at_fault"
+    },
+    {
+      "requirement_id": "OA-DIF-022",
+      "file": "crates/oa-display-kit/tests/scenarios.rs",
+      "test_name": "the_program_fails_when_a_check_fails_and_names_the_scenarios_it_was_asked_for"
+    },
+    {
+      "requirement_id": "OA-DIF-019",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn"
+    },
+    {
+      "requirement_id": "OA-DIF-021",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes"
+    },
+    {
+      "requirement_id": "OA-DIF-021",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_scenarios_exercise_what_the_design_lists"
+    },
+    {
+      "requirement_id": "OA-DIF-022",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_reference_display_passes_every_check_and_names_the_two_it_cannot_make"
+    },
+    {
+      "requirement_id": "OA-DIF-022",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie"
+    },
+    {
+      "requirement_id": "OA-DIF-019",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "the_rows_a_report_states_are_read_and_not_acted_on"
     }
   ],
   "proof_refs": []

@@ -10,10 +10,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn setup(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("oa-dis-live-root-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join(".openatca-data-root"), b"openatca-data-root-v1\n").unwrap();
-    std::env::set_var("OPENATCA_DATA", &root);
+    // Once per process: tests run in parallel, and rewriting the marker while another test
+    // reads it lets that test see an empty file and refuse the data root.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = std::env::temp_dir().join(format!("oa-dis-live-root-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".openatca-data-root"), b"openatca-data-root-v1\n").unwrap();
+        std::env::set_var("OPENATCA_DATA", &root);
+    });
     let d = std::env::temp_dir().join(format!("oa-dis-live-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

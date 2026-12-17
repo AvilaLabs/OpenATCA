@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: entry_round_trip
+exercises: the controller selects an aircraft; the display sends the request, and the frames that follow answer it, recording, then recording late, then accepted
+frame: entry_round_trip_1.hex
+enter: seq=7 kind=2 position=1 principal=ALICE args=u32:567214
+frame: entry_round_trip_2.hex answers-entry
+frame: entry_round_trip_3.hex answers-entry
+frame: entry_round_trip_4.hex answers-entry

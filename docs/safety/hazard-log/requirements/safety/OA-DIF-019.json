@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-019",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a report stated no rows, or the rows were not read as written, a display that listed the most urgent conflict pair below a routine one would pass every check, and the controller would meet the lower alert first."
+}

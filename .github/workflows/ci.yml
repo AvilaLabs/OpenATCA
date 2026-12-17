@@ -249,6 +249,11 @@ jobs:
         run: timeout 10m cargo +1.89.0 clippy --offline --manifest-path dissimilar/Cargo.toml --all-targets --target-dir "$RUNNER_TEMP/dissimilar-target" --locked -- -D warnings
       - name: Build release candidate binaries for VDD digests
         run: cargo +1.89.0 build --workspace --release --locked --bins
+      - name: Display conformance kit against the reference display (committed scenarios are a fresh recording; no check fails)
+        run: |
+          set -euo pipefail
+          target/release/oa-display-kit-record --check
+          target/release/oa-display-kit-reference
       - name: Actual WASM engine startup and native frame parity
         run: |
           rustup target add wasm32-unknown-unknown --toolchain 1.89.0

@@ -2524,3 +2524,26 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   full, and the two statuses of this requirement and the one above, which are counted and never raise a status), a standing
   status REQUIRED NOT PRESENTED states the count of each reason, with its own message number and the same path as the
   status above. A status that raised itself when it was not presented would hold itself up for good.
+- **OA-DIF-019** A report of minor 1 states the rows of the lists the display shows: a count, then for each row the list
+  (the conflict list, which holds the conflict pairs and then the mode C intruder pairs, or the terrain list) and the
+  place of its alert in the frame, in the order drawn. A report of minor 0 is read as before and states no rows; a report
+  of minor 1 is refused by a named reason for a row count with no room, over 256 or not fitting the bytes, a list that is
+  neither, or bytes after the rows. The reference display states the rows it drew. The engine reads the rows and acts on
+  none.
+- **OA-DIF-020** The conformance kit (`crates/oa-display-kit`, whose only dependency is the interface crate) defines the
+  trait a display implements, in process: a frame as bytes in, a reply of a report, entry requests and a refusal out. It
+  plays recorded frames at the display, times each call with its own clock and checks, for each frame and across all:
+  that every required alert and status is reported, once, and no item the frame did not send; that each is presented, or
+  not presented only for list full on a conflict pair below the warning grade; that the report names the frame sent by its
+  digest; that the frame is visible within 250 ms at the 95th percentile, by the kit's clock and by the reported times;
+  that the rows of each list keep the published order, ties excepted; that an entry request is well formed and is the
+  entry made; and that an unknown required section is refused with the version message and not drawn. A check the report
+  cannot support (the text shown by message number, the state shown for each entry) is named not checkable with its reason.
+- **OA-DIF-021** The scenarios of the kit are recorded from the session's synthetic scene, with no FAA data and under 2 MB:
+  a quiet frame, conflict alerts at mixed grades past the rows of the list, mode C intruder pairs, terrain alerts, every
+  failure status including kinds 20 and 21, an entry round trip in which the frame answers the request the display sent,
+  and unknown sections, each with a manifest that names what it exercises. A tool writes them and a test and the CI step
+  require the committed bytes to equal a fresh recording.
+- **OA-DIF-022** The kit prints, as its first line, that it checks what the display says it did and cannot see pixels, so a
+  display that lies defeats it; then one line for each check, pass, fail or not checkable, with the reason; and exits
+  non-zero when any check fails. CI runs it against the reference display on the committed scenarios on every change.

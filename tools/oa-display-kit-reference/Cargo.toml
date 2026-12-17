@@ -1,0 +1,40 @@
+[package]
+name = "oa-display-kit-reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The conformance kit run against the reference display, and the tool that records and checks its scenarios (OA-DIF-020 to OA-DIF-022)"
+default-run = "oa-display-kit-reference"
+autobins = false
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The kit: the trait the reference display implements here, and the program that checks it.
+oa-display-kit = { path = "../../crates/oa-display-kit" }
+# The frame, the report and the request, which the adapter reads and writes.
+oa-display-interface = { path = "../../crates/oa-display-interface" }
+# The identity a report carries.
+oa-reference-display = { path = "../../crates/oa-reference-display" }
+# The reference display draws through the session's scope state (`regional_draw_and_report`), and
+# the scenarios are recorded from the session's own frames.
+oa-regional-session = { path = "../oa-regional-session" }
+# The build id the recorded frames carry.
+oa-sha256 = { path = "../../crates/oa-sha256" }
+
+[[bin]]
+name = "oa-display-kit-reference"
+path = "src/bin/oa-display-kit-reference.rs"
+
+[[bin]]
+name = "oa-display-kit-record"
+path = "src/bin/oa-display-kit-record.rs"
+
+[package.metadata.openatca]
+class = "shell"
+# role: runs in CI against the reference display; nothing links it.
+role = "test"

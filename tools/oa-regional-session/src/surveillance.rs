@@ -7132,8 +7132,7 @@ fn surveillance_draw_published(
     })
 }
 
-/// Tests: draws a frame the display was given, and drops what the draw found.
-#[cfg(test)]
+/// Draws a frame the display was given, and drops what the draw found.
 pub(crate) fn surveillance_draw_for_report(
     s: &mut Surveillance,
     frame: &oa_display_interface::PresentationFrame,

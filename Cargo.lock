@@ -229,6 +229,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-kit"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+]
+
+[[package]]
+name = "oa-display-kit-reference"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-kit",
+ "oa-reference-display",
+ "oa-regional-session",
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-display-present"
 version = "0.0.1"
 

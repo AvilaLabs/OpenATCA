@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: quiet
+exercises: frames with traffic and no alert, no status and no entry result: no required item, so the report names none
+frame: quiet_1.hex
+frame: quiet_2.hex

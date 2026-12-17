@@ -262,3 +262,68 @@ fn mode_c_intruder_pairs_follow_the_conflict_pairs_in_the_list_and_run_out_of_ro
         .iter()
         .all(|o| *o == YES));
 }
+
+// REQ: OA-DIF-019
+#[test]
+fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
+    let mut f = frame();
+    let mut scratch = DisplayScratch::new(0, false);
+    // More conflict pairs than the list has rows: the first rows are listed, in the display's order
+    // (the pair at place 1 was put ahead of the one at place 0, a tie the display may break).
+    let total = CA_LIST_ROWS + 3;
+    for at in 0..total {
+        f.alerts
+            .push(alert(dif::NET_CONFLICT_ALERT, 100 + at as u32));
+    }
+    let order = [1u32, 0]
+        .into_iter()
+        .chain(2..total as u32)
+        .collect::<Vec<_>>();
+    scratch.pairs = order
+        .iter()
+        .map(|at| (*at, CaPairState::NoPosition))
+        .collect();
+    // Terrain alerts: a caution whose marker is on the map, a warning with none, a warning on the map
+    // and one that has no row.
+    let base = f.alerts.len() as u32;
+    for (at, state) in [
+        dif::MARK_CAUTION,
+        dif::MARK_WARNING,
+        dif::MARK_WARNING,
+        dif::MARK_WARNING,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut a = alert(dif::NET_TERRAIN, 200 + at as u32);
+        a.state = state;
+        f.alerts.push(a);
+    }
+    scratch.terrain.push((base, true, true));
+    scratch.terrain.push((base + 1, true, false));
+    scratch.terrain.push((base + 2, true, true));
+    scratch.terrain.push((base + 3, false, false));
+    let report = report_of(&f, &scratch, &[], &[]);
+    assert!(report.rows_stated);
+    let conflict: Vec<u16> = report
+        .rows
+        .iter()
+        .filter(|r| r.list == dif::ROW_LIST_CONFLICT)
+        .map(|r| r.index)
+        .collect();
+    assert_eq!(conflict, [1u16, 0, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(conflict.len(), CA_LIST_ROWS);
+    // The terrain list: no marker first, then warnings before cautions on the map.
+    let terrain: Vec<u16> = report
+        .rows
+        .iter()
+        .filter(|r| r.list == dif::ROW_LIST_TERRAIN)
+        .map(|r| r.index)
+        .collect();
+    assert_eq!(terrain, [base as u16 + 1, base as u16 + 2, base as u16]);
+    // The conflict rows come before the terrain rows.
+    assert!(report.rows.windows(2).all(|w| w[0].list <= w[1].list));
+    // A display that drew no list states no rows, not a missing block.
+    let none = report_of(&frame(), &DisplayScratch::new(0, false), &[], &[]);
+    assert!(none.rows_stated && none.rows.is_empty());
+}

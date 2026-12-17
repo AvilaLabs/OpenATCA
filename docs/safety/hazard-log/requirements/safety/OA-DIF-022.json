@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-022",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the kit did not say first that it reads only what a display reports, or did not fail the run on a failed check, a pass would be read as proof of the screen, and a display that hides an alert could be shipped on a run that nobody read."
+}

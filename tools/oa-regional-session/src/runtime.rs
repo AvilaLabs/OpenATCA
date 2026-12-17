@@ -6028,9 +6028,17 @@ pub fn regional_display_report(
     runtime.display_report(position, latency_ns)
 }
 
-/// Tests: draws `frame` as the display would and gives the report the display makes of it.
-#[cfg(test)]
-pub(crate) fn regional_draw_and_report(
+/// The message number of each of `texts` in `docs/operations/messages.toml`, 0 for a text that is
+/// none, by the rule the frame's own texts are numbered by. For a tool that writes frames of its
+/// own (`tools/oa-display-kit-reference`); the session does not call it.
+pub fn message_numbers(texts: &[&str]) -> Vec<u16> {
+    let table = presentation::MessageTable::parse(presentation::MESSAGES);
+    texts.iter().map(|text| table.number(text)).collect()
+}
+
+/// Draws `frame` as the reference display would and gives the report the display makes of it
+/// (`tools/oa-display-kit-reference` calls this; the session itself does not).
+pub fn regional_draw_and_report(
     runtime: &mut RegionalRuntime,
     frame: &oa_display_interface::PresentationFrame,
     id: &oa_reference_display::report::ReportId,

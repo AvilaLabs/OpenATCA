@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: unknown_required_section
+exercises: a frame with a section of an unknown tag that is not required is drawn as if it were not there; one with an unknown required section is refused with the version message and not drawn
+frame: unknown_required_section_1.hex
+frame: unknown_required_section_2.hex refused-version

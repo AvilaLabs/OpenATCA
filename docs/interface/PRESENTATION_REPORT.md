@@ -1,6 +1,6 @@
 # The presentation report
 
-Version 1.0. This is how a display tells the OpenATCA engine what it showed of a frame. The engine
+Version 1.1 (1.0 is read as before; 1.1 adds the rows of the lists the display shows, section 2.2). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
 sends a presentation frame (`PRESENTATION_FRAME.md`); the display draws it and answers with one
 report for each frame. The engine cannot see a screen. The report is the display's statement of
 which required alerts and statuses are on it, and it is the only way the engine learns that a
@@ -27,8 +27,8 @@ A report is a 66-byte fixed part and the items.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OAPR` |
 | 4 | 2 | major | 1 |
-| 6 | 2 | minor | 0 |
-| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, at most 15,426 |
+| 6 | 2 | minor | 0, or 1 when the report states its list rows (section 2.2) |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row; at most 15,426 in minor 0 and 16,196 in minor 1 |
 | 12 | 8 | display_seq | the display's own number of this report; one more each report |
 | 20 | 4 | position | the position the display is: a unit number, 0 for none |
 | 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
@@ -72,6 +72,24 @@ The engine allows no hiding in this version: reason 3 is read, counted and, like
 the item not presented. The list of what a controller may hide is written when the engine allows
 any.
 
+### 2.2 List rows (minor 1)
+
+A report of minor 1 has, after its items, a `u16` count of rows (at most 256) and then that many rows
+of 3 bytes. A row is one line of a list the display shows, and the rows are in the order the display
+draws them, each list from its top row, the conflict list before the terrain list:
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | list | 1 the conflict list (the conflict pairs, then the mode C intruder pairs), 2 the terrain list |
+| 1 | 2 | index | the alert the row is: its place in the alert section of the frame, 0 first |
+
+A report that shows no list has a count of 0. A report of minor 0 has no rows, and a reader cannot tell
+that from a display that shows no list: it is told the display did not say. The engine reads the rows and
+does not act on them; a conformance check reads them to see that a display keeps the published order
+(`CONFORMANCE_KIT.md`). That order is the frame's: the alerts of a net are written in the order of the
+list (`PRESENTATION_FRAME.md`, section 3.3), and a display may put the alerts of one run of ties (the
+`tie` byte of section 3.9) in either order.
+
 ## 3. Required items
 
 The items of a report are the required items of the frame it answers, each once, in the order of
@@ -104,8 +122,9 @@ does not list exactly those items is refused by the engine (section 5).
 ## 4. Versioning and refusal
 
 - A report whose major version is not 1 is refused with `report_version_not_supported`.
-- A report of a higher minor version is read: the items are those of minor 0 and any bytes after
-  them are skipped. In a report of minor 0 bytes after the items are refused.
+- A report of minor 1 is read with its rows. A report of a higher minor version is read: the items
+  and rows are those of minor 1 and any bytes after them are skipped. In a report of minor 0 bytes
+  after the items are refused, and in a report of minor 1 bytes after the rows.
 - A report is refused, with the reason named, for: shorter than the fixed part
   (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
   is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
@@ -113,7 +132,9 @@ does not list exactly those items is refused by the engine (section 5).
   (`report_bad_section`), an outcome that is neither 1 nor 2 (`report_bad_outcome`), a presented
   item with a reason or a not presented item whose reason is not 1 to 4 (`report_bad_reason`),
   items not in strictly ascending order of section, then index (`report_items_out_of_order`), and
-  bytes after the items in minor 0 (`report_trailing_bytes`).
+  bytes after the items in minor 0 and after the rows in minor 1 (`report_trailing_bytes`), a
+  report of minor 1 with no room for its row count, a count over 256 or rows that do not fit the
+  bytes (`report_rows_truncated`), and a row whose list is neither 1 nor 2 (`report_bad_row_list`).
 
 ## 5. What the engine does
 
@@ -180,6 +201,11 @@ sent. An item is presented when:
   (off the visible area when the row was cut short of them), an inhibition the outline and label of its area, and
   the mode, the loss of surveillance and the not-provided notice their own rows.
 
+The reference display states its rows (minor 1): the conflict list's rows as it drew them, the first
+rows of the list in its order, and the terrain list's rows in the order it draws them (the alerts whose
+marker is not on the map first, then warnings and protection losses before cautions, each group in the
+frame's order).
+
 A mode C intruder alert is presented like a conflict pair: a connector tagged `MCI` between the two
 aircraft and a row in the conflict list, after the conflict pairs, in the frame's order for its own net
 (the row reads `MCI` and the two addresses in hex, since the frame carries no row text for it). The list
@@ -199,6 +225,7 @@ reports every alert not drawn.
 | `all_presented` | an alert and two statuses, each presented |
 | `not_presented_reasons` | one item for each of the four reasons |
 | `no_items` | a frame with no required item |
+| `rows_listed` | minor 1: an alert and a status presented, with the rows of the conflict list and the terrain list |
 | `refused_bad_magic` | refused: `report_bad_magic` |
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |

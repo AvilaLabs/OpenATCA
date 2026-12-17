@@ -9,7 +9,7 @@
 //! Class: shell. Nothing here names the engine: the frame is data and the placements are the
 //! display's own.
 
-use crate::declutter::{CaPairState, CA_LIST_ROWS};
+use crate::declutter::{CaPairState, CA_LIST_ROWS, MSAW_LIST_ROWS};
 use crate::scope::DisplayScratch;
 use oa_display::core::alert_markers::NO_POSITION_E7;
 use oa_display::core::safety::MAX_BANNER_LINES;
@@ -256,9 +256,56 @@ fn item_of(section: u8, outcome: Outcome) -> ReportItem {
     }
 }
 
+/// The rows of the lists the display drew, top row first: the conflict list (the pairs, then the
+/// mode C intruder pairs, as the display ordered them) and the terrain list (the alerts whose
+/// marker is not on the map first, then warnings and protection losses before cautions, the order
+/// the list is drawn in). Each is the place of its alert in the frame.
+fn list_rows(
+    out: &mut PresentationReport,
+    frame: &dif::PresentationFrame,
+    scratch: &DisplayScratch,
+) {
+    out.rows_stated = true;
+    out.rows.clear();
+    for (at, _) in scratch.pairs.iter().take(CA_LIST_ROWS) {
+        out.rows.push(dif::ReportRow {
+            list: dif::ROW_LIST_CONFLICT,
+            index: u16::try_from(*at).unwrap_or(u16::MAX),
+        });
+    }
+    let start = out.rows.len();
+    let mut listed = 0usize;
+    for (at, in_list, _) in &scratch.terrain {
+        if *in_list && listed < MSAW_LIST_ROWS {
+            listed += 1;
+            out.rows.push(dif::ReportRow {
+                list: dif::ROW_LIST_TERRAIN,
+                index: u16::try_from(*at).unwrap_or(u16::MAX),
+            });
+        }
+    }
+    // The rows the draw counted are the first of the list; the list's own order sorts them (stable,
+    // at most `MSAW_LIST_ROWS` of them, so nothing is allocated).
+    let key = |row: &dif::ReportRow| {
+        let on_map = scratch
+            .terrain
+            .iter()
+            .find(|(at, _, _)| *at == u32::from(row.index))
+            .is_some_and(|(_, _, on_map)| *on_map);
+        let caution = frame
+            .alerts
+            .get(usize::from(row.index))
+            .is_some_and(|a| a.state == dif::MARK_CAUTION);
+        (on_map, caution)
+    };
+    if let Some(rows) = out.rows.get_mut(start..) {
+        rows.sort_by_key(key);
+    }
+}
+
 /// Fills `out` with the report of the draw of `frame`: one item for each alert and each status the
-/// frame marks required, in the frame's order, each with what became of it on this display. The
-/// item buffer of `out` is reused.
+/// frame marks required, in the frame's order, each with what became of it on this display, and
+/// the rows of the lists it drew. The item and row buffers of `out` are reused.
 pub fn build_report(
     out: &mut PresentationReport,
     frame: &dif::PresentationFrame,
@@ -309,4 +356,5 @@ pub fn build_report(
         item.index = u16::try_from(index).unwrap_or(u16::MAX);
         out.items.push(item);
     }
+    list_rows(out, frame, placed.scratch);
 }

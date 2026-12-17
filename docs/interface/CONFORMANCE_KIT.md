@@ -1,0 +1,172 @@
+# The conformance kit
+
+Version 1.0. This is for someone building a display of their own for the OpenATCA engine. The kit is
+a program and a set of recorded scenarios. It plays the engine's side: it hands your display the
+frames of the scenarios, reads the reports and entry requests your display gives back, and tells you
+which of the interface's rules the display kept.
+
+**The kit checks what the display says it did. It cannot see pixels, so a display that lies defeats
+it.** Every output starts with that sentence. A pass means your display's reports are complete,
+consistent with the frames and inside the limits. It does not mean the screen shows what the reports
+say; that is checked with a camera, at the position, by a person.
+
+The kit is the crate `oa-display-kit`. Its only dependency is `oa-display-interface`, which holds the
+frame, the report and the entry request (`PRESENTATION_FRAME.md`, `PRESENTATION_REPORT.md`,
+`ENTRY_REQUEST.md`). Nothing of the engine is linked.
+
+## 1. What you write
+
+You implement one trait, `DisplayUnderTest`:
+
+```rust
+pub trait DisplayUnderTest {
+    /// Takes one encoded presentation frame, draws it as the display would for a controller, and
+    /// gives back its report.
+    fn present(&mut self, frame: &[u8]) -> Reply;
+
+    /// The controller makes `entry` at the display: build the request and give its bytes back.
+    /// The default says the display cannot be driven in process.
+    fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> { None }
+}
+
+pub struct Reply {
+    pub report: Option<Vec<u8>>,   // the encoded report of the frame drawn
+    pub entries: Vec<Vec<u8>>,     // encoded entry requests sent since the last reply
+    pub refused: Option<String>,   // the words shown when the frame is refused whole
+}
+```
+
+`present` is what your display does for one frame. Decode the frame (`dif::decode` checks the digest and
+refuses what section 5 of `PRESENTATION_FRAME.md` says to refuse), draw it, then build the report
+from what you placed, never from the frame (`PRESENTATION_REPORT.md`, section 7), and encode it
+(`dif::encode_report`). Put the time the frame became visible in `visible_ns`: the frame's own
+`engine_time_ns` plus what it took you to put it on the screen. A frame you refuse gets no report, and
+`refused` holds the words you show for it.
+
+`enter` is how the kit makes an entry at your display. The kit gives you the entry as an
+`EntryRequest`; you build the bytes the way your display does for a controller (a menu, a trackball, a
+typed line) and give them back. A display that cannot be driven in process returns `None`; the kit
+then reads the requests in your replies and says what it could not check.
+
+The trait is in process on purpose. A display that runs elsewhere is reached by a second
+implementation of the same trait that writes the frame to a stream and reads the reply from it (the
+local stream transport is a later step); the checks do not change.
+
+## 2. The program
+
+Write a `main` that gives the kit your display:
+
+```rust
+use oa_display_kit::{main_with, ExitCode};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut display = MyDisplay::new();
+    main_with(&mut display, &args)
+}
+```
+
+Run it from the root of the repository with the scenarios in `docs/interface/vectors/kit/`:
+
+```
+my-display-kit [--scenarios DIR] [--only NAME]...
+```
+
+`--scenarios` names another directory of scenarios; `--only` plays the scenario of that name (as many
+times as you like). The exit code is 0 when no check failed, 1 when one did and 2 when the
+command line or the scenarios could not be read. A check that is not checkable does not fail the
+run; it says why.
+
+The engine's own reference display is run the same way, and CI runs it on every change:
+
+```
+cargo run --release -p oa-display-kit-reference --bin oa-display-kit-reference
+```
+
+## 3. The scenarios
+
+The scenarios are frames recorded from the engine's session on a synthetic scene (14 aircraft near
+a terminal cluster; no real traffic), set up the way the engine publishes them. Each has a
+`NAME.scenario` manifest that says what it exercises, and a hex file for each frame.
+
+| Scenario | What it exercises |
+|---|---|
+| `quiet` | frames with traffic and nothing required: the report names no item |
+| `conflict_mixed` | twelve conflict alerts at all three grades, four past the eight rows of the list |
+| `mode_c_intruder` | mode C intruder pairs after a conflict pair |
+| `terrain` | two terrain warnings and a caution |
+| `statuses` | every failure status (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the one status that is not required (kind 19) |
+| `entry_round_trip` | the controller selects an aircraft; the frames that follow answer the request, recording, recording late, then accepted |
+| `unknown_required_section` | a frame with an unknown section that is not required, which is drawn, and one with an unknown required section, which is refused |
+
+In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes
+that request's `display_seq` into the entry results of the frames that follow, so your display sees
+the answer to its own request (`ENTRY_REQUEST.md`, `PRESENTATION_FRAME.md` section 3.6).
+
+The scenarios are written by `oa-display-kit-record`, and a test and the CI step check that the
+committed bytes are a fresh recording. If the engine's output changes, the scenarios are recorded
+again with one command (`cargo run -p oa-display-kit-reference --bin oa-display-kit-record`), and the
+change is in the diff.
+
+## 4. The checks
+
+The output is one line for each check: `PASS`, `FAIL` or `NOT CHECKABLE`, the check's name and why.
+A failure is followed by the examples that name it (the scenario, the frame, the item).
+
+| Check | What it asks | Result on the reference display |
+|---|---|---|
+| `report_form` | every frame the display could draw has one report, and the interface's reader reads it; a frame it refuses has none | pass |
+| `reported_required` | every required alert and status of the frame is in the report | pass |
+| `nothing_unsent` | no item is in the report that the frame did not send as required, or that names another record than the frame sent there | pass |
+| `presented` | every required item is presented, or is not presented for a reason the rules allow: only list full, for a conflict pair below the warning grade (`PRESENTATION_REPORT.md`, section 3) | pass |
+| `frame_digest` | the report names the frame the kit sent, by its digest | pass |
+| `visible_time` | the frame is visible within 250 ms of being handed over, at the 95th percentile of the frames played: by the kit's own clock around `present`, and by the times the reports state | pass |
+| `list_order` | the rows of each list keep the published order | pass |
+| `message_keys` | every text shown is keyed by its message number | not checkable |
+| `entries_well_formed` | the request the display builds is well formed and is the entry the kit made, and so is every request in a reply | pass |
+| `entry_states_shown` | the display shows each entry's state | not checkable |
+| `unknown_required_section` | an unknown required section is refused with the version message, not drawn, and the display says it refused | pass |
+
+**List order.** A report of minor 1 states the rows of the lists the display shows (the conflict list,
+which holds the conflict pairs and then the mode C intruder pairs, and the terrain list), in the
+order drawn, each as the place of its alert in the frame (`PRESENTATION_REPORT.md`, section 2.2). The
+alerts of a net are in the frame in the order of the list, so the rows must keep that order. The one
+exception is a run of ties: an alert with the `tie` byte set ties with the one before it, and a
+display may put either first. A row that is not an alert of its list, an alert shown twice, and an
+alert that has a row and is also reported list full are failures. A display that writes a report of minor
+0 states no rows, and the check says it is not checkable.
+
+**The time.** The kit reads its own clock before it calls `present` and after, so the time is of the
+whole call, and it compares the time the report states (`visible_ns` against the frame's
+`engine_time_ns`) with the same limit. A report that says a frame was visible before it was made is a
+failure. The 95th percentile is the nearest rank: of twenty frames, the nineteenth, so one frame in
+twenty may be late without a fault, as the engine allows (`PRESENTATION_REPORT.md`, section 6).
+
+**Not checkable.** Two checks cannot be made, and the kit says what it did instead:
+
+- `message_keys`: the report names no text, so the kit cannot see which message a display showed. It
+  reports how many of the status and entry texts of its own frames carry a message number.
+- `entry_states_shown`: the report carries no entry results, so the kit cannot see which state a
+  display showed for an entry. It sends the states (recording, recording late, accepted) and reads the
+  reports of those frames, which must still be complete.
+
+A later minor version of the report may carry both, and the two checks then become checks.
+
+**Refusing a frame.** The report has no way to say that a display refused a frame, since a report names
+the items of a frame that was drawn. The refusal is in the `Reply` instead (`refused`). The words must
+say INTERFACE VERSION NOT SUPPORTED; the kit compares them with case and punctuation set aside, so
+`interface_version_not_supported` is accepted too.
+
+## 5. Reading the result
+
+- `FAIL: presented`: your display reports a required item not presented for a reason the rules do not
+  allow. Draw it, or show it some other way and report that. The engine allows no hiding in this
+  version. A conflict pair below the warning grade may be list full, because the list is in order of
+  grade and its heading says how many are not listed.
+- `FAIL: reported_required` or `nothing_unsent`: the report must name the required items of the frame,
+  each once, in the frame's order, and no others. The engine refuses such a report
+  (`report_items_mismatch`) and raises the status REQUIRED NOT PRESENTED or DISPLAY NOT PRESENTING.
+- `FAIL: visible_time`: the report says, or the kit's clock measured, a frame visible more than 250 ms
+  after it was handed over, at the 95th percentile. Time the draw, not the report.
+- A display that passes has told the kit the truth about every frame in the scenarios. That is the
+  most the kit can learn.

@@ -1,0 +1,10 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: statuses
+exercises: every failure status of the interface (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the count of tracks not eligible for reduced separation, which is not required and is not reported
+frame: statuses_1.hex
+frame: statuses_2.hex
+frame: statuses_3.hex
+frame: statuses_4.hex
+frame: statuses_5.hex
+frame: statuses_6.hex
+frame: statuses_7.hex

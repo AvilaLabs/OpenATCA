@@ -15,9 +15,9 @@ use alloc::vec::Vec;
 pub const REPORT_MAGIC: [u8; 4] = *b"OAPR";
 /// The report major version this crate writes and reads.
 pub const REPORT_MAJOR: u16 = 1;
-/// The report minor version this crate writes; a higher minor is read and its extra bytes after
-/// the items are skipped.
-pub const REPORT_MINOR: u16 = 0;
+/// The report minor version this crate writes when the report states its list rows; a higher minor
+/// is read and its extra bytes after the rows are skipped. A report of minor 0 has the items only.
+pub const REPORT_MINOR: u16 = 1;
 /// Bytes of the fixed part: magic, versions, length, display sequence, position, frame digest,
 /// time visible and item count.
 pub const REPORT_HEADER_LEN: usize = 66;
@@ -25,8 +25,19 @@ pub const REPORT_HEADER_LEN: usize = 66;
 pub const REPORT_ITEM_LEN: usize = 15;
 /// Most items a report may hold: more than the frame has room for.
 pub const REPORT_ITEMS_MAX: usize = 1024;
+/// Bytes of one list row (minor 1).
+pub const REPORT_ROW_LEN: usize = 3;
+/// Most list rows a report may hold (minor 1): more than the lists of a display have room for.
+pub const REPORT_ROWS_MAX: usize = 256;
 /// Most bytes a report may hold.
-pub const REPORT_MAX_LEN: usize = REPORT_HEADER_LEN + REPORT_ITEMS_MAX * REPORT_ITEM_LEN;
+pub const REPORT_MAX_LEN: usize =
+    REPORT_HEADER_LEN + REPORT_ITEMS_MAX * REPORT_ITEM_LEN + 2 + REPORT_ROWS_MAX * REPORT_ROW_LEN;
+
+/// `ReportRow::list`: the conflict list, which holds the conflict pairs and then the mode C
+/// intruder pairs.
+pub const ROW_LIST_CONFLICT: u8 = 1;
+/// The terrain list.
+pub const ROW_LIST_TERRAIN: u8 = 2;
 
 /// `ReportItem::section`: an alert, the frame's section 3.
 pub const ITEM_ALERT: u8 = 3;
@@ -71,6 +82,16 @@ pub struct ReportItem {
     pub reason: u8,
 }
 
+/// One row of a list the display shows (minor 1): which list, and which alert of the frame the row
+/// is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportRow {
+    /// [`ROW_LIST_CONFLICT`] or [`ROW_LIST_TERRAIN`].
+    pub list: u8,
+    /// The alert's place in the frame's alert section, 0 first.
+    pub index: u16,
+}
+
 /// One presentation report.
 // A7.2: cold struct, one per frame, reserved at start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -84,6 +105,12 @@ pub struct PresentationReport {
     /// The time the frame became visible, nanoseconds since the Unix epoch, on the engine's clock.
     pub visible_ns: i64,
     pub items: Vec<ReportItem>,
+    /// Whether the report states its list rows (minor 1). A report of minor 0 does not, and a
+    /// reader cannot tell it from a display that shows no list.
+    pub rows_stated: bool,
+    /// The rows of the lists the display shows, each list top row first, the conflict list before
+    /// the terrain list. Empty unless `rows_stated`.
+    pub rows: Vec<ReportRow>,
 }
 
 /// Why a report was refused, on writing or on reading.
@@ -107,8 +134,13 @@ pub enum ReportError {
     BadReason { reason: u8 },
     /// Items not in strictly ascending order of section, then index.
     ItemsOutOfOrder,
-    /// Bytes after the items in a report of minor version 0.
+    /// Bytes after the items in a report of minor version 0, or after the rows in minor 1.
     TrailingBytes,
+    /// A report of minor 1 or more with no room for its row count, a row count over the limit, or
+    /// rows that do not fit the bytes.
+    RowsTruncated,
+    /// A row whose list is neither [`ROW_LIST_CONFLICT`] nor [`ROW_LIST_TERRAIN`].
+    BadRowList { list: u8 },
 }
 
 impl ReportError {
@@ -125,11 +157,14 @@ impl ReportError {
             ReportError::BadReason { .. } => "report_bad_reason",
             ReportError::ItemsOutOfOrder => "report_items_out_of_order",
             ReportError::TrailingBytes => "report_trailing_bytes",
+            ReportError::RowsTruncated => "report_rows_truncated",
+            ReportError::BadRowList { .. } => "report_bad_row_list",
         }
     }
 }
 
-/// Checks the items of `report` against the specification: sections, outcomes, reasons and order.
+/// Checks `report` against the specification: the items' sections, outcomes, reasons and order,
+/// and the rows' lists and number. A report that does not state its rows holds none.
 pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
     if report.items.len() > REPORT_ITEMS_MAX {
         return Err(ReportError::ItemsTruncated);
@@ -154,6 +189,17 @@ pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
         }
         last = Some(at);
     }
+    if !report.rows_stated && !report.rows.is_empty() {
+        return Err(ReportError::RowsTruncated);
+    }
+    if report.rows.len() > REPORT_ROWS_MAX {
+        return Err(ReportError::RowsTruncated);
+    }
+    for row in &report.rows {
+        if row.list != ROW_LIST_CONFLICT && row.list != ROW_LIST_TERRAIN {
+            return Err(ReportError::BadRowList { list: row.list });
+        }
+    }
     Ok(())
 }
 
@@ -164,8 +210,12 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     let start = out.len();
     out.extend_from_slice(&REPORT_MAGIC);
     out.extend_from_slice(&REPORT_MAJOR.to_le_bytes());
-    out.extend_from_slice(&REPORT_MINOR.to_le_bytes());
-    let len = REPORT_HEADER_LEN + report.items.len() * REPORT_ITEM_LEN;
+    let minor = if report.rows_stated { REPORT_MINOR } else { 0 };
+    out.extend_from_slice(&minor.to_le_bytes());
+    let mut len = REPORT_HEADER_LEN + report.items.len() * REPORT_ITEM_LEN;
+    if report.rows_stated {
+        len += 2 + report.rows.len() * REPORT_ROW_LEN;
+    }
     out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&report.display_seq.to_le_bytes());
     out.extend_from_slice(&report.position.to_le_bytes());
@@ -186,6 +236,18 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
         out.extend_from_slice(&item.key_b.to_le_bytes());
         out.push(item.outcome);
         out.push(item.reason);
+    }
+    if report.rows_stated {
+        // `check_report` holds the count to the limit, which fits a u16.
+        out.extend_from_slice(
+            &u16::try_from(report.rows.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        for row in &report.rows {
+            out.push(row.list);
+            out.extend_from_slice(&row.index.to_le_bytes());
+        }
     }
     debug_assert_eq!(out.len() - start, len);
     Ok(())
@@ -222,6 +284,8 @@ impl<'a> Reader<'a> {
 pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<(), ReportError> {
     use ReportError as E;
     out.items.clear();
+    out.rows.clear();
+    out.rows_stated = false;
     if bytes.len() < REPORT_HEADER_LEN {
         return Err(E::TooShort);
     }
@@ -248,7 +312,7 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
         .and_then(|n| n.checked_add(REPORT_HEADER_LEN))
         .filter(|end| *end <= bytes.len() && count <= REPORT_ITEMS_MAX)
         .ok_or(E::ItemsTruncated)?;
-    if end != bytes.len() && minor == REPORT_MINOR {
+    if end != bytes.len() && minor == 0 {
         return Err(E::TrailingBytes);
     }
     for _ in 0..count {
@@ -266,6 +330,28 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
         })()
         .ok_or(E::ItemsTruncated)?;
         out.items.push(item);
+    }
+    if minor >= 1 {
+        let count = usize::from(r.u16().ok_or(E::RowsTruncated)?);
+        let rows_end = count
+            .checked_mul(REPORT_ROW_LEN)
+            .and_then(|n| n.checked_add(end + 2))
+            .filter(|rows_end| *rows_end <= bytes.len() && count <= REPORT_ROWS_MAX)
+            .ok_or(E::RowsTruncated)?;
+        if rows_end != bytes.len() && minor == 1 {
+            return Err(E::TrailingBytes);
+        }
+        out.rows_stated = true;
+        for _ in 0..count {
+            let row = (|| {
+                Some(ReportRow {
+                    list: r.u8()?,
+                    index: r.u16()?,
+                })
+            })()
+            .ok_or(E::RowsTruncated)?;
+            out.rows.push(row);
+        }
     }
     check_report(out)
 }

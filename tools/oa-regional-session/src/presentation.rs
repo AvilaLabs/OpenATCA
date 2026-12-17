@@ -25,13 +25,15 @@ use oa_display_interface as dif;
 use oa_display_interface::{Capacity, PresentationFrame, Text};
 
 /// The messages of `docs/operations/messages.toml`, compiled in: the number of each text.
-const MESSAGES: &str = include_str!("../../../docs/operations/messages.toml");
+pub(crate) const MESSAGES: &str = include_str!("../../../docs/operations/messages.toml");
 
 /// Most open alerts the frame is given room for; more are still published, by growing the frame.
 const ALERT_ROOM: usize = 512;
 const STATUS_ROOM: usize = 160;
 const LIST_ROOM: usize = 256;
 const ENTRY_ROOM: usize = 64;
+/// Rows of lists a report states: the conflict list's and the terrain list's rows, with room over.
+const REPORT_ROW_ROOM: usize = 32;
 /// Entries whose display sequence is kept until their result is published: the recordings that
 /// can be waiting on the disk at once are far fewer.
 const DISPLAY_SEQ_ROOM: usize = 256;
@@ -311,10 +313,14 @@ impl Presentation {
             noted: [0; 32],
             report: dif::PresentationReport {
                 items: Vec::with_capacity(ALERT_ROOM + STATUS_ROOM),
+                rows: Vec::with_capacity(REPORT_ROW_ROOM),
                 ..dif::PresentationReport::default()
             },
             report_bytes: Vec::with_capacity(
-                dif::REPORT_HEADER_LEN + (ALERT_ROOM + STATUS_ROOM) * dif::REPORT_ITEM_LEN,
+                dif::REPORT_HEADER_LEN
+                    + (ALERT_ROOM + STATUS_ROOM) * dif::REPORT_ITEM_LEN
+                    + 2
+                    + REPORT_ROW_ROOM * dif::REPORT_ROW_LEN,
             ),
             report_seq: 0,
         }
@@ -349,6 +355,7 @@ impl Presentation {
         use crate::scale_memory::RUNTIME;
         rows.vec(RUNTIME, "presentation: encoded frame", &self.bytes);
         rows.vec(RUNTIME, "presentation: report items", &self.report.items);
+        rows.vec(RUNTIME, "presentation: report rows", &self.report.rows);
         rows.vec(RUNTIME, "presentation: report bytes", &self.report_bytes);
         rows.vec(
             RUNTIME,

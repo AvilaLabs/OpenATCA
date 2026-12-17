@@ -3,3 +3,5 @@
 # manifests and the source layout; each must use `oa_sealed` or be listed here with a reason.
 # An entry that no longer exists, or that uses the guard after all, fails the test.
 example:readme_media reads no input: it writes an invented airspace snapshot and an invented ADS-B clip for the README pictures
+bin:oa-display-kit-reference reads no data: it plays the committed synthetic scenarios at the reference display
+bin:oa-display-kit-record reads no data: it writes and compares the committed synthetic scenarios

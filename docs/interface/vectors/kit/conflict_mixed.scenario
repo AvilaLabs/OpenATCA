@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: conflict_mixed
+exercises: twelve conflict alerts at mixed grades, four past the eight rows of the list: the pairs the list has no row for are below the warning grade, so the display may report them list full
+frame: conflict_mixed_1.hex
+frame: conflict_mixed_2.hex
