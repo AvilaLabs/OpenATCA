@@ -1620,7 +1620,9 @@ frame of their feed has been fed (as the ADS-B table is).
   rows it is about to overwrite (up to an eighth of the frame's rows, else the frame is hashed then), and the digest is
   that of the buffer with the saved rows put back, which is the frame as it was shown. Two frames can be held; a
   third, a whole draw, or any input that is not a control redraw takes the held digests first. The evidence file is
-  the same bytes in the same order as with the digests taken at once: each held record's line is written, in record
+  the same bytes in the same order as with the digests taken at once, except the word `on time` or `late` of a
+  display report's line, which the clock sets (how long the display took to put the frame on the screen) and
+  which no digest or record number carries: each held record's line is written, in record
   order, before the line of any later record that is not itself held and before the next frame record. A digest
   that fails is written as the refusal the failure would have been, a frame that is gone as a refusal that says so, and
   a log that closes with a line waiting writes a refusal for it; no line is dropped.

@@ -148,11 +148,34 @@ fn steady(journal: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The evidence without the word the clock sets: a display report's line says `on time` or `late`
+/// by how long the display took, which two runs do not share; the word is set aside, the rest of
+/// the line (the count of items not presented) and every other line are kept as they are.
+fn steady_evidence(evidence: &[u8]) -> Vec<String> {
+    String::from_utf8(evidence.to_vec())
+        .unwrap()
+        .lines()
+        .map(|line| {
+            line.replace(
+                "\tdone\tdisplay report on time ",
+                "\tdone\tdisplay report timed ",
+            )
+            .replace(
+                "\tdone\tdisplay report late ",
+                "\tdone\tdisplay report timed ",
+            )
+        })
+        .collect()
+}
+
 // Derivation: the same script is run with the digests taken at once and with them left until
 // the frame is shown, settled after every line, after every second line, and only when an input
 // that is not a control redraw or the end of the run makes it. The log is the same size and the
 // evidence and the journal are equal byte for byte in all four runs: the digest of a row is put in the place its
-// row held, and the evidence line is written before the line of any later record.
+// row held, and the evidence line is written before the line of any later record. The one word of
+// the evidence the clock sets is whether a display report was on time or late (it is taken from how
+// long the display took to put its frame on the screen, which a loaded machine stretches); the
+// comparison sets that word aside (`steady_evidence`) and holds every other byte.
 // REQ: OA-DSP-142
 #[test]
 fn the_console_with_its_digests_taken_after_the_flip_leaves_the_bytes_the_digests_at_once_leave() {
@@ -166,7 +189,11 @@ fn the_console_with_its_digests_taken_after_the_flip_leaves_the_bytes_the_digest
         let later = run(name, true, every, false);
         // A record carries the clock when it was made, so the logs are the same size, not the same bytes.
         assert_eq!(later.log.len(), at_once.log.len(), "{name}: log");
-        assert_eq!(later.evidence, at_once.evidence, "{name}: evidence");
+        assert_eq!(
+            steady_evidence(&later.evidence),
+            steady_evidence(&at_once.evidence),
+            "{name}: evidence"
+        );
         let (a, b) = (steady(&later.journal), steady(&at_once.journal));
         let diff: Vec<_> = a.iter().zip(&b).filter(|(x, y)| x != y).take(2).collect();
         assert!(
