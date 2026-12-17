@@ -133,6 +133,19 @@ pub fn run_clip_probed(
     probes: &[(u32, u32, i64)],
     dump_at_s: Option<i64>,
 ) -> Result<(String, String, String, String), String> {
+    run_clip_windowed(clip, msaw, probes, dump_at_s, None)
+}
+
+/// [`run_clip_probed`] over the part of the clip whose receipt time, Unix seconds, is in
+/// `window` (from included, to excluded), for a clip that holds more than the hour measured
+/// (row w2-53). The part is read as if it were the clip: the tracker starts at its first second.
+pub fn run_clip_windowed(
+    clip: &Path,
+    msaw: bool,
+    probes: &[(u32, u32, i64)],
+    dump_at_s: Option<i64>,
+    window: Option<(i64, i64)>,
+) -> Result<(String, String, String, String), String> {
     let profile = profile_for(false);
     let text = synthetic_preset_text();
     let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
@@ -196,6 +209,12 @@ pub fn run_clip_probed(
     }];
     let mut ticker = Ticker::default();
     stream_normalized_events(&inputs, None, CENTRE, |event, _provenance, _| {
+        if let Some((from_s, to_s)) = window {
+            let at_s = event.receipt_ns.div_euclid(SECOND_NS);
+            if at_s < from_s || at_s >= to_s {
+                return Ok(());
+            }
+        }
         ticker.push(event, &mut step)
     })?;
     ticker.finish(&mut step)?;

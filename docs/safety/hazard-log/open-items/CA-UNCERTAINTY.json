@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-UNCERTAINTY",
+  "revisit": true,
+  "detail": "A conflict alert that decides from each track's measured covariance (probability of loss over the look-ahead) was built and measured against today's rule in row w2-53 and is DECLINED (17 Dec 2026): on the synthetic families no threshold of 0.001 to 0.5 keeps it within 10 s of today's rule (44 of 540 climb-and-descent pairs late at the least late, 0.001) and it raises 480 straight-and-level pairs that do not lose separation where today's raises 4; on the 24 Nov, 10 Dec and 12 Dec ZJX windows it raises 8 to 36 % more alerts, 19 to 75 % more nuisance, and 273, 545 and 91 alerts over 10 s later than today's (19, 18 and 1 of class loss). Numbers and method: docs/design/CA_UNCERTAINTY.md; the code is in openatca-audit/bundles/wip-ca-uncertainty-2026-12-17.bundle. Would need a covariance that tracks the real error of a coasting or climbing track (row w2-57) before it is tried again."
+}

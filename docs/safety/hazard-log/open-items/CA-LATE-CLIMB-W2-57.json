@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-LATE-CLIMB-W2-57",
+  "revisit": true,
+  "detail": "Row w2-57 (the tracker's slow altitude response): in the synthetic climb-and-descent family of validation/oa-cov-check (row w2-53 measurement, 17 Dec 2026) today's conflict alert on the tracks is more than 10 s later than on the true states for 153 of 540 pairs, and every rule tried is late there. Reported only; not chased in w2-53. See docs/design/CA_UNCERTAINTY.md."
+}

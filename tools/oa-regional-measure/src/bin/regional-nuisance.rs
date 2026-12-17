@@ -5,16 +5,48 @@
 //! `oa_regional_measure::scale_nuisance`, and writes the loss and near alerts one to a line to
 //! `--list FILE`. Build and run in release.
 
-use oa_regional_measure::scale_nuisance::{run_clip_probed, run_clip_rates, run_clip_trace};
+use oa_regional_measure::scale_nuisance::{run_clip_rates, run_clip_trace, run_clip_windowed};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] [--from UNIX_S --to UNIX_S] | --rates --clip FILE";
 
 fn refuse(text: &str) -> ExitCode {
     eprintln!("{text}\n{USAGE}");
     ExitCode::from(2)
+}
+
+/// The arguments left and the window of Unix seconds, if one was asked for.
+type Remaining = (std::vec::IntoIter<String>, Option<(i64, i64)>);
+
+fn unix_second(text: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .map_err(|_| format!("{text} is not a Unix second"))
+}
+
+/// Takes `--from UNIX_S --to UNIX_S` out of the arguments: only the part of the clip received from
+/// the first (included) to the second (excluded) is measured (row w2-53).
+fn window_option(args: Vec<String>) -> Result<Remaining, String> {
+    let (mut rest, mut from, mut to) = (Vec::new(), None, None);
+    let mut it = args.into_iter();
+    while let Some(flag) = it.next() {
+        let mut arg = || {
+            it.next()
+                .ok_or_else(|| format!("{flag} needs a Unix second"))
+        };
+        match flag.as_str() {
+            "--from" => from = Some(unix_second(&arg()?)?),
+            "--to" => to = Some(unix_second(&arg()?)?),
+            _ => rest.push(flag),
+        }
+    }
+    let window = match (from, to) {
+        (Some(f), Some(t)) if f < t => Some((f, t)),
+        (None, None) => None,
+        _ => return Err("--from and --to go together, from before to".to_string()),
+    };
+    Ok((rest.into_iter(), window))
 }
 
 fn main() -> ExitCode {
@@ -27,7 +59,10 @@ fn main() -> ExitCode {
     let mut rates = false;
     let mut msaw = false;
     let mut dump_at: Option<i64> = None;
-    let mut args = std::env::args().skip(1);
+    let (mut args, window) = match window_option(std::env::args().skip(1).collect()) {
+        Ok(split) => split,
+        Err(text) => return refuse(&text),
+    };
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--clip" => match args.next() {
@@ -125,7 +160,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run_clip_probed(&clip, msaw, &probes, dump_at) {
+    match run_clip_windowed(&clip, msaw, &probes, dump_at, window) {
         Ok((text, alerts, probed, events)) => {
             println!("{text}");
             if let Some(path) = list {
