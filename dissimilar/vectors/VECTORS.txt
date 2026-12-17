@@ -113,3 +113,15 @@ ac 2 trk=270 gs=10 alt=none vr=none pass=0 e=500 ground=1
 vector C13 kind=clear duration=120 text=two aircraft 2 NM apart, one reported by multilateration (not ADS-B class)
 ac 1 trk=090 gs=450 alt=35000 vr=0 pass=0
 ac 2 trk=090 gs=450 alt=35000 vr=0 pass=0 e=3704 source=5
+
+# Added 17 Dec 2026 with the rule for aircraft on the VFR code (DIS-37); the vectors above are
+# unchanged. Same geometry as P01 (head-on, level, 450 kt, loss at 130 s), expected values by the same
+# derivation. A pair of which only one aircraft is on code 1200 alerts; a pair of which both are on
+# 1200 raises no alert (the thread holds no flight plan, so every such pair is left out).
+vector P14 kind=positive duration=240 open_by=30 pair=1,2 text=head-on, level, 450 kt each, loss begins at 130 s, one aircraft on code 1200 and the other on 4000
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150 sq=1200
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 sq=4000
+
+vector C14 kind=clear duration=240 text=head-on, level, 450 kt each, loss begins at 130 s, both aircraft on code 1200
+ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150 sq=1200
+ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 sq=1200

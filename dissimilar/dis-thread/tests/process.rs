@@ -22,10 +22,11 @@ fn report(addr: u32, t_ms: i64, lon_e7: i32) -> Report {
         nic: Some(9),
         nac_p: Some(10),
         nac_v: Some(4),
+        squawk: None,
     }
 }
 
-/// Two aircraft head-on 20 km apart, one frame a second for `seconds`.
+/// Two aircraft head-on 1.9 km apart, one frame a second for `seconds`.
 fn stream(seconds: i64) -> Vec<u8> {
     let mut out = Vec::new();
     for s in 0..seconds {
@@ -52,8 +53,8 @@ fn spawn() -> std::process::Child {
         .unwrap()
 }
 
-// Derivation: a pipe of 30 one-second frames gives a DIS1 header, one block per second ending in E,
-// an open pair (the two aircraft are 20 km apart closing at 463 m/s, in conflict from the start of
+// Derivation: a pipe of 30 one-second frames gives a DIS2 header, one block per second ending in E,
+// an open pair (the two aircraft are 1.9 km apart closing at 463 m/s, in conflict from the start of
 // their confirmation), and a last Z line with the reason end_of_input; the process exits 0.
 // REQ: OA-DIS-010
 #[test]
@@ -66,7 +67,7 @@ fn a_pipe_in_gives_a_record_stream_out() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        format!("DIS1 dis-thread {}", env!("CARGO_PKG_VERSION"))
+        format!("DIS2 dis-thread {}", env!("CARGO_PKG_VERSION"))
     );
     assert_eq!(lines.last().unwrap(), &"Z 1800000030000 end_of_input");
     let ends = lines.iter().filter(|l| l.starts_with("E ")).count();
@@ -253,4 +254,53 @@ fn frames_that_give_no_cycle_still_get_a_heartbeat() {
     assert!(!k.is_empty(), "{lines:#?}");
     let age: i64 = k[0].split_whitespace().nth(2).unwrap().parse().unwrap();
     assert!((0..1000).contains(&age), "{age}");
+}
+
+// Derivation: with --min-h-m 1300 and --min-v-ft 300 the second line of the stream states those
+// minima (1,300,000 mm, 300,000 thousandths of a foot) and the 120 s look-ahead; with none it states
+// 5 NM and 1,000 ft. The two aircraft of the test stream start 1.9 km apart and pass each other
+// at 463 m/s, inside both sets of minima, so both runs list the pair.
+// REQ: OA-DIS-023
+#[test]
+fn the_minima_of_a_run_are_stated_in_its_second_line() {
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dis-thread"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&stream(30)).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let default = run(&[]);
+    assert_eq!(default.lines().nth(1), Some("C 9260000 1000000 120000"));
+    let narrow = run(&["--min-h-m", "1300", "--min-v-ft", "300"]);
+    assert_eq!(narrow.lines().nth(1), Some("C 1300000 300000 120000"));
+    for text in [&default, &narrow] {
+        assert!(text.lines().any(|l| l.starts_with("P a00001 a00002 ")));
+    }
+}
+
+// Derivation: a minimum outside what a run may be given (0.4 NM expressed as 740 m, or 100 ft) ends
+// the process with an error and no stream; a value that is not a number is refused as usage.
+// REQ: OA-DIS-023
+#[test]
+fn minima_outside_the_range_stop_the_process() {
+    for args in [
+        ["--min-h-m", "740"],
+        ["--min-v-ft", "100"],
+        ["--min-h-m", "x"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dis-thread"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
 }

@@ -17,6 +17,11 @@ pub const MAX_TRACKS: usize = 8_192;
 pub const CLOCK_AHEAD_MS: i64 = 300_000;
 /// Clock-fault reports in a row after which the clock moves.
 pub const CLOCK_REBASE_AFTER: u32 = 50;
+/// The Mode 3/A code of the US visual flight rules, as the payload gives it (four octal digits read as
+/// a decimal number).
+pub const VFR_CODE: u16 = 1200;
+/// A Mode 3/A code counts this long after the report that gave it (three scans of 12 s).
+pub const CODE_MS: i64 = 36_000;
 /// Quality of an earlier report is used for this long.
 pub const QUALITY_MS: i64 = 120_000;
 /// Position interval half-width when a report says nothing: 0.5 NM.
@@ -91,6 +96,13 @@ struct Seen {
     at_ms: i64,
 }
 
+/// A Mode 3/A code and the time of the report that gave it.
+#[derive(Clone, Copy, Debug)]
+struct Code {
+    value: u16,
+    at_ms: i64,
+}
+
 /// Everything the thread keeps of one aircraft.
 #[derive(Clone, Debug)]
 pub struct Track {
@@ -117,6 +129,7 @@ pub struct Track {
     nac_p: Option<Seen>,
     nic: Option<Seen>,
     nac_v: Option<Seen>,
+    code: Option<Code>,
 }
 
 /// A track's state at a later time.
@@ -151,6 +164,7 @@ impl Track {
             nac_p: None,
             nic: None,
             nac_v: None,
+            code: None,
         };
         t.take_report(r);
         t
@@ -170,12 +184,25 @@ impl Track {
                 at_ms: at,
             });
         }
+        if let Some(c) = r.squawk {
+            self.code = Some(Code {
+                value: c,
+                at_ms: at,
+            });
+        }
         if let Some(v) = r.nac_v {
             self.nac_v = Some(Seen {
                 value: v,
                 at_ms: at,
             });
         }
+    }
+
+    /// Whether the track's Mode 3/A code at `t_ms` is the visual flight rules code: the newest code
+    /// the track was given, at most 36 s before.
+    pub fn on_vfr_code(&self, t_ms: i64) -> bool {
+        self.code
+            .is_some_and(|c| c.value == VFR_CODE && t_ms - c.at_ms <= CODE_MS)
     }
 
     fn fresh(s: Option<Seen>, at: i64) -> Option<u8> {
@@ -312,10 +339,16 @@ impl Track {
             nic: None,
             nac_p: Some(11),
             nac_v: Some(4),
+            squawk: None,
         });
         t.confirmed = true;
         t.vel_eps_mmps = 0;
         t
+    }
+
+    /// Gives the track a Mode 3/A code read at `at_ms`.
+    pub(crate) fn set_code(&mut self, value: u16, at_ms: i64) {
+        self.code = Some(Code { value, at_ms });
     }
 
     /// Zero every interval, so a test sees the minimum itself.
@@ -562,6 +595,7 @@ mod tests {
             nic: Some(8),
             nac_p: Some(9),
             nac_v: Some(4),
+            squawk: None,
         }
     }
 
@@ -572,6 +606,30 @@ mod tests {
     // the second report is 0.0239935 degree east, about 239,935 in 1e-7 degree.
     fn east_10s() -> i32 {
         LON + 239_935
+    }
+
+    // Derivation: a code counts for 36 s after the report that gave it, the edge inclusive: given at
+    // 0 s, it is the VFR code at 36,000 ms and not at 36,001 ms. A newer code replaces it, and a
+    // report with no code leaves it in place.
+    // REQ: OA-DIS-021
+    #[test]
+    fn a_code_counts_for_36_s_and_a_newer_code_replaces_it() {
+        let mut t = Tracker::new();
+        let mut r = rep(1, 0, LAT, LON);
+        r.squawk = Some(1200);
+        t.ingest(&r);
+        let tr = &t.tracks[&1];
+        assert!(tr.on_vfr_code(0));
+        assert!(tr.on_vfr_code(36_000));
+        assert!(!tr.on_vfr_code(36_001));
+        let mut quiet = rep(1, 10_000, LAT, east_10s());
+        quiet.squawk = None;
+        t.ingest(&quiet);
+        assert!(t.tracks[&1].on_vfr_code(30_000));
+        let mut other = rep(1, 20_000, LAT, east_10s() + 239_935);
+        other.squawk = Some(2000);
+        t.ingest(&other);
+        assert!(!t.tracks[&1].on_vfr_code(21_000));
     }
 
     // Derivation: two reports of one address that agree confirm the track on the second and not

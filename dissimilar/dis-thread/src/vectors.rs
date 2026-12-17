@@ -26,6 +26,7 @@ pub struct Ac {
     pub ground: bool,
     pub source: u8,
     pub no_posvel: bool,
+    pub squawk: Option<u16>,
 }
 
 /// What the vector expects.
@@ -171,6 +172,7 @@ pub fn parse(text: &str) -> Result<Vec<Vector>, String> {
                     ground: false,
                     source: 0,
                     no_posvel: false,
+                    squawk: None,
                 };
                 for t in toks {
                     let f = |s: &str| s.parse::<f64>().map_err(|_| at(&format!("number in {t}")));
@@ -187,6 +189,7 @@ pub fn parse(text: &str) -> Result<Vec<Vector>, String> {
                         Some(("ground", "1")) => ac.ground = true,
                         Some(("source", s)) => ac.source = s.parse().map_err(|_| at("source"))?,
                         Some(("noposvel", "1")) => ac.no_posvel = true,
+                        Some(("sq", s)) => ac.squawk = Some(s.parse().map_err(|_| at("sq"))?),
                         _ => return Err(at(&format!("unknown aircraft field {t}"))),
                     }
                 }
@@ -239,6 +242,7 @@ pub fn reports(v: &Vector) -> Vec<Report> {
                 nic: Some(9),
                 nac_p: Some(10),
                 nac_v: Some(4),
+                squawk: ac.squawk,
             });
         }
     }

@@ -14,12 +14,24 @@ use std::collections::BTreeMap;
 pub const H_MIN_MM: i64 = 9_260_000;
 /// Vertical minimum: 1,000 ft in thousandths of a foot.
 pub const V_MIN_MFT: i64 = 1_000_000;
+/// The smallest horizontal minimum a run may be given: 926 m (0.5 NM); below it the value is taken
+/// for a unit error.
+pub const H_MIN_LOWEST_MM: i64 = 926_000;
+/// The largest horizontal minimum a run may be given: 100 km.
+pub const H_MIN_HIGHEST_MM: i64 = 100_000_000;
+/// The smallest vertical minimum a run may be given: 200 ft.
+pub const V_MIN_LOWEST_MFT: i64 = 200_000;
+/// The largest vertical minimum a run may be given: 100,000 ft.
+pub const V_MIN_HIGHEST_MFT: i64 = 100_000_000;
 /// Look-ahead.
 pub const HORIZON_MS: i64 = 120_000;
 /// Segment length.
 pub const STEP_MS: i64 = 2_000;
 /// A pair stays open this long after its last cycle in conflict.
 pub const HOLD_MS: i64 = 120_000;
+/// A pair is shown this long after its last cycle in conflict; the alert is held (it keeps its
+/// first cycle) for `HOLD_MS`.
+pub const SHOW_HOLD_MS: i64 = 3_000;
 /// Pair tests allowed in one cycle.
 pub const PAIR_BUDGET: u64 = 524_288;
 /// Grid cell, 1.5 degrees in 1e-7 degree.
@@ -45,6 +57,8 @@ pub struct CaStats {
     pub pairs_considered: u64,
     pub pairs_tested: u64,
     pub pairs_in_conflict: u64,
+    /// Pairs in conflict that raise no alert because both aircraft are on the VFR code.
+    pub pairs_vfr: u64,
     /// Tracks whose scan was not started because the cycle's budget was spent.
     pub tracks_not_scanned: u64,
     pub incomplete: bool,
@@ -53,8 +67,11 @@ pub struct CaStats {
 }
 
 /// The net's state: the open pairs.
-#[derive(Default)]
 pub struct Ca {
+    /// Horizontal minimum, mm.
+    pub h_min_mm: i64,
+    /// Vertical minimum, thousandths of a foot.
+    pub v_min_mft: i64,
     pub pairs: BTreeMap<(u32, u32), Pair>,
     pub total_opened: u64,
     pub total_closed: u64,
@@ -75,6 +92,7 @@ struct Point {
     alt_mft: Option<i64>,
     vz_mfts: i64,
     age_ms: i64,
+    vfr: bool,
     pos_eps: i64,
     vel_eps: i64,
     alt_eps: i64,
@@ -93,6 +111,7 @@ impl Point {
             alt_mft: p.alt_mft,
             vz_mfts: t.vrate_fpm * 1000 / 60,
             age_ms: (now_ms - t.t_ms).max(0),
+            vfr: t.on_vfr_code(now_ms),
             pos_eps: t.eps_at(0),
             vel_eps: t.vel_eps_mmps,
             alt_eps: t.alt_eps_at(0),
@@ -111,14 +130,14 @@ impl Point {
 }
 
 /// The first conflicting segment of the pair, as its start in ms after now, or `None`.
-fn first_conflict(a: &Point, b: &Point) -> Option<i64> {
+fn first_conflict(a: &Point, b: &Point, h_min_mm: i64, v_min_mft: i64) -> Option<i64> {
     let (n0, e0) = offset_mm(a.lat_e7, a.lon_e7, b.lat_e7, b.lon_e7);
     let (de, dn) = (b.ve - a.ve, b.vn - a.vn);
     let alt = match (a.alt_mft, b.alt_mft) {
         (Some(x), Some(y)) => Some((y - x, b.vz_mfts - a.vz_mfts)),
         _ => None,
     };
-    let h2 = i128::from(H_MIN_MM) * i128::from(H_MIN_MM);
+    let h2 = i128::from(h_min_mm) * i128::from(h_min_mm);
     let rel = |t: i64| (e0 + de * t / 1000, n0 + dn * t / 1000);
     let boxed = |t0: i64, t1: i64| {
         let ((x0, y0), (x1, y1)) = (rel(t0), rel(t1));
@@ -132,7 +151,7 @@ fn first_conflict(a: &Point, b: &Point) -> Option<i64> {
             Some((z0, vz)) => {
                 let (za, zb) = (z0 + vz * t0 / 1000, z0 + vz * t1 / 1000);
                 let wz = a.alt_eps_at(t1) + b.alt_eps_at(t1);
-                gap(za.min(zb) - wz, za.max(zb) + wz) < V_MIN_MFT
+                gap(za.min(zb) - wz, za.max(zb) + wz) < v_min_mft
             }
         };
         horizontal && vertical
@@ -151,9 +170,39 @@ fn first_conflict(a: &Point, b: &Point) -> Option<i64> {
     None
 }
 
+impl Default for Ca {
+    fn default() -> Self {
+        Self {
+            h_min_mm: H_MIN_MM,
+            v_min_mft: V_MIN_MFT,
+            pairs: BTreeMap::new(),
+            total_opened: 0,
+            total_closed: 0,
+        }
+    }
+}
+
 impl Ca {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The net with the minima of a run, millimetres and thousandths of a foot; `None` when a value
+    /// is outside what a run may be given (DIS-30).
+    pub fn with_minima(h_min_mm: i64, v_min_mft: i64) -> Option<Self> {
+        ((H_MIN_LOWEST_MM..=H_MIN_HIGHEST_MM).contains(&h_min_mm)
+            && (V_MIN_LOWEST_MFT..=V_MIN_HIGHEST_MFT).contains(&v_min_mft))
+        .then(|| Self {
+            h_min_mm,
+            v_min_mft,
+            ..Self::default()
+        })
+    }
+
+    /// Whether an alert of the table is shown at `now_ms`: its pair is in conflict, or was within
+    /// the last `SHOW_HOLD_MS`.
+    pub fn shown(p: &Pair, now_ms: i64) -> bool {
+        p.now || now_ms - p.last_ms < SHOW_HOLD_MS
     }
 
     /// One cycle at `now_ms` over the tracks. Returns what it did.
@@ -191,14 +240,18 @@ impl Ca {
                         }
                         st.pairs_considered += 1;
                         st.pairs_tested += 1;
-                        if let Some(ttl) = first_conflict(a, b) {
-                            hits.push(((a.addr, b.addr), ttl));
+                        if let Some(ttl) = first_conflict(a, b, self.h_min_mm, self.v_min_mft) {
+                            if a.vfr && b.vfr {
+                                st.pairs_vfr += 1;
+                            } else {
+                                hits.push(((a.addr, b.addr), ttl));
+                            }
                         }
                     }
                 }
             }
         }
-        st.pairs_in_conflict = hits.len() as u64;
+        st.pairs_in_conflict = hits.len() as u64 + st.pairs_vfr;
         for p in self.pairs.values_mut() {
             p.now = false;
         }
@@ -426,5 +479,111 @@ mod tests {
         a.lon_e7 = -810_000_500;
         b.lon_e7 = -809_999_500;
         assert_eq!(run(vec![a, b]).pairs.len(), 1);
+    }
+
+    // Derivation: the head-on pair of the horizon test, 30 NM apart and closing, level: it alerts.
+    // With both aircraft on code 1200 it raises no alert and is counted as left out; with one on
+    // 1200 and the other on another code, or with no code, it alerts as before.
+    // REQ: OA-DIS-021
+    #[test]
+    fn a_pair_both_on_the_vfr_code_raises_no_alert() {
+        let pair = |ca: Option<u16>, cb: Option<u16>| {
+            let mut a = track(1, 0, 0, 232, 0, Some(35_000), 0);
+            let mut b = track(2, 0, 55_560, -232, 0, Some(35_000), 0);
+            if let Some(c) = ca {
+                a.set_code(c, 0);
+            }
+            if let Some(c) = cb {
+                b.set_code(c, 0);
+            }
+            let map: BTreeMap<u32, Track> = [a, b].into_iter().map(|t| (t.addr, t)).collect();
+            let mut net = Ca::new();
+            let st = net.cycle(0, &map);
+            (net.pairs.len(), st)
+        };
+        let (open, st) = pair(Some(1200), Some(1200));
+        assert_eq!((open, st.pairs_vfr, st.pairs_in_conflict), (0, 1, 1));
+        assert_eq!(pair(Some(1200), Some(2000)).0, 1);
+        assert_eq!(pair(Some(1200), None).0, 1);
+        assert_eq!(pair(None, None).0, 1);
+        assert_eq!(pair(Some(1200), Some(1200)).1.opened, 0);
+    }
+
+    // Derivation: a code older than 36 s is not a code: a pair both given 1200 at 0 s is left out
+    // at 36,000 ms and alerts at 36,001 ms, when neither code counts any more.
+    // REQ: OA-DIS-021
+    #[test]
+    fn the_code_of_a_pair_expires_after_36_s() {
+        let mk = || {
+            let mut a = track(1, 0, 0, 0, 0, Some(35_000), 0);
+            let mut b = track(2, 0, 3_000, 0, 0, Some(35_000), 0);
+            a.set_code(1200, 0);
+            b.set_code(1200, 0);
+            [a, b]
+                .into_iter()
+                .map(|t| (t.addr, t))
+                .collect::<BTreeMap<u32, Track>>()
+        };
+        let mut net = Ca::new();
+        net.cycle(36_000, &mk());
+        assert!(net.pairs.is_empty());
+        net.cycle(36_001, &mk());
+        assert_eq!(net.pairs.len(), 1);
+    }
+
+    // Derivation: an alert is shown while its pair is in conflict and for 3 s after the last cycle in
+    // conflict, the 3 s edge exclusive: last in conflict at 10,000 ms, it is shown at 12,999 ms and
+    // not at 13,000 ms; in conflict now it is shown whatever its last time says.
+    // REQ: OA-DIS-022
+    #[test]
+    fn an_alert_is_shown_for_3_s_after_the_last_cycle_in_conflict() {
+        let p = Pair {
+            first_ms: 4_000,
+            last_ms: 10_000,
+            now: false,
+            ttl_first_ms: 0,
+        };
+        assert!(Ca::shown(&p, 12_999));
+        assert!(!Ca::shown(&p, 13_000));
+        assert!(Ca::shown(&Pair { now: true, ..p }, 99_000));
+    }
+
+    // Derivation: a pair 2 NM apart (3,704 m), level, is in conflict at the default minima (5 NM) and
+    // clear at 1,300 m; a pair 600 ft apart is in conflict at 1,000 ft and clear at 300 ft. The
+    // intervals are zeroed, so the minima alone decide.
+    // REQ: OA-DIS-023
+    #[test]
+    fn the_minima_of_a_run_decide_the_pair() {
+        let level = |h: i64, v: i64, apart_m: i64, dz_ft: i64| {
+            let mut a = track(1, 0, 0, 0, 0, Some(35_000), 0);
+            let mut b = track(2, 0, apart_m, 0, 0, Some(35_000 + dz_ft), 0);
+            a.no_intervals();
+            b.no_intervals();
+            let map: BTreeMap<u32, Track> = [a, b].into_iter().map(|t| (t.addr, t)).collect();
+            let mut net = Ca::with_minima(h * 1000, v * 1000).unwrap();
+            net.cycle(0, &map);
+            net.pairs.len()
+        };
+        assert_eq!(level(9_260, 1_000, 3_704, 0), 1);
+        assert_eq!(level(1_300, 1_000, 3_704, 0), 0);
+        assert_eq!(level(9_260, 1_000, 3_704, 600), 1);
+        assert_eq!(level(9_260, 300, 3_704, 600), 0);
+        assert_eq!(level(1_300, 300, 1_000, 200), 1);
+    }
+
+    // Derivation: a run may be given 926 m to 100 km horizontally and 200 to 100,000 ft vertically
+    // (the values the main alert accepts); a value outside is refused, as one a unit mix-up
+    // (feet or miles typed as metres) would give.
+    // REQ: OA-DIS-023
+    #[test]
+    fn minima_outside_the_range_are_refused() {
+        assert!(Ca::with_minima(926_000, 200_000).is_some());
+        assert!(Ca::with_minima(100_000_000, 100_000_000).is_some());
+        assert!(Ca::with_minima(925_999, 1_000_000).is_none());
+        assert!(Ca::with_minima(100_000_001, 1_000_000).is_none());
+        assert!(Ca::with_minima(9_260_000, 199_999).is_none());
+        assert!(Ca::with_minima(9_260_000, 100_000_001).is_none());
+        let d = Ca::new();
+        assert_eq!((d.h_min_mm, d.v_min_mft), (H_MIN_MM, V_MIN_MFT));
     }
 }

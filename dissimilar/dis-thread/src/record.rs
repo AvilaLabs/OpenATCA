@@ -1,11 +1,11 @@
-//! The output record stream, version `DIS1` (`FORMAT.md`).
+//! The output record stream, version `DIS2` (`FORMAT.md`).
 
 use crate::engine::Cycle;
 use crate::oaf::ReadCounts;
 use std::fmt::Write;
 
 /// First line of every stream.
-pub const MAGIC: &str = "DIS1";
+pub const MAGIC: &str = "DIS2";
 
 /// What the thread adds to a cycle: the wall clock, the input side and the time the cycle took.
 #[derive(Clone, Copy, Debug, Default)]
@@ -19,6 +19,11 @@ pub struct Extras {
 /// The first line.
 pub fn header() -> String {
     format!("{MAGIC} dis-thread {}\n", env!("CARGO_PKG_VERSION"))
+}
+
+/// The second line: the conflict alert's minima and look-ahead for this run (`C`).
+pub fn config(h_min_mm: i64, v_min_mft: i64) -> String {
+    format!("C {h_min_mm} {v_min_mft} {}\n", crate::ca::HORIZON_MS)
 }
 
 /// One cycle as one block of lines: `B`, the `T` and `P` lines, `H`, then `E`.
@@ -56,7 +61,7 @@ pub fn block(c: &Cycle, x: &Extras) -> String {
          refused_stale={} refused_out_of_order={} refused_duplicate_time={} refused_clock_ahead={} refused_clock_behind={} \
          refused_capacity={} ground_no_track={} gate_rejects={} reinits={} tentative_restarts={} \
          confirmations={} dropped={} tentative_expired={} clock_rebases={} ca_tracks={} ca_considered={} \
-         ca_tested={} ca_in_conflict={} ca_not_scanned={} ca_incomplete={} pairs_open={} pairs_opened={} pairs_closed={}",
+         ca_tested={} ca_in_conflict={} ca_not_scanned={} ca_incomplete={} pairs_open={} pairs_held={} pairs_opened={} pairs_closed={} ca_vfr={}",
         x.wall_ms,
         x.input_age_ms,
         x.cycle_us,
@@ -97,8 +102,10 @@ pub fn block(c: &Cycle, x: &Extras) -> String {
         h.ca.tracks_not_scanned,
         u8::from(h.ca.incomplete),
         h.pairs_open,
+        h.pairs_held,
         h.total_opened,
         h.total_closed,
+        h.ca.pairs_vfr,
     );
     let _ = writeln!(s, "E {} {} {}", c.time_ms, c.tracks.len(), c.pairs.len());
     s
@@ -164,5 +171,23 @@ mod tests {
         assert!(lines[3].starts_with("H wall_ms=42 input_age_ms=7 cycle_us=9 status=ok "));
         assert_eq!(lines[4], "E 5000 1 1");
         assert_eq!(lines.len(), 5);
+    }
+
+    // Derivation: the line after the header states the minima of the run in millimetres and
+    // thousandths of a foot and the look-ahead in ms; the health line carries the held alerts and
+    // the pairs left out for the VFR code.
+    // REQ: OA-DIS-023
+    #[test]
+    fn the_config_line_states_the_minima() {
+        assert_eq!(config(9_260_000, 1_000_000), "C 9260000 1000000 120000\n");
+        assert_eq!(config(1_300_000, 300_000), "C 1300000 300000 120000\n");
+        let c = Cycle {
+            time_ms: 1_000,
+            tracks: Vec::new(),
+            pairs: Vec::new(),
+            health: CycleHealth::default(),
+        };
+        let b = block(&c, &Extras::default());
+        assert!(b.contains(" pairs_open=0 pairs_held=0 pairs_opened=0 pairs_closed=0 ca_vfr=0\n"));
     }
 }

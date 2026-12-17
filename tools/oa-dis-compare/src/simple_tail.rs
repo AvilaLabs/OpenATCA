@@ -1,4 +1,4 @@
-//! Reads the record stream of the simple thread (`dissimilar/FORMAT.md`, version DIS1), from a file
+//! Reads the record stream of the simple thread (`dissimilar/FORMAT.md`, version DIS2), from a file
 //! that is still being written or from a pipe, one complete line at a time. Written from the format
 //! page alone.
 
@@ -89,7 +89,7 @@ impl SimpleTail {
     }
 
     /// The next item, `Ok(None)` when no complete line is waiting, `Err` for a stream that is not
-    /// a DIS1 stream.
+    /// a DIS2 stream.
     pub fn next_item(&mut self) -> Result<Option<SItem>, String> {
         loop {
             let rest = self.buf.get(self.at..).unwrap_or(&[]);
@@ -100,8 +100,8 @@ impl SimpleTail {
             self.at += nl + 1;
             if !self.seen_header {
                 let mut f = line.split(' ');
-                if f.next() != Some("DIS1") {
-                    return Err(format!("not a DIS1 stream: first line {line:?}"));
+                if f.next() != Some("DIS2") {
+                    return Err(format!("not a DIS2 stream: first line {line:?}"));
                 }
                 self.seen_header = true;
                 continue;
@@ -194,7 +194,7 @@ mod tests {
     use super::*;
 
     const BLOCK: &str =
-        "DIS1 dis-thread 0.1.0\nB 5000\nT a00001 300000000 -820000000 35000 100 -5 A 700\n\
+        "DIS2 dis-thread 0.1.0\nB 5000\nT a00001 300000000 -820000000 35000 100 -5 A 700\n\
         T a00002 300100000 -820000000 - 0 0 C 9000\nP a00001 a00002 4000 4000 1 60000\n\
         H wall_ms=42 input_age_ms=7 status=ok confirmed=2\nE 5000 2 1\n";
 
@@ -238,19 +238,19 @@ mod tests {
     }
 
     // Derivation: an E line whose counts do not match the block, a B inside a block and a stream
-    // that does not start with DIS1 are each refused: the first two as a counted bad block, the
+    // that does not start with DIS2 (a DIS1 stream included) are each refused: the first two as a counted bad block, the
     // last as an error.
     // REQ: OA-DIS-013
     #[test]
     fn disagreeing_blocks_and_foreign_streams_are_refused() {
         let mut t = SimpleTail::new();
-        t.push(b"DIS1 x\nB 1000\nE 1000 1 0\nB 2000\nB 3000\nE 3000 0 0\nZ 3000 end_of_input\n");
+        t.push(b"DIS2 x\nB 1000\nE 1000 1 0\nB 2000\nB 3000\nE 3000 0 0\nZ 3000 end_of_input\n");
         let items: Vec<SItem> = std::iter::from_fn(|| t.next_item().unwrap()).collect();
         assert_eq!(t.bad_blocks, 2);
         assert!(matches!(items[0], SItem::Cycle(ref c) if c.time_ms == 3000));
         assert!(matches!(items[1], SItem::End { .. }));
         let mut bad = SimpleTail::new();
-        bad.push(b"DIS2 x\n");
+        bad.push(b"DIS1 x\n");
         assert!(bad.next_item().is_err());
     }
 
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn heartbeats_and_unknown_lines() {
         let mut t = SimpleTail::new();
-        t.push(b"DIS1 x\nQ future record\nK 123 4500 9000\n");
+        t.push(b"DIS2 x\nQ future record\nK 123 4500 9000\n");
         assert_eq!(
             t.next_item().unwrap(),
             Some(SItem::Heartbeat {

@@ -46,6 +46,11 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
   a report are taken from the last report of the same address within 120 s. The velocity is the
   reported ground speed and track; with none, the difference of the last two accepted positions, 1 to
   20 s apart; with neither, zero with a 300 m/s interval.
+* **DIS-12b** A report may carry a Mode 3/A code, the four octal digits read as a decimal number (code
+  1200 is 1200); absent is absent. A track keeps the newest code it was given and counts it for 36 s
+  after the report that gave it, the edge inclusive (three scans of 12 s, the age the main alert counts a
+  code for, OA-CA-078); after that the track has no code. A report without a code leaves the held one
+  to age out. The code takes no part in the association of reports to tracks.
 * **DIS-12a** A report's time is the source's and a position can be older than its time says. The
   position interval is widened by the speed times 0.5 s (a residual of 40 m at 250 m/s was seen in the
   recorded hour before this was added; it is 0.15 s).
@@ -73,7 +78,8 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
 * **DIS-30** The minima are 5 NM horizontally and 1,000 ft vertically (FAA JO 7110.65, en route radar
   separation 5-5-4, ADS-B 5-5-4; 3 NM terminal needs a 3 NM area, which the thread has no adaptation to
   find, so it uses 5 NM everywhere and alerts for what the main alert clears in terminal areas). Both
-  strict: a pass at exactly the minimum is not a loss.
+  strict: a pass at exactly the minimum is not a loss. These are the defaults; DIS-38 lets a run state
+  its own.
 * **DIS-31** The horizon is 120 s. The reason: it is the look-ahead of the main alert and of the design
   page, which makes the open pairs of the two comparable; the operational value is for the safety
   authority.
@@ -85,15 +91,38 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
 * **DIS-33** Only confirmed, airborne tracks are tested. A pair far enough apart that the box of the
   whole horizon misses the minimum is skipped without a segment loop. Candidates come from a grid of
   1.5 degree cells and the eight neighbours.
-* **DIS-34** A pair is open from the first cycle in which it is in conflict, at once. It stays open until
-  120 s after the last cycle in which it was in conflict.
+* **DIS-34** An alert for a pair opens in the first cycle in which the pair is in conflict, at once. It
+  is held (it keeps its first cycle, so a pair that returns is the same alert) until 120 s after the last
+  cycle in which the pair was in conflict, and then closes. It is shown, listed as a `P` record, only
+  while the pair is in conflict and for 3 s after the last cycle in which it was, the 3 s exclusive (the
+  display hold of OA-CA-076, so a pair on the edge of the minima does not flicker, and a controller is not
+  shown an alert for a pair that left conflict two minutes ago). A held alert that is not shown is
+  counted in the health record (`pairs_held`) and not listed. Until 17 Dec 2026 the 120 s was the time an
+  alert was listed; at the takeover drill that listed 392 pairs against the main alert's 19.
 * **DIS-35** At most 524,288 pair tests are made in a cycle. Past that the cycle is marked incomplete in
   the health record and the rest are counted as not tested.
-* **DIS-36** An alert is not suppressed by any other state: not by a flight plan, an inhibit or an
+* **DIS-36** An alert is not suppressed by any other state than that of DIS-37: not by a flight plan, an inhibit or an
   acknowledgement.
 
 ## Output
 
+* **DIS-37** A pair of which both tracks are on Mode 3/A code 1200 (DIS-12b) raises no alert. The pair is
+  still tested: it is counted in the cycle's pairs in conflict and in its own count (`ca_vfr`), no alert is
+  opened or extended for it, and an alert already held for it is not extended, so it is not shown 3 s after
+  its last cycle in conflict. A pair with one aircraft on 1200 and the other on another code or none
+  alerts as before. Source: OA-CA-078 (the main alert's rule), which rests on JO 7110.65BB, glossary:
+  CONFLICT ALERT is between tracked targets, known IFR or VFR aircraft, and 1200 is the VFR code. The
+  main alert also needs that neither aircraft has a flight plan; this thread holds no flight plan (scope
+  of this row), so it leaves out every pair of two aircraft on 1200. A flight on 1200 that is under IFR or
+  is tracked by a controller by hand loses its alert against another such aircraft; the main alert has the
+  same limit (HZ-CA-002, residual risk), and here it cannot be narrowed by a plan.
+* **DIS-38** A run may be given the minima of the alert: `--min-h-m` metres horizontally (926 to
+  100,000) and `--min-v-ft` feet vertically (200 to 100,000), the range the main alert accepts, so that a
+  unit mix-up is refused and no stream is written. Without them DIS-30's 5 NM and 1,000 ft apply. The
+  stream's second line (`C`) states the minima and the horizon of the run. The reason: the main session
+  without a facility preset runs on development volumes of 1,300 m and 300 ft (`docs/design/FRESH_DAY.md`),
+  and two alerts of different minima are not comparable; at a facility the backup has to be given the same
+  adaptation as the main alert, which is the shared-adaptation common cause of the design page.
 * **DIS-40** One block per second of report time, then a health line each second of wall time when no
   block was written. A block holds every published track, every open pair and the health, written as one
   piece and flushed. The format is `FORMAT.md`; it is versioned.

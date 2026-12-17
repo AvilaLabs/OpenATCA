@@ -3,7 +3,7 @@
 A second tracker and conflict alert, separately written and deliberately simple, run as its own
 process beside the session (row w5-01; design in `docs/design/DISSIMILAR_THREAD.md`). It reads the
 same ADS-B stream (OAF1 frames carrying ADS1/2/3 payloads), tracks by Mode S address and publishes
-tracks, open conflict pairs and health as the `DIS1` stream (`FORMAT.md`). The requirement text is in
+tracks, open conflict pairs and health as the `DIS2` stream (`FORMAT.md`). The requirement text is in
 `SPEC.md`.
 
 It is a second opinion by a different method, written by the same team. It is not a certified or
@@ -50,6 +50,49 @@ ahead) and fixed afterwards; neither touches the association gate, the conflict 
 
 The thread was run again on the clean hour's input alone (not a session run): its output is the same
 as in the drill run apart from the wall-clock fields and the new counter, which is 0.
+
+## Changes made for the pair agreement (17 Dec 2026)
+
+The first real-hour run (above) found pair agreement of 3.07 % and 392 pairs open at the takeover
+against the session's 19. These changes were made after seeing those figures, so the rule that no
+parameter is changed after seeing an agreement figure does not cover them; they are rules the main alert
+states in `docs/requirements`, written in this thread's own words (`SPEC.md` DIS-12b, DIS-34, DIS-37,
+DIS-38) without reading the source of the main alert. Same hour, same recorded session as the main
+side, measured with `dis-compare`:
+
+| thread | pair agreement | open at the takeover cycle (session: 19) |
+|---|---|---|
+| stage 1, 5 NM and 1,000 ft | 3.07 % | 392 |
+| now, 5 NM and 1,000 ft | 6.48 % | 116 |
+| stage 1 behaviour, the session's 1,300 m and 300 ft | 8.29 % | 72 |
+| now, the session's 1,300 m and 300 ft | 15.86 % | 6 |
+
+The live takeover drill was run once on the same hour with the thread given the session's minima
+(`dis-drill --scenario kill --inject-update 600 --thread-arg --min-h-m --thread-arg 1300 --thread-arg
+--min-v-ft --thread-arg 300`, the session built from this branch): detection 3,016 ms, no input gap, 9 pairs
+open at the mark against the session's 19 (7 at the first cycle after it; 14 just before the fault).
+The estimate from the offline count at a fixed input second was 6; the drill's cycle is a few seconds
+later in input time.
+
+- **What the breakdown showed.** Of the 1.52 million pair-seconds only the thread raised at 5 NM, 63 %
+  were alerts held for 120 s after their pair left conflict (the session shows an alert for 3 s after
+  it); about 9 % (both held and shown) were pairs of two aircraft on code 1200; and the rest were pairs the 5 NM rule
+  alerts that the session did not, because the session in that run used development volumes of
+  1,300 m and 300 ft (`docs/design/FRESH_DAY.md`), not 5 NM and 1,000 ft.
+- **Shown and held.** An alert is listed while its pair is in conflict and for 3 s after (DIS-34); it
+  is held for 120 s so that a pair that returns is one alert.
+- **Code 1200.** A pair of two aircraft on code 1200 raises no alert (DIS-37). The thread has no flight
+  plan, so it cannot make the exception for a flight with a plan that the session makes.
+- **The minima of a run.** `--min-h-m` and `--min-v-ft` give the run the minima of the alert it is
+  compared with (DIS-38); the defaults are unchanged and the frozen vectors do not move.
+- **The vertical interval was not narrowed.** At the session's minima, narrowing the rate intervals
+  (known 100 to 50 ft/min, absent 500 to 100 ft/min) moved agreement from 15.86 % to 16.33 % and the
+  takeover from 6 to 5, and lost 6 % of the pair-seconds both alerts agree on; widening the absent-rate
+  interval to 2,000 ft/min gave 14.04 %. The intervals are not what separates the two alerts, and a
+  narrower one hides conflicts the session raises, so DIS-13 stands.
+- **What is left.** At the session's minima the session raises 78,000 pair-seconds the thread does
+  not: 36,600 of them with the pair more than 1,000 ft apart (the session bounds an unknown vertical
+  rate widely, OA-CA-064), 28,100 with an aircraft the thread holds no track for, and 13,200 other, not explained by a requirement.
 
 ## Build and test
 

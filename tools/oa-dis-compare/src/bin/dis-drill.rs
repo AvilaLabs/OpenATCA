@@ -7,6 +7,7 @@
 //!           --session-bin PATH --thread-bin PATH --snapshot FILE --out NEW_DIR
 //!           [--speed 20] [--inject-update 900] [--poison-at-s 900] [--stale-s 3]
 //!           [--resume-after-s N] [--kill-update N] [--max-wall-s 3000]
+//!           [--thread-arg ARG]...
 //! ```
 //!
 //! The session reads `NEW_DIR/input.oaf`, the hour cut from the clip (poisoned for `poison`). The
@@ -61,6 +62,8 @@ struct Args {
     resume_after: Option<f64>,
     kill_update: Option<u64>,
     max_wall: f64,
+    /// Arguments handed on to the simple thread (its minima, for one).
+    thread_args: Vec<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -71,6 +74,7 @@ fn parse_args() -> Result<Args, String> {
         (20.0f64, 900u64, 900usize, 3.0f64);
     let (mut resume_after, mut max_wall) = (None::<f64>, 3000.0f64);
     let mut kill_update = None::<u64>;
+    let mut thread_args = Vec::new();
     while let Some(k) = a.next() {
         let Some(v) = a.next() else {
             return Err("an option has no value".to_string());
@@ -91,6 +95,7 @@ fn parse_args() -> Result<Args, String> {
             "--resume-after-s" => resume_after = Some(number(Some(&v))).filter(|x| x.is_finite()),
             "--kill-update" => kill_update = v.parse::<u64>().ok(),
             "--max-wall-s" => max_wall = number(Some(&v)),
+            "--thread-arg" => thread_args.push(v),
             _ => return Err(format!("unknown option {k}")),
         }
     }
@@ -128,6 +133,7 @@ fn parse_args() -> Result<Args, String> {
         resume_after,
         kill_update,
         max_wall,
+        thread_args,
     })
 }
 
@@ -180,6 +186,7 @@ fn spawn_both(a: &Args, record: &std::path::Path) -> Result<(Child, Child), Stri
     let mut session = session;
     // seal-allow: starts the simple thread, fed from the drill's own slice copy
     let thread = Command::new(&a.thread_bin)
+        .args(&a.thread_args)
         .arg("--out")
         .arg(a.out.join("simple.dis"))
         .stdin(Stdio::piped())

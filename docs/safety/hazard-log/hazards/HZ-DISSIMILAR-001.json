@@ -18,7 +18,10 @@
     "OA-DIS-009",
     "OA-DIS-010",
     "OA-DIS-011",
-    "OA-DIS-012"
+    "OA-DIS-012",
+    "OA-DIS-021",
+    "OA-DIS-022",
+    "OA-DIS-023"
   ],
   "source_refs": [
     {
@@ -27,7 +30,7 @@
     },
     {
       "document": "docs/requirements/dissimilar.md",
-      "locator": "OA-DIS-001 through OA-DIS-012"
+      "locator": "OA-DIS-001 through OA-DIS-012, OA-DIS-021 through OA-DIS-023"
     }
   ],
   "verification_refs": [
@@ -255,6 +258,66 @@
       "requirement_id": "OA-DIS-012",
       "file": "dissimilar/dis-thread/tests/vectors.rs",
       "test_name": "the_vector_file_is_the_frozen_one"
+    },
+    {
+      "requirement_id": "OA-DIS-021",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "a_pair_both_on_the_vfr_code_raises_no_alert"
+    },
+    {
+      "requirement_id": "OA-DIS-021",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_code_of_a_pair_expires_after_36_s"
+    },
+    {
+      "requirement_id": "OA-DIS-021",
+      "file": "dissimilar/dis-thread/src/oaf.rs",
+      "test_name": "the_squawk_is_read_and_absent_is_none"
+    },
+    {
+      "requirement_id": "OA-DIS-021",
+      "file": "dissimilar/dis-thread/src/track.rs",
+      "test_name": "a_code_counts_for_36_s_and_a_newer_code_replaces_it"
+    },
+    {
+      "requirement_id": "OA-DIS-022",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "an_alert_is_shown_for_3_s_after_the_last_cycle_in_conflict"
+    },
+    {
+      "requirement_id": "OA-DIS-022",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "a_held_alert_is_counted_and_not_listed"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "minima_outside_the_range_are_refused"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/src/ca.rs",
+      "test_name": "the_minima_of_a_run_decide_the_pair"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/src/engine.rs",
+      "test_name": "an_engine_takes_the_minima_of_a_run"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/src/record.rs",
+      "test_name": "the_config_line_states_the_minima"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "minima_outside_the_range_stop_the_process"
+    },
+    {
+      "requirement_id": "OA-DIS-023",
+      "file": "dissimilar/dis-thread/tests/process.rs",
+      "test_name": "the_minima_of_a_run_are_stated_in_its_second_line"
     }
   ],
   "proof_refs": []

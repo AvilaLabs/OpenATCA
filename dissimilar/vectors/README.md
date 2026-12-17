@@ -1,11 +1,19 @@
 # Frozen conflict vectors
 
-`VECTORS.txt` holds 13 positive vectors (`P01` to `P13`) and 13 paired clear controls (`C01` to
-`C13`; `C08` is both: a conflict that must not alert before it is inside the horizon, and must alert
+`VECTORS.txt` holds 14 positive vectors (`P01` to `P14`) and 14 paired clear controls (`C01` to
+`C14`; `C08` is both: a conflict that must not alert before it is inside the horizon, and must alert
 after). The file was written and its SHA-256 recorded in `VECTORS.sha256` before the first run of any
 vector through the thread, as `docs/design/DISSIMILAR_THREAD.md` asks (evidence gate 4). The commit
 that holds both is the freeze: a later change to the file is a new commit with a new hash, and the
 old results stay with the old hash.
+
+The file was added to once, on 17 Dec 2026, with `P14` and `C14` for the rule of DIS-37 (a pair of which
+both aircraft are on code 1200 raises no alert). The 26 vectors above them are unchanged byte for byte,
+and none of their expected results changed: the rules of that day (the 1200 pair, the 3 s display hold,
+the run's own minima) leave a vector with no code, the default minima and an alert that stays in
+conflict as it was. The hash of the first 26 vectors (the file as frozen) is
+`c18ee9a184c397c9f5b26bf4da709ed671871800bb8286939947dc83afe6c1f9`; `VECTORS.sha256` holds the hash of
+the file with the two added.
 
 ## Reading a vector
 
@@ -18,7 +26,8 @@ that second). The `text=` field is last and runs to the end of the line.
 An `ac` line gives an aircraft: `trk` degrees true, `gs` knots, `alt` feet (or `none`), `vr` feet per
 minute (or `none`), `pass` the second at which the aircraft is at the base point plus the offsets
 `n` and `e` (metres north and east), then it flies straight at constant speed. Each aircraft reports
-once a second with NACp 10, NIC 9, NACv 4. `ground=1` marks reports on the ground, `source=5` a
+once a second with NACp 10, NIC 9, NACv 4. `sq` the Mode 3/A code as the payload gives it (`1200` is 1200; no `sq` is no code in the report),
+`ground=1` marks reports on the ground, `source=5` a
 multilateration source, `noposvel=1` drops the ground speed and track from the report.
 
 ## How the expected values were derived
@@ -60,3 +69,5 @@ approach, at least 0.5 NM or 300 ft beyond the minimum.
 | C11 | none | 11,112 m, same direction |
 | C12 | none | on the ground (no track is made) |
 | C13 | none | one source is not ADS-B class (not read) |
+| P14 | 130.1 | as P01, one aircraft on code 1200 and the other on 4000 |
+| C14 | 130.1 (left out) | as P01, both aircraft on code 1200: no alert |

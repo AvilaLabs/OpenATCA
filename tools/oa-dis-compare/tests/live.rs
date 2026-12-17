@@ -79,7 +79,7 @@ fn joined_seconds_are_compared() {
     let mut gz = GzipWriter::new(1);
     let mut open = File::create(d.join("open-alerts.tsv")).unwrap();
     let mut simple = File::create(d.join("simple.dis")).unwrap();
-    simple.write_all(b"DIS1 dis-thread 0.1.0\n").unwrap();
+    simple.write_all(b"DIS2 dis-thread 0.1.0\n").unwrap();
     for i in 0..3u32 {
         // 2 km east at 30 N is 207,730 in 1e-7 degree.
         let lon = if i == 2 {
@@ -140,7 +140,7 @@ fn a_stale_session_is_replaced_by_the_simple_thread_once() {
         .append(true)
         .open(d.join("simple.dis"))
         .unwrap();
-    simple.write_all(b"DIS1 dis-thread 0.1.0\n").unwrap();
+    simple.write_all(b"DIS2 dis-thread 0.1.0\n").unwrap();
     for i in 0..2u32 {
         gz.write::<std::io::Error>(&block(i, -820_000_000), &mut |b| tracks.write_all(b))
             .unwrap();
@@ -215,7 +215,7 @@ fn an_unhealthy_simple_thread_is_not_marked() {
         .unwrap();
     writeln!(open, "0\t1800000000000000000\t0").unwrap();
     let mut simple = File::create(d.join("simple.dis")).unwrap();
-    simple.write_all(b"DIS1 dis-thread 0.1.0\n").unwrap();
+    simple.write_all(b"DIS2 dis-thread 0.1.0\n").unwrap();
     simple
         .write_all(cycle(0, -820_000_000, "degraded", false).as_bytes())
         .unwrap();

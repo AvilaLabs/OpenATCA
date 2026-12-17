@@ -41,8 +41,8 @@ certified or independently developed system.
   position intervals) are closer than 5 NM horizontally and 1,000 ft vertically, both strictly; with
   an altitude missing on either track only the horizontal test applies, so a missing altitude never
   hides a conflict; a pair across a grid cell edge is found.
-- **OA-DIS-009** An open pair stays open for 120 s after the last cycle it was in conflict and then
-  closes; the edge is exact.
+- **OA-DIS-009** An alert is held for 120 s after the last cycle its pair was in conflict and then
+  closes; the edge is exact. A pair that returns inside the hold is the same alert.
 - **OA-DIS-010** The thread writes one cycle for each whole second of the input's own time (a report
   at the boundary belongs to that second), the same bytes for the same input however it is cut, and
   continues to write cycles of coasting tracks when the input falls silent, as the format in
@@ -51,6 +51,21 @@ certified or independently developed system.
   not stop it or change the tracks of the good frames.
 - **OA-DIS-012** The synthetic conflict vectors in `dissimilar/vectors/VECTORS.txt`, frozen by
   SHA-256 before any run, give an alert for each positive vector and none for each clear control.
+
+- **OA-DIS-021** A pair of which both aircraft are on Mode 3/A code 1200 (the code of a report, kept for
+  36 s, the edge inclusive, the newest code replacing the older) raises no alert: it is tested, counted in
+  the cycle's pairs in conflict and in `ca_vfr`, and no alert is opened or extended for it. A pair with
+  one aircraft on 1200 and the other on another code or on none alerts as before. The thread holds no
+  flight plan, so every pair of two aircraft on 1200 is left out; the source is OA-CA-078. The code is
+  read from the report's squawk field; absent is absent.
+- **OA-DIS-022** An alert is shown, listed as a pair of the stream, while its pair is in conflict and
+  for 3 s after the last cycle in which it was, the 3 s exclusive; it is held without being shown for
+  120 s after that (OA-DIS-009) and counted in `pairs_held`, not listed. The source is the display hold of
+  OA-CA-076.
+- **OA-DIS-023** A run may be given the horizontal minimum in metres (926 to 100,000) and the vertical
+  minimum in feet (200 to 100,000) of the alert; a value outside is refused and no stream is written;
+  without them the minima are 5 NM and 1,000 ft. The second line of the stream states the minima and the
+  look-ahead of the run.
 
 ### Comparison and takeover drill (tools/oa-dis-compare)
 

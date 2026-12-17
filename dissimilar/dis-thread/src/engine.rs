@@ -43,6 +43,8 @@ pub struct CycleHealth {
     pub counts: TrackCounts,
     pub ca: CaStats,
     pub pairs_open: u64,
+    /// Alerts held for their identity only: not in conflict, not shown, not listed.
+    pub pairs_held: u64,
     pub total_opened: u64,
     pub total_closed: u64,
 }
@@ -69,6 +71,14 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The engine with the conflict alert's minima set (see `Ca::with_minima`).
+    pub fn with_minima(h_min_mm: i64, v_min_mft: i64) -> Option<Self> {
+        Some(Self {
+            ca: Ca::with_minima(h_min_mm, v_min_mft)?,
+            ..Self::default()
+        })
     }
 
     /// Feeds reports in the order they were read. Every cycle whose second has passed is pushed to `out`.
@@ -116,7 +126,6 @@ impl Engine {
         let mut h = CycleHealth {
             counts: self.tracker.counts,
             ca: stats,
-            pairs_open: self.ca.pairs.len() as u64,
             total_opened: self.ca.total_opened,
             total_closed: self.ca.total_closed,
             ..CycleHealth::default()
@@ -150,10 +159,11 @@ impl Engine {
                 age_ms: age,
             });
         }
-        let pairs = self
+        let pairs: Vec<PairOut> = self
             .ca
             .pairs
             .iter()
+            .filter(|(_, p)| Ca::shown(p, t))
             .map(|(&(a, b), p)| PairOut {
                 a,
                 b,
@@ -163,6 +173,8 @@ impl Engine {
                 ttl_first_ms: p.ttl_first_ms,
             })
             .collect();
+        h.pairs_open = pairs.len() as u64;
+        h.pairs_held = self.ca.pairs.len() as u64 - h.pairs_open;
         Cycle {
             time_ms: t,
             tracks,
@@ -193,6 +205,7 @@ mod tests {
             nic: Some(8),
             nac_p: Some(11),
             nac_v: Some(4),
+            squawk: None,
         }
     }
 
@@ -289,5 +302,47 @@ mod tests {
         }
         b.finish(&mut out_b);
         assert_eq!(out_a, out_b);
+    }
+
+    // Derivation: an alert that left conflict at 10,000 ms is listed as a pair until 12,999 ms and
+    // from 13,000 ms it is only held (counted in pairs_held, not listed, not in pairs_open); it is
+    // dropped altogether 120 s after its last cycle in conflict.
+    // REQ: OA-DIS-022
+    #[test]
+    fn a_held_alert_is_counted_and_not_listed() {
+        use crate::ca::Pair;
+        let mut e = Engine::new();
+        e.ca.pairs.insert(
+            (1, 2),
+            Pair {
+                first_ms: 4_000,
+                last_ms: 10_000,
+                now: false,
+                ttl_first_ms: 0,
+            },
+        );
+        let c = e.cycle(12_000);
+        assert_eq!(
+            (c.pairs.len(), c.health.pairs_open, c.health.pairs_held),
+            (1, 1, 0)
+        );
+        let c = e.cycle(13_000);
+        assert_eq!(
+            (c.pairs.len(), c.health.pairs_open, c.health.pairs_held),
+            (0, 0, 1)
+        );
+        let c = e.cycle(129_999);
+        assert_eq!(c.health.pairs_held, 1);
+        let c = e.cycle(130_000);
+        assert_eq!((c.health.pairs_held, c.health.pairs_open), (0, 0));
+    }
+
+    // Derivation: the engine made with minima carries them to its alert; out of range it is refused.
+    // REQ: OA-DIS-023
+    #[test]
+    fn an_engine_takes_the_minima_of_a_run() {
+        let e = Engine::with_minima(1_300_000, 300_000).unwrap();
+        assert_eq!((e.ca.h_min_mm, e.ca.v_min_mft), (1_300_000, 300_000));
+        assert!(Engine::with_minima(1, 300_000).is_none());
     }
 }

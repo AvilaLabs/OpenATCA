@@ -1,5 +1,5 @@
-//! The comparator and the takeover drill of the dissimilar thread (row w5-01, OA-DIS-050 and
-//! following). It reads the session's record files and the simple thread's output stream while both
+//! The comparator and the takeover drill of the dissimilar thread (row w5-01, OA-DIS-013 to
+//! OA-DIS-020). It reads the session's record files and the simple thread's output stream while both
 //! are written. The simple thread (`dissimilar/`) is not linked: its output is read as text.
 #![forbid(unsafe_code)]
 

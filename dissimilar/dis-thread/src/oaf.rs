@@ -25,6 +25,8 @@ pub struct Report {
     pub nic: Option<u8>,
     pub nac_p: Option<u8>,
     pub nac_v: Option<u8>,
+    /// Mode 3/A code, the four octal digits read as a decimal number (`1200` is 1200).
+    pub squawk: Option<u16>,
 }
 
 /// Counts of what the reader saw and refused. Every field only grows.
@@ -218,6 +220,7 @@ fn record(r: &[u8]) -> Option<Report> {
         nic: opt_u8(*r.get(49)?),
         nac_p: opt_u8(*r.get(50)?),
         nac_v: opt_u8(*r.get(51)?),
+        squawk: opt_u16(le_u16(r, 36)?),
     })
 }
 
@@ -267,7 +270,7 @@ pub fn encode_payload(reports: &[Report]) -> Vec<u8> {
         put(24, &(r.time_ms * 1_000_000).to_le_bytes());
         put(32, &r.gs_tenth_kt.unwrap_or(65535).to_le_bytes());
         put(34, &r.track_tenth.unwrap_or(65535).to_le_bytes());
-        put(36, &65535u16.to_le_bytes());
+        put(36, &r.squawk.unwrap_or(65535).to_le_bytes());
         put(38, &[u8::from(r.stale) | (u8::from(r.ground) << 4)]);
         put(39, &[r.source]);
         put(49, &[r.nic.unwrap_or(255)]);
@@ -369,6 +372,7 @@ mod tests {
             nic: Some(8),
             nac_p: Some(9),
             nac_v: Some(1),
+            squawk: None,
         }
     }
 
@@ -401,6 +405,25 @@ mod tests {
         }
         assert_eq!(got.unwrap(), reports);
         assert_eq!(b.counts.bytes_discarded, 0);
+    }
+
+    // Derivation: the squawk is the four octal digits read as a decimal number at record offset 36:
+    // 1200 is written as 1200 and read as 1200, and 65535 is absent.
+    // REQ: OA-DIS-021
+    #[test]
+    fn the_squawk_is_read_and_absent_is_none() {
+        let mut r = rep(9, 5);
+        r.squawk = Some(1200);
+        let mut p = encode_payload(&[r, rep(10, 5)]);
+        assert_eq!(&p[16 + 36..16 + 38], &1200u16.to_le_bytes());
+        assert_eq!(&p[16 + 80 + 36..16 + 80 + 38], &65535u16.to_le_bytes());
+        let (mut counts, mut out) = (ReadCounts::default(), Vec::new());
+        decode_payload(&p, &mut counts, &mut out);
+        assert_eq!((out[0].squawk, out[1].squawk), (Some(1200), None));
+        p[16 + 36..16 + 38].copy_from_slice(&7777u16.to_le_bytes());
+        out.clear();
+        decode_payload(&p, &mut counts, &mut out);
+        assert_eq!(out[0].squawk, Some(7777));
     }
 
     // Derivation: a frame with one payload byte changed fails the CRC; the reader discards bytes

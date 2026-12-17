@@ -1,6 +1,7 @@
 //! The process: read a stream on one thread, run the engine on the other, write the record stream
 //! (DIS-5, DIS-40, DIS-50, DIS-51).
 
+use crate::ca;
 use crate::engine::Engine;
 use crate::oaf::{FrameReader, ReadCounts, Report};
 use crate::record::{self, Extras};
@@ -25,6 +26,10 @@ pub struct Options {
     pub to_s: Option<i64>,
     /// Stop after this many cycles (a bound for tests and drills); 0 is no bound.
     pub max_cycles: u64,
+    /// Horizontal minimum of the conflict alert in metres; `None` is 5 NM.
+    pub min_h_m: Option<i64>,
+    /// Vertical minimum of the conflict alert in feet; `None` is 1,000 ft.
+    pub min_v_ft: Option<i64>,
 }
 
 enum Msg {
@@ -81,6 +86,16 @@ fn read_loop(mut input: Box<dyn Read + Send>, o: &Options, tx: &std::sync::mpsc:
 
 /// Runs until the input ends. Returns the number of cycles written.
 pub fn run(o: &Options) -> Result<u64, String> {
+    let mut engine = match (o.min_h_m, o.min_v_ft) {
+        (None, None) => Engine::new(),
+        (h, v) => Engine::with_minima(
+            h.map_or(ca::H_MIN_MM, |m| m.saturating_mul(1000)),
+            v.map_or(ca::V_MIN_MFT, |f| f.saturating_mul(1000)),
+        )
+        .ok_or(
+            "the minima are outside 926 m to 100 km horizontally and 200 to 100,000 ft vertically",
+        )?,
+    };
     let input: Box<dyn Read + Send> = match &o.input {
         Some(p) => Box::new(File::open(p).map_err(|e| format!("input {}: {e}", p.display()))?),
         None => Box::new(std::io::stdin()),
@@ -99,7 +114,7 @@ pub fn run(o: &Options) -> Result<u64, String> {
             .map_err(|e| format!("output: {e}"))
     };
     put(&record::header())?;
-    let mut engine = Engine::new();
+    put(&record::config(engine.ca.h_min_mm, engine.ca.v_min_mft))?;
     let mut read = ReadCounts::default();
     let mut last_frame = Instant::now();
     let mut last_write = Instant::now();
