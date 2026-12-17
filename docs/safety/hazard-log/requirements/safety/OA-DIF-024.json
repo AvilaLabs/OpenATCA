@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-024",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If a slow display could make the engine wait, or take its memory, the picture of every other display and the engine's own update would be late; if its frames were dropped without a count, a display showing an old picture would not be known to be behind."
+}

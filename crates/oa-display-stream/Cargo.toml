@@ -1,0 +1,22 @@
+[package]
+name = "oa-display-stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The local stream transport of the display interface: frames out, requests and reports back, over a Unix socket (OA-DIF-023 to OA-DIF-027)"
+
+[lints]
+workspace = true
+
+# std only, and the two crates the stream carries bytes for: the kit's trait (so the kit runs
+# against a display over the stream) and the interface (to read a request before it is driven).
+[dependencies]
+oa-display-interface = { path = "../oa-display-interface" }
+oa-display-kit = { path = "../oa-display-kit" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: linked by the engine harness and by a display program; the engine itself does not link it.
+role = "support"

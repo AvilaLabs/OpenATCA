@@ -163,7 +163,12 @@ later and goes through the gateway design (w5-08).
    scenarios recorded from the session in `docs/interface/vectors/kit/`, and the report's list rows (minor 1) that the
    order check reads. Two checks are not checkable on the report as it stands, and the kit says so: the text shown by
    message number, and the state shown for each entry.
-6. **Local stream transport,** and the web demo moved onto the interface.
+6. **Local stream transport and the web demo** (`docs/interface/STREAM.md`, OA-DIF-023 to OA-DIF-027): the crate
+   `oa-display-stream` (a Unix socket, length-prefixed messages, std only, a bounded queue for each display, a
+   count of frames dropped for a slow display and a disconnect read as missed reports), the kit's trait implemented
+   over it and run in CI beside the in-process run, and a page that is a display of the stream through a small local
+   bridge (`tools/oa-display-demo`). The controller web demo of w6-11 is not moved: the page of step 6 shows the
+   round trip and is not a workstation.
 
 Each step lands on its own, with the reference display unchanged in what it shows.
 

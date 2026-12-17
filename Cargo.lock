@@ -222,6 +222,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-demo"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-kit",
+ "oa-display-kit-reference",
+ "oa-display-stream",
+ "oa-regional-session",
+]
+
+[[package]]
 name = "oa-display-interface"
 version = "0.0.1"
 dependencies = [
@@ -249,6 +260,14 @@ dependencies = [
 [[package]]
 name = "oa-display-present"
 version = "0.0.1"
+
+[[package]]
+name = "oa-display-stream"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-kit",
+]
 
 [[package]]
 name = "oa-dof"

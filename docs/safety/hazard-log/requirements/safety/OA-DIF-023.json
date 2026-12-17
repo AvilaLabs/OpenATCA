@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-023",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If frames and requests cross the stream with no length bound or no check on what a message is, a display or a stranger on the socket could stall the engine's reader or make a display draw bytes that are not a frame, and a frame lost in a torn message would be drawn as a whole one."
+}

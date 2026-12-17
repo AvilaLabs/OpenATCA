@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-025",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If a disconnected display were treated as a case of its own, or not at all, the controller could be left looking at a frozen scope with no DISPLAY NOT PRESENTING; the one rule of missed reports covers it, and it must be the same rule."
+}

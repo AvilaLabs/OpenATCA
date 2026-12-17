@@ -1,0 +1,95 @@
+{
+  "id": "HZ-DISPLAY-004",
+  "function": "traffic_and_safety_status_display",
+  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame.",
+  "effect": "A controller may work from a picture that is behind the engine's, or from none, without being told, and may not see an alert that the engine raised.",
+  "severity_class": "Catastrophic",
+  "severity_status": "engineering_candidate",
+  "severity_rationale": "A stale or absent scope can contribute to a missed conflict or terrain warning, as a hidden alert can; probability and facility classification remain open.",
+  "mitigation_requirement_ids": [
+    "OA-DIF-023",
+    "OA-DIF-024",
+    "OA-DIF-025",
+    "OA-DIF-026",
+    "OA-DIF-027"
+  ],
+  "source_refs": [
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-023 through OA-DIF-027"
+    }
+  ],
+  "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-023",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_message_is_its_length_its_kind_and_its_payload_and_no_other_length_is_read"
+    },
+    {
+      "requirement_id": "OA-DIF-023",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "every_display_is_sent_every_frame_whole_and_in_order"
+    },
+    {
+      "requirement_id": "OA-DIF-023",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "what_a_display_sends_comes_back_with_its_kind_and_a_display_that_is_not_one_is_not_taken"
+    },
+    {
+      "requirement_id": "OA-DIF-023",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "the_time_from_publish_to_the_display_is_measured_on_a_frame_of_the_size_the_session_makes"
+    },
+    {
+      "requirement_id": "OA-DIF-024",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_slow_display_loses_its_own_frames_and_is_told_how_many_and_the_others_lose_none"
+    },
+    {
+      "requirement_id": "OA-DIF-024",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_frame_over_the_size_bound_is_not_queued_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-DIF-024",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "publishing_with_no_display_connected_does_nothing"
+    },
+    {
+      "requirement_id": "OA-DIF-024",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_slow_display_costs_the_session_nothing_and_loses_only_its_own_frames"
+    },
+    {
+      "requirement_id": "OA-DIF-025",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_display_that_goes_is_told_to_the_engine_and_the_others_go_on"
+    },
+    {
+      "requirement_id": "OA-DIF-025",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_display_on_the_stream_reports_each_frame_and_the_engine_takes_each_report_in_time"
+    },
+    {
+      "requirement_id": "OA-DIF-025",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_display_that_disconnects_is_named_not_presenting_after_the_missed_report_limit_and_no_sooner"
+    },
+    {
+      "requirement_id": "OA-DIF-026",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_frame_is_lost"
+    },
+    {
+      "requirement_id": "OA-DIF-027",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "the_websocket_handshake_and_its_digests_are_the_ones_of_the_standards"
+    },
+    {
+      "requirement_id": "OA-DIF-027",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_engine"
+    }
+  ],
+  "proof_refs": []
+}

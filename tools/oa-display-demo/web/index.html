@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenATCA display stream demo</title>
+<style>
+body{margin:0;background:#101418;color:#d8e0e8;font:14px/1.4 monospace}
+header{padding:8px 12px;background:#1a2129;border-bottom:1px solid #2c3742}
+main{display:flex;gap:12px;padding:12px;flex-wrap:wrap}
+canvas{background:#05080b;border:1px solid #2c3742}
+section{min-width:300px;max-width:420px}
+h2{font-size:13px;margin:0 0 4px;color:#8aa0b4}
+pre{margin:0 0 12px;white-space:pre-wrap}
+button{font:inherit;background:#26323d;color:#d8e0e8;border:1px solid #3a4856;padding:3px 10px;cursor:pointer}
+.warn{color:#ff7a70}.caut{color:#ffc857}.adv{color:#7fd1ff}
+</style>
+</head>
+<body>
+<header>OpenATCA display of the local stream: the engine's frames, drawn with the reference display's rules. A demonstration of the round trip; not a controller workstation.</header>
+<main>
+<canvas id="scope" width="640" height="640"></canvas>
+<section>
+<h2>Connection</h2><pre id="conn">connecting</pre>
+<h2>Frame</h2><pre id="frame">none yet</pre>
+<h2>Conflict list (as the reference display places it)</h2><pre id="conflicts">-</pre>
+<h2>Terrain list</h2><pre id="terrain">-</pre>
+<h2>Statuses</h2><pre id="statuses">-</pre>
+<h2>Entries</h2>
+<p><button id="next">NEXT</button> <button id="select" disabled>SELECT (click an aircraft first)</button></p>
+<pre id="entries">-</pre>
+<h2>Engine</h2><pre id="engine">-</pre>
+</section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const scope = $("scope").getContext("2d");
+let socket = null, picked = null, last = null;
+const log = [];
+const note = (text) => { log.unshift(text); log.length = Math.min(log.length, 8); $("entries").textContent = log.join("\n"); };
+const send = (o) => { if (socket && socket.readyState === 1) socket.send(JSON.stringify(o)); };
+
+function draw(f) {
+  scope.clearRect(0, 0, 640, 640);
+  if (!f.tracks.length) return;
+  let la = f.tracks.map(t => t[1] / 1e7), lo = f.tracks.map(t => t[2] / 1e7);
+  const [la0, la1, lo0, lo1] = [Math.min(...la), Math.max(...la), Math.min(...lo), Math.max(...lo)];
+  const span = Math.max(la1 - la0, lo1 - lo0, 0.01);
+  f.px = {};
+  for (const t of f.tracks) {
+    const x = 40 + ((t[2] / 1e7 - lo0) / span) * 560, y = 600 - ((t[1] / 1e7 - la0) / span) * 560;
+    f.px[t[0]] = [x, y];
+    scope.strokeStyle = t[0] === picked ? "#ffc857" : "#7fd1ff";
+    scope.strokeRect(x - 4, y - 4, 8, 8);
+    scope.fillStyle = "#d8e0e8";
+    scope.fillText(t[3] || t[0].toString(16).toUpperCase(), x + 8, y - 6);
+  }
+  const rowAlerts = f.rows.map(([list, index]) => [list, f.alerts[index]]);
+  for (const [, a] of rowAlerts) {
+    if (!a || a[0] !== 1) continue;
+    const p = f.px[a[1]], q = f.px[a[2]];
+    if (p && q) { scope.strokeStyle = a[3] === 3 ? "#ff7a70" : "#ffc857"; scope.beginPath(); scope.moveTo(p[0], p[1]); scope.lineTo(q[0], q[1]); scope.stroke(); }
+  }
+}
+
+function lists(f) {
+  const cls = (g) => g === 3 ? "warn" : g === 2 ? "caut" : "adv";
+  const rows = (list) => f.rows.filter(r => r[0] === list).map(([, i]) => (f.alerts[i] ? f.alerts[i][4] : "?")).join("\n") || "-";
+  $("conflicts").textContent = rows(1);
+  $("terrain").textContent = rows(2);
+  $("statuses").textContent = f.statuses.map(s => `${s[0]} ${s[1]}`).join("\n") || "-";
+  void cls;
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onopen = () => { $("conn").textContent = "connected to the stream"; };
+  socket.onclose = () => { $("conn").textContent = "closed; reload to reconnect"; };
+  socket.onmessage = (event) => {
+    const m = JSON.parse(event.data);
+    if (m.t === "frame") {
+      last = m; draw(m); lists(m);
+      $("frame").textContent = `sequence ${m.seq}, ${m.tracks.length} tracks, ${m.alerts.length} alerts\nreported items ${m.presented} of ${m.items} presented\nframes the engine dropped for this display: ${m.skipped}`;
+      // The frame is on the screen when the draw above is done; the report goes back now.
+      requestAnimationFrame(() => send({ t: "drawn", seq: m.seq }));
+    } else if (m.t === "reported") {
+      $("conn").textContent = `reported frame ${m.seq} after ${m.took_us} us`;
+    } else if (m.t === "sent") {
+      note(`entry ${m.display_seq} (kind ${m.kind}) sent`);
+    } else if (m.t === "notsent") {
+      note(`entry not sent: ${m.why}`);
+    } else if (m.t === "refused") {
+      $("frame").textContent = m.words;
+    } else if (m.t === "engine") {
+      $("engine").textContent = `engine took a ${m.what} of ${m.bytes} bytes from display ${m.display}`;
+    } else if (m.t === "counts") {
+      $("engine").textContent = `reports taken ${m.taken} (on time ${m.on_time}, late ${m.late}); frames without a good report ${m.missed}`;
+    }
+  };
+}
+
+$("next").onclick = () => send({ t: "enter", kind: 1 });
+$("select").onclick = () => { if (picked !== null) send({ t: "enter", kind: 2, key: picked }); };
+$("scope").onclick = (e) => {
+  if (!last || !last.px) return;
+  const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, d = 400;
+  for (const [key, [px, py]] of Object.entries(last.px)) { const dd = (px - x) ** 2 + (py - y) ** 2; if (dd < d) { d = dd; best = Number(key); } }
+  picked = best; $("select").disabled = best === null; draw(last);
+};
+connect();
+</script>
+</body>
+</html>

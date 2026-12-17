@@ -10,4 +10,4 @@
 mod adapter;
 pub mod record;
 
-pub use adapter::ReferenceDisplay;
+pub use adapter::{encode_report, refusal_words, Drawn, ReferenceDisplay};

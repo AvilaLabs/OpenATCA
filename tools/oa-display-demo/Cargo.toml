@@ -1,0 +1,38 @@
+[package]
+name = "oa-display-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The engine side of the local display stream and the web demo's bridge (OA-DIF-023 to OA-DIF-027)"
+default-run = "oa-display-demo"
+autobins = false
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The stream: the server the engine publishes to, the client a display reads from, the WebSocket.
+oa-display-stream = { path = "../../crates/oa-display-stream" }
+# The kit, run through the stream by `oa-display-stream-check`.
+oa-display-kit = { path = "../../crates/oa-display-kit" }
+oa-display-interface = { path = "../../crates/oa-display-interface" }
+# The reference display the bridge draws with, and the display the check runs the kit against.
+oa-display-kit-reference = { path = "../oa-display-kit-reference" }
+# The engine side: the session that publishes the frames and takes the reports.
+oa-regional-session = { path = "../oa-regional-session" }
+
+[[bin]]
+name = "oa-display-demo"
+path = "src/bin/oa-display-demo.rs"
+
+[[bin]]
+name = "oa-display-stream-check"
+path = "src/bin/oa-display-stream-check.rs"
+
+[package.metadata.openatca]
+class = "shell"
+# role: a demonstration and a CI check; nothing links it.
+role = "demo"

@@ -29,8 +29,10 @@ impl ReferenceDisplay {
         })
     }
 
-    fn report_of(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
-        let start = Instant::now();
+    /// Draws `frame` and builds the report of the draw, with no time of visibility yet: the caller
+    /// states when the frame was on the screen (`visible_ns`) and encodes the report with
+    /// [`encode_report`]. The web demo's bridge does this when the page says it has drawn.
+    pub fn draw(&mut self, frame: &[u8]) -> Result<Drawn, String> {
         let (decoded, info) = dif::decode(frame).map_err(|e| e.reason().to_owned())?;
         self.report_seq += 1;
         let id = ReportId {
@@ -39,19 +41,39 @@ impl ReferenceDisplay {
             display_seq: self.report_seq,
             visible_ns: 0,
         };
-        let mut report = regional_draw_and_report(&mut self.runtime, &decoded, &id)?;
+        let report = regional_draw_and_report(&mut self.runtime, &decoded, &id)?;
+        Ok(Drawn {
+            frame: decoded,
+            report,
+        })
+    }
+
+    fn report_of(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
+        let start = Instant::now();
+        let mut drawn = self.draw(frame)?;
         // The frame became visible when the draw was done: the engine's time of it and what the
         // draw took.
         let took = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
-        report.visible_ns = decoded.header.engine_time_ns.saturating_add(took);
-        let mut bytes = Vec::new();
-        dif::encode_report(&report, &mut bytes).map_err(|e| e.reason().to_owned())?;
-        Ok(bytes)
+        drawn.report.visible_ns = drawn.frame.header.engine_time_ns.saturating_add(took);
+        encode_report(&drawn.report)
     }
 }
 
+/// A frame as the reference display drew it, and the report of the draw.
+pub struct Drawn {
+    pub frame: dif::PresentationFrame,
+    pub report: dif::PresentationReport,
+}
+
+/// The bytes of a report.
+pub fn encode_report(report: &dif::PresentationReport) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    dif::encode_report(report, &mut bytes).map_err(|e| e.reason().to_owned())?;
+    Ok(bytes)
+}
+
 /// The words the display shows for a frame it refuses.
-fn refusal_words(error: dif::DecodeError) -> String {
+pub fn refusal_words(error: dif::DecodeError) -> String {
     if error.is_version_not_supported() {
         "INTERFACE VERSION NOT SUPPORTED".to_owned()
     } else {

@@ -1,0 +1,86 @@
+# The local stream (OA-DIF-023 to OA-DIF-027)
+
+Version 1. The engine serves presentation frames to one or more displays over a Unix socket. This is the
+second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
+(`ENTRY_REQUEST.md`) and the report (`PRESENTATION_REPORT.md`) are bytes and are not changed by how they travel. The
+code is `crates/oa-display-stream` (std only, no dependency but the interface and the kit's trait) and the engine's
+harness and the web bridge are `tools/oa-display-demo`.
+
+## 1. Why a Unix socket
+
+A Unix socket is local to the machine, needs no port, and is protected by the permissions of its path (the server
+makes the socket readable and writable by its owner alone; there is no network address to scan or to bind by
+mistake). A display on another machine is not the case this layer serves: that goes through the gateway design
+(w5-08). Loopback TCP would work the same way in code but opens a port that any local program may connect to. The one
+place a loopback TCP socket is used is the web bridge (section 5), because a browser can speak nothing else, and
+that port serves one page and one WebSocket.
+
+## 2. Messages
+
+Each message is `u32` length (little endian, counting the kind byte and the payload), a kind byte and the payload. A
+reader refuses a length of 0, a length over its limit (4 MiB and 5 bytes from the engine, 1 MiB from a display) and a
+kind it does not know, in that order and before it reads the message; the stream is then closed.
+
+| Kind | Name | From | Payload |
+|---|---|---|---|
+| 1 | Hello | display | `OADS`, stream version `u16` (1), position `u32`; the first message, and the only one allowed first |
+| 2 | Frame | engine | `u32` frames dropped for this display since the last it was sent, then the encoded frame |
+| 3 | Request | display | an encoded entry request |
+| 4 | Report | display | an encoded presentation report |
+| 5 | Refused | display | the words shown for a frame refused whole (no report is made for it) |
+| 6 | Drive | engine | an encoded entry request the display is to make (the kit's `enter`) |
+
+For each frame a display sends the requests it made, oldest first, and then one closing message: the report, or the
+refusal. The kit's `StreamDisplay` reads to that message, so a reply is whole.
+
+## 3. Bounds and a slow display
+
+| Bound | Default | Effect when over |
+|---|---|---|
+| frames queued for one display | 4 | the oldest queued frame is dropped and counted; the display is told on its next frame |
+| largest frame | 4 MiB | the frame is not queued and is counted as oversize |
+| messages from displays held for the engine | 1024 | the oldest is dropped and counted |
+| write timeout | 5 s | the display is disconnected |
+
+The engine never waits for a display. `Server::publish` takes one lock for each display for the length of a push and
+returns; a thread for each display writes its queue. With no display connected it does nothing (no copy, no
+allocation). With displays it makes one copy of the frame, shared by all of them. A display that falls behind keeps
+the newest frames, as the design says. Counts for each display (`offered`, `sent`, `dropped`, `oversize`,
+`bytes_sent`, `received`, `received_dropped`) are in `Server::stats`.
+
+The session itself does not link the stream. The harness calls `publish` with the bytes the session already wrote
+(`presentation_bytes`), so the session's per-frame work is unchanged: its allocation check is the same with and without
+a display.
+
+## 4. A display that goes
+
+A disconnect reaches the harness as a `Disconnected` message and nothing more. The engine's rule is the report rule
+of `PRESENTATION_REPORT.md` section 4 unchanged: a frame sent without a good report back counts, and after 4
+DISPLAY NOT PRESENTING (kind 20) stands in the frame, until the first good report. A display that reconnects takes
+the next frame and its first good report clears the status. No state of the stream is held in the session.
+
+## 5. The web demo
+
+`oa-display-demo` steps the session's synthetic dense scene (the kit's), serves the stream on a socket in a directory
+of its own, and serves on 127.0.0.1 (default port 8765) one page and `/ws`. The bridge is a display of the stream for
+each page: it draws each frame with the reference display (the session's scope state, as the kit's reference does),
+sends the page what was placed (tracks, alerts, statuses, and the rows of each list in the order they were drawn), and
+when the page says `drawn` it sends the engine the report, with the time visible taken as the frame's engine time plus
+the time from its arrival at the bridge to the page's word. The page draws the tracks and the two lists, and has two
+entries: NEXT, and SELECT of an aircraft clicked on the scope. Each is sent as an entry request with a number of the
+display's own; the engine reads it and notes it. The demo engine does not act on entries (it has no console); it
+shows that they arrive.
+
+The page is one file with its style and script in it and loads nothing; the bridge sends a Content-Security-Policy
+that allows only that, and the WebSocket to 127.0.0.1. It is a demonstration of the round trip, not a controller
+workstation, and the controller web demo of w6-11 is a separate program that does not use it.
+
+## 6. Checks
+
+- `oa-display-stream-check` plays the kit's scenarios at the reference display in process and again through the
+  stream, and fails when the verdicts differ (the line of `visible_time` is compared by its status, as it carries the
+  time the run took) or a frame is dropped. CI runs it after `oa-display-kit-reference` (OA-DIF-026).
+- `crates/oa-display-stream/tests/stream.rs` tests the framing, the bounds, a slow display, a display that goes, the
+  latency, and the WebSocket's digests against the standards' own examples.
+- `tools/oa-display-demo/tests/demo.rs` tests reports taken by the engine, the 4-frame rule after a disconnect, a slow
+  display's cost to the session, a page's round trip through the bridge, and the kit's two runs.

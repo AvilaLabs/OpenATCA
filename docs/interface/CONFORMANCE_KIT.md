@@ -50,7 +50,7 @@ then reads the requests in your replies and says what it could not check.
 
 The trait is in process on purpose. A display that runs elsewhere is reached by a second
 implementation of the same trait that writes the frame to a stream and reads the reply from it (the
-local stream transport is a later step); the checks do not change.
+local stream transport, `docs/interface/STREAM.md`, is that implementation, `StreamDisplay`); the checks do not change.
 
 ## 2. The program
 

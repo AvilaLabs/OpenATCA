@@ -1,0 +1,118 @@
+//! The message framing: a `u32` little-endian length, a kind byte and the payload.
+//!
+//! `length` counts the kind byte and the payload, so it is at least 1 and at most the reader's
+//! limit; a reader refuses a longer message before it reads a byte of it.
+
+use std::io::{self, Read, Write};
+
+/// The bytes of a hello payload, which a display sends first.
+pub const HELLO_MAGIC: [u8; 4] = *b"OADS";
+/// The stream version this crate speaks.
+pub const HELLO_VERSION: u16 = 1;
+/// The largest message a reader takes unless told another limit: a frame of 4 MiB and its 4-byte
+/// count of frames skipped, and the kind.
+pub const DEFAULT_MAX_MESSAGE: usize = 4 * 1024 * 1024 + 5;
+
+/// What a message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A display's first message: `OADS`, the stream version (`u16`), the position (`u32`).
+    Hello,
+    /// Engine to display: a `u32` of frames skipped for this display since its last, then the
+    /// encoded presentation frame.
+    Frame,
+    /// Display to engine: an encoded entry request.
+    Request,
+    /// Display to engine: an encoded presentation report.
+    Report,
+    /// Display to engine: the words shown for a frame refused whole (there is no report for it).
+    Refused,
+    /// Engine to display, for the conformance kit: make this entry as the controller would, and
+    /// answer with the request. The payload is an encoded entry request.
+    Drive,
+}
+
+impl Kind {
+    pub const fn byte(self) -> u8 {
+        match self {
+            Kind::Hello => 1,
+            Kind::Frame => 2,
+            Kind::Request => 3,
+            Kind::Report => 4,
+            Kind::Refused => 5,
+            Kind::Drive => 6,
+        }
+    }
+
+    pub const fn from_byte(b: u8) -> Option<Kind> {
+        Some(match b {
+            1 => Kind::Hello,
+            2 => Kind::Frame,
+            3 => Kind::Request,
+            4 => Kind::Report,
+            5 => Kind::Refused,
+            6 => Kind::Drive,
+            _ => return None,
+        })
+    }
+}
+
+/// Why a message could not be read.
+#[derive(Debug)]
+pub enum ReadError {
+    /// The peer closed the stream between messages.
+    Closed,
+    /// A length of 0, or over the limit; nothing of the message was read.
+    Length(u32),
+    /// A kind byte this version does not define.
+    Kind(u8),
+    /// The stream failed, or ended inside a message.
+    Io(io::Error),
+}
+
+impl From<io::Error> for ReadError {
+    fn from(e: io::Error) -> Self {
+        ReadError::Io(e)
+    }
+}
+
+/// Writes one message: `parts` are the payload, written one after the other. The message is put
+/// together first, so it is one write.
+pub fn write_message(w: &mut impl Write, kind: Kind, parts: &[&[u8]]) -> io::Result<()> {
+    let payload: usize = parts.iter().map(|p| p.len()).sum();
+    let len = u32::try_from(payload + 1)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long"))?;
+    let mut out = Vec::with_capacity(payload + 5);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.push(kind.byte());
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    w.write_all(&out)
+}
+
+/// Reads one message of at most `max` bytes (kind and payload).
+pub fn read_message(r: &mut impl Read, max: usize) -> Result<(Kind, Vec<u8>), ReadError> {
+    let mut head = [0u8; 4];
+    // End of stream before the first byte is a close; after it, a torn message.
+    let mut got = 0;
+    while got < head.len() {
+        let slot = head.get_mut(got..).unwrap_or_default();
+        match r.read(slot)? {
+            0 if got == 0 => return Err(ReadError::Closed),
+            0 => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+            n => got += n,
+        }
+    }
+    let len = u32::from_le_bytes(head);
+    if len == 0 || usize::try_from(len).map_or(true, |l| l > max) {
+        return Err(ReadError::Length(len));
+    }
+    let mut kind_byte = [0u8; 1];
+    r.read_exact(&mut kind_byte)?;
+    let kind_byte = kind_byte[0];
+    let kind = Kind::from_byte(kind_byte).ok_or(ReadError::Kind(kind_byte))?;
+    let mut body = vec![0u8; len as usize - 1];
+    r.read_exact(&mut body)?;
+    Ok((kind, body))
+}

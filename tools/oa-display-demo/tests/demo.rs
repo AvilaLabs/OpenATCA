@@ -1,0 +1,312 @@
+//! The engine on the stream: reports come back to the session, a display that goes is named by
+//! the report rule and no other, and a browser's round trip through the bridge (OA-DIF-025 to
+//! OA-DIF-027).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use oa_display_demo::bridge::{serve, Notes};
+use oa_display_demo::engine::Engine;
+use oa_display_interface as dif;
+use oa_display_kit_reference::ReferenceDisplay;
+use oa_display_stream::websocket::{accept_key, read_frame_unmasked, Opcode};
+use oa_display_stream::{serve_display, Config, IncomingKind};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oa-demo-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "waited for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Ticks once and waits for the report of the frame to come back and be taken.
+fn tick_and_wait_for_report(engine: &mut Engine) -> oa_display_demo::engine::Tick {
+    let before = engine.report_counts().taken;
+    let tick = engine.tick().unwrap();
+    wait_for("a report", || {
+        engine.pump();
+        engine.report_counts().taken > before
+    });
+    tick
+}
+
+// REQ: OA-DIF-025
+#[test]
+fn a_display_on_the_stream_reports_each_frame_and_the_engine_takes_each_report_in_time() {
+    let dir = scratch("reports");
+    let socket = dir.join("s.sock");
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    let path = socket.clone();
+    let display = std::thread::spawn(move || {
+        let mut d = ReferenceDisplay::new().unwrap();
+        serve_display(&path, 1, &mut d).unwrap()
+    });
+    wait_for("the display", || !engine.server.connected().is_empty());
+    for _ in 0..8 {
+        let tick = tick_and_wait_for_report(&mut engine);
+        assert!(!tick.not_presenting);
+        assert_eq!(engine.missed(), 0);
+    }
+    let counts = engine.report_counts();
+    assert_eq!((counts.taken, counts.on_time, counts.late), (8, 8, 0));
+    assert_eq!(counts.refused, [0; 4]);
+    assert!(engine.refusals.is_empty());
+    drop(engine);
+    assert_eq!(display.join().unwrap(), 8);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-DIF-025
+#[test]
+fn a_display_that_disconnects_is_named_not_presenting_after_the_missed_report_limit_and_no_sooner()
+{
+    let dir = scratch("gone");
+    let socket = dir.join("s.sock");
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    let path = socket.clone();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let display = std::thread::spawn(move || {
+        let mut d = ReferenceDisplay::new().unwrap();
+        let mut client = oa_display_stream::Client::connect(&path, 1).unwrap();
+        // Presents three frames and goes.
+        let mut n = 0;
+        while let Ok(Some(oa_display_stream::FromEngine::Frame { frame, .. })) = client.receive() {
+            use oa_display_kit::DisplayUnderTest;
+            client.send_reply(&d.present(&frame)).unwrap();
+            n += 1;
+            if n == 3 {
+                break;
+            }
+        }
+        drop(client);
+        stop.send(()).unwrap();
+    });
+    wait_for("the display", || !engine.server.connected().is_empty());
+    for _ in 0..3 {
+        tick_and_wait_for_report(&mut engine);
+    }
+    stopped.recv().unwrap();
+    display.join().unwrap();
+    wait_for("the disconnect", || {
+        engine
+            .pump()
+            .iter()
+            .any(|m| m.kind == IncomingKind::Disconnected)
+            || engine.server.connected().is_empty()
+    });
+    // The missed-report rule is the one of a display that went quiet: the status stands in the
+    // frame after the limit's worth of frames with no good report, and in none before.
+    let limit = 4;
+    for n in 1..=8u64 {
+        let tick = engine.tick().unwrap();
+        engine.pump();
+        assert_eq!(tick.not_presenting, n > limit, "frame {n}");
+    }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-DIF-024
+#[test]
+fn a_slow_display_costs_the_session_nothing_and_loses_only_its_own_frames() {
+    let dir = scratch("slow");
+    let socket = dir.join("s.sock");
+    let config = Config {
+        queue_depth: 2,
+        ..Config::default()
+    };
+    let mut engine = Engine::new(&socket, config).unwrap();
+    // The cost of a frame with no display on the stream.
+    let mut alone = Vec::new();
+    for _ in 0..10 {
+        alone.push(engine.tick().unwrap());
+    }
+    // A display that reads one frame and then nothing.
+    let mut slow = oa_display_stream::Client::connect(&socket, 9).unwrap();
+    wait_for("the display", || !engine.server.connected().is_empty());
+    let mut with = Vec::new();
+    // The scene's frames are small, so a display's socket buffer would take forty of them; a
+    // frame of 100 KB follows each, the size of a frame of several hundred aircraft.
+    let large = vec![0u8; 100 * 1024];
+    for _ in 0..40 {
+        with.push(engine.tick().unwrap());
+        engine.server.publish(&large);
+    }
+    let mean = |v: &[oa_display_demo::engine::Tick],
+                f: fn(&oa_display_demo::engine::Tick) -> u64| {
+        v.iter().map(f).sum::<u64>() / v.len() as u64
+    };
+    let publish_max = with.iter().map(|t| t.publish_ns).max().unwrap();
+    eprintln!(
+        "session step: mean {} ns alone, {} ns with a slow display; publish: mean {} ns, max {} ns; frames of {} bytes",
+        mean(&alone, |t| t.step_ns),
+        mean(&with, |t| t.step_ns),
+        mean(&with, |t| t.publish_ns),
+        publish_max,
+        with[0].bytes
+    );
+    let s = engine.server.stats()[0];
+    eprintln!(
+        "slow display: offered {}, sent {}, dropped {}",
+        s.offered, s.sent, s.dropped
+    );
+    // Its two queued frames and the one in the write are all it has; the rest are dropped.
+    assert_eq!(s.offered, 80);
+    assert!(s.dropped >= 30, "dropped {}", s.dropped);
+    assert!(publish_max < 50_000_000, "publish {publish_max} ns");
+    // It is told on the next frame it reads.
+    let mut told = 0u64;
+    while told == 0 {
+        let Some(oa_display_stream::FromEngine::Frame { skipped, .. }) = slow.receive().unwrap()
+        else {
+            panic!("a frame");
+        };
+        told += u64::from(skipped);
+    }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A WebSocket client of the bridge: the handshake, and masked frames out.
+struct Page {
+    stream: TcpStream,
+}
+
+impl Page {
+    fn open(port: u16) -> Page {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        write!(
+            stream,
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        assert!(head.contains(&accept_key(key)));
+        Page { stream }
+    }
+
+    fn say(&mut self, text: &str) {
+        let mask = [1u8, 2, 3, 4];
+        let mut out = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap()];
+        out.extend_from_slice(&mask);
+        out.extend(text.bytes().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.stream.write_all(&out).unwrap();
+    }
+
+    fn hear(&mut self) -> String {
+        let (opcode, payload) = read_frame_unmasked(&mut self.stream).unwrap();
+        assert_eq!(opcode, Opcode::Text);
+        String::from_utf8(payload).unwrap()
+    }
+}
+
+// REQ: OA-DIF-027
+#[test]
+fn a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_engine() {
+    let dir = scratch("page");
+    let socket = dir.join("s.sock");
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let notes = Arc::new(Notes::default());
+    let (n, s) = (Arc::clone(&notes), socket.clone());
+    std::thread::spawn(move || serve(&listener, &s, &n));
+    // The page itself is served on /.
+    let mut get = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(get, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut body = String::new();
+    get.read_to_string(&mut body).unwrap();
+    assert!(body.starts_with("HTTP/1.1 200"));
+    assert!(body.contains("<canvas"));
+    let mut page = Page::open(port);
+    wait_for("the bridge's display", || {
+        !engine.server.connected().is_empty()
+    });
+    let tick = engine.tick().unwrap();
+    let frame = page.hear();
+    assert!(frame.starts_with("{\"t\":\"frame\""), "{frame}");
+    assert!(frame.contains(&format!("\"seq\":{}", tick.sequence)));
+    // The frame has tracks and the report rows of the reference display's lists.
+    assert!(frame.contains("\"tracks\":[["));
+    // The page drew it: the report goes back and the engine takes it on time.
+    page.say(&format!("{{\"t\":\"drawn\",\"seq\":{}}}", tick.sequence));
+    assert!(page.hear().starts_with("{\"t\":\"reported\""));
+    wait_for("the report", || {
+        engine.pump();
+        engine.report_counts().taken == 1
+    });
+    let counts = engine.report_counts();
+    assert_eq!((counts.taken, counts.on_time), (1, 1));
+    // An entry: the engine reads it as a request with the number the page gave.
+    page.say("{\"t\":\"enter\",\"kind\":2,\"key\":4096}");
+    assert!(page
+        .hear()
+        .starts_with("{\"t\":\"sent\",\"display_seq\":1,\"kind\":2"));
+    wait_for("the entry", || {
+        engine.pump();
+        !engine.peek_entries().is_empty()
+    });
+    let entry = engine.take_entries().remove(0);
+    assert_eq!((entry.display_seq, entry.kind), (1, 2));
+    assert!(entry.read.is_ok());
+    // An entry the interface does not take is not sent.
+    page.say("{\"t\":\"enter\",\"kind\":9999}");
+    assert!(page.hear().starts_with("{\"t\":\"notsent\""));
+    // A page that says it drew a frame the bridge never sent is not answered with a report.
+    page.say("{\"t\":\"drawn\",\"seq\":424242}");
+    drop(page);
+    drop(engine);
+    let _ = dif::REPORT_MAGIC;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// REQ: OA-DIF-026
+#[test]
+fn the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_frame_is_lost() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/interface/vectors/kit");
+    let run = oa_display_demo::check::compare(&dir).unwrap();
+    assert!(
+        run.same(),
+        "{}\n---\n{}",
+        run.in_process,
+        run.through_stream
+    );
+    assert!(!run.failed);
+    assert_eq!(run.dropped(), 0);
+    assert!(run
+        .through_stream
+        .contains("9 passed, 0 failed, 2 not checkable"));
+    // 21 frames handed over, all presented through the stream.
+    assert_eq!(run.presented, 21);
+}

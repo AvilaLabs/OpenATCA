@@ -5,3 +5,5 @@
 example:readme_media reads no input: it writes an invented airspace snapshot and an invented ADS-B clip for the README pictures
 bin:oa-display-kit-reference reads no data: it plays the committed synthetic scenarios at the reference display
 bin:oa-display-kit-record reads no data: it writes and compares the committed synthetic scenarios
+bin:oa-display-demo reads no data: it serves the page it embeds and the synthetic dense scene to a display on a local socket
+bin:oa-display-stream-check reads no data it chooses: it plays the committed synthetic scenarios at the reference display twice, in process and through the local stream

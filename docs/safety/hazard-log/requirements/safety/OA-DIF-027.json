@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-027",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If a browser display were a second drawing with rules of its own, or reported a frame it had not drawn, the engine would take its report for the screen; and a local port that served more than the page would give another program a way to the stream."
+}

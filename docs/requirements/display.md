@@ -2547,3 +2547,27 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-022** The kit prints, as its first line, that it checks what the display says it did and cannot see pixels, so a
   display that lies defeats it; then one line for each check, pass, fail or not checkable, with the reason; and exits
   non-zero when any check fails. CI runs it against the reference display on the committed scenarios on every change.
+- **OA-DIF-023** The engine serves presentation frames to each display on a local stream, a Unix socket made readable
+  and writable by its owner alone. Frames go one way; entry requests and presentation reports come back. Each message
+  is a 32-bit little-endian length, a kind byte and the payload; a length of zero, a length over the reader's limit and
+  a kind the version does not define are refused before the message is read, and a display must say hello (magic,
+  stream version, position) first. The time from the engine's publish to a display reading the frame is measured in
+  the tests.
+- **OA-DIF-024** A display has a queue of at most a stated number of frames and a stated largest frame, each
+  configurable. A frame over the size is not queued and is counted. A display that falls behind loses its oldest queued
+  frame, the loss is counted for that display, and the display is told with the next frame it reads how many it missed.
+  Another display is not affected, and the engine's call to publish never waits for a socket: a thread for each display
+  writes its queue, and a display that stops reading is disconnected after the write timeout. With no display connected
+  the call does nothing.
+- **OA-DIF-025** A display that disconnects, or whose reports stop for any reason, is read by the engine as missed
+  reports and by no rule of its own: the frames without a good report count, and after 4 DISPLAY NOT PRESENTING (kind 20)
+  is raised and the next good report clears it (OA-DIF-017). The disconnect is also given to the harness so it can say
+  why.
+- **OA-DIF-026** The conformance kit's trait is implemented over the stream (`StreamDisplay`), and CI runs the kit
+  against the reference display through the stream beside the in-process run; the two runs give the same verdicts and
+  the same account of what was played, no frame is dropped, and the run fails when they differ.
+- **OA-DIF-027** A browser is a display of the stream through a bridge that binds to 127.0.0.1 alone and serves one
+  page and a WebSocket. The page is sent what the reference display placed for each frame, draws it, and says when it
+  has; the bridge then sends the engine the report, timed from the frame's arrival to the page's word. The page's entries
+  are sent as entry requests, and a request the interface does not take is not sent. The page is a demonstration of the
+  round trip and not a controller workstation.

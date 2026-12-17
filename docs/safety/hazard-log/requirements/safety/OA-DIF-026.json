@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-026",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If the kit passed a display in process and the same display failed through the transport, or the transport lost frames the kit did not see, a conformant display could hide an alert behind the transport and be shipped on a run that passed."
+}
