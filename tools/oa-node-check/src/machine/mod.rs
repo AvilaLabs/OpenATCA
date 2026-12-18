@@ -336,10 +336,7 @@ impl<E: Engine> Machine<E> {
     }
 
     fn needs(&self, member: usize, window: u64) -> bool {
-        !self
-            .revoked
-            .get(&member)
-            .is_some_and(|from| window >= *from)
+        self.revoked.get(&member).is_none_or(|from| window < *from)
     }
 
     fn halted(&self) -> bool {
