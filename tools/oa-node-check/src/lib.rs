@@ -15,8 +15,10 @@
 pub mod checkpoint_file;
 pub mod excerpt;
 pub mod lane;
+pub mod machine;
 pub mod node;
 pub mod repair;
+pub mod sim;
 
 pub use lane::{
     alarm_nodes, event_leaf, reconcile_ready, EventLeaf, Lane, LaneCounters, LaneError, Summary,

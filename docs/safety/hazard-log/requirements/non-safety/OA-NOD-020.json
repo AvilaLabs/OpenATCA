@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-020",
+  "function": "simulation_checks",
+  "rationale": "This is a test harness for an offline test node; it changes no behaviour of the engine.",
+  "register_clause": "For every seed the checker requires the named properties of naming, publication, exposure, shadow and agreement."
+}

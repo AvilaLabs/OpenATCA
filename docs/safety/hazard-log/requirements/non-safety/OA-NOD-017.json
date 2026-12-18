@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-017",
+  "function": "node_state_machine",
+  "rationale": "This is the structure of an offline test node; nothing it does is shown to a controller.",
+  "register_clause": "The node's behaviour is a pure state machine that writes what a peer relies on to disk before sending it and does not trust a restarted node before twelve matches."
+}

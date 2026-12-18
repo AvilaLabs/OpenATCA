@@ -1,0 +1,660 @@
+//! The fault plan (shell): an explicit, printable list, made from the seed alone.
+//!
+//! Every fault names the nodes and the times it touches, so a failure is read from the plan and
+//! the plan is reduced by dropping faults. All faults end by `stop_ms` (a crashed node is back
+//! by then), and the run goes on past it: the checks of the simulator ask what the nodes did
+//! with the faults over.
+
+use super::rng::Rng;
+use std::fmt;
+
+/// Longest a run's faults go on: they all end by here (virtual milliseconds).
+pub const STOP_MS: u64 = 120_000;
+/// The earliest a fault starts.
+pub const FIRST_FAULT_MS: u64 = 10_000;
+
+/// The links a link fault touches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per fault
+pub enum Scope {
+    All,
+    /// Both directions between two nodes.
+    Pair(usize, usize),
+    /// Every link into or out of the node.
+    Node(usize),
+}
+
+impl Scope {
+    pub fn touches(self, from: usize, to: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Pair(a, b) => (from == a && to == b) || (from == b && to == a),
+            Self::Node(n) => from == n || to == n,
+        }
+    }
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::All => write!(f, "all links"),
+            Self::Pair(a, b) => write!(f, "n{a}<->n{b}"),
+            Self::Node(n) => write!(f, "links of n{n}"),
+        }
+    }
+}
+
+/// What a crash does to the disk and what is found when the node restarts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per fault
+pub enum Flip {
+    None,
+    /// A bit of a stored record of the log is flipped.
+    Log,
+    /// A bit of a stored record of the marks is flipped.
+    Marks,
+}
+
+/// What a bit flip in memory hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per fault
+pub enum Target {
+    /// The engine's state: the node is wrong from then until it restarts.
+    State,
+    /// A report held for serving and adopting.
+    Report,
+}
+
+/// One fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per fault
+pub enum Fault {
+    Loss {
+        scope: Scope,
+        from: u64,
+        to: u64,
+        permille: u16,
+        salt: u64,
+    },
+    Delay {
+        scope: Scope,
+        from: u64,
+        to: u64,
+        add_ms: u32,
+        jitter_ms: u32,
+        salt: u64,
+    },
+    Dup {
+        scope: Scope,
+        from: u64,
+        to: u64,
+        permille: u16,
+        salt: u64,
+    },
+    Reorder {
+        scope: Scope,
+        from: u64,
+        to: u64,
+        permille: u16,
+        extra_ms: u32,
+        salt: u64,
+    },
+    FeedLoss {
+        node: usize,
+        from: u64,
+        to: u64,
+        permille: u16,
+        salt: u64,
+    },
+    FeedDup {
+        node: usize,
+        from: u64,
+        to: u64,
+        permille: u16,
+        salt: u64,
+    },
+    FeedDelay {
+        node: usize,
+        from: u64,
+        to: u64,
+        add_ms: u32,
+    },
+    FeedReorder {
+        node: usize,
+        from: u64,
+        to: u64,
+        permille: u16,
+        salt: u64,
+    },
+    /// The nodes of `side` (a bit per node) cannot reach the others, and the others cannot reach them.
+    Partition { side: u32, from: u64, to: u64 },
+    /// The node's clock is `skew_ms` off and runs `drift_ppm` fast, for the whole run.
+    Clock {
+        node: usize,
+        skew_ms: i64,
+        drift_ppm: i64,
+    },
+    SlowDisk {
+        node: usize,
+        from: u64,
+        to: u64,
+        latency_ms: u32,
+    },
+    /// The node stops at `at`, loses `1000 - keep_permille` of the writes not yet synced (the
+    /// rest reach the disk, the last of them possibly torn), and restarts `down_ms` later.
+    Crash {
+        node: usize,
+        at: u64,
+        down_ms: u64,
+        keep_permille: u16,
+        torn: bool,
+        flip: Flip,
+        salt: u64,
+    },
+    MemoryFlip {
+        node: usize,
+        at: u64,
+        target: Target,
+        pick: u64,
+    },
+    /// The node sends each peer a different checkpoint of its own.
+    Equivocate { node: usize, from: u64, to: u64 },
+    /// The node computes wrong on every cycle from `from` on, and after any restart.
+    Compute { node: usize, from: u64 },
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Loss {
+                scope,
+                from,
+                to,
+                permille,
+                ..
+            } => {
+                write!(f, "loss {scope} {from}..{to} ms {permille} per mille")
+            }
+            Self::Delay {
+                scope,
+                from,
+                to,
+                add_ms,
+                jitter_ms,
+                ..
+            } => {
+                write!(
+                    f,
+                    "delay {scope} {from}..{to} ms +{add_ms} ms jitter {jitter_ms} ms"
+                )
+            }
+            Self::Dup {
+                scope,
+                from,
+                to,
+                permille,
+                ..
+            } => {
+                write!(
+                    f,
+                    "duplication {scope} {from}..{to} ms {permille} per mille"
+                )
+            }
+            Self::Reorder {
+                scope,
+                from,
+                to,
+                permille,
+                extra_ms,
+                ..
+            } => {
+                write!(
+                    f,
+                    "reordering {scope} {from}..{to} ms {permille} per mille by {extra_ms} ms"
+                )
+            }
+            Self::FeedLoss {
+                node,
+                from,
+                to,
+                permille,
+                ..
+            } => {
+                write!(f, "feed loss n{node} {from}..{to} ms {permille} per mille")
+            }
+            Self::FeedDup {
+                node,
+                from,
+                to,
+                permille,
+                ..
+            } => {
+                write!(
+                    f,
+                    "feed duplication n{node} {from}..{to} ms {permille} per mille"
+                )
+            }
+            Self::FeedDelay {
+                node,
+                from,
+                to,
+                add_ms,
+            } => {
+                write!(f, "feed delay n{node} {from}..{to} ms +{add_ms} ms")
+            }
+            Self::FeedReorder {
+                node,
+                from,
+                to,
+                permille,
+                ..
+            } => {
+                write!(
+                    f,
+                    "feed reordering n{node} {from}..{to} ms {permille} per mille"
+                )
+            }
+            Self::Partition { side, from, to } => {
+                let names: Vec<String> = (0..32)
+                    .filter(|i| side & (1 << i) != 0)
+                    .map(|i| format!("n{i}"))
+                    .collect();
+                write!(
+                    f,
+                    "partition {} from the rest {from}..{to} ms",
+                    names.join(",")
+                )
+            }
+            Self::Clock {
+                node,
+                skew_ms,
+                drift_ppm,
+            } => {
+                write!(f, "clock n{node} skew {skew_ms} ms drift {drift_ppm} ppm")
+            }
+            Self::SlowDisk {
+                node,
+                from,
+                to,
+                latency_ms,
+            } => {
+                write!(
+                    f,
+                    "slow disk n{node} {from}..{to} ms sync takes {latency_ms} ms"
+                )
+            }
+            Self::Crash {
+                node,
+                at,
+                down_ms,
+                keep_permille,
+                torn,
+                flip,
+                ..
+            } => {
+                write!(
+                    f,
+                    "crash n{node} at {at} ms down {down_ms} ms keeps {keep_permille} per mille of unsynced writes torn {torn} flip {flip:?}"
+                )
+            }
+            Self::MemoryFlip {
+                node, at, target, ..
+            } => {
+                write!(f, "memory bit flip n{node} at {at} ms in {target:?}")
+            }
+            Self::Equivocate { node, from, to } => {
+                write!(f, "equivocate n{node} {from}..{to} ms")
+            }
+            Self::Compute { node, from } => write!(f, "compute fault n{node} from {from} ms"),
+        }
+    }
+}
+
+/// The plan of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per run
+pub struct Plan {
+    pub seed: u64,
+    pub members: usize,
+    pub faults: Vec<Fault>,
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "seed {} members {} faults {}",
+            self.seed,
+            self.members,
+            self.faults.len()
+        )?;
+        for (i, fault) in self.faults.iter().enumerate() {
+            writeln!(f, "  [{i}] {fault}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    /// The plan the seed makes.
+    pub fn generate(seed: u64) -> Self {
+        let mut rng = Rng::new(seed ^ 0x504c_414e);
+        let members = 3 + usize::try_from(rng.below(3)).unwrap_or(0);
+        let mut plan = Self {
+            seed,
+            members,
+            faults: Vec::new(),
+        };
+        for node in 0..members {
+            if rng.chance(300) {
+                let skew_ms = i64::try_from(rng.range(0, 4_000)).unwrap_or(0) - 2_000;
+                let drift_ppm = i64::try_from(rng.range(0, 600)).unwrap_or(0) - 300;
+                plan.faults.push(Fault::Clock {
+                    node,
+                    skew_ms,
+                    drift_ppm,
+                });
+            }
+        }
+        let count = rng.range(0, 9);
+        for _ in 0..count {
+            let fault = random_fault(&mut rng, members);
+            let mut with = plan.faults.clone();
+            with.push(fault);
+            if admissible(members, &with) {
+                plan.faults = with;
+            }
+        }
+        // Now and then two nodes compute wrong the same way, with two healthy nodes against
+        // them: an even split.
+        if members >= 4 && rng.chance(80) {
+            let a = usize::try_from(rng.below(members as u64)).unwrap_or(0);
+            let b = (a + 1 + usize::try_from(rng.below(members as u64 - 1)).unwrap_or(0)) % members;
+            let mut with = plan.faults.clone();
+            with.push(Fault::Compute { node: a, from: 0 });
+            with.push(Fault::Compute { node: b, from: 0 });
+            if admissible(members, &with) {
+                plan.faults = with;
+            }
+        }
+        plan
+    }
+
+    /// The plan without the faults at these places.
+    pub fn without(&self, dropped: &[usize]) -> Self {
+        Self {
+            seed: self.seed,
+            members: self.members,
+            faults: self
+                .faults
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !dropped.contains(i))
+                .map(|(_, f)| *f)
+                .collect(),
+        }
+    }
+
+    /// The nodes the plan makes compute wrong from the start of a cycle on every cycle.
+    pub fn compute_nodes(&self) -> Vec<usize> {
+        self.nodes(|f| match f {
+            Fault::Compute { node, .. } => Some(*node),
+            _ => None,
+        })
+    }
+
+    /// The nodes with a bit flip in the engine's memory.
+    pub fn state_flip_nodes(&self) -> Vec<usize> {
+        self.nodes(|f| match f {
+            Fault::MemoryFlip {
+                node,
+                target: Target::State,
+                ..
+            } => Some(*node),
+            _ => None,
+        })
+    }
+
+    pub fn equivocators(&self) -> Vec<usize> {
+        self.nodes(|f| match f {
+            Fault::Equivocate { node, .. } => Some(*node),
+            _ => None,
+        })
+    }
+
+    /// The nodes with a crash that damages the disk.
+    pub fn disk_flip_nodes(&self) -> Vec<usize> {
+        self.nodes(|f| match f {
+            Fault::Crash { node, flip, .. } if *flip != Flip::None => Some(*node),
+            _ => None,
+        })
+    }
+
+    fn nodes(&self, pick: impl Fn(&Fault) -> Option<usize>) -> Vec<usize> {
+        let mut nodes: Vec<usize> = self.faults.iter().filter_map(pick).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    }
+
+    /// The clock of a node: skew and drift.
+    pub fn clock_of(&self, node: usize) -> (i64, i64) {
+        self.faults
+            .iter()
+            .find_map(|f| match f {
+                Fault::Clock {
+                    node: n,
+                    skew_ms,
+                    drift_ppm,
+                } if *n == node => Some((*skew_ms, *drift_ppm)),
+                _ => None,
+            })
+            .unwrap_or((0, 0))
+    }
+}
+
+fn span(rng: &mut Rng, lo: u64, shortest: u64, longest: u64) -> (u64, u64) {
+    let from = rng.range(lo, STOP_MS - shortest);
+    let to = (from + rng.range(shortest, longest)).min(STOP_MS);
+    (from, to)
+}
+
+fn random_scope(rng: &mut Rng, members: usize) -> Scope {
+    let m = u64::try_from(members).unwrap_or(3);
+    match rng.below(3) {
+        0 => Scope::All,
+        1 => {
+            let a = usize::try_from(rng.below(m)).unwrap_or(0);
+            let b = (a + 1 + usize::try_from(rng.below(m - 1)).unwrap_or(0)) % members;
+            Scope::Pair(a, b)
+        }
+        _ => Scope::Node(usize::try_from(rng.below(m)).unwrap_or(0)),
+    }
+}
+
+fn random_fault(rng: &mut Rng, members: usize) -> Fault {
+    let m = u64::try_from(members).unwrap_or(3);
+    let node = usize::try_from(rng.below(m)).unwrap_or(0);
+    let salt = rng.next_u64();
+    let (from, to) = span(rng, FIRST_FAULT_MS, 5_000, 40_000);
+    let permille = u16::try_from(rng.range(50, 500)).unwrap_or(100);
+    match rng.below(16) {
+        0 => Fault::Loss {
+            scope: random_scope(rng, members),
+            from,
+            to,
+            permille,
+            salt,
+        },
+        1 => Fault::Delay {
+            scope: random_scope(rng, members),
+            from,
+            to,
+            add_ms: u32::try_from(rng.range(50, 3_000)).unwrap_or(100),
+            jitter_ms: u32::try_from(rng.range(0, 500)).unwrap_or(0),
+            salt,
+        },
+        2 => Fault::Dup {
+            scope: random_scope(rng, members),
+            from,
+            to,
+            permille,
+            salt,
+        },
+        3 => Fault::Reorder {
+            scope: random_scope(rng, members),
+            from,
+            to,
+            permille,
+            extra_ms: u32::try_from(rng.range(100, 2_500)).unwrap_or(500),
+            salt,
+        },
+        4 => Fault::FeedLoss {
+            node,
+            from,
+            to,
+            permille,
+            salt,
+        },
+        5 => Fault::FeedDup {
+            node,
+            from,
+            to,
+            permille,
+            salt,
+        },
+        6 => Fault::FeedDelay {
+            node,
+            from,
+            to,
+            add_ms: u32::try_from(rng.range(200, 9_000)).unwrap_or(500),
+        },
+        7 => Fault::FeedReorder {
+            node,
+            from,
+            to,
+            permille,
+            salt,
+        },
+        8 => {
+            let full = (1u32 << members) - 1;
+            let side = 1 + u32::try_from(rng.below(u64::from(full) - 1)).unwrap_or(0);
+            Fault::Partition { side, from, to }
+        }
+        9 => Fault::SlowDisk {
+            node,
+            from,
+            to,
+            latency_ms: u32::try_from(rng.range(100, 1_500)).unwrap_or(500),
+        },
+        10 | 11 => {
+            // Half the crashes come just after a window closes, when a checkpoint is made and
+            // its sync is still under way.
+            let at = if rng.chance(500) {
+                5_000 * rng.range(4, 19) + rng.range(20, 220)
+            } else {
+                rng.range(15_000, 100_000)
+            };
+            let down_ms = rng.range(2_000, (STOP_MS - at).min(20_000));
+            let flip = match rng.below(6) {
+                0 => Flip::Log,
+                1 => Flip::Marks,
+                _ => Flip::None,
+            };
+            Fault::Crash {
+                node,
+                at,
+                down_ms,
+                keep_permille: u16::try_from(rng.range(0, 1000)).unwrap_or(500),
+                torn: rng.chance(500),
+                flip,
+                salt,
+            }
+        }
+        12 | 15 => Fault::MemoryFlip {
+            node,
+            at: rng.range(15_000, 100_000),
+            target: if rng.chance(500) {
+                Target::State
+            } else {
+                Target::Report
+            },
+            pick: salt,
+        },
+        13 => Fault::Equivocate { node, from, to },
+        _ => Fault::Compute {
+            node,
+            from: rng.range(0, 60_000),
+        },
+    }
+}
+
+/// Whether a plan keeps enough nodes honest for the checks to mean something: at least two
+/// nodes the plan does not corrupt, at most one equivocator, one memory flip of the state, one
+/// damaging crash and two compute faults, and no two crashes of a node that overlap.
+fn admissible(members: usize, faults: &[Fault]) -> bool {
+    let plan = Plan {
+        seed: 0,
+        members,
+        faults: faults.to_vec(),
+    };
+    let (compute, flips, equivocators, disk) = (
+        plan.compute_nodes(),
+        plan.state_flip_nodes(),
+        plan.equivocators(),
+        plan.disk_flip_nodes(),
+    );
+    let mut bad: Vec<usize> = [
+        compute.clone(),
+        flips.clone(),
+        equivocators.clone(),
+        disk.clone(),
+    ]
+    .concat();
+    bad.sort_unstable();
+    bad.dedup();
+    let count = |f: fn(&Fault) -> bool| faults.iter().filter(|x| f(x)).count();
+    let crashes_overlap = faults.iter().enumerate().any(|(i, a)| {
+        faults.iter().skip(i + 1).any(|b| match (a, b) {
+            (
+                Fault::Crash {
+                    node: n1,
+                    at: a1,
+                    down_ms: d1,
+                    ..
+                },
+                Fault::Crash {
+                    node: n2,
+                    at: a2,
+                    down_ms: d2,
+                    ..
+                },
+            ) => n1 == n2 && *a1 < a2 + d2 + 10_000 && *a2 < a1 + d1 + 10_000,
+            _ => false,
+        })
+    });
+    members - bad.len().min(members) >= 2
+        && compute.len() <= 2
+        && count(|f| matches!(f, Fault::Equivocate { .. })) <= 1
+        && count(|f| {
+            matches!(
+                f,
+                Fault::MemoryFlip {
+                    target: Target::State,
+                    ..
+                }
+            )
+        }) <= 1
+        && count(|f| {
+            matches!(
+                f,
+                Fault::MemoryFlip {
+                    target: Target::Report,
+                    ..
+                }
+            )
+        }) <= 4
+        && disk.len() <= 1
+        && count(|f| matches!(f, Fault::Compute { .. })) <= 2
+        && !crashes_overlap
+}

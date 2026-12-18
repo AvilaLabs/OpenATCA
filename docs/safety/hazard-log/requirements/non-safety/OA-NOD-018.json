@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-018",
+  "function": "seeded_simulation",
+  "rationale": "This is a test harness for an offline test node; it changes no behaviour of the engine.",
+  "register_clause": "The simulator gives the same trace hash for the same seed on every build."
+}

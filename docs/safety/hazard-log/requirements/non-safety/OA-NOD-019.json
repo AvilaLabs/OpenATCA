@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-019",
+  "function": "simulation_replay",
+  "rationale": "This is a test harness for an offline test node; it changes no behaviour of the engine.",
+  "register_clause": "A failing seed prints the command that replays it and its fault plan, reduced by dropping faults."
+}

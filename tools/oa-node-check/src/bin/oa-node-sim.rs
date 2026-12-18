@@ -1,0 +1,143 @@
+//! Runs seeds of the deterministic simulation of the nodes' shell, and replays one
+//! (docs/NODE_NETWORK.md section 11).
+//!
+//! Usage:
+//!   `oa-node-sim run <first_seed> <count> [--bug <name>]...`
+//!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>]`
+//!
+//! `run` prints one line for each seed that fails: the seed, the command that replays it, the
+//! plan reduced by dropping faults while it still fails, and what failed; then a summary line.
+//! `replay` runs one seed (with the faults dropped that it is told to drop) and prints the plan,
+//! every failure and the trace hash. A bug name plants that bug in the nodes, to show a check
+//! can fail; the names are `oa_node_check::sim::run::BUGS`.
+
+use oa_node_check::machine::Bugs;
+use oa_node_check::sim::plan::Plan;
+use oa_node_check::sim::run::{
+    bug_named, replay_command, run_plan, run_seed, shrink, Outcome, BUGS,
+};
+use std::process::ExitCode;
+
+fn number(text: &str, what: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("{what} must be a number"))
+}
+
+/// The bugs named by `--bug` in the arguments, and the arguments left.
+fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
+    let mut bugs = Bugs::none();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--bug" {
+            let name = it.next().ok_or("--bug needs a name")?;
+            let bug = bug_named(name).ok_or_else(|| {
+                let names: Vec<&str> = BUGS.iter().map(|(n, _)| *n).collect();
+                format!("no bug named {name}; the names are {}", names.join(", "))
+            })?;
+            bugs = bugs.with(bug);
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((bugs, rest))
+}
+
+/// The first few failures of each check, and how many more there were.
+fn print_failures(outcome: &Outcome) {
+    for check in 'a'..='g' {
+        let of: Vec<_> = outcome
+            .failures
+            .iter()
+            .filter(|f| f.check == check)
+            .collect();
+        for failure in of.iter().take(3) {
+            println!("  {failure}");
+        }
+        if of.len() > 3 {
+            println!("  ({check}) and {} more", of.len() - 3);
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    let (bugs, rest) = take_bugs(args)?;
+    let [first, count] = rest.as_slice() else {
+        return Err("usage: oa-node-sim run <first_seed> <count> [--bug <name>]...".into());
+    };
+    let (first, count) = (number(first, "first_seed")?, number(count, "count")?);
+    let mut failed = 0u64;
+    let (mut named, mut splits, mut exposed, mut restarts, mut damaged, mut messages) =
+        (Vec::new(), 0, 0, 0, 0, 0u64);
+    let mut lag = 0u64;
+    for seed in first..first.saturating_add(count) {
+        let outcome = run_seed(seed, bugs)?;
+        named.extend(outcome.stats.named_after_ms.iter().copied());
+        splits += outcome.stats.splits;
+        exposed += outcome.stats.exposed;
+        restarts += outcome.stats.restarts;
+        damaged += outcome.stats.damaged;
+        messages += outcome.stats.messages;
+        lag = lag.max(outcome.stats.adopt_lag_ms);
+        let Some(first_failure) = outcome.failures.first() else {
+            continue;
+        };
+        failed += 1;
+        println!("FAIL seed {seed}");
+        print_failures(&outcome);
+        let (dropped, reduced) = shrink(seed, bugs, first_failure.check)?;
+        println!("  replay: {}", replay_command(seed, bugs, &dropped));
+        print!("{reduced}");
+    }
+    named.sort_unstable();
+    println!(
+        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, messages {messages}",
+        named.len(),
+        named.get(named.len() / 2).copied().unwrap_or(0),
+        named.last().copied().unwrap_or(0),
+    );
+    Ok(if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn replay(args: &[String]) -> Result<ExitCode, String> {
+    let (bugs, rest) = take_bugs(args)?;
+    let usage = "usage: oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>]";
+    let (seed, dropped) = match rest.as_slice() {
+        [seed] => (number(seed, "seed")?, Vec::new()),
+        [seed, flag, list] if flag == "--drop" => {
+            let dropped = list
+                .split(',')
+                .map(|n| number(n, "--drop").map(|n| n as usize))
+                .collect::<Result<Vec<_>, _>>()?;
+            (number(seed, "seed")?, dropped)
+        }
+        _ => return Err(usage.into()),
+    };
+    let plan = Plan::generate(seed).without(&dropped);
+    print!("{plan}");
+    let outcome = run_plan(&plan, bugs)?;
+    println!("trace {:016x}", outcome.record.trace);
+    print_failures(&outcome);
+    println!("{} failures", outcome.failures.len());
+    Ok(if outcome.failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.split_first() {
+        Some((command, rest)) if command == "run" => run(rest),
+        Some((command, rest)) if command == "replay" => replay(rest),
+        _ => Err("usage: oa-node-sim run|replay ...".into()),
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("oa-node-sim: {e}");
+        ExitCode::from(2)
+    })
+}

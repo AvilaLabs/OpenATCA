@@ -1,0 +1,800 @@
+//! The simulated world (shell): nodes with a disk and a clock of their own, a network between
+//! them, a feed to each, all driven by one queue of events ordered by (virtual time, sequence
+//! number) and the faults of a plan. Single threaded, no wall clock, no hash map: the same seed
+//! and plan give the same run.
+
+use super::plan::{Fault, Flip, Plan, Target};
+use super::rng::{mix, mix_all};
+use crate::machine::{
+    Action, Bugs, Config, Engine, Event, File, LaneKind, Machine, Message, Notice, Phase,
+};
+use oa_record::{CheckpointBody, SHADOW_MATCHES};
+use std::collections::{BTreeMap, VecDeque};
+
+/// The run ends here (virtual milliseconds).
+pub const END_MS: u64 = 250_000;
+/// The feed gives its last cutoff here.
+pub const FEED_END_MS: u64 = 220_000;
+/// One feed cutoff every second.
+pub const CUTOFF_MS: u64 = 1_000;
+
+/// What the nodes are fed with, and the engine each runs.
+pub trait Scenario {
+    type E: Engine;
+    fn engine(&self, id: usize) -> Result<Self::E, String>;
+    /// The first window every comparison lane reconciles.
+    fn first_window(&self) -> u64;
+    /// Wall-clock milliseconds at virtual time zero (a node's clock reads this plus the virtual
+    /// time, its skew and its drift).
+    fn epoch_ms(&self) -> u64;
+    /// Reports in the cutoff of this second.
+    fn reports(&self, cutoff: u64) -> usize;
+    /// The feed batch of a cutoff that a node received at `receipt_ns` by its clock, holding the
+    /// reports of `keep`.
+    fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> <Self::E as Engine>::Input;
+}
+
+type In<S> = <<S as Scenario>::E as Engine>::Input;
+type It<S> = <<S as Scenario>::E as Engine>::Item;
+
+/// A checkpoint one node sent another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per checkpoint sent in a test run
+pub struct Sent {
+    pub time: u64,
+    pub from: usize,
+    pub to: usize,
+    pub lane: LaneKind,
+    pub body: CheckpointBody,
+}
+
+/// What the run shows, for the checks.
+#[derive(Clone, Debug, Default)]
+// A7.2: cold struct, size guard waived: one per run
+pub struct Record {
+    /// Every distinct checkpoint each node intended to publish: (node, lane, window) to the
+    /// bodies it sent, with the time of the first send.
+    pub published: BTreeMap<(usize, LaneKind, u64), Vec<(u64, CheckpointBody)>>,
+    /// What each node received of other nodes' checkpoints, after the faults: (from, lane,
+    /// window) to (receiver, body).
+    pub received: BTreeMap<(usize, LaneKind, u64), Vec<(usize, CheckpointBody)>>,
+    pub notices: Vec<(u64, usize, Notice)>,
+    /// The time each node first adopted each window, and the last time it did (a restarted
+    /// node adopts again the windows its disk did not keep). A replay of the log is not an adoption.
+    pub adopts: BTreeMap<(usize, u64), u64>,
+    pub adopts_last: BTreeMap<(usize, u64), u64>,
+    /// (node, time) of each restart.
+    pub restarts: Vec<(usize, u64)>,
+    /// Each node's disk at the end: the log and the marks.
+    pub disks: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Whether each node is running at the end, and the window it adopts next.
+    pub up: Vec<bool>,
+    pub next: Vec<u64>,
+    pub phases: Vec<Phase>,
+    pub messages: u64,
+    pub events: u64,
+    /// A hash of the whole run: every event and what the nodes did with it.
+    pub trace: u64,
+}
+
+/// A 64-bit FNV-1a, for the trace hash.
+#[derive(Clone, Copy)]
+// A7.2: cold struct, size guard waived: one per run
+struct Fnv(u64);
+
+impl Fnv {
+    fn bytes(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn num(&mut self, n: u64) {
+        self.bytes(&n.to_le_bytes());
+    }
+}
+
+// A7.2: cold struct, size guard waived: one per file of a node
+#[derive(Default)]
+struct DiskFile {
+    durable: Vec<u8>,
+    pending: VecDeque<(u64, Vec<u8>)>,
+    written: u64,
+}
+
+impl DiskFile {
+    fn write(&mut self, bytes: Vec<u8>) {
+        self.pending.push_back((self.written, bytes));
+        self.written += 1;
+    }
+
+    /// Makes the writes before the count durable.
+    fn flush_upto(&mut self, count: u64) {
+        while self.pending.front().is_some_and(|(i, _)| *i < count) {
+            if let Some((_, bytes)) = self.pending.pop_front() {
+                self.durable.extend_from_slice(&bytes);
+            }
+        }
+    }
+
+    /// A crash: some of the unsynced writes reached the disk, the next of them perhaps in part.
+    fn crash(&mut self, keep_permille: u16, torn: bool) {
+        let keep = self.pending.len() * usize::from(keep_permille) / 1000;
+        for _ in 0..keep {
+            if let Some((_, bytes)) = self.pending.pop_front() {
+                self.durable.extend_from_slice(&bytes);
+            }
+        }
+        if torn {
+            if let Some((_, bytes)) = self.pending.front() {
+                let part = bytes.get(..bytes.len() / 2).unwrap_or(&[]);
+                self.durable.extend_from_slice(part);
+            }
+        }
+        self.pending.clear();
+    }
+
+    fn flip(&mut self, salt: u64) {
+        if self.durable.is_empty() {
+            return;
+        }
+        let len = u64::try_from(self.durable.len()).unwrap_or(1);
+        let at = usize::try_from(mix(salt) % len).unwrap_or(0);
+        if let Some(byte) = self.durable.get_mut(at) {
+            *byte ^= 1 << (mix(salt ^ 7) % 8);
+        }
+    }
+}
+
+// A7.2: cold struct, size guard waived: one per node
+struct NodeRt<E: Engine> {
+    machine: Option<Machine<E>>,
+    life: u32,
+    log: DiskFile,
+    marks: DiskFile,
+    starts: u32,
+    life_next: u64,
+    last_sync_done: u64,
+    syncs: BTreeMap<u64, (u64, u64)>,
+    compute_on: bool,
+}
+
+// A7.2: cold enum, size guard waived: one per event in the queue
+enum Ev<S: Scenario> {
+    Feed {
+        node: usize,
+        cutoff: u64,
+        keep: Vec<bool>,
+    },
+    Deliver {
+        to: usize,
+        from: usize,
+        message: Message<It<S>>,
+    },
+    Tick {
+        node: usize,
+        life: u32,
+    },
+    DiskDone {
+        node: usize,
+        life: u32,
+        token: u64,
+    },
+    Crash {
+        fault: usize,
+    },
+    Restart {
+        node: usize,
+    },
+    ComputeOn {
+        node: usize,
+    },
+    Flip {
+        fault: usize,
+    },
+    Start {
+        node: usize,
+    },
+}
+
+/// A run in progress.
+pub struct World<'a, S: Scenario> {
+    scenario: &'a S,
+    plan: &'a Plan,
+    bugs: Bugs,
+    now: u64,
+    seq: u64,
+    queue: BTreeMap<(u64, u64), Ev<S>>,
+    nodes: Vec<NodeRt<S::E>>,
+    msg_seq: u64,
+    record: Record,
+    revoked: Vec<(usize, u64)>,
+    delivered_summary: BTreeMap<usize, u64>,
+    hash: Fnv,
+}
+
+fn active(now: u64, from: u64, to: u64) -> bool {
+    now >= from && now < to
+}
+
+impl<'a, S: Scenario> World<'a, S> {
+    pub fn new(scenario: &'a S, plan: &'a Plan, bugs: Bugs) -> Self {
+        let nodes = (0..plan.members)
+            .map(|_| NodeRt {
+                machine: None,
+                life: 0,
+                log: DiskFile::default(),
+                marks: DiskFile::default(),
+                starts: 0,
+                life_next: scenario.first_window(),
+                last_sync_done: 0,
+                syncs: BTreeMap::new(),
+                compute_on: false,
+            })
+            .collect();
+        Self {
+            scenario,
+            plan,
+            bugs,
+            now: 0,
+            seq: 0,
+            queue: BTreeMap::new(),
+            nodes,
+            msg_seq: 0,
+            record: Record::default(),
+            revoked: Vec::new(),
+            delivered_summary: BTreeMap::new(),
+            hash: Fnv(0xcbf2_9ce4_8422_2325),
+        }
+    }
+
+    fn schedule(&mut self, at: u64, ev: Ev<S>) {
+        self.seq += 1;
+        self.queue.insert((at, self.seq), ev);
+    }
+
+    fn node_mut(&mut self, node: usize) -> Option<&mut NodeRt<S::E>> {
+        self.nodes.get_mut(node)
+    }
+
+    /// The wall clock of a node at virtual time `t`, in nanoseconds.
+    fn clock_ns(&self, node: usize, t: u64) -> i64 {
+        let (skew, drift) = self.plan.clock_of(node);
+        let t = i128::from(t);
+        let ms = i128::from(self.scenario.epoch_ms())
+            + t
+            + i128::from(skew)
+            + t * i128::from(drift) / 1_000_000;
+        i64::try_from(ms * 1_000_000).unwrap_or(0)
+    }
+
+    fn setup(&mut self) {
+        for node in 0..self.plan.members {
+            self.schedule(0, Ev::Start { node });
+            self.schedule_feed(node);
+        }
+        for (i, fault) in self.plan.faults.iter().enumerate() {
+            match *fault {
+                Fault::Crash { at, .. } => self.schedule(at, Ev::Crash { fault: i }),
+                Fault::MemoryFlip { at, .. } => self.schedule(at, Ev::Flip { fault: i }),
+                Fault::Compute { node, from } => self.schedule(from, Ev::ComputeOn { node }),
+                _ => {}
+            }
+        }
+    }
+
+    fn schedule_feed(&mut self, node: usize) {
+        let seed = self.plan.seed;
+        let cutoffs = FEED_END_MS / CUTOFF_MS;
+        for cutoff in 0..cutoffs {
+            let base = (cutoff + 1) * CUTOFF_MS + 30 + mix_all(&[seed, node as u64, 1]) % 40;
+            let count = self.scenario.reports(cutoff);
+            let mut keep = vec![true; count];
+            let mut at = base;
+            let mut copies = 1u32;
+            for fault in &self.plan.faults {
+                match *fault {
+                    Fault::FeedLoss {
+                        node: n,
+                        from,
+                        to,
+                        permille,
+                        salt,
+                    } if n == node && active(base, from, to) => {
+                        for (j, k) in keep.iter_mut().enumerate() {
+                            let h = mix_all(&[salt, cutoff, j as u64]);
+                            if h % 1000 < u64::from(permille) {
+                                *k = false;
+                            }
+                        }
+                    }
+                    Fault::FeedDup {
+                        node: n,
+                        from,
+                        to,
+                        permille,
+                        salt,
+                    } if n == node && active(base, from, to) => {
+                        if mix_all(&[salt, cutoff]) % 1000 < u64::from(permille) {
+                            copies = 2;
+                        }
+                    }
+                    Fault::FeedDelay {
+                        node: n,
+                        from,
+                        to,
+                        add_ms,
+                    } if n == node && active(base, from, to) => {
+                        at += u64::from(add_ms);
+                    }
+                    Fault::FeedReorder {
+                        node: n,
+                        from,
+                        to,
+                        permille,
+                        salt,
+                    } if n == node && active(base, from, to) => {
+                        if mix_all(&[salt, cutoff, 9]) % 1000 < u64::from(permille) {
+                            at += 1_500;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for copy in 0..copies {
+                self.schedule(
+                    at + u64::from(copy) * 200,
+                    Ev::Feed {
+                        node,
+                        cutoff,
+                        keep: keep.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Runs the whole plan and returns the record.
+    pub fn run(mut self) -> Result<Record, String> {
+        self.setup();
+        while let Some(((time, _), ev)) = self.queue.pop_first() {
+            if time > END_MS {
+                break;
+            }
+            self.now = time;
+            self.record.events += 1;
+            self.hash.num(time);
+            self.process(ev)?;
+        }
+        let mut record = std::mem::take(&mut self.record);
+        for node in &self.nodes {
+            record
+                .disks
+                .push((node.log.durable.clone(), node.marks.durable.clone()));
+            record.up.push(node.machine.is_some());
+            record.next.push(
+                node.machine
+                    .as_ref()
+                    .map_or(node.life_next, Machine::next_window),
+            );
+            record.phases.push(
+                node.machine
+                    .as_ref()
+                    .map_or(Phase::Starting, Machine::phase),
+            );
+            self.hash.bytes(&node.log.durable);
+            self.hash.bytes(&node.marks.durable);
+        }
+        record.trace = self.hash.0;
+        Ok(record)
+    }
+
+    fn process(&mut self, ev: Ev<S>) -> Result<(), String> {
+        match ev {
+            Ev::Start { node } => {
+                self.hash.num(1);
+                self.boot(node)
+            }
+            Ev::Restart { node } => {
+                self.hash.num(2);
+                self.boot(node)
+            }
+            Ev::Feed { node, cutoff, keep } => {
+                self.hash.num(3 + node as u64);
+                self.hash.num(cutoff);
+                let receipt = self.clock_ns(node, self.now);
+                let input = self.scenario.input(cutoff, receipt, &keep);
+                self.dispatch(node, Event::Feed(input));
+                Ok(())
+            }
+            Ev::Deliver { to, from, message } => {
+                self.hash.num(20 + to as u64);
+                self.deliver(to, from, message);
+                Ok(())
+            }
+            Ev::Tick { node, life } => {
+                if self.nodes.get(node).is_some_and(|n| n.life == life) {
+                    self.hash.num(30 + node as u64);
+                    self.dispatch(node, Event::Tick);
+                }
+                Ok(())
+            }
+            Ev::DiskDone { node, life, token } => {
+                self.disk_done(node, life, token);
+                Ok(())
+            }
+            Ev::Crash { fault } => {
+                self.crash(fault);
+                Ok(())
+            }
+            Ev::ComputeOn { node } => {
+                if let Some(n) = self.node_mut(node) {
+                    n.compute_on = true;
+                    if let Some(m) = n.machine.as_mut() {
+                        m.engine_mut().corrupt_compute();
+                    }
+                }
+                Ok(())
+            }
+            Ev::Flip { fault } => {
+                self.memory_flip(fault);
+                Ok(())
+            }
+        }
+    }
+
+    fn boot(&mut self, node: usize) -> Result<(), String> {
+        let engine = self.scenario.engine(node)?;
+        let cfg = Config {
+            id: node,
+            members: self.plan.members,
+            first_window: self.scenario.first_window(),
+            shadow_required: SHADOW_MATCHES,
+            bugs: self.bugs,
+        };
+        let now = self.now;
+        let revoked = self.revoked.clone();
+        let Some(rt) = self.nodes.get_mut(node) else {
+            return Ok(());
+        };
+        let mut machine = Machine::new(cfg, engine);
+        if rt.compute_on {
+            machine.engine_mut().corrupt_compute();
+        }
+        let fresh = rt.starts == 0;
+        rt.starts += 1;
+        rt.machine = Some(machine);
+        let (log, marks) = (rt.log.durable.clone(), rt.marks.durable.clone());
+        if !fresh {
+            self.record.restarts.push((node, now));
+        }
+        self.dispatch(
+            node,
+            Event::Start {
+                fresh,
+                log,
+                marks,
+                revoked,
+            },
+        );
+        Ok(())
+    }
+
+    fn crash(&mut self, fault: usize) {
+        let Some(Fault::Crash {
+            node,
+            down_ms,
+            keep_permille,
+            torn,
+            flip,
+            salt,
+            ..
+        }) = self.plan.faults.get(fault).copied()
+        else {
+            return;
+        };
+        let now = self.now;
+        let Some(rt) = self.nodes.get_mut(node) else {
+            return;
+        };
+        if rt.machine.is_none() {
+            return;
+        }
+        rt.machine = None;
+        rt.life += 1;
+        rt.syncs.clear();
+        rt.log.crash(keep_permille, torn);
+        rt.marks.crash(keep_permille, torn);
+        match flip {
+            Flip::None => {}
+            Flip::Log => rt.log.flip(salt),
+            Flip::Marks => rt.marks.flip(salt),
+        }
+        self.hash.num(40 + node as u64);
+        self.schedule(now + down_ms, Ev::Restart { node });
+    }
+
+    fn memory_flip(&mut self, fault: usize) {
+        let Some(Fault::MemoryFlip {
+            node, target, pick, ..
+        }) = self.plan.faults.get(fault).copied()
+        else {
+            return;
+        };
+        let Some(machine) = self.nodes.get_mut(node).and_then(|n| n.machine.as_mut()) else {
+            return;
+        };
+        match target {
+            Target::State => machine.engine_mut().flip_state(pick),
+            Target::Report => {
+                machine.corrupt_cache(pick);
+            }
+        }
+    }
+
+    fn deliver(&mut self, to: usize, from: usize, message: Message<It<S>>) {
+        if self.nodes.get(to).is_none_or(|n| n.machine.is_none()) {
+            return;
+        }
+        match &message {
+            Message::Checkpoint { lane, body, .. } => {
+                let key = (from, *lane, body.window.number);
+                let seen = self.record.received.entry(key).or_default();
+                if !seen.iter().any(|(t, b)| *t == to && b == body) {
+                    seen.push((to, body.clone()));
+                }
+            }
+            Message::Summary {
+                member, summary, ..
+            } => {
+                let max = self.delivered_summary.entry(*member).or_insert(0);
+                *max = (*max).max(summary.window);
+            }
+            _ => {}
+        }
+        self.dispatch(to, Event::Message { from, message });
+    }
+
+    fn disk_done(&mut self, node: usize, life: u32, token: u64) {
+        let Some(rt) = self.nodes.get_mut(node) else {
+            return;
+        };
+        if rt.life != life || rt.machine.is_none() {
+            return;
+        }
+        if let Some((log, marks)) = rt.syncs.remove(&token) {
+            rt.log.flush_upto(log);
+            rt.marks.flush_upto(marks);
+        }
+        self.hash.num(50 + node as u64);
+        self.dispatch(node, Event::DiskDone { token });
+    }
+
+    /// Gives an event to a node and carries out what it asks.
+    fn dispatch(&mut self, node: usize, event: Event<In<S>, It<S>>) {
+        let Some(machine) = self.nodes.get_mut(node).and_then(|n| n.machine.as_mut()) else {
+            return;
+        };
+        let start = matches!(event, Event::Start { .. });
+        let actions = machine.handle(event);
+        let next = machine.next_window();
+        let replayed = machine.replayed_to();
+        for action in actions {
+            self.apply(node, action);
+        }
+        let now = self.now;
+        if let Some(rt) = self.nodes.get_mut(node) {
+            let from = if start { replayed } else { rt.life_next };
+            for w in from..next {
+                self.record.adopts.entry((node, w)).or_insert(now);
+                self.record.adopts_last.insert((node, w), now);
+            }
+            rt.life_next = next;
+        }
+    }
+
+    fn apply(&mut self, node: usize, action: Action<It<S>>) {
+        match action {
+            Action::Send { to, message } => self.send(node, to, message),
+            Action::Write { file, bytes } => {
+                self.hash.num(file as u64 + 60);
+                self.hash.bytes(&bytes);
+                if let Some(rt) = self.nodes.get_mut(node) {
+                    match file {
+                        File::Log => rt.log.write(bytes),
+                        File::Marks => rt.marks.write(bytes),
+                    }
+                }
+            }
+            Action::Truncate { file, len } => {
+                if let Some(rt) = self.nodes.get_mut(node) {
+                    let len = usize::try_from(len).unwrap_or(0);
+                    match file {
+                        File::Log => rt.log.durable.truncate(len),
+                        File::Marks => rt.marks.durable.truncate(len),
+                    }
+                }
+            }
+            Action::Sync { token } => self.sync(node, token),
+            Action::SetTimer { after_ms } => {
+                let (_, drift) = self.plan.clock_of(node);
+                let real = i128::from(after_ms) * 1_000_000 / (1_000_000 + i128::from(drift));
+                let at = self.now + u64::try_from(real).unwrap_or(after_ms).max(1);
+                let life = self.nodes.get(node).map_or(0, |n| n.life);
+                self.schedule(at, Ev::Tick { node, life });
+            }
+            Action::Publish(notice) => self.publish(node, notice),
+        }
+    }
+
+    fn sync(&mut self, node: usize, token: u64) {
+        let now = self.now;
+        let seed = self.plan.seed;
+        let slow = self.plan.faults.iter().find_map(|f| match f {
+            Fault::SlowDisk {
+                node: n,
+                from,
+                to,
+                latency_ms,
+            } if *n == node && active(now, *from, *to) => Some(u64::from(*latency_ms)),
+            _ => None,
+        });
+        let Some(rt) = self.nodes.get_mut(node) else {
+            return;
+        };
+        let latency = slow.unwrap_or(5 + mix_all(&[seed, node as u64, token]) % 100);
+        let at = (now + latency).max(rt.last_sync_done);
+        rt.last_sync_done = at;
+        rt.syncs.insert(token, (rt.log.written, rt.marks.written));
+        let life = rt.life;
+        self.schedule(at, Ev::DiskDone { node, life, token });
+    }
+
+    fn publish(&mut self, node: usize, notice: Notice) {
+        self.hash.num(70 + node as u64);
+        self.hash.bytes(format!("{notice:?}").as_bytes());
+        if notice == Notice::Phase(Phase::Damaged) {
+            self.revoke(node);
+        }
+        self.record.notices.push((self.now, node, notice));
+    }
+
+    /// The authority removes a damaged member from the windows no survivor can still hold its
+    /// summary for: the window after the last one any node received of it.
+    fn revoke(&mut self, member: usize) {
+        let effective = self
+            .delivered_summary
+            .get(&member)
+            .map_or(self.scenario.first_window(), |w| w + 1);
+        self.revoked.push((member, effective));
+        for node in 0..self.plan.members {
+            if node != member {
+                self.dispatch(
+                    node,
+                    Event::Revoke {
+                        member,
+                        effective_window: effective,
+                    },
+                );
+            }
+        }
+    }
+
+    fn send(&mut self, from: usize, to: usize, message: Message<It<S>>) {
+        self.record.messages += 1;
+        self.msg_seq += 1;
+        let (now, seq, seed) = (self.now, self.msg_seq, self.plan.seed);
+        let mut message = message;
+        if let Message::Checkpoint { lane, body, .. } = &message {
+            let seen = self
+                .record
+                .published
+                .entry((from, *lane, body.window.number))
+                .or_default();
+            if !seen.iter().any(|(_, b)| b == body) {
+                seen.push((now, body.clone()));
+            }
+        }
+        if let Message::Summary {
+            member, summary, ..
+        } = &message
+        {
+            self.hash.num(*member as u64 + summary.window);
+        }
+        if let Message::Checkpoint { body, .. } = &mut message {
+            let equivocating = self.plan.faults.iter().any(|f| {
+                matches!(f, Fault::Equivocate { node, from: a, to: b }
+                    if *node == from && active(now, *a, *b))
+            });
+            if equivocating {
+                let at = to % 32;
+                if let Some(byte) = body.state.get_mut(at) {
+                    *byte ^= 1 << (to % 8);
+                }
+            }
+        }
+        self.hash.num(from as u64 * 8 + to as u64);
+        self.hash.num(match &message {
+            Message::Checkpoint { body, .. } => {
+                body.window.number ^ u64::from(body.state.first().copied().unwrap_or(0))
+            }
+            Message::Relay { body, .. } => body.window.number ^ 1,
+            Message::Summary { summary, .. } => summary.window ^ 2,
+            Message::Request { window, .. } => window ^ 3,
+            Message::Report { window, .. } => window ^ 4,
+        });
+        let mut delay = 5 + mix_all(&[seed, from as u64, to as u64, seq]) % 15;
+        let mut copies = 1u32;
+        for fault in &self.plan.faults {
+            match *fault {
+                Fault::Partition {
+                    side,
+                    from: a,
+                    to: b,
+                } if active(now, a, b) => {
+                    let (x, y) = (side >> from & 1, side >> to & 1);
+                    if x != y {
+                        return;
+                    }
+                }
+                Fault::Loss {
+                    scope,
+                    from: a,
+                    to: b,
+                    permille,
+                    salt,
+                } if active(now, a, b) && scope.touches(from, to) => {
+                    if mix_all(&[salt, from as u64, to as u64, seq]) % 1000 < u64::from(permille) {
+                        return;
+                    }
+                }
+                Fault::Delay {
+                    scope,
+                    from: a,
+                    to: b,
+                    add_ms,
+                    jitter_ms,
+                    salt,
+                } if active(now, a, b) && scope.touches(from, to) => {
+                    delay += u64::from(add_ms) + mix_all(&[salt, seq]) % (u64::from(jitter_ms) + 1);
+                }
+                Fault::Dup {
+                    scope,
+                    from: a,
+                    to: b,
+                    permille,
+                    salt,
+                } if active(now, a, b) && scope.touches(from, to) => {
+                    if mix_all(&[salt, seq, 5]) % 1000 < u64::from(permille) {
+                        copies = 2;
+                    }
+                }
+                Fault::Reorder {
+                    scope,
+                    from: a,
+                    to: b,
+                    permille,
+                    extra_ms,
+                    salt,
+                } if active(now, a, b) && scope.touches(from, to) => {
+                    if mix_all(&[salt, seq, 6]) % 1000 < u64::from(permille) {
+                        delay += u64::from(extra_ms);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for copy in 0..copies {
+            let at = now + delay + u64::from(copy) * (3 + mix(seq) % 40);
+            self.schedule(
+                at,
+                Ev::Deliver {
+                    to,
+                    from,
+                    message: message.clone(),
+                },
+            );
+        }
+    }
+}

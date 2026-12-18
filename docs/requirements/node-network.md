@@ -111,3 +111,30 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   `mul_add` and the rest) or as `f64::name`; the engine takes them from `oa-math`, whose results are the same bits on
   every IEEE-754 machine. A call added to a crate the node links fails the test until it uses `oa-math` or is listed
   with the reason it reaches no hash. Tests: `tests/platform_maths.rs`.
+- **OA-NOD-017** The node's behaviour is a state machine in the library, `Machine`, that takes one event (start, feed
+  batch, message from a peer, timer, disk done, revocation) and returns actions (send, write, truncate, sync, set a
+  timer, publish a notice), with no thread, clock, file or socket. What a peer relies on (a checkpoint, a frozen
+  summary of the reports a node holds for a window) is written to the log and synced before it is sent, so a node
+  that restarts never publishes a second, different checkpoint for a window it has sent. A node whose disk does not
+  reproduce what its marks say it published, or whose files hold a whole frame that fails its check, says so and goes
+  silent without touching the disk, and a torn last write is cut off and is not damage. A restarted node is not
+  trusted before twelve matches in a row with the checkpoints its peers agree on. Tests: `tests/machine.rs`.
+- **OA-NOD-018** The seeded simulator runs several nodes over a simulated network, disk and clock from one 64-bit seed,
+  on one thread, with its own generator, no wall clock and no hash map iteration, so the same seed gives the same
+  trace hash on every build; the seed fixes the whole fault plan. Tests: `tests/sim.rs`.
+- **OA-NOD-019** A failing seed prints the seed, the one command that replays it, and its fault plan, and the plan is
+  reduced by dropping faults while it still fails, so a failure is reproduced from its seed alone. Tests:
+  `tests/sim.rs`, `src/bin/oa-node-sim.rs`.
+- **OA-NOD-020** For every seed the checker, which knows the plan, requires that (a) no node the plan did not corrupt is
+  named for a compute fault, (b) a node corrupted in compute is named by every healthy node it gave a wrong comparison
+  checkpoint, within a stated bound after the faults stop, and an even split is reported and decided by nobody,
+  (c) the live checkpoints of each node equal those of a run alone on the same feed, so peer data never reaches the
+  live lane, (d) no node publishes two different checkpoints for one window or record size, (e) a node that sends
+  different checkpoints to different peers is exposed once two healthy receivers can talk, (f) a restarted node is not
+  trusted before twelve consecutive matches, and (g) once faults stop all healthy nodes adopt every window and hold the
+  same comparison checkpoints within a stated bound. Tests: `tests/sim.rs`.
+- **OA-NOD-021** Each of eight planted bugs in the machine, behind a switch used only by tests (comparing before
+  reconciling, publishing before the sync, trusting after one match, accepting a fetched report without checking its
+  hash, choosing a side in an even split, peer data reaching the live lane, not relaying a peer's checkpoint, never
+  naming a node), is found by the checker within a stated number of seeds, and the same seeds pass without it.
+  Tests: `tests/sim.rs`.
