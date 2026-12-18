@@ -19,15 +19,16 @@ use crate::surveillance::SECOND_NS;
 use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
 use oa_safety::geom::Vertex;
 use oa_safety::inhibit::{
-    alert_control_expire, alert_control_remove, alert_controls_in_force, events_take,
-    function_inhibit_create, function_inhibits_slice, group_suppress_create, group_suppressions,
-    inhibit_create, inhibit_remove, inhibits_in_force, inhibits_slice, pair_suppress_create,
-    pair_suppressions, track_inhibit_create, track_inhibits_slice, track_inhibits_sweep,
-    volume_inhibit_create, AlertControlText, Event as InhibitEvent, EventKind,
+    alert_control_expire, alert_control_remove, alert_controls_in_force, emergency_ack_create,
+    emergency_acks_slice, emergency_acks_sweep, events_take, function_inhibit_create,
+    function_inhibits_slice, group_suppress_create, group_suppressions, inhibit_create,
+    inhibit_remove, inhibits_in_force, inhibits_slice, pair_suppress_create, pair_suppressions,
+    track_inhibit_create, track_inhibits_slice, track_inhibits_sweep, volume_inhibit_create,
+    AlertControlText, EmergencyAckEnded, EmergencyAckRequest, Event as InhibitEvent, EventKind,
     GroupSuppressPurpose, GroupSuppressRequest, InhibitConfig, InhibitError, InhibitRequest,
-    InhibitTable, PairSuppressRequest, RemoveError, TrackCase, TrackEnded, TrackInhibitRequest,
-    TrackLive, AUTHOR_BYTES, EVENT_CAP, GROUP_TRACK_CAP, NO_DURATION_LIMIT, TRACK_ENDED_EMPTY,
-    TRACK_INHIBIT_CAP,
+    InhibitTable, PairSuppressRequest, RemoveError, Subject, TrackCase, TrackEnded,
+    TrackInhibitRequest, TrackLive, AUTHOR_BYTES, EMERGENCY_ACK_CAP, EMERGENCY_ACK_ENDED_EMPTY,
+    EVENT_CAP, GROUP_TRACK_CAP, NO_DURATION_LIMIT, TRACK_ENDED_EMPTY, TRACK_INHIBIT_CAP,
 };
 use oa_safety::net::NetId;
 use std::fmt::Write as _;
@@ -65,6 +66,8 @@ pub enum AlertControlKind {
     TerrainAircraft,
     /// Every terrain warning of the facility.
     TerrainAll,
+    /// The sound of one aircraft's emergency-code alert (row w2-69).
+    Emergency,
 }
 
 impl AlertControlKind {
@@ -76,6 +79,7 @@ impl AlertControlKind {
             Self::Terrain => "terrain",
             Self::TerrainAircraft => "terrain-aircraft",
             Self::TerrainAll => "terrain-all",
+            Self::Emergency => "emergency",
         }
     }
 }
@@ -111,6 +115,10 @@ pub enum AlertControlRequest {
     TerrainAircraft { addr: u32, case: TrackCase },
     /// Inhibit the whole terrain warning function. The facility manager only.
     TerrainAll,
+    /// Acknowledge the emergency-code alert of the aircraft at `addr` for `code` (7700, 7600, 7500
+    /// or 7400): its sound stops, its alert and words stay. It ends when the alert does, so the
+    /// aircraft under another code sounds again. JO 7110.65BB gives no such entry; ours.
+    EmergencyAcknowledge { addr: u32, code: u16 },
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
 }
@@ -338,6 +346,7 @@ impl EndReason {
 pub enum EndAudit {
     Pair(PairEnd),
     Aircraft(TrackEnded),
+    Emergency(EmergencyAckEnded),
 }
 
 /// The record of a pair suppression's end, kept until it is on the audit chain.
@@ -556,6 +565,37 @@ pub(crate) fn end_aircraft_inhibits(
     n
 }
 
+/// Ends the emergency acknowledgments whose alert is no longer listed (`live` has the (address,
+/// code) of every emergency alert of the frame), notes each as ended with the record to put on the
+/// audit chain, and returns how many ended. The sweep is the only way these end besides a removal
+/// command.
+pub(crate) fn end_emergency_acks(
+    table: &mut InhibitTable,
+    ended: &mut EndedControls,
+    live: &[(u32, u16)],
+    now_ns: i64,
+) -> usize {
+    if emergency_acks_slice(table).is_empty() {
+        return 0;
+    }
+    let mut out = [EMERGENCY_ACK_ENDED_EMPTY; EMERGENCY_ACK_CAP];
+    let n = emergency_acks_sweep(table, now_ns, live, &mut out);
+    let mut lost = 0u64;
+    for end in out.iter().take(n) {
+        let control = EndedControl {
+            kind: AlertControlKind::Emergency,
+            id: end.id,
+            end_ns: now_ns,
+            audit: Some(EndAudit::Emergency(*end)),
+        };
+        if !ended.push(control) {
+            lost = lost.saturating_add(1);
+        }
+    }
+    oa_safety::inhibit::events_overflow_add(table, lost);
+    n
+}
+
 /// [`housekeeping`] after [`end_pairs_without_alert`]: the ends in `lost` are noted with their
 /// reason instead of as expiries.
 pub(crate) fn housekeeping_ended(
@@ -629,10 +669,14 @@ fn housekeeping_inner(
     for event in events.iter().take(taken) {
         // A creation is in the command's audit record; an expiry or a removal is the end to review.
         // An aircraft inhibit's end by track or status is noted by its own sweep, with its record.
-        if !matches!(
-            event.kind,
-            EventKind::Created | EventKind::TrackDropped | EventKind::StatusEnded
-        ) {
+        // An emergency acknowledgment's events are its own: a command's record has its removal and
+        // its sweep has its end, and none of it is an area's.
+        if event.subject != Subject::EmergencyCode
+            && !matches!(
+                event.kind,
+                EventKind::Created | EventKind::TrackDropped | EventKind::StatusEnded
+            )
+        {
             note(
                 ended,
                 EndedControl {
@@ -651,7 +695,7 @@ const EVENT_EMPTY: InhibitEvent = InhibitEvent {
     time_ns: 0,
     id: 0,
     kind: EventKind::Created,
-    net: NetId::ConflictAlert,
+    subject: Subject::Net(NetId::ConflictAlert),
     by: [0; AUTHOR_BYTES],
 };
 
@@ -761,6 +805,14 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
                 case.word()
             ),
         },
+        AlertControlRequest::EmergencyAcknowledge { addr, code } => Planned {
+            kind: AlertControlKind::Emergency,
+            op: "create",
+            target: format!("EMERGENCY-ACK {addr:06X} {code:04o}"),
+            detail: format!(
+                "addr\t{addr:06X}\ncode\t{code:04o}\nstart_ns\t{now_ns}\nend\talert gone"
+            ),
+        },
         AlertControlRequest::TerrainAll => Planned {
             kind: AlertControlKind::TerrainAll,
             op: "create",
@@ -844,6 +896,15 @@ fn create_reason(
         }
         InhibitError::VolumeAlreadyInhibited => {
             "that volume is already inhibited; remove its inhibit first"
+        }
+        InhibitError::BadEmergencyCode => {
+            "the code is not an emergency code; give 7700, 7600, 7500 or 7400"
+        }
+        InhibitError::EmergencyAlreadyAcknowledged => {
+            "that aircraft's emergency alert is already acknowledged; remove it first"
+        }
+        InhibitError::EmergencyAckFull => {
+            "the emergency acknowledgment table is full; REPORT TO TECHNICIAN"
         }
         InhibitError::FunctionAlreadyInhibited => {
             "the terrain warning function is already inhibited; remove its inhibit first"
@@ -945,9 +1006,53 @@ fn apply_terrain(
     open_ended(created, policy, &cmd.request, now_ns)
 }
 
+/// The acknowledgment of one aircraft's emergency alert. The alert the controller names must be
+/// listed now: an acknowledgment of nothing would silence a sound that has not started.
+fn apply_emergency(
+    trial: &mut InhibitTable,
+    emergencies: &[(u32, u16)],
+    policy: &InhibitConfig,
+    cmd: &AlertControlCommand,
+    author: &str,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    let AlertControlRequest::EmergencyAcknowledge { addr, code } = cmd.request else {
+        return Err("not an emergency acknowledgment; REPORT TO TECHNICIAN".to_owned());
+    };
+    if !emergencies.contains(&(addr, code)) {
+        return Err(
+            "no emergency alert for that aircraft and code; check the aircraft and the code"
+                .to_owned(),
+        );
+    }
+    open_ended(
+        emergency_ack_create(
+            trial,
+            &EmergencyAckRequest {
+                addr,
+                code,
+                start_ns: now_ns,
+                reason: &cmd.reason,
+                author,
+            },
+            now_ns,
+        ),
+        policy,
+        &cmd.request,
+        now_ns,
+    )
+}
+
+/// The alerts a command may name: the open conflict alerts and the (address, code) of the
+/// emergency alerts listed.
+pub(crate) struct Listed<'a> {
+    pub(crate) open: &'a [oa_ca::Alert],
+    pub(crate) emergencies: &'a [(u32, u16)],
+}
+
 fn apply(
     trial: &mut InhibitTable,
-    open: &[oa_ca::Alert],
+    listed: &Listed<'_>,
     policy: &InhibitConfig,
     cmd: &AlertControlCommand,
     author: &str,
@@ -975,7 +1080,8 @@ fn apply(
             duration_ns,
         } => {
             let (lo, hi) = (*addr_a.min(addr_b), *addr_a.max(addr_b));
-            let Some(alert) = open
+            let Some(alert) = listed
+                .open
                 .iter()
                 .find(|a| a.addr_a.min(a.addr_b) == lo && a.addr_a.max(a.addr_b) == hi)
             else {
@@ -1060,6 +1166,9 @@ fn apply(
         AlertControlRequest::TerrainVolume { .. }
         | AlertControlRequest::TerrainAircraft { .. }
         | AlertControlRequest::TerrainAll => apply_terrain(trial, policy, cmd, author, now_ns),
+        AlertControlRequest::EmergencyAcknowledge { .. } => {
+            apply_emergency(trial, listed.emergencies, policy, cmd, author, now_ns)
+        }
         AlertControlRequest::Remove { kind, id } => {
             if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
                 return Err(format!(
@@ -1071,7 +1180,8 @@ fn apply(
                 AlertControlKind::Area
                 | AlertControlKind::Terrain
                 | AlertControlKind::TerrainAircraft
-                | AlertControlKind::TerrainAll => inhibit_remove(trial, *id, author, now_ns),
+                | AlertControlKind::TerrainAll
+                | AlertControlKind::Emergency => inhibit_remove(trial, *id, author, now_ns),
                 AlertControlKind::Pair | AlertControlKind::Group => {
                     alert_control_remove(trial, *id, author, now_ns)
                 }
@@ -1118,6 +1228,31 @@ fn removal_mismatch(
         .map(|i| i.net);
     let aircraft = track_inhibits_slice(table).iter().any(|c| c.id == id);
     let function = function_inhibits_slice(table).any(|c| c.id == id);
+    // An emergency acknowledgment is named apart from every other control, both ways.
+    let emergency = emergency_acks_slice(table).iter().any(|c| c.id == id);
+    if emergency && kind != AlertControlKind::Emergency {
+        return Some(AlertControlKind::Emergency.word());
+    }
+    if kind == AlertControlKind::Emergency && !emergency {
+        let other = if aircraft {
+            Some(AlertControlKind::TerrainAircraft.word())
+        } else if function {
+            Some(AlertControlKind::TerrainAll.word())
+        } else if pair {
+            Some("pair")
+        } else if group {
+            Some("group")
+        } else {
+            area_net.map(|net| {
+                if net == NetId::Msaw {
+                    "terrain"
+                } else {
+                    "area"
+                }
+            })
+        };
+        return other;
+    }
     // The aircraft and function inhibits are named apart from every other kind, both ways.
     let actual = if aircraft {
         Some(AlertControlKind::TerrainAircraft)
@@ -1239,6 +1374,7 @@ fn audit_one(
     match end {
         EndAudit::Pair(end) => audit_pair_end(id, end_ns, end, audit),
         EndAudit::Aircraft(end) => audit_aircraft_end(id, end_ns, end, audit),
+        EndAudit::Emergency(end) => audit_emergency_end(id, end_ns, end, audit),
     }
 }
 
@@ -1283,6 +1419,51 @@ fn audit_aircraft_end(
         id,
         removed: true,
         start_ns: end_ns,
+        end_ns,
+    };
+    let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
+    let (checkpoint, _) =
+        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
+            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
+    audit.checkpoint = checkpoint;
+    Ok(())
+}
+
+/// The record of an emergency acknowledgment that ended because its alert is gone, under the
+/// principal that made it and dated at the sweep that found it.
+fn audit_emergency_end(
+    id: u32,
+    end_ns: i64,
+    end: &EmergencyAckEnded,
+    audit: &mut AlertControlAudit,
+) -> Result<(), String> {
+    let principal = author_principal(&end.author);
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, principal, Action::AlertAcknowledge)
+            .map_err(|error| format!("alert control end principal refused: {error:?}"))?;
+    let planned = Planned {
+        kind: AlertControlKind::Emergency,
+        op: "end",
+        target: format!("EMERGENCY-ACK {:06X} {:04o}", end.addr, end.code),
+        detail: format!(
+            "addr\t{:06X}\ncode\t{:04o}\nstart_ns\t{}\nend_ns\t{end_ns}",
+            end.addr, end.code, end.start_ns
+        ),
+    };
+    let cmd = AlertControlCommand {
+        principal,
+        time_ns: u64::try_from(end_ns).map_err(|_| "negative end time".to_owned())?,
+        reason: "ALERT ENDED".into(),
+        role: None,
+        request: AlertControlRequest::Remove {
+            kind: AlertControlKind::Emergency,
+            id,
+        },
+    };
+    let applied = Applied {
+        id,
+        removed: true,
+        start_ns: end.start_ns,
         end_ns,
     };
     let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
@@ -1340,12 +1521,12 @@ fn audit_pair_end(
     Ok(())
 }
 
-/// Runs one command against the session's table. `open` are the open conflict alerts, `clock_ns`
+/// Runs one command against the session's table. `listed` are the alerts it may name, `clock_ns`
 /// the session clock (a command may not be dated before it).
 pub(crate) fn run(
     inhibits: &mut InhibitTable,
     ended: &mut EndedControls,
-    open: &[oa_ca::Alert],
+    listed: &Listed<'_>,
     policy: &InhibitConfig,
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
@@ -1374,7 +1555,7 @@ pub(crate) fn run(
         ));
     }
     let author = format!("P{}", cmd.principal);
-    let planned = plan(cmd, open, now_ns);
+    let planned = plan(cmd, listed.open, now_ns);
     let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
         Err(format!(
             "the principal's role is {role:?}, not the {claimed:?} claimed; REPORT TO TECHNICIAN"
@@ -1393,7 +1574,7 @@ pub(crate) fn run(
         // Note what ended before the command's own expiry pass would drop it unseen.
         housekeeping(inhibits, ended, now_ns);
         let mut trial = Box::new(inhibits.clone());
-        match apply(&mut trial, open, policy, cmd, &author, now_ns) {
+        match apply(&mut trial, listed, policy, cmd, &author, now_ns) {
             Ok(applied) => Ok((applied, trial)),
             Err(reason) => {
                 // A refusal is counted in the table the library keeps; keep that count.

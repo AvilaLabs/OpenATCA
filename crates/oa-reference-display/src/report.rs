@@ -174,22 +174,34 @@ fn alert_outcome(
             }
         }
         // The emergency word stands beside the symbol of the aircraft: shown when the aircraft is on
-        // the map and its track states the code the word is drawn from. An alert stated by the ADS-B
-        // status alone has no code to draw a word from, so it is not drawn.
+        // the map and the word is drawn, from the code its track states or, for an alert the ADS-B
+        // status states, from the code that stands (`BlockEmergency`).
         dif::NET_EMERGENCY_CODE => {
             let aircraft = if alert.mark_a != 0 {
                 alert.mark_a
             } else {
                 alert.key_a
             };
-            let word = frame
+            let scope = frame
                 .tracks
                 .iter()
                 .find(|t| t.key == aircraft)
-                .and_then(|t| t.scope.as_ref())
-                .is_some_and(|s| {
-                    oa_display::core::traffic::emergency_word(s.ident, s.ident_state).is_some()
+                .and_then(|t| t.scope.as_ref());
+            let own = scope.is_some_and(|s| {
+                oa_display::core::traffic::emergency_word(s.ident, s.ident_state).is_some()
+            });
+            // A status of the ADS-B source is drawn as the word of the code that stands, beside
+            // the symbol of a target the display has.
+            let stated = scope.is_some()
+                && alert.state & dif::EMERGENCY_SOURCE_ADSB != 0
+                && u16::try_from(alert.key_b).is_ok_and(|code| {
+                    oa_display::core::traffic::emergency_word(
+                        code,
+                        oa_display::core::traffic::IDENT_OBSERVED,
+                    )
+                    .is_some()
                 });
+            let word = own || stated;
             if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
                 Err(dif::REASON_OFF_AREA)
             } else if word {

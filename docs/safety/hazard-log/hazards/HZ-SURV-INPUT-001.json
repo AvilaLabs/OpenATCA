@@ -750,6 +750,16 @@
       "requirement_id": "OA-ADSB-179",
       "file": "crates/oa-adsb/tests/emergency.rs",
       "test_name": "the_readsb_names_are_the_eight_states_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-ADSB-179",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "an_emergency_status_row_round_trips_and_a_malformed_one_is_refused"
+    },
+    {
+      "requirement_id": "OA-ADSB-179",
+      "file": "tools/oa-regional-session/src/input_log_tests.rs",
+      "test_name": "an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain"
     }
   ],
   "proof_refs": [

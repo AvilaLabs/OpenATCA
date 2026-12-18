@@ -11,7 +11,7 @@
 
 use super::{
     free_id, inhibits_slice, log_event, text_put, Event, EventKind, InhibitConfig, InhibitError,
-    InhibitTable, Inhibition, RemoveError, TimeNs, AUTHOR_BYTES, EVENT_CAP, INHIBIT_CAP,
+    InhibitTable, Inhibition, RemoveError, Subject, TimeNs, AUTHOR_BYTES, EVENT_CAP, INHIBIT_CAP,
     NO_DURATION_LIMIT, OPEN_END, REASON_BYTES,
 };
 use crate::geom::{polygon_new, Polygon, Vertex, POLYGON_EMPTY};
@@ -179,7 +179,7 @@ pub fn volume_inhibit_create(
             time_ns: now_ns,
             id,
             kind: EventKind::Created,
-            net,
+            subject: Subject::Net(net),
             by: author,
         },
     );
@@ -279,7 +279,7 @@ pub fn function_inhibit_create(
             time_ns: now_ns,
             id,
             kind: EventKind::Created,
-            net,
+            subject: Subject::Net(net),
             by: author,
         },
     );
@@ -308,7 +308,7 @@ pub(super) fn function_inhibit_remove(
             time_ns: now_ns,
             id,
             kind: EventKind::Removed,
-            net,
+            subject: Subject::Net(net),
             by,
         },
     );

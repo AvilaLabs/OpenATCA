@@ -402,6 +402,7 @@ fn kind_slot(kind: &EventKind) -> usize {
         EventKind::FiledRoute { .. } => 6,
         EventKind::ActiveCursor { .. } => 7,
         EventKind::FeedState { .. } => 8,
+        EventKind::EmergencyStatus { .. } => 9,
     }
 }
 
@@ -674,13 +675,15 @@ fn every_event_kind_has_its_exact_bytes() {
             },
             vec![8, 0, 0],
         ),
+        (EventKind::EmergencyStatus { status: 0 }, vec![9, 0]),
+        (EventKind::EmergencyStatus { status: 7 }, vec![9, 7]),
         (EventKind::Flight(FlightOperation::Depart), vec![3, 1]),
     ];
     assert_eq!(
         rows.iter()
             .map(|(k, _)| kind_slot(k))
             .collect::<BTreeSet<_>>(),
-        (0..9).collect()
+        (0..10).collect()
     );
     for (kind, bytes) in rows {
         event_check(kind, &bytes);
@@ -692,9 +695,14 @@ fn every_event_kind_has_its_exact_bytes() {
 fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
     let at = |tail: &[u8]| event_head(0, None).raw(tail).done();
     refuses(
-        &at(&[9]),
+        &at(&[10]),
         decode_event,
-        CodecError::UnknownTag("event kind", 9),
+        CodecError::UnknownTag("event kind", 10),
+    );
+    refuses(
+        &at(&[9, 8]),
+        decode_event,
+        CodecError::UnknownTag("emergency status", 8),
     );
     refuses(
         &at(&[3, 24]),

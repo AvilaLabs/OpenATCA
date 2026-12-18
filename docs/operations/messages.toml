@@ -6304,7 +6304,7 @@ technician = false
 
 [[message]]
 id = "MSG-466"
-text = "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
+text = "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft, terrain-all or emergency"
 condition = "CA_REMOVE names another kind"
 next_action = "the text gives the kinds"
 source = "tools/oa-regional-session/src/ca_console.rs"
@@ -7898,6 +7898,99 @@ held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
+[[message]]
+id = "MSG-657"
+text = "LLNK?"
+condition = "a target is reported with the unmanned aircraft lost link code, 7400, and another code at the same time"
+next_action = "none: a facility procedure applies, not a product failure"
+source = "crates/oa-display/src/core/traffic.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-658"
+text = "the code is not an emergency code; give 7700, 7600, 7500 or 7400"
+condition = "an acknowledgment of an emergency alert names a code that is not one of the four emergency codes"
+next_action = "the text says which codes to give"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-659"
+text = "the emergency acknowledgment table is full; REPORT TO TECHNICIAN"
+condition = "the table of emergency acknowledgments holds its largest number of rows"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-660"
+text = "that aircraft's emergency alert is already acknowledged; remove it first"
+condition = "an acknowledgment names an aircraft and code that already has one"
+next_action = "the text says to remove the acknowledgment first"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-661"
+text = "no emergency alert for that aircraft and code; check the aircraft and the code"
+condition = "an acknowledgment names an aircraft and code with no emergency alert in the last frame"
+next_action = "the text says to check the aircraft and the code"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-662"
+text = "not an emergency acknowledgment; REPORT TO TECHNICIAN"
+condition = "the acknowledgment step is given a request of another kind (an internal fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-663"
+text = "EMERGENCY_ACK takes the four octal digits of the code, 7700, 7600, 7500 or 7400"
+condition = "EMERGENCY_ACK names a code that is not four octal digits"
+next_action = "the text gives the codes"
+source = "tools/oa-regional-session/src/ca_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/host_faults.rs"
 text = "panic"
@@ -8206,6 +8299,11 @@ why = "the name of a control kind"
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "terrain"
+why = "the name of a control kind"
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "emergency"
 why = "the name of a control kind"
 
 [[label]]

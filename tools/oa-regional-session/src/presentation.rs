@@ -245,7 +245,7 @@ pub(crate) struct Presentation {
     terrain: Vec<surv::MsawListEntry>,
     /// The tracks whose emergency state is not none this frame: the address, the combined state and
     /// the emergency the held code alone states (for the words).
-    emergencies: Vec<(u32, EmergencyState, Emergency)>,
+    emergencies: Vec<(u32, EmergencyState, Emergency, bool)>,
     starts: StartBook,
     /// What sounded in the last frame, from which the aural events of this one are made.
     aural: AuralBook,
@@ -1516,18 +1516,24 @@ fn alerts(
 }
 
 /// The emergency-code alerts, one for each confirmed track whose held Mode 3/A code states an
-/// emergency (7400, 7500, 7600, 7700), in address order (OA-CA-086). The raw picture has no tracker
-/// to hold a code and states none. No feed carries the ADS-B emergency status into the session yet,
-/// so that source states none here (`docs/design/AURAL_ALERTS.md`); [`emergency_rows`] takes it.
+/// emergency (7400, 7500, 7600, 7700) or whose ADS-B emergency status does, in address order
+/// (OA-CA-086). The raw picture has no tracker to hold a code and states none. The status is the
+/// newest the aircraft's transponder sent through an `EmergencyStatus` input event, while it is
+/// recent (`surveillance_adsb_emergency`); the two sources are combined by
+/// `oa_track_core::emergency::combine`.
 fn emergency_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
     if surv::surveillance_raw_drawn(s) {
         return;
     }
     p.emergencies.clear();
     for track in input.tracks {
-        let held = surv::surveillance_held_emergency(s, track.address);
-        if let Some(state) = emergency_alerts::state_of(held, Emergency::None) {
-            p.emergencies.push((track.address, state, held));
+        if let Some((state, held)) =
+            surv::surveillance_emergency_of(s, track.address, input.time_ns)
+        {
+            let acknowledged =
+                surv::surveillance_emergency_acknowledged(s, track.address, state.kind.code());
+            p.emergencies
+                .push((track.address, state, held, acknowledged));
         }
     }
     if p.emergencies.is_empty() {
@@ -1537,16 +1543,20 @@ fn emergency_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<
     emergency_rows(p, names, input.time_ns);
 }
 
-/// The alerts of `p.emergencies`, appended to the frame in address order.
+/// The alerts of `p.emergencies`, appended to the frame in address order. One a controller has
+/// acknowledged is listed acknowledged: its sound stops and the alert and its words stay.
 fn emergency_rows(p: &mut Presentation, names: &surv::CaNames, now: i64) {
     let first = p.frame.alerts.len();
     let mut rows = std::mem::take(&mut p.emergencies);
-    for &(address, state, held) in &rows {
+    for &(address, state, held, acknowledged) in &rows {
         let code = u32::from(state.kind.code());
         let mut a = alert(dif::NET_EMERGENCY_CODE, address, code, 0);
         a.start_ns = p.starts.start(a.net, a.key_a, a.key_b, 0, now);
         a.mark_a = address;
         a.state = emergency_alerts::alert_sources(state);
+        if acknowledged {
+            a.ack = dif::ACK_ACKNOWLEDGED;
+        }
         let mut row = Text::EMPTY;
         let who = surv::ca_identity_label(names, address);
         let words = emergency_alerts::alert_words(state, held);

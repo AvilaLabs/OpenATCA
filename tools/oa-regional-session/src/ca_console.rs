@@ -53,6 +53,9 @@ pub enum ControlWhat {
     TerrainAll,
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
+    /// Acknowledge the emergency alert of the aircraft `addr` for the code `code` (the sound
+    /// only: the alert stays while the code does).
+    Emergency { addr: u32, code: u16 },
 }
 
 /// One control command: who, in which role, why, what.
@@ -87,6 +90,7 @@ impl ControlEntry {
             ControlWhat::Remove { kind, id } => {
                 format!("CA_REMOVE {} {id}", kind_word(kind))
             }
+            ControlWhat::Emergency { .. } => "EMERGENCY_ACK".to_owned(),
         };
         format!("{verb} P{}", self.principal)
     }
@@ -121,6 +125,9 @@ impl ControlEntry {
             }
             ControlWhat::TerrainAll => AlertControlRequest::TerrainAll,
             ControlWhat::Remove { kind, id } => AlertControlRequest::Remove { kind, id },
+            ControlWhat::Emergency { addr, code } => {
+                AlertControlRequest::EmergencyAcknowledge { addr, code }
+            }
         }
     }
 }
@@ -133,6 +140,7 @@ fn kind_word(kind: AlertControlKind) -> &'static str {
         AlertControlKind::Terrain => "terrain",
         AlertControlKind::TerrainAircraft => "terrain-aircraft",
         AlertControlKind::TerrainAll => "terrain-all",
+        AlertControlKind::Emergency => "emergency",
     }
 }
 
@@ -250,9 +258,30 @@ pub(crate) fn check_volume(volume: u32) -> Result<u32, String> {
 pub(crate) const CASE_TEXT: &str =
     "TERRAIN_INHIBIT_AIRCRAFT takes VFR, IFR_CANCELLED or BELOW_MIN_KNOWN";
 
-/// The refusal for a kind of control that is none of the six.
+/// The refusal for a kind of control that is none of the seven.
 pub(crate) const REMOVE_KIND_TEXT: &str =
-    "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all";
+    "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft, terrain-all or emergency";
+
+/// The refusal for an emergency code that is not four octal digits.
+pub(crate) const EMERGENCY_CODE_TEXT: &str =
+    "EMERGENCY_ACK takes the four octal digits of the code, 7700, 7600, 7500 or 7400";
+
+/// An emergency code as typed: four octal digits. Whether it is an emergency code is the table's
+/// check, which the audit records as a refusal.
+fn parse_emergency_code(text: &str) -> Result<u16, String> {
+    if text.len() != 4 {
+        return Err(EMERGENCY_CODE_TEXT.to_owned());
+    }
+    u16::from_str_radix(text, 8).map_err(|_| EMERGENCY_CODE_TEXT.to_owned())
+}
+
+/// The refusal for a code argument over four octal digits, in a request from a display.
+pub(crate) fn check_emergency_code(code: u32) -> Result<u16, String> {
+    u16::try_from(code)
+        .ok()
+        .filter(|c| *c <= 0o7777)
+        .ok_or_else(|| EMERGENCY_CODE_TEXT.to_owned())
+}
 
 fn parse_polygon(text: &str, verb: &str) -> Result<([Vertex; MAX_VERTICES], u8), String> {
     let bad = || format!("{verb} area must be lat,lon points joined by /, at most {MAX_VERTICES}");
@@ -285,6 +314,7 @@ pub fn parse_control(fields: &[&str]) -> Option<Result<ControlEntry, String>> {
         "TERRAIN_INHIBIT_AIRCRAFT" => "TERRAIN_INHIBIT_AIRCRAFT",
         "TERRAIN_INHIBIT_ALL" => "TERRAIN_INHIBIT_ALL",
         "CA_REMOVE" => "CA_REMOVE",
+        "EMERGENCY_ACK" => "EMERGENCY_ACK",
         _ => return None,
     };
     Some(parse_control_fields(verb, rest))
@@ -344,12 +374,18 @@ fn parse_control_fields(verb: &'static str, rest: &[&str]) -> Result<ControlEntr
                 "terrain" => AlertControlKind::Terrain,
                 "terrain-aircraft" => AlertControlKind::TerrainAircraft,
                 "terrain-all" => AlertControlKind::TerrainAll,
+                "emergency" => AlertControlKind::Emergency,
                 _ => return Err(REMOVE_KIND_TEXT.into()),
             };
             let id = id
                 .parse::<u32>()
                 .map_err(|_| "CA_REMOVE requires a control number".to_owned())?;
             (ControlWhat::Remove { kind, id }, words)
+        }
+        ("EMERGENCY_ACK", [addr, code, words @ ..]) => {
+            let addr = parse_address(addr, verb)?;
+            let code = parse_emergency_code(code)?;
+            (ControlWhat::Emergency { addr, code }, words)
         }
         _ => return Err(usage()),
     };
@@ -715,7 +751,7 @@ mod tests {
         );
         assert_eq!(
             err("CA_REMOVE 1 operate Area 1 R"),
-            "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all"
+            "CA_REMOVE takes pair, group, area, terrain, terrain-aircraft, terrain-all or emergency"
         );
         assert_eq!(
             err("CA_REMOVE 1 operate pair 1"),
@@ -725,5 +761,40 @@ mod tests {
             err("CA_REMOVE 1 operate pair"),
             "CA_REMOVE is malformed; see the control grammar"
         );
+    }
+
+    // REQ: OA-CA-086
+    #[test]
+    fn an_emergency_acknowledgment_names_the_aircraft_and_the_four_digit_code() {
+        let entry = parse("EMERGENCY_ACK 51 operate AC0001 7700 SEEN").unwrap();
+        assert_eq!(
+            entry.request(),
+            AlertControlRequest::EmergencyAcknowledge {
+                addr: 0xac0001,
+                code: 0o7700
+            }
+        );
+        assert_eq!(entry.label(), "EMERGENCY_ACK P51");
+        assert_eq!(
+            parse("CA_REMOVE 1 operate emergency 3 R")
+                .unwrap()
+                .request(),
+            AlertControlRequest::Remove {
+                kind: AlertControlKind::Emergency,
+                id: 3
+            }
+        );
+        for bad in ["770", "77000", "7800", "77a0", "-700"] {
+            assert_eq!(
+                err(&format!("EMERGENCY_ACK 1 operate AC0001 {bad} R")),
+                EMERGENCY_CODE_TEXT,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            err("EMERGENCY_ACK 1 operate AC0001 7700"),
+            "EMERGENCY_ACK requires a reason of 1 to 32 characters"
+        );
+        assert!(err("EMERGENCY_ACK 1 operate AC0001").contains("malformed"));
     }
 }

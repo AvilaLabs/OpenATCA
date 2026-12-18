@@ -732,6 +732,11 @@
       "requirement_id": "OA-REG-113",
       "file": "tools/oa-regional-session/tests/os_faults.rs",
       "test_name": "a_seam_injected_full_file_system_stops_the_log_names_enospc_and_keeps_the_picture"
+    },
+    {
+      "requirement_id": "OA-REG-077",
+      "file": "tools/oa-regional-session/src/input_log_tests.rs",
+      "test_name": "an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain"
     }
   ],
   "proof_refs": []

@@ -3414,6 +3414,9 @@ fn serialize_recorded_event_row(
         (SourceKind::Surveillance, EventKind::Position { .. }) => ("SURVEILLANCE", "POS"),
         (SourceKind::Surveillance, EventKind::Ground) => ("SURVEILLANCE", "GROUND"),
         (SourceKind::Surveillance, EventKind::GroundUnknown) => ("SURVEILLANCE", "GROUND_UNKNOWN"),
+        (SourceKind::Surveillance, EventKind::EmergencyStatus { .. }) => {
+            ("SURVEILLANCE", "EMERGENCY")
+        }
         (SourceKind::Flight, EventKind::Flight(_)) => ("FLIGHT", "FLIGHT"),
         (SourceKind::Route, EventKind::FiledRoute { .. }) => ("ROUTE", "FILED_ROUTE"),
         (SourceKind::Surveillance, EventKind::FeedState { .. }) => ("SURVEILLANCE", "FEED"),
@@ -3524,6 +3527,25 @@ fn write_owner_parts(
     ))
 }
 
+/// The status column of an ADS-B emergency status row: one surveillance event with an address, no
+/// flight identity and a state of 0 to 7.
+fn append_emergency_payload(
+    out: &mut String,
+    event: &NormalizedEvent,
+    status: u8,
+) -> Result<(), AdapterError> {
+    use core::fmt::Write;
+    if event.source != SourceKind::Surveillance
+        || event.identity.flight_gufi != 0
+        || event.identity.aircraft_address == 0
+        || event.identity.aircraft_address > oa_track::MAX_AIRCRAFT_ADDRESS
+        || status > crate::input::MAX_EMERGENCY_STATUS
+    {
+        return Err(AdapterError::InvalidField);
+    }
+    write!(out, "\t{status}").map_err(|_| AdapterError::CountOverflow)
+}
+
 fn append_recorded_event_payload(
     out: &mut String,
     event: &NormalizedEvent,
@@ -3547,6 +3569,7 @@ fn append_recorded_event_payload(
                 return Err(AdapterError::InvalidField);
             }
         }
+        EventKind::EmergencyStatus { status } => append_emergency_payload(out, event, status)?,
         EventKind::FeedState { available, reason }
             if matches!(event.source, SourceKind::Surveillance | SourceKind::Flight)
                 && event.identity.flight_gufi == 0

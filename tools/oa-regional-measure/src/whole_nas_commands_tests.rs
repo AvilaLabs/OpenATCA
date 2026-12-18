@@ -17,6 +17,7 @@ fn events_at(second: u32) -> Vec<NormalizedEvent> {
 }
 
 fn run(commands: Option<CommandConfig>) -> WholeNasRun {
+    let _alone = crate::whole_nas_step_io_tests::one_paced_run();
     let config = WholeNasConfig {
         pace: true,
         safety_digest: true,

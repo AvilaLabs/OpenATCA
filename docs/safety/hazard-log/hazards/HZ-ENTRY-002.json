@@ -42,6 +42,11 @@
       "requirement_id": "OA-REG-108",
       "file": "tools/oa-regional-session/src/track_control_tests.rs",
       "test_name": "a_track_command_is_written_to_the_input_log_and_read_back_whole"
+    },
+    {
+      "requirement_id": "OA-DIF-012",
+      "file": "tools/oa-regional-session/src/entry_request_tests.rs",
+      "test_name": "an_emergency_code_of_other_than_four_octal_digits_is_refused_alike_typed_and_as_a_request"
     }
   ],
   "proof_refs": []

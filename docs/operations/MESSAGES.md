@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-659 texts, 599 of them failures or refusals: 180 already named a next action, 376 changed to name one (218 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
+666 texts, 605 of them failures or refusals: 184 already named a next action, 378 changed to name one (220 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -476,7 +476,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-463 | `the group has a zero or repeated track, or the same group is already suppressed; check the tracks` | a group names a zero or repeated track, or is already suppressed | check the tracks | `tools/oa-regional-session/src/alert_control.rs` |
 | MSG-464 | `the pair is invalid, or the same alert is already suppressed; check the two ids` | a pair names an invalid track, or the alert is already suppressed | check the two ids | `tools/oa-regional-session/src/alert_control.rs` |
 | MSG-465 | `CA_GROUP takes at most {GROUP_TRACK_CAP} tracks` | CA_GROUP names too many tracks | the text gives the limit | `tools/oa-regional-session/src/ca_console.rs` |
-| MSG-466 | `CA_REMOVE takes pair, group, area, terrain, terrain-aircraft or terrain-all` | CA_REMOVE names another kind | the text gives the kinds | `tools/oa-regional-session/src/ca_console.rs` |
+| MSG-466 | `CA_REMOVE takes pair, group, area, terrain, terrain-aircraft, terrain-all or emergency` | CA_REMOVE names another kind | the text gives the kinds | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-467 | `role must be monitor, operate or configure` | the role is another word | the text gives the roles | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-468 | `{verb} requires a positive whole number of seconds` | the seconds are not a positive whole number | the text gives the form | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-469 | `FIX is one to eight capital letters or digits` | a fix name has the wrong form | the text gives the form | `tools/oa-regional-session/src/hold_console.rs` |
@@ -597,6 +597,13 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-604 | `the position must be unit 1 or 2` | the entry names a position that is neither unit 1 nor unit 2 | the text says what to enter | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-605 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-606 | `audit principal and timestamp must be positive; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
+| MSG-657 | `LLNK?` | a target is reported with the unmanned aircraft lost link code, 7400, and another code at the same time | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
+| MSG-658 | `the code is not an emergency code; give 7700, 7600, 7500 or 7400` | an acknowledgment of an emergency alert names a code that is not one of the four emergency codes | the text says which codes to give | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-659 | `the emergency acknowledgment table is full; REPORT TO TECHNICIAN` | the table of emergency acknowledgments holds its largest number of rows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-660 | `that aircraft's emergency alert is already acknowledged; remove it first` | an acknowledgment names an aircraft and code that already has one | the text says to remove the acknowledgment first | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-661 | `no emergency alert for that aircraft and code; check the aircraft and the code` | an acknowledgment names an aircraft and code with no emergency alert in the last frame | the text says to check the aircraft and the code | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-662 | `not an emergency acknowledgment; REPORT TO TECHNICIAN` | the acknowledgment step is given a request of another kind (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/alert_control.rs` |
+| MSG-663 | `EMERGENCY_ACK takes the four octal digits of the code, 7700, 7600, 7500 or 7400` | EMERGENCY_ACK names a code that is not four octal digits | the text gives the codes | `tools/oa-regional-session/src/ca_console.rs` |
 | MSG-566 | `TRACKING FAILED - RAW POSITIONS ONLY` | the tracker has failed and the scope shows the newest report of each aircraft as a bare symbol (the raw picture) | none stated in the text: the raw picture is the state, and the status after it gives the age of the newest report (held: the cause is a tracker failure and no facility procedure for working from raw positions is known to us, so the text does not yet send the controller anywhere) | `crates/oa-reference-display/src/setup.rs` |
 | MSG-567 | `NEWEST REPORT {}.{} S OLD` | the raw picture is shown: seconds since the newest position report, to a tenth | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
 | MSG-568 | `NO POSITION REPORT RECEIVED` | the raw picture is shown and no position report has been received | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |

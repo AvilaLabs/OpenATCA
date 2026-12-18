@@ -264,6 +264,86 @@
       "requirement_id": "OA-DSP-180",
       "file": "crates/oa-reference-display/tests/report.rs",
       "test_name": "an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-DSP-180",
+      "file": "crates/oa-display/tests/traffic.rs",
+      "test_name": "an_emergency_stated_beyond_the_own_code_draws_its_word_and_leaves_the_mode_a_line"
+    },
+    {
+      "requirement_id": "OA-DSP-180",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "an_emergency_the_adsb_status_states_is_shown_beside_a_target_with_any_code"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/emergency_alerts.rs",
+      "test_name": "the_alert_of_a_code_and_a_status_names_what_stands_and_who_states_it"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/input_log_tests.rs",
+      "test_name": "an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "an_adsb_emergency_status_event_makes_the_alert_and_lapses_when_it_is_not_renewed"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "an_adsb_emergency_status_event_makes_the_alert_and_lapses_when_it_is_not_renewed"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "an_acknowledgment_of_an_emergency_alert_silences_its_sound_only_and_ends_with_the_alert"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_adsb_status_of_an_address_states_its_emergency_until_the_hold_lapses"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "a_status_that_names_no_address_or_comes_from_no_surveillance_source_is_refused_and_the_table_is_bounded"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-safety/tests/emergency_ack.rs",
+      "test_name": "an_acknowledgment_is_made_once_for_an_aircraft_and_a_refusal_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-safety/tests/emergency_ack.rs",
+      "test_name": "the_table_is_bounded_and_a_removal_ends_the_named_acknowledgment"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-safety/tests/emergency_ack.rs",
+      "test_name": "an_acknowledgment_ends_when_its_alert_is_gone_and_not_before"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-safety/tests/emergency_ack.rs",
+      "test_name": "an_emergency_acknowledgments_events_are_never_a_conflict_alerts"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_removed_emergency_acknowledgment_is_not_reported_as_the_end_of_another_control"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_display_entry_acknowledges_an_emergency_alert_and_the_sound_stops"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/ca_console.rs",
+      "test_name": "an_emergency_acknowledgment_names_the_aircraft_and_the_four_digit_code"
     }
   ],
   "proof_refs": []

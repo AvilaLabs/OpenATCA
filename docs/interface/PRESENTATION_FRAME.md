@@ -157,7 +157,7 @@ engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not co
 | 5 | 4 | key_b | second aircraft, runway or area index, by net; 0 when none |
 | 9 | 8 | start_ns | i64; the start of the alert (below) |
 | 17 | 1 | grade | 0 net without grades; else 1 advisory, 2 caution, 3 warning |
-| 18 | 1 | ack | 0 not acknowledged, 1 acknowledged, 2 suppressed (still open, still listed) |
+| 18 | 1 | ack | 0 not acknowledged, 1 acknowledged, 2 suppressed (still open, still listed). An emergency code alert a controller has acknowledged (entry kind 56, `ENTRY_REQUEST.md`) is listed as 1 for as long as it stands, with its words and its start unchanged |
 | 19 | 1 | flags | bit 0 required: every alert but a conflict probe result, which is a planning aid (`PRESENTATION_REPORT.md`, section 3) |
 | 20 | 2 | rank | place among the alerts of the same net, 0 first |
 | 22 | 4 | mark_a | the aircraft the alert marks on the scope; 0 for none |
@@ -208,7 +208,7 @@ row it draws; terrain carries the terrain list row of the scope, in the engine's
 place on the map; the emergency code net carries the aircraft's callsign (or address) and the engine's
 words for the emergency (`EMERGENCY 7700`, `RADIO FAILURE 7600`, `HIJACK 7500`, `UAS LOST LINK 7400`, or the
 `... ADS-B` words when only the ADS-B status states it, `docs/design/AURAL_ALERTS.md`), `key_b` being the
-emergency's Mode 3/A code; the final monitor and special use airspace nets carry the text stated
+emergency's Mode 3/A code. A display that has the controller acknowledge one sends entry kind 56 with the aircraft and that code: the next frame lists the alert acknowledged and its sound stops, reason acknowledged (stop reason 1); a new code on the aircraft is a new alert and sounds again; the final monitor and special use airspace nets carry the text stated
 above. Other alerts carry an empty text. These rows state aircraft identities and so are not
 messages of the table (msg 0).
 

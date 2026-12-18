@@ -309,6 +309,10 @@ fn control_parts(entry: &ControlEntry) -> (u16, Vec<Arg>) {
                 args.extend([Arg::U8(kind_tag(kind)), Arg::U32(id)]);
                 k::CA_REMOVE
             }
+            ControlWhat::Emergency { addr, code } => {
+                args.extend([Arg::U32(addr), Arg::U32(u32::from(code))]);
+                k::EMERGENCY_ACK
+            }
         };
     (kind, args)
 }
@@ -323,6 +327,7 @@ const fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::Terrain => 3,
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
+        AlertControlKind::Emergency => 6,
     }
 }
 
@@ -334,6 +339,7 @@ fn kind_from_tag(tag: u8) -> Option<AlertControlKind> {
         3 => AlertControlKind::Terrain,
         4 => AlertControlKind::TerrainAircraft,
         5 => AlertControlKind::TerrainAll,
+        6 => AlertControlKind::Emergency,
         _ => return None,
     })
 }
@@ -626,7 +632,7 @@ pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
                 .map_err(|_| "CA_SUPPRESS requires a positive full address".to_owned())?,
         ),
         k::CA_RESTORE => Action::CaRestore(a.u32()?),
-        k::CA_GROUP..=k::CA_REMOVE => Action::CaControl(control_entry(kind, &mut a)?),
+        k::CA_GROUP..=k::EMERGENCY_ACK => Action::CaControl(control_entry(kind, &mut a)?),
         _ => return console_action(kind, &mut a),
     })
 }
@@ -867,6 +873,7 @@ fn control_entry(kind: u16, a: &mut Args<'_>) -> Result<ControlEntry, String> {
         k::TERRAIN_VOLUME => "TERRAIN_INHIBIT",
         k::TERRAIN_AIRCRAFT => "TERRAIN_INHIBIT_AIRCRAFT",
         k::TERRAIN_ALL => "TERRAIN_INHIBIT_ALL",
+        k::EMERGENCY_ACK => "EMERGENCY_ACK",
         _ => "CA_REMOVE",
     };
     let principal = a.u64()?;
@@ -924,6 +931,10 @@ fn control_entry(kind: u16, a: &mut Args<'_>) -> Result<ControlEntry, String> {
                 .ok_or_else(|| crate::ca_console::CASE_TEXT.to_owned())?,
         },
         k::TERRAIN_ALL => ControlWhat::TerrainAll,
+        k::EMERGENCY_ACK => ControlWhat::Emergency {
+            addr: address(a.u32()?, verb)?,
+            code: crate::ca_console::check_emergency_code(a.u32()?)?,
+        },
         _ => ControlWhat::Remove {
             kind: kind_from_tag(a.u8()?)
                 .ok_or_else(|| crate::ca_console::REMOVE_KIND_TEXT.to_owned())?,

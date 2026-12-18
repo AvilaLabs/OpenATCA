@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_emergency_adsb
+exercises: emergencies the ADS-B status states, with the code of the same aircraft and without it: one aircraft states 7700 by its status alone, one states 7600 by both, one squawks 7600 and its status states 7500 (the higher stands, so the alert is the 7500's, sources both); then the first status ends (its alert closes), the third aircraft's status ends (its 7500 alert closes and a 7600 alert of the code alone starts, so it sounds again), the second aircraft stops squawking but its status goes on (the same alert goes on, its sources now the status alone) and last none states one
+frame: aural_emergency_adsb_1.hex
+frame: aural_emergency_adsb_2.hex
+frame: aural_emergency_adsb_3.hex
+frame: aural_emergency_adsb_4.hex
+frame: aural_emergency_adsb_5.hex

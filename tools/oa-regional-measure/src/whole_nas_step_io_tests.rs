@@ -20,6 +20,20 @@ const STALL: Duration = Duration::from_secs(2);
 const MARGIN_LIMIT_MS: f64 = 500.0;
 const SECONDS: u32 = 12;
 
+/// The paced runs time the machine, and these tests assert on how much of each second a step used:
+/// a run is held to half its second by margin. Run together (a test thread each, all heavy) they
+/// starve one another of the cores, and a step's own time then reads as a late one. One paced run
+/// at a time, so no run times another; the load of other processes is not ours to remove, and
+/// the stall's own effect (two seconds on the step thread) is far over what it leaves.
+pub(crate) static PACED_RUNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds the paced-run lock; a test that failed while holding it does not stop the others.
+pub(crate) fn one_paced_run() -> std::sync::MutexGuard<'static, ()> {
+    PACED_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn events_at(second: u32) -> Vec<NormalizedEvent> {
     let spec = LoadSpec {
         seed: 7,
@@ -88,6 +102,7 @@ fn least_margin(dir: &Path) -> f64 {
 /// Runs with the operation `label` stalled once, after the `skip` runs of it that setup makes.
 /// The stall must run off the step thread, which is this one, and leave every update its margin.
 fn assert_not_late(name: &str, label: &'static str, skip: u32) {
+    let _alone = one_paced_run();
     let dir = scratch(name);
     arm_stall_after(&dir, label, skip, STALL);
     run_whole_nas_events(&config(&dir, true), feed).unwrap();
@@ -267,6 +282,7 @@ fn a_stalled_input_log_write_does_not_delay_a_step() {
 // REQ: OA-REG-097
 #[test]
 fn a_missed_deadline_line_is_written_off_the_step_thread() {
+    let _alone = one_paced_run();
     let dir = scratch("missed");
     arm_stall_after(&dir, "stderr-missed", 0, STALL);
     run_whole_nas_events(

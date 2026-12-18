@@ -912,7 +912,7 @@ fn a_loss_in_the_safety_record_is_a_banner_line_and_marks_the_net() {
         time_ns: 0,
         id: 0,
         kind: EventKind::Created,
-        net: NetId::Msaw,
+        subject: Subject::Net(NetId::Msaw),
         by: [0; AUTHOR_BYTES],
     }; 1];
     let mut r2 = r;

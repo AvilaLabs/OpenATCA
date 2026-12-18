@@ -17,7 +17,7 @@ use oa_safety::inhibit::{
     events_take, inhibit_config_none, inhibit_create, inhibit_expire, inhibit_remove,
     inhibit_suppress, inhibits_new, inhibits_refused_full, inhibits_refused_invalid,
     inhibits_slice, suppressed_log, suppressed_overflow, Event, EventKind, InhibitConfig,
-    InhibitError, InhibitRequest, AUTHOR_BYTES, INHIBIT_CAP, SUPPRESSED_CAP,
+    InhibitError, InhibitRequest, Subject, AUTHOR_BYTES, INHIBIT_CAP, SUPPRESSED_CAP,
 };
 use oa_safety::net::{
     net_status, state_backdated_applied, state_future_rejected, state_report, state_table_new,
@@ -128,7 +128,7 @@ pub(super) fn safety_window(inject: bool) -> Result<SafetyEvidence, &'static str
         time_ns: 0,
         id: 0,
         kind: EventKind::Created,
-        net: NetId::ConflictAlert,
+        subject: Subject::Net(NetId::ConflictAlert),
         by: [0; AUTHOR_BYTES],
     }; 8];
 

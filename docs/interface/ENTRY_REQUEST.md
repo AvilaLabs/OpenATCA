@@ -109,7 +109,8 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 52 | terrain volume inhibit | control entry, volume u32 (over 0) |
 | 53 | terrain aircraft inhibit | control entry, addr, case u8 (1 VFR, 2 IFR cancelled, 3 below minimum known) |
 | 54 | terrain function inhibit | control entry |
-| 55 | remove a control | control entry, kind u8 (0 pair, 1 group, 2 area, 3 terrain, 4 terrain aircraft, 5 terrain all), id u32 |
+| 55 | remove a control | control entry, kind u8 (0 pair, 1 group, 2 area, 3 terrain, 4 terrain aircraft, 5 terrain all, 6 emergency acknowledgment), id u32 |
+| 56 | acknowledge an emergency alert | control entry, addr u32 (the aircraft), code u32 (the emergency's Mode 3/A code, four octal digits: 0o7700, 0o7600, 0o7500 or 0o7400) |
 | 60 | sectors list | none |
 | 61 | sectors move | position name, then 1 to 128 sector names |
 | 62 | sectors undo | none |

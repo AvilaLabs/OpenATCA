@@ -1451,7 +1451,12 @@ fn a_conflict_that_includes_an_emergency_code_still_shows_its_word_with_a_questi
     // target carries the emergency code among the conflicting ones in `ident`. The word is the
     // emergency word plus `?`, in the alert colour, and counts in emergency_tracks. A conflict of
     // ordinary codes (ident NO_IDENT) shows no word and does not count.
-    for (code, word) in [(0o7500, "HIJK?"), (0o7600, "RDOF?"), (0o7700, "EMRG?")] {
+    for (code, word) in [
+        (0o7500, "HIJK?"),
+        (0o7600, "RDOF?"),
+        (0o7700, "EMRG?"),
+        (0o7400, "LLNK?"),
+    ] {
         let mut t = plain(ORD.0, ORD.1);
         t.ident = code;
         t.ident_state = IDENT_CONFLICT;
@@ -4404,4 +4409,97 @@ fn block_row_overlaps_needs_intersecting_rows_not_overlapping_hulls() {
     let mut l2 = l.clone();
     l2.texts.y[2] = 14 * 16;
     assert_eq!(block_row_overlaps(&l2, &spans), 1);
+}
+
+fn draw_stated(
+    t: &Target,
+    stated: &[BlockEmergency],
+) -> Result<(DisplayList, TrafficStats), String> {
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, t).unwrap();
+    let mut l = list_new(traffic_caps(1, &PLAIN).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    let marks = BlockMarks {
+        emergencies: stated,
+        ..BlockMarks::default()
+    };
+    let st = build_traffic_marked(
+        &mut l,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &PLAIN,
+        &mut spans,
+        &marks,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok((l, st))
+}
+
+// Derivation: an emergency the engine states beyond the aircraft's own code (an ADS-B status) is
+// drawn as the word of its code in the alert colour and counts as an emergency track; it replaces
+// the word of the own code (the stated one stands), leaves the Mode A line saying what the
+// aircraft squawks, and changes nothing for another aircraft. A list that is not address-sorted,
+// or names a code with no word, is refused.
+// REQ: OA-DSP-180
+#[test]
+fn an_emergency_stated_beyond_the_own_code_draws_its_word_and_leaves_the_mode_a_line() {
+    let own = |code: u16| {
+        let mut t = plain(ORD.0, ORD.1);
+        t.ident = code;
+        t.ident_age_s = 4;
+        t.ident_state = IDENT_OBSERVED;
+        t
+    };
+    let stated = |code| {
+        [BlockEmergency {
+            address: 0xA1B2C3,
+            code,
+        }]
+    };
+    for (code, word) in [(0o7700, "EMRG"), (0o7600, "RDOF"), (0o7500, "HIJK")] {
+        // No code of its own states one.
+        for t in [plain(ORD.0, ORD.1), own(0o1200)] {
+            let (l, st) = draw_stated(&t, &stated(code)).unwrap();
+            let rows = emergency_rows(&l);
+            assert_eq!(rows.len(), 1, "{word}");
+            assert_eq!((rows[0].0.as_str(), rows[0].2), (word, pal::ALERT));
+            assert_eq!(st.emergency_tracks, 1);
+            let texts = texts_of(&l);
+            assert_eq!(
+                texts.iter().any(|(s, _, _)| s == "MODE A 1200 AGE 4s"),
+                t.ident == 0o1200,
+                "{word}: the line says what is squawked"
+            );
+        }
+    }
+    // The stated one stands over a lower code of its own, and the same word is drawn once.
+    let (l, st) = draw_stated(&own(0o7600), &stated(0o7500)).unwrap();
+    let rows = emergency_rows(&l);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "HIJK");
+    assert_eq!(st.emergency_tracks, 1);
+    let (l, _) = draw_stated(&own(0o7500), &stated(0o7500)).unwrap();
+    assert_eq!(emergency_rows(&l).len(), 1);
+    // Another aircraft's entry changes nothing here.
+    let other = [BlockEmergency {
+        address: 0x000001,
+        code: 0o7700,
+    }];
+    let (l, st) = draw_stated(&plain(ORD.0, ORD.1), &other).unwrap();
+    assert!(emergency_rows(&l).is_empty());
+    assert_eq!(st.emergency_tracks, 0);
+    // Refused: no emergency word for the code, and the list out of order or with a repeat.
+    assert!(draw_stated(&plain(ORD.0, ORD.1), &stated(0o1200)).is_err());
+    let twice = [
+        BlockEmergency {
+            address: 5,
+            code: 0o7700,
+        },
+        BlockEmergency {
+            address: 5,
+            code: 0o7600,
+        },
+    ];
+    assert!(draw_stated(&plain(ORD.0, ORD.1), &twice).is_err());
 }

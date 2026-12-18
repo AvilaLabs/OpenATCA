@@ -1,0 +1,9 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_emergency_acknowledged
+exercises: the controller acknowledges one of two emergency alerts at the display, which sends the request (kind 56) and shows it accepted: the alert stays listed as acknowledged with its words, its sound stops once, reason acknowledged, and it says nothing after, while the other aircraft's alert goes on sounding; the acknowledged aircraft then squawks another emergency code, which is a new alert that sounds from its first frame, and the last frame has no code and stops both
+frame: aural_emergency_acknowledged_1.hex
+enter: seq=9 kind=56 position=1 principal=ALICE args=u64:51,u8:2,text:SEEN,u32:12307848,u32:4032
+frame: aural_emergency_acknowledged_2.hex answers-entry
+frame: aural_emergency_acknowledged_3.hex
+frame: aural_emergency_acknowledged_4.hex
+frame: aural_emergency_acknowledged_5.hex

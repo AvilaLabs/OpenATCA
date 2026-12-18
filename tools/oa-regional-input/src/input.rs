@@ -396,7 +396,18 @@ pub enum EventKind {
         available: bool,
         reason: u8,
     },
+    /// The ADS-B emergency or priority status an aircraft's transponder broadcasts (the 3-bit
+    /// state of a type code 28 message, `oa_adsb::emergency`), from a surveillance source. It
+    /// carries no position and touches no filter: the session keeps it for the alert of the
+    /// aircraft's emergency (OA-TRK-460). 0 is no emergency and 1 to 7 are the states the
+    /// message defines; a value above 7 is refused.
+    EmergencyStatus {
+        status: u8,
+    },
 }
+
+/// The largest ADS-B emergency status (the state is three bits).
+pub const MAX_EMERGENCY_STATUS: u8 = 7;
 
 impl EventKind {
     /// Where the text of a filed route, or the fix of an active cursor, sits; none for any other
@@ -936,6 +947,14 @@ fn parse_event_kind(
         }
         "GROUND" if parts.len() == 9 => EventKind::Ground,
         "GROUND_UNKNOWN" if parts.len() == 9 => EventKind::GroundUnknown,
+        "EMERGENCY" if parts.len() == 10 => {
+            let status = u8::try_from(parse_u64(part(parts, 9)?)?)
+                .map_err(|_| InputError::InvalidOperation)?;
+            if status > MAX_EMERGENCY_STATUS {
+                return Err(InputError::InvalidOperation);
+            }
+            EventKind::EmergencyStatus { status }
+        }
         "FLIGHT" => parse_flight(parts)?,
         "COMMAND" if parts.len() == 14 || parts.len() == 15 => {
             use oa_display::interaction::Intent;
@@ -1194,15 +1213,20 @@ pub fn parse_event_line_counted_into(
     let centre = alphanumeric_field::<4>(centre_text)?;
     // ADS-B carries an aircraft address, not a GUFI. Preserve explicit absence instead of
     // requiring a normalizer to manufacture a flight identity for raw surveillance.
-    if flight_gufi == 0 && !matches!(kind_name, "POS" | "GROUND" | "GROUND_UNKNOWN" | "FEED") {
+    if flight_gufi == 0
+        && !matches!(
+            kind_name,
+            "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" | "FEED"
+        )
+    {
         return Err(InputError::EmptyIdentity);
     }
-    if matches!(kind_name, "GROUND" | "GROUND_UNKNOWN") && flight_gufi != 0 {
+    if matches!(kind_name, "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY") && flight_gufi != 0 {
         return Err(InputError::EmptyIdentity);
     }
     let address_required = matches!(
         kind_name,
-        "POS" | "GROUND" | "GROUND_UNKNOWN" | "COMMAND" | "ROUTE" | "CURSOR"
+        "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" | "COMMAND" | "ROUTE" | "CURSOR"
     ) || (kind_name == "FLIGHT" && part(parts, 9)? == "ADDRESS");
     if aircraft_address == 0 && address_required {
         return Err(InputError::EmptyIdentity);
@@ -1220,7 +1244,7 @@ pub fn parse_event_line_counted_into(
         return Err(InputError::SourceAfterReceipt);
     }
     let expected_source = match kind_name {
-        "POS" | "GROUND" | "GROUND_UNKNOWN" => Some(SourceKind::Surveillance),
+        "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" => Some(SourceKind::Surveillance),
         "FLIGHT" | "COMMAND" => Some(SourceKind::Flight),
         "ROUTE" | "FILED_ROUTE" | "CURSOR" => Some(SourceKind::Route),
         _ => None,
@@ -1860,6 +1884,47 @@ mod tests {
         assert!(parse_event_line(&associated).is_err());
         let wrong_source = line.replacen("SURVEILLANCE", "FLIGHT", 1);
         assert!(parse_event_line(&wrong_source).is_err());
+    }
+
+    // Derivation: an emergency status row is a surveillance row with no flight identity, an
+    // address and the 3-bit state as its last column; it writes back the same row, and a state
+    // above 7, a missing or non-numeric state, a flight identity, no address and another source
+    // are each refused.
+    // REQ: OA-ADSB-179
+    #[test]
+    fn an_emergency_status_row_round_trips_and_a_malformed_one_is_refused() {
+        let line = "v1\t2000000000\t1000000000\t9\tSURVEILLANCE\t00000000000000000000000000000000\tABCDEF\tZAU\tEMERGENCY\t5";
+        let event = parse_event_line(line).unwrap();
+        assert_eq!(event.identity.flight_gufi, 0);
+        assert_eq!(event.identity.aircraft_address, 0xabcdef);
+        assert_eq!(
+            event.kind,
+            crate::input::EventKind::EmergencyStatus { status: 5 }
+        );
+        let serialized = serialize_recorded_events(&[event]).unwrap();
+        let row = serialized.lines().nth(1).unwrap();
+        assert!(row.ends_with("\tEMERGENCY\t5"));
+        assert_eq!(parse_event_line(row).unwrap(), event);
+        for status in 0..=7 {
+            let row = line.replace("EMERGENCY\t5", &format!("EMERGENCY\t{status}"));
+            assert!(parse_event_line(&row).is_ok(), "{status}");
+        }
+        for bad in [
+            line.replace("EMERGENCY\t5", "EMERGENCY\t8"),
+            line.replace("EMERGENCY\t5", "EMERGENCY\t-1"),
+            line.replace("EMERGENCY\t5", "EMERGENCY\tX"),
+            line.replace("EMERGENCY\t5", "EMERGENCY"),
+            line.replace("EMERGENCY\t5", "EMERGENCY\t5\t5"),
+            line.replace(
+                "00000000000000000000000000000000",
+                "00000000000000000000000000000001",
+            ),
+            line.replace("ABCDEF", "000000"),
+            line.replacen("SURVEILLANCE", "FLIGHT", 1),
+            line.replace("ABCDEF", "2000000"),
+        ] {
+            assert!(parse_event_line(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

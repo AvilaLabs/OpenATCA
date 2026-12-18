@@ -483,6 +483,7 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
                     AlertControlKind::Terrain => "terrain",
                     AlertControlKind::TerrainAircraft => "terrain-aircraft",
                     AlertControlKind::TerrainAll => "terrain-all",
+                    AlertControlKind::Emergency => "emergency",
                 },
                 made.id
             )
@@ -2411,4 +2412,352 @@ fn the_position_that_owns_either_flight_may_suppress_and_no_other() {
     assert!(!held(0, CONTROLLED, INTRUDER));
     assert!(!held(3, CONTROLLED, INTRUDER));
     assert!(!held(1, INTRUDER, 0x00ac_0099));
+}
+
+/// One second's reports of the six aircraft, `squawks` giving the code of each aircraft that
+/// squawks one (by index), and `statuses` the ADS-B emergency status events sent with them.
+fn step_emergency(
+    runtime: &mut RegionalRuntime,
+    second: i64,
+    squawks: &[(u32, u16)],
+    statuses: &[(u32, u8)],
+) -> RegionalFrame {
+    let mut events: Vec<NormalizedEvent> = TRACKS
+        .iter()
+        .map(|k| {
+            let mut e = report(
+                runtime,
+                second * S,
+                *k,
+                u64::try_from(second).unwrap() * 100 + u64::from(*k),
+            );
+            if let EventKind::Position { squawk, .. } = &mut e.kind {
+                *squawk = squawks.iter().find(|(a, _)| a == k).map(|(_, c)| *c);
+            }
+            e
+        })
+        .collect();
+    for (n, (k, status)) in statuses.iter().enumerate() {
+        let mut e = report(
+            runtime,
+            second * S,
+            *k,
+            u64::try_from(second).unwrap() * 100 + 50 + n as u64,
+        );
+        e.kind = EventKind::EmergencyStatus { status: *status };
+        e.identity.flight_gufi = 0;
+        events.push(e);
+    }
+    regional_step(
+        runtime,
+        &ReceiptBatch {
+            route_text: Default::default(),
+            receipt_ns: second * S,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+    .expect("frame")
+}
+
+/// The emergency alerts of the runtime's last presentation frame: (aircraft, code, sources, ack).
+fn emergency_alerts_of(runtime: &RegionalRuntime) -> Vec<(u32, u32, u8, u8)> {
+    runtime
+        .presentation_frame()
+        .expect("a presentation frame")
+        .alerts
+        .iter()
+        .filter(|a| a.net == oa_display_interface::NET_EMERGENCY_CODE)
+        .map(|a| (a.key_a, a.key_b, a.state, a.ack))
+        .collect()
+}
+
+/// The emergency sounds of the last frame: (kind, phase, stop reason), in the frame's order.
+fn emergency_sounds_of(runtime: &RegionalRuntime) -> Vec<(u8, u8, u8)> {
+    runtime
+        .presentation_frame()
+        .expect("a presentation frame")
+        .aural
+        .iter()
+        .filter(|e| e.kind == oa_display_interface::AURAL_EMERGENCY_CODE)
+        .map(|e| (e.kind, e.phase, e.stop_reason))
+        .collect()
+}
+
+// Derivation: an ADS-B emergency status event reaches the session as its own input event and makes
+// the aircraft's alert by itself (sources: the status), joins the code when both state one (the
+// higher stands, sources both), lapses when no message renews it, and a status that states none
+// (none, lifeguard, minimum fuel) makes no alert. Aircraft 0x00AC0000 is the one with a status.
+// REQ: OA-TRK-460, OA-CA-086
+#[test]
+fn an_adsb_emergency_status_event_makes_the_alert_and_lapses_when_it_is_not_renewed() {
+    use oa_display_interface::{EMERGENCY_SOURCE_ADSB as ADSB, EMERGENCY_SOURCE_CODE as CODE};
+    let mut f = fixture();
+    let a = 0x00ac_0000;
+    // Seconds 1 to 5, no status yet: no alert. Then a general emergency status each second.
+    for second in 1..=3 {
+        step_emergency(&mut f.runtime, second, &[], &[]);
+    }
+    assert!(emergency_alerts_of(&f.runtime).is_empty());
+    for second in 4..=5 {
+        step_emergency(&mut f.runtime, second, &[], &[(0, 1)]);
+    }
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7700, ADSB, 0)]);
+    assert_eq!(
+        emergency_sounds_of(&f.runtime),
+        [(4, oa_display_interface::AURAL_CONTINUING, 0)]
+    );
+    // A code of the lower radio failure joins it: the status still stands and both state one.
+    step_emergency(&mut f.runtime, 6, &[(0, 0o7600)], &[(0, 1)]);
+    assert_eq!(
+        emergency_alerts_of(&f.runtime),
+        [(a, 0o7700, CODE | ADSB, 0)]
+    );
+    // A hijack status over the 7600 code: the status stands, both state one.
+    step_emergency(&mut f.runtime, 7, &[(0, 0o7600)], &[(0, 5)]);
+    assert_eq!(
+        emergency_alerts_of(&f.runtime),
+        [(a, 0o7500, CODE | ADSB, 0)]
+    );
+    // A status that states none ends the status; the code alone states the radio failure.
+    step_emergency(&mut f.runtime, 8, &[(0, 0o7600)], &[(0, 2)]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7600, CODE, 0)]);
+    // An ordinary code replaces the held 7600 (a report with no code would not), so the status alone
+    // states the emergency, and it lapses after the hold: sent at 9 s it stands at 38 s and not at
+    // 40 s.
+    step_emergency(&mut f.runtime, 9, &[(0, 0o1200)], &[(0, 4)]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7600, ADSB, 0)]);
+    step_emergency(&mut f.runtime, 38, &[], &[]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7600, ADSB, 0)]);
+    step_emergency(&mut f.runtime, 40, &[], &[]);
+    assert!(emergency_alerts_of(&f.runtime).is_empty());
+    assert_eq!(
+        emergency_sounds_of(&f.runtime)
+            .iter()
+            .map(|s| (s.1, s.2))
+            .collect::<Vec<_>>(),
+        [(
+            oa_display_interface::AURAL_STOP,
+            oa_display_interface::AURAL_STOP_ALERT_CLOSED
+        )]
+    );
+}
+
+// Derivation: a controller's acknowledgment of an emergency alert is audited before it takes effect
+// (an audit record of the aircraft and code), refused with its reason when no such alert is listed
+// or the aircraft is already acknowledged, and silences only the sound: the next frame lists the
+// same alert (the same start) as acknowledged with its words, and its sound stops once, reason
+// acknowledged. The aircraft under a new code is a new alert that sounds again, and the old
+// acknowledgment ends with its alert, its end on the audit chain.
+// REQ: OA-CA-086
+#[test]
+fn an_acknowledgment_of_an_emergency_alert_silences_its_sound_only_and_ends_with_the_alert() {
+    use oa_display_interface::{
+        AURAL_CONTINUING, AURAL_START, AURAL_STOP, AURAL_STOP_ACKNOWLEDGED,
+        EMERGENCY_SOURCE_CODE as CODE,
+    };
+    let mut f = chained();
+    let a = 0x00ac_0000;
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[(0, 0o7700)], &[]);
+    }
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7700, CODE, 0)]);
+    let start = f.runtime.presentation_frame().unwrap().alerts[0].start_ns;
+    let ack = |code: u16| AlertControlRequest::EmergencyAcknowledge { addr: a, code };
+    // No alert of that code: refused, and audited as refused.
+    let reason = enter_refused(&mut f, 51, 6, ack(0o7600));
+    assert!(
+        reason.starts_with("no emergency alert for that aircraft and code"),
+        "{reason}"
+    );
+    assert_eq!(chain_records(&f).len(), 1);
+    // The acknowledgment: audited first, with the aircraft and the code.
+    enter(&mut f, 51, 6, ack(0o7700));
+    let log = chain_records(&f);
+    assert_eq!(log.len(), 2);
+    assert_eq!(target(&log[1]), "EMERGENCY-ACK AC0000 7700");
+    let text = details(&log[1]);
+    assert!(
+        text.contains("op\tcreate\n")
+            && text.contains("kind\temergency\n")
+            && text.contains("principal\t51\n")
+            && text.contains("code\t7700\n")
+            && text.contains("result\taccepted\n"),
+        "{text}"
+    );
+    // A second acknowledgment of it is refused.
+    let again = enter_refused(&mut f, 51, 6, ack(0o7700));
+    assert!(again.contains("already acknowledged"), "{again}");
+    // The next frame: the same alert, acknowledged, its words kept; its sound stops, acknowledged.
+    step_emergency(&mut f.runtime, 7, &[(0, 0o7700)], &[]);
+    let frame = f.runtime.presentation_frame().unwrap();
+    let alert = frame
+        .alerts
+        .iter()
+        .find(|x| x.net == oa_display_interface::NET_EMERGENCY_CODE)
+        .unwrap();
+    assert_eq!(
+        (alert.key_b, alert.ack, alert.start_ns, alert.text.as_str()),
+        (
+            0o7700,
+            oa_display_interface::ACK_ACKNOWLEDGED,
+            start,
+            "AC0000 EMERGENCY 7700"
+        )
+    );
+    assert_eq!(
+        emergency_sounds_of(&f.runtime),
+        [(4, AURAL_STOP, AURAL_STOP_ACKNOWLEDGED)]
+    );
+    step_emergency(&mut f.runtime, 8, &[(0, 0o7700)], &[]);
+    assert!(emergency_sounds_of(&f.runtime).is_empty());
+    assert!(end_records(&f).is_empty(), "the alert still stands");
+    // A new code on the aircraft is a new alert: it sounds again, and the old acknowledgment ends
+    // with its end on the audit chain, under the principal that made it.
+    step_emergency(&mut f.runtime, 9, &[(0, 0o7500)], &[]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7500, CODE, 0)]);
+    assert_eq!(emergency_sounds_of(&f.runtime), [(4, AURAL_START, 0)]);
+    step_emergency(&mut f.runtime, 10, &[(0, 0o7500)], &[]);
+    assert_eq!(emergency_sounds_of(&f.runtime), [(4, AURAL_CONTINUING, 0)]);
+    assert!(!surveillance::surveillance_emergency_acknowledged(
+        &f.runtime.surveillance,
+        a,
+        0o7700
+    ));
+    let ends = end_records(&f);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(target(&ends[0]), "EMERGENCY-ACK AC0000 7700");
+    assert_eq!(ends[0].event.principal, 51);
+    assert!(details(&ends[0]).contains("op\tend\n"));
+}
+
+// Derivation: an acknowledgment removed by command is in that command's audit record and no more:
+// the housekeeping that reads the table's events does not mistake its removal for the end of an
+// area inhibit, so the chain holds the acknowledgment, its removal and nothing else, the list of
+// ended controls the display reviews stays empty, and the alert is listed unacknowledged (and
+// sounds) again.
+// REQ: OA-CA-086
+#[test]
+fn a_removed_emergency_acknowledgment_is_not_reported_as_the_end_of_another_control() {
+    let mut f = chained();
+    let a = 0x00ac_0000;
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[(0, 0o7700)], &[]);
+    }
+    let made = regional_ca_control(
+        &mut f.runtime,
+        &command(
+            51,
+            6,
+            AlertControlRequest::EmergencyAcknowledge {
+                addr: a,
+                code: 0o7700,
+            },
+        ),
+    )
+    .expect("accepted");
+    enter(
+        &mut f,
+        51,
+        7,
+        AlertControlRequest::Remove {
+            kind: AlertControlKind::Emergency,
+            id: made.id,
+        },
+    );
+    for second in 8..=10 {
+        step_emergency(&mut f.runtime, second, &[(0, 0o7700)], &[]);
+    }
+    assert_eq!(
+        chain_records(&f).len(),
+        2,
+        "the acknowledgment and its removal"
+    );
+    assert!(end_records(&f).is_empty());
+    assert!(
+        f.runtime.surveillance.ended_controls().items().is_empty(),
+        "no area inhibit is listed as ended"
+    );
+    assert_eq!(
+        emergency_alerts_of(&f.runtime),
+        [(a, 0o7700, oa_display_interface::EMERGENCY_SOURCE_CODE, 0)]
+    );
+}
+
+/// The control entry of an action that is one.
+fn control_of(action: crate::operator::Action) -> crate::ca_console::ControlEntry {
+    match action {
+        crate::operator::Action::CaControl(entry) => Some(entry),
+        _ => None,
+    }
+    .expect("a control entry")
+}
+
+// Derivation: a display's request (kind 56, written as a typed line or built from its arguments) is
+// read as the controller's acknowledgment of one aircraft's emergency alert, and run through the
+// audited path it stops the sound, acknowledged, as the request of the library does; a code with no alert is
+// refused and audited as refused. Aircraft 0x00AC0000 squawks
+// 7700 from 1 s.
+// REQ: OA-CA-086
+#[test]
+fn a_display_entry_acknowledges_an_emergency_alert_and_the_sound_stops() {
+    use crate::entry_request::{action_for, parse_request, request_for};
+    use oa_display_interface::{decode_request, encode_request, request_kind, Arg};
+    let mut f = chained();
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[(0, 0o7700)], &[]);
+    }
+    let line = "EMERGENCY_ACK 51 operate AC0000 7700 SEEN";
+    let request = parse_request(line, 7, 1, *b"ALICE\0\0\0").expect("the entry reads");
+    assert_eq!(request.kind, request_kind::EMERGENCY_ACK);
+    assert_eq!(
+        request.args[3..],
+        [Arg::U32(0x00ac_0000), Arg::U32(0o7700)],
+        "the address and the code are the last two arguments"
+    );
+    let mut bytes = Vec::new();
+    encode_request(&request, &mut bytes).expect("the wire carries it");
+    let request = decode_request(&bytes).expect("and reads it back");
+    let entry = control_of(action_for(&request).expect("an action"));
+    assert_eq!(
+        request_for(
+            &crate::operator::Action::CaControl(entry),
+            7,
+            1,
+            *b"ALICE\0\0\0"
+        )
+        .args,
+        request.args
+    );
+    // A code that has no alert is refused, audited as refused.
+    let bad = parse_request(
+        "EMERGENCY_ACK 51 operate AC0000 1200 SEEN",
+        8,
+        1,
+        *b"ALICE\0\0\0",
+    )
+    .unwrap();
+    let bad = control_of(action_for(&bad).unwrap());
+    let refused =
+        regional_ca_control(&mut f.runtime, &command(51, 6, bad.request())).expect_err("refused");
+    assert!(
+        refused.reason.contains("no emergency alert"),
+        "{}",
+        refused.reason
+    );
+    regional_ca_control(&mut f.runtime, &command(51, 6, entry.request())).expect("accepted");
+    step_emergency(&mut f.runtime, 7, &[(0, 0o7700)], &[]);
+    assert_eq!(
+        emergency_sounds_of(&f.runtime),
+        [(
+            4,
+            oa_display_interface::AURAL_STOP,
+            oa_display_interface::AURAL_STOP_ACKNOWLEDGED
+        )]
+    );
+    assert_eq!(
+        chain_records(&f).len(),
+        2,
+        "the refusal and the acknowledgment"
+    );
 }

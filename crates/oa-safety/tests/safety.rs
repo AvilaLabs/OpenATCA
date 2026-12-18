@@ -725,7 +725,7 @@ const EVENT_EMPTY_FOR_TEST: Event = Event {
     time_ns: 0,
     id: 0,
     kind: EventKind::Created,
-    net: NetId::ConflictAlert,
+    subject: Subject::Net(NetId::ConflictAlert),
     by: [0; AUTHOR_BYTES],
 };
 

@@ -834,8 +834,8 @@ frame of their feed has been fed (as the ADS-B table is).
 
 - **OA-DSP-084** Codes 7500, 7600, 7700 and 7400 draw `HIJK`, `RDOF`, `EMRG` and `LLNK` in the alert colour at every
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
-  one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
-  shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
+  one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600, then 7400),
+  shown as `HIJK?`, `RDOF?`, `EMRG?` or `LLNK?`; a later single code ends the conflict.
 - **OA-DSP-085** Every track doubt reaches the data block, at every block detail.
   - **Tags.** Each tracker doubt reaches the target as its own flag and is drawn as its own tag:
     `CST`, `UNC`, `RADAR?`, `MOV?`, `ID?`, `LQ`, `GND`, `GND?` and `R95?`. A full block also
@@ -2432,11 +2432,18 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`tools/oa-display-kit-reference/tests/reference.rs`).
 - **OA-DSP-180** The reference display reports an emergency-code alert (net 10) as shown only when it drew the emergency
   word of the code (OA-DSP-084) beside the aircraft's symbol: the aircraft is on the map and its scope target states the
-  observed code or the code of a same-time conflict. An aircraft off the map is reported off the area; an alert the
-  ADS-B status alone states, which leaves the target with no code to draw a word from, is reported not drawn. The mark
-  of its sound is `EM` and the grade. The word for 7400 is `LLNK` (JO 7110.65BB 5-2-6).
-  - **Tests.** `an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft`
-    (`crates/oa-reference-display/tests/report.rs`).
+  observed code or the code of a same-time conflict, or the alert states the ADS-B status as a source and the
+  display has the target: the word of the code that stands is then drawn (`BlockEmergency`, a sorted list by
+  address in `BlockMarks`, each entry a code with a word) whatever the aircraft squawks, in place of the word of its
+  own code, counted once in `emergency_tracks`, and the Mode A line keeps saying what is squawked. An aircraft off
+  the map is reported off the area, and an alert with no target to draw beside is not drawn. The mark of its sound
+  is `EM` and the grade. The word for 7400 is `LLNK`, and `LLNK?` in a same-time conflict that includes it (JO
+  7110.65BB 5-2-6).
+  - **Tests.** `an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft` and
+    `an_emergency_the_adsb_status_states_is_shown_beside_a_target_with_any_code`
+    (`crates/oa-reference-display/tests/report.rs`);
+    `an_emergency_stated_beyond_the_own_code_draws_its_word_and_leaves_the_mode_a_line`
+    (`crates/oa-display/tests/traffic.rs`).
 ## Display interface (oa-display-interface)
 
 - **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of
@@ -2489,7 +2496,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   the rules and with the refusal texts the console grammar has always held, and its aircraft by the flight data's own
   checks against the current frame. The reference console reads typed text with its grammar into a request and submits
   that request through the same point, so a typed entry and the same entry from any display take one path and leave the
-  same session.
+  same session. A display can acknowledge an emergency code alert with kind 56 (the aircraft and the code).
 - **OA-DIF-010** Each request the session takes is written to the input log as the request's own bytes, as a record of
   its own, before anything the entry does, so a replay reads the entry without the console grammar. A replay refuses a
   request record that is not a request, by the decoder's reason. A log written before the record existed, with its
@@ -2694,7 +2701,9 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   status, 3 both); the event carries net 10, kind 4 and grade 0. The kit's checks read them as they read every other net
   (`aural_stated`, `aural_stop_follows_ack`, `aural_presented`), the reference display marks the sound `EM0`, and the
   recorded scenario `aural_emergency_codes` holds the three codes, a change of code in flight, a code that leaves and
-  the close of the rest.
+  the close of the rest; `aural_emergency_adsb` the status alone, both sources agreeing and both differing (the higher
+  stands), the end of a status and the status that goes on after the code; `aural_emergency_acknowledged` an
+  acknowledged alert that stays listed, silent, and the aircraft under a new code that sounds again.
   - **Tests.** `an_emergency_code_alert_and_its_sound_are_read_back_as_sent`
     (`crates/oa-display-interface/tests/codec.rs`); `crates/oa-display-kit/tests/kit.rs`;
     `the_aural_scenarios_state_the_sounds_the_design_lists` (`tools/oa-display-kit-reference/tests/reference.rs`).

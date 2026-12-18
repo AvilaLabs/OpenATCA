@@ -470,6 +470,24 @@ pub struct SurveillanceConfig {
 }
 // A7.2: cold startup configuration.
 
+/// How long an ADS-B emergency status stays in force after the message that stated it, in
+/// nanoseconds. A transponder repeats the message about every 0.8 s while the state is set and
+/// sends none when it is cleared (RTCA DO-260B), so a status no message renews must lapse or it
+/// would outlive the emergency. 30 s is more than 35 intervals, so a burst of lost messages does
+/// not clear it, and a cleared state is gone within half a minute. Ours; no public source gives it.
+pub const ADSB_EMERGENCY_HOLD_NS: i64 = 30_000_000_000;
+
+/// The newest emergency status one address sent: its state (0 to 7), the receipt time of the
+/// message and its source time and sequence, which order two messages of one second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AdsbEmergencyStatus {
+    status: u8,
+    receipt_ns: i64,
+    source_ns: i64,
+    sequence: u64,
+}
+// A7.2: cold struct, size guard waived; one entry for each address that sent a status.
+
 pub struct Surveillance {
     tracker: Tracker,
     /// The radar fusion of a run that named a radar site table (OA-REG-098); none otherwise, and
@@ -678,6 +696,10 @@ pub struct Surveillance {
     ground_transitions_applied: u64,
     ground_transitions_unmatched: u64,
     ground_transitions_stale: u64,
+    /// The newest ADS-B emergency status of each address that sent one, at most one entry for each
+    /// track the session can hold ([`ADSB_EMERGENCY_HOLD_NS`]); built only by the first such event.
+    adsb_emergency: BTreeMap<u32, AdsbEmergencyStatus>,
+    adsb_emergency_refused: u64,
     profile: SurveillanceProfile,
     tracker_drop_after_ns: i64,
     ca_run: CaRunSettings,
@@ -1368,6 +1390,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ground_transitions_applied: source.ground_transitions_applied,
         ground_transitions_unmatched: source.ground_transitions_unmatched,
         ground_transitions_stale: source.ground_transitions_stale,
+        adsb_emergency: source.adsb_emergency.clone(),
+        adsb_emergency_refused: source.adsb_emergency_refused,
         profile: source.profile,
         tracker_drop_after_ns: source.tracker_drop_after_ns,
         ca_run: source.ca_run,
@@ -2990,6 +3014,8 @@ pub fn surveillance_new_with_profile_and_ca(
         ground_transitions_applied: 0,
         ground_transitions_unmatched: 0,
         ground_transitions_stale: 0,
+        adsb_emergency: BTreeMap::new(),
+        adsb_emergency_refused: 0,
         track_measurement_seen_ns: None,
         raw: crate::raw_fallback::RawFallback::new(profile.max_tracks),
         measurement_rejections: 0,
@@ -3327,6 +3353,9 @@ struct ControlsView {
     /// instances a controller's suppression names (JO 7110.65BB 5-14-6c, OA-CA-085). Empty without
     /// the monitor.
     mci_open: Vec<McOpen>,
+    /// The (address, code) of every emergency alert of the last frame, which a controller's
+    /// acknowledgment names (row w2-69). Built by the first emergency.
+    emergency_open: Vec<(u32, u16)>,
 }
 
 /// One mode C intruder alert open at the last frame: the pair, ordered by address, and the time it
@@ -3446,7 +3475,10 @@ pub fn surveillance_alert_control(
     crate::alert_control::run(
         &mut s.inhibits,
         &mut s.ended_controls,
-        &shown,
+        &crate::alert_control::Listed {
+            open: &shown,
+            emergencies: &s.controls_view.emergency_open,
+        },
         &s.alert_policy,
         s.previous_ns,
         audit,
@@ -3516,6 +3548,57 @@ fn sweep_aircraft_inhibits(s: &mut Surveillance, tracks: &[ObservedTrack], now_n
         &live,
         now_ns,
     );
+}
+
+/// The emergency the track at `address` states at `now_ns` and the emergency its held code alone
+/// states: the combination of the held code and the ADS-B status ([`emergency_alerts::state_of`]),
+/// or `None` when neither states one (OA-TRK-460).
+pub(crate) fn surveillance_emergency_of(
+    s: &Surveillance,
+    address: u32,
+    now_ns: i64,
+) -> Option<(
+    oa_track_core::emergency::EmergencyState,
+    oa_track_core::emergency::Emergency,
+)> {
+    let held = surveillance_held_emergency(s, address);
+    let adsb = surveillance_adsb_emergency(s, address, now_ns);
+    crate::emergency_alerts::state_of(held, adsb).map(|state| (state, held))
+}
+
+/// Notes the emergency alerts of this frame (the (address, code) of each, which a controller's
+/// acknowledgment names) and ends the acknowledgments whose alert is gone, each end going on the
+/// audit chain after the frame. Nothing is built before the first emergency.
+fn note_emergencies(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
+    if s.controls_view.emergency_open.is_empty()
+        && oa_safety::inhibit::emergency_acks_slice(&s.inhibits).is_empty()
+        && !tracks
+            .iter()
+            .any(|t| surveillance_emergency_of(s, t.address, now_ns).is_some())
+    {
+        return;
+    }
+    let mut live = std::mem::take(&mut s.controls_view.emergency_open);
+    live.clear();
+    for track in tracks {
+        if let Some((state, _)) = surveillance_emergency_of(s, track.address, now_ns) {
+            live.push((track.address, state.kind.code()));
+        }
+    }
+    crate::alert_control::end_emergency_acks(&mut s.inhibits, &mut s.ended_controls, &live, now_ns);
+    s.controls_view.emergency_open = live;
+}
+
+/// Whether a controller has acknowledged the emergency alert of the aircraft at `address` for
+/// `code` (row w2-69): the sound of that alert stops and stays stopped while the alert stands.
+pub(crate) fn surveillance_emergency_acknowledged(
+    s: &Surveillance,
+    address: u32,
+    code: u16,
+) -> bool {
+    oa_safety::inhibit::emergency_acks_slice(&s.inhibits)
+        .iter()
+        .any(|a| a.addr == address && a.code == code)
 }
 
 /// Puts the end of each pair suppression that ran out or lost its alert on the audit chain.
@@ -3969,9 +4052,10 @@ fn surveillance_stage_event_at_cutoff(
         return Err(SurveillanceStageError::WrongReceiptOrTimestamp);
     }
     let source_matches = match event.kind {
-        EventKind::Position { .. } | EventKind::Ground | EventKind::GroundUnknown => {
-            event.source == SourceKind::Surveillance
-        }
+        EventKind::Position { .. }
+        | EventKind::Ground
+        | EventKind::GroundUnknown
+        | EventKind::EmergencyStatus { .. } => event.source == SourceKind::Surveillance,
         EventKind::Flight(_) | EventKind::Operator(_) => event.source == SourceKind::Flight,
         EventKind::Route { .. } | EventKind::FiledRoute { .. } | EventKind::ActiveCursor { .. } => {
             event.source == SourceKind::Route
@@ -3981,11 +4065,20 @@ fn surveillance_stage_event_at_cutoff(
     if !source_matches {
         return Err(SurveillanceStageError::WrongSourceKind);
     }
-    if matches!(event.kind, EventKind::Ground | EventKind::GroundUnknown) {
+    if matches!(
+        event.kind,
+        EventKind::Ground | EventKind::GroundUnknown | EventKind::EmergencyStatus { .. }
+    ) {
         let address = event.identity.aircraft_address;
         if event.identity.flight_gufi != 0 || address == 0 || address > MAX_AIRCRAFT_ADDRESS {
             return Err(SurveillanceStageError::InvalidPosition);
         }
+    }
+    if matches!(
+        event.kind,
+        EventKind::EmergencyStatus { status } if status > crate::input::MAX_EMERGENCY_STATUS
+    ) {
+        return Err(SurveillanceStageError::InvalidPosition);
     }
     if matches!(event.kind, EventKind::Ground) {
         let address = event.identity.aircraft_address;
@@ -4526,6 +4619,7 @@ pub fn surveillance_event_backed(
             // replace older ground evidence with `Unknown` only; it is not a health or filter update.
             apply_ground_unknown_event(s, event);
         }
+        EventKind::EmergencyStatus { status } => apply_emergency_status(s, event, status),
         EventKind::Operator(_) => {}
         _ => {
             let index = source_index(event.source);
@@ -4632,6 +4726,62 @@ fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(
         oa_track::tracker_hold_on_ground(&mut s.tracker, address, event.source_ns);
     }
     Ok(())
+}
+
+/// Keeps the status an address sent if it is newer, in source time then sequence, than the one
+/// held. A status for an address the tracker holds no track of is kept too: the track may begin
+/// after it. At the capacity of one entry for each track the entries no message has renewed for
+/// the hold are dropped first, and a status that still has no room is counted and refused. It
+/// feeds the session's emergency alert only (OA-TRK-460) and touches no filter.
+fn apply_emergency_status(s: &mut Surveillance, event: &NormalizedEvent, status: u8) {
+    let address = event.identity.aircraft_address;
+    let entry = AdsbEmergencyStatus {
+        status,
+        receipt_ns: event.receipt_ns,
+        source_ns: event.source_ns,
+        sequence: event.sequence,
+    };
+    if let Some(held) = s.adsb_emergency.get_mut(&address) {
+        if (entry.source_ns, entry.sequence) > (held.source_ns, held.sequence) {
+            *held = entry;
+        }
+        return;
+    }
+    if s.adsb_emergency.len() >= s.profile.max_tracks {
+        let now = event.receipt_ns;
+        s.adsb_emergency
+            .retain(|_, held| now.saturating_sub(held.receipt_ns) <= ADSB_EMERGENCY_HOLD_NS);
+    }
+    if s.adsb_emergency.len() >= s.profile.max_tracks {
+        s.adsb_emergency_refused = s.adsb_emergency_refused.saturating_add(1);
+        return;
+    }
+    s.adsb_emergency.insert(address, entry);
+}
+
+/// The emergency the ADS-B status of `address` states at `now_ns`: the state of the newest message
+/// while that message is no older than [`ADSB_EMERGENCY_HOLD_NS`] (and no newer than `now_ns`),
+/// else none (OA-TRK-460).
+pub(crate) fn surveillance_adsb_emergency(
+    s: &Surveillance,
+    address: u32,
+    now_ns: i64,
+) -> oa_track_core::emergency::Emergency {
+    use oa_track_core::emergency::{emergency_of_adsb_status, Emergency};
+    match s.adsb_emergency.get(&address) {
+        Some(held)
+            if held.receipt_ns <= now_ns
+                && now_ns.saturating_sub(held.receipt_ns) <= ADSB_EMERGENCY_HOLD_NS =>
+        {
+            emergency_of_adsb_status(held.status)
+        }
+        _ => Emergency::None,
+    }
+}
+
+/// The ADS-B emergency statuses refused for want of room since the start.
+pub fn surveillance_adsb_emergency_refused(s: &Surveillance) -> u64 {
+    s.adsb_emergency_refused
 }
 
 fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
@@ -6161,6 +6311,7 @@ fn track_nets(
     String,
 > {
     sweep_aircraft_inhibits(s, tracks, time_ns);
+    note_emergencies(s, tracks, time_ns);
     let msaw = msaw_stage(s, time_ns, msaw_rows);
     let msaw = msaw.transpose()?;
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
@@ -17032,6 +17183,136 @@ mod tests {
         );
         let (_, s) = squawk_frames(&[Some(0o7700); 3], Full)?;
         assert_eq!(surveillance_held_emergency(&s, 0x654321), Ordinary);
+        Ok(())
+    }
+
+    fn status_event(time: i64, address: u32, sequence: u64, status: u8) -> NormalizedEvent {
+        let mut event = position(time, time, address, sequence);
+        event.identity.flight_gufi = 0;
+        event.kind = EventKind::EmergencyStatus { status };
+        event
+    }
+
+    // Derivation: the ADS-B status of an address is the state of its newest message (source time,
+    // then sequence), states the emergency its meaning gives (1 and 6 general, 4 no communications,
+    // 5 unlawful interference; 0, 2, 3 and 7 none) while the message is no older than the hold and
+    // lapses after it, a transponder sending none when its state is cleared; an older message does
+    // not replace a newer one and the status of another address is not this one's.
+    // REQ: OA-TRK-460
+    #[test]
+    fn the_adsb_status_of_an_address_states_its_emergency_until_the_hold_lapses(
+    ) -> Result<(), String> {
+        use oa_track_core::emergency::Emergency::{
+            General, Hijack, None as Ordinary, RadioFailure,
+        };
+        let mut s = new_surveillance();
+        let at = |s: &Surveillance, address, now| surveillance_adsb_emergency(s, address, now);
+        let mut seq = 0;
+        let mut send = |s: &mut Surveillance, time: i64, address: u32, status: u8| {
+            seq += 1;
+            surveillance_begin(s, time)?;
+            surveillance_event(s, &status_event(time, address, seq, status))?;
+            surveillance_finish(s, None)?;
+            Ok::<(), String>(())
+        };
+        for (status, kind) in [
+            (0, Ordinary),
+            (1, General),
+            (2, Ordinary),
+            (3, Ordinary),
+            (4, RadioFailure),
+            (5, Hijack),
+            (6, General),
+            (7, Ordinary),
+        ] {
+            let time = (10 + i64::from(status)) * SECOND_NS;
+            send(&mut s, time, 0x123456, status)?;
+            assert_eq!(at(&s, 0x123456, time), kind, "status {status}");
+        }
+        assert_eq!(at(&s, 0x654321, 20 * SECOND_NS), Ordinary);
+        // The newest message is the one that holds: a status at 30 s, then an older source time.
+        send(&mut s, 30 * SECOND_NS, 0x123456, 5)?;
+        let mut older = status_event(31 * SECOND_NS, 0x123456, 99, 0);
+        older.source_ns = 20 * SECOND_NS;
+        surveillance_begin(&mut s, 31 * SECOND_NS)?;
+        surveillance_event(&mut s, &older)?;
+        surveillance_finish(&mut s, None)?;
+        assert_eq!(at(&s, 0x123456, 31 * SECOND_NS), Hijack);
+        // It stands to the hold after its message and lapses after; a clock before it states none.
+        let message = 30 * SECOND_NS;
+        assert_eq!(at(&s, 0x123456, message + ADSB_EMERGENCY_HOLD_NS), Hijack);
+        assert_eq!(
+            at(&s, 0x123456, message + ADSB_EMERGENCY_HOLD_NS + 1),
+            Ordinary
+        );
+        assert_eq!(at(&s, 0x123456, message - 1), Ordinary);
+        // A message that says none ends it at once.
+        send(&mut s, 32 * SECOND_NS, 0x123456, 0)?;
+        assert_eq!(at(&s, 0x123456, 33 * SECOND_NS), Ordinary);
+        Ok(())
+    }
+
+    // Derivation: a status is refused for an address of zero or above the 24-bit range, one that
+    // carries a flight identity (the status names the aircraft by address alone), a source that is
+    // not surveillance and a state above the three bits; each leaves no status behind. At the
+    // capacity of one status for each track the statuses no message has renewed for the hold are
+    // dropped to make room, and a status with none to drop is counted and not kept.
+    // REQ: OA-TRK-460
+    #[test]
+    fn a_status_that_names_no_address_or_comes_from_no_surveillance_source_is_refused_and_the_table_is_bounded(
+    ) -> Result<(), String> {
+        let mut s = new_surveillance();
+        surveillance_begin(&mut s, SECOND_NS)?;
+        let mut zero = status_event(SECOND_NS, 0, 1, 1);
+        zero.identity.aircraft_address = 0;
+        let mut wide = status_event(SECOND_NS, 0x0200_0000, 2, 1);
+        wide.identity.aircraft_address = 0x0200_0000;
+        let mut flight = status_event(SECOND_NS, 0x123456, 3, 1);
+        flight.identity.flight_gufi = 7;
+        let mut source = status_event(SECOND_NS, 0x123456, 4, 1);
+        source.source = SourceKind::Flight;
+        let high = status_event(SECOND_NS, 0x123456, 5, 8);
+        for event in [&zero, &wide, &flight, &source, &high] {
+            assert!(surveillance_event(&mut s, event).is_err(), "{event:?}");
+        }
+        assert!(s.adsb_emergency.is_empty());
+        let room = s.profile.max_tracks;
+        let mut seq = 10;
+        for k in 0..room {
+            seq += 1;
+            let address = 0x1000 + u32::try_from(k).map_err(|e| e.to_string())?;
+            surveillance_event(&mut s, &status_event(SECOND_NS, address, seq, 1))?;
+        }
+        assert_eq!(
+            (
+                s.adsb_emergency.len(),
+                surveillance_adsb_emergency_refused(&s)
+            ),
+            (room, 0)
+        );
+        // One more, while none has lapsed: counted, not kept; a kept one still updates.
+        surveillance_event(&mut s, &status_event(SECOND_NS, 0x9000, seq + 1, 1))?;
+        assert_eq!(
+            (
+                s.adsb_emergency.len(),
+                surveillance_adsb_emergency_refused(&s)
+            ),
+            (room, 1)
+        );
+        surveillance_event(&mut s, &status_event(SECOND_NS, 0x1000, seq + 2, 5))?;
+        assert_eq!(
+            surveillance_adsb_emergency(&s, 0x1000, SECOND_NS),
+            oa_track_core::emergency::Emergency::Hijack
+        );
+        // After the hold the old ones are dropped to make room.
+        let late = SECOND_NS + ADSB_EMERGENCY_HOLD_NS + SECOND_NS;
+        surveillance_finish(&mut s, None)?;
+        surveillance_begin(&mut s, late)?;
+        let mut next = status_event(late, 0x9000, seq + 3, 1);
+        next.source_ns = late;
+        surveillance_event(&mut s, &next)?;
+        assert_eq!(s.adsb_emergency.len(), 1);
+        assert_eq!(surveillance_adsb_emergency_refused(&s), 1);
         Ok(())
     }
 

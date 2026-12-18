@@ -309,6 +309,6 @@ fn the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_fram
     assert!(run
         .through_stream
         .contains("14 passed, 0 failed, 2 not checkable"));
-    // 64 frames handed over (24, the 24 of the aural scenarios, the 10 of the degraded scenario and the 6 of the os_faults scenario), all presented through the stream.
-    assert_eq!(run.presented, 64);
+    // 74 frames handed over (24, the 34 of the aural scenarios, the 10 of the degraded scenario and the 6 of the os_faults scenario), all presented through the stream.
+    assert_eq!(run.presented, 74);
 }

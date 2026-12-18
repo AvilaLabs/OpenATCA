@@ -151,6 +151,7 @@ fn request_slot(request: &AlertControlRequest) -> usize {
         AlertControlRequest::TerrainVolume { .. } => 4,
         AlertControlRequest::TerrainAircraft { .. } => 5,
         AlertControlRequest::TerrainAll => 6,
+        AlertControlRequest::EmergencyAcknowledge { .. } => 7,
     }
 }
 
@@ -163,6 +164,7 @@ fn control_kind_slot(kind: AlertControlKind) -> usize {
         AlertControlKind::Terrain => 3,
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
+        AlertControlKind::Emergency => 6,
     }
 }
 
@@ -208,12 +210,13 @@ fn every_alert_control_request_has_its_exact_bytes() {
             (AlertControlKind::Area, 2),
             (AlertControlKind::Terrain, 3),
             (AlertControlKind::TerrainAircraft, 4),
-            (AlertControlKind::TerrainAll, 5)
+            (AlertControlKind::TerrainAll, 5),
+            (AlertControlKind::Emergency, 6)
         ]
         .iter()
         .map(|(k, _)| control_kind_slot(*k))
         .collect::<BTreeSet<_>>(),
-        (0..6).collect()
+        (0..7).collect()
     );
     assert_eq!(
         [
@@ -287,6 +290,13 @@ fn every_alert_control_request_has_its_exact_bytes() {
             B::default().u8(6).u32(0xAC0001).u8(3).done(),
         ),
         (AlertControlRequest::TerrainAll, B::default().u8(7).done()),
+        (
+            AlertControlRequest::EmergencyAcknowledge {
+                addr: 0xABCDEF,
+                code: 0o7700,
+            },
+            B::default().u8(8).u32(0xABCDEF).u16(0o7700).done(),
+        ),
     ];
     for (kind, tag) in [
         (AlertControlKind::Pair, 0),
@@ -295,6 +305,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         (AlertControlKind::Terrain, 3),
         (AlertControlKind::TerrainAircraft, 4),
         (AlertControlKind::TerrainAll, 5),
+        (AlertControlKind::Emergency, 6),
     ] {
         rows.push((
             AlertControlRequest::Remove { kind, id: 42 },
@@ -305,7 +316,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         rows.iter()
             .map(|(r, _)| request_slot(r))
             .collect::<BTreeSet<_>>(),
-        (0..7).collect()
+        (0..8).collect()
     );
     for (request, bytes) in rows {
         let expect = command_head(b"ok").raw(&bytes).done();
@@ -366,9 +377,9 @@ fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
     let head = command_head(b"");
     let tail = |bytes: &[u8]| B::default().raw(&head.0).raw(bytes).done();
     refuses(
-        &tail(&[8]),
+        &tail(&[9]),
         decode_alert_command,
-        CodecError::UnknownTag("control request", 8),
+        CodecError::UnknownTag("control request", 9),
     );
     // Tag 4 was the terrain inhibit of a free-form area, which no console takes now.
     refuses(
@@ -385,9 +396,9 @@ fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
         );
     }
     refuses(
-        &tail(&[3, 6, 0, 0, 0, 0]),
+        &tail(&[3, 7, 0, 0, 0, 0]),
         decode_alert_command,
-        CodecError::UnknownTag("control kind", 6),
+        CodecError::UnknownTag("control kind", 7),
     );
     for bad in [0, 2, 254] {
         let bytes = tail(&[1, 0, 0, 0, 0, bad]);

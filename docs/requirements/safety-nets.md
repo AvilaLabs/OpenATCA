@@ -397,7 +397,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   the removal of any control. Each command names a principal, the role claimed and a reason of 1 to 32 characters,
   and goes through the session input log.
   - **Role.** A claimed role that is not the registry's is refused, audited as refused, and creates nothing.
-  - **Removal.** It names the kind (`pair`, `group`, `area`, `terrain`, `terrain-aircraft`, `terrain-all`) and the number. The wrong kind is refused and the actual kind is named.
+  - **Removal.** It names the kind (`pair`, `group`, `area`, `terrain`, `terrain-aircraft`, `terrain-all`, `emergency`) and the number. The wrong kind is refused and the actual kind is named.
     A terrain inhibit can be removed at any time by a principal that may acknowledge alerts, whoever made it: removing one restores alerts.
   - **Source.** JO 7110.65BB 5-13-2 and 5-14-7, JO 7210.3EE 12-6-7 and EUROCONTROL MSAW-14 and MSAW-15, read on 7 December 2026. The rule below is theirs, not an Avila Labs value.
   - **Terrain inhibit, aircraft.** `TERRAIN_INHIBIT_AIRCRAFT <principal> <role> <address> <case> <reason>`, the case one of `VFR` (a VFR flight, or one that cancelled IFR, that has not asked for alerts), `IFR_CANCELLED` or `BELOW_MIN_KNOWN` (a flight known to fly below the minimum altitude, a low-level military route for one). No other case is taken. It counts as acknowledging the alert. It ends by itself, once, with a record on the audit chain under the principal that made it (reason `TRACK DROPPED` or `STATUS ENDED`), when the aircraft's track is no longer held or when the flight's active status ends: a flight with a plan active or departed whose plan is then no longer either. A flight the table holds no plan for has no status to end, and one that was not active when the inhibit was made (a cancelled clearance) ends by its track only. An aircraft holds one inhibit.
@@ -684,18 +684,26 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   change of code is a new alert with its own start. Its sound is kind 4: it starts in the first frame the alert is
   listed, continues, and stops once, alert closed, when the code leaves the emergency value or the track is lost; no
   alert of the net is ever diverging (it has no pair). The grade is none because no public source grades the codes.
-  - **Acknowledgment (ours, not FAA behaviour).** JO 7110.65BB gives no sound for these codes and no acknowledgment; the
-    rule is the simplest, that the code leaving the value ends it. No controller entry acknowledges it yet: the
-    audited acknowledgment of `CA_SUPPRESS` names a pair and is held to an owning position, and an acknowledgment for one
-    aircraft needs a request of its own through the audit and replay path. A listed `ack` other than 0 stops the sound,
-    acknowledged, as on every net, for that entry when it is made.
+  - **Acknowledgment (ours, not FAA behaviour).** JO 7110.65BB gives no sound for these codes and no acknowledgment. The
+    sound stops when the code leaves the value (reason alert closed) or when a controller acknowledges the alert of the
+    aircraft: `AlertControlRequest::EmergencyAcknowledge { addr, code }`, through the audited alert-control path (the
+    principal checked, the audit record appended before it takes effect, a refusal audited, logged and replayed, an
+    additive request tag). It is refused unless that alert is listed and once for an aircraft; it silences the sound
+    only: the alert stays listed with its words, `ack` acknowledged and the same start, and the sound stops once,
+    reason acknowledged. It has no end time and ends with its alert, the end on the audit chain under its principal, so
+    the aircraft under a new code (a new `key_b`) sounds again. A display enters it with entry kind 56 (the aircraft and the code), typed `EMERGENCY_ACK <principal> <role> <aircraft> <code> <reason>`, read into the same request, and the removal kind is `emergency`.
   - **Tests.** `an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_holds`
     (`presentation_tests.rs`); `an_emergency_code_sounds_until_the_code_leaves_the_value_and_is_never_diverging` and
     `an_emergency_alert_listed_acknowledged_is_silent_and_stops_acknowledged` (`aural_events_tests.rs`);
     `every_stated_emergency_has_words_that_name_its_source` (`emergency_alerts.rs`); the kit's
     `an_emergency_code_sounds_for_each_code_and_stops_once_when_the_code_goes` and
-    `a_code_changed_in_flight_stops_the_old_sound_and_starts_the_new_one`, and the recorded scenario
-    `aural_emergency_codes` (`tools/oa-display-kit-reference/tests/reference.rs`).
+    `a_code_changed_in_flight_stops_the_old_sound_and_starts_the_new_one`, and the recorded scenarios
+    `aural_emergency_codes`, `aural_emergency_adsb` and `aural_emergency_acknowledged`
+    (`tools/oa-display-kit-reference/tests/reference.rs`);
+    `an_acknowledgment_of_an_emergency_alert_silences_its_sound_only_and_ends_with_the_alert`
+    (`runtime/transaction_tests/alert_control_tests.rs`); the table's own tests in
+    `crates/oa-safety/tests/emergency_ack.rs`; `the_alert_of_a_code_and_a_status_names_what_stands_and_who_states_it`
+    (`emergency_alerts.rs`).
 
 - **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-72). Two times
   are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to

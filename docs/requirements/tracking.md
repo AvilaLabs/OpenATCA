@@ -1711,7 +1711,12 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   own. Either source raises the emergency; where both state one and differ the higher stands (hijack, general, radio
   failure, lost link: the order of the tracker's conflict levels, with 7400 lowest because its lost-link procedure is
   programmed into the aircraft), so one source never lowers what the other states; every source that states one is
-  named. ADS-B statuses map as the codes of the same meaning: general and downed aircraft to 7700, no communications
+  named. The tracker keeps 7400 in a same-time conflict as it keeps the others: its conflict level is 5, after the
+  2 to 4 that rows already written record for 7600, 7700 and 7500, and the level that stands is the one of highest
+  precedence (`ident_conflict_rank`: 7500, 7700, 7600, 7400, ordinary), so no recorded level or digest moves.
+  The ADS-B status reaches the session as its own input event (OA-ADSB-179); the session keeps the newest message of
+  each address, for `ADSB_EMERGENCY_HOLD_NS` (30 s: a transponder repeats it about every 0.8 s while set and sends
+  none when cleared, so one no message renews lapses), at most one for each track the session can hold. ADS-B statuses map as the codes of the same meaning: general and downed aircraft to 7700, no communications
   to 7600, unlawful interference to 7500; lifeguard, minimum fuel and the reserved value state none (no Mode 3/A code
   stands for them and no public source says ERAM or STARS flag them). A held code stays in force while old: a report
   with no code is no evidence it changed, and only a newer code replaces it. The limit is one state for each confirmed
@@ -1720,4 +1725,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   it (5-2-3c).
   - **Tests.** `emergency::tests` in `crates/oa-track-core/src/emergency.rs` (the codes, the conflict levels, the
     precedence, the status mapping and the combination over every pair);
-    `the_emergency_a_track_states_follows_its_held_code` (`surveillance.rs`).
+    `the_emergency_a_track_states_follows_its_held_code`,
+    `the_adsb_status_of_an_address_states_its_emergency_until_the_hold_lapses` and
+    `a_status_that_names_no_address_or_comes_from_no_surveillance_source_is_refused_and_the_table_is_bounded`
+    (`surveillance.rs`); `an_adsb_emergency_status_event_makes_the_alert_and_lapses_when_it_is_not_renewed`
+    (`runtime/transaction_tests/alert_control_tests.rs`); the conflict levels in
+    `a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it` (`tracker.rs`).

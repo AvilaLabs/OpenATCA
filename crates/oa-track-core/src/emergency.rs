@@ -132,7 +132,7 @@ pub const fn combine(code: Emergency, adsb: Emergency) -> Option<EmergencyState>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ident_conflict_level;
+    use crate::types::{ident_conflict_level, ident_conflict_rank};
 
     // REQ: OA-TRK-460
     #[test]
@@ -160,7 +160,7 @@ mod tests {
     // REQ: OA-TRK-460
     #[test]
     fn a_same_time_conflict_never_hides_an_emergency() {
-        for code in [0o7600, 0o7700, 0o7500] {
+        for code in [0o7400, 0o7600, 0o7700, 0o7500] {
             let level = ident_conflict_level(code);
             assert_eq!(
                 emergency_of_held(NO_IDENT, level),
@@ -182,8 +182,22 @@ mod tests {
         assert!(Emergency::General > Emergency::RadioFailure);
         assert!(Emergency::RadioFailure > Emergency::UasLostLink);
         assert!(Emergency::UasLostLink > Emergency::None);
-        assert!(ident_conflict_level(0o7500) > ident_conflict_level(0o7700));
-        assert!(ident_conflict_level(0o7700) > ident_conflict_level(0o7600));
+        // The conflict levels are numbered in the order they were added (7400 last, to leave the
+        // recorded numbers alone), so their precedence is the rank, which is this order.
+        let rank = |code| ident_conflict_rank(ident_conflict_level(code));
+        assert!(rank(0o7500) > rank(0o7700));
+        assert!(rank(0o7700) > rank(0o7600));
+        assert!(rank(0o7600) > rank(0o7400));
+        assert!(rank(0o7400) > rank(0o2000));
+        for (a, b) in [
+            (0o7500, 0o7700),
+            (0o7700, 0o7600),
+            (0o7600, 0o7400),
+            (0o7400, 0o2000),
+        ] {
+            let (a, b) = (emergency_of_code(a), emergency_of_code(b));
+            assert!(a > b);
+        }
     }
 
     // REQ: OA-TRK-460

@@ -910,9 +910,15 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   (RTCA DO-260B 2.2.3.2.7.8.1); a message of another type code or subtype has none. The readsb `emergency` text of an
   archive's aircraft object (`none`, `general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed`, `reserved`) reads as
   the same state, and any other text as none, never as a guessed state. The vectors are built from the bit layout, not
-  recorded off the air, and all 4,096 codes are checked. The status is not carried into the session by any input path yet,
-  so the session's emergency alerts rest on the code alone today (OA-TRK-460).
-  - **Tests.** `crates/oa-adsb/tests/emergency.rs`.
+  recorded off the air, and all 4,096 codes are checked. The status reaches the session as the input event
+  `EmergencyStatus` (normalized text row `EMERGENCY`, surveillance source, an address, no flight identity, the state 0
+  to 7 as its last column; input log tag 9): a state above 7, no address or one above 24 bits, a flight identity or
+  another source is refused at the row, at the staging and at the log decode. It is additive: no earlier row, record
+  or tag changes, and a log with none of it is the log it was (OA-TRK-460 holds what the session does with it).
+  - **Tests.** `crates/oa-adsb/tests/emergency.rs`;
+    `an_emergency_status_row_round_trips_and_a_malformed_one_is_refused` (`tools/oa-regional-input/src/input.rs`); the
+    log codec rows of `input_log_codec_tests.rs`;
+    `an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain` (`input_log_tests.rs`).
 - **OA-ADSB-160** `parse_iso` reads `YYYY-MM-DDTHH:MM:SSZ` to the exact Unix second and refuses an out-of-range
   month, day, hour, minute or second (a leap second 60 is the next minute) and any other shape.
 - **OA-ADSB-173** An `ADS3` payload (the magic the writer uses) carries NIC_baro in byte 79 as NIC_baro plus one (0

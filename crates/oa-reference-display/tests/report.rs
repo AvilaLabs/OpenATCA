@@ -472,3 +472,60 @@ fn an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft() {
         ]
     );
 }
+
+// Derivation: an emergency the ADS-B status states is drawn as the word of the standing code beside
+// the symbol of a target, whatever code the target squawks (none, an ordinary one, a lower
+// emergency); with no target to draw beside it is not drawn, and off the map it is off the area.
+// An alert that only the code states and the code's word is not drawn for stays not drawn.
+// REQ: OA-DSP-180
+#[test]
+fn an_emergency_the_adsb_status_states_is_shown_beside_a_target_with_any_code() {
+    let mut f = frame();
+    let scratch = DisplayScratch::new(0, false);
+    let target = |ident: u16, ident_state: u8| dif::ScopeTarget {
+        ident,
+        ident_state,
+        ..dif::ScopeTarget::default()
+    };
+    let track = |key: u32, scope: Option<dif::ScopeTarget>| dif::TrackRecord {
+        key,
+        scope,
+        ..dif::TrackRecord::default()
+    };
+    f.tracks = vec![
+        track(20, Some(target(u16::MAX, 0))),
+        track(21, Some(target(0o1200, 1))),
+        track(22, Some(target(0o7600, 1))),
+        track(23, None),
+        track(24, Some(target(0o7700, 1))),
+    ];
+    let both = dif::EMERGENCY_SOURCE_CODE | dif::EMERGENCY_SOURCE_ADSB;
+    for (key, code, sources) in [
+        (20u32, 0o7700u32, dif::EMERGENCY_SOURCE_ADSB),
+        (21, 0o7600, dif::EMERGENCY_SOURCE_ADSB),
+        (22, 0o7500, both),
+        (23, 0o7700, dif::EMERGENCY_SOURCE_ADSB),
+        (24, 0o7700, dif::EMERGENCY_SOURCE_ADSB),
+        (25, 0o7700, dif::EMERGENCY_SOURCE_ADSB),
+        (21, 0o1200, dif::EMERGENCY_SOURCE_ADSB),
+    ] {
+        let mut a = alert(dif::NET_EMERGENCY_CODE, key);
+        a.key_b = code;
+        a.state = sources;
+        f.alerts.push(a);
+    }
+    // 24 is off the map and 25 has no track; the last alert names a code with no word.
+    let got = outcomes(&report_of(&f, &scratch, &[20, 21, 22, 23, 25], &[]));
+    assert_eq!(
+        got,
+        vec![
+            YES,
+            YES,
+            YES,
+            not(dif::REASON_NOT_DRAWN),
+            not(dif::REASON_OFF_AREA),
+            not(dif::REASON_NOT_DRAWN),
+            not(dif::REASON_NOT_DRAWN),
+        ]
+    );
+}

@@ -23,19 +23,44 @@ pub const NO_IDENT: u16 = u16::MAX;
 /// No source time for an observed Mode 3/A code.
 pub const NO_IDENT_NS: i64 = i64::MIN;
 /// The largest value of `ident_conflict`: 0 is no conflict, 1 a same-time conflict of ordinary
-/// codes, and 2 to 4 a conflict in which an emergency code is among the codes (7600, 7700, 7500
-/// in that order of precedence), so a conflict never hides an emergency.
-pub const IDENT_CONFLICT_MAX: u8 = 4;
+/// codes, and 2 to 5 a conflict in which an emergency code is among the codes (7600, 7700, 7500
+/// and 7400). The numbers 2 to 4 were fixed first and are recorded in output rows, so the 7400 of
+/// a UAS that has lost its link (JO 7110.65BB 5-2-6) takes the next number, 5, and the order of
+/// precedence is [`ident_conflict_rank`], not the number. A conflict never hides an emergency.
+pub const IDENT_CONFLICT_MAX: u8 = 5;
 
 /// The `ident_conflict` level a code contributes to a same-time conflict: 1 for an ordinary code,
-/// 2 for 7600 (radio failure), 3 for 7700 (emergency), 4 for 7500 (hijack). A conflict keeps the
-/// highest level of the codes it has seen.
+/// 2 for 7600 (radio failure), 3 for 7700 (emergency), 4 for 7500 (hijack), 5 for 7400 (UAS lost
+/// link). A conflict keeps the level of highest [`ident_conflict_rank`] of the codes it has seen.
 pub fn ident_conflict_level(code: u16) -> u8 {
     match code {
         0o7600 => 2,
         0o7700 => 3,
         0o7500 => 4,
+        0o7400 => 5,
         _ => 1,
+    }
+}
+
+/// The precedence of a conflict level, higher first: 0 for no conflict, 1 ordinary codes, then
+/// 7400 (2), 7600 (3), 7700 (4) and 7500 (5). A level above [`IDENT_CONFLICT_MAX`] ranks as 0.
+pub const fn ident_conflict_rank(level: u8) -> u8 {
+    match level {
+        1 => 1,
+        5 => 2,
+        2 => 3,
+        3 => 4,
+        4 => 5,
+        _ => 0,
+    }
+}
+
+/// The level of the two that has the higher [`ident_conflict_rank`] (the first on a tie).
+pub const fn ident_conflict_higher(a: u8, b: u8) -> u8 {
+    if ident_conflict_rank(b) > ident_conflict_rank(a) {
+        b
+    } else {
+        a
     }
 }
 
@@ -46,6 +71,7 @@ pub fn ident_conflict_emergency(level: u8) -> u16 {
         2 => 0o7600,
         3 => 0o7700,
         4 => 0o7500,
+        5 => 0o7400,
         _ => NO_IDENT,
     }
 }

@@ -74,6 +74,9 @@ const LINES: &[&str] = &[
     "CA_REMOVE 51 operate pair 4 DONE",
     "CA_REMOVE 51 operate terrain-aircraft 9 DONE",
     "CA_REMOVE 51 operate terrain-all 1 DONE",
+    "CA_REMOVE 51 operate emergency 2 DONE",
+    "EMERGENCY_ACK 51 operate AC0001 7700 SEEN",
+    "EMERGENCY_ACK 51 monitor 0xac0002 7400 SEEN BY CONTROLLER",
     "SECTORS",
     "SECTORS UNDO",
     "SECTORS MOVE ZAU25,ZAU26 TO POS2",
@@ -443,6 +446,30 @@ fn every_boundary_value_of_a_sign_in_or_view_entry_is_accepted_or_refused_alike_
         ("PROFILE 250 65536", 65_536),
     ] {
         same_rule(typed, "PROFILE 250 600", |r| r.args[1] = Arg::U32(d));
+    }
+}
+
+// REQ: OA-DIF-012
+#[test]
+fn an_emergency_code_of_other_than_four_octal_digits_is_refused_alike_typed_and_as_a_request() {
+    // A code of other than four octal digits is refused by the typed line and by the request alike.
+    for (typed, code) in [
+        ("EMERGENCY_ACK 1 operate ABC101 7700 EXERCISE", None),
+        (
+            "EMERGENCY_ACK 1 operate ABC101 770 EXERCISE",
+            Some(0o770 + 0o10000),
+        ),
+        ("EMERGENCY_ACK 1 operate ABC101 7800 EXERCISE", Some(7800)),
+        (
+            "EMERGENCY_ACK 1 operate ABC101 17700 EXERCISE",
+            Some(0o17700),
+        ),
+    ] {
+        same_rule(typed, "EMERGENCY_ACK 1 operate ABC101 7700 EXERCISE", |r| {
+            if let Some(code) = code {
+                r.args[4] = Arg::U32(code);
+            }
+        });
     }
 }
 

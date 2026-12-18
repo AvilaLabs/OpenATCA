@@ -158,6 +158,14 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
     ] {
         requests.push(AlertControlRequest::Remove { kind, id: 7 });
     }
+    requests.push(AlertControlRequest::Remove {
+        kind: AlertControlKind::Emergency,
+        id: 7,
+    });
+    requests.push(AlertControlRequest::EmergencyAcknowledge {
+        addr: 0x00ac_0000,
+        code: 0o7700,
+    });
     let roles = [
         (None, 0),
         (Some(Role::Monitor), 1),
@@ -187,12 +195,12 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
                 Err(CodecError::UnknownTag("claimed role", 4))
             );
             bytes[21] = role_byte;
-            bytes[22] = 8;
+            bytes[22] = 9;
             assert_eq!(
                 decode_alert_command(&mut Dec::new(&bytes)),
-                Err(CodecError::UnknownTag("control request", 8))
+                Err(CodecError::UnknownTag("control request", 9))
             );
-            assert!(tag <= 7);
+            assert!(tag <= 8);
         }
     }
 }
@@ -727,6 +735,93 @@ fn a_console_alert_control_replays_from_the_log_with_its_entry_chain() {
         without.apply(input).unwrap();
     }
     let (missing, _) = replay(&without.into_log().into_inner(), "console-missing");
+    assert_ne!(missing.last(), evidence.last());
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&without_dir);
+}
+
+/// A cutoff with aircraft 0 squawking 7700 and an ADS-B emergency status event for aircraft 2, so
+/// the log holds both new emergency inputs.
+fn emergency_step_input(second: i64) -> LogInput {
+    let mut batch = step(second);
+    if let Some(EventKind::Position { squawk, .. }) = batch.events.first_mut().map(|e| &mut e.kind)
+    {
+        *squawk = Some(0o7700);
+    }
+    let mut status = report(second * S, 2);
+    status.sequence += 50;
+    status.identity.flight_gufi = 0;
+    status.kind = EventKind::EmergencyStatus { status: 5 };
+    batch.events.push(status);
+    LogInput::Step {
+        batch,
+        stamp: stamp(second),
+    }
+}
+
+// An ADS-B emergency status event and a controller's acknowledgment of an emergency alert are
+// logged, and the log alone rebuilds the same evidence frame for frame and the same entry chain; a
+// log without the acknowledgment gives different evidence. A log that holds no emergency input is
+// the one it was before them (the codec tests pin every earlier tag's bytes).
+// REQ: OA-REG-077, OA-CA-086, OA-ADSB-179
+#[test]
+fn an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain() {
+    let inputs = |acknowledge: bool| {
+        let mut out = vec![LogInput::SetAudit {
+            registry: ENTRY_REGISTRY.to_vec(),
+        }];
+        out.extend((1..=6).map(emergency_step_input));
+        if acknowledge {
+            out.push(command(
+                1,
+                6,
+                AlertControlRequest::EmergencyAcknowledge {
+                    addr: 0x00ac_0000,
+                    code: 0o7700,
+                },
+            ));
+        }
+        out.extend((7..=12).map(emergency_step_input));
+        out
+    };
+    let live_dir = temp_dir("emergency-live");
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 1_000, 1 << 24).unwrap();
+    *live.side_mut() = InputSide::in_dir(&live_dir);
+    let mut evidence = Vec::new();
+    let mut accepted = false;
+    for input in &inputs(true) {
+        let applied = live.apply(input).unwrap();
+        evidence.push(applied.evidence);
+        if let Outcome::AlertControl(outcome) = applied.outcome {
+            accepted = outcome.is_ok();
+        }
+    }
+    assert!(
+        accepted,
+        "the acknowledgment of the listed alert is accepted"
+    );
+    let chain = crate::runtime::regional_entry_checkpoint(&live.runtime).unwrap();
+    let bytes = live.into_log().into_inner();
+    let replay = |bytes: &[u8], tag: &str| {
+        let dir = temp_dir(tag);
+        let mut side = InputSide::in_dir(&dir);
+        let mut fresh = runtime();
+        let replayed = replay_log_with(&mut fresh, &mut side, bytes).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let chain = crate::runtime::regional_entry_checkpoint(&fresh).unwrap();
+        (replayed, chain)
+    };
+    assert_eq!(
+        replay(&bytes, "emergency-replay"),
+        (evidence.clone(), chain)
+    );
+    let mut without = LoggedSession::new(runtime(), Vec::new(), 1_000, 1 << 24).unwrap();
+    let without_dir = temp_dir("emergency-without");
+    *without.side_mut() = InputSide::in_dir(&without_dir);
+    for input in &inputs(false) {
+        without.apply(input).unwrap();
+    }
+    let (missing, _) = replay(&without.into_log().into_inner(), "emergency-missing");
     assert_ne!(missing.last(), evidence.last());
     let _ = std::fs::remove_dir_all(&live_dir);
     let _ = std::fs::remove_dir_all(&without_dir);

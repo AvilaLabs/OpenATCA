@@ -1680,6 +1680,7 @@ fn transaction_item(event: &crate::input::NormalizedEvent) -> bool {
         crate::input::EventKind::Position { .. }
         | crate::input::EventKind::Ground
         | crate::input::EventKind::GroundUnknown
+        | crate::input::EventKind::EmergencyStatus { .. }
         | crate::input::EventKind::Flight(_)
         | crate::input::EventKind::FiledRoute { .. }
         | crate::input::EventKind::ActiveCursor { .. } => true,

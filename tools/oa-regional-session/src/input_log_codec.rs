@@ -713,6 +713,10 @@ fn encode_kind(enc: &mut Enc, kind: &EventKind, texts: &RouteTexts) -> Result<()
             enc.bool(*available);
             enc.u8(*reason);
         }
+        EventKind::EmergencyStatus { status } => {
+            enc.u8(9);
+            enc.u8(*status);
+        }
     }
     Ok(())
 }
@@ -737,6 +741,13 @@ fn decode_kind(dec: &mut Dec<'_>, texts: &mut RouteTexts) -> Result<EventKind, C
             available: dec.bool()?,
             reason: dec.u8()?,
         },
+        9 => {
+            let status = dec.u8()?;
+            if status > crate::input::MAX_EMERGENCY_STATUS {
+                return Err(CodecError::UnknownTag("emergency status", status));
+            }
+            EventKind::EmergencyStatus { status }
+        }
         _ => return Err(CodecError::UnknownTag("event kind", tag)),
     })
 }

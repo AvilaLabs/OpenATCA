@@ -480,12 +480,14 @@ fn marks_of(scene: &SceneMarks, time_ns: i64) -> Option<oa_display::core::traffi
     (!scene.alerts.is_empty()
         || !scene.assigned.is_empty()
         || !scene.ownership.is_empty()
-        || !scene.pointouts.is_empty())
+        || !scene.pointouts.is_empty()
+        || !scene.emergencies.is_empty())
     .then(|| oa_display::core::traffic::BlockMarks {
         alerts: &scene.alerts,
         assigned: &scene.assigned,
         ownership: &scene.ownership,
         pointouts: &scene.pointouts,
+        emergencies: &scene.emergencies,
         // The session has no acknowledge input: a tag flashes with the frame time for as long as
         // its alert is open. The altitude tag is solid (acknowledged).
         flash: flash_at(flash_clock_ns(time_ns)),
@@ -757,6 +759,7 @@ fn scene_from(
         scene.assigned.clear();
         scene.ownership.clear();
         scene.pointouts.clear();
+        scene.emergencies.clear();
         return;
     }
     let conflicts = alerts_of(frame, dif::NET_CONFLICT_ALERT)
@@ -827,6 +830,29 @@ fn scene_from(
     );
     scene.pointouts.sort_unstable_by_key(|entry| entry.address);
     scene.pointouts.dedup_by_key(|entry| entry.address);
+    // The emergency an ADS-B status states, drawn as the word of its code beside the aircraft whose
+    // own code does not (or does not so strongly) state it; the alert's `key_b` is the one that
+    // stands.
+    scene.emergencies.clear();
+    scene.emergencies.extend(
+        alerts_of(frame, dif::NET_EMERGENCY_CODE)
+            .filter(|(_, a)| a.state & dif::EMERGENCY_SOURCE_ADSB != 0)
+            .filter_map(|(_, a)| {
+                let code = u16::try_from(a.key_b).ok()?;
+                oa_display::core::traffic::emergency_word(
+                    code,
+                    oa_display::core::traffic::IDENT_OBSERVED,
+                )?;
+                Some(oa_display::core::traffic::BlockEmergency {
+                    address: if a.mark_a != 0 { a.mark_a } else { a.key_a },
+                    code,
+                })
+            }),
+    );
+    scene
+        .emergencies
+        .sort_unstable_by_key(|entry| entry.address);
+    scene.emergencies.dedup_by_key(|entry| entry.address);
 }
 
 // ---- the conflict alerts ----

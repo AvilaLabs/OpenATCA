@@ -3,8 +3,8 @@
 //! takes. Display only: nothing here reaches an alert decision. Class: shell.
 
 use oa_display::core::traffic::{
-    AlertState, AssignedAltitude, BlockAlertMark, BlockOwnership, BlockPointOut, Ownership,
-    TrafficBlockPolicy, FLASH_HALF_PERIOD_NS,
+    AlertState, AssignedAltitude, BlockAlertMark, BlockEmergency, BlockOwnership, BlockPointOut,
+    Ownership, TrafficBlockPolicy, FLASH_HALF_PERIOD_NS,
 };
 
 /// What the frame hands the scope build beyond its targets, each slice strictly increasing by
@@ -15,6 +15,8 @@ pub struct SceneMarks {
     pub assigned: Vec<AssignedAltitude>,
     pub ownership: Vec<BlockOwnership>,
     pub pointouts: Vec<BlockPointOut>,
+    /// The emergency an ADS-B status states for an aircraft (OA-DSP-180).
+    pub emergencies: Vec<BlockEmergency>,
 }
 
 /// The time the flash phase is taken at for a frame at `time_ns`. A session frame is dated on a

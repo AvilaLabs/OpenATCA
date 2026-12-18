@@ -704,6 +704,132 @@ fn aural_emergency_codes(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The alert of `aircraft` from the code its transponder squawks and the one its ADS-B status
+/// states (both as codes, 0 for none), as the session writes it, or none when neither states one.
+fn emergency_alert_of(aircraft: u32, code: u16, adsb: u16, start_ns: i64) -> Option<AlertRecord> {
+    let (standing, sources, words) =
+        oa_regional_session::emergency_alerts::alert_of_codes(code, adsb)?;
+    let row = format!("{aircraft:06X} {words}");
+    Some(AlertRecord {
+        state: sources,
+        msg: msg(&row),
+        text: text(&row),
+        start_ns,
+        ..alert(
+            dif::NET_EMERGENCY_CODE,
+            aircraft,
+            u32::from(standing),
+            0,
+            0,
+            dif::NO_MARGIN,
+        )
+    })
+}
+
+/// The track `key` of `frame` squawking no code.
+fn no_squawk(frame: &mut PresentationFrame, key: u32) -> Result<(), String> {
+    let t = frame
+        .tracks
+        .iter_mut()
+        .find(|t| t.key == key)
+        .ok_or("the scene lacks an aircraft")?;
+    t.beacon_code = 0;
+    t.beacon_state = dif::BEACON_NONE;
+    let scope = t.scope.as_mut().ok_or("the aircraft has no scope target")?;
+    scope.ident = u16::MAX;
+    scope.ident_state = 0;
+    Ok(())
+}
+
+fn aural_emergency_adsb(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_emergency_adsb",
+        "emergencies the ADS-B status states, with the code of the same aircraft and without it: one aircraft states 7700 by its status alone, one states 7600 by both, one squawks 7600 and its status states 7500 (the higher stands, so the alert is the 7500's, sources both); then the first status ends (its alert closes), the third aircraft's status ends (its 7500 alert closes and a 7600 alert of the code alone starts, so it sounds again), the second aircraft stops squawking but its status goes on (the same alert goes on, its sources now the status alone) and last none states one",
+    );
+    let (alone, both, differ) = (b.key(9)?, b.key(10)?, b.key(11)?);
+    let start = alert_start(b);
+    let third = b.scene.get(2).map_or(0, |f| f.header.engine_time_ns);
+    // Per frame, for each aircraft: the code it squawks and the code its status states, 0 for none.
+    let rows: [(usize, [(u16, u16); 3]); 5] = [
+        (0, [(0, 0o7700), (0o7600, 0o7600), (0o7600, 0o7500)]),
+        (1, [(0, 0o7700), (0o7600, 0o7600), (0o7600, 0o7500)]),
+        (2, [(0, 0), (0o7600, 0o7600), (0o7600, 0)]),
+        (3, [(0, 0), (0, 0o7600), (0o7600, 0)]),
+        (4, [(0, 0), (0, 0), (0, 0)]),
+    ];
+    for (second, aircraft) in rows {
+        let mut frame = b.base(second)?;
+        for (n, (key, (code, adsb))) in [alone, both, differ].into_iter().zip(aircraft).enumerate()
+        {
+            if code != 0 {
+                squawk(&mut frame, key, code)?;
+            } else {
+                no_squawk(&mut frame, key)?;
+            }
+            // Each alert starts in the first frame its aircraft and standing code are listed: the
+            // third aircraft's 7600 begins in the third frame.
+            let began = if n == 2 && second >= 2 { third } else { start };
+            if let Some(a) = emergency_alert_of(key, code, adsb, began) {
+                frame.alerts.push(a);
+            }
+        }
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+fn aural_emergency_acknowledged(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_emergency_acknowledged",
+        "the controller acknowledges one of two emergency alerts at the display, which sends the request (kind 56) and shows it accepted: the alert stays listed as acknowledged with its words, its sound stops once, reason acknowledged, and it says nothing after, while the other aircraft's alert goes on sounding; the acknowledged aircraft then squawks another emergency code, which is a new alert that sounds from its first frame, and the last frame has no code and stops both",
+    );
+    let (acknowledged, other) = (b.key(9)?, b.key(10)?);
+    let start = alert_start(b);
+    let fourth = b.scene.get(3).map_or(0, |f| f.header.engine_time_ns);
+    // Per frame: the code of the first aircraft and whether it is acknowledged, and the second's.
+    let rows: [(usize, (u16, bool), u16); 5] = [
+        (0, (0o7700, false), 0o7600),
+        (1, (0o7700, true), 0o7600),
+        (2, (0o7700, true), 0o7600),
+        (3, (0o7500, false), 0o7600),
+        (4, (0, false), 0),
+    ];
+    for (second, (code, acked), second_code) in rows {
+        let mut frame = b.base(second)?;
+        if second == 1 {
+            w.line(&format!(
+                "enter: seq=9 kind={} position=1 principal=ALICE args=u64:51,u8:2,text:SEEN,u32:{acknowledged},u32:{}",
+                dif::request_kind::EMERGENCY_ACK,
+                0o7700
+            ));
+            entry(&mut frame, dif::ENTRY_ACCEPTED, "ACCEPTED");
+        }
+        for (key, code, acked, began) in [
+            (
+                acknowledged,
+                code,
+                acked,
+                if second >= 3 { fourth } else { start },
+            ),
+            (other, second_code, false, start),
+        ] {
+            if code == 0 {
+                continue;
+            }
+            squawk(&mut frame, key, code)?;
+            let mut a = emergency_alert(key, code, began);
+            if acked {
+                a.ack = dif::ACK_ACKNOWLEDGED;
+            }
+            frame.alerts.push(a);
+        }
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, if second == 1 { "answers-entry" } else { "" });
+    }
+    Ok(w.finish())
+}
+
 fn statuses(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "statuses",
@@ -1036,6 +1162,8 @@ pub fn record() -> Result<Files, String> {
         aural_terrain_and_intruder,
         aural_intruder_suppressed,
         aural_emergency_codes,
+        aural_emergency_adsb,
+        aural_emergency_acknowledged,
         // After every scenario recorded before it, so those keep their frame numbers.
         os_faults,
     ] {

@@ -19,7 +19,7 @@
 //! | coasting and uncertain | the diamond with an X through it, the circle; tags `CST UNC`     |
 //! | reacquired             | any of the above plus a 9 px radius circle in [`palette::ALERT`] for [`TrafficStyle::reacquired_s`] seconds after the reacquisition; tag `REACQ` |
 //! | callsign conflict      | the hex address in place of the callsign and the tag `CS?` ([`T_CS_CONFLICT`]) |
-//! | emergency code        | the observed Mode 3/A 7500, 7600, 7700 or 7400: the word `HIJK`, `RDOF`, `EMRG` or `LLNK` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?` |
+//! | emergency code        | the observed Mode 3/A 7500, 7600, 7700 or 7400: the word `HIJK`, `RDOF`, `EMRG` or `LLNK` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?`. The same words for an emergency the engine states beyond the aircraft's own code (the ADS-B status), by [`BlockEmergency`] |
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
 //! | move unconfirmed      | the track is retained, with the data block tag `MOV?` ([`T_MOVE_UNCONFIRMED`]) |
 //! | identity unconfirmed  | the track is retained, with the data block tag `ID?` ([`T_IDENTITY_UNCONFIRMED`]) |
@@ -114,6 +114,7 @@ pub const EMERGENCY_GENERAL: &str = "EMRG";
 pub const EMERGENCY_HIJACK_CONFLICT: &str = "HIJK?";
 pub const EMERGENCY_RADIO_CONFLICT: &str = "RDOF?";
 pub const EMERGENCY_GENERAL_CONFLICT: &str = "EMRG?";
+pub const EMERGENCY_LINK_CONFLICT: &str = "LLNK?";
 
 /// Most history positions a target carries.
 pub const MAX_TRAIL: usize = 16;
@@ -1824,6 +1825,20 @@ pub struct BlockMarks<'a> {
     pub look: Look,
     /// The destination each block names on its last line in the ERAM look, by address.
     pub destinations: &'a [BlockDestination],
+    /// The emergency the engine states for an aircraft whose observed code does not state it (an
+    /// ADS-B status does), by address.
+    pub emergencies: &'a [BlockEmergency],
+}
+
+/// The emergency the engine states for one aircraft that its observed code does not: the emergency
+/// code the word is drawn for (7700, 7600 or 7500, the codes of the same meaning as the ADS-B
+/// status), drawn in place of the word of the target's own code. It says nothing of the Mode A line,
+/// which shows the code the aircraft squawks; the display adds no claim about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, one per aircraft with a status that no code of its own repeats.
+pub struct BlockEmergency {
+    pub address: u32,
+    pub code: u16,
 }
 
 /// The destination of one aircraft, for the last line of its full block in the ERAM look: up to four ASCII
@@ -2897,8 +2912,17 @@ pub fn emergency_word(ident: u16, ident_state: u8) -> Option<&'static str> {
         (IDENT_CONFLICT, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL_CONFLICT),
+        (IDENT_CONFLICT, SQUAWK_UAS_LOST_LINK) => Some(EMERGENCY_LINK_CONFLICT),
         _ => None,
     }
+}
+
+/// The word drawn for a target: the one of the emergency the engine states for it beyond its own
+/// code (`stated`, as an observed code), else the word of its own code.
+fn target_emergency_word(target: &Scalars, stated: Option<u16>) -> Option<&'static str> {
+    stated
+        .and_then(|code| emergency_word(code, IDENT_OBSERVED))
+        .or_else(|| emergency_word(target.ident, target.ident_state))
 }
 
 /// Draws the emergency word, if the target has one, in the alert colour at a fixed offset from the
@@ -2908,9 +2932,10 @@ fn draw_emergency_word(
     list: &mut DisplayList,
     center: (i32, i32),
     target: &Scalars,
+    stated: Option<u16>,
     bpx: u8,
 ) -> Result<(), DisplayError> {
-    let Some(word) = emergency_word(target.ident, target.ident_state) else {
+    let Some(word) = target_emergency_word(target, stated) else {
         return Ok(());
     };
     push_text(
@@ -3527,6 +3552,14 @@ fn marks_check(marks: &BlockMarks<'_>) -> Result<(), DisplayError> {
     if !sorted_by(marks.pointouts, |e| e.address) {
         return bad("point-out marks are not strictly address-sorted");
     }
+    if !sorted_by(marks.emergencies, |e| e.address)
+        || marks
+            .emergencies
+            .iter()
+            .any(|e| emergency_word(e.code, IDENT_OBSERVED).is_none())
+    {
+        return bad("emergencies are not strictly address-sorted or name no emergency code");
+    }
     Ok(())
 }
 
@@ -3690,7 +3723,13 @@ fn build_traffic_inner(
             stats.inconsistent += 1;
             continue;
         };
-        if emergency_word(t.ident, t.ident_state).is_some() {
+        let stated = marks
+            .emergencies
+            .binary_search_by_key(&t.addr, |e| e.address)
+            .ok()
+            .and_then(|at| marks.emergencies.get(at))
+            .map(|e| e.code);
+        if target_emergency_word(&t, stated).is_some() {
             stats.emergency_tracks = stats.emergency_tracks.saturating_add(1);
         }
         let duplicate = counts_toward_duplicate(t.ident, t.ident_state, t.ident_age_s)
@@ -3783,7 +3822,7 @@ fn build_traffic_inner(
                 *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
             }
         }
-        draw_emergency_word(l, c, &t, extras.block_px)?;
+        draw_emergency_word(l, c, &t, stated, extras.block_px)?;
         match detail {
             TrafficBlockDetail::Full => stats.full_blocks = stats.full_blocks.saturating_add(1),
             TrafficBlockDetail::AltitudeOnly => {

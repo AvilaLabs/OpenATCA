@@ -79,13 +79,14 @@ use crate::time_gate::{
     RUN_BUF,
 };
 use crate::types::{
-    check_config, ident_conflict_level, log_new, output_push_meas, Measurement, OutRow,
-    PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig, TrackerStats, END_DROPPED,
-    END_FLUSHED, END_TENTATIVE, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32,
-    NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST, O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED,
-    O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT, O_RADAR_DISAGREES, O_REACQUIRED, O_TICK,
-    O_UNCERTAIN, O_VELOCITY_UNKNOWN, RADAR_KEY_BASE, REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS,
-    REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY, TIME_LIMIT_NS,
+    check_config, ident_conflict_higher, ident_conflict_level, log_new, output_push_meas,
+    Measurement, OutRow, PredictError, TrackError, TrackLog, TrackOutput, TrackerConfig,
+    TrackerStats, END_DROPPED, END_FLUSHED, END_TENTATIVE, M_CORROBORATED, M_HAS_VEL,
+    M_LOW_QUALITY, M_RADAR_PLOT, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_COAST,
+    O_CODE_CONFLICT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_MOVE_UNCONFIRMED, O_RADARS_SPLIT,
+    O_RADAR_DISAGREES, O_REACQUIRED, O_TICK, O_UNCERTAIN, O_VELOCITY_UNKNOWN, RADAR_KEY_BASE,
+    REF_ALTITUDE, REF_IDENTITY, REF_NO_ADDRESS, REF_POSITION, REF_POS_COV, REF_TIME, REF_VELOCITY,
+    TIME_LIMIT_NS,
 };
 use crate::vfilter::{VFilter, VModel};
 
@@ -2493,7 +2494,7 @@ fn update_observed_ident(t: &mut Tracker, slot: usize, m: &Measurement) {
         put(
             &mut t.ident_conflict,
             slot,
-            prior.max(ident_conflict_level(m.ident)),
+            ident_conflict_higher(prior, ident_conflict_level(m.ident)),
         );
     }
 }
@@ -4001,14 +4002,19 @@ mod tests {
         );
     }
 
-    // Derivation: levels are 1 for an ordinary pair, 2 for 7600, 3 for 7700, 4 for 7500 (highest
-    // wins, in either arrival order, and a third code at the same instant keeps it); the codes one
+    // Derivation: levels are 1 for an ordinary pair, 2 for 7600, 3 for 7700, 4 for 7500 and 5 for
+    // 7400 (the numbers of the first four are recorded in output rows, so 7400 took the next); the
+    // highest rank wins (7500, 7700, 7600, 7400, ordinary), in either arrival order, and a third
+    // code at the same instant keeps it; the codes one
     // step either side of each emergency code are ordinary. A later report resolves the conflict.
     // REQ: OA-DSP-084
     #[test]
     fn a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it() {
         use crate::types::{ident_conflict_emergency, ident_conflict_level, IDENT_CONFLICT_MAX};
         for (code, level) in [
+            (0o7377, 1),
+            (0o7400, 5),
+            (0o7401, 1),
             (0o7477, 1),
             (0o7500, 4),
             (0o7501, 1),
@@ -4023,14 +4029,15 @@ mod tests {
         ] {
             assert_eq!(ident_conflict_level(code), level, "{code:o}");
         }
-        assert_eq!(IDENT_CONFLICT_MAX, 4);
+        assert_eq!(IDENT_CONFLICT_MAX, 5);
         for (level, code) in [
             (0, NO_IDENT),
             (1, NO_IDENT),
             (2, 0o7600),
             (3, 0o7700),
             (4, 0o7500),
-            (5, NO_IDENT),
+            (5, 0o7400),
+            (6, NO_IDENT),
         ] {
             assert_eq!(ident_conflict_emergency(level), code, "{level}");
         }
@@ -4058,6 +4065,12 @@ mod tests {
             (vec![0o7600, 0o7700, 0o1200], 3, 1),
             (vec![0o7500, 0o1200, 0o2000], 4, 1),
             (vec![0o1200, 0o2000, 0o7500], 4, 1),
+            (vec![0o1200, 0o7400], 5, 1),
+            (vec![0o7400, 0o1200], 5, 1),
+            (vec![0o7400, 0o7600], 2, 1),
+            (vec![0o7600, 0o7400], 2, 1),
+            (vec![0o7400, 0o7500, 0o7700], 4, 1),
+            (vec![0o7400, 0o1200, 0o2000], 5, 1),
         ] {
             let t = run(&codes);
             assert_eq!(

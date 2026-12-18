@@ -58,6 +58,14 @@ pub const EVENT_CAP: usize = 256;
 /// handful at a time; a request past the bound is refused).
 pub const TRACK_INHIBIT_CAP: usize = 32;
 
+/// Emergency-code acknowledgments retained at once (one for each aircraft whose emergency alert a
+/// controller has acknowledged). A controller acknowledges by hand, so a sector has few: 16 is the
+/// number of group controls the table holds ([`GROUP_SUPPRESS_CAP`]) and more than the emergencies
+/// any position has at one time. The table is held by value in the inhibit table, and the demo
+/// engine's debug stack (2 MiB) has little room left, so the bound is kept small: 16 x 80 bytes.
+/// A request past the bound is refused.
+pub const EMERGENCY_ACK_CAP: usize = 16;
+
 /// The configured maximum duration of a net that has no clock limit: an inhibition on it may be
 /// open-ended (`end_ns` = [`OPEN_END`]) and then ends only by removal or its own end condition. A
 /// net with any other maximum keeps its cap exactly.
@@ -306,6 +314,12 @@ pub enum InhibitError {
     VolumeAlreadyInhibited,
     /// The net already has a whole-function inhibition in force.
     FunctionAlreadyInhibited,
+    /// The emergency code is not 7700, 7600, 7500 or 7400.
+    BadEmergencyCode,
+    /// The aircraft's emergency alert is already acknowledged.
+    EmergencyAlreadyAcknowledged,
+    /// The emergency acknowledgment table is full.
+    EmergencyAckFull,
 }
 
 /// Why a removal was refused.
@@ -317,6 +331,25 @@ pub enum RemoveError {
     EventLogFull,
     /// The author text is empty, too long or not printable ASCII: a removal names who did it.
     BadAuthor,
+}
+
+/// What an event is about: the inhibition of a net's alerts, or the acknowledgment of an
+/// aircraft's emergency alert (net 10, which is no [`NetId`]: a per-net table would grow by it).
+/// A reader that counts or reports events by net sees the second as none of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Net(NetId),
+    EmergencyCode,
+}
+
+impl Subject {
+    /// The net an event is about, or `None` for an emergency acknowledgment.
+    pub const fn net(self) -> Option<NetId> {
+        match self {
+            Self::Net(net) => Some(net),
+            Self::EmergencyCode => None,
+        }
+    }
 }
 
 /// What happened to an inhibition.
@@ -332,6 +365,9 @@ pub enum EventKind {
     TrackDropped = 3,
     /// A per-track inhibition ended because the flight's active status ended.
     StatusEnded = 4,
+    /// An emergency acknowledgment ended because its alert is gone (the code left the emergency
+    /// value, or the track dropped).
+    AlertEnded = 5,
 }
 
 /// One entry of the event log. For `Created` and `Expired`, `by` is the inhibition's author; for
@@ -342,7 +378,7 @@ pub struct Event {
     pub time_ns: TimeNs,
     pub id: u32,
     pub kind: EventKind,
-    pub net: NetId,
+    pub subject: Subject,
     pub by: [u8; AUTHOR_BYTES],
 }
 // Budget: held 256, written on a rare action; the time, id, two bytes and the author.
@@ -352,7 +388,7 @@ const EVENT_EMPTY: Event = Event {
     time_ns: 0,
     id: 0,
     kind: EventKind::Created,
-    net: NetId::ConflictAlert,
+    subject: Subject::Net(NetId::ConflictAlert),
     by: [0; AUTHOR_BYTES],
 };
 
@@ -518,6 +554,10 @@ fn free_id(t: &InhibitTable) -> Option<u32> {
                 .take(t.group_controls_len)
                 .any(|x| x.id == id)
             || t.tracks.iter().take(t.tracks_len).any(|x| x.id == id)
+            || t.emergency_acks
+                .iter()
+                .take(t.emergency_acks_len)
+                .any(|x| x.id == id)
             || t.functions.iter().any(|x| x.id == id)
     };
     let mut id = t.next_id;
@@ -526,6 +566,7 @@ fn free_id(t: &InhibitTable) -> Option<u32> {
         .saturating_add(t.pair_controls_len)
         .saturating_add(t.group_controls_len)
         .saturating_add(t.tracks_len)
+        .saturating_add(t.emergency_acks_len)
         .saturating_add(NET_COUNT)
         .saturating_add(1);
     for _ in 0..tries {
@@ -560,6 +601,8 @@ pub struct InhibitTable {
     tracks: [TrackInhibit; TRACK_INHIBIT_CAP],
     tracks_len: usize,
     track_ends: TrackEnds,
+    emergency_acks: [EmergencyAck; EMERGENCY_ACK_CAP],
+    emergency_acks_len: usize,
     volumes: [AdaptedVolume; MAX_ADAPTED_VOLUMES],
     volumes_len: usize,
     functions: [FunctionInhibit; NET_COUNT],
@@ -594,6 +637,8 @@ pub fn inhibits_new() -> InhibitTable {
             dropped: 0,
             status_ended: 0,
         },
+        emergency_acks: [EMERGENCY_ACK_EMPTY; EMERGENCY_ACK_CAP],
+        emergency_acks_len: 0,
         volumes: [terrain::VOLUME_EMPTY; MAX_ADAPTED_VOLUMES],
         volumes_len: 0,
         functions: [terrain::FUNCTION_EMPTY; NET_COUNT],
@@ -1310,7 +1355,7 @@ pub fn inhibit_create(
             time_ns: now_ns,
             id,
             kind: EventKind::Created,
-            net: r.net,
+            subject: Subject::Net(r.net),
             by: author,
         },
     );
@@ -1493,6 +1538,7 @@ pub fn inhibit_remove(
         .map_err(|_| RemoveError::BadAuthor)?;
     let Some(at) = inhibits_slice(t).iter().position(|i| i.id == id) else {
         return track_inhibit_remove(t, id, by, now_ns)
+            .or_else(|e| emergency_ack_remove(t, id, by, now_ns).map_err(|_| e))
             .or_else(|e| terrain::function_inhibit_remove(t, id, by, now_ns).map_err(|_| e));
     };
     let Some(it) = t.items.get(at).copied() else {
@@ -1513,7 +1559,7 @@ pub fn inhibit_remove(
                 time_ns: now_ns,
                 id,
                 kind: EventKind::Expired,
-                net,
+                subject: Subject::Net(net),
                 by: it.author,
             },
         );
@@ -1525,7 +1571,7 @@ pub fn inhibit_remove(
             time_ns: now_ns,
             id,
             kind: EventKind::Removed,
-            net,
+            subject: Subject::Net(net),
             by,
         },
     );
@@ -1613,7 +1659,7 @@ pub fn track_inhibit_create(
             time_ns: now_ns,
             id,
             kind: EventKind::Created,
-            net: r.net,
+            subject: Subject::Net(r.net),
             by: author,
         },
     );
@@ -1663,7 +1709,7 @@ fn track_inhibit_remove(
             time_ns: now_ns,
             id,
             kind: EventKind::Removed,
-            net: it.net,
+            subject: Subject::Net(it.net),
             by,
         },
     );
@@ -1746,7 +1792,7 @@ pub fn track_inhibits_sweep(
                 time_ns: now_ns,
                 id: it.id,
                 kind,
-                net: it.net,
+                subject: Subject::Net(it.net),
                 by: it.author,
             },
         );
@@ -1756,6 +1802,239 @@ pub fn track_inhibits_sweep(
             t.track_ends.status_ended = t.track_ends.status_ended.saturating_add(1);
         }
         track_remove_at(t, i);
+        ended += 1;
+    }
+    ended
+}
+
+/// One emergency alert a controller has acknowledged: the aircraft and the emergency code of the
+/// alert, the principal that did it and why. It silences the alert's sound only; the alert and its
+/// words stay (OA-CA-086). It has no end time: it ends by removal, or when the alert it
+/// acknowledges is gone (the code left the emergency value, or the track dropped), so a new code
+/// on the same aircraft sounds again. Only [`emergency_ack_create`] makes a valid one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct EmergencyAck {
+    pub start_ns: TimeNs,
+    pub id: u32,
+    /// The aircraft's address.
+    pub addr: u32,
+    pub reason: [u8; REASON_BYTES],
+    pub author: [u8; AUTHOR_BYTES],
+    /// The emergency code of the acknowledged alert (octal 7700, 7600, 7500 or 7400).
+    pub code: u16,
+}
+// Budget: scanned once per emergency alert per frame; times and ids (16), two texts (56), the code
+// (2), padded to the 8-byte alignment.
+const _: () = assert!(core::mem::size_of::<EmergencyAck>() == 80);
+
+const EMERGENCY_ACK_EMPTY: EmergencyAck = EmergencyAck {
+    start_ns: 0,
+    id: 0,
+    addr: 0,
+    reason: [0; REASON_BYTES],
+    author: [0; AUTHOR_BYTES],
+    code: 0,
+};
+
+/// What an emergency acknowledgment asks for. Plain data, borrowed.
+// A7.2: cold struct, size guard waived (one per request).
+#[derive(Clone, Copy, Debug)]
+pub struct EmergencyAckRequest<'a> {
+    pub addr: u32,
+    pub code: u16,
+    pub start_ns: TimeNs,
+    pub reason: &'a str,
+    pub author: &'a str,
+}
+
+/// True for the four codes an emergency alert is made for.
+const fn emergency_code(code: u16) -> bool {
+    matches!(code, 0o7700 | 0o7600 | 0o7500 | 0o7400)
+}
+
+/// Acknowledges the emergency alert of `addr` for `code` and returns the id (shared with the other
+/// controls). The address and the code must be valid and the start not in the future; an aircraft
+/// holds one acknowledgment at a time. A refusal is counted and changes nothing else. The
+/// creation is logged at `now_ns` with the subject [`Subject::EmergencyCode`], which is no net.
+pub fn emergency_ack_create(
+    t: &mut InhibitTable,
+    r: &EmergencyAckRequest<'_>,
+    now_ns: TimeNs,
+) -> Result<u32, InhibitError> {
+    let checked = (|| {
+        if r.addr == 0 {
+            return Err(InhibitError::BadTrackAddress);
+        }
+        if !emergency_code(r.code) {
+            return Err(InhibitError::BadEmergencyCode);
+        }
+        if r.start_ns > now_ns {
+            return Err(InhibitError::StartTooFar);
+        }
+        if emergency_acks_slice(t).iter().any(|a| a.addr == r.addr) {
+            return Err(InhibitError::EmergencyAlreadyAcknowledged);
+        }
+        let reason = text_put::<REASON_BYTES>(r.reason, InhibitError::EmptyReason)?;
+        let author = text_put::<AUTHOR_BYTES>(r.author, InhibitError::EmptyAuthor)?;
+        Ok((reason, author))
+    })();
+    let (reason, author) = match checked {
+        Ok(v) => v,
+        Err(e) => {
+            t.refused_invalid = t.refused_invalid.saturating_add(1);
+            return Err(e);
+        }
+    };
+    if t.emergency_acks_len >= EMERGENCY_ACK_CAP {
+        t.refused_full = t.refused_full.saturating_add(1);
+        return Err(InhibitError::EmergencyAckFull);
+    }
+    if t.events_len >= EVENT_CAP {
+        t.refused_event_full = t.refused_event_full.saturating_add(1);
+        return Err(InhibitError::EventLogFull);
+    }
+    let Some(id) = free_id(t) else {
+        t.refused_invalid = t.refused_invalid.saturating_add(1);
+        return Err(InhibitError::IdsExhausted);
+    };
+    let Some(slot) = t.emergency_acks.get_mut(t.emergency_acks_len) else {
+        t.refused_full = t.refused_full.saturating_add(1);
+        return Err(InhibitError::EmergencyAckFull);
+    };
+    *slot = EmergencyAck {
+        start_ns: r.start_ns,
+        id,
+        addr: r.addr,
+        reason,
+        author,
+        code: r.code,
+    };
+    t.emergency_acks_len += 1;
+    t.next_id = id + 1;
+    log_event(
+        t,
+        Event {
+            time_ns: now_ns,
+            id,
+            kind: EventKind::Created,
+            subject: Subject::EmergencyCode,
+            by: author,
+        },
+    );
+    Ok(id)
+}
+
+/// The emergency acknowledgments held, in creation order.
+pub fn emergency_acks_slice(t: &InhibitTable) -> &[EmergencyAck] {
+    t.emergency_acks.get(..t.emergency_acks_len).unwrap_or(&[])
+}
+
+fn emergency_ack_remove_at(t: &mut InhibitTable, at: usize) {
+    if at >= t.emergency_acks_len {
+        return;
+    }
+    t.emergency_acks
+        .copy_within(at + 1..t.emergency_acks_len, at);
+    t.emergency_acks_len -= 1;
+    if let Some(last) = t.emergency_acks.get_mut(t.emergency_acks_len) {
+        *last = EMERGENCY_ACK_EMPTY;
+    }
+}
+
+fn emergency_ack_remove(
+    t: &mut InhibitTable,
+    id: u32,
+    by: [u8; AUTHOR_BYTES],
+    now_ns: TimeNs,
+) -> Result<(), RemoveError> {
+    let Some(at) = emergency_acks_slice(t).iter().position(|a| a.id == id) else {
+        return Err(RemoveError::NotFound);
+    };
+    if t.events_len >= EVENT_CAP {
+        return Err(RemoveError::EventLogFull);
+    }
+    emergency_ack_remove_at(t, at);
+    log_event(
+        t,
+        Event {
+            time_ns: now_ns,
+            id,
+            kind: EventKind::Removed,
+            subject: Subject::EmergencyCode,
+            by,
+        },
+    );
+    Ok(())
+}
+
+/// One emergency acknowledgment the sweep ended: what the shell records on its audit chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmergencyAckEnded {
+    pub id: u32,
+    pub addr: u32,
+    pub code: u16,
+    /// The author of the acknowledgment.
+    pub author: [u8; AUTHOR_BYTES],
+    pub start_ns: TimeNs,
+}
+
+/// The value to fill a sweep's output with.
+pub const EMERGENCY_ACK_ENDED_EMPTY: EmergencyAckEnded = EmergencyAckEnded {
+    id: 0,
+    addr: 0,
+    code: 0,
+    author: [0; AUTHOR_BYTES],
+    start_ns: 0,
+};
+
+/// Ends the acknowledgments whose alert is no longer there: `live` lists the (address, code) of
+/// every emergency alert of the frame, and an acknowledgment of an alert not listed ends (the code
+/// left the emergency value, or the track dropped), so an address that returns, or the same
+/// aircraft under another code, is not silenced by it. One event each; each end is written to
+/// `out` and the count written is returned. An acknowledgment ends whatever the room in the event
+/// log (an end the full log cannot hold is counted in [`events_overflow`]); one that does not fit
+/// `out` stays and is ended on a later sweep. Work: the acknowledgments times `live`.
+pub fn emergency_acks_sweep(
+    t: &mut InhibitTable,
+    now_ns: TimeNs,
+    live: &[(u32, u16)],
+    out: &mut [EmergencyAckEnded],
+) -> usize {
+    let mut ended = 0usize;
+    let mut i = 0usize;
+    while i < t.emergency_acks_len {
+        let Some(it) = t.emergency_acks.get(i).copied() else {
+            break;
+        };
+        if live
+            .iter()
+            .any(|&(addr, code)| addr == it.addr && code == it.code)
+        {
+            i += 1;
+            continue;
+        }
+        let Some(slot) = out.get_mut(ended) else {
+            break;
+        };
+        *slot = EmergencyAckEnded {
+            id: it.id,
+            addr: it.addr,
+            code: it.code,
+            author: it.author,
+            start_ns: it.start_ns,
+        };
+        log_event(
+            t,
+            Event {
+                time_ns: now_ns,
+                id: it.id,
+                kind: EventKind::AlertEnded,
+                subject: Subject::EmergencyCode,
+                by: it.author,
+            },
+        );
+        emergency_ack_remove_at(t, i);
         ended += 1;
     }
     ended
@@ -1858,7 +2137,7 @@ pub fn inhibit_expire(t: &mut InhibitTable, now_ns: TimeNs) -> u32 {
                     time_ns: now_ns,
                     id: it.id,
                     kind: EventKind::Expired,
-                    net: it.net,
+                    subject: Subject::Net(it.net),
                     by: it.author,
                 },
             );

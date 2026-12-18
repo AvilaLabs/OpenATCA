@@ -717,7 +717,7 @@ fn emergency_frame(
     p.emergencies.clear();
     for &(address, code, adsb) in states {
         if let Some(state) = emergency_alerts::state_of(code, adsb) {
-            p.emergencies.push((address, state, code));
+            p.emergencies.push((address, state, code, false));
         }
     }
     emergency_rows(p, &surv::CaNames::default(), now);

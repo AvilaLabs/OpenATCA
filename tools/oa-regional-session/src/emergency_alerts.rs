@@ -51,6 +51,21 @@ pub fn code_alert_words(code: u16) -> &'static str {
     state_of(kind, Emergency::None).map_or("", |state| alert_words(state, kind))
 }
 
+/// The alert one aircraft makes from the emergency its transponder's code `code` states and the one
+/// its ADS-B status states (`adsb`, as the code of the same meaning, 7700, 7600 or 7500; a value
+/// that states none is none): the code that stands, the sources in `AlertRecord::state` and the
+/// words. `None` when neither states one. Codes only, so a caller needs no emergency types.
+pub fn alert_of_codes(code: u16, adsb: u16) -> Option<(u16, u8, &'static str)> {
+    use oa_track_core::emergency::emergency_of_code;
+    let (held, status) = (emergency_of_code(code), emergency_of_code(adsb));
+    let state = state_of(held, status)?;
+    Some((
+        state.kind.code(),
+        alert_sources(state),
+        alert_words(state, held),
+    ))
+}
+
 /// The `AlertRecord::state` of the alert: the sources that state the emergency.
 pub fn alert_sources(state: EmergencyState) -> u8 {
     (if state.sources & SOURCE_CODE != 0 {
@@ -104,6 +119,38 @@ mod tests {
         }
         // A status can never state 7400 (the status has no such value).
         assert_eq!(adsb_words(UasLostLink), "");
+    }
+
+    // Derivation: the alert of two codes is the one of the higher of the two, the sources are every
+    // one that states an emergency, and the words are the code's when the code stands and the
+    // status's when it does not; neither stating one has no alert.
+    // REQ: OA-CA-086
+    #[test]
+    fn the_alert_of_a_code_and_a_status_names_what_stands_and_who_states_it() {
+        let (code, adsb) = (
+            oa_display_interface::EMERGENCY_SOURCE_CODE,
+            oa_display_interface::EMERGENCY_SOURCE_ADSB,
+        );
+        for (held, status, want) in [
+            (0o1200, 0o1200, None),
+            (0o7700, 0o1200, Some((0o7700, code, "EMERGENCY 7700"))),
+            (0o1200, 0o7700, Some((0o7700, adsb, "EMERGENCY ADS-B"))),
+            (
+                0o7600,
+                0o7600,
+                Some((0o7600, code | adsb, "RADIO FAILURE 7600")),
+            ),
+            (0o7600, 0o7500, Some((0o7500, code | adsb, "HIJACK ADS-B"))),
+            (0o7500, 0o7600, Some((0o7500, code | adsb, "HIJACK 7500"))),
+            (
+                0o7400,
+                0o7700,
+                Some((0o7700, code | adsb, "EMERGENCY ADS-B")),
+            ),
+            (0o7400, 0o1200, Some((0o7400, code, "UAS LOST LINK 7400"))),
+        ] {
+            assert_eq!(alert_of_codes(held, status), want, "{held:o} {status:o}");
+        }
     }
 
     #[test]

@@ -140,6 +140,7 @@ pub mod kind {
     pub const TERRAIN_AIRCRAFT: u16 = 53;
     pub const TERRAIN_ALL: u16 = 54;
     pub const CA_REMOVE: u16 = 55;
+    pub const EMERGENCY_ACK: u16 = 56;
     pub const SECTORS_LIST: u16 = 60;
     pub const SECTORS_MOVE: u16 = 61;
     pub const SECTORS_UNDO: u16 = 62;
@@ -224,6 +225,7 @@ pub const fn schema(kind: u16) -> Option<Schema> {
         TERRAIN_AIRCRAFT => fixed(&[U64, U8, TextArg, U32, U8]),
         TERRAIN_ALL => fixed(&CONTROL),
         CA_REMOVE => fixed(&[U64, U8, TextArg, U8, U32]),
+        EMERGENCY_ACK => fixed(&[U64, U8, TextArg, U32, U32]),
         SECTORS_MOVE | SECTORS_PLAN => Schema {
             fixed: &[Name],
             run: Some((Name, 1, 128)),

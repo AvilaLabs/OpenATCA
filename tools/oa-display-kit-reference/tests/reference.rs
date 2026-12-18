@@ -38,10 +38,12 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
     assert_eq!(record().unwrap(), files);
 }
 
-/// The scenarios of the kit, by name (the files are in name order).
-const SCENARIOS: [&str; 15] = [
+/// The scenarios of the kit, in the order of the directory.
+const SCENARIOS: [&str; 17] = [
     "aural_conflict",
     "aural_diverging",
+    "aural_emergency_acknowledged",
+    "aural_emergency_adsb",
     "aural_emergency_codes",
     "aural_intruder_suppressed",
     "aural_terrain_and_intruder",
@@ -355,6 +357,41 @@ fn the_aural_scenarios_state_the_sounds_the_design_lists() {
                 (EM, dif::AURAL_CONTINUING, 0),
                 (EM, dif::AURAL_STOP, closed),
             ],
+            vec![(EM, dif::AURAL_STOP, closed); 2],
+        ]
+    );
+    // The ADS-B cases: the status alone, both sources agreeing, and the two differing (the higher
+    // stands). A frame lists the sounds of its alerts first, then the stops. Frame 3 ends the first status (its sound stops), ends the third aircraft's status
+    // (the 7500 alert closes and its 7600 begins, so it sounds again) and goes on for the second;
+    // frame 4 the second aircraft's status goes on with no code, and frame 5 has none.
+    assert_eq!(
+        events("aural_emergency_adsb"),
+        [
+            vec![(EM, dif::AURAL_START, 0); 3],
+            vec![(EM, dif::AURAL_CONTINUING, 0); 3],
+            vec![
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_START, 0),
+                (EM, dif::AURAL_STOP, closed),
+                (EM, dif::AURAL_STOP, closed),
+            ],
+            vec![(EM, dif::AURAL_CONTINUING, 0); 2],
+            vec![(EM, dif::AURAL_STOP, closed); 2],
+        ]
+    );
+    // An acknowledged emergency alert stays listed, its sound stops once, acknowledged, and the
+    // other aircraft's goes on; the aircraft under a new code sounds again.
+    let acknowledged = dif::AURAL_STOP_ACKNOWLEDGED;
+    assert_eq!(
+        events("aural_emergency_acknowledged"),
+        [
+            vec![(EM, dif::AURAL_START, 0); 2],
+            vec![
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_STOP, acknowledged)
+            ],
+            vec![(EM, dif::AURAL_CONTINUING, 0)],
+            vec![(EM, dif::AURAL_START, 0), (EM, dif::AURAL_CONTINUING, 0)],
             vec![(EM, dif::AURAL_STOP, closed); 2],
         ]
     );

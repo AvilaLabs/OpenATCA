@@ -64,6 +64,7 @@ const KINDS: &[u16] = &[
     k::TERRAIN_AIRCRAFT,
     k::TERRAIN_ALL,
     k::CA_REMOVE,
+    k::EMERGENCY_ACK,
     k::SECTORS_LIST,
     k::SECTORS_MOVE,
     k::SECTORS_UNDO,

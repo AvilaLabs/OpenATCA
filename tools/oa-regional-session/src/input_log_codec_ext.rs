@@ -125,6 +125,7 @@ fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::Terrain => 3,
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
+        AlertControlKind::Emergency => 6,
     }
 }
 
@@ -136,6 +137,7 @@ fn kind_from(tag: u8) -> Result<AlertControlKind, CodecError> {
         3 => AlertControlKind::Terrain,
         4 => AlertControlKind::TerrainAircraft,
         5 => AlertControlKind::TerrainAll,
+        6 => AlertControlKind::Emergency,
         _ => return Err(CodecError::UnknownTag("control kind", tag)),
     })
 }
@@ -193,6 +195,11 @@ fn encode_request(enc: &mut Enc, request: &AlertControlRequest) -> Result<(), Co
             enc.u8(case.tag());
         }
         AlertControlRequest::TerrainAll => enc.u8(7),
+        AlertControlRequest::EmergencyAcknowledge { addr, code } => {
+            enc.u8(8);
+            enc.u32(*addr);
+            enc.u16(*code);
+        }
         AlertControlRequest::Remove { kind, id } => {
             enc.u8(3);
             enc.u8(kind_tag(*kind));
@@ -253,6 +260,10 @@ fn decode_request(dec: &mut Dec<'_>) -> Result<AlertControlRequest, CodecError> 
             },
         },
         7 => AlertControlRequest::TerrainAll,
+        8 => AlertControlRequest::EmergencyAcknowledge {
+            addr: dec.u32()?,
+            code: dec.u16()?,
+        },
         _ => return Err(CodecError::UnknownTag("control request", tag)),
     })
 }
