@@ -797,6 +797,7 @@ fn assemble(
         &input,
         super::automation_status_label(frame.automation),
     );
+    host_statuses(p, rt, input.time_ns);
     lists(p, rt, frame);
     entries(p, rt, frame);
     scope_facts(p, &rt.surveillance, &input);
@@ -1843,6 +1844,23 @@ fn flight_data_lost(feeds: &[oa_display::core::safety::FeedStatus]) -> Option<u8
 
 /// The flight feed's name in the session's feed list.
 const FLIGHT_FEED: [u8; oa_display::core::safety::FEED_NAME_BYTES] = *b"FLIGHT\0\0";
+
+/// The facts about the host the log gave, as statuses of kind 24, while each stands (OA-REG-109 to
+/// OA-REG-111). Nothing is written, and nothing allocated, in a frame with none.
+fn host_statuses(p: &mut Presentation, rt: &mut RegionalRuntime, time_ns: i64) {
+    if !rt.host_faults.any() {
+        return;
+    }
+    for (subject, text) in rt.host_faults.standing(time_ns).into_iter().flatten() {
+        push_status(
+            p,
+            dif::STATUS_HOST_FAULT,
+            subject,
+            dif::FLAG_REQUIRED,
+            &text,
+        );
+    }
+}
 
 fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &str) {
     use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};

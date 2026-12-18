@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-042",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A restarted engine, a stepped host clock and a late frame are detected and not shown, so the controller works from a picture that is absent, late or timed wrongly without being told."
+}

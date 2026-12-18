@@ -44,7 +44,8 @@
     "OA-REG-093",
     "OA-REG-104",
     "OA-AUDIT-013",
-    "OA-SHA-005"
+    "OA-SHA-005",
+    "OA-REG-113"
   ],
   "source_refs": [
     {
@@ -90,6 +91,10 @@
     {
       "document": "docs/requirements/operations.md",
       "locator": "OA-AUDIT-012"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-113"
     }
   ],
   "verification_refs": [
@@ -707,6 +712,26 @@
       "requirement_id": "OA-SHA-005",
       "file": "crates/oa-sha256-ni/tests/forced.rs",
       "test_name": "forcing_the_scalar_path_changes_the_path_and_not_the_digest"
+    },
+    {
+      "requirement_id": "OA-REG-113",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_file_size_limit_stops_the_log_and_not_the_picture_and_the_display_is_told"
+    },
+    {
+      "requirement_id": "OA-REG-113",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "removing_the_log_directory_under_the_run_stops_the_log_and_says_so"
+    },
+    {
+      "requirement_id": "OA-REG-113",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_directory_made_read_only_under_a_rolling_log_stops_the_log_at_its_next_chunk"
+    },
+    {
+      "requirement_id": "OA-REG-113",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_seam_injected_full_file_system_stops_the_log_names_enospc_and_keeps_the_picture"
     }
   ],
   "proof_refs": []

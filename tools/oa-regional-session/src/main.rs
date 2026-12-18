@@ -1360,6 +1360,8 @@ fn run() -> Result<(), CliError> {
 fn main() {
     // The allocator setting comes before anything of size is allocated (OA-REG-064).
     oa_malloc_tune::fix_large_block_threshold();
+    // Any panic ends the whole process at once, with its reason (OA-REG-114).
+    oa_regional_session::host_faults::install_panic_abort();
     if let Err(error) = run() {
         let message = match error {
             CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--radar-fusion [--radar-registration]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),

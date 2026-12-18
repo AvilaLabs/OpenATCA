@@ -605,6 +605,8 @@ pub struct RegionalRuntime {
     log_stopped: Option<u64>,
     /// Seconds the input log is behind the step, while it is raised (OA-REG-078).
     log_behind: Option<u32>,
+    /// The facts about the host the log gave: a restart, a clock step, late frames (OA-REG-109).
+    host_faults: crate::host_faults::HostFaults,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     /// The per-cutoff buffers, kept between cutoffs (RULESET C3); created by the first cutoff,
@@ -968,6 +970,7 @@ impl RegionalRuntime {
             terrain_volumes_sha256: self.terrain_volumes_sha256,
             log_stopped: self.log_stopped,
             log_behind: self.log_behind,
+            host_faults: self.host_faults,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             frame_buffers: None,
@@ -4498,6 +4501,26 @@ fn issued_ca_preset(
     Ok((preset, oa_sha256::sha256(bytes)))
 }
 
+/// What refuses a start before anything is built: no room for the profile's tables (OA-REG-112), a
+/// centre code that is not one, or a zero namespace.
+fn start_refusal(
+    centre: &[u8; 4],
+    session_namespace: u16,
+    profile: &RegionalRunProfile,
+) -> Result<(), String> {
+    crate::memory_guard::require_room(profile.surveillance.max_tracks)
+        .map_err(|shortfall| shortfall.text())?;
+    if !crate::input::is_valid_centre_code(centre) {
+        return Err(
+            "centre must be an alphanumeric code with optional trailing zero padding".into(),
+        );
+    }
+    if session_namespace == 0 {
+        return Err("session namespace must be nonzero".into());
+    }
+    Ok(())
+}
+
 fn regional_new_with_source_identity_and_checkpoint(
     source: RegionalModelSource,
     centre: [u8; 4],
@@ -4513,14 +4536,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         ca_preset,
         final_monitor,
     } = source;
-    if !crate::input::is_valid_centre_code(&centre) {
-        return Err(
-            "centre must be an alphanumeric code with optional trailing zero padding".into(),
-        );
-    }
-    if session_namespace == 0 {
-        return Err("session namespace must be nonzero".into());
-    }
+    start_refusal(&centre, session_namespace, &profile)?;
     if issued_manifest_sha256.is_some() {
         if let Some(refusal) = operational_profile_refusal(&profile) {
             return Err(refusal);
@@ -4622,6 +4638,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         terrain_volumes_sha256: None,
         log_stopped: None,
         log_behind: None,
+        host_faults: crate::host_faults::HostFaults::default(),
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         frame_buffers: None,
@@ -6483,6 +6500,15 @@ pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<
 /// status strip from the next frame, OA-REG-078).
 pub fn regional_set_log_behind(runtime: &mut RegionalRuntime, seconds: Option<u32>) {
     runtime.log_behind = seconds;
+}
+
+/// Takes a fact about the host from the input log; the next frame publishes it (OA-REG-109). An
+/// unknown class is refused by name and changes nothing.
+pub fn regional_set_host_notice(
+    runtime: &mut RegionalRuntime,
+    notice: crate::host_faults::HostNotice,
+) -> Result<(), String> {
+    runtime.host_faults.apply(notice)
 }
 
 /// The report of the reference display on the draw just made, as the bytes of

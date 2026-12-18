@@ -209,7 +209,10 @@ under RULESET F6 and is verified by its live run, not by the cargo tests.
   finish) is a persistent failed state of the recorder: the failure is kept with its first error,
   every later frame is counted as lost rather than silently dropped, the final summary prints the
   failure and the lost count, and `oa-feed` exits non-zero when a requested recording failed
-  (feed consumption may continue, and the log says so). Tested with a writer that fails on demand.
+  (feed consumption may continue, and the log says so). Tested with a writer that fails on demand. A
+  recording file whose name was removed (its directory removed under the recorder) is found within a
+  second of the next frame and fails the recording the same way; a file size limit and a directory that
+  cannot be written are drilled on the real `oa-feed` process (`crates/oa-feed/tests/os_faults.rs`).
 - **OA-FEED-100** (proof) For every sequence number and every reachable health counter, `observe_seq` never
   panics or overflows; a forward jump adds exactly one gap event and the saturated number of missing frames,
   a late frame inside the last gap takes exactly one off `missing` and counts as reordered, and no other frame

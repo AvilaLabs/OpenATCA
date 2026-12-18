@@ -82,6 +82,90 @@ pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery,
 
 const HEADER: usize = 40;
 
+/// What a session rebuilt from a crashed run's log knows of that log.
+// A7.2: cold struct, size guard waived; one per restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// Whole records applied again.
+    pub records: u64,
+    /// Bytes after the last whole record that the crash left and the rebuild cut.
+    pub cut_bytes: u64,
+    /// The stamp of the last cutoff the old run logged, which the restart notice measures from.
+    pub last_stamp: Option<crate::entry_audit::Stamp>,
+    /// Cutoffs the old run logged: the run goes on at the cutoff after them.
+    pub cutoffs: u64,
+    /// The state digest the rebuilt session reached at the last of them.
+    pub last_state: Option<[u8; 32]>,
+    /// Why the old run ended, when it ended by a panic: the line its panic hook wrote beside its
+    /// log (`host_faults::install_panic_abort`).
+    pub panic: Option<String>,
+}
+
+/// Restarts a session from the log of the run that was killed (row w5-05). The old log is recovered
+/// to its last whole, hash-linked record (the file itself is not changed), and every record of the
+/// recovered prefix is applied to `runtime` and written to `log`, a new log the caller made for the
+/// adaptation of `runtime`, as it is applied, so that the new log alone rebuilds the same session
+/// and the run goes on in it. The returned log takes the first input of the restarted run.
+pub fn resume(
+    old: &Path,
+    mut log: crate::input_log_file::FileLog,
+    runtime: &mut crate::runtime::RegionalRuntime,
+) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
+    use crate::input_log::LogInput;
+    let recovery = recover_log_file(old)?;
+    let adaptation = crate::runtime::regional_adaptation_sha256(runtime);
+    let source = crate::input_log_file::open_log(&beside(old, "recovered"))?;
+    let mut reader = StreamReader::new(source, &adaptation)
+        .map_err(|fault| crate::input_log_file::fault_text(&fault))?;
+    let mut last_stamp = None;
+    let mut last_state = None;
+    let mut cutoffs = 0u64;
+    let mut records = 0u64;
+    while let Some((_, input)) = reader
+        .next_record()
+        .map_err(|fault| crate::input_log_file::fault_text(&fault))?
+    {
+        let is_cutoff = if let LogInput::Step { stamp, .. }
+        | LogInput::StepPerformance { stamp, .. } = &input
+        {
+            last_stamp = Some(*stamp);
+            true
+        } else {
+            false
+        };
+        // A record the old run refused is refused again, the same way: its evidence is the old one.
+        let applied = log.apply(runtime, &input);
+        if let (true, crate::input_log::Evidence::Frame { state, .. }) =
+            (is_cutoff, &applied.evidence)
+        {
+            cutoffs += 1;
+            last_state = Some(*state);
+        }
+        records += 1;
+    }
+    Ok((
+        log,
+        Resumed {
+            records,
+            cut_bytes: recovery.cut_bytes,
+            last_stamp,
+            cutoffs,
+            last_state,
+            panic: panic_reason(old),
+        },
+    ))
+}
+
+/// The reason the run that wrote `old` ended by a panic, if its hook left one beside the log.
+fn panic_reason(old: &Path) -> Option<String> {
+    let mut text = String::new();
+    crate::input_log_file::open_log(&crate::host_faults::panic_path(old))
+        .ok()?
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
 /// Recovers the log file at `path`: the whole-record prefix is written to `<path>.recovered` and
 /// the line that states the watermark to `<path>.recovery`, both new files. The log itself is
 /// left as the crash left it.

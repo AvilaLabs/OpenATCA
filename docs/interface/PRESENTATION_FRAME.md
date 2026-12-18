@@ -228,7 +228,7 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
-separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking. Statuses appear in rank order; a display draws them in that order and
+separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
@@ -241,6 +241,7 @@ is a kind 8 status as before. Every other feed's loss stays kind 8, with `subjec
 flight, 2 route, 3 weather, 4 adaptation, 5 and up the notices of the radar fusion) and the feed's name in the text.
 A frozen status means the picture is not being updated: a display
 must show it however its other layers look. Kind 23 is written only by the backup's adapter (`tools/oa-dis-adapter`), while the dissimilar backup is the source of the picture because the main system is lost (LS-005): subject 0 is the loss and tells the controller to report to the technician (message 645), subject 1 says the backup's picture holds tracks and conflict alert only (646), and subject 2 that its alert work was incomplete in the cycle (647). The adapter marks everything the backup cannot give as not provided (section 7).
+Kind 24 is written by the engine only while a condition of the host it runs on stands, so a frame from a host with none is the bytes it always was (`docs/design/OS_FAULTS.md`): subject 0 says the engine was restarted and the picture was absent for the time in the text (message 700), subject 1 that the host clock stepped forward or back by the amount in the text, so the wall times of the log are not reliable from then (701), and subject 2 that the engine's frames are late against their deadline, by the amount in the text (702). Each text tells the controller to report to the technician.
 
 ### 3.5 List row (section 5), 32 bytes plus text
 

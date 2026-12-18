@@ -606,6 +606,21 @@
       "requirement_id": "OA-DEMO-005",
       "file": "crates/oa-demo-engine/src/shell/cut.rs",
       "test_name": "the_denver_map_is_the_colorado_state_line_only"
+    },
+    {
+      "requirement_id": "OA-FEED-051",
+      "file": "crates/oa-feed/tests/os_faults.rs",
+      "test_name": "a_file_size_limit_is_a_counted_failure_with_a_non_zero_exit_and_nothing_deleted"
+    },
+    {
+      "requirement_id": "OA-FEED-051",
+      "file": "crates/oa-feed/tests/os_faults.rs",
+      "test_name": "a_directory_removed_under_the_recorder_is_a_counted_failure_not_a_silent_drop"
+    },
+    {
+      "requirement_id": "OA-FEED-051",
+      "file": "crates/oa-feed/tests/os_faults.rs",
+      "test_name": "a_directory_that_cannot_be_written_refuses_the_recording_at_start"
     }
   ],
   "proof_refs": [

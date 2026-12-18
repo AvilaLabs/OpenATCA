@@ -1852,3 +1852,64 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   (`old_log_replay.rs`).
   - **Tests.** `track_control_tests.rs` (`a_track_command_is_written_to_the_input_log_and_read_back_whole`);
     `operator_track_control.rs` (`an_area_file_gates_acquisition_and_is_part_of_the_replay`).
+
+- **OA-REG-109** When the engine is restarted from its input log, the display is told the time the picture was
+  absent. The restart resumes by recovering the old log to its last whole record, applying that prefix to a new session
+  and writing it to a new log (`resume`), so the restarted engine reaches the state digest of an uninterrupted run at
+  the last logged cutoff. The shell then writes a `HostNotice` record (tag 44, class 1, the milliseconds absent on the
+  host wall clock, measured from the stamp of the last logged cutoff) before the first new cutoff; the frame carries a
+  required status of kind 24, subject 0, `ENGINE RESTARTED - PICTURE ABSENT {s.t} S - REPORT TO TECHNICIAN` (message
+  700), for 60 seconds of engine time (`NOTICE_SHOWN_NS`). A replay of the new log gives the same status at the same
+  frame. The tracks, flags and open alerts are those of the uninterrupted run at every cutoff.
+  - **Tests.** `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,
+    `host_faults_tests.rs`, the kit scenario `os_faults`.
+
+- **OA-REG-110** The engine runs on sensor time. No alert, coast, age or expiry reads the host wall clock, so a step of
+  that clock changes none of them (the state digest of a run whose clock is stepped at the stamp seam equals the
+  uninterrupted run's). The shell compares the wall clock with the monotonic clock over each cutoff; a disagreement
+  over 1,000 ms (`CLOCK_STEP_LIMIT_MS`: a slew of 500 ppm is 30 ms in the longest 60 s gap) is written as a
+  `HostNotice` (class 2) and published as kind 24, subject 1, `HOST CLOCK STEPPED FORWARD|BACK {s.t} S - LOG TIMES NOT
+  RELIABLE - REPORT TO TECHNICIAN` (message 701), for 60 seconds. The step is rounded to 100 ms. Setting the system
+  clock needs root: the drill steps the stamp the engine reads (`seam_injected`).
+  - **Tests.** `tests/os_faults.rs` (`a_seam_injected_wall_clock_step_changes_no_state_and_is_published_and_logged`),
+    `host_faults_tests.rs`.
+
+- **OA-REG-111** A frame later than its deadline is published. The deadline is the next cutoff, one second after the
+  frame's own (`FRAME_DEADLINE_NS`, the definition of `whole_nas_pace`). Late by a whole 100 ms or more
+  (`LATE_STEP_MS`) the shell writes a `HostNotice` (class 3, the lateness in ms, at most one day) and the next frame
+  carries kind 24, subject 2, `PICTURE LATE {ms} MS - REPORT TO TECHNICIAN` (message 702). It stands until three
+  frames in a row are on time (`LATE_CLEAR_FRAMES`), when a record with value 0 clears it. Thread starvation is made
+  by a stall between the cutoff and the frame (`seam_injected`); the measure under CPU load is in
+  `docs/design/OS_FAULTS.md`.
+  - **Tests.** `tests/os_faults.rs` (`a_seam_injected_stall_makes_the_frame_late_and_the_display_is_told_until_it_catches_up`),
+    `host_faults_tests.rs`.
+
+- **OA-REG-112** A session that cannot reserve its tables is refused at start, with the reason, not aborted by the
+  allocator. `require_room` probes the address space the profile needs (`START_BYTES_PER_TRACK`, 27,648: the
+  measured 26,150 bytes a track of the rendered profile with 5.7 percent margin, covering the tables, the conflict
+  probe and the first frame's presentation and log writer) against the `RLIMIT_AS` of the process, and the start fails
+  with `START REFUSED: CANNOT RESERVE {n} BYTES FOR {t} TRACKS, ONLY {g} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN`
+  (message 703) before any traffic. After the first frame the address space does not grow with the frames: nothing
+  allocates per frame once the first has been made.
+  - **Tests.** `tests/os_faults.rs` (`a_start_that_cannot_reserve_its_tables_is_refused_with_its_reason_not_aborted`,
+    the growth test), `memory_guard.rs` unit tests.
+
+- **OA-REG-113** An input log or evidence file that cannot be written or that has been removed under the engine is
+  never dropped silently. A write that fails (a file size limit, a full file system, a read-only directory) stops the
+  log and the session goes on (OA-REG-078): the strip says `INPUT LOG STOPPED` with the count of records not logged,
+  and the picture is the one the uninterrupted run would draw. A file whose last name was removed (`nlink` 0) takes
+  every write without failing, to a file nobody can open again; every write and sync refuses it
+  (`require_linked`), so the same stop is raised.
+  - **Tests.** `tests/os_faults.rs` (`a_file_size_limit_stops_the_log_and_not_the_picture_and_the_display_is_told`,
+    `removing_the_log_directory_under_the_run_stops_the_log_and_says_so`, `a_directory_made_read_only_under_a_rolling_log_...`,
+    `a_seam_injected_full_file_system_...`).
+
+- **OA-REG-114** Any panic ends the whole process at once. The session installs a panic hook at start
+  (`install_panic_abort`) that writes the thread and the reason to stderr and, once a log exists, to `<log>.panic`
+  (a new file, synced), and aborts, before any unwinding, so a thread cannot die behind a live process and no catch of a
+  panic keeps the session running with a picture nothing updates. The restart reads the reason back (`Resumed::panic`)
+  and resumes from the log as after kill -9 (OA-REG-109). Release builds check overflow (RULESET E3), so an overflow
+  in the frame loop is such a panic.
+  - **Tests.** `tests/os_faults.rs` (`a_seam_injected_panic_in_the_frame_loop_...`,
+    `a_seam_injected_panic_in_another_thread_or_the_sync_worker_...`,
+    `without_the_hook_a_thread_panic_leaves_the_process_running_on_a_dead_thread`).

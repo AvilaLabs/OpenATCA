@@ -157,6 +157,10 @@ struct Current {
     flushed_secs: i64,
     frames: u64,
     last_write_secs: i64,
+    /// The file had a name on disk when it was made, so one that has none later was removed.
+    on_disk: bool,
+    /// Frames written when the name was last looked for.
+    checked_frames: u64,
 }
 
 /// Recording state for one feed. A subsystem under D5: it owns the open file.
@@ -842,6 +846,21 @@ impl Recorder {
         let Some(cur) = self.current.as_mut() else {
             return Ok(Outcome::Written);
         };
+        // Once a second: a recording whose directory was removed under it still takes every write,
+        // to a file no one can open again. The frames written since the last look are counted lost.
+        if cur.on_disk && now_unix_secs != cur.last_write_secs {
+            // seal-allow: asks only whether the recording's own name still exists; reads no input
+            if fs::metadata(&cur.path).is_err() {
+                self.lost_frames = self
+                    .lost_frames
+                    .saturating_add(cur.frames.saturating_sub(cur.checked_frames));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the recording file was removed while it was being written",
+                ));
+            }
+            cur.checked_frames = cur.frames;
+        }
         self.scratch.clear();
         let mut flushed = false;
         let compressed = cur.gz.is_some();
@@ -1117,7 +1136,11 @@ impl Recorder {
                         self.rotations_after_clock_step_back =
                             self.rotations_after_clock_step_back.saturating_add(1);
                     }
+                    // seal-allow: asks only whether the file just created has its name; reads no input
+                    let on_disk = fs::metadata(&path).is_ok();
                     return Ok(Current {
+                        on_disk,
+                        checked_frames: 0,
                         path,
                         file,
                         disk: 0,

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-113",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A log or evidence file that cannot be written, or that has been removed, must be said, never dropped silently, and must not take the picture."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-112",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A start that cannot reserve its memory is aborted by the allocator mid-shift or run with no room; it must be refused at start with the reason."
+}

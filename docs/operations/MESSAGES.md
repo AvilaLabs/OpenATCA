@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-655 texts, 595 of them failures or refusals: 180 already named a next action, 372 changed to name one (214 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
+659 texts, 599 of them failures or refusals: 180 already named a next action, 376 changed to name one (218 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -664,3 +664,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-654 | `{aircraft} RADIO FAILURE ADS-B` | an emergency alert row: the aircraft's ADS-B emergency status is no communications and its code states no emergency as high | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
 | MSG-655 | `{aircraft} HIJACK ADS-B` | an emergency alert row: the aircraft's ADS-B emergency status is unlawful interference and its code states no emergency as high | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
 | MSG-656 | `LLNK` | a target squawks the unmanned aircraft lost link code, 7400 (JO 7110.65BB 5-2-6; ERAM shows LLNK, STARS LL) | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
+| MSG-700 | `ENGINE RESTARTED - PICTURE ABSENT {seconds} S - REPORT TO TECHNICIAN` | the engine was restarted and rebuilt itself from its input log; the text gives the time from the last cutoff the old run logged to the first of the new one, and stands for 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
+| MSG-701 | `HOST CLOCK STEPPED {direction} {seconds} S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN` | the host wall clock moved, forward or back, from the monotonic clock by more than 1 s between two cutoffs or across a restart; the engine runs on sensor time and is unaffected, the wall times of the log are not reliable from that cutoff, and the notice stands for 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
+| MSG-702 | `PICTURE LATE {ms} MS - REPORT TO TECHNICIAN` | a frame was published later than one second after its receipt cutoff; the text gives the lateness in steps of 100 ms and stands until three frames in a row are on time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
+| MSG-703 | `START REFUSED: CANNOT RESERVE {bytes} BYTES FOR {tracks} TRACKS, ONLY {given} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN` | the engine cannot reserve the memory its track tables need at start, so it refuses to start; it shows on the console and the error stream, there being no display to show it to yet | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/memory_guard.rs` |

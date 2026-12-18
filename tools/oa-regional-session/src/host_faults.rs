@@ -1,0 +1,329 @@
+//! What the host the engine runs on does to it, and what the display is told (row w5-05, OA-REG-109
+//! to OA-REG-111, `docs/design/OS_FAULTS.md`). Shell.
+//!
+//! Three things are detected here, by the shell that holds both clocks, and each is written to the
+//! input log as a `HostNotice` record before the cutoff whose frame first shows it, so a replay of
+//! the log shows the same status at the same frame (as the "log behind" line does, OA-REG-078):
+//!
+//! - the engine was restarted and rebuilt itself from its log: the time the picture was absent;
+//! - the host's wall clock stepped against its monotonic clock, forward or back;
+//! - the engine's frame was late against its deadline.
+//!
+//! The engine's own decisions run on sensor time and read none of this. A clock that jumps changes
+//! no alert, no coast and no age; the status says the log's wall times are not to be trusted from
+//! that cutoff on.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use crate::entry_audit::Stamp;
+
+/// The file beside the log in which a panic writes its reason before the process ends.
+pub const PANIC_EXTENSION: &str = "panic";
+
+/// Where the panic hook writes its reason, set when the first log is made.
+static PANIC_BESIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// The file the panic reason of the run that wrote `log` is in: `<log>.panic`.
+pub fn panic_path(log: &Path) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(".");
+    name.push(PANIC_EXTENSION);
+    PathBuf::from(name)
+}
+
+/// Names the file the panic hook writes to. Only the first call counts: one run, one log.
+pub fn note_panic_path(path: PathBuf) {
+    let _ = PANIC_BESIDE.set(path);
+}
+
+/// Makes any panic, in any thread, end the whole process at once (row w5-05, OA-REG-114). A panic
+/// in a thread other than the main one would otherwise end that thread only, and the process
+/// would run on with a picture nothing updates; a panic in the sync worker is caught and turned
+/// into a log stop, which keeps the process running with a log that no longer grows. The hook
+/// writes the thread and the reason to stderr and, once a log exists, to `<log>.panic` (a new file,
+/// synced), and aborts. It runs before any unwinding, so no catch of a panic is reached and nothing
+/// that is caught can keep the process alive. A restart reads the file back (`Resumed::panic`).
+pub fn install_panic_abort() {
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let text = format!(
+            "panic in thread {}: {info}\n",
+            thread.name().unwrap_or("unnamed")
+        );
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        if let Some(path) = PANIC_BESIDE.get() {
+            if let Ok(mut file) = crate::input_log_file::create_new(path) {
+                let _ = file.write_all(text.as_bytes());
+                let _ = file.sync_all();
+            }
+        }
+        std::process::abort();
+    }));
+}
+
+/// A restart notice: the picture was absent.
+pub const CLASS_RESTARTED: u8 = 1;
+/// A clock step notice: the value is the step in milliseconds, positive forward.
+pub const CLASS_CLOCK_STEP: u8 = 2;
+/// A late-frame notice: the value is the lateness in milliseconds, 0 for the notice cleared.
+pub const CLASS_LATE: u8 = 3;
+
+/// `StatusRecord::subject` of the restart status of kind 24.
+pub const SUBJECT_RESTARTED: u8 = 0;
+/// The clock step status.
+pub const SUBJECT_CLOCK_STEP: u8 = 1;
+/// The late-frame status.
+pub const SUBJECT_LATE: u8 = 2;
+
+/// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
+/// one-time event; sixty seconds is the longest receipt gap the session accepts (`README`, the
+/// development envelope), so a controller who looked away for a full gap still sees it.
+pub const NOTICE_SHOWN_NS: i64 = 60_000_000_000;
+
+/// The disagreement of the wall clock with the monotonic clock, over one cutoff period, at which
+/// the wall clock is said to have stepped. A disciplined clock is slewed at most 500 parts per
+/// million (the limit of `adjtime` and of NTP's slew), which is 30 ms over the 60 s longest gap
+/// between cutoffs; one second is 33 times that, and is the cutoff period, so a smaller step cannot
+/// reorder two cutoffs of the log.
+pub const CLOCK_STEP_LIMIT_MS: i64 = 1_000;
+
+/// The deadline of a frame, from its receipt cutoff to the frame published: the next cutoff, one
+/// second later. It is the deadline `regional-scale-load --pace` counts missed (`whole_nas_pace`).
+pub const FRAME_DEADLINE_NS: u64 = 1_000_000_000;
+
+/// A clock step is published to this many milliseconds, the resolution of the words (a tenth of a
+/// second): the two clocks are read at different instants, a few milliseconds apart, and a step of
+/// an hour is not 3,600,002 ms.
+pub const CLOCK_STEP_ROUND_MS: i64 = 100;
+
+/// Lateness is published in steps of this many milliseconds, so a frame a little later than the one
+/// before does not write a record. One tenth of the deadline.
+pub const LATE_STEP_MS: u64 = 100;
+
+/// Frames on time in a row before the late notice is cleared: three, so one quick frame between
+/// two late ones does not clear it and raise it again.
+pub const LATE_CLEAR_FRAMES: u32 = 3;
+
+/// Lateness is capped at this many milliseconds in the notice (a day), so a stalled engine's first
+/// frame does not overflow the record.
+pub const LATE_MAX_MS: u64 = 86_400_000;
+
+/// The ends of the three texts, in `docs/operations/messages.toml` as MSG-700 to MSG-702; the
+/// words before the number are in the template of each row.
+const RESTARTED_END: &str = " S - REPORT TO TECHNICIAN";
+const CLOCK_STEP_END: &str = " S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN";
+const LATE_END: &str = " MS - REPORT TO TECHNICIAN";
+
+/// The step, as the words of a status: whole seconds and a tenth.
+fn seconds_text(ms: u64) -> String {
+    format!("{}.{}", ms / 1000, ms % 1000 / 100)
+}
+
+/// One notice, as the input log records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostNotice {
+    pub class: u8,
+    pub value: i64,
+}
+
+/// What the runtime holds of the notices it was given, from which each frame's statuses are made.
+// A7.2: cold struct, size guard waived; one per runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostFaults {
+    /// The time the picture was absent, ms, and the engine time of the first frame that showed it.
+    restarted: Option<(i64, Option<i64>)>,
+    /// The step, ms, and the engine time of the first frame that showed it.
+    clock: Option<(i64, Option<i64>)>,
+    /// The lateness standing, ms.
+    late: Option<u64>,
+}
+
+impl HostFaults {
+    /// Takes one notice from the log. A class this version does not know is refused by name.
+    pub fn apply(&mut self, notice: HostNotice) -> Result<(), String> {
+        match notice.class {
+            CLASS_RESTARTED => self.restarted = Some((notice.value.max(0), None)),
+            CLASS_CLOCK_STEP => self.clock = Some((notice.value, None)),
+            CLASS_LATE => {
+                self.late = u64::try_from(notice.value).ok().filter(|ms| *ms > 0);
+            }
+            other => return Err(format!("host notice of unknown class {other}")),
+        }
+        Ok(())
+    }
+
+    /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
+    /// stands. A restart and a clock step stand [`NOTICE_SHOWN_NS`] from the first frame that
+    /// shows them; the late notice stands until it is cleared.
+    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 3] {
+        let mut out = [None, None, None];
+        if let Some((absent, from)) = self.restarted.as_mut() {
+            let from = *from.get_or_insert(now_ns);
+            if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
+                let text = format!(
+                    "ENGINE RESTARTED - PICTURE ABSENT {}{RESTARTED_END}",
+                    seconds_text(absent.unsigned_abs())
+                );
+                out[0] = Some((SUBJECT_RESTARTED, text));
+            } else {
+                self.restarted = None;
+            }
+        }
+        if let Some((step, from)) = self.clock.as_mut() {
+            let from = *from.get_or_insert(now_ns);
+            if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
+                let way = if *step >= 0 { "FORWARD" } else { "BACK" };
+                let text = format!(
+                    "HOST CLOCK STEPPED {way} {}{CLOCK_STEP_END}",
+                    seconds_text(step.unsigned_abs())
+                );
+                out[1] = Some((SUBJECT_CLOCK_STEP, text));
+            } else {
+                self.clock = None;
+            }
+        }
+        if let Some(ms) = self.late {
+            out[2] = Some((SUBJECT_LATE, format!("PICTURE LATE {ms}{LATE_END}")));
+        }
+        out
+    }
+
+    /// Whether any notice stands, for the tests.
+    pub fn any(&self) -> bool {
+        self.restarted.is_some() || self.clock.is_some() || self.late.is_some()
+    }
+}
+
+/// The time the picture was absent across a restart, in milliseconds: from the last cutoff the
+/// old run logged to the first cutoff of the new one, on the host wall clock. The monotonic clock
+/// of a stamp counts from the start of its own process, so it cannot span a restart. Negative when
+/// the wall clock was stepped back between the two.
+pub fn absence_ms(last_logged: Stamp, first_new: Stamp) -> i64 {
+    first_new.wall_ms.saturating_sub(last_logged.wall_ms)
+}
+
+/// How far the wall clock moved beyond the monotonic clock between two cutoffs of one process, in
+/// milliseconds, positive forward; 0 when it is within [`CLOCK_STEP_LIMIT_MS`].
+pub fn clock_step_ms(before: Stamp, after: Stamp) -> i64 {
+    let wall = after.wall_ms.saturating_sub(before.wall_ms);
+    let mono = i64::try_from(after.monotonic_ns.saturating_sub(before.monotonic_ns) / 1_000_000)
+        .unwrap_or(i64::MAX);
+    let step = wall.saturating_sub(mono);
+    if step.abs() > CLOCK_STEP_LIMIT_MS {
+        step
+    } else {
+        0
+    }
+}
+
+/// `step` rounded to the nearest [`CLOCK_STEP_ROUND_MS`], half away from zero.
+fn rounded_step(step: i64) -> i64 {
+    let half = CLOCK_STEP_ROUND_MS / 2;
+    i64::signum(step)
+        * (step.abs().saturating_add(half) / CLOCK_STEP_ROUND_MS * CLOCK_STEP_ROUND_MS)
+}
+
+/// The lateness of a frame, in milliseconds past its deadline, or 0 when it was on time. Both
+/// times are on the monotonic clock of one process.
+pub fn lateness_ms(cutoff_monotonic_ns: u64, done_monotonic_ns: u64) -> u64 {
+    let took = done_monotonic_ns.saturating_sub(cutoff_monotonic_ns);
+    let past = took.saturating_sub(FRAME_DEADLINE_NS);
+    if past == 0 {
+        0
+    } else {
+        (past / 1_000_000).clamp(1, LATE_MAX_MS)
+    }
+}
+
+/// The shell's watch on the host: given each cutoff's stamp and how long each frame took, the
+/// notices to write to the log before the cutoff. It holds the one rule that clears a late notice.
+// A7.2: cold struct, size guard waived; one per run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HostWatch {
+    /// The stamp of the previous cutoff of this process.
+    last: Option<Stamp>,
+    /// The last stamp the old run logged, until the first cutoff after a restart.
+    restarted_from: Option<Stamp>,
+    /// The lateness last published, rounded up to [`LATE_STEP_MS`], 0 for none.
+    late_shown: u64,
+    on_time_run: u32,
+    /// A late-frame record that waits for the next cutoff.
+    waiting: Option<HostNotice>,
+}
+
+impl HostWatch {
+    /// A watch on a first run.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A watch on a run rebuilt from a log whose last cutoff had stamp `last_logged`.
+    pub fn after_restart(last_logged: Stamp) -> Self {
+        Self {
+            restarted_from: Some(last_logged),
+            ..Self::default()
+        }
+    }
+
+    /// The records to write before the cutoff with `stamp`: the restart, the clock step across it
+    /// or within the run, and a late notice the last frame raised or cleared.
+    pub fn before_cutoff(&mut self, stamp: Stamp) -> [Option<HostNotice>; 3] {
+        let mut out = [None, None, None];
+        if let Some(old) = self.restarted_from.take() {
+            let absent = absence_ms(old, stamp);
+            out[0] = Some(HostNotice {
+                class: CLASS_RESTARTED,
+                value: absent.max(0),
+            });
+            // A wall clock stepped back across the restart cannot give the time absent.
+            if absent < -CLOCK_STEP_LIMIT_MS {
+                out[1] = Some(HostNotice {
+                    class: CLASS_CLOCK_STEP,
+                    value: rounded_step(absent),
+                });
+            }
+        } else if let Some(before) = self.last {
+            let step = clock_step_ms(before, stamp);
+            if step != 0 {
+                out[1] = Some(HostNotice {
+                    class: CLASS_CLOCK_STEP,
+                    value: rounded_step(step),
+                });
+            }
+        }
+        out[2] = self.waiting.take();
+        self.last = Some(stamp);
+        out
+    }
+
+    /// Reads how late the frame just published was; a change of the notice waits for the next
+    /// cutoff's records. `cutoff` and `done` are on the monotonic clock of this process.
+    pub fn after_frame(&mut self, cutoff_monotonic_ns: u64, done_monotonic_ns: u64) {
+        let late = lateness_ms(cutoff_monotonic_ns, done_monotonic_ns);
+        let rounded = late.div_ceil(LATE_STEP_MS) * LATE_STEP_MS;
+        let next = if late > 0 {
+            self.on_time_run = 0;
+            rounded
+        } else {
+            self.on_time_run = self.on_time_run.saturating_add(1);
+            if self.on_time_run >= LATE_CLEAR_FRAMES {
+                0
+            } else {
+                self.late_shown
+            }
+        };
+        if next != self.late_shown {
+            self.late_shown = next;
+            self.waiting = Some(HostNotice {
+                class: CLASS_LATE,
+                value: i64::try_from(next).unwrap_or(i64::MAX),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "host_faults_tests.rs"]
+mod tests;

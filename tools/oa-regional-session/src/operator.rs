@@ -1270,6 +1270,9 @@ struct SessionRunner {
     /// The bytes of the report the display made of the last frame, kept to write it to the log.
     report_buf: Vec<u8>,
     wall_start: Instant,
+    /// The watch on the host's clocks and on how late each frame is (OA-REG-110, OA-REG-111): the
+    /// facts it finds are written to the input log before the cutoff whose frame shows them.
+    host: crate::host_faults::HostWatch,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
     refusal_audit: Option<crate::alert_control::AlertControlAudit>,
@@ -2009,8 +2012,18 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
+        for notice in self.host.before_cutoff(stamp).into_iter().flatten() {
+            self.strict(&LogInput::HostNotice {
+                class: notice.class,
+                value: notice.value,
+            })?;
+        }
         let began = Instant::now();
         let stepped = self.strict(&LogInput::Step { batch, stamp })?;
+        self.host.after_frame(
+            stamp.monotonic_ns,
+            clock_stamp(self.wall_start)?.monotonic_ns,
+        );
         let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
             self.selected = None;
@@ -4019,6 +4032,7 @@ fn init_runner_with_holds(
         entry_peak: (0, 0),
         report_buf: Vec::with_capacity(REPORT_BUFFER),
         wall_start: start,
+        host: crate::host_faults::HostWatch::new(),
         input_loss_unresolved: false,
         refusal_audit: None,
         log,

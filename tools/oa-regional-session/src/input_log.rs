@@ -145,6 +145,13 @@ pub enum LogInput {
     LogBehind {
         lag: u32,
     },
+    /// A fact about the host the engine runs on, written before the cutoff whose frame first shows
+    /// it: the engine was restarted, the wall clock stepped, or the frames are late (OA-REG-109 to
+    /// OA-REG-111). Logged so that a replay shows the status where the live run showed it.
+    HostNotice {
+        class: u8,
+        value: i64,
+    },
     /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
     EnableMsaw {
         cutoff_ms: i64,
@@ -475,6 +482,11 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.u32(*lag);
             37
         }
+        LogInput::HostNotice { class, value } => {
+            enc.u8(*class);
+            enc.i64(*value);
+            44
+        }
         LogInput::TerrainVolumes { sha256 } => {
             enc.raw(sha256);
             38
@@ -644,6 +656,10 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }),
         37 => LogInput::LogBehind { lag: dec.u32()? },
         38 => LogInput::TerrainVolumes { sha256: dec.arr()? },
+        44 => LogInput::HostNotice {
+            class: dec.u8()?,
+            value: dec.i64()?,
+        },
         40 => {
             let len = dec.remaining();
             if len > oa_display_interface::REQUEST_MAX_LEN {
@@ -1368,6 +1384,16 @@ pub fn apply_with(
                 "log caught up".into()
             }))
         }
+        LogInput::HostNotice { class, value } => done_evidence(
+            crate::runtime::regional_set_host_notice(
+                runtime,
+                crate::host_faults::HostNotice {
+                    class: *class,
+                    value: *value,
+                },
+            )
+            .map(|()| format!("host notice {class} {value}")),
+        ),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
@@ -1782,14 +1808,32 @@ pub trait Durable: Write {
     }
 }
 
+/// Refuses a file whose last name has been removed: a log whose directory was deleted under the
+/// run still takes every write, to a file no one can open again, so nothing would ever say the
+/// evidence was lost. Called at each sync, which is where a write is declared durable.
+pub(crate) fn require_linked(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if file.metadata()?.nlink() == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the file was removed while it was being written",
+        ));
+    }
+    Ok(())
+}
+
 impl Durable for std::fs::File {
     fn make_durable(&mut self) -> std::io::Result<()> {
+        require_linked(self)?;
         self.sync_data()
     }
 
     fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
         let file = self.try_clone()?;
-        Ok(Box::new(move || file.sync_data()))
+        Ok(Box::new(move || {
+            require_linked(&file)?;
+            file.sync_data()
+        }))
     }
 }
 

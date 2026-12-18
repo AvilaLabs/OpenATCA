@@ -38,30 +38,31 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
     assert_eq!(record().unwrap(), files);
 }
 
+/// The scenarios of the kit, by name (the files are in name order).
+const SCENARIOS: [&str; 15] = [
+    "aural_conflict",
+    "aural_diverging",
+    "aural_emergency_codes",
+    "aural_intruder_suppressed",
+    "aural_terrain_and_intruder",
+    "conflict_mixed",
+    "degraded",
+    "entry_round_trip",
+    "mode_c_intruder",
+    "os_faults",
+    "quiet",
+    "statuses",
+    "terrain",
+    "track_control_round_trip",
+    "unknown_required_section",
+];
+
 // REQ: OA-DIF-021, OA-DIF-034, OA-DIF-039
 #[test]
 fn the_scenarios_exercise_what_the_design_lists() {
     let scenarios = load_dir(&committed()).unwrap();
     let names: Vec<&str> = scenarios.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "aural_conflict",
-            "aural_diverging",
-            "aural_emergency_codes",
-            "aural_intruder_suppressed",
-            "aural_terrain_and_intruder",
-            "conflict_mixed",
-            "degraded",
-            "entry_round_trip",
-            "mode_c_intruder",
-            "quiet",
-            "statuses",
-            "terrain",
-            "track_control_round_trip",
-            "unknown_required_section"
-        ]
-    );
+    assert_eq!(names, SCENARIOS);
     let frames = |name: &str| -> Vec<(dif::PresentationFrame, bool, bool)> {
         scenarios
             .iter()
@@ -205,6 +206,70 @@ fn the_scenarios_exercise_what_the_design_lists() {
     assert!(stands(9, dif::STATUS_RAW_FALLBACK, 0));
     // The recorded scenes are synthetic: the dense scene of the scale test.
     assert!(!frames("quiet")[0].0.tracks.is_empty());
+}
+
+// REQ: OA-DIF-042
+#[test]
+fn the_os_faults_scenario_stands_each_host_fault_with_its_words_and_message() {
+    // The host faults (kind 24): clear, the restart, the clock step forward, the late frames, the
+    // clock step back with the lateness cleared, and every notice lapsed.
+    let scenarios = load_dir(&committed()).unwrap();
+    let host: Vec<dif::PresentationFrame> = scenarios
+        .iter()
+        .filter(|s| s.name == "os_faults")
+        .flat_map(|s| s.steps.iter())
+        .filter_map(|step| match step {
+            Step::Frame { bytes, .. } => dif::decode(bytes).ok().map(|(f, _)| f),
+            Step::Enter(_) => None,
+        })
+        .collect();
+    let standing = |at: usize| {
+        host[at]
+            .statuses
+            .iter()
+            .filter(|s| s.kind == dif::STATUS_HOST_FAULT && s.flags == dif::FLAG_REQUIRED)
+            .map(|s| s.subject)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(host.len(), 6);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(standing),
+        [
+            vec![],
+            vec![0],
+            vec![0, 1],
+            vec![0, 1, 2],
+            vec![0, 1],
+            vec![]
+        ]
+    );
+    let words = |at: usize, subject: u8| {
+        host[at]
+            .statuses
+            .iter()
+            .find(|s| s.kind == dif::STATUS_HOST_FAULT && s.subject == subject)
+            .map(|s| (s.text.as_str().to_owned(), s.msg))
+            .unwrap()
+    };
+    assert_eq!(
+        words(1, 0),
+        (
+            "ENGINE RESTARTED - PICTURE ABSENT 12.3 S - REPORT TO TECHNICIAN".to_owned(),
+            700
+        )
+    );
+    assert_eq!(
+        words(2, 1).0,
+        "HOST CLOCK STEPPED FORWARD 3600.0 S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN"
+    );
+    assert_eq!(words(2, 1).1, 701);
+    assert_eq!(
+        words(3, 2),
+        ("PICTURE LATE 400 MS - REPORT TO TECHNICIAN".to_owned(), 702)
+    );
+    assert!(words(4, 1)
+        .0
+        .starts_with("HOST CLOCK STEPPED BACK 7200.0 S"));
 }
 
 /// The events of each frame of the scenario `name`, as (kind, phase, stop reason).

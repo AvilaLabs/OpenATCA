@@ -104,6 +104,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `aural_diverging` | a conflict alert of a pair moving apart never sounds; it sounds when the pair closes and stops, diverging, when it opens again |
 | `aural_intruder_suppressed` | a mode C intruder pair sounds; the controller's suppression of the pair acknowledges it (JO 7110.65BB 5-14-6c.3) and its sound stops once, acknowledged; when the suppression ends it sounds again |
 | `aural_emergency_codes` | emergency codes 7700, 7600 and 7400 sound from the frame they are squawked, with no grade; the 7700 aircraft changes to 7500 (the 7700 sound stops, alert closed, and the 7500 sound starts); the 7600 aircraft leaves its code (its sound stops, alert closed) |
+| `os_faults` | the faults of the host the engine runs on, as the session publishes them after the input log gives it the notices: the engine restarted and the picture was absent (kind 24, subject 0), the host clock stepped forward (subject 1) and back, the frames late (subject 2) and cleared, and every notice lapsed |
 | `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
 
 In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes

@@ -49,6 +49,7 @@ pub mod hold_console;
 pub mod holds;
 #[cfg(test)]
 mod holds_tests;
+pub mod host_faults;
 pub mod identity_book;
 pub mod identity_claims;
 pub mod identity_measure;

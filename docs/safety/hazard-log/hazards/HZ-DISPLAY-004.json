@@ -16,7 +16,13 @@
     "OA-DIF-038",
     "OA-DIF-039",
     "OA-DIF-040",
-    "OA-DIF-041"
+    "OA-DIF-041",
+    "OA-DIF-042",
+    "OA-REG-109",
+    "OA-REG-110",
+    "OA-REG-111",
+    "OA-REG-112",
+    "OA-REG-114"
   ],
   "source_refs": [
     {
@@ -26,6 +32,14 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-037 through OA-DIF-041"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-042"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-109 through OA-REG-112, OA-REG-114"
     }
   ],
   "verification_refs": [
@@ -198,6 +212,206 @@
       "requirement_id": "OA-DIF-041",
       "file": "tools/oa-dis-adapter/tests/drill.rs",
       "test_name": "the_real_drills_stream_is_presented_when_one_is_given"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run"
+    },
+    {
+      "requirement_id": "OA-REG-114",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_seam_injected_panic_in_the_frame_loop_ends_the_process_and_the_restart_resumes_as_after_kill"
+    },
+    {
+      "requirement_id": "OA-REG-114",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_seam_injected_panic_in_another_thread_or_the_sync_worker_ends_the_process_too"
+    },
+    {
+      "requirement_id": "OA-REG-114",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "without_the_hook_a_thread_panic_leaves_the_process_running_on_a_dead_thread"
+    },
+    {
+      "requirement_id": "OA-REG-112",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_start_that_cannot_reserve_its_tables_is_refused_with_its_reason_not_aborted"
+    },
+    {
+      "requirement_id": "OA-REG-112",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "nothing_is_reserved_after_the_first_frame_and_a_run_held_to_its_own_peak_finishes"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_seam_injected_wall_clock_step_changes_no_state_and_is_published_and_logged"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_seam_injected_stall_makes_the_frame_late_and_the_display_is_told_until_it_catches_up"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "the_picture_was_absent_from_the_last_logged_cutoff_to_the_first_new_one"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_clock_step_is_the_wall_clock_beyond_the_monotonic_clock_past_the_limit"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_frame_is_late_only_past_its_deadline"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_run_with_a_steady_clock_writes_no_notice"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_step_between_two_cutoffs_is_written_once"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_restarted_watch_writes_the_absence_first_and_once"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_restart_across_a_wall_clock_stepped_back_says_so_and_publishes_no_negative_time"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_restart_across_a_wall_clock_stepped_back_says_so_and_publishes_no_negative_time"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_late_frame_raises_the_notice_for_the_next_cutoff_and_three_on_time_frames_clear_it"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "the_notices_are_the_words_of_their_messages_and_stand_as_long_as_they_should"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "the_notices_are_the_words_of_their_messages_and_stand_as_long_as_they_should"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "the_notices_are_the_words_of_their_messages_and_stand_as_long_as_they_should"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_class_this_version_does_not_know_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_step_is_published_to_a_tenth_of_a_second_whatever_the_jitter_of_the_two_reads"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_host_notice_is_record_kind_44_of_one_byte_and_eight_and_reads_back"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_host_notice_is_record_kind_44_of_one_byte_and_eight_and_reads_back"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_host_notice_is_record_kind_44_of_one_byte_and_eight_and_reads_back"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_notice_of_an_unknown_class_in_a_log_is_refused_where_it_is_applied"
+    },
+    {
+      "requirement_id": "OA-REG-112",
+      "file": "tools/oa-regional-session/src/memory_guard.rs",
+      "test_name": "the_address_space_limit_is_read_from_the_limits_text"
+    },
+    {
+      "requirement_id": "OA-REG-112",
+      "file": "tools/oa-regional-session/src/memory_guard.rs",
+      "test_name": "the_probe_gives_back_what_it_asked_for_and_asks_for_nothing_when_nothing_is_needed"
+    },
+    {
+      "requirement_id": "OA-REG-112",
+      "file": "tools/oa-regional-session/src/memory_guard.rs",
+      "test_name": "a_shortfall_names_what_was_needed_what_was_given_the_limit_and_the_technician"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "a_restart_is_published_with_the_time_the_picture_was_absent_and_lapses_after_sixty_seconds"
+    },
+    {
+      "requirement_id": "OA-DIF-042",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "a_restart_is_published_with_the_time_the_picture_was_absent_and_lapses_after_sixty_seconds"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "a_clock_step_is_published_forward_and_back_and_changes_no_other_status"
+    },
+    {
+      "requirement_id": "OA-DIF-042",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "a_clock_step_is_published_forward_and_back_and_changes_no_other_status"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "late_frames_are_published_until_the_record_that_clears_them"
+    },
+    {
+      "requirement_id": "OA-DIF-042",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "late_frames_are_published_until_the_record_that_clears_them"
+    },
+    {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "all_three_stand_together_each_in_its_own_status_and_all_are_presented"
+    },
+    {
+      "requirement_id": "OA-REG-110",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "all_three_stand_together_each_in_its_own_status_and_all_are_presented"
+    },
+    {
+      "requirement_id": "OA-REG-111",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "all_three_stand_together_each_in_its_own_status_and_all_are_presented"
+    },
+    {
+      "requirement_id": "OA-DIF-042",
+      "file": "tools/oa-display-kit-reference/tests/os_faults.rs",
+      "test_name": "all_three_stand_together_each_in_its_own_status_and_all_are_presented"
+    },
+    {
+      "requirement_id": "OA-DIF-042",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_os_faults_scenario_stands_each_host_fault_with_its_words_and_message"
     }
   ],
   "proof_refs": []

@@ -73,6 +73,8 @@ SOURCES = {
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "display_report.rs": ("const",),
     S + "entry_audit.rs": ("const",),
+    S + "host_faults.rs": ("const",),
+    S + "memory_guard.rs": ("const",),
     "crates/oa-audit-log/src/shell/mod.rs": ("const",),
     S + "commands.rs": ("err", "bare"),
     S + "holds.rs": ("refusal", "err", "arm", "const"),

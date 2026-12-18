@@ -955,6 +955,58 @@ fn degraded(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The scenario of the host faults (row w5-05, `docs/design/OS_FAULTS.md`): the notices the input
+/// log gives the session, as it publishes them. Each stands 60 s of engine time from the first frame
+/// that shows it, except the late notice, which stands until a record clears it.
+fn os_faults(b: &mut Builder) -> Result<Files, String> {
+    use oa_regional_session::host_faults::{
+        HostNotice, CLASS_CLOCK_STEP, CLASS_LATE, CLASS_RESTARTED,
+    };
+    use oa_regional_session::runtime::regional_set_host_notice;
+    let mut w = Writer::new(
+        "os_faults",
+        "the faults of the host the engine runs on, as the session publishes them (kind 24): all clear; the engine restarted and the picture was absent (subject 0); the host clock stepped forward (subject 1); the frames late (subject 2); the clock stepped back and the lateness cleared; every notice lapsed",
+    );
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: AIRCRAFT,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?;
+    for second in 1..FIRST_SECOND {
+        faulted_second(&mut runtime, &load, second, [false; 5], None)?;
+    }
+    let f = FIRST_SECOND;
+    let notice = |class, value| HostNotice { class, value };
+    // The notices given before each recorded second, and the seconds between that pass unrecorded.
+    let plan: [(u32, Vec<HostNotice>); 6] = [
+        (f, vec![]),
+        (f + 1, vec![notice(CLASS_RESTARTED, 12_345)]),
+        (f + 2, vec![notice(CLASS_CLOCK_STEP, 3_600_000)]),
+        (f + 3, vec![notice(CLASS_LATE, 400)]),
+        (
+            f + 4,
+            vec![notice(CLASS_CLOCK_STEP, -7_200_000), notice(CLASS_LATE, 0)],
+        ),
+        (f + 66, vec![]),
+    ];
+    let mut next = f;
+    for (second, notices) in plan {
+        while next < second {
+            faulted_second(&mut runtime, &load, next, [false; 5], None)?;
+            next += 1;
+        }
+        for n in notices {
+            regional_set_host_notice(&mut runtime, n)?;
+        }
+        let frame = faulted_second(&mut runtime, &load, second, [false; 5], None)?;
+        next = second + 1;
+        let frame = b.adopt(frame);
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
 /// Every file of the scenarios directory, recorded from the session.
 pub fn record() -> Result<Files, String> {
     let scene = scene()?;
@@ -984,6 +1036,8 @@ pub fn record() -> Result<Files, String> {
         aural_terrain_and_intruder,
         aural_intruder_suppressed,
         aural_emergency_codes,
+        // After every scenario recorded before it, so those keep their frame numbers.
+        os_faults,
     ] {
         files.extend(make(&mut builder)?);
     }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-111",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A frame that is late because the engine was not scheduled is a stale picture; it must be told to the display."
+}

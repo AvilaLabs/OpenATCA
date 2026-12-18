@@ -182,6 +182,98 @@ pub fn start_line(report: &PrefaultReport, profile: &MemoryGuardProfile) -> Stri
     )
 }
 
+/// Bytes of address space a session of the rendered profile maps for each of its tracks, from before
+/// its runtime is built to the end of its first frame, with the margin. Measured on the 12,288-track
+/// rendered profile by `tests/os_faults.rs`: 313,828 kB, which is 26,150 bytes a track. It holds the
+/// surveillance tables (121 MiB, OA-REG-061), the conflict probe's (110 MiB), and what the first
+/// frame reserves after the start line (the presentation tables and the log's writer, 90 MB), which
+/// is why a probe of the 121 MiB alone would let a start through that the first frame then aborts.
+/// 27,648 is 27 KiB a track, 5.7 percent above the measure. The drill fails if a profile maps more.
+pub const START_BYTES_PER_TRACK: usize = 27_648;
+
+// The figure covers the 12,288-track rendered profile at its measured 313,828 kB.
+const _: () = assert!(START_BYTES_PER_TRACK * 12_288 >= 313_828 * 1024);
+
+/// The address space the start probe asks for in one request. 1 MiB is over the 128 KiB mapping
+/// threshold `oa-malloc-tune` fixes, so each request is its own mapping and is given back whole.
+pub const PROBE_CHUNK_BYTES: usize = 1 << 20;
+
+/// What the start probe found.
+// A7.2: cold struct, size guard waived; one per start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartShortfall {
+    pub needed: usize,
+    pub got: usize,
+    pub tracks: usize,
+    /// The address space the process may map, from its own limits, when it has one.
+    pub limit: Option<u64>,
+}
+
+/// The end of the refusal, in `docs/operations/messages.toml` as MSG-703.
+const START_REFUSED_END: &str = " - REPORT TO TECHNICIAN";
+
+impl StartShortfall {
+    /// The reason a start is refused with: what was needed, what was had, and the limit in force.
+    pub fn text(&self) -> String {
+        let limit = self.limit.map_or_else(
+            || "no address space limit is set".to_owned(),
+            |bytes| format!("the process may map {bytes} bytes"),
+        );
+        format!(
+            "START REFUSED: CANNOT RESERVE {} BYTES FOR {} TRACKS, ONLY {} WERE GIVEN ({limit}){START_REFUSED_END}",
+            self.needed, self.tracks, self.got
+        )
+    }
+}
+
+/// The soft address space limit in the text of `/proc/<pid>/limits`; unlimited and junk are `None`.
+pub fn parse_address_space_limit(limits: &str) -> Option<u64> {
+    let line = limits
+        .lines()
+        .find(|l| l.starts_with("Max address space"))?;
+    line.split_whitespace().nth(3)?.parse().ok()
+}
+
+/// Asks for `needed` bytes of address space, in [`PROBE_CHUNK_BYTES`] requests, holds them for an
+/// instant and gives them back; returns the bytes given. Nothing is written, so a cgroup ceiling is
+/// not tested here (the prefault is for that); an address space or data limit is. A request that
+/// fails ends the probe: the allocator would have aborted the process on the same request.
+pub fn probe_address_space(needed: usize) -> usize {
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    let mut got = 0usize;
+    while got < needed {
+        let want = (needed - got).min(PROBE_CHUNK_BYTES);
+        let mut chunk: Vec<u8> = Vec::new();
+        if chunk.try_reserve_exact(want).is_err() || held.try_reserve(1).is_err() {
+            break;
+        }
+        got += want;
+        held.push(chunk);
+    }
+    got
+}
+
+/// Refuses a start whose tables the process cannot reserve, with the reason, before any is built.
+/// Without it the first table that does not fit ends the process in the allocator's abort, which
+/// names a size and nothing else.
+pub fn require_room(tracks: usize) -> Result<(), StartShortfall> {
+    let needed = tracks.saturating_mul(START_BYTES_PER_TRACK);
+    let got = probe_address_space(needed);
+    if got >= needed {
+        return Ok(());
+    }
+    // seal-allow: the process's own limits file; it holds no sealed data.
+    let limit = std::fs::read_to_string("/proc/self/limits")
+        .ok()
+        .and_then(|text| parse_address_space_limit(&text));
+    Err(StartShortfall {
+        needed,
+        got,
+        tracks,
+        limit,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -475,5 +567,54 @@ mod tests {
         assert_eq!(seen, vec![0, 1, 2]);
         assert_eq!(touch_slots(0, 5, &mut |_| {}), 0);
         assert_eq!(touch_slots(8, 0, &mut |_| {}), 0);
+    }
+
+    // REQ: OA-REG-112
+
+    #[test]
+    fn the_address_space_limit_is_read_from_the_limits_text() {
+        let text = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                    Max file size             unlimited            unlimited            bytes     \n\
+                    Max address space         67108864             unlimited            bytes     \n";
+        assert_eq!(parse_address_space_limit(text), Some(67_108_864));
+        let none = text.replace("67108864 ", "unlimited");
+        assert_eq!(parse_address_space_limit(&none), None);
+        assert_eq!(parse_address_space_limit("Max address space"), None);
+        assert_eq!(parse_address_space_limit(""), None);
+    }
+
+    // REQ: OA-REG-112
+
+    #[test]
+    fn the_probe_gives_back_what_it_asked_for_and_asks_for_nothing_when_nothing_is_needed() {
+        assert_eq!(probe_address_space(0), 0);
+        // A request that is not a whole number of chunks is asked for whole.
+        assert_eq!(
+            probe_address_space(PROBE_CHUNK_BYTES + 5),
+            PROBE_CHUNK_BYTES + 5
+        );
+        assert_eq!(require_room(0), Ok(()));
+        assert_eq!(require_room(32), Ok(()));
+    }
+
+    // REQ: OA-REG-112
+
+    #[test]
+    fn a_shortfall_names_what_was_needed_what_was_given_the_limit_and_the_technician() {
+        let short = StartShortfall {
+            needed: 132_120_576,
+            got: 51_380_224,
+            tracks: 12_288,
+            limit: Some(67_108_864),
+        };
+        assert_eq!(
+            short.text(),
+            "START REFUSED: CANNOT RESERVE 132120576 BYTES FOR 12288 TRACKS, ONLY 51380224 WERE GIVEN (the process may map 67108864 bytes) - REPORT TO TECHNICIAN"
+        );
+        let unknown = StartShortfall {
+            limit: None,
+            ..short
+        };
+        assert!(unknown.text().contains("(no address space limit is set)"));
     }
 }

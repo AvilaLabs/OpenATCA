@@ -7899,6 +7899,11 @@ technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[label]]
+source = "tools/oa-regional-session/src/host_faults.rs"
+text = "panic"
+why = "the extension of the file a panic writes its reason to, beside the input log; never drawn on the scope"
+
+[[label]]
 source = "crates/oa-display/src/core/interaction.rs"
 text = "NOT SENDABLE: "
 why = "the start of a text whose reason follows; the reasons are the rows of operator.rs"
@@ -9154,3 +9159,63 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-700"
+text = " S - REPORT TO TECHNICIAN"
+template = "ENGINE RESTARTED - PICTURE ABSENT {seconds} S - REPORT TO TECHNICIAN"
+condition = "the engine was restarted and rebuilt itself from its input log; the text gives the time from the last cutoff the old run logged to the first of the new one, and stands for 60 s of engine time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-701"
+text = " S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN"
+template = "HOST CLOCK STEPPED {direction} {seconds} S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN"
+condition = "the host wall clock moved, forward or back, from the monotonic clock by more than 1 s between two cutoffs or across a restart; the engine runs on sensor time and is unaffected, the wall times of the log are not reliable from that cutoff, and the notice stands for 60 s of engine time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-702"
+text = " MS - REPORT TO TECHNICIAN"
+template = "PICTURE LATE {ms} MS - REPORT TO TECHNICIAN"
+condition = "a frame was published later than one second after its receipt cutoff; the text gives the lateness in steps of 100 ms and stands until three frames in a row are on time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-703"
+text = " - REPORT TO TECHNICIAN"
+template = "START REFUSED: CANNOT RESERVE {bytes} BYTES FOR {tracks} TRACKS, ONLY {given} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN"
+condition = "the engine cannot reserve the memory its track tables need at start, so it refuses to start; it shows on the console and the error stream, there being no display to show it to yet"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/memory_guard.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"

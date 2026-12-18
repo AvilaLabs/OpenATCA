@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-109",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A restart that does not resume from the log, or does not tell the display how long the picture was absent, leaves a picture of unknown age."
+}

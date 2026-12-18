@@ -1,0 +1,9 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: os_faults
+exercises: the faults of the host the engine runs on, as the session publishes them (kind 24): all clear; the engine restarted and the picture was absent (subject 0); the host clock stepped forward (subject 1); the frames late (subject 2); the clock stepped back and the lateness cleared; every notice lapsed
+frame: os_faults_1.hex
+frame: os_faults_2.hex
+frame: os_faults_3.hex
+frame: os_faults_4.hex
+frame: os_faults_5.hex
+frame: os_faults_6.hex

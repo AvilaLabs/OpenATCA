@@ -350,7 +350,7 @@ const ALLOW: &str = "seal-allow:";
 // Shadow comparison (w5-03): two reviewed reads, the run record's own flights.tsv and alerts.tsv, +2.
 // Entry request tests (w2-73): three reads of the synthetic session and the log a test wrote, +3.
 // Conformance kit (w2-73): five reads of the committed synthetic scenarios, +5.
-const ALLOW_COUNT: usize = 174;
+const ALLOW_COUNT: usize = 177;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

@@ -417,6 +417,12 @@ pub const STATUS_FLIGHT_DATA_LOST: u8 = 22;
 /// Written only by the adapter, while the backup is the source, so a frame from the engine is the
 /// bytes it always was.
 pub const STATUS_BACKUP_TRACKING: u8 = 23;
+/// The host the engine runs on did something the engine detected (`docs/design/OS_FAULTS.md`).
+/// `subject` 0: the engine was restarted and the picture was absent for the time in the text; 1: the
+/// host clock stepped, forward or back, by the amount in the text; 2: the engine's frames are late
+/// against their deadline, by the amount in the text. Written only while the condition stands, so a
+/// frame from a host with none is the bytes it always was.
+pub const STATUS_HOST_FAULT: u8 = 24;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

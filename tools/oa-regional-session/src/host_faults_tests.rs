@@ -1,0 +1,308 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use super::*;
+
+const SECOND: u64 = 1_000_000_000;
+
+fn stamp(wall_ms: i64, monotonic_s: u64) -> Stamp {
+    Stamp {
+        wall_ms,
+        monotonic_ns: monotonic_s * SECOND,
+    }
+}
+
+// REQ: OA-REG-109
+#[test]
+fn the_picture_was_absent_from_the_last_logged_cutoff_to_the_first_new_one() {
+    assert_eq!(absence_ms(stamp(10_000, 10), stamp(14_250, 0)), 4_250);
+    // A wall clock stepped back across the restart gives a negative time, which is not published as one.
+    assert_eq!(absence_ms(stamp(10_000, 10), stamp(7_000, 0)), -3_000);
+}
+
+// REQ: OA-REG-110
+#[test]
+fn a_clock_step_is_the_wall_clock_beyond_the_monotonic_clock_past_the_limit() {
+    let before = stamp(100_000, 100);
+    // One second later on both: no step.
+    assert_eq!(clock_step_ms(before, stamp(101_000, 101)), 0);
+    // Exactly the limit is not a step; one millisecond over it is.
+    assert_eq!(
+        clock_step_ms(before, stamp(101_000 + CLOCK_STEP_LIMIT_MS, 101)),
+        0
+    );
+    assert_eq!(
+        clock_step_ms(before, stamp(101_000 + CLOCK_STEP_LIMIT_MS + 1, 101)),
+        CLOCK_STEP_LIMIT_MS + 1
+    );
+    assert_eq!(
+        clock_step_ms(before, stamp(101_000 - CLOCK_STEP_LIMIT_MS, 101)),
+        0
+    );
+    assert_eq!(
+        clock_step_ms(before, stamp(101_000 - CLOCK_STEP_LIMIT_MS - 1, 101)),
+        -(CLOCK_STEP_LIMIT_MS + 1)
+    );
+    // An hour forward and a day back.
+    assert_eq!(clock_step_ms(before, stamp(3_701_000, 101)), 3_600_000);
+    assert_eq!(
+        clock_step_ms(before, stamp(101_000 - 86_400_000, 101)),
+        -86_400_000
+    );
+}
+
+// REQ: OA-REG-111
+#[test]
+fn a_frame_is_late_only_past_its_deadline() {
+    assert_eq!(lateness_ms(5 * SECOND, 6 * SECOND), 0);
+    // Under a millisecond past the deadline still counts as one millisecond late.
+    assert_eq!(lateness_ms(5 * SECOND, 6 * SECOND + 1), 1);
+    assert_eq!(lateness_ms(5 * SECOND, 6 * SECOND + 1_000_000), 1);
+    assert_eq!(lateness_ms(5 * SECOND, 6 * SECOND + 1_000_001), 1);
+    assert_eq!(lateness_ms(5 * SECOND, 6 * SECOND + 2_000_000), 2);
+    assert_eq!(lateness_ms(5 * SECOND, 4 * SECOND), 0);
+    assert_eq!(lateness_ms(0, u64::MAX), LATE_MAX_MS);
+}
+
+fn kinds(watch: &mut HostWatch, stamp: Stamp) -> Vec<(u8, i64)> {
+    watch
+        .before_cutoff(stamp)
+        .into_iter()
+        .flatten()
+        .map(|n| (n.class, n.value))
+        .collect()
+}
+
+// REQ: OA-REG-110
+#[test]
+fn a_run_with_a_steady_clock_writes_no_notice() {
+    let mut watch = HostWatch::new();
+    for s in 0..20u64 {
+        assert!(kinds(&mut watch, stamp(1_000 * i64::try_from(s).unwrap(), s)).is_empty());
+        watch.after_frame(s * SECOND, s * SECOND + SECOND / 2);
+    }
+}
+
+// REQ: OA-REG-110
+#[test]
+fn a_step_between_two_cutoffs_is_written_once() {
+    let mut watch = HostWatch::new();
+    assert!(kinds(&mut watch, stamp(0, 0)).is_empty());
+    assert_eq!(
+        kinds(&mut watch, stamp(1_000 + 7_200_000, 1)),
+        vec![(CLASS_CLOCK_STEP, 7_200_000)]
+    );
+    // The clock then runs steadily from its new reading: no second notice.
+    assert!(kinds(&mut watch, stamp(2_000 + 7_200_000, 2)).is_empty());
+    assert_eq!(
+        kinds(&mut watch, stamp(3_000, 3)),
+        vec![(CLASS_CLOCK_STEP, -7_200_000)]
+    );
+}
+
+// REQ: OA-REG-109
+#[test]
+fn a_restarted_watch_writes_the_absence_first_and_once() {
+    let mut watch = HostWatch::after_restart(stamp(50_000, 50));
+    assert_eq!(
+        kinds(&mut watch, stamp(61_500, 0)),
+        vec![(CLASS_RESTARTED, 11_500)]
+    );
+    assert!(kinds(&mut watch, stamp(62_500, 1)).is_empty());
+}
+
+// REQ: OA-REG-109, OA-REG-110
+#[test]
+fn a_restart_across_a_wall_clock_stepped_back_says_so_and_publishes_no_negative_time() {
+    let mut watch = HostWatch::after_restart(stamp(50_000, 50));
+    assert_eq!(
+        kinds(&mut watch, stamp(20_000, 0)),
+        vec![(CLASS_RESTARTED, 0), (CLASS_CLOCK_STEP, -30_000)]
+    );
+}
+
+// REQ: OA-REG-111
+#[test]
+fn a_late_frame_raises_the_notice_for_the_next_cutoff_and_three_on_time_frames_clear_it() {
+    let mut watch = HostWatch::new();
+    assert!(kinds(&mut watch, stamp(0, 0)).is_empty());
+    // 250 ms past the deadline is published in steps of 100 ms: 300.
+    watch.after_frame(0, SECOND + 250_000_000);
+    assert_eq!(kinds(&mut watch, stamp(1_000, 1)), vec![(CLASS_LATE, 300)]);
+    // The same lateness again is not written again.
+    watch.after_frame(SECOND, 2 * SECOND + 250_000_000);
+    assert!(kinds(&mut watch, stamp(2_000, 2)).is_empty());
+    // A later one in a higher step is.
+    watch.after_frame(2 * SECOND, 3 * SECOND + 900_000_000);
+    assert_eq!(kinds(&mut watch, stamp(3_000, 3)), vec![(CLASS_LATE, 900)]);
+    // Two on-time frames do not clear it; the third does.
+    for round in 0..2u64 {
+        watch.after_frame((3 + round) * SECOND, (3 + round) * SECOND + 10_000_000);
+        assert!(kinds(
+            &mut watch,
+            stamp(4_000 + 1_000 * i64::try_from(round).unwrap(), 4 + round)
+        )
+        .is_empty());
+    }
+    watch.after_frame(5 * SECOND, 5 * SECOND + 10_000_000);
+    assert_eq!(kinds(&mut watch, stamp(6_000, 6)), vec![(CLASS_LATE, 0)]);
+    // And a late frame between on-time ones restarts the count.
+    watch.after_frame(6 * SECOND, 7 * SECOND + 1_000_000);
+    watch.after_frame(7 * SECOND, 7 * SECOND + 1_000_000);
+    watch.after_frame(8 * SECOND, 8 * SECOND + 1_000_000);
+    assert_eq!(kinds(&mut watch, stamp(9_000, 9)), vec![(CLASS_LATE, 100)]);
+}
+
+// REQ: OA-REG-109, OA-REG-110, OA-REG-111
+#[test]
+fn the_notices_are_the_words_of_their_messages_and_stand_as_long_as_they_should() {
+    let mut held = HostFaults::default();
+    assert!(!held.any());
+    assert!(held.standing(0).iter().all(Option::is_none));
+    held.apply(HostNotice {
+        class: CLASS_RESTARTED,
+        value: 12_345,
+    })
+    .unwrap();
+    held.apply(HostNotice {
+        class: CLASS_CLOCK_STEP,
+        value: -3_600_000,
+    })
+    .unwrap();
+    held.apply(HostNotice {
+        class: CLASS_LATE,
+        value: 300,
+    })
+    .unwrap();
+    let t0 = 100 * i64::try_from(SECOND).unwrap();
+    let shown = held.standing(t0);
+    assert_eq!(
+        shown[0].as_ref().unwrap(),
+        &(
+            SUBJECT_RESTARTED,
+            "ENGINE RESTARTED - PICTURE ABSENT 12.3 S - REPORT TO TECHNICIAN".to_owned()
+        )
+    );
+    assert_eq!(
+        shown[1].as_ref().unwrap(),
+        &(
+            SUBJECT_CLOCK_STEP,
+            "HOST CLOCK STEPPED BACK 3600.0 S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        shown[2].as_ref().unwrap(),
+        &(
+            SUBJECT_LATE,
+            "PICTURE LATE 300 MS - REPORT TO TECHNICIAN".to_owned()
+        )
+    );
+    // The restart and the step stand NOTICE_SHOWN_NS from the first frame, to the nanosecond;
+    // the late notice until it is cleared.
+    let last = t0 + NOTICE_SHOWN_NS - 1;
+    let shown = held.standing(last);
+    assert!(shown[0].is_some() && shown[1].is_some() && shown[2].is_some());
+    let shown = held.standing(t0 + NOTICE_SHOWN_NS);
+    assert!(shown[0].is_none() && shown[1].is_none() && shown[2].is_some());
+    held.apply(HostNotice {
+        class: CLASS_LATE,
+        value: 0,
+    })
+    .unwrap();
+    assert!(!held.any());
+    held.apply(HostNotice {
+        class: CLASS_CLOCK_STEP,
+        value: 2_500,
+    })
+    .unwrap();
+    assert!(held.standing(0)[1]
+        .as_ref()
+        .unwrap()
+        .1
+        .starts_with("HOST CLOCK STEPPED FORWARD 2.5 S"));
+}
+
+// REQ: OA-REG-109
+#[test]
+fn a_class_this_version_does_not_know_is_refused_by_name() {
+    let mut held = HostFaults::default();
+    let error = held.apply(HostNotice { class: 9, value: 1 }).unwrap_err();
+    assert_eq!(error, "host notice of unknown class 9");
+    assert!(!held.any());
+}
+
+// REQ: OA-REG-110
+#[test]
+fn a_step_is_published_to_a_tenth_of_a_second_whatever_the_jitter_of_the_two_reads() {
+    let mut watch = HostWatch::new();
+    kinds(&mut watch, stamp(0, 0));
+    // An hour and 3 ms: the two clocks were read a few milliseconds apart.
+    assert_eq!(
+        kinds(&mut watch, stamp(1_000 + 3_600_003, 1)),
+        vec![(CLASS_CLOCK_STEP, 3_600_000)]
+    );
+    // Rounded half away from zero, both ways.
+    assert_eq!(rounded_step(1_250), 1_300);
+    assert_eq!(rounded_step(1_249), 1_200);
+    assert_eq!(rounded_step(-1_250), -1_300);
+    assert_eq!(rounded_step(-1_249), -1_200);
+}
+
+// REQ: OA-REG-109, OA-REG-110, OA-REG-111
+#[test]
+fn a_host_notice_is_record_kind_44_of_one_byte_and_eight_and_reads_back() {
+    use crate::input_log::{decode_input, encode_input, LogInput};
+    for (class, value) in [
+        (CLASS_RESTARTED, 11_500i64),
+        (CLASS_CLOCK_STEP, -7_200_000),
+        (CLASS_LATE, 0),
+        (CLASS_LATE, i64::MAX),
+    ] {
+        let (tag, body) = encode_input(&LogInput::HostNotice { class, value }).unwrap();
+        assert_eq!(tag, 44);
+        assert_eq!(body.len(), 9);
+        assert_eq!(body[0], class);
+        assert_eq!(body[1..], value.to_le_bytes());
+        match decode_input(tag, &body).unwrap() {
+            LogInput::HostNotice { class: c, value: v } => assert_eq!((c, v), (class, value)),
+            other => panic!("{other:?}"),
+        }
+    }
+    // A record short or long by a byte is refused.
+    let (tag, body) = encode_input(&LogInput::HostNotice { class: 1, value: 1 }).unwrap();
+    assert!(decode_input(tag, &body[..8]).is_err());
+    let mut long = body;
+    long.push(0);
+    assert!(decode_input(tag, &long).is_err());
+}
+
+// REQ: OA-REG-109
+#[test]
+fn a_notice_of_an_unknown_class_in_a_log_is_refused_where_it_is_applied() {
+    use crate::input_log::{apply_input, Evidence, LogInput};
+    let model = crate::cli::synthetic_model().unwrap();
+    let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
+    let mut runtime = crate::runtime::regional_new(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        crate::surveillance::SurveillanceConfig {
+            centre_lat_e7: 410_000_000,
+            centre_lon_e7: -870_000_000,
+            range_nm: 180.0,
+        },
+    )
+    .unwrap();
+    let done = apply_input(
+        &mut runtime,
+        &LogInput::HostNotice {
+            class: CLASS_CLOCK_STEP,
+            value: 5_000,
+        },
+    );
+    assert!(matches!(done.evidence, Evidence::Done(ref t) if t == "host notice 2 5000"));
+    let refused = apply_input(&mut runtime, &LogInput::HostNotice { class: 0, value: 1 });
+    assert!(
+        matches!(refused.evidence, Evidence::Refused(ref t) if t == "host notice of unknown class 0")
+    );
+}

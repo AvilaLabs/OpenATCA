@@ -104,7 +104,7 @@ impl Write for LogFile {
 impl Durable for LogFile {
     fn make_durable(&mut self) -> std::io::Result<()> {
         match self {
-            LogFile::Plain(file, _) => file.sync_data(),
+            LogFile::Plain(file, _) => file.make_durable(),
             LogFile::Rolling(rolling) => rolling.make_durable(),
         }
     }
@@ -264,8 +264,14 @@ enum EvidenceSink {
 impl EvidenceSink {
     fn sync_all(&self) -> std::io::Result<()> {
         match self {
-            EvidenceSink::Plain(file, _) => file.sync_all(),
-            EvidenceSink::Rolling(rolling) => rolling.file.sync_all(),
+            EvidenceSink::Plain(file, _) => {
+                crate::input_log::require_linked(file)?;
+                file.sync_all()
+            }
+            EvidenceSink::Rolling(rolling) => {
+                crate::input_log::require_linked(&rolling.file)?;
+                rolling.file.sync_all()
+            }
         }
     }
 }
@@ -499,6 +505,7 @@ impl Durable for Rolling {
         );
         self.gz
             .flush(&mut |bytes| Self::emit(dir, file, written, compressed, bytes))?;
+        crate::input_log::require_linked(&self.file)?;
         self.file.sync_data()?;
         self.syncs += 1;
         if self.syncs >= self.config.chunk_syncs
@@ -531,7 +538,10 @@ impl Durable for Rolling {
         {
             self.roll(false)?;
         }
-        Ok(Box::new(move || chunk.sync_data()))
+        Ok(Box::new(move || {
+            crate::input_log::require_linked(&chunk)?;
+            chunk.sync_data()
+        }))
     }
 }
 
@@ -632,6 +642,7 @@ impl FileLog {
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
         let log = create_new(path)?;
+        crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
         Self::with_sink(
@@ -651,6 +662,7 @@ impl FileLog {
         rolling: RollingConfig,
     ) -> Result<(Self, Arc<AtomicU64>), String> {
         let rolling_dir = rolling.dir.clone();
+        crate::host_faults::note_panic_path(rolling_dir.join("panic.txt"));
         let sink = Rolling::create(rolling)?;
         let written = sink.written.clone();
         // The evidence rolls with the log: its chunk of the same number, the same window.
