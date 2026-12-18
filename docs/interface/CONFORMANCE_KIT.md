@@ -103,6 +103,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `aural_conflict` | a conflict alert sounds from its first frame, is raised when its grade rises, stops once when the controller suppresses the pair, and says nothing after |
 | `aural_diverging` | a conflict alert of a pair moving apart never sounds; it sounds when the pair closes and stops, diverging, when it opens again |
 | `aural_intruder_suppressed` | a mode C intruder pair sounds; the controller's suppression of the pair acknowledges it (JO 7110.65BB 5-14-6c.3) and its sound stops once, acknowledged; when the suppression ends it sounds again |
+| `aural_emergency_codes` | emergency codes 7700, 7600 and 7400 sound from the frame they are squawked, with no grade; the 7700 aircraft changes to 7500 (the 7700 sound stops, alert closed, and the 7500 sound starts); the 7600 aircraft leaves its code (its sound stops, alert closed) |
 | `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
 
 In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes
@@ -133,7 +134,7 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | `entries_well_formed` | the request the display builds is well formed and is the entry the kit made, and so is every request in a reply | pass |
 | `entry_states_shown` | the display shows each entry's state | not checkable |
 | `unknown_required_section` | an unknown required section is refused with the version message, not drawn, and the display says it refused | pass |
-| `aural_stated` | an aural event is stated for every conflict, terrain and mode C intruder alert that sounds (unacknowledged and not diverging), with its net's kind and its grade, a start in the first frame and a continuing phase after | pass |
+| `aural_stated` | an aural event is stated for every conflict, terrain, mode C intruder and emergency-code alert that sounds (unacknowledged and not diverging), with its net's kind and its grade, a start in the first frame and a continuing phase after | pass |
 | `aural_stop_follows_ack` | a sound stops once, with its reason, in the first frame the alert is acknowledged, closed or diverging; none sounds for an acknowledged alert, and none stops that did not sound the frame before | pass |
 | `aural_none_for_diverging` | no sound is stated for a pair that is diverging | pass |
 | `aural_presented` | the report says each sounding event was shown | pass |

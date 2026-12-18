@@ -1,6 +1,6 @@
 # Aural alerts: the written list
 
-Row w2-69, OA-CA-083, OA-CA-084, OA-MSAW-208, OA-DIF-032 to OA-DIF-034, OA-DSP-175.
+Row w2-69, OA-CA-083, OA-CA-084, OA-CA-086, OA-MSAW-208, OA-TRK-460, OA-ADSB-179, OA-DIF-032 to OA-DIF-034, OA-DIF-045, OA-DSP-175, OA-DSP-180.
 
 The engine decides when an alert is to be heard and when it is to stop; the display only plays. The
 display interface (`docs/interface/PRESENTATION_FRAME.md`, section 11) carries one aural event for each
@@ -51,11 +51,12 @@ alert's start: the same key the alert list of the frame uses).
 | 1 | Conflict alert | 0 | JO 7110.65BB 5-13-1 (ERAM), 5-14-6 (STARS) | Not public for ERAM or STARS (see above). Community: vNAS/CRC STARS manual, a recurring tone until a click acknowledges it. | 1, 2, 3: advisory, caution, warning (`oa_ca::grade::Grade`, OA-CA-074), the alert's own | The first frame the alert is listed unacknowledged and its pair is not diverging | The controller suppresses the pair, or inhibits it (area, volume, group or function), or the alert closes, or the pair diverges | Silent while the pair is diverging; stops once when it begins to |
 | 2 | Terrain (MSAW) warning | 1 | JO 7110.65BB 5-13-2 (E-MSAW), 5-14-7 (STARS MSAW inhibit) | Not public for ERAM or STARS. CRC has no MSAW. | 3 for a warning or a protection loss, 2 for a caution | The first frame the alert is listed unacknowledged | The controller inhibits the aircraft's terrain alert (acknowledges it), or the alert closes | None: a terrain alert is one aircraft's and has no pair |
 | 3 | Mode C intruder alert | 2 | JO 7110.65BB 5-13-1 (ERAM), 5-14-6 (STARS); parameters JO 7210.3EE 12-6-7 and 12-6-12 (thresholds not public) | Not public for ERAM or STARS | 0: the net has no grades | The first frame the alert is listed unacknowledged and its pair is not diverging | The controller suppresses the pair (`CA_SUPPRESS`, OA-CA-085), or the alert closes, or the pair diverges | Silent while the pair is diverging; stops once when it begins to |
+| 4 | Emergency code | 10 | JO 7110.65BB 5-2-3 (7700), 5-2-4 (7600), 5-2-5 and 10-2-6 (7500), 5-2-6 (7400). The order names the words the data block shows in place of the code (below); 10-2-5 says ERAM blinks an emergency indicator for 7700 | Not public for ERAM or STARS. The order says nothing of a sound. | 0: the net has no grades | The first frame the alert is listed: the track's held Mode 3/A code, or its ADS-B emergency status, states the emergency | The code (and the status) leaves the emergency value, or the track is lost: alert closed. No controller entry acknowledges it today | None: an emergency code is one aircraft's and has no pair |
 
-The nets are the interface's: `NET_CONFLICT_ALERT` 0, `NET_TERRAIN` 1 and `NET_MODE_C_INTRUDER` 2
-(`docs/interface/PRESENTATION_FRAME.md`).
+The nets are the interface's: `NET_CONFLICT_ALERT` 0, `NET_TERRAIN` 1, `NET_MODE_C_INTRUDER` 2 and
+`NET_EMERGENCY_CODE` 10 (`docs/interface/PRESENTATION_FRAME.md`).
 
-**Why not public, and the next step.** Each of the three "sound" cells above is not public because the
+**Why not public, and the next step.** Each of the four "sound" cells above is not public because the
 FAA has not published the ERAM or STARS operator manuals or the human-factors reports that give tones, and
 nothing in the order sets a sound. The next step is the buyer's: a facility holds its own site documentation,
 and an FAA technical document under agreement would settle each cell. Until then the kit holds the sound to
@@ -77,14 +78,67 @@ source, a kind, a rule and a kit scenario; the check `aural_stated` then reads i
 | Conflict probe | 3 | A planning aid, not an alert; not required |
 | Special use airspace | 9 | Not public |
 
-### What the engine does not raise
+### Emergency codes
 
-| Alert | Why | The row that would raise it |
-|---|---|---|
-| Emergency codes 7500, 7600 and 7700 | The engine does not flag them. `oa-track-core` has identity-conflict levels only, and the beacon code table lists the codes as reserved. ERAM and STARS alert the controller to them (JO 7110.65BB, the beacon code and emergency sections; the sound is not public). | None yet. A row is needed that flags the three codes in the tracker and raises an alert, with a net and a grade; the event kind 4 is reserved for it. |
+The engine raises an emergency-code alert (OA-CA-086) for a track whose transponder or ADS-B report states an
+emergency. Public part: JO 7110.65BB 5-2-3 to 5-2-6 name the codes and the words the automation shows in place of
+the code in the data block. Not public: any sound, and how a controller acknowledges one. The order says nothing of
+either (10-2-5 says only that ERAM blinks an emergency indicator in the data block for 7700).
 
-The kit and the frame reserve kind 4, `AURAL_EMERGENCY_CODE`, and say nothing for it: a frame that states an
-event of a kind a reader does not know is read, and the display shows no mark for it.
+| Emergency | Code | The engine's alert text | ERAM data block | STARS and MEARTS data block | Source |
+|---|---|---|---|---|---|
+| General emergency | 7700 | `EMERGENCY 7700` | `EMRG` | `EM` | 5-2-3, 10-2-5 note |
+| Radio failure | 7600 | `RADIO FAILURE 7600` | `RDOF` | `RF` | 5-2-4 |
+| Hijack, unlawful interference | 7500 | `HIJACK 7500` | `HIJK` | `HJ` | 5-2-5, 10-2-6 |
+| UAS lost link | 7400 | `UAS LOST LINK 7400` | `LLNK` | `LL` | 5-2-6 |
+
+The alert text is the engine's own, `<aircraft> <words>` (the aircraft is its callsign or six-digit address); it is
+not ERAM's or STARS's screen, which is not public. The words ERAM and STARS give are in the table to say what the
+alert is for. The display also draws its own word of the code beside the symbol (`HIJK`, `RDOF`, `EMRG`, `LLNK`;
+`oa_display::core::traffic::emergency_word`, OA-DSP-084), and the reference display reports the alert as shown only
+when it drew that word.
+
+**Source and state.** Two independent sources state an emergency (`oa_track_core::emergency`, OA-TRK-460):
+
+1. The held Mode 3/A code of the track (the tracker's, which a report with no code does not clear): 7400, 7500, 7600 or
+   7700. A same-time conflict of codes keeps the emergency code among them (OA-TRK-440 level), so a conflict never hides
+   it. A code that is old is still held and still states the emergency, since only a newer code replaces it.
+2. The ADS-B emergency status (DF17 type code 28 subtype 1, OA-ADSB-179): general emergency and downed aircraft state 7700,
+   no communications 7600, unlawful interference 7500. Lifeguard and minimum fuel state none: they are priority statuses
+   with no Mode 3/A code, and no public source says ERAM or STARS flag them. Reserved states none.
+
+**How the two combine (ours).** Either raises the emergency; when both state one and differ the higher stands
+(hijack over general over radio failure over lost link, the order the tracker already keeps for a conflict of codes).
+Reason: the two are independent evidence of one fact, so one can never lower what the other states, and a
+transponder showing no emergency code while the aircraft reports one (or the reverse) is the case the second source
+is for. Every source that states one is named in the alert (`AlertRecord::state`, `EMERGENCY_SOURCE_CODE` 1,
+`EMERGENCY_SOURCE_ADSB` 2). A disagreement that raises the emergency raises a new alert (the code is in the alert's
+identity), which sounds as a start. **The ADS-B source is decoded and combined but not fed:** `oa-adsb` parses the
+status, and the combination is tested, but no input path carries it into the session yet, so the session states
+none from it today and an alert with only that source cannot appear in a run (the next row for the input format).
+
+**The alert.** One for each track whose state is not none, on net 10, identified by the aircraft (`key_a`) and the
+emergency's code (`key_b`), with the start of its first frame; no grade (0), no ack, required, marking the aircraft.
+A change of code mid-flight is a new alert with a new start: the old one closes and its sound stops, and the new one
+starts. The state per track (which emergency, from which source, since when) is the alert's `key_b`, `state` and
+`start_ns`.
+
+**Grade: none (ours).** No public source grades emergency codes, and the three alike would hide that a hijack is
+not a radio failure; the net states grade 0 as the Mode C intruder net does, and the event's `kind` and the alert's
+`key_b` tell a display which it is, for a sound that differs.
+
+**Stop and acknowledgment (ours).** JO 7110.65BB says nothing of a sound or of its acknowledgment for these codes. The
+engine's rule is the simplest: the sound stops, reason alert closed, when the code (and the status) leaves the
+emergency value or the track is lost. **No controller entry acknowledges it today**: the audited acknowledgment of
+`CA_SUPPRESS` (OA-CA-085) is for pair alerts and cannot be reused without a new request in the audit and replay path, and
+5-2-3b treats the change of the code by agreement with the pilot as the sign that the aircraft is identified. The
+net does take an `ack` as any net does (a listed alert with `ack` other than 0 stops acknowledged), for the entry
+that will set it; the entry is left open, as "what is left" below says.
+
+**MSAW (JO 7110.65BB 5-2-3c).** A VFR aircraft that leaves 7700 must keep MSAW processing. The engine's MSAW cannot
+drop an aircraft for a code: `oa_msaw::MsawTrack` (the whole of what the terrain net is given of a track) has no
+beacon code field, and the adaptation's list of VFR codes (`vfr_beacon_code`) is parsed and read by nothing. A track
+squawking an emergency code stays in MSAW, and one that leaves it changes nothing there.
 
 ## When a sound starts, continues, rises and stops
 

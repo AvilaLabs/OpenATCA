@@ -5,7 +5,8 @@
 //! the frame says. [`AuralBook::update`] reads the frame's alert records and tracks, which are all
 //! the state it needs, and writes the events of the frame:
 //!
-//! * An alert of a net the list names (conflict alert, terrain warning, Mode C intruder) sounds
+//! * An alert of a net the list names (conflict alert, terrain warning, Mode C intruder, emergency
+//!   code) sounds
 //!   while it is open, the controller has not acted on it (`ack` is not 0) and, for a pair, the two
 //!   aircraft are not diverging (`oa_ca::grade::pair_diverging` on the tracks of the same frame).
 //! * The first frame it sounds in is its start, a later one continues, one in which the grade is
@@ -71,8 +72,15 @@ pub fn kind_of_net(net: u8) -> Option<u8> {
         dif::NET_CONFLICT_ALERT => Some(dif::AURAL_CONFLICT_ALERT),
         dif::NET_TERRAIN => Some(dif::AURAL_TERRAIN),
         dif::NET_MODE_C_INTRUDER => Some(dif::AURAL_MODE_C_INTRUDER),
+        dif::NET_EMERGENCY_CODE => Some(dif::AURAL_EMERGENCY_CODE),
         _ => None,
     }
+}
+
+/// Whether the alert of `net` is of a pair of aircraft, which can be diverging: a terrain alert and an
+/// emergency code are one aircraft's.
+fn is_pair_net(net: u8) -> bool {
+    matches!(net, dif::NET_CONFLICT_ALERT | dif::NET_MODE_C_INTRUDER)
 }
 
 /// Whether the two published tracks are diverging (OA-CA-083): `oa_ca::grade::pair_diverging` on
@@ -171,7 +179,7 @@ impl AuralBook {
         // The confirmed tracks come first, in address order; the first reports of aircraft the
         // tracker has not confirmed follow them, with no velocity, so an aircraft only they hold
         // is not diverging and is not looked for. The search is over the confirmed ones.
-        let confirmed = if alerts.iter().any(|a| a.net != dif::NET_TERRAIN) {
+        let confirmed = if alerts.iter().any(|a| is_pair_net(a.net)) {
             tracks
                 .windows(2)
                 .position(|w| matches!(w, [x, y] if x.key > y.key))
@@ -192,7 +200,7 @@ impl AuralBook {
             };
             let me = (a.net, a.key_a, a.key_b, a.key_c, a.start_ns);
             let before = self.old.binary_search_by_key(&me, Sounding::id).ok();
-            let pair = a.net != dif::NET_TERRAIN;
+            let pair = is_pair_net(a.net);
             let silent = if a.ack != dif::ACK_UNACKNOWLEDGED {
                 dif::AURAL_STOP_ACKNOWLEDGED
             } else if pair

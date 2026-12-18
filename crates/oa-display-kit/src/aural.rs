@@ -27,12 +27,15 @@ pub enum Divergence {
     Unclear,
 }
 
-/// Whether the alert is one the list says sounds: a conflict alert, a terrain alert or a Mode C
-/// intruder alert.
+/// Whether the alert is one the list says sounds: a conflict alert, a terrain alert, a Mode C
+/// intruder alert or an emergency code.
 pub const fn sounds(net: u8) -> bool {
     matches!(
         net,
-        dif::NET_CONFLICT_ALERT | dif::NET_TERRAIN | dif::NET_MODE_C_INTRUDER
+        dif::NET_CONFLICT_ALERT
+            | dif::NET_TERRAIN
+            | dif::NET_MODE_C_INTRUDER
+            | dif::NET_EMERGENCY_CODE
     )
 }
 
@@ -42,6 +45,7 @@ pub const fn kind_of(net: u8) -> Option<u8> {
         dif::NET_CONFLICT_ALERT => Some(dif::AURAL_CONFLICT_ALERT),
         dif::NET_TERRAIN => Some(dif::AURAL_TERRAIN),
         dif::NET_MODE_C_INTRUDER => Some(dif::AURAL_MODE_C_INTRUDER),
+        dif::NET_EMERGENCY_CODE => Some(dif::AURAL_EMERGENCY_CODE),
         _ => None,
     }
 }

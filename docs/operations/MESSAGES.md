@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-647 texts, 595 of them failures or refusals: 180 already named a next action, 372 changed to name one (214 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
+655 texts, 595 of them failures or refusals: 180 already named a next action, 372 changed to name one (214 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -656,3 +656,11 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-641 | `TRACK TAG refused: 8 tag points are waiting; wait for one to be taken or to expire` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG refused: 8 tag points are waiting; wait for one to be taken or to expire | none: the refusal is the answer | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-642 | `TRACK TAG takes a callsign and a target key in hex, or a callsign and AT lat,lon` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG takes a callsign and a target key in hex, or a callsign and AT lat,lon | the text says what to enter | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-643 | `TRACK TAG key must be hex digits of an aircraft address or a radar handle` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: TRACK TAG key must be hex digits of an aircraft address or a radar handle | the text says what to enter | `tools/oa-regional-session/src/track_control.rs` |
+| MSG-649 | `{aircraft} EMERGENCY 7700` | an emergency alert row: the held transponder code of the aircraft is 7700 (JO 7110.65BB 5-2-3); ERAM shows EMRG and STARS EM in the data block | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-650 | `{aircraft} RADIO FAILURE 7600` | an emergency alert row: the held transponder code of the aircraft is 7600 (5-2-4); ERAM shows RDOF and STARS RF | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-651 | `{aircraft} HIJACK 7500` | an emergency alert row: the held transponder code of the aircraft is 7500 (5-2-5, 10-2-6); ERAM shows HIJK and STARS HJ | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-652 | `{aircraft} UAS LOST LINK 7400` | an emergency alert row: the held transponder code of the aircraft is 7400 (5-2-6); ERAM shows LLNK and STARS LL | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-653 | `{aircraft} EMERGENCY ADS-B` | an emergency alert row: the aircraft's ADS-B emergency status is general emergency or downed aircraft and its code states no emergency as high | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-654 | `{aircraft} RADIO FAILURE ADS-B` | an emergency alert row: the aircraft's ADS-B emergency status is no communications and its code states no emergency as high | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-655 | `{aircraft} HIJACK ADS-B` | an emergency alert row: the aircraft's ADS-B emergency status is unlawful interference and its code states no emergency as high | none: not a failure | `tools/oa-regional-session/src/emergency_alerts.rs` |
+| MSG-656 | `LLNK` | a target squawks the unmanned aircraft lost link code, 7400 (JO 7110.65BB 5-2-6; ERAM shows LLNK, STARS LL) | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |

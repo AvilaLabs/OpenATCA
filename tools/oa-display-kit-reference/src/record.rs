@@ -634,6 +634,76 @@ fn aural_intruder_suppressed(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// `ScopeTarget::ident_state` of a code the source observed (`oa_display::core::traffic::IDENT_OBSERVED`).
+const IDENT_OBSERVED: u8 = 1;
+
+/// The emergency alert of `aircraft` for the code `code`, as the session writes it: the aircraft
+/// and the code are its identity, the sources `state`, and its text its own words.
+fn emergency_alert(aircraft: u32, code: u16, start_ns: i64) -> AlertRecord {
+    let words = oa_regional_session::emergency_alerts::code_alert_words(code);
+    let row = format!("{aircraft:06X} {words}");
+    AlertRecord {
+        state: dif::EMERGENCY_SOURCE_CODE,
+        msg: msg(&row),
+        text: text(&row),
+        start_ns,
+        ..alert(
+            dif::NET_EMERGENCY_CODE,
+            aircraft,
+            u32::from(code),
+            0,
+            0,
+            dif::NO_MARGIN,
+        )
+    }
+}
+
+/// The track `key` of `frame` squawking `code` (observed), or its code taken away.
+fn squawk(frame: &mut PresentationFrame, key: u32, code: u16) -> Result<(), String> {
+    let t = frame
+        .tracks
+        .iter_mut()
+        .find(|t| t.key == key)
+        .ok_or("the scene lacks an aircraft")?;
+    t.beacon_code = code;
+    t.beacon_state = dif::BEACON_CURRENT;
+    let scope = t.scope.as_mut().ok_or("the aircraft has no scope target")?;
+    scope.ident = code;
+    scope.ident_state = IDENT_OBSERVED;
+    Ok(())
+}
+
+fn aural_emergency_codes(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_emergency_codes",
+        "emergency codes sound from the first frame they are squawked, one alert for each aircraft and code with no grade: 7700, 7600 and 7400 start together, the 7700 aircraft changes to 7500 in the third frame (the 7700 sound stops, alert closed, and the 7500 sound starts), the 7600 aircraft leaves its code in the fourth (its sound stops, alert closed) and the last frame has no code and stops the rest",
+    );
+    let (general, radio, link) = (b.key(9)?, b.key(10)?, b.key(11)?);
+    let start = alert_start(b);
+    let third = b.scene.get(2).map_or(0, |f| f.header.engine_time_ns);
+    // Per frame: the code of each aircraft, 0 for an ordinary one.
+    for (second, codes) in [
+        (0usize, [0o7700u16, 0o7600, 0o7400]),
+        (1, [0o7700, 0o7600, 0o7400]),
+        (2, [0o7500, 0o7600, 0o7400]),
+        (3, [0o7500, 0, 0o7400]),
+        (4, [0, 0, 0]),
+    ] {
+        let mut frame = b.base(second)?;
+        for (key, code) in [general, radio, link].into_iter().zip(codes) {
+            if code != 0 {
+                squawk(&mut frame, key, code)?;
+                // The first frame of a code is its start; the 7500 begins in the third frame.
+                let began = if code == 0o7500 { third } else { start };
+                frame.alerts.push(emergency_alert(key, code, began));
+            }
+        }
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
 fn statuses(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "statuses",
@@ -913,6 +983,7 @@ pub fn record() -> Result<Files, String> {
         aural_diverging,
         aural_terrain_and_intruder,
         aural_intruder_suppressed,
+        aural_emergency_codes,
     ] {
         files.extend(make(&mut builder)?);
     }

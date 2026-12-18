@@ -832,7 +832,7 @@ frame of their feed has been fed (as the ADS-B table is).
   and an off-map alert keeps the WARNING and CAUTION counts with `OFF n` (OA-DSP-093).
 - **OA-DSP-078** Explicit scene and replay top insets preserve the default 104 pixel view, validate additional reserved header space before allocation, and clip map primitives to the resulting map viewport.
 
-- **OA-DSP-084** Codes 7500, 7600 and 7700 draw `HIJK`, `RDOF` and `EMRG` in the alert colour at every
+- **OA-DSP-084** Codes 7500, 7600, 7700 and 7400 draw `HIJK`, `RDOF`, `EMRG` and `LLNK` in the alert colour at every
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
   one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600),
   shown as `HIJK?`, `RDOF?` or `EMRG?`; a later single code ends the conflict.
@@ -2423,13 +2423,20 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`a_graded_banner_...`), `crates/oa-demo-engine/tests/scenario_view.rs`.
 
 - **OA-DSP-175** The reference display shows a mark for each aural event that sounds (OA-DIF-032) and plays nothing:
-  `SND` and then, for each event that is not a stop, the net's two letters and the grade (`CA3`, `MS2`, `MC0`), on
+  `SND` and then, for each event that is not a stop, the net's two letters and the grade (`CA3`, `MS2`, `MC0`, `EM0`), on
   the strip's data-block row in the alert colour, right-aligned between the room of the longest data-block notice at
   its left and that of the data age at its right, as many as fit in that room and in 64 bytes. An event the room
   runs out for, or of a kind the display has no word for, has no mark and its report entry is not shown
   (OA-DIF-033), which the kit fails; a stop has none. The strip's text reservation grows by that row.
   - **Tests.** `the_reference_display_marks_each_sounding_event_and_a_stop_has_none`
     (`tools/oa-display-kit-reference/tests/reference.rs`).
+- **OA-DSP-180** The reference display reports an emergency-code alert (net 10) as shown only when it drew the emergency
+  word of the code (OA-DSP-084) beside the aircraft's symbol: the aircraft is on the map and its scope target states the
+  observed code or the code of a same-time conflict. An aircraft off the map is reported off the area; an alert the
+  ADS-B status alone states, which leaves the target with no code to draw a word from, is reported not drawn. The mark
+  of its sound is `EM` and the grade. The word for 7400 is `LLNK` (JO 7110.65BB 5-2-6).
+  - **Tests.** `an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft`
+    (`crates/oa-reference-display/tests/report.rs`).
 ## Display interface (oa-display-interface)
 
 - **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of
@@ -2611,7 +2618,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   kit's floors are the interface crate's, which the engine counts against.
 - **OA-DIF-032** A frame states the sounds of its alerts as aural events, in an optional section 11 of minor 2 that is
   written only while the frame has one (row w2-69, `docs/design/AURAL_ALERTS.md`). A record states the event's kind (1
-  conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code, reserved), the alert's net, three keys and start (the
+  conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code, net 10), the alert's net, three keys and start (the
   alert's identity, as the alert list has it), its grade, the phase (start, continuing, stop, raised), the reason of a
   stop (acknowledged, alert closed, diverging) and the time the sound started. A frame with no event is minor 1 with
   ten sections, the same bytes as before the section; one with an event is minor 2 with eleven, and a reader of minor 1
@@ -2626,15 +2633,15 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   reason, and a higher minor is read as minor 3 with its extra bytes skipped. A display that shows none says so by
   an empty list. The reference display draws the sound marks of OA-DSP-175 and reports them from what it drew.
   - **Tests.** `crates/oa-display-interface/tests/report.rs`; `crates/oa-reference-display/tests/report.rs`.
-- **OA-DIF-034** The conformance kit checks the sounds: `aural_stated` (an event for every conflict, terrain and Mode C
-  intruder alert that is unacknowledged and not diverging, with the kind of its net, its grade, a start in the first
+- **OA-DIF-034** The conformance kit checks the sounds: `aural_stated` (an event for every conflict, terrain, Mode C
+  intruder and emergency-code alert that is unacknowledged and not diverging, with the kind of its net, its grade, a start in the first
   frame it sounds and a continuing phase after), `aural_stop_follows_ack` (a sound stops once, with its reason, in the
   first frame it is acknowledged, its alert has closed or its pair diverges, none sounds for an acknowledged alert, and
   a stop is stated only for a sound of the frame before), `aural_none_for_diverging` (no sound for a pair that is
   diverging) and `aural_presented` (the report says each sounding event was shown). The kit writes the rule of
   OA-CA-083 for a pair moving apart on the frame's own data with a dead band, because it cannot link the engine, and
   leaves out of its checks a pair too near the line of the rule to call. A test holds the kit's rule to the engine's
-  over 2,400 pairs. Four recorded scenarios (`aural_conflict`, `aural_diverging`, `aural_intruder_suppressed`, `aural_terrain_and_intruder`) are
+  over 2,400 pairs. Five recorded scenarios (`aural_conflict`, `aural_diverging`, `aural_emergency_codes`, `aural_intruder_suppressed`, `aural_terrain_and_intruder`) are
   recorded from the session's own decision (`AuralBook`) and the kit's other scenarios that carry alerts now carry their
   events. A run whose frames carry no event, or whose reports state no aural entries, is not checkable and says why.
   - **Tests.** `crates/oa-display-kit/tests/kit.rs`; `tools/oa-display-kit-reference/tests/reference.rs`.
@@ -2682,3 +2689,12 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   filled: the vertical rate, source, radius, callsign and beacon code of a track, its flights, routes, entries and
   lists, and the grade and margin of an alert. The same reference display presents the frames, the kit run against
   them has no check that fails, and the first frame after the main engine's carries the next update number.
+- **OA-DIF-045** Net 10 is the emergency-code alert and kind 4 its sound (row w2-69, OA-CA-086). The alert carries the
+  emergency's Mode 3/A code in `key_b`, grade 0, and in `state` the sources that state it (1 the code, 2 the ADS-B
+  status, 3 both); the event carries net 10, kind 4 and grade 0. The kit's checks read them as they read every other net
+  (`aural_stated`, `aural_stop_follows_ack`, `aural_presented`), the reference display marks the sound `EM0`, and the
+  recorded scenario `aural_emergency_codes` holds the three codes, a change of code in flight, a code that leaves and
+  the close of the rest.
+  - **Tests.** `an_emergency_code_alert_and_its_sound_are_read_back_as_sent`
+    (`crates/oa-display-interface/tests/codec.rs`); `crates/oa-display-kit/tests/kit.rs`;
+    `the_aural_scenarios_state_the_sounds_the_design_lists` (`tools/oa-display-kit-reference/tests/reference.rs`).

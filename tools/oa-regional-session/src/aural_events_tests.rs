@@ -317,3 +317,65 @@ fn the_published_tracks_are_judged_by_the_engines_test_of_a_pair_moving_apart() 
     let abreast = pair(1, 2, 100_000, 100_000);
     assert!(!tracks_diverging(&abreast[0], &abreast[1]));
 }
+
+// Derivation: an emergency alert is one aircraft's and has no grade. It sounds from the frame it is
+// listed and goes on while it is; when the code leaves the emergency value the alert closes and the
+// sound stops, reason alert closed, once. It is never diverging, whatever the tracks do, and the
+// tracks need not be in the frame at all. A change of code is a new alert (the code is key_b): the
+// old sound stops closed in the frame the new one starts.
+// REQ: OA-CA-086
+#[test]
+fn an_emergency_code_sounds_until_the_code_leaves_the_value_and_is_never_diverging() {
+    let mut book = AuralBook::new();
+    let em = |code: u32, start: i64| dif::AlertRecord {
+        mark_a: 5,
+        ..alert(dif::NET_EMERGENCY_CODE, 5, code, start, 0)
+    };
+    // Two tracks that would be diverging as a pair are no matter to a one-aircraft alert; the
+    // aircraft's own track is missing from the frame altogether.
+    let moving_apart = pair(1, 2, -100_000, 100_000);
+    let a = update(&mut book, NOW, &[em(0o7700, NOW)], &moving_apart);
+    assert_eq!(phases(&a), [(dif::AURAL_START, 0)]);
+    assert_eq!(a[0].kind, dif::AURAL_EMERGENCY_CODE);
+    assert_eq!(
+        (a[0].net, a[0].key_a, a[0].key_b, a[0].grade),
+        (10, 5, 0o7700, 0)
+    );
+    let b = update(&mut book, NOW + S, &[em(0o7700, NOW)], &moving_apart);
+    assert_eq!(phases(&b), [(dif::AURAL_CONTINUING, 0)]);
+    assert_eq!(b[0].start_ns, NOW);
+    // 7700 to 7500: one stop (closed) and one start, in the same frame.
+    let c = update(&mut book, NOW + 2 * S, &[em(0o7500, NOW + 2 * S)], &[]);
+    assert_eq!(
+        phases(&c),
+        [
+            (dif::AURAL_START, 0),
+            (dif::AURAL_STOP, dif::AURAL_STOP_ALERT_CLOSED)
+        ]
+    );
+    assert_eq!((c[0].key_b, c[1].key_b), (0o7500, 0o7700));
+    // The code leaves the value: the alert is gone and the sound stops once.
+    let d = update(&mut book, NOW + 3 * S, &[], &[]);
+    assert_eq!(
+        phases(&d),
+        [(dif::AURAL_STOP, dif::AURAL_STOP_ALERT_CLOSED)]
+    );
+    assert!(update(&mut book, NOW + 4 * S, &[], &[]).is_empty());
+    assert_eq!(book.sounding(), 0);
+}
+
+// Derivation: the net takes the same acknowledgement rule as every net (an alert listed
+// acknowledged is silent), though the engine has no entry that sets it for this net today.
+// REQ: OA-CA-086
+#[test]
+fn an_emergency_alert_listed_acknowledged_is_silent_and_stops_acknowledged() {
+    let mut book = AuralBook::new();
+    let mut em = alert(dif::NET_EMERGENCY_CODE, 5, 0o7600, NOW, 0);
+    assert_eq!(update(&mut book, NOW, &[em], &[]).len(), 1);
+    em.ack = dif::ACK_ACKNOWLEDGED;
+    let stop = update(&mut book, NOW + S, &[em], &[]);
+    assert_eq!(
+        phases(&stop),
+        [(dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)]
+    );
+}

@@ -48,6 +48,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
         [
             "aural_conflict",
             "aural_diverging",
+            "aural_emergency_codes",
             "aural_intruder_suppressed",
             "aural_terrain_and_intruder",
             "conflict_mixed",
@@ -228,7 +229,7 @@ fn events_of(scenarios: &[oa_display_kit::Scenario], name: &str) -> Vec<Vec<(u8,
 // a pair that opens that never sounds, sounds when it closes and stops, diverging, when it opens
 // again; a terrain warning stopped by the aircraft's inhibit and an intruder pair stopped by its
 // alert closing.
-// REQ: OA-DIF-034
+// REQ: OA-DIF-034, OA-DIF-045
 #[test]
 fn the_aural_scenarios_state_the_sounds_the_design_lists() {
     let scenarios = load_dir(&committed()).unwrap();
@@ -265,6 +266,31 @@ fn the_aural_scenarios_state_the_sounds_the_design_lists() {
             vec![(MCI, dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)],
             vec![],
             vec![(MCI, dif::AURAL_START, 0)],
+        ]
+    );
+    // Emergency codes: three start together; the 7700 aircraft changes to 7500 (the 7700 sound
+    // stops closed and the 7500 starts, in the order the events are made: the sounds due, then the
+    // stops); the 7600 aircraft leaves its code; the last frame stops the rest. No grade stops
+    // with a reason of acknowledged: nothing acknowledges these.
+    const EM: u8 = dif::AURAL_EMERGENCY_CODE;
+    let closed = dif::AURAL_STOP_ALERT_CLOSED;
+    assert_eq!(
+        events("aural_emergency_codes"),
+        [
+            vec![(EM, dif::AURAL_START, 0); 3],
+            vec![(EM, dif::AURAL_CONTINUING, 0); 3],
+            vec![
+                (EM, dif::AURAL_START, 0),
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_STOP, closed),
+            ],
+            vec![
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_CONTINUING, 0),
+                (EM, dif::AURAL_STOP, closed),
+            ],
+            vec![(EM, dif::AURAL_STOP, closed); 2],
         ]
     );
     let both = events("aural_terrain_and_intruder");
@@ -579,6 +605,11 @@ fn the_written_list_names_what_the_engine_and_the_kit_sound() {
             dif::NET_MODE_C_INTRUDER,
             "Mode C intruder alert",
         ),
+        (
+            dif::AURAL_EMERGENCY_CODE,
+            dif::NET_EMERGENCY_CODE,
+            "Emergency code",
+        ),
     ] {
         let row = format!("| {kind} | {name} | {net} |");
         assert!(text.contains(&row), "{row}");
@@ -600,7 +631,11 @@ fn the_written_list_names_what_the_engine_and_the_kit_sound() {
         assert_eq!(oa_display_kit::aural::kind_of(net), None);
         assert_eq!(oa_regional_session::aural_events::kind_of_net(net), None);
     }
-    assert!(text.contains("Emergency codes 7500, 7600 and 7700"));
+    assert!(!text.contains("does not raise"));
+    for word in [
+        "EMRG", "RDOF", "HIJK", "LLNK", "`EM`", "`RF`", "`HJ`", "`LL`",
+    ] {
+        assert!(text.contains(word), "{word}");
+    }
     assert!(text.contains("not public"));
-    assert!(text.contains("kind 4, `AURAL_EMERGENCY_CODE`"));
 }

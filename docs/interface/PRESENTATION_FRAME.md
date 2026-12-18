@@ -152,7 +152,7 @@ engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not co
 
 | Off | Size | Field | Meaning |
 |---|---|---|---|
-| 0 | 1 | net | 0 conflict alert, 1 terrain, 2 mode C intruder, 3 conflict probe, 4 level bust, 5 route conformance, 6 final monitor, 7 wake cue, 8 converging runway, 9 special use airspace |
+| 0 | 1 | net | 0 conflict alert, 1 terrain, 2 mode C intruder, 3 conflict probe, 4 level bust, 5 route conformance, 6 final monitor, 7 wake cue, 8 converging runway, 9 special use airspace, 10 emergency code |
 | 1 | 4 | key_a | with key_b, key_c, net and start_ns, the alert's identity for its whole life |
 | 5 | 4 | key_b | second aircraft, runway or area index, by net; 0 when none |
 | 9 | 8 | start_ns | i64; the start of the alert (below) |
@@ -205,7 +205,10 @@ Text: the conflict alert net carries the conflict list row (grade word, the two 
 when any doubt is set, and `SUPPRESSED` for a pair a controller suppressed); the row does not say
 `OFF MAP` or `NO POSITION`, which depend on the map of the display and which the display adds to the
 row it draws; terrain carries the terrain list row of the scope, in the engine's order, without the
-place on the map; the final monitor and special use airspace nets carry the text stated
+place on the map; the emergency code net carries the aircraft's callsign (or address) and the engine's
+words for the emergency (`EMERGENCY 7700`, `RADIO FAILURE 7600`, `HIJACK 7500`, `UAS LOST LINK 7400`, or the
+`... ADS-B` words when only the ADS-B status states it, `docs/design/AURAL_ALERTS.md`), `key_b` being the
+emergency's Mode 3/A code; the final monitor and special use airspace nets carry the text stated
 above. Other alerts carry an empty text. These rows state aircraft identities and so are not
 messages of the table (msg 0).
 
@@ -319,7 +322,8 @@ the track's doubt word, and the suspended block (bit 4) from bit 20.
 After its text an alert record of minor 1 has 3 bytes: `doubt` (1 when the pair or marker is in
 doubt), `tie` (1 when the alert ties with the one before it in the engine's order, so that a display
 may put the pairs it cannot draw first within the tie) and `state` (the mark the alert gives its
-aircraft: 0 none, 1 caution, 2 warning, 3 protection lost).
+aircraft: 0 none, 1 caution, 2 warning, 3 protection lost; on the emergency net, the sources that state it:
+bit 0 the transponder's Mode 3/A code, bit 1 the ADS-B emergency status).
 
 ### 3.10 Inhibit areas (section 8, optional, minor 1)
 
@@ -374,7 +378,7 @@ A record is 33 bytes, then any bytes a later minor adds:
 
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
-| 0 | 1 | kind | 1 conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code (reserved: nothing raises it). A reader takes a kind above 0 it does not know and plays nothing for it; 0 is refused |
+| 0 | 1 | kind | 1 conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code (net 10, grade 0). A reader takes a kind above 0 it does not know and plays nothing for it; 0 is refused |
 | 1 | 1 | net | the alert's net (3.3) |
 | 2 | 4 | key_a | the alert's keys, as the alert record has them (the lower address of a pair, the aircraft of a terrain alert) |
 | 6 | 4 | key_b | |

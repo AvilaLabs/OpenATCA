@@ -390,8 +390,8 @@ fn sound(kind: u8, grade: u8, phase: u8) -> dif::AuralEvent {
 
 // Derivation: the display shows a mark for each event that sounds and none for a stop. The report
 // has an entry for each sounding event, by its place in the frame's aural section (the stop at 1
-// has none), shown for the two the display marked, and not shown for the kind it has no word for
-// (kind 4, the emergency code, which is reserved) and for the mark the strip's row has no room
+// has none), shown for the two the display marked, and not shown for an event whose mark the draw did
+// not keep (here the one at 2, whatever its kind; `EM0` is the mark of an emergency-code sound) and for the mark the strip's row has no room
 // for (sixty-four bytes: `SND` and fifteen marks of `CA3` at four bytes each). A frame with no
 // events states an empty list: the display says it shows none.
 // REQ: OA-DIF-033
@@ -421,6 +421,54 @@ fn the_report_states_what_the_display_showed_of_each_sounding_event() {
             (0, dif::AURAL_SHOWN),
             (2, dif::AURAL_NOT_SHOWN),
             (3, dif::AURAL_SHOWN)
+        ]
+    );
+}
+
+// Derivation: the display draws the emergency word beside the symbol of an aircraft whose scope
+// target states an observed 7500, 7600, 7700 or 7400 (or the code in a same-time conflict); the
+// alert is shown when that word is drawn for an aircraft on the map. An aircraft on the map whose
+// target states no code (an alert only the ADS-B status states) is not drawn, and one off the map
+// is off the area.
+// REQ: OA-DSP-180
+#[test]
+fn an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft() {
+    let mut f = frame();
+    let scratch = DisplayScratch::new(0, false);
+    let target = |ident: u16, ident_state: u8| dif::ScopeTarget {
+        ident,
+        ident_state,
+        ..dif::ScopeTarget::default()
+    };
+    let track = |key: u32, scope: Option<dif::ScopeTarget>| dif::TrackRecord {
+        key,
+        scope,
+        ..dif::TrackRecord::default()
+    };
+    // IDENT_OBSERVED is 1 and IDENT_CONFLICT 2 (`oa_display::core::traffic`).
+    f.tracks = vec![
+        track(10, Some(target(0o7700, 1))),
+        track(11, Some(target(0o7400, 1))),
+        track(12, Some(target(0o7500, 2))),
+        track(13, Some(target(0o1200, 1))),
+        track(14, None),
+        track(15, Some(target(0o7700, 1))),
+    ];
+    for key in [10u32, 11, 12, 13, 14, 15, 99] {
+        f.alerts.push(alert(dif::NET_EMERGENCY_CODE, key));
+    }
+    // 15 is off the map; 99 is on the map and has no track in the frame.
+    let got = outcomes(&report_of(&f, &scratch, &[10, 11, 12, 13, 14, 99], &[]));
+    assert_eq!(
+        got,
+        vec![
+            YES,
+            YES,
+            YES,
+            not(dif::REASON_NOT_DRAWN),
+            not(dif::REASON_NOT_DRAWN),
+            not(dif::REASON_OFF_AREA),
+            not(dif::REASON_NOT_DRAWN),
         ]
     );
 }

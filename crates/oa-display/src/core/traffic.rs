@@ -19,7 +19,7 @@
 //! | coasting and uncertain | the diamond with an X through it, the circle; tags `CST UNC`     |
 //! | reacquired             | any of the above plus a 9 px radius circle in [`palette::ALERT`] for [`TrafficStyle::reacquired_s`] seconds after the reacquisition; tag `REACQ` |
 //! | callsign conflict      | the hex address in place of the callsign and the tag `CS?` ([`T_CS_CONFLICT`]) |
-//! | emergency code        | the observed Mode 3/A 7500, 7600 or 7700: the word `HIJK`, `RDOF` or `EMRG` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?` |
+//! | emergency code        | the observed Mode 3/A 7500, 7600, 7700 or 7400: the word `HIJK`, `RDOF`, `EMRG` or `LLNK` in [`palette::ALERT`], right-aligned beside the symbol at every block detail level; counted in [`TrafficStats::emergency_tracks`]. In a same-time code conflict that includes one of them, the word with `?` |
 //! | radar disagreement     | the track is retained, with the data block tag `RADAR?`; neither source is declared correct |
 //! | move unconfirmed      | the track is retained, with the data block tag `MOV?` ([`T_MOVE_UNCONFIRMED`]) |
 //! | identity unconfirmed  | the track is retained, with the data block tag `ID?` ([`T_IDENTITY_UNCONFIRMED`]) |
@@ -102,7 +102,10 @@ pub const SQUAWK_HIJACK: u16 = 0o7500;
 pub const SQUAWK_RADIO_FAILURE: u16 = 0o7600;
 /// Mode 3/A general emergency code (octal 7700), shown as [`EMERGENCY_GENERAL`].
 pub const SQUAWK_EMERGENCY: u16 = 0o7700;
-/// The words drawn for the three emergency codes.
+/// Mode 3/A code of a UAS that lost its control link (octal 7400), shown as [`EMERGENCY_LINK`].
+pub const SQUAWK_UAS_LOST_LINK: u16 = 0o7400;
+/// The words drawn for the four emergency codes.
+pub const EMERGENCY_LINK: &str = "LLNK";
 pub const EMERGENCY_HIJACK: &str = "HIJK";
 pub const EMERGENCY_RADIO: &str = "RDOF";
 pub const EMERGENCY_GENERAL: &str = "EMRG";
@@ -2885,11 +2888,12 @@ fn validate_block_policy(
 /// The word for an emergency code: for an observed code, the word; for a same-time conflict whose
 /// `ident` is the emergency code among the conflicting ones, the word with `?`. `None` for every
 /// other code, and for an unknown identity (an unknown never reads as an emergency, nor as safe).
-fn emergency_word(ident: u16, ident_state: u8) -> Option<&'static str> {
+pub fn emergency_word(ident: u16, ident_state: u8) -> Option<&'static str> {
     match (ident_state, ident) {
         (IDENT_OBSERVED, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK),
         (IDENT_OBSERVED, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO),
         (IDENT_OBSERVED, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL),
+        (IDENT_OBSERVED, SQUAWK_UAS_LOST_LINK) => Some(EMERGENCY_LINK),
         (IDENT_CONFLICT, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL_CONFLICT),

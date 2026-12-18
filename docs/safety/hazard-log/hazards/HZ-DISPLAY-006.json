@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-006",
   "function": "traffic_and_safety_status_display",
-  "cause": "The engine states a sound for an alert that a controller has already acknowledged, never states the stop of one, fails to state a sound for a conflict, terrain or Mode C intruder alert that is due, states one for a pair of aircraft that is moving apart, or a display plays a sound the frame did not state or shows no mark for one it did. The engine cannot hear a sound: it states when a sound is due and when it stops, and a display plays it. Held down by: an aural event in the frame for every sound due, with its kind, grade, alert identity, start and, for a stop, its reason (acknowledged, alert closed or diverging); one written test of a pair moving apart (horizontal and vertical) that the sound and the conformance kit share; the existing audited entries as the controller's acknowledgement (the suppression of a Mode C intruder alert is one, held to the position that owns one of its flights, JO 7110.65BB 5-14-6c); a conformance kit that checks an event is stated for each alert the written list says sounds (docs/design/AURAL_ALERTS.md), that a stop follows the acknowledgement, that none sounds for a diverging pair and that each sounding event is reported shown; and a reference display that shows a mark for each. The sound's design, volume and playback belong to the buyer and are not checked: a display that plays nothing or the wrong sound while it states a mark defeats all of these. Whether ERAM and STARS sound each alert, and how, is not public (docs/design/AURAL_ALERTS.md), so the list is the product's.",
+  "cause": "The engine states a sound for an alert that a controller has already acknowledged, never states the stop of one, fails to state a sound for a conflict, terrain, Mode C intruder or emergency-code alert that is due, or lists no alert for an aircraft that squawks or reports an emergency, states one for a pair of aircraft that is moving apart, or a display plays a sound the frame did not state or shows no mark for one it did. The engine cannot hear a sound: it states when a sound is due and when it stops, and a display plays it. Held down by: an aural event in the frame for every sound due, with its kind, grade, alert identity, start and, for a stop, its reason (acknowledged, alert closed or diverging); one written test of a pair moving apart (horizontal and vertical) that the sound and the conformance kit share; the existing audited entries as the controller's acknowledgement (the suppression of a Mode C intruder alert is one, held to the position that owns one of its flights, JO 7110.65BB 5-14-6c); a conformance kit that checks an event is stated for each alert the written list says sounds (docs/design/AURAL_ALERTS.md), that a stop follows the acknowledgement, that none sounds for a diverging pair and that each sounding event is reported shown; and a reference display that shows a mark for each. The sound's design, volume and playback belong to the buyer and are not checked: a display that plays nothing or the wrong sound while it states a mark defeats all of these. Whether ERAM and STARS sound each alert, and how, is not public (docs/design/AURAL_ALERTS.md), so the list is the product's.",
   "effect": "A controller may not be told by sound of a developing loss of separation or a terrain warning, may be told again of one already acknowledged, or may be sounded for aircraft that are moving apart and learn to discount the sound.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -14,7 +14,11 @@
     "OA-CA-084",
     "OA-CA-085",
     "OA-MSAW-208",
-    "OA-DSP-175"
+    "OA-DSP-175",
+    "OA-CA-086",
+    "OA-TRK-460",
+    "OA-DIF-045",
+    "OA-DSP-180"
   ],
   "source_refs": [
     {
@@ -190,6 +194,76 @@
       "requirement_id": "OA-CA-085",
       "file": "tools/oa-regional-session/src/operator.rs",
       "test_name": "a_console_suppression_of_an_intruder_alert_is_held_to_the_owning_position"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_holds"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/aural_events_tests.rs",
+      "test_name": "an_emergency_code_sounds_until_the_code_leaves_the_value_and_is_never_diverging"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/aural_events_tests.rs",
+      "test_name": "an_emergency_alert_listed_acknowledged_is_silent_and_stops_acknowledged"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "tools/oa-regional-session/src/emergency_alerts.rs",
+      "test_name": "every_stated_emergency_has_words_that_name_its_source"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "an_emergency_code_sounds_for_each_code_and_stops_once_when_the_code_goes"
+    },
+    {
+      "requirement_id": "OA-CA-086",
+      "file": "crates/oa-display-kit/tests/kit.rs",
+      "test_name": "a_code_changed_in_flight_stops_the_old_sound_and_starts_the_new_one"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "crates/oa-track-core/src/emergency.rs",
+      "test_name": "each_code_states_its_emergency_and_no_other_does"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "crates/oa-track-core/src/emergency.rs",
+      "test_name": "a_same_time_conflict_never_hides_an_emergency"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "crates/oa-track-core/src/emergency.rs",
+      "test_name": "the_adsb_statuses_map_as_the_codes_of_the_same_meaning"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "crates/oa-track-core/src/emergency.rs",
+      "test_name": "two_sources_combine_by_either_raising_and_the_higher_standing"
+    },
+    {
+      "requirement_id": "OA-TRK-460",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "the_emergency_a_track_states_follows_its_held_code"
+    },
+    {
+      "requirement_id": "OA-DIF-045",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "an_emergency_code_alert_and_its_sound_are_read_back_as_sent"
+    },
+    {
+      "requirement_id": "OA-DIF-045",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_aural_scenarios_state_the_sounds_the_design_lists"
+    },
+    {
+      "requirement_id": "OA-DSP-180",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft"
     }
   ],
   "proof_refs": []

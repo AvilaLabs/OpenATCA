@@ -1066,3 +1066,114 @@ fn the_report_must_say_each_sounding_event_was_shown() {
     let v = run_frames(&[closing_frame(100, -100)]);
     assert_eq!(of(&v, "aural_presented").status, Status::NotCheckable);
 }
+
+/// The emergency alert of `aircraft` for `code`, started at `start`, and its event of `phase`.
+fn emergency(aircraft: u32, code: u16, start: i64) -> AlertRecord {
+    AlertRecord {
+        net: dif::NET_EMERGENCY_CODE,
+        key_a: aircraft,
+        key_b: u32::from(code),
+        start_ns: start,
+        grade: 0,
+        flags: dif::FLAG_REQUIRED,
+        margin: dif::NO_MARGIN,
+        mark_a: aircraft,
+        state: dif::EMERGENCY_SOURCE_CODE,
+        ..AlertRecord::default()
+    }
+}
+
+/// A frame holding the emergency `alerts` and the events given as (alert, phase, stop reason), the
+/// stops being of alerts the frame may no longer hold.
+fn with_emergencies(alerts: &[AlertRecord], events: &[(AlertRecord, u8, u8)]) -> PresentationFrame {
+    let mut f = closing_frame(100, -100);
+    f.alerts = alerts.to_vec();
+    f.aural = events
+        .iter()
+        .filter_map(|(alert, phase, reason)| {
+            sound_of(alert, *phase).map(|e| dif::AuralEvent {
+                stop_reason: *reason,
+                ..e
+            })
+        })
+        .collect();
+    f
+}
+
+// Derivation: each of the four emergency codes sounds from the first frame, with the kind of the
+// net and grade 0, continues, and stops once, alert closed, in the frame the code is gone; no
+// acknowledgement is involved. An event left out, one of another kind, one with a grade the net
+// does not have, and a stop for the reason acknowledged (nothing acknowledged it) are each named.
+// REQ: OA-DIF-045, OA-CA-086
+#[test]
+fn an_emergency_code_sounds_for_each_code_and_stops_once_when_the_code_goes() {
+    for code in [0o7700, 0o7600, 0o7500, 0o7400] {
+        let alert = emergency(1, code, 4_000_000_000);
+        let on = |phase| with_emergencies(&[alert], &[(alert, phase, 0)]);
+        let gone = |reason| with_emergencies(&[], &[(alert, dif::AURAL_STOP, reason)]);
+        let honest = run_frames(&[
+            on(dif::AURAL_START),
+            on(dif::AURAL_CONTINUING),
+            gone(dif::AURAL_STOP_ALERT_CLOSED),
+            with_emergencies(&[], &[]),
+        ]);
+        assert_only_fails(&honest, &[]);
+        assert_eq!(of(&honest, "aural_stated").status, Status::Pass, "{code:o}");
+        assert_eq!(
+            of(&honest, "aural_stop_follows_ack").status,
+            Status::Pass,
+            "{code:o}"
+        );
+        // No event stated for an alert that sounds.
+        let none = with_emergencies(&[alert], &[]);
+        assert_only_fails(&run_frames(&[none]), &["aural_stated"]);
+        // The kind of another net.
+        let mut wrong = on(dif::AURAL_START);
+        wrong.aural[0].kind = dif::AURAL_TERRAIN;
+        assert_only_fails(&run_frames(&[wrong]), &["aural_stated"]);
+        // A grade the net does not have.
+        let mut graded = on(dif::AURAL_START);
+        graded.aural[0].grade = 2;
+        assert_only_fails(&run_frames(&[graded]), &["aural_stated"]);
+        // The code gone, the stop says acknowledged: the rule says closed.
+        let v = run_frames(&[on(dif::AURAL_START), gone(dif::AURAL_STOP_ACKNOWLEDGED)]);
+        assert_only_fails(&v, &["aural_stop_follows_ack"]);
+        // The code gone and no stop stated.
+        let v = run_frames(&[on(dif::AURAL_START), with_emergencies(&[], &[])]);
+        assert_only_fails(&v, &["aural_stop_follows_ack"]);
+    }
+}
+
+// Derivation: an aircraft that changes its code in flight (7700 to 7500) is a new alert: the old
+// sound stops once, alert closed, and the new sound starts, in the same frame. A frame that
+// carries on the 7700 sound for the alert that is no longer listed, or leaves the 7700 sound
+// without its stop, is named.
+// REQ: OA-DIF-045, OA-CA-086
+#[test]
+fn a_code_changed_in_flight_stops_the_old_sound_and_starts_the_new_one() {
+    let general = emergency(1, 0o7700, 4_000_000_000);
+    let hijack = emergency(1, 0o7500, 6_000_000_000);
+    let first = || with_emergencies(&[general], &[(general, dif::AURAL_START, 0)]);
+    let change = |events: &[(AlertRecord, u8, u8)]| with_emergencies(&[hijack], events);
+    let honest = run_frames(&[
+        first(),
+        change(&[
+            (hijack, dif::AURAL_START, 0),
+            (general, dif::AURAL_STOP, dif::AURAL_STOP_ALERT_CLOSED),
+        ]),
+        with_emergencies(&[hijack], &[(hijack, dif::AURAL_CONTINUING, 0)]),
+    ]);
+    assert_only_fails(&honest, &[]);
+    // The stop is left out.
+    let v = run_frames(&[first(), change(&[(hijack, dif::AURAL_START, 0)])]);
+    assert_only_fails(&v, &["aural_stop_follows_ack"]);
+    // The 7700 sound is stated again for an alert the frame no longer holds.
+    let v = run_frames(&[
+        first(),
+        change(&[
+            (hijack, dif::AURAL_START, 0),
+            (general, dif::AURAL_CONTINUING, 0),
+        ]),
+    ]);
+    assert!(of(&v, "aural_stated").status == Status::Fail);
+}

@@ -2775,6 +2775,22 @@ pub(crate) fn surveillance_track_codes(
     }
 }
 
+/// The emergency the held Mode 3/A code of the track at `address` states: its code, or the emergency
+/// code among those of a same-time conflict (`oa_track_core::emergency::emergency_of_held`). A code
+/// that is old is still held and still states it: a report that carries no code is no evidence
+/// the code changed, and only a newer code replaces it (`update_observed_ident`). None for an
+/// address the tracker holds no track of.
+pub(crate) fn surveillance_held_emergency(
+    s: &Surveillance,
+    address: u32,
+) -> oa_track_core::emergency::Emergency {
+    use oa_track_core::emergency::{emergency_of_held, Emergency};
+    oa_track_core::tracker_held_ident(s.trk(), address)
+        .map_or(Emergency::None, |(code, conflict, _)| {
+            emergency_of_held(code, conflict)
+        })
+}
+
 /// Replaces the session's tracker by the radar fusion (OA-REG-098). Called once, before the first
 /// event of the run. The drain takes the per-row measurement time the fusion's rows carry, the
 /// session's own tracker becomes a one-track stub (its tables are released), and the
@@ -4907,7 +4923,7 @@ fn ca_identity(names: &CaNames, address: u32) -> String {
 }
 
 /// [`ca_identity`] without the string.
-fn ca_identity_label(names: &CaNames, address: u32) -> oa_display::core::text::TextBuf {
+pub(crate) fn ca_identity_label(names: &CaNames, address: u32) -> oa_display::core::text::TextBuf {
     let callsign = names.get(&address).copied().unwrap_or([0; 8]);
     oa_display::core::alert_markers::identity_label(&callsign, address)
 }
@@ -16978,6 +16994,45 @@ mod tests {
             .into_iter()
             .map(|row| row.text)
             .collect()
+    }
+
+    // Derivation: a track whose held code is 7700, 7600, 7500 or 7400 states that emergency and no
+    // other code does (1200 and a discrete code state none); the code is held when later reports
+    // carry none (an absent code is no evidence the code changed), so a report that drops the
+    // squawk does not clear the emergency, and a newer ordinary code does. A mid-flight change
+    // from one emergency code to another states the new one.
+    // REQ: OA-TRK-460
+    #[test]
+    fn the_emergency_a_track_states_follows_its_held_code() -> Result<(), String> {
+        use oa_display::core::traffic::TrafficBlockDetail::Full;
+        use oa_track_core::emergency::Emergency::{
+            General, Hijack, None as Ordinary, RadioFailure, UasLostLink,
+        };
+        let held = |codes: &[Option<u16>]| -> Result<_, String> {
+            let (_, s) = squawk_frames(codes, Full)?;
+            Ok(surveillance_held_emergency(&s, 0x123456))
+        };
+        for (code, kind) in [
+            (0o7700, General),
+            (0o7600, RadioFailure),
+            (0o7500, Hijack),
+            (0o7400, UasLostLink),
+            (0o1200, Ordinary),
+            (0o2345, Ordinary),
+        ] {
+            assert_eq!(held(&[Some(code); 3])?, kind, "{code:o}");
+        }
+        assert_eq!(held(&[None; 3])?, Ordinary);
+        assert_eq!(held(&[Some(0o7700), None, None])?, General);
+        assert_eq!(held(&[Some(0o7700), None, Some(0o1200)])?, Ordinary);
+        assert_eq!(held(&[Some(0o7700), Some(0o7700), Some(0o7500)])?, Hijack);
+        assert_eq!(
+            held(&[Some(0o1200), Some(0o1200), Some(0o7600)])?,
+            RadioFailure
+        );
+        let (_, s) = squawk_frames(&[Some(0o7700); 3], Full)?;
+        assert_eq!(surveillance_held_emergency(&s, 0x654321), Ordinary);
+        Ok(())
     }
 
     // Derivation: the three emergency codes are octal 7500, 7600 and 7700 (HIJK, RDOF, EMRG). A

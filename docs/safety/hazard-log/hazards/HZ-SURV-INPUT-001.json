@@ -61,7 +61,8 @@
     "OA-REG-105",
     "OA-REG-106",
     "OA-REG-107",
-    "OA-TRK-452"
+    "OA-TRK-452",
+    "OA-ADSB-179"
   ],
   "source_refs": [
     {
@@ -734,6 +735,21 @@
       "requirement_id": "OA-TRK-426",
       "file": "crates/oa-adsb-check/tests/table.rs",
       "test_name": "compare_counts_a_refused_pair_and_records_nothing"
+    },
+    {
+      "requirement_id": "OA-ADSB-179",
+      "file": "crates/oa-adsb/tests/emergency.rs",
+      "test_name": "a_squawk_and_status_message_gives_its_state_and_its_code"
+    },
+    {
+      "requirement_id": "OA-ADSB-179",
+      "file": "crates/oa-adsb/tests/emergency.rs",
+      "test_name": "a_message_that_is_not_type_28_subtype_1_has_no_status"
+    },
+    {
+      "requirement_id": "OA-ADSB-179",
+      "file": "crates/oa-adsb/tests/emergency.rs",
+      "test_name": "the_readsb_names_are_the_eight_states_and_nothing_else"
     }
   ],
   "proof_refs": [

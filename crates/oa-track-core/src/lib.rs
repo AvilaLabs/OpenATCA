@@ -31,6 +31,7 @@ fn checkpoint_vec<T: Clone>(source: &[T], capacity: usize) -> Option<Vec<T>> {
 
 pub mod alt_conform;
 mod confirm;
+pub mod emergency;
 mod filter;
 mod flood;
 mod hfilter;

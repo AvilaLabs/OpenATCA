@@ -34,6 +34,7 @@ pub mod display_report;
 #[cfg(test)]
 mod display_report_tests;
 pub mod durable_sync;
+pub mod emergency_alerts;
 pub mod entry_audit;
 pub mod entry_request;
 #[cfg(test)]

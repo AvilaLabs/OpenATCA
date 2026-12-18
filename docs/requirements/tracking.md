@@ -1703,3 +1703,21 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `a_start_point_tags_the_first_aircraft_near_it_once_and_expires`); `track_control_nets.rs`
     (`a_target_outside_every_area_is_tracked_and_shown_without_a_flight`); `operator_track_control.rs`
     (`an_area_file_gates_acquisition_and_is_part_of_the_replay`).
+- **OA-TRK-460** A track states an emergency when its held Mode 3/A code is 7700, 7600, 7500 or 7400, or its ADS-B
+  emergency status says so, and the two are combined by one written rule (row w2-69,
+  `docs/design/AURAL_ALERTS.md`, JO 7110.65BB 5-2-3 to 5-2-6, 10-2-6). `oa_track_core::emergency` is pure: the
+  emergency is a function of the held code and its conflict level (a same-time conflict keeps the emergency code among the
+  conflicting ones, so a conflict never hides it) and of the status, with no clock, no allocation and no state of its
+  own. Either source raises the emergency; where both state one and differ the higher stands (hijack, general, radio
+  failure, lost link: the order of the tracker's conflict levels, with 7400 lowest because its lost-link procedure is
+  programmed into the aircraft), so one source never lowers what the other states; every source that states one is
+  named. ADS-B statuses map as the codes of the same meaning: general and downed aircraft to 7700, no communications
+  to 7600, unlawful interference to 7500; lifeguard, minimum fuel and the reserved value state none (no Mode 3/A code
+  stands for them and no public source says ERAM or STARS flag them). A held code stays in force while old: a report
+  with no code is no evidence it changed, and only a newer code replaces it. The limit is one state for each confirmed
+  track, so the session's scratch of them is reserved at the tracker's capacity and never grows. MSAW is unaffected:
+  `oa_msaw::MsawTrack` has no code field, so an aircraft squawking or leaving an emergency code cannot be dropped from
+  it (5-2-3c).
+  - **Tests.** `emergency::tests` in `crates/oa-track-core/src/emergency.rs` (the codes, the conflict levels, the
+    precedence, the status mapping and the combination over every pair);
+    `the_emergency_a_track_states_follows_its_held_code` (`surveillance.rs`).

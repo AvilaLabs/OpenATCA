@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-179",
+  "function": "surveillance_wire_measurement_decoding",
+  "hazard_id": "HZ-SURV-INPUT-001",
+  "rationale": "An emergency status read wrongly (a lifeguard as an emergency, an unlawful interference as none) would raise a false alert or hide a real one."
+}

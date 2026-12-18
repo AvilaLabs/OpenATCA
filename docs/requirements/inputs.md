@@ -901,6 +901,15 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   log only through `printable`: every character outside printable ASCII (0x20 to 0x7e), control characters,
   DEL, C1, bidirectional overrides and all other non-ASCII included, is written as `\u{..}`, so an entry name
   cannot send escape sequences to the operator. The stored refusal messages and the `TRUNCATED` line use it.
+- **OA-ADSB-179** The ADS-B emergency status is read once, in `oa_adsb::emergency` (row w2-69). The 56-bit ME field of a
+  type code 28 subtype 1 message gives the 3-bit emergency state (0 none, 1 general, 2 lifeguard, 3 minimum fuel, 4 no
+  communications, 5 unlawful interference, 6 downed aircraft, 7 reserved) and the Mode A code of its 13-bit identity field
+  (RTCA DO-260B 2.2.3.2.7.8.1); a message of another type code or subtype has none. The readsb `emergency` text of an
+  archive's aircraft object (`none`, `general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed`, `reserved`) reads as
+  the same state, and any other text as none, never as a guessed state. The vectors are built from the bit layout, not
+  recorded off the air, and all 4,096 codes are checked. The status is not carried into the session by any input path yet,
+  so the session's emergency alerts rest on the code alone today (OA-TRK-460).
+  - **Tests.** `crates/oa-adsb/tests/emergency.rs`.
 - **OA-ADSB-160** `parse_iso` reads `YYYY-MM-DDTHH:MM:SSZ` to the exact Unix second and refuses an out-of-range
   month, day, hour, minute or second (a leap second 60 is the next minute) and any other shape.
 - **OA-ADSB-173** An `ADS3` payload (the magic the writer uses) carries NIC_baro in byte 79 as NIC_baro plus one (0

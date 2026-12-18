@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_emergency_codes
+exercises: emergency codes sound from the first frame they are squawked, one alert for each aircraft and code with no grade: 7700, 7600 and 7400 start together, the 7700 aircraft changes to 7500 in the third frame (the 7700 sound stops, alert closed, and the 7500 sound starts), the 7600 aircraft leaves its code in the fourth (its sound stops, alert closed) and the last frame has no code and stops the rest
+frame: aural_emergency_codes_1.hex
+frame: aural_emergency_codes_2.hex
+frame: aural_emergency_codes_3.hex
+frame: aural_emergency_codes_4.hex
+frame: aural_emergency_codes_5.hex

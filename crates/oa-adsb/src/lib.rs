@@ -127,6 +127,7 @@
 
 mod archive;
 pub mod cli;
+pub mod emergency;
 mod frames;
 mod summary;
 mod trace;

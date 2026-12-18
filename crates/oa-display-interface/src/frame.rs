@@ -312,6 +312,14 @@ pub const NET_FINAL_MONITOR: u8 = 6;
 pub const NET_WAKE_CUE: u8 = 7;
 pub const NET_CONVERGING_RUNWAY: u8 = 8;
 pub const NET_SPECIAL_USE_AIRSPACE: u8 = 9;
+/// An emergency transponder code or ADS-B emergency status (`docs/design/AURAL_ALERTS.md`). The net
+/// has no grades; `key_b` is the emergency's Mode 3/A code (7400, 7500, 7600 or 7700) and `state`
+/// the sources that state it, `EMERGENCY_SOURCE_*`.
+pub const NET_EMERGENCY_CODE: u8 = 10;
+/// `AlertRecord::state` of an emergency alert: the transponder's Mode 3/A code states it.
+pub const EMERGENCY_SOURCE_CODE: u8 = 1;
+/// The ADS-B emergency status states it (bits are or-ed when both do).
+pub const EMERGENCY_SOURCE_ADSB: u8 = 2;
 
 /// `AlertRecord::grade` of a warning, the highest grade of the nets that grade.
 pub const GRADE_WARNING: u8 = 3;
@@ -655,8 +663,8 @@ pub const AURAL_CONFLICT_ALERT: u8 = 1;
 pub const AURAL_TERRAIN: u8 = 2;
 /// The Mode C intruder alert sounds.
 pub const AURAL_MODE_C_INTRUDER: u8 = 3;
-/// An emergency beacon code (7500, 7600, 7700) sounds. Reserved: the engine raises no alert for
-/// one today (`docs/design/AURAL_ALERTS.md`), so no frame carries this kind.
+/// An emergency code or ADS-B emergency status (7400, 7500, 7600, 7700) sounds
+/// (`docs/design/AURAL_ALERTS.md`); the event's net is [`NET_EMERGENCY_CODE`] and its grade 0.
 pub const AURAL_EMERGENCY_CODE: u8 = 4;
 
 /// `AuralEvent::phase`: the sound starts in this frame.

@@ -19,11 +19,14 @@
 
 use super::{RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
+use crate::emergency_alerts;
 use crate::surveillance::{self as surv, CaPairState, ObservedTrack, Surveillance};
 use oa_display::core::ownership::{OwnershipLine, OwnershipStatus};
 use oa_display::core::safety::{BannerKind, StatusLines};
 use oa_display_interface as dif;
 use oa_display_interface::{Capacity, PresentationFrame, Text};
+use oa_track_core::emergency::{Emergency, EmergencyState};
+use std::fmt::Write;
 
 /// The messages of `docs/operations/messages.toml`, compiled in: the number of each text.
 pub(crate) const MESSAGES: &str = include_str!("../../../docs/operations/messages.toml");
@@ -240,6 +243,9 @@ pub(crate) struct Presentation {
     clamped: Vec<u32>,
     /// The open terrain alerts in the list's order.
     terrain: Vec<surv::MsawListEntry>,
+    /// The tracks whose emergency state is not none this frame: the address, the combined state and
+    /// the emergency the held code alone states (for the words).
+    emergencies: Vec<(u32, EmergencyState, Emergency)>,
     starts: StartBook,
     /// What sounded in the last frame, from which the aural events of this one are made.
     aural: AuralBook,
@@ -305,6 +311,7 @@ impl Presentation {
             codes: Vec::with_capacity(max_tracks),
             clamped: Vec::with_capacity(max_tracks),
             terrain: Vec::with_capacity(64),
+            emergencies: Vec::with_capacity(max_tracks),
             starts: StartBook::new(),
             aural: AuralBook::new(),
             last_entry: None,
@@ -396,6 +403,7 @@ impl Presentation {
         rows.vec(RUNTIME, "presentation: held codes", &self.codes);
         rows.vec(RUNTIME, "presentation: clamped addresses", &self.clamped);
         rows.vec(RUNTIME, "presentation: terrain rows", &self.terrain);
+        rows.vec(RUNTIME, "presentation: emergency tracks", &self.emergencies);
         rows.vec(RUNTIME, "presentation: alert starts", &self.starts.old);
         rows.vec(RUNTIME, "presentation: alert starts next", &self.starts.new);
         self.aural.memory_rows(rows);
@@ -1502,7 +1510,55 @@ fn alerts(
     }
     sort_net(p, first, |a| (0, a.key_a));
     probe_alerts(p, frame, now);
+    emergency_alerts(p, &mut rt.surveillance, input);
     rank_alerts(p);
+}
+
+/// The emergency-code alerts, one for each confirmed track whose held Mode 3/A code states an
+/// emergency (7400, 7500, 7600, 7700), in address order (OA-CA-086). The raw picture has no tracker
+/// to hold a code and states none. No feed carries the ADS-B emergency status into the session yet,
+/// so that source states none here (`docs/design/AURAL_ALERTS.md`); [`emergency_rows`] takes it.
+fn emergency_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
+    if surv::surveillance_raw_drawn(s) {
+        return;
+    }
+    p.emergencies.clear();
+    for track in input.tracks {
+        let held = surv::surveillance_held_emergency(s, track.address);
+        if let Some(state) = emergency_alerts::state_of(held, Emergency::None) {
+            p.emergencies.push((track.address, state, held));
+        }
+    }
+    if p.emergencies.is_empty() {
+        return;
+    }
+    let names = surv::surveillance_ca_names(s, input.tracks);
+    emergency_rows(p, names, input.time_ns);
+}
+
+/// The alerts of `p.emergencies`, appended to the frame in address order.
+fn emergency_rows(p: &mut Presentation, names: &surv::CaNames, now: i64) {
+    let first = p.frame.alerts.len();
+    let mut rows = std::mem::take(&mut p.emergencies);
+    for &(address, state, held) in &rows {
+        let code = u32::from(state.kind.code());
+        let mut a = alert(dif::NET_EMERGENCY_CODE, address, code, 0);
+        a.start_ns = p.starts.start(a.net, a.key_a, a.key_b, 0, now);
+        a.mark_a = address;
+        a.state = emergency_alerts::alert_sources(state);
+        let mut row = Text::EMPTY;
+        let who = surv::ca_identity_label(names, address);
+        let words = emergency_alerts::alert_words(state, held);
+        if write!(row, "{} {}", oa_display::core::text::text_str(&who), words).is_err() {
+            p.clipped_texts += 1;
+        }
+        a.msg = p.messages.number(row.as_str());
+        a.text = row;
+        p.frame.alerts.push(a);
+    }
+    rows.clear();
+    p.emergencies = rows;
+    sort_net(p, first, |a| (0, a.key_a));
 }
 
 /// The alerts of the conflict alert and terrain nets: the first the scope has. The marks the scope

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-460",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If the emergency state of a track were read from one source only, or a same-time conflict of codes hid an emergency code, an aircraft squawking an emergency or reporting one by ADS-B would raise no alert."
+}

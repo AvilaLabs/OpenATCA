@@ -559,12 +559,13 @@ pub struct BlockNotices {
 }
 
 /// The mark of a sounding event on the strip: the net's two letters and the grade (`CA3`, `MS2`,
-/// `MC0`). A kind this display has no word for has no mark.
+/// `MC0`, `EM0`). A kind this display has no word for has no mark.
 fn aural_mark(event: &dif::AuralEvent) -> Option<String> {
     let word = match event.kind {
         dif::AURAL_CONFLICT_ALERT => "CA",
         dif::AURAL_TERRAIN => "MS",
         dif::AURAL_MODE_C_INTRUDER => "MC",
+        dif::AURAL_EMERGENCY_CODE => "EM",
         _ => return None,
     };
     Some(format!("{word}{}", event.grade.min(9)))

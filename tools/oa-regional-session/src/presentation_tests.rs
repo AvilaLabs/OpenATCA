@@ -705,3 +705,103 @@ fn assembly_cost_against_the_update() {
         );
     }
 }
+
+/// A presentation with room for a few tracks, and the frames' alerts made from `states`.
+fn emergency_frame(
+    p: &mut Presentation,
+    now: i64,
+    states: &[(u32, Emergency, Emergency)],
+) -> Vec<dif::AlertRecord> {
+    p.frame.alerts.clear();
+    p.starts.begin();
+    p.emergencies.clear();
+    for &(address, code, adsb) in states {
+        if let Some(state) = emergency_alerts::state_of(code, adsb) {
+            p.emergencies.push((address, state, code));
+        }
+    }
+    emergency_rows(p, &surv::CaNames::default(), now);
+    p.starts.finish();
+    p.frame.alerts.clone()
+}
+
+// Derivation: one alert for each track that states an emergency, in address order, on the emergency
+// net, identified by the aircraft and the emergency's code, with no grade, unacknowledged and
+// required, marking its aircraft, the sources in `state`, the engine's own words as a numbered
+// message. Its start is the first frame it was published in and holds while it stands; a change of
+// code is a new alert with a new start; a track whose state returns to none has no alert.
+// REQ: OA-CA-086
+#[test]
+fn an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_holds() {
+    use Emergency::{General, Hijack, None as Ordinary, RadioFailure, UasLostLink};
+    let mut p = Presentation::new(8, 8, 64, [0; 32]);
+    let t0 = 1_800_000_000_000_000_000_i64;
+    let a = emergency_frame(
+        &mut p,
+        t0,
+        &[
+            (0xABCDEF, General, Ordinary),
+            (0x000010, UasLostLink, Ordinary),
+            (0x000020, Ordinary, Ordinary),
+            (0x000030, RadioFailure, Ordinary),
+            (0x000040, Ordinary, Hijack),
+        ],
+    );
+    let key = |a: &dif::AlertRecord| (a.key_a, a.key_b, a.state);
+    assert_eq!(
+        a.iter().map(key).collect::<Vec<_>>(),
+        [
+            (0x10, 0o7400, 1),
+            (0x30, 0o7600, 1),
+            (0x40, 0o7500, 2),
+            (0xABCDEF, 0o7700, 1)
+        ]
+    );
+    let texts: Vec<&str> = a.iter().map(|x| x.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "000010 UAS LOST LINK 7400",
+            "000030 RADIO FAILURE 7600",
+            "000040 HIJACK ADS-B",
+            "ABCDEF EMERGENCY 7700"
+        ]
+    );
+    for x in &a {
+        assert_eq!(x.net, dif::NET_EMERGENCY_CODE);
+        assert_eq!(
+            (x.grade, x.ack, x.flags),
+            (0, dif::ACK_UNACKNOWLEDGED, dif::FLAG_REQUIRED)
+        );
+        assert_eq!((x.mark_a, x.start_ns), (x.key_a, t0));
+        assert_ne!(x.msg, 0, "{}", x.text.as_str());
+    }
+    // The next frame: the same alerts keep their start; 7700 becomes 7500 (a new alert, a new
+    // start); the radio failure ends.
+    let t1 = t0 + 1_000_000_000;
+    let b = emergency_frame(
+        &mut p,
+        t1,
+        &[
+            (0xABCDEF, Hijack, Ordinary),
+            (0x000010, UasLostLink, Ordinary),
+            (0x000040, Ordinary, Hijack),
+        ],
+    );
+    assert_eq!(
+        b.iter()
+            .map(|x| (x.key_a, x.key_b, x.start_ns))
+            .collect::<Vec<_>>(),
+        [
+            (0x10, 0o7400, t0),
+            (0x40, 0o7500, t0),
+            (0xABCDEF, 0o7500, t1)
+        ]
+    );
+    // The code and the status say the same emergency: one alert, both sources, the code's words.
+    let c = emergency_frame(&mut p, t1 + 1_000_000_000, &[(0x50, General, General)]);
+    assert_eq!(
+        (c.len(), c[0].state, c[0].text.as_str()),
+        (1, 3, "000050 EMERGENCY 7700")
+    );
+}

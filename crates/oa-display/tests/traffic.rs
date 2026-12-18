@@ -1293,7 +1293,12 @@ fn emergency_codes_show_their_word_in_the_alert_colour_at_every_detail_level() {
         t.alt_ft = 12_000;
         t
     };
-    for (code, word) in [(0o7500, "HIJK"), (0o7600, "RDOF"), (0o7700, "EMRG")] {
+    for (code, word) in [
+        (0o7500, "HIJK"),
+        (0o7600, "RDOF"),
+        (0o7700, "EMRG"),
+        (0o7400, "LLNK"),
+    ] {
         for (detail, t) in [
             (TrafficBlockDetail::Full, with_code(code)),
             (TrafficBlockDetail::AltitudeOnly, alt_target(code)),
@@ -1347,7 +1352,7 @@ fn symbol_only_emergency_adds_exactly_one_line_holding_only_the_word() {
 fn codes_one_step_either_side_of_each_emergency_code_show_no_word() {
     // Octal neighbours of 7500, 7600 and 7700 (one below, one above) are ordinary codes.
     for code in [
-        0o7477, 0o7501, 0o7577, 0o7601, 0o7677, 0o7701, 0o7777, 0o0000, 0o1200,
+        0o7377, 0o7401, 0o7477, 0o7501, 0o7577, 0o7601, 0o7677, 0o7701, 0o7777, 0o0000, 0o1200,
     ] {
         let (l, st) = draw(&[with_code(code)], &PLAIN);
         assert!(emergency_rows(&l).is_empty(), "{code:o}");

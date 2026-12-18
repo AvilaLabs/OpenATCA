@@ -648,8 +648,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-084** The written list of the alerts that sound is `docs/design/AURAL_ALERTS.md` (row w2-69). It names each
   alert the engine raises that ERAM or STARS sound (conflict alert, terrain, Mode C intruder), with the public source
   of the alert and, where the sound is not public (it is not, for ERAM and STARS), says so with why and the next step,
-  inventing no source. It lists the alerts the engine raises that have no sound, the emergency codes the engine does
-  not raise and the row that would, the grade each event states, when it starts and stops, the diverging rule and the
+  inventing no source. It lists the alerts the engine raises that have no sound, the words ERAM and STARS show for the
+  emergency codes, the grade each event states, when it starts and stops, the diverging rule and the
   entries that acknowledge. A test holds the table to the kit's and the session's tables of kinds.
   - **Tests.** `the_written_list_names_what_the_engine_and_the_kit_sound`
     (`tools/oa-display-kit-reference/tests/reference.rs`).
@@ -674,6 +674,28 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `the_position_that_owns_either_flight_may_suppress_and_no_other` (`alert_control_tests.rs`);
     `a_console_suppression_of_an_intruder_alert_is_held_to_the_owning_position` (`operator.rs`);
     `an_intruder_sound_stops_once_in_the_frame_the_controller_suppresses_it` (`crates/oa-display-kit/tests/kit.rs`).
+- **OA-CA-086** An emergency code is flagged, published and sounded (row w2-69, `docs/design/AURAL_ALERTS.md`). For each
+  confirmed track whose emergency state is not none (OA-TRK-460) the session lists one alert on net 10, identified by the
+  aircraft (`key_a`) and the emergency's Mode 3/A code (`key_b`: 7700, 7600, 7500 or 7400), with no grade, unacknowledged,
+  required, marking the aircraft, the sources that state it in `state` (bit 0 the code, bit 1 the ADS-B status) and the
+  engine's own text, `<aircraft> EMERGENCY 7700`, `RADIO FAILURE 7600`, `HIJACK 7500` or `UAS LOST LINK 7400` (`... ADS-B`
+  when only the status states it), numbered messages 649 to 655. The words ERAM (`EMRG`, `RDOF`, `HIJK`, `LLNK`) and STARS
+  (`EM`, `RF`, `HJ`, `LL`) show in the data block are in the written list; the alert is not a copy of either screen. A
+  change of code is a new alert with its own start. Its sound is kind 4: it starts in the first frame the alert is
+  listed, continues, and stops once, alert closed, when the code leaves the emergency value or the track is lost; no
+  alert of the net is ever diverging (it has no pair). The grade is none because no public source grades the codes.
+  - **Acknowledgment (ours, not FAA behaviour).** JO 7110.65BB gives no sound for these codes and no acknowledgment; the
+    rule is the simplest, that the code leaving the value ends it. No controller entry acknowledges it yet: the
+    audited acknowledgment of `CA_SUPPRESS` names a pair and is held to an owning position, and an acknowledgment for one
+    aircraft needs a request of its own through the audit and replay path. A listed `ack` other than 0 stops the sound,
+    acknowledged, as on every net, for that entry when it is made.
+  - **Tests.** `an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_holds`
+    (`presentation_tests.rs`); `an_emergency_code_sounds_until_the_code_leaves_the_value_and_is_never_diverging` and
+    `an_emergency_alert_listed_acknowledged_is_silent_and_stops_acknowledged` (`aural_events_tests.rs`);
+    `every_stated_emergency_has_words_that_name_its_source` (`emergency_alerts.rs`); the kit's
+    `an_emergency_code_sounds_for_each_code_and_stops_once_when_the_code_goes` and
+    `a_code_changed_in_flight_stops_the_old_sound_and_starts_the_new_one`, and the recorded scenario
+    `aural_emergency_codes` (`tools/oa-display-kit-reference/tests/reference.rs`).
 
 - **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-72). Two times
   are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to

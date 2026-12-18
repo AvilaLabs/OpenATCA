@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-086",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If an emergency code (7700, 7600, 7500, 7400) were not listed as an alert, not sounded when it appears, or kept sounding after the code left, a controller could miss an aircraft that has declared an emergency or learn to discount the sound."
+}

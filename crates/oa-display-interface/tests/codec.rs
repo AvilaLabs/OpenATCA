@@ -598,3 +598,41 @@ fn an_aural_event_is_read_back_and_a_value_outside_its_range_is_refused() {
     let (frame, _) = decode(&with_section(&base, SECTION_AURAL, 0, &longer)).unwrap();
     assert_eq!(frame.aural, vec![good]);
 }
+
+// Derivation: the emergency-code alert (net 10, grade 0) and its kind 4 sound are carried as any
+// other: the alert's `key_b` (the code), its `state` (the sources) and its text come back as sent,
+// and the event is read back with kind 4 and grade 0.
+// REQ: OA-DIF-045
+#[test]
+fn an_emergency_code_alert_and_its_sound_are_read_back_as_sent() {
+    let mut f = PresentationFrame::default();
+    f.alerts.push(AlertRecord {
+        net: NET_EMERGENCY_CODE,
+        key_a: 0xABCDEF,
+        key_b: 0o7700,
+        start_ns: 4,
+        grade: 0,
+        flags: FLAG_REQUIRED,
+        mark_a: 0xABCDEF,
+        margin: NO_MARGIN,
+        state: EMERGENCY_SOURCE_CODE | EMERGENCY_SOURCE_ADSB,
+        text: Text::from_str_clipped("ABCDEF EMERGENCY 7700").0,
+        ..AlertRecord::default()
+    });
+    f.aural.push(AuralEvent {
+        kind: AURAL_EMERGENCY_CODE,
+        net: NET_EMERGENCY_CODE,
+        key_a: 0xABCDEF,
+        key_b: 0o7700,
+        alert_start_ns: 4,
+        grade: 0,
+        phase: AURAL_START,
+        stop_reason: AURAL_NO_STOP,
+        start_ns: 9,
+        ..AuralEvent::default()
+    });
+    let (back, _) = decode(&encoded(&f)).unwrap();
+    assert_eq!(back.alerts, f.alerts);
+    assert_eq!(back.aural, f.aural);
+    assert_eq!((NET_EMERGENCY_CODE, AURAL_EMERGENCY_CODE), (10, 4));
+}

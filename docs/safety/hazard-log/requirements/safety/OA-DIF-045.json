@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-045",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If the emergency-code alert and its sound were not carried in the frame as every other net's are, a display could draw or play nothing for an emergency and the kit could not tell."
+}

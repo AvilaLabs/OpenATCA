@@ -173,6 +173,31 @@ fn alert_outcome(
                 Ok(())
             }
         }
+        // The emergency word stands beside the symbol of the aircraft: shown when the aircraft is on
+        // the map and its track states the code the word is drawn from. An alert stated by the ADS-B
+        // status alone has no code to draw a word from, so it is not drawn.
+        dif::NET_EMERGENCY_CODE => {
+            let aircraft = if alert.mark_a != 0 {
+                alert.mark_a
+            } else {
+                alert.key_a
+            };
+            let word = frame
+                .tracks
+                .iter()
+                .find(|t| t.key == aircraft)
+                .and_then(|t| t.scope.as_ref())
+                .is_some_and(|s| {
+                    oa_display::core::traffic::emergency_word(s.ident, s.ident_state).is_some()
+                });
+            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
+                Err(dif::REASON_OFF_AREA)
+            } else if word {
+                Ok(())
+            } else {
+                Err(dif::REASON_NOT_DRAWN)
+            }
+        }
         // The conflict probe is a planning aid and is not required (it never reaches here).
         _ => Err(dif::REASON_NOT_DRAWN),
     }

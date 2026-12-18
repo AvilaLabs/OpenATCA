@@ -9043,3 +9043,114 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-649"
+text = "EMERGENCY 7700"
+template = "{aircraft} EMERGENCY 7700"
+condition = "an emergency alert row: the held transponder code of the aircraft is 7700 (JO 7110.65BB 5-2-3); ERAM shows EMRG and STARS EM in the data block"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-650"
+text = "RADIO FAILURE 7600"
+template = "{aircraft} RADIO FAILURE 7600"
+condition = "an emergency alert row: the held transponder code of the aircraft is 7600 (5-2-4); ERAM shows RDOF and STARS RF"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-651"
+text = "HIJACK 7500"
+template = "{aircraft} HIJACK 7500"
+condition = "an emergency alert row: the held transponder code of the aircraft is 7500 (5-2-5, 10-2-6); ERAM shows HIJK and STARS HJ"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-652"
+text = "UAS LOST LINK 7400"
+template = "{aircraft} UAS LOST LINK 7400"
+condition = "an emergency alert row: the held transponder code of the aircraft is 7400 (5-2-6); ERAM shows LLNK and STARS LL"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-653"
+text = "EMERGENCY ADS-B"
+template = "{aircraft} EMERGENCY ADS-B"
+condition = "an emergency alert row: the aircraft's ADS-B emergency status is general emergency or downed aircraft and its code states no emergency as high"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-654"
+text = "RADIO FAILURE ADS-B"
+template = "{aircraft} RADIO FAILURE ADS-B"
+condition = "an emergency alert row: the aircraft's ADS-B emergency status is no communications and its code states no emergency as high"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-655"
+text = "HIJACK ADS-B"
+template = "{aircraft} HIJACK ADS-B"
+condition = "an emergency alert row: the aircraft's ADS-B emergency status is unlawful interference and its code states no emergency as high"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/emergency_alerts.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-656"
+text = "LLNK"
+condition = "a target squawks the unmanned aircraft lost link code, 7400 (JO 7110.65BB 5-2-6; ERAM shows LLNK, STARS LL)"
+next_action = "none: a facility procedure applies, not a product failure"
+source = "crates/oa-display/src/core/traffic.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
