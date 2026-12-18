@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-005",
+  "function": "note_signer_trait_and_operational_refusal",
+  "rationale": "No signer exists in this stage, so nothing operational depends on it; the real signer is the validated gateway of stage 2.",
+  "register_clause": "The only signer writes no signature, and operational mode refuses a note with no verified signature, including one with signature lines it cannot verify."
+}

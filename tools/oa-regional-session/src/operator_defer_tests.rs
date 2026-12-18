@@ -286,18 +286,20 @@ fn a_failed_digest_leaves_dashes_in_its_row_and_a_refusal_in_its_place() {
         .iter()
         .filter(|(_, digest)| *digest == dashes)
         .count();
-    let evidence = String::from_utf8_lossy(&failed.evidence).into_owned();
-    let before = String::from_utf8_lossy(&at_once.evidence).into_owned();
+    // A display report's line says `on time` or `late` by the clock of the run, which the two
+    // runs do not share; `steady_evidence` sets that word aside and keeps the rest of the line.
+    let evidence = steady_evidence(&failed.evidence);
+    let before = steady_evidence(&at_once.evidence);
     let refused = evidence
-        .lines()
+        .iter()
         .filter(|l| l.contains("\trefused\t"))
         .count();
     assert!(
         dashed >= 4 && dashed == refused,
         "{dashed} dashed, {refused} refused"
     );
-    assert_eq!(evidence.lines().count(), before.lines().count());
-    for (now, then) in evidence.lines().zip(before.lines()) {
+    assert_eq!(evidence.len(), before.len());
+    for (now, then) in evidence.iter().zip(before.iter()) {
         let record = |l: &str| l.split('\t').next().unwrap().to_owned();
         assert_eq!(record(now), record(then), "the record numbers are in order");
         assert!(now == then || now.contains("\trefused\t"), "{now} / {then}");

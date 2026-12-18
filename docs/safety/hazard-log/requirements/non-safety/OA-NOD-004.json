@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-004",
+  "function": "signed_note_framing",
+  "rationale": "This frames a note and makes no signature; it has no direct runtime control effect.",
+  "register_clause": "A note is the text, a blank line and at most 32 signature lines of at most 32 KiB in all, and a malformed line, name or missing blank line is refused."
+}

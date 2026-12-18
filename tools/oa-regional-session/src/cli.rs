@@ -2414,9 +2414,37 @@ pub fn replay_input_log(
         radar: None,
         input_log: None,
     };
-    let (cfg, profile) = session_profile_and_config(&request);
-    let runtime = construct_session_runtime(&request, cfg, profile)?.runtime;
+    let runtime = replay_runtime_for(&request)?;
     replay_runtime_log(runtime, log, safety, check)
+}
+
+/// The runtime a replay of a log written with these options starts from: the one a live run
+/// starts from, before its first input. A node of the network builds each of its engines this way
+/// (docs/NODE_NETWORK.md section 2), so every node starts from the same state.
+pub fn replay_runtime(
+    source: &ModelSource,
+    safety: &MsawSource,
+    options: RegionalSessionOptions,
+) -> Result<crate::runtime::RegionalRuntime, String> {
+    replay_runtime_for(&SessionRequest {
+        bytes: b"",
+        lines: b"",
+        output: Path::new(""),
+        source,
+        safety,
+        performance: None,
+        options,
+        quarantine_release: None,
+        radar: None,
+        input_log: None,
+    })
+}
+
+fn replay_runtime_for(
+    request: &SessionRequest<'_>,
+) -> Result<crate::runtime::RegionalRuntime, String> {
+    let (cfg, profile) = session_profile_and_config(request);
+    Ok(construct_session_runtime(request, cfg, profile)?.runtime)
 }
 
 /// Replays the log at `log` into `runtime`, which the caller built the way the live run did.

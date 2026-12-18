@@ -1,9 +1,10 @@
 # Node network design
 
 This is the target design of the network of facility nodes; SCOPE.md design principle 8 states
-the principle, and section 6a sets its security rules. None of the network is built.
-Deterministic replay, which it relies on, is
-([STATUS.md](STATUS.md)).
+the principle, and section 6a sets its security rules. Only the first stage is built: the record,
+checkpoints, their comparison and catch-up, run offline on recorded inputs (section 6b). Signing,
+links between nodes, peer witnessing and the rest are not. Deterministic replay, which the network
+relies on, is ([STATUS.md](STATUS.md)).
 
 ## 1. Why a node network
 
@@ -292,6 +293,78 @@ insider or a software flaw.
 | A bug every node shares | Identical nodes agree on it | Section 7 |
 | Several facilities compromised together | Agreeing liars can outnumber one honest node | Correctness is decided by replay, not by count: any machine can replay the recorded inputs and show which state is right, and the people responsible decide on that evidence (section 6) |
 
+## 6b. What is built: stage 1
+
+Stage 1 runs offline on recorded inputs. No network, key or signature exists. Requirements OA-NOD-001
+to 014 (`docs/requirements/node-network.md`); every statement below is what a test shows.
+
+- **`crates/oa-record`** (split). The core holds the RFC 9162 Merkle tree (bounded to 2^24 leaves,
+  the input log's own record bound) with inclusion and consistency proofs and their verifiers; the
+  checkpoint body and the signed-note framing of the C2SP text format; the 5 s window, the window
+  input hash and the picture hash; and the rules that class two checkpoints, agree one, accept a
+  snapshot and count a node in shadow. The shell holds the one signing trait and its operational
+  policy. The only signer, `Unsigned`, writes no signature, and operational mode refuses its notes.
+  RFC 9162 prints no hash values, so the tree is checked against the RFC's definitions, its listed
+  proof shapes for seven leaves and a brute-force recomputation for every size to 64 and every pair
+  of sizes. A root does not bind the size (a proof for three leaves also verifies as the first
+  leaves of a four-leaf tree with that root), so a checkpoint carries its size.
+- **`tools/oa-node-check`** (shell). A node runs the existing engine on the inputs it is given,
+  keeps its record (the leaf is the hash of an input's kind and body as the input log writes it) and
+  emits a checkpoint for a window when the first cutoff of a later window arrives. The tests run two
+  and three nodes on the committed five-minute ZAU excerpt, through the session's own path to its
+  input log: identical checkpoints; a corrupted engine state classed as a compute fault; a node that
+  missed an input classed as a data-path fault, which takes the window's inputs from a peer only if
+  their hash and the record's root match the agreed checkpoint, and replays to agreement; and a node
+  started from a snapshot that matches the others' checkpoints, is trusted at the twelfth match, and
+  is refused when the snapshot's hashes do not match.
+- **Agreement.** `agreed_checkpoint` counts peers by origin (one origin listed twice is one peer, and an
+  origin that gives two different claims for a window counts for neither) and returns `Agreed(index)`,
+  `Split` or `None`. A claim is agreed when at least two origins hold it. When two different claims each
+  reach two, the answer is `Split` whatever the order of the set, a three-to-two division is a split as
+  well, and no node rebuilds from either side: count does not decide, replay does (section 6). The tests
+  run every order of a two-to-two split. The TLA+ model has three nodes, which cannot split (two claims
+  of two holders need four), and checks that at most one claim is agreed at a time.
+- **Snapshots.** The engine has no serialised state, so a snapshot is an in-memory copy of the
+  runtime with the record's leaf hashes. Its picture hash is the hash the donor had when the window
+  closed, not one computed from the copy; a copy with the right hashes and a wrong engine is found
+  by replay, not by the hash check. A log with audit-chain or peer-session records is not covered:
+  the copy does not carry them.
+- **The model.** `docs/tla/NodeRecord.tla` is checked with TLC 2026.12.16 (TLA+ tools 1.8.0): three
+  nodes, six inputs, windows of two, one fault at a time; no error in 56,493 distinct states.
+  The two weakened variants (a fetched window accepted without its hash; a rebuilt node serving
+  without its shadow matches) each fail with a counterexample. `tools/check_node_model.sh` runs
+  them. The bounds are small and the model abstracts hashes and time. Liveness is not checked.
+- **Not built.** Signatures and the validated gateway; links between nodes and the witness
+  protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
+  the switch of a picture (section 6); observer nodes; the simulation of section 11. The windows
+  close on receipt cutoffs of the recorded log; the late-arrival handling belongs to the session
+  shell that builds each cutoff's batch.
+
+## 6c. Two lanes
+
+Each node runs two lanes. The live lane computes the controller's picture from that node's own sources only; peer
+data never enters it. The comparison lane computes state over the reconciled input set of a closed window. A report is
+placed in a window by its measurement time, by a rule every node applies the same way, and is named by a leaf hash that
+leaves out the node's own receipt times. When a window has waited out `LATE_NS` (5 s, set from a measurement below) at every node, the nodes exchange the window's input hash and the list of leaf hashes. A
+report a node lacks is fetched and accepted only by hash. Only then is the comparison engine stepped, once, over the
+set in a fixed order, and the state hash checkpointed.
+
+So a timing difference, a report inside the window at one node and outside at another, becomes a fetch and a counted
+event, never an alarm. An alarm is raised only for the same reconciled input hash and a different state hash, which is
+a compute fault. Built in `tools/oa-node-check/src/lane.rs`, modelled in `docs/tla/NodeLanes.tla` (property
+`NoFalseAlarm`; the variant that compares before reconciling gives a false alarm). On the 300 s excerpt the second lane
+took about 1.5 to 2.5 s more than the 4.6 to 4.8 s of the live lane and about 33 to 40 MB more resident memory.
+Reports that carry route text are not reconciled yet and are counted.
+
+`LATE_NS` measurement. `oa-lateness` (`tools/oa-node-check`) reads a recording through the session's own reader and
+takes, for every report, receipt time minus measurement time, per source kind. Data: the unsealed ADS-B recording
+`derived/nas-hour-20261119/conus-2050-2200.oaf`, 19 Nov 2026 21:00 to 22:00 UTC (one full hour), 4,425,128
+surveillance reports. Result: mean 490 ms, median 490 ms, 90th percentile 890 ms, 99th, 99.9th and 99.99th
+percentiles 990 ms, maximum 990 ms, minimum 0, none later than 5 s. The spread is the archive's one-second snapshot.
+`LATE_NS` is 5 s, five times the observed maximum. Flight, route, weather and adaptation have no recorded data under
+`derived`, so they are not measured, and an archive carries no live network delay; the figure is to be remeasured on
+the first live feed. A test counts the reports later than `LATE_NS` on the committed excerpt.
+
 ## 7. What replication does not catch
 
 Identical deterministic nodes agree on a shared bug, and they fail together on a shared poison
@@ -389,9 +462,10 @@ for their own receiver; there is no token or payment.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
-- **Protocol model.** The checkpoint recovery, sink cutover and retry protocols are to be model-checked
-  in TLA+ before they are built, with a weakened variant of each model that must fail. No model
-  exists in the repository today; earlier bounded models were removed with commit 8f1a66a.
+- **Protocol model.** The log, checkpoint comparison, recovery and catch-up are modelled in TLA+
+  (`docs/tla/NodeRecord.tla`) with weakened variants that must fail; the first stage's model is
+  checked (section 6b). The sink cutover and retry protocols have no model yet; earlier bounded models
+  were removed with commit 8f1a66a.
 - **Proofs.** Kani proofs on the Merkle, signature-envelope and parsing code, as for the rest of
   the project (docs/VERIFICATION.md).
 - **Monitor mutation study.** Bugs are planted in the tracker and the share the safety monitor

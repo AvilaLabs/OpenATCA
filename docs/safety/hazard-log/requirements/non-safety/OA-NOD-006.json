@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-006",
+  "function": "checkpoint_comparison_and_agreement",
+  "rationale": "This classifies two published checkpoints offline; nothing it says is shown to a controller in this stage.",
+  "register_clause": "Different inputs, size or root are classed a data-path fault, the same inputs with a different picture a compute fault, a checkpoint is agreed only when two serving peers (counted by origin) hold the same one, and two claims that each have two peers are a split that no node rebuilds from."
+}

@@ -1,0 +1,28 @@
+[package]
+name = "oa-node-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Nodes of the network around the regional engine: each keeps a record and checkpoints, and two or more are compared"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The record, the checkpoint notes and the comparison rules this shell applies to a live engine.
+oa-record = { path = "../../crates/oa-record" }
+# The engine a node runs, its input log records, and the replay it is rebuilt with.
+oa-regional-session = { path = "../oa-regional-session" }
+
+# The sealed-data guard the lateness tool opens its recordings through.
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[package.metadata.openatca]
+class = "shell"
+role = "product"
+
+[dev-dependencies]
+# The status frame the real-excerpt tests give the converter, as the session's own tests do.
+oa-feed = { path = "../../crates/oa-feed" }

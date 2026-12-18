@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-010",
+  "function": "data_path_fault_repair",
+  "rationale": "This is a fault-injection test on offline engines; it feeds no alert or display.",
+  "register_clause": "A node that missed an input is classed a data-path fault, accepts fetched inputs only if their hash and the record root match the agreed checkpoint, and replays to the agreed checkpoint."
+}

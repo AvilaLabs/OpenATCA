@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Runs TLC on the node record model (docs/tla/NodeRecord.tla and NodeLanes.tla): the model must pass, each weakened
+# variant must fail with a counterexample, and each reachability check must be violated (the
+# model is not vacuous). Needs Java 21 and the TLA+ tools jar; set JAVA and TLA2TOOLS to override.
+# One TLC run at a time, in the foreground. Prints one line for each run and exits non-zero if any
+# run does not end as expected.
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+java=${JAVA:-$HOME/.local/opt/jdk-21.0.13.1+2-jre/bin/java}
+jar=${TLA2TOOLS:-$HOME/.local/opt/tlaplus-1.8.0/tla2tools.jar}
+spec=$here/docs/tla
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail=0
+
+run() { # name cfg expectation (pass, or the invariant that must be violated) [module]
+  local name=$1 cfg=$2 expect=$3 module=${4:-NodeRecord}
+  local log=$work/$name.log
+  (cd "$work" && "$java" -XX:+UseParallelGC -Xmx2g -cp "$jar" tlc2.TLC -workers 1 \
+    -metadir "$work/states-$name" -config "$cfg" "$spec/$module.tla" > "$log" 2>&1)
+  local states
+  states=$(grep -E "states generated" "$log" | tail -1 | sed 's/^ *//')
+  if [ "$expect" = pass ]; then
+    if grep -q "Model checking completed. No error has been found." "$log"; then
+      echo "ok   $name: passes ($states)"
+    else
+      echo "FAIL $name: expected no error"; tail -5 "$log"; fail=1
+    fi
+  else
+    if grep -q "Invariant $expect is violated." "$log"; then
+      echo "ok   $name: $expect violated, as required ($states)"
+    else
+      echo "FAIL $name: expected $expect to be violated"; tail -5 "$log"; fail=1
+    fi
+  fi
+}
+
+run NodeRecord "$spec/NodeRecord.cfg" pass
+run NodeRecord_WeakFetch "$spec/NodeRecord_WeakFetch.cfg" NoForgedInRecord
+run NodeRecord_WeakShadow "$spec/NodeRecord_WeakShadow.cfg" ServingAfterRecoveryIsCorrect
+for reach in NeverClassedData NeverClassedCompute NeverServesAfterRecovery; do
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeRecord.cfg" > "$work/reach-$reach.cfg"
+  run "reach-$reach" "$work/reach-$reach.cfg" "$reach"
+done
+
+# The two lanes: no alarm unless the states differ over identical reconciled inputs.
+run NodeLanes "$spec/NodeLanes.cfg" pass NodeLanes
+run NodeLanes_WeakCompare "$spec/NodeLanes_WeakCompare.cfg" NoFalseAlarm NodeLanes
+for reach in NeverFetches NeverAlarms; do
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeLanes.cfg" > "$work/lanes-$reach.cfg"
+  run "lanes-reach-$reach" "$work/lanes-$reach.cfg" "$reach" NodeLanes
+done
+# TLC writes counterexample traces next to the spec; they are not kept.
+rm -f "$spec"/*_TTrace_*
+[ $fail = 0 ] && echo "NODE-MODEL-OK"
+exit $fail

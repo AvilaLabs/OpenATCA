@@ -1,0 +1,19 @@
+[package]
+name = "oa-record"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The record of a node: an append-only Merkle tree over its inputs, checkpoint notes, and the rules that compare them"
+
+[lints]
+workspace = true
+
+[dependencies]
+# F1: SHA-256 for the tree hashing of RFC 9162 and the window and picture hashes.
+oa-sha256 = { path = "../oa-sha256" }
+
+[package.metadata.openatca]
+class = "split"
+role = "product"

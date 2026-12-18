@@ -11,6 +11,7 @@ members = [
     "crates/oa-quarantine",
     "crates/oa-audit-core",
     "crates/oa-audit-log",
+    "crates/oa-record",
     "crates/oa-arinc424",
     "crates/oa-bundle-sig",
     "crates/oa-sha256",
@@ -96,6 +97,7 @@ members = [
     "tools/oa-regional-measure",
     "tools/oa-dis-adapter",
     "tools/oa-dis-compare",
+    "tools/oa-node-check",
     "tools/oa-trace",
     "validation/oa-cov-check",
 ]

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-013",
+  "function": "comparison_lane_alarm",
+  "rationale": "This is a rule of the offline test node; no operational position depends on it in this stage.",
+  "register_clause": "An alarm is raised only for the same reconciled input hash and a different state hash, a compute fault; a data-path difference is a counted event with what was fetched."
+}

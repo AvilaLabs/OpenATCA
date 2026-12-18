@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-008",
+  "function": "two_node_identical_checkpoints",
+  "rationale": "This runs two engines on a recording offline and compares them; it feeds no alert or display.",
+  "register_clause": "Two nodes on the same recorded inputs emit 60 checkpoints identical but for the origin, and the record proves inclusion and consistency against the other node's roots."
+}

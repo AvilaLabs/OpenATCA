@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-014",
+  "function": "live_lane_isolation",
+  "rationale": "This is a rule of the offline test node; the cost is measured, not bounded, in this stage.",
+  "register_clause": "The live lane reads only the node's own sources and takes nothing from a peer, and the time and memory of the comparison lane are measured on the real recording and reported."
+}

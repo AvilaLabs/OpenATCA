@@ -1,0 +1,90 @@
+# Node network
+
+## The record, checkpoints and comparison (crates/oa-record, tools/oa-node-check)
+
+Stage 1 of the node network (docs/NODE_NETWORK.md sections 3 to 6). It runs offline on recorded inputs: no
+network, no key and no signature exists yet, and nothing here is shown to a controller.
+
+- **OA-NOD-001** The record's tree is the append-only Merkle tree of RFC 9162 section 2.1: the leaf hash is SHA-256
+  of 0x00 and the data, the node hash SHA-256 of 0x01 and the two children, the root of the empty tree SHA-256 of
+  the empty string, and the left subtree of an n-leaf tree holds the largest power of two below n leaves. Inclusion
+  and consistency proofs are made by the algorithms of sections 2.1.3.1 and 2.1.4.1 and checked by those of
+  2.1.3.2 and 2.1.4.2. RFC 9162 prints no hash values; the tests check the hashes of the empty tree and the empty
+  leaf (SHA-256 of nothing and of one zero byte), the shapes of the proofs the RFC lists for seven leaves, and a
+  brute-force recomputation written apart from the tree for every size from 1 to 64 (root, every inclusion proof)
+  and every pair of sizes (every consistency proof), with a changed leaf, index, root, path or proof refused. The
+  size is not bound by the root alone (a three-leaf proof also verifies as the first leaves of a four-leaf tree
+  with the same root), so a checkpoint carries its size beside the root. A consistency proof from an empty tree is
+  refused, as the RFC defines none. Tests: `tests/merkle.rs` of `oa-record`.
+- **OA-NOD-002** The record is bounded. A tree is made with a capacity of at most `MAX_LEAVES` (2^24, the input
+  log's own record bound), reserved at once; an append is at most 24 hashes and no allocation, and an append at
+  capacity is refused with `Full` and changes nothing. A proof holds at most `MAX_PROOF_HASHES` (25) hashes inline;
+  an index or size past the tree is refused. A node keeps at most `MAX_CHECKPOINTS` (32,768) checkpoints and
+  `SNAPSHOTS_KEPT` (2) snapshots. Work for a proof or an earlier root is linear in the size asked for. Tests:
+  `tests/merkle.rs`.
+- **OA-NOD-003** A checkpoint body is the text of the C2SP checkpoint format: the origin line (printable ASCII, at
+  most 96 bytes), the tree size in plain decimal, the root hash in base64, then three extension lines in this
+  order: `window <number> <first> <end>`, `inputs <hash>` and `state <hash>`. Text of any other shape (a leading
+  zero or sign, a missing or extra line, a hash that is not 32 bytes, an origin with a space, a window that ends
+  before it starts) is refused; base64 is canonical padded base64 and anything else is refused. Tests:
+  `tests/note.rs`.
+- **OA-NOD-004** A note is the checkpoint text, a blank line and zero or more signature lines of the form
+  em dash, space, name, space, base64 of a four-byte key hash and the signature, at most 32 lines and 32 KiB in all.
+  A name with a space or a plus, a line without the mark, a missing blank line and more lines than the limit are
+  refused. The note framing makes and checks no signature. Tests: `tests/note.rs`.
+- **OA-NOD-005** Signing and verifying a note are one narrow trait (`NoteSigner`). The only implementation in this
+  stage, `Unsigned`, writes no signature line and verifies none. In operational mode a note with no verified
+  signature is refused, including one that carries signature lines the signer cannot verify; rehearsal mode accepts
+  it and reports zero verified. No signature or MAC is made by hand: the signer comes from the validated
+  cryptographic gateway of stage 2. Tests: `tests/note.rs`.
+- **OA-NOD-006** Two checkpoints of one window are classed by the input hash (docs/NODE_NETWORK.md section 6):
+  different inputs, record size or record root are a data-path fault, the same inputs with a different picture hash
+  a compute fault, different window numbers not comparable. A window is 5 s of receipt time (`WINDOW_NS`), so a
+  record one node lacks does not move the next window's boundary; the input hash of a window is a SHA-256 over the
+  leaf hashes of its inputs in order, and the picture hash one SHA-256 over the five digests the engine reports for
+  a frame (frame, pixels, state, alerts, entry chain). A checkpoint is agreed only when at least two serving peers
+  hold the same one (`AGREEING_PEERS`). Peers are counted by origin: one origin listed twice is one peer, and an
+  origin that gives two different claims for the window counts for neither. When two different claims each have
+  `AGREEING_PEERS` peers (two to two, or three to two) the result is `Split`, not the first in the set, whatever
+  the order, and no node rebuilds from either side; with fewer than two peers on any claim it is `None`. Tests:
+  `tests/note.rs`.
+- **OA-NOD-007** A snapshot is accepted only if its window, record size, record root and picture hash are those of
+  an agreed checkpoint, and the leaf hashes it carries make the root it claims. A rebuilt node counts as trusted
+  only after `SHADOW_MATCHES` (12) consecutive matching checkpoints, 12 windows of 5 s, the tracker's 60 s drop time;
+  any other result starts the count again. Tests: `tests/note.rs`.
+- **OA-NOD-008** Two nodes, each running the existing deterministic engine on the same recorded inputs (the
+  committed five-minute ZAU excerpt, run through the session's own path to its input log and read back from it)
+  and each keeping its own record, emit 60 checkpoints that are identical in every field but the origin, with
+  picture hashes that differ from window to window and agree between the nodes. An input is shown to be in the
+  record by an inclusion proof, and a later checkpoint to extend an earlier one by a consistency proof, both
+  checked against the other node's checkpoint roots. Tests: `tests/network.rs` of `oa-node-check`.
+- **OA-NOD-009** The same inputs with a corrupted engine state on one node (an input applied to the engine and not
+  to its record) leave that node's record equal to its peers' and are classed as a compute fault from the first
+  comparison after the corruption on, never as a data-path fault, and two agreeing peers outvote the odd one. Tests:
+  `tests/network.rs`.
+- **OA-NOD-010** A node that never received one input is classed as a data-path fault at the window of the
+  loss. It rebuilds from its snapshot of the last agreed window, takes the window's inputs from a peer only if their
+  window input hash and the root of the record with them are the agreed checkpoint's, replays them, and emits the
+  agreed checkpoint and every later one. A copy with a swapped input, one input short or one input extra is refused
+  and changes nothing. Tests: `tests/network.rs`.
+- **OA-NOD-011** A third node starts from a snapshot taken at an agreed checkpoint, replays the log from there and
+  emits the same checkpoints as the first two; it is trusted at the twelfth match and not before. A snapshot with a
+  wrong picture hash, root, size or window is refused, and so is one whose leaf hashes do not make its root. A
+  snapshot whose hashes are right and whose engine is an earlier one passes the hash check, because the engine has no
+  hash of its own, and its node is found by replay: it never matches and is never trusted. Tests: `tests/network.rs`.
+- **OA-NOD-012** Each node runs two lanes. The live lane computes the controller's picture from the node's own
+  sources only; peer data never enters it. The comparison lane places each report in a window by its measurement
+  time, never its arrival, identified by a leaf hash that leaves out the node's receipt times. When a window has
+  waited out `LATE_NS` at every node, the nodes exchange the window's input hash and leaf hashes; a report a node lacks
+  is fetched and accepted only if it hashes to its leaf (a mismatch refuses the whole offer and changes nothing; a
+  report outside the window is refused). Only then is the comparison engine stepped once, over the set in a fixed order
+  with a receipt time of the window's end, and the state checkpointed. Two nodes whose reports straddle the boundary in
+  opposite ways reach the same checkpoint with zero alarms and a counted fetch. Tests: `tests/lanes.rs`.
+- **OA-NOD-013** An alarm is raised only for the same reconciled input hash and a different state hash. A node
+  whose engine was corrupted without a record is named alone, in every window after, with nothing fetched. A
+  difference of inputs is counted, not alarmed. TLA+: `NodeLanes.tla`, property `NoFalseAlarm`; the weakened variant
+  that compares before reconciling gives a false alarm. Tests: `tests/lanes.rs`.
+- **OA-NOD-014** The comparison lane costs a second engine. On the 300 s ZAU excerpt, in a debug-profile test run
+  (optimized with debuginfo), one node took 4.6 to 4.8 s for the live lane alone and 6.4 to 7.3 s with the comparison
+  lane, and its peak resident memory rose from about 64 MB to about 97 to 104 MB. Measured and reported, not bounded.
+  Tests: `tests/lanes.rs`.

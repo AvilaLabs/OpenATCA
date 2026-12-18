@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-012",
+  "function": "comparison_lane_reconcile",
+  "rationale": "This changes only an offline test node and the comparison lane; the live lane is untouched.",
+  "register_clause": "The comparison lane places each report in a window by its measurement time, exchanges the window's input hash and leaf list with the peers, takes a report it lacks only if it hashes to its leaf, then steps once over the reconciled set and checkpoints; a timing difference is a counted fetch and never an alarm."
+}

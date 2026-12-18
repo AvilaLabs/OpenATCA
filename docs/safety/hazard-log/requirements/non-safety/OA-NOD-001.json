@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-001",
+  "function": "record_merkle_tree_and_proofs",
+  "rationale": "This is the record's data structure and its verifiers, used offline and by tests; it feeds no alert or display.",
+  "register_clause": "The tree follows RFC 9162 section 2.1 with SHA-256 from oa-sha256, and its roots and proofs equal a separately written brute-force recomputation for every size to 64 and every pair of sizes."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-002",
+  "function": "record_bounds",
+  "rationale": "This bounds the memory of the record and its proofs; it has no direct runtime control effect.",
+  "register_clause": "The tree's capacity is fixed at construction and at most 2^24 leaves, a full tree refuses an append and changes nothing, and a proof is held inline in at most 25 hashes."
+}

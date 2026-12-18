@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-007",
+  "function": "snapshot_acceptance_and_shadow_count",
+  "rationale": "This decides whether an offline test node accepts a snapshot; no operational position depends on it in this stage.",
+  "register_clause": "A snapshot is accepted only at the agreed window, size, root and picture hash with leaf hashes that make its root, and a rebuilt node is trusted only after 12 consecutive matching checkpoints."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-003",
+  "function": "checkpoint_text_format",
+  "rationale": "This is the text a node would publish for comparison by peers; nothing reads it in a real-time path.",
+  "register_clause": "The checkpoint text has exactly the origin, size, root and three extension lines in order, and any other shape or non-canonical base64 is refused."
+}

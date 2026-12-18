@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-009",
+  "function": "compute_fault_classification",
+  "rationale": "This is a fault-injection test on offline engines; it feeds no alert or display.",
+  "register_clause": "A node whose engine state was corrupted with its record unchanged is classed a compute fault at every comparison from the first after the corruption, and two agreeing peers outvote it."
+}

@@ -462,6 +462,16 @@ name = "oa-net-state"
 version = "0.0.1"
 
 [[package]]
+name = "oa-node-check"
+version = "0.0.1"
+dependencies = [
+ "oa-feed",
+ "oa-record",
+ "oa-regional-session",
+ "oa-sealed",
+]
+
+[[package]]
 name = "oa-notam"
 version = "0.0.1"
 dependencies = [
@@ -497,6 +507,13 @@ name = "oa-quarantine"
 version = "0.0.1"
 dependencies = [
  "oa-audit-core",
+]
+
+[[package]]
+name = "oa-record"
+version = "0.0.1"
+dependencies = [
+ "oa-sha256",
 ]
 
 [[package]]

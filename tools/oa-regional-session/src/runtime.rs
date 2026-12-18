@@ -561,6 +561,13 @@ pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert]
     surveillance::surveillance_ca_open_all(&runtime.surveillance)
 }
 
+/// A deep copy of the runtime as the session stages it before a cutoff: every table the runtime
+/// holds, so a copy fed the inputs the original is fed next reaches the same state. A node's
+/// snapshot is this copy (docs/NODE_NETWORK.md section 6); the runtime has no serialised form.
+pub fn regional_checkpoint_clone(runtime: &RegionalRuntime) -> Result<RegionalRuntime, String> {
+    runtime.checkpoint_clone()
+}
+
 // A7.2: cold subsystem composition. All core memory belongs to its originating subsystem.
 pub struct RegionalRuntime {
     model: Model,

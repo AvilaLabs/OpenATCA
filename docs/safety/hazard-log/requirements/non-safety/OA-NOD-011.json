@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-011",
+  "function": "snapshot_catch_up",
+  "rationale": "This starts an offline test node from a snapshot; no operational position depends on it in this stage.",
+  "register_clause": "A node started from an agreed snapshot reaches the other nodes' checkpoints and is trusted at the twelfth match, and a snapshot with a wrong hash or leaf set is refused."
+}

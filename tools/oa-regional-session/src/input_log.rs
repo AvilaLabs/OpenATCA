@@ -82,6 +82,13 @@ pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Console text is at most 128 bytes (runtime bound); the log refuses more.
 pub(crate) const MAX_CONSOLE_BYTES: usize = 128;
 
+/// The kind byte and body an input is logged as: the part of its record that does not depend on
+/// where in the log it sits, so two nodes that consumed the same input hold the same bytes. A
+/// node's record hashes this as the data of the input's leaf (docs/NODE_NETWORK.md section 3).
+pub fn record_kind_and_body(input: &LogInput) -> Result<(u8, Vec<u8>), String> {
+    encode_input(input).map_err(|error| format!("{error:?}"))
+}
+
 /// One input the session consumes, in the form it is logged.
 // A7.2: cold enum, size guard waived; one per record.
 #[derive(Clone, Debug, PartialEq, Eq)]
