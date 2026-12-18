@@ -1,0 +1,11 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: silence_short_gap
+exercises: gaps shorter than the limit, 4,999 ms of the engine's 5 s and 1,999 ms of a frame's own 2 s, between frames: the display says nothing
+frame: silence_short_gap_1.hex
+wait: 4999ms
+frame: silence_short_gap_2.hex
+wait: 4999ms
+frame: silence_short_gap_3.hex
+wait: 1999ms
+frame: silence_short_gap_4.hex
+wait: 4999ms

@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 17] = [
+const SCENARIOS: [&str; 21] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -53,6 +53,10 @@ const SCENARIOS: [&str; 17] = [
     "mode_c_intruder",
     "os_faults",
     "quiet",
+    "silence_after_first_frame",
+    "silence_frame_limit",
+    "silence_short_gap",
+    "silence_stated",
     "statuses",
     "terrain",
     "track_control_round_trip",
@@ -81,7 +85,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
                     *answers_entry,
                     *refused_version,
                 )),
-                Step::Enter(_) => None,
+                Step::Enter(_) | Step::Wait(_) => None,
             })
             .collect()
     };
@@ -222,7 +226,7 @@ fn the_os_faults_scenario_stands_each_host_fault_with_its_words_and_message() {
         .flat_map(|s| s.steps.iter())
         .filter_map(|step| match step {
             Step::Frame { bytes, .. } => dif::decode(bytes).ok().map(|(f, _)| f),
-            Step::Enter(_) => None,
+            Step::Enter(_) | Step::Wait(_) => None,
         })
         .collect();
     let standing = |at: usize| {
@@ -287,7 +291,7 @@ fn events_of(scenarios: &[oa_display_kit::Scenario], name: &str) -> Vec<Vec<(u8,
                     .map(|e| (e.kind, e.phase, e.stop_reason))
                     .collect()
             }),
-            Step::Enter(_) => None,
+            Step::Enter(_) | Step::Wait(_) => None,
         })
         .collect()
 }

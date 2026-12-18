@@ -80,6 +80,43 @@ fn a_manifest_names_its_frames_entries_and_flags() {
     ));
 }
 
+// REQ: OA-DIF-048
+#[test]
+fn a_wait_is_whole_milliseconds_with_the_unit_and_anything_else_is_refused() {
+    // Derivation: `wait: 4999ms` is 4,999,000,000 ns and `wait: 0ms` only asks; a wait with no
+    // unit, a fraction, a negative number, a different unit or a number that overflows
+    // nanoseconds names its line.
+    let d = dir("wait");
+    write(&d, "f.hex", "00\n");
+    write(
+        &d,
+        "a.scenario",
+        "name: a\nexercises: x\nframe: f.hex\nwait: 4999ms\nwait: 0ms\nwait: 1 ms\n",
+    );
+    let s = load(&d.join("a.scenario")).unwrap();
+    assert_eq!(
+        s.steps[1..],
+        [
+            Step::Wait(4_999_000_000),
+            Step::Wait(0),
+            Step::Wait(1_000_000)
+        ]
+    );
+    for (n, bad) in ["5", "5s", "1.5ms", "-1ms", "ms", "18446744073709551615ms"]
+        .into_iter()
+        .enumerate()
+    {
+        let file = format!("bad{n}.scenario");
+        write(
+            &d,
+            &file,
+            &format!("name: x\nexercises: x\nframe: f.hex\nwait: {bad}\n"),
+        );
+        let e = load(&d.join(&file)).unwrap_err();
+        assert!(e.0.contains("line 4: bad wait"), "{bad}: {e}");
+    }
+}
+
 // REQ: OA-DIF-021
 #[test]
 fn a_manifest_that_cannot_be_read_is_refused_by_the_line_at_fault() {

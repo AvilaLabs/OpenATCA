@@ -7,9 +7,11 @@
     clippy::panic
 )]
 
+use oa_display_kit::SilenceShown;
 use oa_display_stream::websocket::{accept_key, base64, sha1};
 use oa_display_stream::{
-    read_message, write_message, Client, Config, FromEngine, IncomingKind, Kind, ReadError, Server,
+    decode_silence, encode_silence, read_message, write_message, Client, Config, FromEngine,
+    IncomingKind, Kind, ReadError, Server,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -335,4 +337,83 @@ fn the_websocket_handshake_and_its_digests_are_the_ones_of_the_standards() {
         accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
     );
+}
+
+// REQ: OA-DIF-048
+#[test]
+fn the_answer_of_the_silence_rule_is_fifteen_bytes_and_a_display_that_states_nothing_is_one() {
+    // Derivation: 1 byte present, 1 shown, 1 kept, 8 of age, 4 of entries is 15; the leading
+    // 0 of a display that states nothing is 1. Any other length, or a flag byte over 1, is not an
+    // answer, and the display is read as stating nothing.
+    let shown = SilenceShown {
+        shown: true,
+        age_ns: 7_250_000_000,
+        picture_kept: true,
+        entries_unanswered: 3,
+    };
+    let bytes = encode_silence(Some(shown));
+    assert_eq!(bytes.len(), 15);
+    assert_eq!(bytes[..3], [1, 1, 1]);
+    assert_eq!(decode_silence(&bytes), Some(Some(shown)));
+    assert_eq!(encode_silence(None), [0]);
+    assert_eq!(decode_silence(&[0]), Some(None));
+    assert_eq!(decode_silence(&bytes[..14]), None);
+    assert_eq!(decode_silence(&[]), None);
+    let mut flag = bytes.clone();
+    flag[1] = 2;
+    assert_eq!(decode_silence(&flag), None);
+    let mut long = bytes;
+    long.push(0);
+    assert_eq!(decode_silence(&long), None);
+}
+
+// REQ: OA-DIF-048
+#[test]
+fn a_clock_a_frame_and_a_question_reach_the_display_in_the_order_they_were_given_and_it_answers() {
+    // Derivation: the clock must be read before the frame it stamps, so the three go through the
+    // one queue a display reads; the answer comes back as its own kind.
+    let (path, dir) = socket("silence");
+    let server = Server::bind(&path, Config::default()).unwrap();
+    let mut client = Client::connect(&path, 1).unwrap();
+    wait_for("the display", || !server.connected().is_empty());
+    let id = server.connected()[0];
+    assert!(server.clock(id, 41_000_000_000));
+    server.publish(b"frame");
+    assert!(server.clock(id, 42_000_000_000));
+    assert!(server.ask(id));
+    assert_eq!(
+        client.receive().unwrap(),
+        Some(FromEngine::Clock(41_000_000_000))
+    );
+    assert!(matches!(
+        client.receive().unwrap(),
+        Some(FromEngine::Frame { .. })
+    ));
+    assert_eq!(
+        client.receive().unwrap(),
+        Some(FromEngine::Clock(42_000_000_000))
+    );
+    assert_eq!(client.receive().unwrap(), Some(FromEngine::Ask));
+    let shown = SilenceShown {
+        shown: false,
+        age_ns: 0,
+        picture_kept: true,
+        entries_unanswered: 0,
+    };
+    client.send_silence(Some(shown)).unwrap();
+    let mut got = Vec::new();
+    wait_for("the answer", || {
+        server.take_incoming(&mut got);
+        got.iter().any(|m| m.kind == IncomingKind::Silence)
+    });
+    let answer = got
+        .iter()
+        .find(|m| m.kind == IncomingKind::Silence)
+        .unwrap();
+    assert_eq!(decode_silence(&answer.bytes), Some(Some(shown)));
+    // Nobody to ask: false.
+    assert!(!server.ask(id + 100));
+    assert!(!server.clock(id + 100, 1));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }

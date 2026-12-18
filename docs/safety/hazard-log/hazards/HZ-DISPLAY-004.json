@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-004",
   "function": "traffic_and_safety_status_display",
-  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames.",
+  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames. The engine stops publishing (a hung step, a killed process, a dead link or bridge) and nothing in the display notices, so the last picture stays on the screen as if it were live and an entry made there looks accepted. Held down by: a rule in the display, kept by its own monotonic clock and not by the engine, that states the silence with the age of the last frame in a place no other layer can cover, keeps the picture, starts no sound from the old frame, shows an entry made meanwhile as not confirmed, and ends only with a new frame; the same rule in the bridge page; and conformance checks that move the clock the display is given and ask it what it shows.",
   "effect": "A controller may work from a picture that is behind the engine's, or from none, without being told, and may not see an alert that the engine raised.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -18,6 +18,9 @@
     "OA-DIF-040",
     "OA-DIF-041",
     "OA-DIF-042",
+    "OA-DIF-046",
+    "OA-DIF-047",
+    "OA-DIF-048",
     "OA-REG-109",
     "OA-REG-110",
     "OA-REG-111",
@@ -36,6 +39,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-042"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-046 through OA-DIF-048"
     },
     {
       "document": "docs/requirements/regional-session.md",
@@ -412,6 +419,161 @@
       "requirement_id": "OA-DIF-042",
       "file": "tools/oa-display-kit-reference/tests/reference.rs",
       "test_name": "the_os_faults_scenario_stands_each_host_fault_with_its_words_and_message"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_limit_is_the_frames_when_it_is_positive_and_under_five_seconds_and_five_seconds_otherwise"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "a_display_that_has_taken_no_frame_has_no_picture_and_says_so_apart_from_a_live_one"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_picture_is_live_one_nanosecond_before_the_limit_and_silent_at_it_with_its_age"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_limit_of_the_last_frame_is_the_limit_used"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "a_repeated_sequence_is_not_a_new_frame_and_clears_nothing"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_first_new_frame_clears_the_silence_and_a_lower_sequence_is_new_after_a_restart"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "a_clock_read_before_the_arrival_is_live_with_no_overflow_at_the_extremes"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "a_decoded_frame_gives_its_sequence_and_the_limit_of_its_picture_facts"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_notice_states_the_age_to_a_tenth_rounded_down_with_its_message_number"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_state_follows_an_independent_model_over_random_arrivals_and_polls"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "the_vectors_a_display_checks_its_own_rule_against_give_the_states_they_state"
+    },
+    {
+      "requirement_id": "OA-DIF-046",
+      "file": "crates/oa-display-interface/tests/silence.rs",
+      "test_name": "a_frame_that_gives_a_long_limit_does_not_switch_the_silence_off"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "the_notice_is_empty_while_live_states_the_age_when_silent_and_no_picture_before_any_frame"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "a_repeated_frame_leaves_the_silence_and_a_new_one_clears_it_and_the_entries"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "an_entry_made_while_the_picture_is_live_is_not_marked_and_one_before_any_frame_is"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "the_notice_stands_over_a_scope_whose_every_layer_and_table_is_full_and_leaves_the_picture_below"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "a_frame_too_narrow_for_a_row_wraps_the_row_at_a_dash_and_never_drops_it"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "tools/oa-display-kit-reference/tests/silence.rs",
+      "test_name": "during_silence_the_scope_keeps_the_last_picture_bit_for_bit_and_a_repeat_does_not_end_it"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "tools/oa-display-kit-reference/tests/silence.rs",
+      "test_name": "the_reference_display_states_its_silence_from_the_notice_it_placed_and_counts_an_entry_made_meanwhile"
+    },
+    {
+      "requirement_id": "OA-DIF-047",
+      "file": "crates/oa-reference-display/tests/silence.rs",
+      "test_name": "a_frame_that_gives_a_limit_over_five_seconds_is_held_to_five"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/scenarios.rs",
+      "test_name": "a_wait_is_whole_milliseconds_with_the_unit_and_anything_else_is_refused"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_display_that_keeps_the_rule_passes_the_three_checks"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_display_that_states_nothing_fails_where_the_rule_asks_and_a_run_with_no_wait_is_not_checkable"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_notice_that_comes_late_or_early_or_from_the_wrong_limit_fails"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_notice_with_no_age_or_a_blank_picture_fails"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_repeated_frame_or_one_that_does_not_decode_clears_nothing_and_a_new_frame_clears"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "an_entry_made_during_silence_must_be_shown_not_confirmed_and_the_notice_for_it_must_end"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "the_answer_of_the_silence_rule_is_fifteen_bytes_and_a_display_that_states_nothing_is_one"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_clock_a_frame_and_a_question_reach_the_display_in_the_order_they_were_given_and_it_answers"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "tools/oa-display-kit-reference/tests/silence.rs",
+      "test_name": "the_silence_scenarios_are_the_four_the_design_lists_with_their_gaps_and_frames"
+    },
+    {
+      "requirement_id": "OA-DIF-048",
+      "file": "tools/oa-display-kit-reference/tests/silence.rs",
+      "test_name": "the_reference_display_passes_the_three_silence_checks_on_the_silence_scenarios_alone_and_together"
     }
   ],
   "proof_refs": []

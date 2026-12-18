@@ -13,9 +13,12 @@ h2{font-size:13px;margin:0 0 4px;color:#8aa0b4}
 pre{margin:0 0 12px;white-space:pre-wrap}
 button{font:inherit;background:#26323d;color:#d8e0e8;border:1px solid #3a4856;padding:3px 10px;cursor:pointer}
 .warn{color:#ff7a70}.caut{color:#ffc857}.adv{color:#7fd1ff}
+#silence{position:fixed;top:0;left:0;right:0;z-index:2147483647;margin:0;padding:6px 12px;background:#05080b;color:#ff5a4f;border-bottom:2px solid #ff5a4f;font:bold 16px/1.4 monospace;white-space:pre-wrap}
+#silence[hidden]{display:none}
 </style>
 </head>
 <body>
+<pre id="silence" role="alert" hidden></pre>
 <header>OpenATCA display of the local stream: the engine's frames, drawn with the reference display's rules. A demonstration of the round trip; not a controller workstation.</header>
 <main>
 <canvas id="scope" width="640" height="640"></canvas>
@@ -39,6 +42,52 @@ let socket = null, picked = null, last = null;
 const log = [];
 const note = (text) => { log.unshift(text); log.length = Math.min(log.length, 8); $("entries").textContent = log.join("\n"); };
 const send = (o) => { if (socket && socket.readyState === 1) socket.send(JSON.stringify(o)); };
+
+// BEGIN SILENCE RULE (PRESENTATION_FRAME.md section 8; the same rule as crates/oa-display-interface/src/silence.rs,
+// checked against docs/interface/vectors/silence.txt by ci/test_silence.mjs). Times are BigInt nanoseconds.
+const SILENCE_LIMIT_MAX_NS = 5000000000n;
+const SILENCE_WORDS = {
+  noframe: "NO PICTURE - NO FRAME RECEIVED - REPORT TO TECHNICIAN",
+  entry: "ENTRY NOT CONFIRMED - NO ANSWER FROM THE ENGINE - CHECK THE RESULT WHEN THE PICTURE RETURNS",
+};
+const silenceNew = () => ({ seen: false, sequence: 0n, arrived: 0n, limit: SILENCE_LIMIT_MAX_NS });
+// A frame can make the limit tighter than 5 s, never looser: a facility's longer frozen limit is about
+// track updates, and the frames come every second whatever the sensors do.
+const silenceLimit = (ns) => (ns !== null && ns > 0n && ns < SILENCE_LIMIT_MAX_NS ? ns : SILENCE_LIMIT_MAX_NS);
+// A frame that decoded arrives: true when it is new (its sequence is not the newest taken).
+function silenceTake(w, now, sequence, limit) {
+  if (w.seen && w.sequence === sequence) return false;
+  w.seen = true; w.sequence = sequence; w.arrived = now; w.limit = silenceLimit(limit);
+  return true;
+}
+function silenceOf(w, now) {
+  if (!w.seen) return { state: "noframe" };
+  const age = now > w.arrived ? now - w.arrived : 0n;
+  return age >= w.limit ? { state: "silent", age } : { state: "live" };
+}
+function silenceWords(age) {
+  const tenths = age / 100000000n;
+  return `PICTURE NOT UPDATING - NO FRAME FOR ${tenths / 10n}.${tenths % 10n} S - REPORT TO TECHNICIAN`;
+}
+// END SILENCE RULE
+
+const watch = silenceNew();
+let entriesUnanswered = 0;
+const clockNs = () => BigInt(Math.floor(performance.now() * 1e6));
+// The notice stands in a fixed element above every other layer of the page; the scope is not touched,
+// so the last picture stays under it, and a new frame is the only thing that takes it away.
+function silenceShow() {
+  const s = silenceOf(watch, clockNs());
+  const el = $("silence");
+  if (s.state === "live") { el.hidden = true; el.textContent = ""; return s; }
+  const rows = [s.state === "noframe" ? SILENCE_WORDS.noframe : silenceWords(s.age)];
+  if (entriesUnanswered > 0) rows.push(SILENCE_WORDS.entry);
+  el.textContent = rows.join("\n");
+  el.hidden = false;
+  return s;
+}
+setInterval(silenceShow, 100);
+silenceShow();
 
 function draw(f) {
   scope.clearRect(0, 0, 640, 640);
@@ -79,6 +128,11 @@ function connect() {
   socket.onmessage = (event) => {
     const m = JSON.parse(event.data);
     if (m.t === "frame") {
+      // The watch is told of a frame as it arrives, before it is drawn; a frame of the sequence the
+      // page already has is a repeat: it clears nothing and is not drawn again, the picture on the
+      // screen being that frame's, and the bridge is told so that its count of reports stays true.
+      if (!silenceTake(watch, clockNs(), BigInt(m.seq), BigInt(m.limit_ns))) { send({ t: "drawn", seq: m.seq }); return; }
+      entriesUnanswered = 0; silenceShow();
       last = m; draw(m); lists(m);
       $("frame").textContent = `sequence ${m.seq}, ${m.tracks.length} tracks, ${m.alerts.length} alerts\nreported items ${m.presented} of ${m.items} presented\nframes the engine dropped for this display: ${m.skipped}`;
       // The frame is on the screen when the draw above is done; the report goes back now.
@@ -99,8 +153,11 @@ function connect() {
   };
 }
 
-$("next").onclick = () => send({ t: "enter", kind: 1 });
-$("select").onclick = () => { if (picked !== null) send({ t: "enter", kind: 2, key: picked }); };
+// An entry made while the rule says silent (or before any frame) is shown as not confirmed; the page
+// never sends it again by itself.
+const entered = () => { if (silenceOf(watch, clockNs()).state !== "live") entriesUnanswered += 1; silenceShow(); };
+$("next").onclick = () => { send({ t: "enter", kind: 1 }); entered(); };
+$("select").onclick = () => { if (picked !== null) { send({ t: "enter", kind: 2, key: picked }); entered(); } };
 $("scope").onclick = (e) => {
   if (!last || !last.px) return;
   const r = e.target.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;

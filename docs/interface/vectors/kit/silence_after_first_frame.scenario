@@ -1,0 +1,10 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: silence_after_first_frame
+exercises: the engine stops right after the first frame the display has had: quiet at 4,999 ms, then the notice with its age from 5 s, and the next frame clears it
+frame: silence_after_first_frame_1.hex
+wait: 4999ms
+wait: 1ms
+wait: 250ms
+wait: 5000ms
+frame: silence_after_first_frame_2.hex
+wait: 250ms

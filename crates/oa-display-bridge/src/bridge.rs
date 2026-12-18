@@ -303,9 +303,10 @@ fn make_entry(shared: &Shared, text: &str) -> io::Result<()> {
 fn frame_json(drawn: &Drawn, skipped: u32, waiting: &VecDeque<Pending>) -> String {
     let f = &drawn.frame;
     let mut out = format!(
-        "{{\"t\":\"frame\",\"seq\":{},\"engine_ns\":{},\"skipped\":{skipped},\"waiting\":{},\"tracks\":[",
+        "{{\"t\":\"frame\",\"seq\":{},\"engine_ns\":{},\"limit_ns\":\"{}\",\"skipped\":{skipped},\"waiting\":{},\"tracks\":[",
         f.header.sequence,
         f.header.engine_time_ns,
+        f.facts.map_or(0, |facts| facts.frozen_limit_ns),
         waiting.len()
     );
     for (i, t) in f.tracks.iter().enumerate() {

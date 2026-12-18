@@ -1,0 +1,15 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: silence_frame_limit
+exercises: the limit is the last frame's own, never over 5 s: a frame that gives 2 s is silent from 2 s (quiet at 1,999 ms), the next, which gives the engine's 5 s, is quiet at 4,999 ms, and one that gives 60 s is silent from 5 s all the same
+frame: silence_frame_limit_1.hex
+wait: 1999ms
+wait: 1ms
+wait: 250ms
+frame: silence_frame_limit_2.hex
+wait: 4999ms
+wait: 1ms
+wait: 250ms
+frame: silence_frame_limit_3.hex
+wait: 4999ms
+wait: 1ms
+wait: 250ms

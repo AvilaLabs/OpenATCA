@@ -1133,6 +1133,109 @@ fn os_faults(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The limit the engine gives (`DEFAULT_FROZEN_LIMIT_NS`) in the frames of the scene, and the one
+/// a frame of the silence scenarios gives in place of it.
+const FRAME_LIMIT_MS: i64 = 2_000;
+
+/// A limit the engine could give (a facility may set the frozen limit above 5 s for slow sensors)
+/// that the silence rule holds to 5 s.
+const FRAME_LIMIT_LONG_MS: i64 = 60_000;
+
+/// A frame of the scene with its own silence limit, `limit_ms`.
+fn with_limit(b: &mut Builder, second: usize, limit_ms: i64) -> Result<Vec<u8>, String> {
+    let mut frame = b.base(second)?;
+    let facts = frame.facts.get_or_insert_with(Default::default);
+    facts.frozen_limit_ns = limit_ms * 1_000_000;
+    encode(&frame)
+}
+
+/// The bytes of a frame that does not decode: its last byte changed, so the digest is wrong.
+fn damaged(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    if let Some(last) = out.last_mut() {
+        *last ^= 0xFF;
+    }
+    out
+}
+
+fn silence_stated(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "silence_stated",
+        "the frames stop for longer than the engine's 5 s limit and then come again: the display is quiet at 4,999 ms, says the picture is not updating from 5 s with the age (asked 250 ms after the limit and again 2 s on), is not cleared by the same frame again or by a frame that does not decode, shows an entry made meanwhile as not confirmed, and is cleared by the next new frame",
+    );
+    let first = encode(&b.base(0)?)?;
+    w.frame(&first, "");
+    for ms in [4_999, 1, 250, 2_000] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    // The same frame again, and a frame that is damaged: neither is a new frame.
+    w.frame(&first, "");
+    w.line("wait: 0ms");
+    w.frame(&damaged(&encode(&b.base(1)?)?), "");
+    w.line("wait: 0ms");
+    w.line(&format!(
+        "enter: seq=11 kind={} position=1 principal=ALICE args=",
+        dif::request_kind::NEXT
+    ));
+    w.line("wait: 0ms");
+    // The next new frame, with the quiet of the 250 ms after it and then of its whole limit.
+    w.frame(&encode(&b.base(2)?)?, "");
+    for ms in [250, 4_749] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    Ok(w.finish())
+}
+
+fn silence_short_gap(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "silence_short_gap",
+        "gaps shorter than the limit, 4,999 ms of the engine's 5 s and 1,999 ms of a frame's own 2 s, between frames: the display says nothing",
+    );
+    w.frame(&encode(&b.base(0)?)?, "");
+    w.line("wait: 4999ms");
+    w.frame(&encode(&b.base(1)?)?, "");
+    w.line("wait: 4999ms");
+    w.frame(&with_limit(b, 2, FRAME_LIMIT_MS)?, "");
+    w.line("wait: 1999ms");
+    w.frame(&encode(&b.base(3)?)?, "");
+    w.line("wait: 4999ms");
+    Ok(w.finish())
+}
+
+fn silence_after_first_frame(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "silence_after_first_frame",
+        "the engine stops right after the first frame the display has had: quiet at 4,999 ms, then the notice with its age from 5 s, and the next frame clears it",
+    );
+    w.frame(&encode(&b.base(0)?)?, "");
+    for ms in [4_999, 1, 250, 5_000] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    w.frame(&encode(&b.base(1)?)?, "");
+    w.line("wait: 250ms");
+    Ok(w.finish())
+}
+
+fn silence_frame_limit(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "silence_frame_limit",
+        "the limit is the last frame's own, never over 5 s: a frame that gives 2 s is silent from 2 s (quiet at 1,999 ms), the next, which gives the engine's 5 s, is quiet at 4,999 ms, and one that gives 60 s is silent from 5 s all the same",
+    );
+    w.frame(&with_limit(b, 0, FRAME_LIMIT_MS)?, "");
+    for ms in [1_999, 1, 250] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    w.frame(&encode(&b.base(1)?)?, "");
+    for ms in [4_999, 1, 250] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    w.frame(&with_limit(b, 2, FRAME_LIMIT_LONG_MS)?, "");
+    for ms in [4_999, 1, 250] {
+        w.line(&format!("wait: {ms}ms"));
+    }
+    Ok(w.finish())
+}
+
 /// Every file of the scenarios directory, recorded from the session.
 pub fn record() -> Result<Files, String> {
     let scene = scene()?;
@@ -1166,6 +1269,10 @@ pub fn record() -> Result<Files, String> {
         aural_emergency_acknowledged,
         // After every scenario recorded before it, so those keep their frame numbers.
         os_faults,
+        silence_stated,
+        silence_short_gap,
+        silence_after_first_frame,
+        silence_frame_limit,
     ] {
         files.extend(make(&mut builder)?);
     }

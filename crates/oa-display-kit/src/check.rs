@@ -2,12 +2,16 @@
 //! A check is "not checkable" when the display's reply does not carry what the check needs; the
 //! reason says what is missing, so a gap in the interface is named and not passed over.
 
-use crate::play::{FrameRun, Recording};
+use crate::play::{FrameRun, Recording, SilenceRun};
 use oa_display_interface as dif;
 
 /// The response limit: the frame is visible within this long of being handed over, at the 95th
 /// percentile (`docs/design/DISPLAY_INTERFACE.md`, the w2-50 limit).
 pub const VISIBLE_LIMIT_NS: u64 = 250_000_000;
+
+/// How far the age a display states for the last frame may be from the age by the rule: a second,
+/// since a display writes it to a tenth or to whole seconds.
+pub const SILENCE_AGE_TOLERANCE_NS: u64 = 1_000_000_000;
 
 /// Most example lines a verdict keeps, so a display that fails everywhere is still readable.
 const NOTES_MAX: usize = 8;
@@ -887,6 +891,128 @@ fn aural_presented(recording: &Recording) -> Verdict {
     )
 }
 
+/// The questions of the silence the rule answers for certain: not within the screen's catching-up
+/// time of a change of state, and not before any frame.
+fn certain(recording: &Recording) -> impl Iterator<Item = &SilenceRun> {
+    recording.silence.iter().filter(|q| !q.settling)
+}
+
+fn silence_note(q: &SilenceRun, text: &str) -> String {
+    format!("{} at {} ms: {text}", q.scenario, q.at_ns / 1_000_000)
+}
+
+fn silence_stated(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "silence_stated",
+        "once no new frame has come for the limit, the display states that the picture is not updating, with the age of the last frame, and keeps the picture",
+    );
+    let mut asked = 0usize;
+    for q in certain(recording) {
+        let dif::Silence::Silent { age_ns } = q.expected else {
+            continue;
+        };
+        asked += 1;
+        match q.shown {
+            None => b.fail_plain(silence_note(
+                q,
+                "the display states nothing about the silence",
+            )),
+            Some(s) if !s.shown => b.fail_plain(silence_note(
+                q,
+                &format!("no frame for {age_ns} ns and the display does not say so"),
+            )),
+            Some(s) if s.age_ns.abs_diff(age_ns) > SILENCE_AGE_TOLERANCE_NS => {
+                b.fail_plain(silence_note(
+                    q,
+                    &format!(
+                        "the display states an age of {} ns, the rule gives {age_ns} ns",
+                        s.age_ns
+                    ),
+                ));
+            }
+            Some(s) if !s.picture_kept => {
+                b.fail_plain(silence_note(q, "the display blanked the last picture"));
+            }
+            Some(_) => {}
+        }
+    }
+    if asked == 0 {
+        return b.not_checkable("no scenario stops the frames for longer than the limit".into());
+    }
+    b.verdict(
+        format!("{asked} questions during silence, each answered with the notice, an age within a second and the picture kept"),
+        "questions during silence the display did not answer with the notice, the age and the picture kept",
+    )
+}
+
+fn silence_quiet(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "silence_quiet",
+        "while frames arrive within the limit, and once a new frame has come, the display states no silence",
+    );
+    let mut asked = 0usize;
+    for q in certain(recording) {
+        if q.expected != dif::Silence::Live {
+            continue;
+        }
+        asked += 1;
+        match q.shown {
+            None => b.fail_plain(silence_note(
+                q,
+                "the display states nothing about the silence",
+            )),
+            Some(s) if s.shown => {
+                b.fail_plain(silence_note(
+                    q,
+                    "the display states a silence the rule does not give",
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if asked == 0 {
+        return b.not_checkable(
+            "no scenario asks the display while its frames are within the limit".into(),
+        );
+    }
+    b.verdict(
+        format!("{asked} questions while the picture was live, none answered with a notice"),
+        "questions while the picture was live that the display answered with a notice or not at all",
+    )
+}
+
+fn silence_entries(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "silence_entries",
+        "an entry made during silence is shown as not confirmed, never as recording or accepted, and the notice for it ends with the silence",
+    );
+    let mut made = 0usize;
+    for q in certain(recording) {
+        let Some(s) = q.shown else { continue };
+        let silent = matches!(q.expected, dif::Silence::Silent { .. });
+        let expected = if silent { q.entries_made } else { 0 };
+        made = made.max(usize::try_from(expected).unwrap_or(0));
+        if s.entries_unanswered != expected {
+            b.fail_plain(silence_note(
+                q,
+                &format!(
+                    "the display shows {} entries as not confirmed, the kit made {expected}",
+                    s.entries_unanswered
+                ),
+            ));
+        }
+    }
+    if made == 0 {
+        return b.not_checkable(
+            "no scenario makes an entry during silence at a display that can be driven".into(),
+        );
+    }
+    b.verdict(
+        format!("up to {made} entries made during one silence, each shown as not confirmed, none left after it"),
+        "questions where the display's count of entries not confirmed is not the entries made",
+    )
+}
+
 /// Every check, in the order the output prints them.
 pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
     vec![
@@ -906,5 +1032,8 @@ pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
         aural_stop_follows_acknowledgement(recording),
         aural_none_for_diverging(recording),
         aural_presented(recording),
+        silence_stated(recording),
+        silence_quiet(recording),
+        silence_entries(recording),
     ]
 }

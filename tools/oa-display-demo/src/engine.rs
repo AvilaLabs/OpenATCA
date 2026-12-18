@@ -122,7 +122,10 @@ impl Engine {
                 }
                 // A frame refused whole has no report: the engine counts it missed, as it counts
                 // a display that is gone.
-                IncomingKind::Refused | IncomingKind::Connected | IncomingKind::Disconnected => {}
+                IncomingKind::Refused
+                | IncomingKind::Silence
+                | IncomingKind::Connected
+                | IncomingKind::Disconnected => {}
             }
         }
         taken

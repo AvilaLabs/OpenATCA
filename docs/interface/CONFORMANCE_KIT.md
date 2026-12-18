@@ -1,6 +1,6 @@
 # The conformance kit
 
-Version 1.0. This is for someone building a display of their own for the OpenATCA engine. The kit is
+Version 1.1 (1.1 adds the silence rule: section 1 `at` and `silence`, the four silence scenarios and three checks; a scenario and a check of 1.0 are unchanged). This is for someone building a display of their own for the OpenATCA engine. The kit is
 a program and a set of recorded scenarios. It plays the engine's side: it hands your display the
 frames of the scenarios, reads the reports and entry requests your display gives back, and tells you
 which of the interface's rules the display kept.
@@ -27,6 +27,19 @@ pub trait DisplayUnderTest {
     /// The controller makes `entry` at the display: build the request and give its bytes back.
     /// The default says the display cannot be driven in process.
     fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> { None }
+
+    /// The display's monotonic clock reads `mono_ns` from now on (nanoseconds from any origin).
+    fn at(&mut self, mono_ns: u64) {}
+
+    /// What the display shows of the silence rule at that clock; `None` states nothing.
+    fn silence(&mut self) -> Option<SilenceShown> { None }
+}
+
+pub struct SilenceShown {
+    pub shown: bool,                // the screen says the picture is not being updated
+    pub age_ns: u64,                // the age of the last frame as it says it
+    pub picture_kept: bool,         // the last picture is still drawn
+    pub entries_unanswered: u32,    // entries made meanwhile that it shows as not confirmed
 }
 
 pub struct Reply {
@@ -47,6 +60,15 @@ from what you placed, never from the frame (`PRESENTATION_REPORT.md`, section 7)
 `EntryRequest`; you build the bytes the way your display does for a controller (a menu, a trackball, a
 typed line) and give them back. A display that cannot be driven in process returns `None`; the kit
 then reads the requests in your replies and says what it could not check.
+
+`at` and `silence` are for the rule of `PRESENTATION_FRAME.md` section 8, which a display keeps by its own clock when no
+frame arrives. A report answers a frame, so none exists while frames are not arriving, and the report cannot carry what
+the display shows then; the trait does, which leaves every report, vector and byte of the interface as it was
+(`PRESENTATION_REPORT.md`, section 9). The kit moves a clock of its own only by a `wait` step of a scenario, calls `at`
+before every frame, entry and question, and then calls `silence`, so no scenario waits in real time. A display that reads its
+clock through one function it can be given a time for is tested as it runs; the defaults state nothing, and a display that
+states nothing fails the silence checks where the rule asks it (it is not a pass). Over the stream (`STREAM.md`) the kit's
+`StreamDisplay` sends the clock and the question as messages of kinds 7 and 8 and reads the answer, kind 9.
 
 The trait is in process on purpose. A display that runs elsewhere is reached by a second
 implementation of the same trait that writes the frame to a stream and reads the reply from it (the
@@ -107,7 +129,16 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `aural_emergency_adsb` | emergency alerts the ADS-B status states: a status alone (7700), both sources agreeing, a code (7600) under a status of a higher emergency (7500, which stands), the end of a status that closes one alert and starts the other, and a status that goes on after the aircraft stops squawking |
 | `aural_emergency_codes` | emergency codes 7700, 7600 and 7400 sound from the frame they are squawked, with no grade; the 7700 aircraft changes to 7500 (the 7700 sound stops, alert closed, and the 7500 sound starts); the 7600 aircraft leaves its code (its sound stops, alert closed) |
 | `os_faults` | the faults of the host the engine runs on, as the session publishes them after the input log gives it the notices: the engine restarted and the picture was absent (kind 24, subject 0), the host clock stepped forward (subject 1) and back, the frames late (subject 2) and cleared, and every notice lapsed |
+| `silence_stated` | the frames stop for 5 s and more and come again: quiet at 4,999 ms; the notice with its age 250 ms after the limit and 2 s on; not cleared by the same frame again nor by a frame that does not decode; an entry made meanwhile is shown as not confirmed; cleared by the next new frame |
+| `silence_short_gap` | gaps shorter than the limit, 4,999 ms of 5 s and 1,999 ms of a frame's own 2 s, between frames: quiet throughout |
+| `silence_after_first_frame` | the engine stops right after the first frame: quiet at 4,999 ms, the notice from the limit, cleared by the next frame |
+| `silence_frame_limit` | the limit is the last frame's own, never over 5 s: a frame that gives 2 s is silent from 2 s, the next, which gives 5 s, from 5 s, and one that gives 60 s from 5 s all the same |
 | `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
+
+The silence scenarios have steps no other has: `wait: N ms`, which lets the kit's clock run on by N milliseconds with no frame and
+then asks the display what it shows (`wait: 0ms` only asks). A frame, an entry and the question are at the clock's reading; a
+`wait` is the only thing that moves it, so the scenarios are quick and the same for every display. They use frames of the
+scene as the other scenarios do, and the frames that give the 2 s and the 60 s limits are scene frames with that limit in their picture facts.
 
 In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes
 that request's `display_seq` into the entry results of the frames that follow, so your display sees
@@ -141,6 +172,9 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | `aural_stop_follows_ack` | a sound stops once, with its reason, in the first frame the alert is acknowledged, closed or diverging; none sounds for an acknowledged alert, and none stops that did not sound the frame before | pass |
 | `aural_none_for_diverging` | no sound is stated for a pair that is diverging | pass |
 | `aural_presented` | the report says each sounding event was shown | pass |
+| `silence_stated` | once no new frame has come for the limit, the display states that the picture is not updating, with the age of the last frame (within a second of the rule's), and keeps the last picture | pass |
+| `silence_quiet` | while frames come within the limit, and once a new frame has come, the display states no silence | pass |
+| `silence_entries` | an entry made during silence is shown as not confirmed, and the count ends with the silence | pass |
 
 **List order.** A report of minor 1 states the rows of the lists the display shows (the conflict list,
 which holds the conflict pairs and then the mode C intruder pairs, and the terrain list), in the
@@ -167,6 +201,17 @@ sight under 0.01 m/s) is left out of every aural check. A display plays nothing 
 the display's own account (`PRESENTATION_REPORT.md`, section 2.4): each sounding event must be reported shown, and an
 entry for a place that holds no sounding event is a failure. A run whose frames carry no event is not checkable for the
 first three; a display whose reports are of minor 2 or less is not checkable for the fourth, and the check says so.
+
+**The silence.** `PRESENTATION_FRAME.md` section 8 has the display notice, by its own clock, that no new frame has come for the
+limit (the last frame's `frozen_limit_ns` when it is positive and under 5 s, otherwise 5 s), state that the picture is not being updated with the
+age, keep the picture, and show an entry made meanwhile as not confirmed. The kit works the rule out for each question from
+the frames it handed over (`silence_of` of the interface crate, on the frames it decodes: a repeat and a frame that does not
+decode are not new) and compares it with what the display says it shows. Within 250 ms after the state turns silent, or after a
+new frame turns it live, the screen may still be catching up, and the kit does not ask for either answer; it asks for the
+notice from 250 ms after the limit and for none before the limit, and for none from 250 ms after a new frame. A display
+that states nothing fails the questions that need an answer; a run in which no scenario asks (`--only quiet`) makes all
+three not checkable. Whether the notice is in a place no other layer covers cannot be seen by the kit, as it cannot see pixels:
+that is checked at the screen, with a camera.
 
 **The time.** The kit reads its own clock before it calls `present` and after, so the time is of the
 whole call, and it compares the time the report states (`visible_ns` against the frame's
@@ -200,5 +245,11 @@ say INTERFACE VERSION NOT SUPPORTED; the kit compares them with case and punctua
   (`report_items_mismatch`) and raises the status REQUIRED NOT PRESENTED or DISPLAY NOT PRESENTING.
 - `FAIL: visible_time`: the report says, or the kit's clock measured, a frame visible more than 250 ms
   after it was handed over, at the 95th percentile. Time the draw, not the report.
+- `FAIL: silence_stated`: the display did not say that the picture is not updating when the rule says it must, said it with an age more
+  than a second from the rule's, or blanked the picture. Read `PRESENTATION_FRAME.md` section 8: the limit is the last new frame's own and never over 5 s, a
+  repeat or an undecodable frame does not clear it, and the display's clock is its own monotonic clock, not the frame's time.
+- `FAIL: silence_quiet`: the display said the picture is not updating while frames came within the limit, or kept saying it after a
+  new frame.
+- `FAIL: silence_entries`: the display did not show an entry made during silence as not confirmed, or kept the notice of it afterwards.
 - A display that passes has told the kit the truth about every frame in the scenarios. That is the
   most the kit can learn.

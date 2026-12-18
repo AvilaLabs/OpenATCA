@@ -240,7 +240,8 @@ the feed status (kind 8) of that feed, never beside it. A flight feed that is sl
 is a kind 8 status as before. Every other feed's loss stays kind 8, with `subject` its place in the feed list (0 track, 1
 flight, 2 route, 3 weather, 4 adaptation, 5 and up the notices of the radar fusion) and the feed's name in the text.
 A frozen status means the picture is not being updated: a display
-must show it however its other layers look. Kind 23 is written only by the backup's adapter (`tools/oa-dis-adapter`), while the dissimilar backup is the source of the picture because the main system is lost (LS-005): subject 0 is the loss and tells the controller to report to the technician (message 645), subject 1 says the backup's picture holds tracks and conflict alert only (646), and subject 2 that its alert work was incomplete in the cycle (647). The adapter marks everything the backup cannot give as not provided (section 7).
+must show it however its other layers look. It is the engine's statement, and the engine states it in a frame: when the engine
+publishes no frame, no status comes, and the display's own rule of section 8 applies. Kind 23 is written only by the backup's adapter (`tools/oa-dis-adapter`), while the dissimilar backup is the source of the picture because the main system is lost (LS-005): subject 0 is the loss and tells the controller to report to the technician (message 645), subject 1 says the backup's picture holds tracks and conflict alert only (646), and subject 2 that its alert work was incomplete in the cycle (647). The adapter marks everything the backup cannot give as not provided (section 7).
 Kind 24 is written by the engine only while a condition of the host it runs on stands, so a frame from a host with none is the bytes it always was (`docs/design/OS_FAULTS.md`): subject 0 says the engine was restarted and the picture was absent for the time in the text (message 700), subject 1 that the host clock stepped forward or back by the amount in the text, so the wall times of the log are not reliable from then (701), and subject 2 that the engine's frames are late against their deadline, by the amount in the text (702). Each text tells the controller to report to the technician.
 
 ### 3.5 List row (section 5), 32 bytes plus text
@@ -425,8 +426,8 @@ use airspace alert texts, and the engine's own list lines (holds, sectors, speci
   a count that cannot fit its body, a record running past its section, a record shorter than its
   fields, trailing bytes in a section, bad text, or a value outside its range (key_kind above 1,
   altitude_kind above 1, grade above 3, a route's point_count over its total_points).
-- A refused frame is never drawn. A display that has no valid frame within its own time limit
-  shows its own "no picture" state.
+- A refused frame is never drawn. A refused frame is not a new frame (section 8), and a display that has taken no valid frame, or none
+  for the silence limit, says so as section 8 states.
 
 ## 6. Test vectors
 
@@ -441,6 +442,7 @@ use airspace alert texts, and the engine's own list lines (holds, sectors, speci
 | `unknown_optional_section` | a section with an unknown tag and flags 0: skip it |
 | `unknown_required_section` | an unknown tag with bit 0 set: refuse as version not supported |
 | `aural_events` | minor 2, eleven sections, and five events: a conflict alert starting, a terrain warning raised, a Mode C intruder continuing, and two stops (acknowledged, diverging) |
+| `silence.txt` | not a frame: arrivals and clock readings, and the state of the silence rule (section 8) after each |
 
 ## 7. Not yet provided
 
@@ -459,3 +461,58 @@ These are marked in the frame as not provided; none is sent as a default.
 - A start the engine does not keep is the first update that published the alert (section 3.3).
 - From the backup's adapter (kind 23): the vertical rate, source, radius, callsign and beacon code of a track, and the grade (0) and margin of a conflict alert; every list is one row of state 0xFF, and no flight, route or entry is sent.
   The quarantine reason bits of `other` are the engine's own reason bits of the item.
+
+## 8. When no frame arrives
+
+The engine states a frozen picture (kind 1) in a frame, and a frame needs the engine to publish it. When the engine stops (a
+step that hangs, a killed process, a dead link or bridge) no frame comes and so no status comes, and a display that goes on
+drawing the last frame shows the controller an old picture that looks live. The display must notice the silence itself, by
+its own clock, and say so. Each rule below is one the display keeps; none depends on the engine.
+
+**The clock.** The display notes the time each new frame arrives by its own monotonic clock, in nanoseconds from any origin
+that does not go back. It reads neither `engine_time_ns` nor the wall clock for this: the first is the engine's, which has
+stopped, and the second can be stepped.
+
+**A new frame** is one that decoded and whose `sequence` differs from the sequence of the newest frame taken. A frame with the
+same sequence is a repeat, and a frame that arrives but cannot be decoded (section 5) is refused: neither is new, neither
+clears a silence, and a repeat plays no sound. A lower sequence is new, because an engine that restarted numbers its frames
+again.
+
+**The limit** is the `frozen_limit_ns` of the picture facts (3.11) of the newest new frame when it is more than 0 and under 5 s,
+and 5 s otherwise (a frame with no picture facts, a limit that is not positive, or a limit of 5 s or more). A frame can make
+the limit tighter and never looser, because `frozen_limit_ns` is about track updates and a facility may set it above 5 s for
+slow sensors, while the engine publishes a frame every second whatever the sensors do, so a long or corrupt value must not
+switch the rule off. A display that has stopped hearing therefore says so 5 s after its last new frame at the latest.
+
+**Silent** is the state from the instant the age of the newest new frame (the clock's reading less its arrival) reaches the
+limit, and live is the state one nanosecond before. With no frame taken at all there is no picture to mistake for a live one,
+and the display says so in its own words (message 741).
+
+**What the display states.** Within 250 ms of the state turning silent (the response limit of the report), the screen states
+that the picture is not being updated, the age of the last frame, and what the controller does:
+
+> `PICTURE NOT UPDATING - NO FRAME FOR 7.9 S - REPORT TO TECHNICIAN` (message 740; the age in seconds to a tenth, rounded down)
+
+It stands in a place and form no other layer can cover: drawn after and above every other layer (the banner, the alert
+markers, the lists and the controller's own tools), opaque, in the alert colour, at no smaller size than the banner's
+(FAA-HF-STD-010A 5.6.3.2), not left out for want of room and not dismissed by the controller. It ends with the first new
+frame, at once and within the same 250 ms, and the age then starts again.
+
+**While it stands.** The display keeps the last picture on the screen, because the last known positions are still useful, and it
+does not blank it. It does not move, extrapolate or re-age anything as if it were live: positions, vectors, trails, data
+ages and countdowns are those of the last frame, as they were drawn, and nothing counts on by the display's own clock. It
+starts no sound from a frame that is no longer current, and none from a repeat. It may stop a sound the last frame started.
+
+**An entry made during silence.** The engine answers an entry in the entry results of the next frame, on the channel and with
+the `display_seq` the request carried (3.6, `ENTRY_REQUEST.md`), and does not repeat an answer. So while no frame comes, no answer
+can come, and a display that showed the entry as recording or accepted would show a state nobody has given. The display
+shows an entry made while the notice stands, or before any frame, as not confirmed (message 742), in the notice, and never
+as recording, accepted or refused. It may send the request, because the link may be up and the engine slow, and it does not
+send it again by itself: the entry is audited, and a second send is a second entry. If the engine takes the entry, its
+answer comes in the first frame that follows, matched by `display_seq`, and the display shows that state then; the text
+tells the controller to check it.
+
+**The kit.** `CONFORMANCE_KIT.md` has the display state what it shows at clock readings the kit chooses, and checks the
+rules above (`silence_stated`, `silence_quiet`, `silence_entries`). The rule as a function is `oa_display_interface::silence_of`,
+`silence_take` and `silence_words`, which read no clock; `vectors/silence.txt` holds the sequences of arrivals and clock readings
+with the states they must give, for a display that writes the rule itself.

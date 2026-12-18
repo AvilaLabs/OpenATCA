@@ -256,6 +256,10 @@ jobs:
           target/release/oa-display-kit-record --check
           target/release/oa-display-kit-reference
           target/release/oa-display-stream-check
+          node --test crates/oa-display-bridge/ci/test_silence.mjs
+          # The page in a real browser: a frame drawn, reported and answered; then its engine stopped and killed.
+          node crates/oa-display-bridge/ci/test_page.mjs target/release/oa-display-demo
+          node crates/oa-display-bridge/ci/test_page_silence.mjs target/release/oa-display-demo
       - name: Actual WASM engine startup and native frame parity
         run: |
           rustup target add wasm32-unknown-unknown --toolchain 1.89.0

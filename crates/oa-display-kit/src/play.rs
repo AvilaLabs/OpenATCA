@@ -2,7 +2,7 @@
 //! and each reply is kept with what was sent. Nothing is judged here; [`crate::evaluate`] does it.
 
 use crate::scenario::{Scenario, Step};
-use crate::{DisplayUnderTest, Reply};
+use crate::{DisplayUnderTest, Reply, SilenceShown};
 use oa_display_interface as dif;
 use std::time::Instant;
 
@@ -35,12 +35,44 @@ pub struct EntryRun {
     pub sent: Option<Vec<u8>>,
 }
 
+/// One question about the silence: what the rule says the display must show at the kit's clock,
+/// and what the display said it shows.
+#[derive(Clone, Debug)]
+pub struct SilenceRun {
+    pub scenario: String,
+    /// The kit's clock at the question, nanoseconds from the start of the run.
+    pub at_ns: u64,
+    /// What the rule (`oa_display_interface::silence_of`) gives, from the frames the kit handed
+    /// over that the interface decodes.
+    pub expected: dif::Silence,
+    /// The state has just changed, so the screen may still be catching up: within
+    /// [`dif::SILENCE_SHOW_WITHIN_NS`] of the limit being reached or of a new frame.
+    pub settling: bool,
+    /// Entries the display was driven to make while the silence stood.
+    pub entries_made: u32,
+    /// The display's answer; `None` when it states nothing.
+    pub shown: Option<SilenceShown>,
+}
+
 /// Everything the kit handed over and everything that came back.
 #[derive(Clone, Debug, Default)]
 pub struct Recording {
     pub scenarios: usize,
     pub frames: Vec<FrameRun>,
     pub entries: Vec<EntryRun>,
+    pub silence: Vec<SilenceRun>,
+}
+
+/// Whether the screen may still be catching up with the state of the rule at `now`.
+fn settling(watch: &dif::SilenceWatch, now: u64) -> bool {
+    let age = now.saturating_sub(watch.arrived_ns);
+    match dif::silence_of(watch, now) {
+        dif::Silence::NoFrame => true,
+        dif::Silence::Live => age < dif::SILENCE_SHOW_WITHIN_NS,
+        dif::Silence::Silent { .. } => {
+            age < watch.limit_ns.saturating_add(dif::SILENCE_SHOW_WITHIN_NS)
+        }
+    }
 }
 
 /// The frame `bytes` with the entry results of the console channel answering the request numbered
@@ -67,14 +99,39 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
         scenarios: scenarios.len(),
         ..Recording::default()
     };
+    // The kit's clock, which only a wait moves, and which a scenario carries on from the one before.
+    let mut now = 0u64;
     for scenario in scenarios {
         // The number the display's last request carried in this scenario, which the frames that
         // answer it echo.
         let mut last_seq: Option<u64> = None;
+        // What the silence rule holds of the frames this scenario has handed over, and the entries
+        // the display was driven to make since the last new one.
+        let mut watch = dif::SilenceWatch::default();
+        let mut silent_entries = 0u32;
         for step in &scenario.steps {
             match step {
+                Step::Wait(ns) => {
+                    now = now.saturating_add(*ns);
+                    display.at(now);
+                    recording.silence.push(SilenceRun {
+                        scenario: scenario.name.clone(),
+                        at_ns: now,
+                        expected: dif::silence_of(&watch, now),
+                        settling: settling(&watch, now),
+                        entries_made: silent_entries,
+                        shown: display.silence(),
+                    });
+                }
                 Step::Enter(entered) => {
+                    display.at(now);
                     let sent = display.enter(entered);
+                    if sent.is_some()
+                        && matches!(dif::silence_of(&watch, now), dif::Silence::Silent { .. })
+                        && !settling(&watch, now)
+                    {
+                        silent_entries += 1;
+                    }
                     let seq = sent
                         .as_deref()
                         .and_then(|b| dif::decode_request(b).ok())
@@ -100,6 +157,12 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
                         Ok((frame, info)) => (Some(frame), Some(info.digest)),
                         Err(_) => (None, None),
                     };
+                    if let Some(frame) = &frame {
+                        if dif::silence_take_frame(&mut watch, now, frame) {
+                            silent_entries = 0;
+                        }
+                    }
+                    display.at(now);
                     let start = Instant::now();
                     let reply = display.present(&sent);
                     let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);

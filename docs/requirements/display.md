@@ -2715,3 +2715,37 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   reference display with no required item unshown, and ends as its own text says. The kit gains the `os_faults`
   scenario, recorded from the session; the frame numbers of the other scenarios are unchanged.
   - **Tests.** `tools/oa-display-kit-reference/tests/os_faults.rs`, `tests/reference.rs`.
+
+- **OA-DIF-046** A display notices by its own monotonic clock that no new frame has come, and does not wait for the
+  engine to say so. The rule is `silence_take` and `silence_of` (`crates/oa-display-interface/src/silence.rs`; time in,
+  no clock read inside): a frame is new when it decoded and its sequence is not that of the newest taken (a lower
+  sequence is new, the engine having restarted; a repeat and a frame that does not decode are not); the picture is silent
+  once the age of the last new frame, from its arrival, reaches the limit, which is that frame's `frozen_limit_ns` when it
+  is above zero and under `SILENCE_LIMIT_MAX_NS` (5 s) and 5 s otherwise, so a frame makes the limit tighter and never
+  looser (the engine publishes every second whatever its sensors do); a display that has taken no frame has no picture. The notice
+  states the age to a tenth of a second, rounded down, with messages 740 and 741 (`REPORT TO TECHNICIAN`), and the first new
+  frame ends it. The rule does not overflow, panic or read a clock, at any time or sequence.
+  - **Tests.** `crates/oa-display-interface/tests/silence.rs` (the boundary one nanosecond either side of the limit, the
+    limit of the last frame, repeats, restarts, an independent model over random arrivals and polls, and
+    `docs/interface/vectors/silence.txt`).
+- **OA-DIF-047** While no new frame comes a display states it in a place no other layer can cover, and does not hide
+  what it last showed. The reference display draws the notice as a list of its own, opaque, on the layers above the
+  scope's, over the scope's list and not into it, and wraps a row that is too wide at its dashes; it moves, extrapolates
+  and re-ages nothing, starts no sound from the old frame and does not blank the picture. A controller's entry made
+  while the picture is silent, or before any frame, is sent as any entry is, never sent again by the display on its own,
+  and shown as not confirmed (message 742), never as recording or accepted: the engine answers an entry in the entry
+  results of a frame, so none can come while the engine is silent. The bridge page keeps the same rule in script, on the
+  browser's own clock, in an element fixed above every other layer, so that a dead bridge is also caught, and runs the
+  vectors of the interface crate in a test.
+  - **Tests.** `crates/oa-reference-display/tests/silence.rs`, `tools/oa-display-kit-reference/tests/silence.rs`,
+    `crates/oa-display-bridge/ci/test_silence.mjs`.
+- **OA-DIF-048** The conformance kit checks the silence, in addition to what it checked, and no existing scenario, frame,
+  report or check changes: the scenario step `wait` moves the clock the kit gives the display (`DisplayUnderTest::at`),
+  and `DisplayUnderTest::silence` is the display's statement of what it shows then. `silence_stated` fails when a display
+  that is silent does not say so within 250 ms of the limit, says it without an age within a second, blanks the picture, or
+  keeps the notice for a repeated frame or one that does not decode or past the first new frame; `silence_quiet` fails when
+  one says it before the limit; `silence_entries` fails when an entry made in the silence is not shown as not confirmed or
+  the display keeps saying so after the silence. A display that does not state its silence at a question the rule asks
+  fails; a run with no wait is not checkable. The stream carries the clock and the question as kit message kinds.
+  - **Tests.** `crates/oa-display-kit/tests/silence.rs`, `crates/oa-display-kit/tests/scenarios.rs`,
+    `crates/oa-display-stream/tests/stream.rs`, `tools/oa-display-kit-reference/tests/silence.rs`.

@@ -29,6 +29,11 @@ kind it does not know, in that order and before it reads the message; the stream
 | 4 | Report | display | an encoded presentation report |
 | 5 | Refused | display | the words shown for a frame refused whole (no report is made for it) |
 | 6 | Drive | engine | an encoded entry request the display is to make (the kit's `enter`) |
+| 7 | Clock | engine | the display's monotonic clock reads this from now on: `u64` nanoseconds (the kit's `at`) |
+| 8 | Ask | engine | what does the display show of the silence rule at its clock? No payload (the kit's `silence`) |
+| 9 | Silence | display | the answer to Ask: one byte 0 when the display states nothing, otherwise 1, `shown` and `picture_kept` a byte each, the age as `u64` and the count of entries not confirmed as `u32`, 15 bytes |
+
+Kinds 7 to 9 are the conformance kit's, for the rule of `PRESENTATION_FRAME.md` section 8: the engine side of a stream that is not the kit sends none, so an engine and a display that do not run the kit are unchanged. A Clock is queued in order with the frames, so a display reads the time before the frame it stamps.
 
 For each frame a display sends the requests it made, oldest first, and then one closing message: the report, or the
 refusal. The kit's `StreamDisplay` reads to that message, so a reply is whole.

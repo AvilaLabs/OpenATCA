@@ -325,6 +325,43 @@ ever.
   - A write that hangs in the kernel in uninterruptible sleep keeps its thread until the device answers; the
     thread's file stays open until then.
 
+## 7. The engine goes silent
+
+The classes above leave the engine alive enough to publish and to say what is wrong. A hung step, a killed process or a
+dead link or bridge leaves nothing to say it with: no frame comes, so no status comes, and the engine's picture-frozen
+status (kind 1) is a status of a frame that is not there. Without a rule in the display, the screen goes on showing the last
+frame, and a controller works from an old picture that looks live. The rule is the display's own
+(`PRESENTATION_FRAME.md` section 8, OA-DIF-046 to OA-DIF-048, messages 740 to 742; hazard HZ-DISPLAY-004).
+
+- **Injection.** Real, with no privilege: `kill -9` of the engine, or `kill -STOP` of it, with a display on the stream; a
+  display of the bridge page whose engine or bridge is then stopped. The kit drives the same rule with no waiting: its `wait`
+  steps move the clock it gives the display (`silence_stated`, `silence_after_first_frame` and the others). The engine's
+  own process is not needed, which is the point: the display must keep the rule with the engine gone.
+- **Detects.** The display, by its own monotonic clock, from the arrival of the last new frame: silent when the age reaches
+  the limit, which is that frame's `frozen_limit_ns` when it is positive and under 5 s and 5 s otherwise (a frame can make it tighter, never looser). A frame with the sequence of the newest, and a
+  frame that does not decode, are not new. The engine detects nothing here: it is the one that has stopped, and a report
+  cannot say it.
+- **Contains.** The display keeps the last picture, since the last known positions are still useful, and moves, extrapolates
+  and re-ages nothing; it starts no sound from the old frame. It does not blank the screen.
+- **What the controller sees.** A band across the top of the picture, over every other layer, in the alert colour:
+  `PICTURE NOT UPDATING - NO FRAME FOR 7.9 S - REPORT TO TECHNICIAN` (740), the age counting on as the display is asked, from the
+  moment the limit is reached and within 250 ms. The display that has had no frame at all says `NO PICTURE - NO FRAME RECEIVED -
+  REPORT TO TECHNICIAN` (741). An entry the controller makes while the band stands is shown in a second line of it as
+  `ENTRY NOT CONFIRMED - NO ANSWER FROM THE ENGINE - CHECK THE RESULT WHEN THE PICTURE RETURNS` (742): the engine answers an entry
+  in a frame, none can come, so the display does not show recording or accepted. The first new frame takes the band away, and
+  an answer to an entry that the engine did take comes in that frame and is shown as any answer is.
+- **Evidence.** None in the engine's log: the display's silence is not an engine event, and a silent engine has no log of
+  it. The kit's output holds the three checks; the page's rule is checked against the same vectors
+  (`docs/interface/vectors/silence.txt`).
+- **Drilled for real** (`crates/oa-display-bridge/ci/test_page_silence.mjs`, in CI): the demonstration engine with its page open
+  in a browser is stopped with `SIGSTOP`, and later killed. On the development laptop the notice came 5.06 s and 5.11 s after,
+  lay over everything else on the page, counted its age on and showed an entry as not confirmed; the last picture stayed as it was
+  drawn, and the first frame after `SIGCONT` took the notice away.
+- **Missing.** The kit reads what the display says it shows and cannot see that the band is
+  over every other layer; that is checked at the screen. An entry sent during silence may still reach an engine that
+  recovers, and is then applied and answered in the first frame after; the controller is told to check, and the engine does
+  not tell a stale entry from a fresh one (that is the entry's own check against the current frame, `ENTRY_REQUEST.md`).
+
 ## Pins moved by this row
 
 - `docs/interface/vectors/kit/`: seven files added (`os_faults.scenario`, `os_faults_1.hex` to

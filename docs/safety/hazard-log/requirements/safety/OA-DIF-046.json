@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-046",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A frame that stops coming is not announced by the engine that has stopped: a hung step, a killed engine or a dead link leaves the display showing the last picture as if it were live, so the controller works from positions that are old without being told."
+}

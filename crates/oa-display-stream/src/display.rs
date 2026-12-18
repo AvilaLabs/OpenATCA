@@ -6,10 +6,11 @@
 //! closing message, so a reply is whole.
 
 use crate::codec::{
-    read_message, write_message, Kind, ReadError, DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
+    decode_silence, encode_silence, read_message, write_message, Kind, ReadError,
+    DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
 };
 use crate::server::{IncomingKind, Server};
-use oa_display_kit::{dif, DisplayUnderTest, Reply};
+use oa_display_kit::{dif, DisplayUnderTest, Reply, SilenceShown};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -27,6 +28,10 @@ pub enum FromEngine {
     Frame { skipped: u32, frame: Vec<u8> },
     /// An entry to make, as an encoded request (the conformance kit's).
     Drive(Vec<u8>),
+    /// The display's clock reads this many nanoseconds from now on (the conformance kit's).
+    Clock(u64),
+    /// Say what the display shows of the silence rule (the conformance kit's).
+    Ask,
 }
 
 impl Client {
@@ -68,6 +73,12 @@ impl Client {
                     }));
                 }
                 Ok((Kind::Drive, body)) => return Ok(Some(FromEngine::Drive(body))),
+                Ok((Kind::Clock, body)) => {
+                    let ns = <[u8; 8]>::try_from(body.as_slice())
+                        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+                    return Ok(Some(FromEngine::Clock(u64::from_le_bytes(ns))));
+                }
+                Ok((Kind::Ask, _)) => return Ok(Some(FromEngine::Ask)),
                 // The engine sends nothing else; a message of another kind is passed over.
                 Ok(_) => {}
                 Err(ReadError::Closed) => return Ok(None),
@@ -89,6 +100,11 @@ impl Client {
 
     pub fn send_refused(&mut self, words: &str) -> io::Result<()> {
         write_message(&mut self.stream, Kind::Refused, &[words.as_bytes()])
+    }
+
+    /// Answers a question of the silence rule: what the display shows, or that it states nothing.
+    pub fn send_silence(&mut self, shown: Option<SilenceShown>) -> io::Result<()> {
+        write_message(&mut self.stream, Kind::Silence, &[&encode_silence(shown)])
     }
 
     /// Answers a frame as the kit's trait gives it: the entries, then the report or the refusal.
@@ -121,6 +137,8 @@ pub fn serve_display(
                 client.send_reply(&display.present(&frame))?;
                 presented += 1;
             }
+            FromEngine::Clock(ns) => display.at(ns),
+            FromEngine::Ask => client.send_silence(display.silence())?,
             FromEngine::Drive(bytes) => match dif::decode_request(&bytes) {
                 Ok(entry) => match display.enter(&entry) {
                     Some(request) => client.send_request(&request)?,
@@ -191,10 +209,28 @@ impl DisplayUnderTest for StreamDisplay<'_> {
                     reply.refused = Some(String::from_utf8_lossy(&bytes).into_owned());
                     break;
                 }
-                IncomingKind::Connected | IncomingKind::Disconnected => {}
+                IncomingKind::Silence | IncomingKind::Connected | IncomingKind::Disconnected => {}
             }
         }
         reply
+    }
+
+    fn at(&mut self, mono_ns: u64) {
+        // In order with the frames: the display reads the clock before the frame that follows it.
+        self.server.clock(self.display, mono_ns);
+    }
+
+    fn silence(&mut self) -> Option<SilenceShown> {
+        if !self.server.ask(self.display) {
+            return None;
+        }
+        let deadline = Instant::now() + REPLY_WAIT;
+        loop {
+            // An entry the display sent and nothing asked for is not the answer.
+            if let (IncomingKind::Silence, bytes) = self.next_message(deadline)? {
+                return decode_silence(&bytes).flatten();
+            }
+        }
     }
 
     fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> {

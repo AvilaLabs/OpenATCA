@@ -433,6 +433,10 @@ fn an_honest_display_fails_no_check_and_the_gaps_are_named_not_checkable() {
     // The report carries neither the texts shown nor the states of the entries.
     assert_eq!(of(&v, "message_keys").status, Status::NotCheckable);
     assert_eq!(of(&v, "entry_states_shown").status, Status::NotCheckable);
+    // No step stops the frames, so the silence rule asks nothing (OA-DIF-048).
+    for id in ["silence_stated", "silence_quiet", "silence_entries"] {
+        assert_eq!(of(&v, id).status, Status::NotCheckable, "{id}");
+    }
     // The probe result is not required: five alerts and two statuses a frame, two frames answered.
     assert!(of(&v, "reported_required")
         .reason
@@ -796,7 +800,7 @@ fn the_output_says_what_the_kit_cannot_do_first_and_one_line_for_each_check() {
     // A failure is followed by the example that names it.
     assert!(text.contains("    s / f.hex: required alert of net 0 at place 0 is not reported"));
     assert!(text.trim_end().ends_with("not checkable"));
-    assert_eq!(v.len(), 16);
+    assert_eq!(v.len(), 19);
     assert!(v.iter().all(|v| !v.reason.is_empty()));
 }
 

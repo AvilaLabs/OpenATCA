@@ -69,6 +69,7 @@ SOURCES = {
     S + "surveillance.rs": ("msaw_word", "raw_notice"),
     "crates/oa-reference-display/src/setup.rs": ("const",),
     "tools/oa-dis-adapter/src/status.rs": ("const",),
+    "crates/oa-display-interface/src/silence.rs": ("const",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "display_report.rs": ("const",),

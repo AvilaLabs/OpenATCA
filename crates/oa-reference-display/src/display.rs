@@ -10,6 +10,10 @@ use crate::declutter::{BlockGroup, OverlayBase};
 use crate::report::{build_report, Placed, ReportId};
 use crate::scope::{draw_base, DisplayParts, DisplayScratch, Drawn};
 use crate::setup::{new_regional_scope, published_policy_scratch, ScopeProfile, ScopeView};
+use crate::silence::{
+    silence_screen_entry, silence_screen_new, silence_screen_refresh, silence_screen_take,
+    SilenceScreen,
+};
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 use oa_display::core::traffic::targets_columns;
 use oa_display_interface as dif;
@@ -43,6 +47,8 @@ pub struct Display {
     sizes: TextSizes,
     scope_unit: Option<[u8; 8]>,
     msaw_marker_budget: usize,
+    /// What the display holds for the silence rule and the notice drawn over the scope.
+    silence: SilenceScreen,
 }
 
 impl Display {
@@ -78,7 +84,53 @@ impl Display {
             sizes: TEXT_SIZES_TODAY,
             scope_unit: profile.scope_unit,
             msaw_marker_budget: setup.msaw_marker_budget,
+            silence: silence_screen_new(profile.frame_width)?,
         })
+    }
+
+    /// Draws `frame`, which the display took at its monotonic time `now_ns`, and starts its
+    /// silence from that time. A frame that is new clears the notice and the entries it shows as
+    /// not confirmed; one that is not new (the sequence of the newest) leaves them, and a frame
+    /// that cannot be drawn is not taken at all. The scope is drawn from the frame alone, so
+    /// during a silence nothing of it moves or ages.
+    pub fn draw_at(
+        &mut self,
+        now_ns: u64,
+        frame: &dif::PresentationFrame,
+    ) -> Result<Drawn, String> {
+        let drawn = self.draw(frame)?;
+        silence_screen_take(&mut self.silence, now_ns, frame);
+        silence_screen_refresh(&mut self.silence, now_ns)?;
+        Ok(drawn)
+    }
+
+    /// A controller entry made at `now_ns`: shown as not confirmed while the picture is not live.
+    pub fn entered(&mut self, now_ns: u64) -> Result<(), String> {
+        silence_screen_entry(&mut self.silence, now_ns);
+        silence_screen_refresh(&mut self.silence, now_ns).map(|_| ())
+    }
+
+    /// The state of the picture at `now_ns`, with the notice built for it. The caller asks as often
+    /// as it redraws; the display reads no clock of its own.
+    pub fn silence(&mut self, now_ns: u64) -> Result<dif::Silence, String> {
+        silence_screen_refresh(&mut self.silence, now_ns)
+    }
+
+    /// The notice of the silence rule, to be drawn over the scope's list; empty while live.
+    pub fn silence_screen(&self) -> &SilenceScreen {
+        &self.silence
+    }
+
+    /// The scope's display list: the picture of the last frame drawn, which the silence notice is
+    /// drawn over and never changes.
+    pub fn scope_list(&self) -> &oa_display::core::list::DisplayList {
+        &self.scope.list
+    }
+
+    /// Whether the scope's list still holds the last picture drawn.
+    pub fn picture_kept(&self) -> bool {
+        let l = &self.scope.list;
+        !(l.lines.x0.is_empty() && l.rects.x0.is_empty() && l.texts.x.is_empty())
     }
 
     /// Draws `frame`. The report of the draw is [`Display::report`], until the next draw.

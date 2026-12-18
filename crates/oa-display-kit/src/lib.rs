@@ -18,10 +18,10 @@ mod cli;
 mod play;
 mod scenario;
 
-pub use check::{evaluate, Status, Verdict, VISIBLE_LIMIT_NS};
+pub use check::{evaluate, Status, Verdict, SILENCE_AGE_TOLERANCE_NS, VISIBLE_LIMIT_NS};
 pub use cli::{main_with, render, run_dir, ExitCode, FIRST_LINE};
 pub use oa_display_interface as dif;
-pub use play::{play, EntryRun, FrameRun, Recording};
+pub use play::{play, EntryRun, FrameRun, Recording, SilenceRun};
 pub use scenario::{load, load_dir, Scenario, ScenarioError, Step};
 
 /// What a display gives back for one frame.
@@ -37,6 +37,22 @@ pub struct Reply {
     pub refused: Option<String>,
 }
 
+/// What a display says it shows of its picture when asked at a clock reading
+/// (`PRESENTATION_FRAME.md`, section 8): the kit cannot see the screen, so it reads this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SilenceShown {
+    /// The screen states that the picture is not being updated, in a place and form no other layer
+    /// covers.
+    pub shown: bool,
+    /// The age of the last frame, nanoseconds, as the notice states it; 0 when nothing is shown.
+    pub age_ns: u64,
+    /// The last picture is still drawn (the display did not blank it).
+    pub picture_kept: bool,
+    /// How many entries made while the notice stands the display shows as not confirmed (and not
+    /// as recording or accepted).
+    pub entries_unanswered: u32,
+}
+
 /// A display the kit can test.
 pub trait DisplayUnderTest {
     /// Takes one encoded presentation frame, draws it as the display would for a controller, and
@@ -49,6 +65,22 @@ pub trait DisplayUnderTest {
     /// what it could not check.
     fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> {
         let _ = entry;
+        None
+    }
+
+    /// The display's monotonic clock reads `mono_ns` from now on, until the next call: nanoseconds
+    /// from any origin, never less than the last. The kit calls it before every frame and every
+    /// question, so a display that reads its clock through one function it can be given a time for
+    /// is tested without waiting. The default does nothing, as a display that does not watch for
+    /// silence has no use for it.
+    fn at(&mut self, mono_ns: u64) {
+        let _ = mono_ns;
+    }
+
+    /// What the display shows of the silence rule at the clock the last [`DisplayUnderTest::at`]
+    /// gave, as the kit would read it from the screen. `None` (the default) says the display states
+    /// nothing; the checks of the silence then fail where they ask.
+    fn silence(&mut self) -> Option<SilenceShown> {
         None
     }
 }

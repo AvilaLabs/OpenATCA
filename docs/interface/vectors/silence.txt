@@ -1,0 +1,85 @@
+# The silence rule of PRESENTATION_FRAME.md section 8, as events and the states they give.
+# Times are nanoseconds on the display's own monotonic clock, sequences are frame sequences,
+# and a limit is the frame's frozen_limit_ns, or `-` when the frame has no picture facts. The limit
+# the display holds is that value when it is positive and under 5 s, and 5 s otherwise (a frame can
+# make it tighter, never looser).
+#
+#   reset                        a display that has taken no frame
+#   take NOW SEQUENCE LIMIT      a decoded frame arrives; the result is `new` or `repeat`
+#   at NOW                       the state is `noframe`, `live` or `silent AGE`
+#   words AGE                    the notice for a silence of AGE nanoseconds
+#
+# A line with `=>` states the result the display must give at that line.
+
+reset
+at 0 => noframe
+at 18446744073709551615 => noframe
+
+# A frame at 7 s with no facts: the default limit is 5 s.
+take 7000000000 10 - => new
+at 7000000000 => live
+at 11999999999 => live
+at 12000000000 => silent 5000000000
+at 12000000001 => silent 5000000001
+at 107000000000 => silent 100000000000
+# The same sequence again is a repeat: the arrival stays 7 s.
+take 8000000000 10 - => repeat
+at 12000000000 => silent 5000000000
+# A frame that gives 3 s: quiet at 14.999999999 s, silent at 15 s.
+take 12000000000 11 3000000000 => new
+at 14999999999 => live
+at 15000000000 => silent 3000000000
+# A repeat gives neither a new arrival nor a new limit (this one gives 60 s, which would be held to 5 s).
+take 15000000000 11 60000000000 => repeat
+at 16000000000 => silent 4000000000
+# A lower sequence is a new frame (the engine restarted), and a limit of 0 is the default.
+take 16000000000 1 0 => new
+at 20999999999 => live
+at 21000000000 => silent 5000000000
+# A clock read before the arrival is live.
+at 100 => live
+# A limit that is not positive is the default.
+take 30000000000 2 -1 => new
+at 34999999999 => live
+at 35000000000 => silent 5000000000
+take 40000000000 3 -9223372036854775808 => new
+at 44999999999 => live
+at 45000000000 => silent 5000000000
+
+# A limit of 5 s or more is held to 5 s: 1 ns under is that limit, exactly 5 s, over, a minute, the largest.
+reset
+take 0 1 4999999999 => new
+at 4999999998 => live
+at 4999999999 => silent 4999999999
+reset
+take 0 1 5000000000 => new
+at 4999999999 => live
+at 5000000000 => silent 5000000000
+reset
+take 0 1 5000000001 => new
+at 4999999999 => live
+at 5000000000 => silent 5000000000
+reset
+take 100 1 60000000000 => new
+at 5000000099 => live
+at 5000000100 => silent 5000000000
+at 3000000000000 => silent 2999999999900
+reset
+take 0 1 9223372036854775807 => new
+at 4999999999 => live
+at 5000000000 => silent 5000000000
+reset
+take 0 1 1 => new
+at 0 => live
+at 1 => silent 1
+at 18446744073709551615 => silent 18446744073709551615
+reset
+take 18446744073709551615 5 - => new
+at 0 => live
+at 18446744073709551615 => live
+
+words 5000000000 => PICTURE NOT UPDATING - NO FRAME FOR 5.0 S - REPORT TO TECHNICIAN
+words 7999999999 => PICTURE NOT UPDATING - NO FRAME FOR 7.9 S - REPORT TO TECHNICIAN
+words 100000000 => PICTURE NOT UPDATING - NO FRAME FOR 0.1 S - REPORT TO TECHNICIAN
+words 99999999 => PICTURE NOT UPDATING - NO FRAME FOR 0.0 S - REPORT TO TECHNICIAN
+words 3600500000000 => PICTURE NOT UPDATING - NO FRAME FOR 3600.5 S - REPORT TO TECHNICIAN

@@ -278,3 +278,13 @@ reports every alert not drawn.
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |
 | `refused_out_of_order` | refused: `report_items_out_of_order` |
+
+## 9. When no frame arrives
+
+A report answers a frame, so while no frame arrives there is no report, and nothing in it can state what the display shows
+then. The format is unchanged: a released report is read as before (RULESET D7). The display's own rule for the silence is in
+`PRESENTATION_FRAME.md`, section 8. The engine is not told by a report that a display shows the silence notice, and cannot be:
+a display that has stopped hearing the engine has nothing to answer, and the engine's own view of it is the rule of section
+6 (missed frames, DISPLAY NOT PRESENTING). The conformance kit has the display state what it shows while frames are not
+arriving, through its trait and not through a report (`CONFORMANCE_KIT.md`, section 1 and the three checks of the silence),
+so the check is additive: no report, vector or byte of this document changes.

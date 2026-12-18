@@ -10,13 +10,16 @@
 //! enter: seq=7 kind=2 position=1 principal=ALICE args=u32:10597059
 //! frame: entry_round_trip_2.hex answers-entry
 //! frame: unknown_required.hex refused-version
+//! wait: 4999ms
 //! ```
 //!
 //! `frame` names a hex file (any whitespace between the digits) holding one encoded frame, and may
 //! end with `answers-entry` (the kit writes the sequence of the request the display sent into the
 //! entry results of the frame before it sends it) or `refused-version` (the display must refuse
 //! the frame with the version message). `enter` makes a controller entry at the display; its args
-//! are comma separated, `u8:`, `u32:`, `i32:`, `u64:`, `name:` or `text:` and a value.
+//! are comma separated, `u8:`, `u32:`, `i32:`, `u64:`, `name:` or `text:` and a value. `wait` lets the kit's
+//! clock run on by that many milliseconds with no frame, and then asks the display what it shows
+//! of the silence (`wait: 0ms` only asks); a frame or an entry is at the clock's reading.
 
 use oa_display_interface as dif;
 use std::fmt;
@@ -37,6 +40,9 @@ pub enum Step {
     },
     /// The controller makes an entry at the display.
     Enter(dif::EntryRequest),
+    /// The kit's clock runs on by this many nanoseconds with no frame, and the display is asked
+    /// what it shows of the silence.
+    Wait(u64),
 }
 
 /// A scenario: what it exercises and the steps in order.
@@ -141,6 +147,15 @@ fn parse_enter(text: &str) -> Option<dif::EntryRequest> {
     Some(request)
 }
 
+/// The nanoseconds of `4999ms`: whole milliseconds, with the unit.
+fn parse_wait(text: &str) -> Option<u64> {
+    text.strip_suffix("ms")?
+        .trim()
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1_000_000)
+}
+
 /// Reads the scenario in the manifest `path`; its frame files are read from the same directory.
 pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
     // seal-allow: reads a scenario manifest the caller names; scenarios are synthetic and hold no data.
@@ -195,6 +210,10 @@ pub fn load(path: &Path) -> Result<Scenario, ScenarioError> {
                     refused_version,
                 });
             }
+            "wait" => match parse_wait(value) {
+                Some(ns) => scenario.steps.push(Step::Wait(ns)),
+                None => return fail(path, format!("line {}: bad wait", at + 1)),
+            },
             "enter" => match parse_enter(value) {
                 Some(request) => scenario.steps.push(Step::Enter(request)),
                 None => return fail(path, format!("line {}: bad entry", at + 1)),

@@ -20,6 +20,7 @@ mod encode;
 mod entry;
 mod frame;
 mod report;
+mod silence;
 mod text;
 mod wire;
 
@@ -43,6 +44,11 @@ pub use report::{
     REPORT_MAGIC, REPORT_MAJOR, REPORT_MAX_LEN, REPORT_MINOR, REPORT_MINOR_AURAL,
     REPORT_MINOR_TEXT, REPORT_ROWS_MAX, REPORT_ROW_LEN, REPORT_TEXT_LEN, ROW_LIST_CONFLICT,
     ROW_LIST_TERRAIN, TEXT_FLOOR_OTHER_TENTHS, TEXT_FLOOR_QUICK_TENTHS,
+};
+pub use silence::{
+    silence_limit_ns, silence_of, silence_take, silence_take_frame, silence_words, Silence,
+    SilenceWatch, SILENCE_ENTRY_MSG, SILENCE_ENTRY_WORDS, SILENCE_LIMIT_MAX_NS, SILENCE_MSG,
+    SILENCE_NO_FRAME_MSG, SILENCE_NO_FRAME_WORDS, SILENCE_SHOW_WITHIN_NS,
 };
 pub use text::{Text, TEXT_MAX};
 pub use wire::{HEADER_LEN, MAGIC, SECTION_HEADER_LEN};

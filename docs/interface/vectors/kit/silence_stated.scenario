@@ -1,0 +1,17 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: silence_stated
+exercises: the frames stop for longer than the engine's 5 s limit and then come again: the display is quiet at 4,999 ms, says the picture is not updating from 5 s with the age (asked 250 ms after the limit and again 2 s on), is not cleared by the same frame again or by a frame that does not decode, shows an entry made meanwhile as not confirmed, and is cleared by the next new frame
+frame: silence_stated_1.hex
+wait: 4999ms
+wait: 1ms
+wait: 250ms
+wait: 2000ms
+frame: silence_stated_2.hex
+wait: 0ms
+frame: silence_stated_3.hex
+wait: 0ms
+enter: seq=11 kind=1 position=1 principal=ALICE args=
+wait: 0ms
+frame: silence_stated_4.hex
+wait: 250ms
+wait: 4749ms

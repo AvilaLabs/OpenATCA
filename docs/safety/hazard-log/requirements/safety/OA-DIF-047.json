@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-047",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The notice of a silent picture could be covered by another layer or replaced by a blank screen, and an entry made in the silence could look accepted, so the controller either does not see that the picture is old or believes an entry the engine never took."
+}

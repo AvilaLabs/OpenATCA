@@ -5,10 +5,11 @@
 //! ([`Adaptation`]).
 
 use oa_display_interface as dif;
-use oa_display_kit::{DisplayUnderTest, Reply};
+use oa_display_kit::{DisplayUnderTest, Reply, SilenceShown};
 use oa_reference_display::display::{Display, DisplaySetup};
 use oa_reference_display::report::ReportId;
 use oa_reference_display::setup::{ScopeProfile, ScopeView};
+use oa_reference_display::silence::silence_screen_text;
 use std::time::Instant;
 
 /// The position the reference display reports itself as.
@@ -29,6 +30,9 @@ pub struct ReferenceDisplay {
     display: Display,
     /// The display's own number of its last report.
     report_seq: u64,
+    /// The display's monotonic clock as the conformance kit last set it (`DisplayUnderTest::at`);
+    /// a display of a real screen reads its own.
+    now_ns: u64,
 }
 
 /// A frame as the reference display drew it, and the report of the draw.
@@ -48,6 +52,7 @@ impl ReferenceDisplay {
         Ok(Self {
             display,
             report_seq: 0,
+            now_ns: 0,
         })
     }
 
@@ -63,7 +68,7 @@ impl ReferenceDisplay {
             display_seq: self.report_seq,
             visible_ns: 0,
         };
-        self.display.draw(&decoded)?;
+        self.display.draw_at(self.now_ns, &decoded)?;
         let mut report = dif::PresentationReport::default();
         self.display.report(&decoded, &id, &mut report);
         Ok(Drawn {
@@ -125,6 +130,44 @@ impl DisplayUnderTest for ReferenceDisplay {
     fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         dif::encode_request(entry, &mut bytes).ok()?;
+        // The request goes out; while the picture is not live it is shown as not confirmed.
+        self.display.entered(self.now_ns).ok()?;
         Some(bytes)
     }
+
+    fn at(&mut self, mono_ns: u64) {
+        self.now_ns = mono_ns;
+    }
+
+    fn silence(&mut self) -> Option<SilenceShown> {
+        self.display.silence(self.now_ns).ok()?;
+        let screen = self.display.silence_screen();
+        // What the display says is what it placed: the words on the notice's list, and the age
+        // in them, not the state the rule gave.
+        let words = silence_screen_text(screen);
+        Some(SilenceShown {
+            shown: !words.is_empty(),
+            age_ns: age_in_words(words),
+            picture_kept: self.display.picture_kept(),
+            entries_unanswered: screen.entries_unanswered,
+        })
+    }
+}
+
+/// The age the notice states, in nanoseconds: the number after `NO FRAME FOR ` to a tenth of a
+/// second; 0 when the words state none (the notice of no frame at all).
+fn age_in_words(words: &str) -> u64 {
+    let Some(rest) = words.split("NO FRAME FOR ").nth(1) else {
+        return 0;
+    };
+    let number: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let (whole, tenth) = number.split_once('.').unwrap_or((&number, "0"));
+    let whole: u64 = whole.parse().unwrap_or(0);
+    let tenth: u64 = tenth.parse().unwrap_or(0);
+    whole
+        .saturating_mul(1_000_000_000)
+        .saturating_add(tenth.saturating_mul(100_000_000))
 }

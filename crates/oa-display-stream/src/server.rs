@@ -45,6 +45,9 @@ pub enum IncomingKind {
     Request,
     Report,
     Refused,
+    /// The display's answer to a question of the silence rule (the kit's), as
+    /// [`crate::encode_silence`] writes it.
+    Silence,
     /// The display is gone (it closed, failed, sent what is not a message, or stopped reading).
     Disconnected,
 }
@@ -83,6 +86,10 @@ pub struct DisplayStats {
 enum Out {
     Frame(Arc<[u8]>),
     Drive(Vec<u8>),
+    /// The display's clock reads this from now on (the kit's).
+    Clock(u64),
+    /// Say what the silence rule shows (the kit's).
+    Ask,
 }
 
 struct Queue {
@@ -261,11 +268,27 @@ impl Server {
 
     /// Asks a display to make an entry (for the conformance kit); false when it is not connected.
     pub fn drive(&self, display: u64, request: &[u8]) -> bool {
+        self.queue_for(display, Out::Drive(request.to_vec()))
+    }
+
+    /// Gives a display's clock a reading, in order with the frames sent to it (for the conformance
+    /// kit); false when it is not connected.
+    pub fn clock(&self, display: u64, mono_ns: u64) -> bool {
+        self.queue_for(display, Out::Clock(mono_ns))
+    }
+
+    /// Asks a display what it shows of the silence rule (for the conformance kit); the answer
+    /// comes back as an [`IncomingKind::Silence`]. False when it is not connected.
+    pub fn ask(&self, display: u64) -> bool {
+        self.queue_for(display, Out::Ask)
+    }
+
+    fn queue_for(&self, display: u64, item: Out) -> bool {
         let displays = lock(&self.shared.displays);
         let Some(d) = displays.iter().find(|d| d.id == display) else {
             return false;
         };
-        lock(&d.queue).items.push_back(Out::Drive(request.to_vec()));
+        lock(&d.queue).items.push_back(item);
         d.wake.notify_one();
         true
     }
@@ -395,6 +418,8 @@ fn write_loop(display: &Arc<Display>, shared: &Arc<Shared>) {
                 r
             }
             Out::Drive(request) => write_message(&mut stream, Kind::Drive, &[request]),
+            Out::Clock(ns) => write_message(&mut stream, Kind::Clock, &[&ns.to_le_bytes()]),
+            Out::Ask => write_message(&mut stream, Kind::Ask, &[]),
         };
         if result.is_err() {
             break;
@@ -412,6 +437,7 @@ fn read_loop(stream: &mut UnixStream, display: &Arc<Display>, shared: &Arc<Share
             Kind::Request => IncomingKind::Request,
             Kind::Report => IncomingKind::Report,
             Kind::Refused => IncomingKind::Refused,
+            Kind::Silence => IncomingKind::Silence,
             // A display sends nothing else after its hello.
             _ => break,
         };

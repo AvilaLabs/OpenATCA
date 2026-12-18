@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-666 texts, 605 of them failures or refusals: 184 already named a next action, 378 changed to name one (220 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
+669 texts, 608 of them failures or refusals: 185 already named a next action, 380 changed to name one (222 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -675,3 +675,6 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-701 | `HOST CLOCK STEPPED {direction} {seconds} S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN` | the host wall clock moved, forward or back, from the monotonic clock by more than 1 s between two cutoffs or across a restart; the engine runs on sensor time and is unaffected, the wall times of the log are not reliable from that cutoff, and the notice stands for 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
 | MSG-702 | `PICTURE LATE {ms} MS - REPORT TO TECHNICIAN` | a frame was published later than one second after its receipt cutoff; the text gives the lateness in steps of 100 ms and stands until three frames in a row are on time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
 | MSG-703 | `START REFUSED: CANNOT RESERVE {bytes} BYTES FOR {tracks} TRACKS, ONLY {given} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN` | the engine cannot reserve the memory its track tables need at start, so it refuses to start; it shows on the console and the error stream, there being no display to show it to yet | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/memory_guard.rs` |
+| MSG-740 | `PICTURE NOT UPDATING - NO FRAME FOR {age} S - REPORT TO TECHNICIAN` | a display has taken no new frame for the silence limit (the last frame's frozen limit when under 5 s, otherwise 5 s), because the engine, the link or the bridge has stopped; the text gives the age of the last frame to a tenth of a second, and stands until the next new frame | REPORT TO TECHNICIAN | `crates/oa-display-interface/src/silence.rs` |
+| MSG-741 | `NO PICTURE - NO FRAME RECEIVED - REPORT TO TECHNICIAN` | a display has taken no frame since it started, so it has no picture to show | REPORT TO TECHNICIAN | `crates/oa-display-interface/src/silence.rs` |
+| MSG-742 | `ENTRY NOT CONFIRMED - NO ANSWER FROM THE ENGINE - CHECK THE RESULT WHEN THE PICTURE RETURNS` | the controller makes an entry while a display has taken no new frame for the silence limit, or none at all; the engine answers an entry in a frame, so none can come; the text stands with the notice of the silence | the text says to check the result when the picture returns | `crates/oa-display-interface/src/silence.rs` |

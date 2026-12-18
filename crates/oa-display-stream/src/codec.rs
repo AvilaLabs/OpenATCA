@@ -3,6 +3,7 @@
 //! `length` counts the kind byte and the payload, so it is at least 1 and at most the reader's
 //! limit; a reader refuses a longer message before it reads a byte of it.
 
+use oa_display_kit::SilenceShown;
 use std::io::{self, Read, Write};
 
 /// The bytes of a hello payload, which a display sends first.
@@ -30,6 +31,14 @@ pub enum Kind {
     /// Engine to display, for the conformance kit: make this entry as the controller would, and
     /// answer with the request. The payload is an encoded entry request.
     Drive,
+    /// Engine to display, for the conformance kit: the display's monotonic clock reads this from
+    /// now on. The payload is a `u64` of nanoseconds.
+    Clock,
+    /// Engine to display, for the conformance kit: say what the display shows of the silence rule
+    /// at the clock last given. No payload.
+    Ask,
+    /// Display to engine: the answer to [`Kind::Ask`], see [`encode_silence`].
+    Silence,
 }
 
 impl Kind {
@@ -41,6 +50,9 @@ impl Kind {
             Kind::Report => 4,
             Kind::Refused => 5,
             Kind::Drive => 6,
+            Kind::Clock => 7,
+            Kind::Ask => 8,
+            Kind::Silence => 9,
         }
     }
 
@@ -52,6 +64,9 @@ impl Kind {
             4 => Kind::Report,
             5 => Kind::Refused,
             6 => Kind::Drive,
+            7 => Kind::Clock,
+            8 => Kind::Ask,
+            9 => Kind::Silence,
             _ => return None,
         })
     }
@@ -115,4 +130,34 @@ pub fn read_message(r: &mut impl Read, max: usize) -> Result<(Kind, Vec<u8>), Re
     let mut body = vec![0u8; len as usize - 1];
     r.read_exact(&mut body)?;
     Ok((kind, body))
+}
+
+/// The bytes of a display's answer to an [`Kind::Ask`]: one byte, 0 when the display states
+/// nothing; otherwise 1, then `shown` and `picture_kept` as a byte each, the age as a `u64` and the
+/// count of entries not confirmed as a `u32`, little endian, 15 bytes.
+pub fn encode_silence(shown: Option<SilenceShown>) -> Vec<u8> {
+    let Some(s) = shown else { return vec![0] };
+    let mut out = vec![1, u8::from(s.shown), u8::from(s.picture_kept)];
+    out.extend_from_slice(&s.age_ns.to_le_bytes());
+    out.extend_from_slice(&s.entries_unanswered.to_le_bytes());
+    out
+}
+
+/// What [`encode_silence`] wrote; `None` when the bytes are not an answer (the display is then
+/// read as stating nothing), `Some(None)` for an answer that states nothing.
+pub fn decode_silence(bytes: &[u8]) -> Option<Option<SilenceShown>> {
+    match bytes {
+        [0] => Some(None),
+        [1, shown, kept, rest @ ..] if rest.len() == 12 && *shown <= 1 && *kept <= 1 => {
+            let age = <[u8; 8]>::try_from(rest.get(..8)?).ok()?;
+            let entries = <[u8; 4]>::try_from(rest.get(8..)?).ok()?;
+            Some(Some(SilenceShown {
+                shown: *shown == 1,
+                age_ns: u64::from_le_bytes(age),
+                picture_kept: *kept == 1,
+                entries_unanswered: u32::from_le_bytes(entries),
+            }))
+        }
+        _ => None,
+    }
 }
