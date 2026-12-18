@@ -2824,6 +2824,11 @@ pub fn surveillance_attach_radar(
         s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
         oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
     }
+    // The radars' names, periods and marker slots are reserved now, so a radar's loss is known
+    // from the rows the session is given and nothing grows while it runs.
+    if !s.separation.has_sites() {
+        s.separation.set_sites(sites);
+    }
     s.fusion = Some(Box::new(radar));
     Ok(())
 }
@@ -2839,6 +2844,13 @@ pub fn surveillance_adsb_check(s: &Surveillance) -> Option<crate::adsb_check::Ad
 /// Gives radar rows to the fusion; nothing without one.
 pub fn surveillance_offer_radar(s: &mut Surveillance, rows: &[crate::radar_input::RadarRow]) {
     if let Some(radar) = s.fusion.as_mut() {
+        // Each radar's latest north marker is noted from its row before the fusion, which takes
+        // only plots, counts it as not one (JO 7110.65 13-1-16: the loss is the session's to see).
+        for row in rows {
+            if let Some(sensor) = crate::radar_input::north_marker_sensor(radar.sites(), row) {
+                s.separation.note_marker(sensor, row.receipt_ns);
+            }
+        }
         radar.offer(rows);
     }
 }
@@ -8614,11 +8626,13 @@ pub(crate) fn feed_statuses_with_track_period(
         .checked_mul(5)
         .ok_or("TRACK lost-health threshold overflow")?;
     // Room for the registration notices of a fusing session too, so the list is one allocation.
-    let mut feeds = Vec::with_capacity(if s.fusion.is_some() {
-        oa_display::core::safety::MAX_FEEDS
-    } else {
-        FEED_NAMES.len()
-    });
+    let mut feeds = Vec::with_capacity(
+        if s.fusion.is_some() || s.separation.lost_count(time_ns) > 0 {
+            oa_display::core::safety::MAX_FEEDS
+        } else {
+            FEED_NAMES.len()
+        },
+    );
     for (i, &name) in FEED_NAMES.iter().enumerate() {
         let (slow_threshold_ns, lost_threshold_ns) = if i == 0 {
             (slow_after_ns, lost_after_ns)
@@ -8672,6 +8686,10 @@ pub(crate) fn feed_statuses_with_track_period(
         };
         feeds.push(FeedStatus { name, state });
     }
+    // A radar that has lost its north markers is a feed that is lost, named by the radar's site: the
+    // first of the lines after the five feeds, ahead of the registration notices.
+    let room = oa_display::core::safety::MAX_FEEDS.saturating_sub(feeds.len());
+    s.separation.push_lost(&mut feeds, room, time_ns);
     if let Some(radar) = &s.fusion {
         // The scope draws at most `MAX_FEEDS` feed lines; the notices take the room the five
         // feeds leave (suspect radars first). When there are more notices than room the last
@@ -8776,14 +8794,16 @@ pub(crate) fn surveillance_defer_raster_to_controls(s: &mut Surveillance, defer:
     s.defer_raster_to_controls = defer;
 }
 
-/// Gives the 3 NM mode the radar plots admitted since the last call and each radar's feed state at
-/// `now_ns`; `sites` is read once, with the first call that has any. Not a frame: the next frame's
-/// classification reads it.
+/// Gives the 3 NM mode the radar plots admitted since the last call, each radar's feed state at
+/// `now_ns` and, for a run with no fusion, the receipt of its latest north marker (the lost radars'
+/// feed lines); `sites` is read once, with the first call that has any. A session with a fusion
+/// notes the markers from its rows instead. Not a frame: the next frame's classification reads it.
 pub(crate) fn surveillance_set_radar(
     s: &mut Surveillance,
     sites: Option<&crate::radar_input::RadarSites>,
     reports: &[crate::radar_input::RadarReport],
     feeds: &[crate::radar_input::SensorFeed],
+    markers: &[Option<i64>],
     now_ns: i64,
 ) {
     if let Some(sites) = sites {
@@ -8792,6 +8812,11 @@ pub(crate) fn surveillance_set_radar(
         }
     }
     s.separation.note(reports, feeds, now_ns);
+    // With a fusion the markers come from the rows it is given, through the input log too; the
+    // host's own are only for a run with no fusion, which has no other way to tell the session.
+    if s.fusion.is_none() {
+        s.separation.note_markers(markers);
+    }
 }
 
 /// Plots of addresses the 3 NM mode's record had no room for, the session total.
@@ -8913,6 +8938,13 @@ pub(crate) fn surveillance_present_controls_over_frame(
     )
 }
 
+/// Whether `mode` is a mode label that says surveillance is lost.
+fn surveillance_lost_mode(mode: &str) -> bool {
+    use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
+    mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost)
+        || mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceAndFlightDataLost)
+}
+
 fn surveillance_present_controls_inner(
     s: &mut Surveillance,
     interaction: &oa_display::interaction::InteractionState,
@@ -8992,11 +9024,7 @@ fn surveillance_present_controls_inner(
     // fit, or whose identifiers the display cannot draw, is left out and counted, never an error.
     controls::draw_ownership(&mut s.scope, &s.sizes, frame, &mut s.ownership_clipped)?;
     // Losing the track feed withholds the scope; say so at a size the controller cannot miss.
-    if mode
-        == oa_display::core::status_strip::regional_operator_mode_label(
-            oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
-        )
-    {
+    if surveillance_lost_mode(mode) {
         append_lost_notice(
             &mut s.scope.list,
             &s.scope.view.proj,
@@ -19734,7 +19762,7 @@ mod tests {
                 receipt_ns: 10 * SECOND_NS,
             })
             .collect();
-        surveillance_set_radar(&mut s, None, &plots, &[], 10 * SECOND_NS);
+        surveillance_set_radar(&mut s, None, &plots, &[], &[], 10 * SECOND_NS);
         assert_eq!(surveillance_radar_unrecorded(&s), 2);
         s.notice_isr = 3;
         let mut copy = checkpoint_clone(&s).expect("checkpoint");
@@ -19748,8 +19776,8 @@ mod tests {
             sensor: 0,
             receipt_ns: 11 * SECOND_NS,
         }];
-        surveillance_set_radar(&mut s, None, &more, &[], 11 * SECOND_NS);
-        surveillance_set_radar(&mut copy, None, &more, &[], 11 * SECOND_NS);
+        surveillance_set_radar(&mut s, None, &more, &[], &[], 11 * SECOND_NS);
+        surveillance_set_radar(&mut copy, None, &more, &[], &[], 11 * SECOND_NS);
         assert_eq!(copy.separation.snapshot(), s.separation.snapshot());
         assert_eq!(copy.separation.room(), s.separation.room());
         // One frame through classification on both: the same frame, marks, counts and record.

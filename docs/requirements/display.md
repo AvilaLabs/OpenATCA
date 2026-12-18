@@ -2601,7 +2601,6 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   which either class is stated under its floor (OA-DIF-030), naming the class and the size; a class stated as 0 is not
   checked, and a run whose reports are of minor 0 or 1, or state no text in any frame, is not checkable and says why. The
   kit's floors are the interface crate's, which the engine counts against.
-
 - **OA-DIF-036** The track entries, the departure release and the auto-acquisition area are entry request kinds
   (110 to 115, 120 to 124, 125, 126 and 130; `ENTRY_REQUEST.md`). A request is read by the rules the console grammar reads:
   the point of a start, a coast or a tag by the one range rule, the name of an area or a callsign (of a coast or a tag, with the key of a tag by its own range) by the one name rule, the
@@ -2611,3 +2610,37 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   because another position owns the aircraft.
   - **Tests.** `oa-regional-session` `entry_request_tests.rs`
     (`every_boundary_value_of_a_track_entry_is_accepted_or_refused_alike_typed_and_as_a_request`); `oa-display-kit-reference` `reference.rs`.
+- **OA-DIF-037** Every degraded state the session detects is published in the frame as a required status that names
+  what failed, with the product's own text, a message number and the next step for the technician: a lost, slow,
+  silent or refused feed (kind 8, `subject` the feed's place in the feed list), the loss of the flight feed (kind 22),
+  the loss of surveillance (kind 9, with the frozen picture, kind 1), the raw picture after a failed tracker (kind
+  10) and the nets then unavailable (kinds 4 and 5), and a display that has stopped reporting (kind 20). A status
+  stands while its fault does and is not in the frame once the fault has ended. A radar that has sent no north marker
+  for more than three of its scans is a lost feed (kind 8, named by its site), known from the radar rows the session is
+  given (the input log's too) and not from any host bookkeeping. A state the session cannot detect
+  (loss of interfacility connectivity, a failed network, a STARS or ERAM service level, the fallback of a lost host
+  to another system) has no status, and `docs/design/DEGRADED_STATES.md` says why and what comes next.
+- **OA-DIF-038** A degraded state has one text: the frame, the reference display, the message table
+  (`docs/operations/MESSAGES.md`), the handbook's feed table and `docs/design/DEGRADED_STATES.md` carry the same
+  words. The loss of the flight feed (kind 22) carries the feed line's words and is written in place of that feed's
+  kind 8 status, never beside it, and only while the feed is lost (it reported itself down, is silent past its limit
+  or is disconnected): a flight feed that is slow, has sent nothing or sent a bad message is kind 8, and a frame
+  with no loss of flight data is the bytes it was.
+- **OA-DIF-039** The reference display draws kind 22 as a line of the safety banner and reports it presented or not
+  presented by the rule of the other banner kinds. The conformance kit's required statuses are kinds 1 to 18 and 20
+  to 22, and its `degraded` scenario is recorded from the session after faults are injected into it (no feed down,
+  the flight feed lost, the route, weather and adaptation feeds lost, the track feed lost and back, the tracker
+  failed), not written by hand; the reference display passes the kit on it.
+- **OA-DIF-040** Each degraded state the session detects is drilled: a test injects the fault into a session (a feed
+  reported down, the track feed silent, the tracker made to fail), checks that the status is raised with its words, shown
+  and reported by the display in the session and by the display with no engine behind it, and that the engine takes
+  the report on time with no required item unshown; then ends the fault and checks that the status is gone.
+- **OA-DIF-041** When the main engine is lost, a display on the interface keeps presenting from the dissimilar backup,
+  the fallback LS-005 asks for. The adapter (`tools/oa-dis-adapter`) reads only the backup's documented `DIS2` stream
+  (`dissimilar/FORMAT.md`) and writes frames from its tracks and its conflict alert pairs, with the status of kind 23
+  (`BACKUP TRACKING - MAIN SYSTEM LOST - REPORT TO TECHNICIAN`, message 645, and what the backup holds, message 646),
+  and a status when its alert work was incomplete in the cycle (message 647). A block is trusted only when its end line
+  agrees; a stream that is not `DIS2` is refused. Every field the backup cannot give is marked not provided and never
+  filled: the vertical rate, source, radius, callsign and beacon code of a track, its flights, routes, entries and
+  lists, and the grade and margin of an alert. The same reference display presents the frames, the kit run against
+  them has no check that fails, and the first frame after the main engine's carries the next update number.

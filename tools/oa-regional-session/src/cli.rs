@@ -1526,6 +1526,8 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     processed_warmup_frames: usize,
     /// Per-sensor radar counts and feed state, published each frame; `None` with no radar.
     radar: Option<crate::radar_input::RadarFrames<'input>>,
+    /// The receipt of each radar's latest north marker, filled each frame from `radar`.
+    radar_markers: Vec<Option<i64>>,
     /// The radar of the recording and the index of its next row, when the run fuses it.
     fusion_feed: Option<crate::radar_input::RadarFeed<'input>>,
     /// The input log; every input below is written to it before it is applied.
@@ -2349,6 +2351,7 @@ fn render_session_frames<'runtime, 'input, 'data>(
         radar: admission
             .radar
             .map(|side| crate::radar_input::RadarFrames::with_capacity(side, radar_capacity)),
+        radar_markers: Vec::new(),
         fusion_feed: admission
             .radar
             .filter(|side| side.fusion().is_some())
@@ -2579,11 +2582,13 @@ fn render_session_batch(
         // The 3 NM mode reads the radar plots and feeds as of this frame, before the frame is made.
         radar.admit(batch.receipt_ns);
         radar.update_feeds(batch.receipt_ns);
+        radar.last_markers(&mut context.radar_markers);
         crate::runtime::regional_set_radar(
             context.runtime,
             radar.sites(),
             radar.reports(),
             radar.feeds(),
+            &context.radar_markers,
             batch.receipt_ns,
         );
         radar.clear_reports();
@@ -3827,6 +3832,7 @@ mod recorded_hour_tests {
             processed_frames: 0,
             processed_warmup_frames: 0,
             radar: None,
+            radar_markers: Vec::new(),
             fusion_feed: None,
             log: None,
         };

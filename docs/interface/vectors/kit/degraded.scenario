@@ -1,0 +1,13 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: degraded
+exercises: the degraded states as the session publishes them: all feeds up; the flight feed lost (kind 22); the route, weather and adaptation feeds lost (kind 8, each named); all feeds up again; the track feed lost (kind 8 and the loss of surveillance); the track feed back; a radar's markers stop and it is a lost feed named by its site (kind 8), then they return; the tracker failed and the picture raw (kind 10)
+frame: degraded_1.hex
+frame: degraded_2.hex
+frame: degraded_3.hex
+frame: degraded_4.hex
+frame: degraded_5.hex
+frame: degraded_6.hex
+frame: degraded_7.hex
+frame: degraded_8.hex
+frame: degraded_9.hex
+frame: degraded_10.hex

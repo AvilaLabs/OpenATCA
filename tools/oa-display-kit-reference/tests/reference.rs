@@ -38,7 +38,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
     assert_eq!(record().unwrap(), files);
 }
 
-// REQ: OA-DIF-021
+// REQ: OA-DIF-021, OA-DIF-039
 #[test]
 fn the_scenarios_exercise_what_the_design_lists() {
     let scenarios = load_dir(&committed()).unwrap();
@@ -47,6 +47,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
         names,
         [
             "conflict_mixed",
+            "degraded",
             "entry_round_trip",
             "mode_c_intruder",
             "quiet",
@@ -103,7 +104,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
         assert!(f.alerts.iter().any(|a| a.state == dif::MARK_WARNING));
         assert!(f.alerts.iter().any(|a| a.state == dif::MARK_CAUTION));
     }
-    // Every failure status, kinds 20 and 21 among them, as a required status of some frame, and the
+    // Every failure status, kinds 20 to 22 among them, as a required status of some frame, and the
     // one status that is not required, which no report names.
     let mut kinds: Vec<u8> = frames("statuses")
         .iter()
@@ -113,7 +114,7 @@ fn the_scenarios_exercise_what_the_design_lists() {
         .collect();
     kinds.sort_unstable();
     kinds.dedup();
-    let wanted: Vec<u8> = (1..=18).chain([20, 21]).collect();
+    let wanted: Vec<u8> = (1..=18).chain(20..=22).collect();
     assert_eq!(kinds, wanted);
     assert!(frames("statuses")
         .iter()
@@ -159,6 +160,44 @@ fn the_scenarios_exercise_what_the_design_lists() {
     assert_eq!(unknown.len(), 2);
     assert!(!unknown[0].2 && unknown[0].0.tracks.len() > 1);
     assert!(unknown[1].2 && unknown[1].0 == dif::PresentationFrame::default());
+    // The degraded states, as the session published them: nothing standing, the flight feed lost,
+    // the other feeds lost, nothing, the track feed lost, the track feed back, a radar up, the radar
+    // lost, the radar back, the raw picture.
+    let degraded = frames("degraded");
+    let stands = |at: usize, kind: u8, subject: u8| {
+        degraded[at]
+            .0
+            .statuses
+            .iter()
+            .any(|s| s.kind == kind && s.subject == subject && s.flags == dif::FLAG_REQUIRED)
+    };
+    assert_eq!(degraded.len(), 10);
+    for quiet in [0, 3, 5, 6, 8] {
+        assert!(
+            !degraded[quiet].0.statuses.iter().any(|s| matches!(
+                s.kind,
+                dif::STATUS_FEED
+                    | dif::STATUS_FLIGHT_DATA_LOST
+                    | dif::STATUS_SURVEILLANCE_LOST
+                    | dif::STATUS_RAW_FALLBACK
+            )),
+            "frame {quiet}"
+        );
+    }
+    assert!(stands(1, dif::STATUS_FLIGHT_DATA_LOST, 1));
+    for feed in 2..=4 {
+        assert!(stands(2, dif::STATUS_FEED, feed), "feed {feed}");
+    }
+    assert!(stands(4, dif::STATUS_FEED, 0) && stands(4, dif::STATUS_SURVEILLANCE_LOST, 0));
+    assert!(stands(7, dif::STATUS_FEED, 5));
+    assert!(degraded[7]
+        .0
+        .statuses
+        .iter()
+        .any(|s| s.kind == dif::STATUS_FEED
+            && s.subject == 5
+            && s.text.as_str() == "FEED ORDRDR LOST - REPORT TO TECHNICIAN, AGE 5.0S"));
+    assert!(stands(9, dif::STATUS_RAW_FALLBACK, 0));
     // The recorded scenes are synthetic: the dense scene of the scale test.
     assert!(!frames("quiet")[0].0.tracks.is_empty());
 }
@@ -171,7 +210,7 @@ fn kit_on_reference() -> (oa_display_kit::Recording, Vec<oa_display_kit::Verdict
     (recording, verdicts)
 }
 
-// REQ: OA-DIF-022
+// REQ: OA-DIF-022, OA-DIF-039
 #[test]
 fn the_reference_display_passes_every_check_and_names_the_two_it_cannot_make() {
     let (recording, verdicts) = kit_on_reference();

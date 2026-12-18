@@ -322,7 +322,9 @@ fn banner_lines(
             dif::STATUS_NET_ALSO => PictureLineKind::NetAlso,
             dif::STATUS_PROBE_DEGRADED => PictureLineKind::ProbeDegraded,
             dif::STATUS_PROBE_SUA => PictureLineKind::ProbeSua,
-            dif::STATUS_FEED => PictureLineKind::Feed,
+            dif::STATUS_FEED | dif::STATUS_FLIGHT_DATA_LOST | dif::STATUS_BACKUP_TRACKING => {
+                PictureLineKind::Feed
+            }
             dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
                 PictureLineKind::NotPresenting
             }

@@ -20,6 +20,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SESSION: &str = include_str!("../examples/synthetic-session.tsv");
 const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 
+// The default, small-edge, peak and hour frame digests and the CLI session frame-line digest were re-recorded (17 Dec 2026,
+// row w5-18, OA-DIF-041 and OA-DIF-037): the session fixture loses the track feed and its flight feed has sent nothing
+// for 5 s, so the mode text is now `MODE NO SURVEILLANCE | NO FLIGHT DATA | FUSION OFF - REPORT TO TECHNICIAN` in place of
+// `MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | ...`, which claimed flight data that was gone. Cut proof: with the
+// both-lost case taken out of `automation_status` every value before this change comes back (checked); no pixel
+// digest moved and the MSAW fixtures never lose both feeds.
 // Recorded from origin/main c929299 (the step still copied the runtime), the frame digests with
 // the conflict-alert grid work counter's value left out (see `frame_text`). The two CLI digests
 // were re-recorded when the scan stopped paying for cells with no aircraft: the evidence digest
@@ -82,22 +88,22 @@ const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
 // All frame digests and the two CLI frame-line digests were re-recorded again (row w5-03) for the two flight-statistics
 // counters the frame text prints (`feed_owner_changes`, `altitude_forms_not_carried`); every pixel digest and the image
 // digest of every CLI frame line are unchanged.
-const DEFAULT_FRAMES: &str = "9d6aed8b7df343b79921f94092496a5ff36f04eda2d37fd7b1e0175207e6bb70";
+const DEFAULT_FRAMES: &str = "433457113e8f49e8dd6a12f6d210ff48f02359898dee3f682b2da8abaf2e321f";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value c2896995...5e99 comes back.
 const SMALL_DEFAULT_FRAMES: &str =
-    "0e230cc126d80e3bbd2096d6a0f8e0ef2016d6944480f8c8cca493f7ef72198c";
+    "1d7bde8ec7cc6e1145881ea327bdc4c7cc03db35388e9a598a1a67d88b4e1f1c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value 8c431cc0...5730 comes back.
 const SMALL_MSAW_FRAMES: &str = "df2f8e942b5d348e1bf3196bc0fcc195981acc3c07eb898f6389c5c451b60f9c";
 const DEFAULT_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value c2896995...5e99 comes back.
-const PEAK_FRAMES: &str = "0e230cc126d80e3bbd2096d6a0f8e0ef2016d6944480f8c8cca493f7ef72198c";
+const PEAK_FRAMES: &str = "1d7bde8ec7cc6e1145881ea327bdc4c7cc03db35388e9a598a1a67d88b4e1f1c";
 const PEAK_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value a26bdb8a...92f4 comes back.
-const HOUR_FRAMES: &str = "9d6aed8b7df343b79921f94092496a5ff36f04eda2d37fd7b1e0175207e6bb70";
+const HOUR_FRAMES: &str = "433457113e8f49e8dd6a12f6d210ff48f02359898dee3f682b2da8abaf2e321f";
 const HOUR_PIXELS: &str = "8a70410400536954df08053f48e3d82f4411cf33e21ab06503859e7e5bd9d33c";
 // Re-recorded (10 Dec 2026, OA-CA-076): the frame text prints `open_evicted: 0` (the eviction fix); without
 // that line the old value 680f6f4c...50ee comes back.
@@ -116,7 +122,7 @@ const MSAW_PIXELS: &str = "2ef347540e3adc1d1743032b5a856027eaaeb212955a69cc0d38c
 // c9bd8bf50af889611ba40a6187020afa52da6f19c65b8b07dfb4b74b17abe7cb (msaw). The five frame digests above are
 // unchanged: their text is taken without the last 26 values of the array.
 const CLI_SESSION_FRAME_LINES: &str =
-    "96273b2cc78c7b0b17760007184efbfa9edf89293df44592334c0c22850085b9";
+    "bd2623f7a0eba383386ec6e4039e8bd866173497b876a967970a0e9d92e014b6";
 const CLI_MSAW_FRAME_LINES: &str =
     "dc5466277c15fb573fafb41865a380ebe137e89fd428ec422916a762e96fa8ac";
 

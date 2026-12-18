@@ -36,11 +36,11 @@ MAX_JSON_NODES = 48_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
 MAX_HAZARDS = 32
-MAX_REQUIREMENTS = 1_360
+MAX_REQUIREMENTS = 1_400
 MAX_VERIFICATION_REFS_PER_HAZARD = 160
 MAX_PROOF_REFS_PER_HAZARD = 16
 MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
-MAX_MITIGATIONS = 1_360
+MAX_MITIGATIONS = 1_400
 MAX_WORK_UNITS = 34_000
 # The output limit follows from the collection caps, like the reference limit above,
 # so it never needs raising by hand as requirements are added. On 7 Dec 2026, with
@@ -50,8 +50,8 @@ MAX_WORK_UNITS = 34_000
 # the estimate. Scaled to the caps (MAX_HAZARDS hazards, MAX_REQUIREMENTS rows) the
 # estimate is about 2.37 MB, and 4 MiB leaves about 75% headroom over that while
 # keeping staged output memory small and fixed. Raising MAX_REQUIREMENTS means
-# checking this bound again: 1,360 rows (from 1,320 on 17 Dec 2026, when the register held 1,326
-# with the track control requirements) estimate about 2.44 MB, still under the 4 MiB.
+# checking this bound again: 1,400 rows (from 1,360 on 18 Dec 2026, for the degraded-state and
+# aural requirements after the 1,326 of track control) estimate about 2.51 MB, still under the 4 MiB.
 MAX_GENERATED_BYTES = 4 * 1024 * 1024
 
 

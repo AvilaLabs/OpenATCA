@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-040",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A status that is raised but never cleared, or that is raised and not shown, would stand as a false alarm or hide a real fault; each state is injected, followed to the display and report, and ended."
+}

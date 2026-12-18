@@ -9,7 +9,12 @@
 
 use oa_display_interface as dif;
 use oa_display_interface::{AlertRecord, EntryResult, PresentationFrame, StatusRecord};
-use oa_regional_session::runtime::{message_numbers, regional_step};
+use oa_regional_session::parse_event_line;
+use oa_regional_session::radar_input::{parse_sites, RadarSites, SensorFeed, SITES_HEADER};
+use oa_regional_session::runtime::{
+    message_numbers, regional_clock_tick, regional_inject_tracker_failure, regional_set_radar,
+    regional_step,
+};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 
@@ -82,6 +87,18 @@ impl Builder {
         let facts = frame.facts.get_or_insert_with(Default::default);
         facts.flags |= dif::FACT_TERRAIN;
         Ok(frame)
+    }
+
+    /// A frame the session published as it stands, with the header and the picture facts the
+    /// scenarios share: the statuses and alerts are the session's own.
+    fn adopt(&mut self, mut frame: PresentationFrame) -> PresentationFrame {
+        frame.header.build_id = oa_sha256::sha256(b"openatca display kit scenarios 1");
+        frame.header.adaptation = oa_sha256::sha256(b"synthetic scale adaptation");
+        self.sequence += 1;
+        frame.header.sequence = self.sequence;
+        let facts = frame.facts.get_or_insert_with(Default::default);
+        facts.flags |= dif::FACT_TERRAIN;
+        frame
     }
 
     fn key(&self, at: usize) -> Result<u32, String> {
@@ -290,6 +307,11 @@ const STATUS_GROUPS: &[&[(u8, u8, &str)]] = &[
             1,
             "FEED RADAR1 HEALTH INCONSISTENT - REPORT TO TECHNICIAN",
         ),
+        (
+            dif::STATUS_FLIGHT_DATA_LOST,
+            1,
+            "FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE 5.0",
+        ),
         (dif::STATUS_SURVEILLANCE_LOST, 0, "SURVEILLANCE LOST"),
         (
             dif::STATUS_NOT_PROVIDED,
@@ -438,7 +460,7 @@ fn terrain(b: &mut Builder) -> Result<Files, String> {
 fn statuses(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "statuses",
-        "every failure status of the interface (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the count of tracks not eligible for reduced separation, which is not required and is not reported",
+        "every failure status of the interface (kinds 1 to 18 and 20 to 22), in groups a display can draw at once, and the count of tracks not eligible for reduced separation, which is not required and is not reported",
     );
     for (n, group) in STATUS_GROUPS.iter().enumerate() {
         let mut frame = b.base(n % 2)?;
@@ -555,6 +577,132 @@ fn unknown_required_section(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The sources of the feeds, in the session's feed list: the track feed first.
+const FEED_SOURCES: [&str; 5] = ["SURVEILLANCE", "FLIGHT", "ROUTE", "WEATHER", "ADAPTATION"];
+
+/// One second of the faulted session: positions unless the track feed is `down`, and the state of
+/// each feed (`down`, by [`FEED_SOURCES`]) as its source sends it every second. The frame the
+/// session publishes.
+fn faulted_second(
+    runtime: &mut oa_regional_session::runtime::RegionalRuntime,
+    load: &ScaleLoad,
+    second: u32,
+    down: [bool; 5],
+    radar: Option<(&RadarSites, SensorFeed, i64)>,
+) -> Result<PresentationFrame, String> {
+    if let Some((sites, feed, marker_s)) = radar {
+        regional_set_radar(
+            runtime,
+            sites,
+            &[],
+            &[feed],
+            &[Some(marker_s * 1_000_000_000)],
+            i64::from(second) * 1_000_000_000,
+        );
+    }
+    let full = load.batch(second)?;
+    let mut batch = if down[0] {
+        regional_clock_tick(&full)
+    } else {
+        full
+    };
+    let at_ns = i64::from(second) * 1_000_000_000;
+    let base = u64::from(second) << 20;
+    for (place, source) in FEED_SOURCES.iter().enumerate() {
+        let word = if down.get(place).copied().unwrap_or(false) {
+            "DOWN"
+        } else {
+            "UP"
+        };
+        // The track feed's row closes the positions of the batch, so its sequence is above theirs.
+        let sequence = base + if place == 0 { 1_000_000 } else { 1 };
+        let row = format!(
+            "v1\t{at_ns}\t{at_ns}\t{sequence}\t{source}\t{:032X}\t{:06X}\tZAU1\tFEED\t{word}\t1",
+            0, 0
+        );
+        batch
+            .events
+            .push(parse_event_line(&row).map_err(|e| format!("{e:?}"))?);
+    }
+    regional_step(runtime, &batch)?;
+    runtime
+        .presentation_frame()
+        .cloned()
+        .ok_or_else(|| "the session published no frame".to_owned())
+}
+
+fn degraded(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "degraded",
+        "the degraded states as the session publishes them: all feeds up; the flight feed lost (kind 22); the route, weather and adaptation feeds lost (kind 8, each named); all feeds up again; the track feed lost (kind 8 and the loss of surveillance); the track feed back; a radar's markers stop and it is a lost feed named by its site (kind 8), then they return; the tracker failed and the picture raw (kind 10)",
+    );
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: AIRCRAFT,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?;
+    for second in 1..FIRST_SECOND {
+        faulted_second(&mut runtime, &load, second, [false; 5], None)?;
+    }
+    // One radar, from a site table of its own, ORDRDR.
+    let sites = parse_sites(
+        format!("{SITES_HEADER}\n1\t0\tordrdr\t40.5\t-87.8\t30.0\t1\t200\t0.0\t0.0\n").as_bytes(),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let f = FIRST_SECOND;
+    let marker_at = f + 6;
+    // The second, the feeds down, whether the tracker is made to fail, the radar (its feed and the
+    // second of its latest north marker), and whether the frame is one of the scenario's.
+    type Step = (u32, [bool; 5], bool, Option<(SensorFeed, u32)>, bool);
+    let none = [false; 5];
+    let mut plan: Vec<Step> = vec![
+        (f, none, false, None, true),
+        (f + 1, [false, true, false, false, false], false, None, true),
+        (f + 2, [false, false, true, true, true], false, None, true),
+        (f + 3, none, false, None, true),
+        (f + 4, [true, false, false, false, false], false, None, true),
+        (f + 5, none, false, None, true),
+        (f + 6, none, false, Some((SensorFeed::Up, marker_at)), true),
+    ];
+    // The radar's markers stop: the seconds between pass unrecorded, then it is lost for a frame.
+    for second in f + 7..f + 11 {
+        plan.push((
+            second,
+            none,
+            false,
+            Some((SensorFeed::Lost, marker_at)),
+            false,
+        ));
+    }
+    plan.push((
+        f + 11,
+        none,
+        false,
+        Some((SensorFeed::Lost, marker_at)),
+        true,
+    ));
+    plan.push((f + 12, none, false, Some((SensorFeed::Up, f + 12)), true));
+    // The tracker fails in a second in which the load sends enough reports for its refusals to
+    // count (`FAIL_MIN_OFFERED`); the seconds before it pass unrecorded.
+    let mut at = f + 13;
+    while load.batch(at)?.events.len() < 8 {
+        plan.push((at, none, false, Some((SensorFeed::Up, at)), false));
+        at += 1;
+    }
+    plan.push((at, none, true, Some((SensorFeed::Up, at)), true));
+    for (second, down, tracker_fails, radar, recorded) in plan {
+        regional_inject_tracker_failure(&mut runtime, tracker_fails);
+        let radar = radar.map(|(feed, marker_s)| (&sites, feed, i64::from(marker_s)));
+        let frame = faulted_second(&mut runtime, &load, second, down, radar)?;
+        if recorded {
+            let frame = b.adopt(frame);
+            w.frame(&encode(&frame)?, "");
+        }
+    }
+    Ok(w.finish())
+}
+
 /// Every file of the scenarios directory, recorded from the session.
 pub fn record() -> Result<Files, String> {
     let scene = scene()?;
@@ -577,6 +725,7 @@ pub fn record() -> Result<Files, String> {
         entry_round_trip,
         track_control_round_trip,
         unknown_required_section,
+        degraded,
     ] {
         files.extend(make(&mut builder)?);
     }

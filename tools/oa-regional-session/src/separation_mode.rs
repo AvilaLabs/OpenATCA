@@ -14,7 +14,8 @@
 use oa_ca::{CaConfig, CaTrack};
 use oa_geo::{wgs84, LatLon};
 
-use crate::radar_input::{RadarReport, RadarSites, SensorFeed};
+use crate::radar_input::{feed_state, RadarReport, RadarSites, SensorFeed};
+use oa_display::core::safety::{FeedState, FeedStatus};
 
 /// 1 NM, metres.
 const NM_M: f64 = 1852.0;
@@ -32,6 +33,8 @@ struct SiteView {
     lat_deg: f64,
     lon_deg: f64,
     period_ns: i64,
+    /// The name a feed line gives the radar.
+    label: [u8; 8],
 }
 
 /// The latest radar plot of an address. A7.2: cold struct, 16 bytes.
@@ -67,6 +70,8 @@ pub struct SeparationMode {
     cfg: Box<CaConfig>,
     sites: Vec<SiteView>,
     feeds: Vec<SensorFeed>,
+    /// Receipt of the latest north marker of each radar, as the session last told it.
+    markers: Vec<Option<i64>>,
     now_ns: i64,
     /// A record older than this can no longer make a track eligible and is dropped.
     keep_ns: i64,
@@ -83,6 +88,7 @@ impl SeparationMode {
             cfg: Box::new(*cfg),
             sites: Vec::new(),
             feeds: Vec::new(),
+            markers: Vec::new(),
             now_ns: 0,
             keep_ns: 0,
             last: Vec::with_capacity(capacity),
@@ -98,6 +104,7 @@ impl SeparationMode {
             cfg: self.cfg.clone(),
             sites: self.sites.clone(),
             feeds: self.feeds.clone(),
+            markers: self.markers.clone(),
             now_ns: self.now_ns,
             keep_ns: self.keep_ns,
             last: crate::checkpoint::clone_vec(&self.last, self.last.capacity())?,
@@ -124,9 +131,13 @@ impl SeparationMode {
                 lat_deg: row.lat_deg,
                 lon_deg: row.lon_deg,
                 period_ns: sites.period_ns(sensor),
+                label: sites.label(sensor),
             });
         }
         self.feeds.reserve(self.sites.len());
+        // One slot per radar, all of the table's room taken now, so noting a marker never grows it.
+        self.markers.clear();
+        self.markers.resize(self.sites.len(), None);
         let longest = self.sites.iter().map(|s| s.period_ns).max().unwrap_or(0);
         self.keep_ns = longest.saturating_mul(FRESH_SCANS);
     }
@@ -182,6 +193,66 @@ impl SeparationMode {
                 }
             }
         }
+    }
+
+    /// Notes that radar `sensor` sent a north marker received at `at_ns`. The latest receipt
+    /// stands; a sensor not in the table is ignored. The session calls it for every north-marker
+    /// row it is given, so a radar's loss is known from the rows alone (JO 7110.65 13-1-16).
+    pub fn note_marker(&mut self, sensor: usize, at_ns: i64) {
+        if let Some(slot) = self.markers.get_mut(sensor) {
+            if slot.is_none_or(|at| at_ns > at) {
+                *slot = Some(at_ns);
+            }
+        }
+    }
+
+    /// Takes the receipt of each radar's latest north marker (in table order) from a host that
+    /// keeps them itself: the run with no fusion, whose rows never reach the session. The latest
+    /// receipt of each stands.
+    pub fn note_markers(&mut self, markers: &[Option<i64>]) {
+        for (sensor, at) in markers.iter().enumerate() {
+            if let Some(at) = at {
+                self.note_marker(sensor, *at);
+            }
+        }
+    }
+
+    /// Whether radar `sensor` is lost at `now_ns`: its latest north marker is more than
+    /// [`RADAR_LOSS_SCANS`] of its periods old. A radar with no marker yet is not seen, not lost.
+    fn is_lost(&self, sensor: usize, now_ns: i64) -> bool {
+        let (Some(site), Some(marker)) = (self.sites.get(sensor), self.markers.get(sensor)) else {
+            return false;
+        };
+        feed_state(*marker, site.period_ns, now_ns) == SensorFeed::Lost
+    }
+
+    /// The radars that are lost at `now_ns`, each as a feed that is lost: the radar's name and the
+    /// age of its latest north marker (a marker in the future of the frame is at age 0). Gives
+    /// them to `out`, at most `limit`, in table order.
+    pub fn push_lost(&self, out: &mut Vec<FeedStatus>, limit: usize, now_ns: i64) {
+        let lost = (0..self.sites.len()).filter(|&sensor| self.is_lost(sensor, now_ns));
+        for sensor in lost.take(limit) {
+            let (Some(site), Some(Some(marker))) =
+                (self.sites.get(sensor), self.markers.get(sensor))
+            else {
+                continue;
+            };
+            let age_ms =
+                (now_ns.saturating_sub(*marker).max(0) / 1_000_000).min(i64::from(u32::MAX));
+            out.push(FeedStatus {
+                name: site.label,
+                state: FeedState::Lost {
+                    age_ms: u32::try_from(age_ms).unwrap_or(u32::MAX),
+                },
+            });
+        }
+    }
+
+    /// How many radars are lost at `now_ns`.
+    pub fn lost_count(&self, now_ns: i64) -> usize {
+        (0..self.sites.len())
+            .filter(|&sensor| self.is_lost(sensor, now_ns))
+            .count()
     }
 
     /// Plots of addresses over the record's capacity, not recorded (the session total).
@@ -330,6 +401,7 @@ mod tests {
             lat_deg: 0.0,
             lon_deg: 0.0,
             period_ns: PERIOD,
+            label: *b"SITE\0\0\0\0",
         });
         m.keep_ns = PERIOD * FRESH_SCANS;
         m
@@ -470,6 +542,7 @@ mod tests {
             lat_deg: 0.0,
             lon_deg: 0.0,
             period_ns: PERIOD,
+            label: *b"SITE\0\0\0\0",
         });
         m.keep_ns = PERIOD * FRESH_SCANS;
         m.note(&[plot(1, 100 * S)], &[SensorFeed::Up], 100 * S);

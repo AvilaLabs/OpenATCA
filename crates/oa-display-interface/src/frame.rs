@@ -392,6 +392,17 @@ pub const STATUS_DISPLAY_NOT_PRESENTING: u8 = 20;
 /// The display's last report on time named required items it did not present; the text counts them
 /// by reason. Written only while the status stands.
 pub const STATUS_REQUIRED_NOT_PRESENTED: u8 = 21;
+/// The flight feed is lost (JO 7110.65 para 13-1-16): the plans, amendments and ownership shown may
+/// not be current. `subject` is the feed's place in the engine's feed list (1), the text is the
+/// feed line. Written only while the loss stands, in place of the feed status (kind 8) of that
+/// feed, so a frame with no loss of flight data is the bytes it always was.
+pub const STATUS_FLIGHT_DATA_LOST: u8 = 22;
+/// The main system is lost and the picture is the dissimilar backup's, through the adapter
+/// (`tools/oa-dis-adapter`, LS-005). `subject` 0 is the loss and its next step, 1 says what the backup's
+/// picture holds (tracks and conflict alert only), 2 that its conflict alert work was incomplete.
+/// Written only by the adapter, while the backup is the source, so a frame from the engine is the
+/// bytes it always was.
+pub const STATUS_BACKUP_TRACKING: u8 = 23;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

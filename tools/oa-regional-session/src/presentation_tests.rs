@@ -336,6 +336,153 @@ fn a_picture_not_updated_for_the_frozen_limit_is_a_required_frozen_status() {
     }
 }
 
+// REQ: OA-DIF-038
+#[test]
+fn only_a_lost_flight_feed_is_a_loss_of_flight_data() {
+    use oa_display::core::safety::{FeedState, FeedStatus, FEED_NAME_BYTES};
+    let feed = |name: &[u8; FEED_NAME_BYTES], state| FeedStatus { name: *name, state };
+    let names = [
+        b"TRACK\0\0\0",
+        b"FLIGHT\0\0",
+        b"ROUTE\0\0\0",
+        b"WEATHER\0",
+        b"ADAPT\0\0\0",
+    ];
+    let with = |flight: FeedState| -> Vec<FeedStatus> {
+        names
+            .iter()
+            .map(|name| {
+                feed(
+                    name,
+                    if *name == b"FLIGHT\0\0" {
+                        flight
+                    } else {
+                        FeedState::Lost { age_ms: 9_000 }
+                    },
+                )
+            })
+            .collect()
+    };
+    // The feed's loss, by silence, by its own word and by the transport, is one at its own place.
+    for lost in [
+        FeedState::Lost { age_ms: 0 },
+        FeedState::Lost { age_ms: u32::MAX },
+        FeedState::LostAgeOverflow,
+        FeedState::Disconnected,
+    ] {
+        assert_eq!(flight_data_lost(&with(lost)), Some(1), "{lost:?}");
+    }
+    // Everything short of a loss, or other than a loss, is not (the other feeds are lost here and
+    // do not count).
+    for other in [
+        FeedState::Live,
+        FeedState::Slow { age_ms: 4_999 },
+        FeedState::SlowAgeOverflow,
+        FeedState::NoMessageSeen,
+        FeedState::RejectedInput { count: 3 },
+        FeedState::ClockMismatch,
+        FeedState::CoverageLimited,
+        FeedState::InvalidHealth,
+    ] {
+        assert_eq!(flight_data_lost(&with(other)), None, "{other:?}");
+    }
+    // A list with no flight feed has no loss of it, and the place is the feed's, not a constant.
+    assert_eq!(flight_data_lost(&[]), None);
+    let reordered = [
+        feed(b"ROUTE\0\0\0", FeedState::Live),
+        feed(b"FLIGHT\0\0", FeedState::Lost { age_ms: 6_000 }),
+    ];
+    assert_eq!(flight_data_lost(&reordered), Some(1));
+    assert_eq!(flight_data_lost(&reordered[..1]), None);
+    let first = [feed(b"FLIGHT\0\0", FeedState::Disconnected)];
+    assert_eq!(flight_data_lost(&first), Some(0));
+}
+
+// REQ: OA-DIF-037, OA-DIF-040
+#[test]
+fn a_radar_that_loses_its_north_markers_is_a_lost_feed_named_by_its_site_until_they_return() {
+    use crate::radar_input::{parse_sites, SensorFeed, SITES_HEADER};
+    use crate::runtime::{regional_accept_report, regional_display_report, regional_set_radar};
+    let sites = parse_sites(
+        format!("{SITES_HEADER}\n1\t0\tordrdr\t40.5\t-87.8\t30.0\t5\t200\t0.0\t0.0\n").as_bytes(),
+    )
+    .expect("sites");
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 20,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false).expect("runtime");
+    let mut at = |second: u32, feed: SensorFeed, marker: Option<i64>| {
+        let now = i64::from(second) * 1_000_000_000;
+        regional_set_radar(&mut runtime, &sites, &[], &[feed], &[marker], now);
+        regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap();
+        let frame = runtime.presentation_frame().unwrap().clone();
+        let report = regional_display_report(&mut runtime, 1, 5_000_000)
+            .unwrap()
+            .0
+            .to_vec();
+        let taken = regional_accept_report(&mut runtime, &report).unwrap();
+        assert!(taken.on_time);
+        assert_eq!(taken.not_presented.iter().sum::<u32>(), 0);
+        (frame, dif::decode_report(&report).unwrap())
+    };
+    // The radar's markers come: nothing of it stands.
+    for second in 1..=4 {
+        let (frame, _) = at(
+            second,
+            SensorFeed::Up,
+            Some(i64::from(second) * 1_000_000_000),
+        );
+        assert!(frame
+            .statuses
+            .iter()
+            .all(|s| s.subject != 5 || s.kind != dif::STATUS_FEED));
+    }
+    // They stop after 4 s: the radar is lost when more than three of its 5 s scans have passed
+    // (from 20 s), and its feed line has the age of its last marker. Until then it is not.
+    for second in 5..20 {
+        let (frame, _) = at(second, SensorFeed::Up, Some(4_000_000_000));
+        assert!(frame
+            .statuses
+            .iter()
+            .all(|s| s.subject != 5 || s.kind != dif::STATUS_FEED));
+    }
+    let (frame, report) = at(20, SensorFeed::Up, Some(4_000_000_000));
+    let (place, status) = frame
+        .statuses
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.kind == dif::STATUS_FEED && s.subject == 5)
+        .expect("the radar's feed status stands");
+    assert_eq!(
+        status.text.as_str(),
+        "FEED ORDRDR LOST - REPORT TO TECHNICIAN, AGE 16.0S"
+    );
+    assert_eq!(
+        (status.msg, status.flags, status.next_step),
+        (68, dif::FLAG_REQUIRED, dif::STEP_REPORT_TO_TECHNICIAN)
+    );
+    assert!(report.items.iter().any(|i| {
+        i.section == dif::ITEM_STATUS
+            && usize::from(i.index) == place
+            && i.outcome == dif::OUTCOME_PRESENTED
+    }));
+    // A radar not yet seen, or up, or degraded is not a lost feed.
+    for (second, feed) in [
+        (21, SensorFeed::Unseen),
+        (22, SensorFeed::Degraded),
+        (23, SensorFeed::Up),
+    ] {
+        let (frame, _) = at(second, feed, Some(10_000_000_000));
+        assert!(frame
+            .statuses
+            .iter()
+            .all(|s| s.subject != 5 || s.kind != dif::STATUS_FEED));
+    }
+}
+
 // REQ: OA-DIF-004
 #[test]
 fn every_alert_and_status_is_required_except_the_isr_count() {

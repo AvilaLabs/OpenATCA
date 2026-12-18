@@ -46,6 +46,8 @@ KINDS = {
     # The word that starts a row of the conflict list, and the state words of the terrain list.
     "grade_word": re.compile(r'\bGrade::\w+\s*=>\s*"(ADV|CAUT|WARN)"'),
     "msaw_word": re.compile(r'\bMarkerState::\w+\s*=>\s*"(CAUTION|WARNING)"'),
+    # The two lines of the raw picture's notice besides its banner: how old the newest report is, and that none came.
+    "raw_notice": re.compile(r'"((?:NEWEST REPORT|NO POSITION REPORT RECEIVED)[^"]*)"'),
     "limit": re.compile(r'"((?:ACTION LIMIT|PRESENTATION WINDOW FULL|JOURNAL FULL)[^"]*)"'),
 }
 
@@ -64,7 +66,9 @@ SOURCES = {
     D + "ownership.rs": ("push",),
     D + "traffic.rs": ("push", "const"),
     "crates/oa-net-state/src/net.rs": ("arm",),
-    S + "surveillance.rs": ("msaw_word",),
+    S + "surveillance.rs": ("msaw_word", "raw_notice"),
+    "crates/oa-reference-display/src/setup.rs": ("const",),
+    "tools/oa-dis-adapter/src/status.rs": ("const",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "display_report.rs": ("const",),

@@ -574,3 +574,101 @@ fn a_tag_gives_a_radar_only_track_its_flight_and_the_conflict_alert_reads_the_pl
     assert!(tagged[..2].iter().all(|joined| !joined), "{tagged:?}");
     assert!(tagged[2..].iter().all(|joined| *joined), "{tagged:?}");
 }
+
+/// A north marker of the one radar of [`sites`] (SAC 1, SIC 0), received at `second`.
+fn marker_row(second: i64) -> RadarRow {
+    use oa_asterix::{encode_block, ms_to_time128, Block, SourceId};
+    let record = oa_asterix::cat034::Cat034 {
+        source: SourceId { sac: 1, sic: 0 },
+        message_type: oa_asterix::cat034::NORTH_MARKER,
+        time_of_day: Some(ms_to_time128(u32::try_from(second * 1000).unwrap())),
+        ..Default::default()
+    };
+    RadarRow {
+        receipt_ns: second * S,
+        sac: 1,
+        sic: 0,
+        block: encode_block(&Block::Cat034(vec![record])).unwrap(),
+    }
+}
+
+/// The text of the radar's feed status in the session's last frame, if it stands.
+fn radar_status(runtime: &RegionalRuntime) -> Option<String> {
+    use oa_display_interface::STATUS_FEED;
+    let frame = runtime.presentation_frame()?;
+    frame
+        .statuses
+        .iter()
+        .find(|s| s.kind == STATUS_FEED && s.subject == 5)
+        .map(|s| s.text.as_str().to_owned())
+}
+
+/// A radar of a 5 s scan sends a north marker each second to 6 s, none from 7 s to 29 s, and each
+/// second again from 30 s, to a session that is given only its rows (no host bookkeeping).
+/// Returns each second's status of the radar and the log the run wrote.
+fn marker_run(inputs: &[LogInput]) -> (Vec<Option<String>>, Vec<u8>) {
+    let mut live = LoggedSession::new(runtime(Some(false)), Vec::new(), 1_000, 1 << 24).unwrap();
+    let mut seen = Vec::new();
+    for input in inputs {
+        live.apply(input).unwrap();
+        if matches!(input, LogInput::Step { .. }) {
+            seen.push(radar_status(&live.runtime));
+        }
+    }
+    (seen, live.into_log().into_inner())
+}
+
+fn marker_inputs(noted: bool) -> Vec<LogInput> {
+    let mut inputs = vec![LogInput::RadarSetup {
+        sha256: SHA,
+        registration: false,
+    }];
+    for second in 1..=36 {
+        if noted && (second <= 6 || second >= 30) {
+            inputs.push(LogInput::Radar(vec![marker_row(second)]));
+        }
+        inputs.push(step(second));
+    }
+    inputs
+}
+
+// A radar's loss is the session's to see from the rows it is given: a recording whose radar
+// stops its north markers shows the radar lost once more than three of its scans have passed,
+// and shows it back when they resume; and a run rebuilt from the input log alone shows the same
+// statuses, frame for frame (JO 7110.65 13-1-16).
+// REQ: OA-DIF-037, OA-DIF-040
+#[test]
+fn a_radar_whose_markers_stop_is_lost_from_the_rows_and_a_replay_shows_the_same() {
+    use crate::input_log::{apply_with, StreamReader};
+    let (seen, bytes) = marker_run(&marker_inputs(true));
+    // The latest marker is 6 s: at 22 s the radar is 16 s silent, over three 5 s scans.
+    let lost: Vec<usize> = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| status.is_some())
+        .map(|(second, _)| second + 1)
+        .collect();
+    assert_eq!(lost, (22..=29).collect::<Vec<_>>());
+    assert_eq!(
+        seen[28].as_deref(),
+        Some("FEED A LOST - REPORT TO TECHNICIAN, AGE 23.0S")
+    );
+    assert!(seen[29].is_none(), "the markers resume at 30 s");
+    // With the noting taken out (no marker rows reach the session) nothing of it is ever lost.
+    let (silent, _) = marker_run(&marker_inputs(false));
+    assert!(silent.iter().all(Option::is_none));
+
+    // The log alone gives the same statuses, second by second.
+    let mut fresh = runtime(Some(false));
+    let adaptation = crate::runtime::regional_adaptation_sha256(&fresh);
+    let mut reader = StreamReader::new(&bytes[..], &adaptation).unwrap();
+    let mut side = InputSide::none();
+    let mut replayed = Vec::new();
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        apply_with(&mut fresh, &mut side, &input);
+        if matches!(input, LogInput::Step { .. }) {
+            replayed.push(radar_status(&fresh));
+        }
+    }
+    assert_eq!(replayed, seen);
+}

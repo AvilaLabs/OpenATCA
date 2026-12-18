@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-037",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If a degraded state the engine detected (a lost feed, lost flight data, lost surveillance, a failed tracker) were not published as a required status naming what failed, the controller could keep working from a picture or flight data that is no longer current without being told which input to distrust."
+}

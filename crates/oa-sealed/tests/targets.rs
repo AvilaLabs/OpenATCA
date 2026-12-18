@@ -253,7 +253,7 @@ fn implicit_target_discovery_keeps_rust_entries_and_excludes_neighboring_data() 
 #[test]
 fn every_bin_and_example_target_uses_the_guard_or_is_exempt_with_a_reason() {
     let all = targets();
-    assert_eq!(all.len(), 33, "review the current guarded target inventory");
+    assert_eq!(all.len(), 34, "review the current guarded target inventory");
     let exempt = exempt();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
@@ -350,7 +350,7 @@ const ALLOW: &str = "seal-allow:";
 // Shadow comparison (w5-03): two reviewed reads, the run record's own flights.tsv and alerts.tsv, +2.
 // Entry request tests (w2-73): three reads of the synthetic session and the log a test wrote, +3.
 // Conformance kit (w2-73): five reads of the committed synthetic scenarios, +5.
-const ALLOW_COUNT: usize = 173;
+const ALLOW_COUNT: usize = 174;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

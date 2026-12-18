@@ -95,7 +95,8 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `conflict_mixed` | twelve conflict alerts at all three grades, four past the eight rows of the list |
 | `mode_c_intruder` | mode C intruder pairs after a conflict pair |
 | `terrain` | two terrain warnings and a caution |
-| `statuses` | every failure status (kinds 1 to 18, 20 and 21), in groups a display can draw at once, and the one status that is not required (kind 19) |
+| `statuses` | every failure status (kinds 1 to 18 and 20 to 22), in groups a display can draw at once, and the one status that is not required (kind 19) |
+| `degraded` | the degraded states as the session publishes them after a fault is injected into it: the flight feed lost (kind 22), the route, weather and adaptation feeds lost (kind 8, each named), the track feed lost (kind 8 and the loss of surveillance), a radar whose markers stop (kind 8 named by its site, from a site table) and return, the tracker failed and the picture raw (kind 10), and the frames between with nothing standing |
 | `entry_round_trip` | the controller selects an aircraft; the frames that follow answer the request, recording, recording late, then accepted |
 | `track_control_round_trip` | the controller drops a track; the frames that follow answer the request, recording, then refused because another position owns the aircraft |
 | `unknown_required_section` | a frame with an unknown section that is not required, which is drawn, and one with an unknown required section, which is refused |

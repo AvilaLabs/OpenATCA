@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-004",
   "function": "traffic_and_safety_status_display",
-  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame.",
+  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames.",
   "effect": "A controller may work from a picture that is behind the engine's, or from none, without being told, and may not see an alert that the engine raised.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -11,12 +11,21 @@
     "OA-DIF-024",
     "OA-DIF-025",
     "OA-DIF-026",
-    "OA-DIF-027"
+    "OA-DIF-027",
+    "OA-DIF-037",
+    "OA-DIF-038",
+    "OA-DIF-039",
+    "OA-DIF-040",
+    "OA-DIF-041"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-023 through OA-DIF-027"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-037 through OA-DIF-041"
     }
   ],
   "verification_refs": [
@@ -89,6 +98,106 @@
       "requirement_id": "OA-DIF-027",
       "file": "tools/oa-display-demo/tests/demo.rs",
       "test_name": "a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_engine"
+    },
+    {
+      "requirement_id": "OA-DIF-037",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_lost_flight_feed_is_a_loss_of_flight_data_with_the_feed_lines_words_until_it_returns"
+    },
+    {
+      "requirement_id": "OA-DIF-037",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_lost_route_weather_or_adaptation_feed_is_a_feed_status_that_names_the_feed_until_it_returns"
+    },
+    {
+      "requirement_id": "OA-DIF-037",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_lost_track_feed_is_a_feed_status_and_the_loss_of_surveillance_until_the_positions_return"
+    },
+    {
+      "requirement_id": "OA-DIF-037",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_tracker_that_fails_steps_down_to_the_raw_picture_and_the_nets_say_so_until_it_recovers"
+    },
+    {
+      "requirement_id": "OA-DIF-037",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_radar_that_loses_its_north_markers_is_a_lost_feed_named_by_its_site_until_they_return"
+    },
+    {
+      "requirement_id": "OA-DIF-038",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_flight_feed_that_has_not_sent_is_not_a_loss_of_flight_data"
+    },
+    {
+      "requirement_id": "OA-DIF-038",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "the_words_of_a_degraded_status_are_the_handbooks_and_the_designs"
+    },
+    {
+      "requirement_id": "OA-DIF-038",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "only_a_lost_flight_feed_is_a_loss_of_flight_data"
+    },
+    {
+      "requirement_id": "OA-DIF-039",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_scenarios_exercise_what_the_design_lists"
+    },
+    {
+      "requirement_id": "OA-DIF-039",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_reference_display_passes_every_check_and_names_the_two_it_cannot_make"
+    },
+    {
+      "requirement_id": "OA-DIF-040",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_lost_flight_feed_is_a_loss_of_flight_data_with_the_feed_lines_words_until_it_returns"
+    },
+    {
+      "requirement_id": "OA-DIF-040",
+      "file": "tools/oa-display-kit-reference/tests/degraded.rs",
+      "test_name": "a_tracker_that_fails_steps_down_to_the_raw_picture_and_the_nets_say_so_until_it_recovers"
+    },
+    {
+      "requirement_id": "OA-DIF-040",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_radar_that_loses_its_north_markers_is_a_lost_feed_named_by_its_site_until_they_return"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/adapter.rs",
+      "test_name": "a_block_is_a_frame_with_the_backups_tracks_and_alert_and_nothing_filled"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/adapter.rs",
+      "test_name": "an_incomplete_alert_cycle_is_a_third_status_and_the_sequence_goes_on_from_the_main_engines"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/adapter.rs",
+      "test_name": "a_stream_that_is_not_dis2_is_refused_and_a_block_that_does_not_agree_is_dropped"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/adapter.rs",
+      "test_name": "the_texts_are_the_message_rows_and_are_in_the_handbook"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/drill.rs",
+      "test_name": "the_same_display_keeps_presenting_from_the_backup_after_the_main_engine_is_killed"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/drill.rs",
+      "test_name": "the_kit_runs_against_the_display_on_the_backups_frames_and_nothing_fails"
+    },
+    {
+      "requirement_id": "OA-DIF-041",
+      "file": "tools/oa-dis-adapter/tests/drill.rs",
+      "test_name": "the_real_drills_stream_is_presented_when_one_is_given"
     }
   ],
   "proof_refs": []

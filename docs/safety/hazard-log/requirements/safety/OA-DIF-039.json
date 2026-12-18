@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-039",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If the display under test could omit the loss of flight data and still pass, or the kit's degraded frames were written by hand and not by the session, the kit would certify a display for states the engine never publishes that way."
+}

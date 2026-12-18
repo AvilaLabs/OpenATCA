@@ -8143,6 +8143,46 @@ source = "crates/oa-net-state/src/net.rs"
 text = "MSAW"
 why = "the name of a safety net, not a failure"
 
+[[message]]
+id = "MSG-566"
+text = "TRACKING FAILED - RAW POSITIONS ONLY"
+condition = "the tracker has failed and the scope shows the newest report of each aircraft as a bare symbol (the raw picture)"
+next_action = "none stated in the text: the raw picture is the state, and the status after it gives the age of the newest report"
+source = "crates/oa-reference-display/src/setup.rs"
+failure = true
+in_text = false
+changed = false
+no_action = false
+held = true
+technician = false
+why = "the cause is a tracker failure and no facility procedure for working from raw positions is known to us, so the text does not yet send the controller anywhere"
+
+[[message]]
+id = "MSG-567"
+text = "NEWEST REPORT {}.{} S OLD"
+condition = "the raw picture is shown: seconds since the newest position report, to a tenth"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/surveillance.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-568"
+text = "NO POSITION REPORT RECEIVED"
+condition = "the raw picture is shown and no position report has been received"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/surveillance.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "area"
@@ -8439,6 +8479,61 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-644"
+text = "MODE NO SURVEILLANCE | NO FLIGHT DATA | FUSION OFF - REPORT TO TECHNICIAN"
+condition = "the scope has neither surveillance nor flight data because the track feed and the flight feed are both lost"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-display/src/core/status_strip.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-645"
+text = "BACKUP TRACKING - MAIN SYSTEM LOST - REPORT TO TECHNICIAN"
+condition = "the main system is lost and the picture is the dissimilar backup's, through the adapter"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-dis-adapter/src/status.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-646"
+text = "BACKUP PROVIDES TRACKS AND CONFLICT ALERT ONLY"
+condition = "the picture is the backup's, which holds tracks and conflict alert and no flight data, list, route or other alert"
+next_action = "none: not a failure"
+source = "tools/oa-dis-adapter/src/status.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-647"
+text = "BACKUP CONFLICT ALERT INCOMPLETE - REPORT TO TECHNICIAN"
+condition = "the backup's conflict alert work was incomplete in the cycle"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-dis-adapter/src/status.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"

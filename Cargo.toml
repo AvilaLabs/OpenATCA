@@ -94,6 +94,7 @@ members = [
     "tools/oa-display-kit-reference",
     "tools/oa-display-demo",
     "tools/oa-regional-measure",
+    "tools/oa-dis-adapter",
     "tools/oa-dis-compare",
     "tools/oa-trace",
     "validation/oa-cov-check",

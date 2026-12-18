@@ -1737,11 +1737,29 @@ fn status_kind(kind: BannerKind) -> Option<(u8, u8)> {
     })
 }
 
+/// The place in `feeds` of the flight feed while it is lost: it reported itself down, was silent
+/// past its limit, or is disconnected (JO 7110.65 para 13-1-16, loss of flight data). A slow feed,
+/// one that never sent a message and one that sent a bad message are not a loss.
+fn flight_data_lost(feeds: &[oa_display::core::safety::FeedStatus]) -> Option<u8> {
+    use oa_display::core::safety::FeedState;
+    let at = feeds.iter().position(|feed| feed.name == FLIGHT_FEED)?;
+    matches!(
+        feeds.get(at)?.state,
+        FeedState::Lost { .. } | FeedState::LostAgeOverflow | FeedState::Disconnected
+    )
+    .then(|| u8::try_from(at).unwrap_or(u8::MAX))
+}
+
+/// The flight feed's name in the session's feed list.
+const FLIGHT_FEED: [u8; oa_display::core::safety::FEED_NAME_BYTES] = *b"FLIGHT\0\0";
+
 fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &str) {
     use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
     let required = dif::FLAG_REQUIRED;
     // The mode: only a mode that is not plain surveillance is a standing status.
-    if mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost) {
+    if mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceLost)
+        || mode == regional_operator_mode_label(RegionalOperatorMode::SurveillanceAndFlightDataLost)
+    {
         push_status(p, dif::STATUS_SURVEILLANCE_LOST, 0, required, mode);
     } else if mode != regional_operator_mode_label(RegionalOperatorMode::Surveillance) {
         push_status(p, dif::STATUS_MODE, 0, required, mode);
@@ -1758,13 +1776,37 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
     }
     // The banner's lines: the order is the engine's ranking of the standing statuses.
     let lines: StatusLines = surv::surveillance_status_lines(s, input.time_ns, input.feeds);
+    let flight_lost = flight_data_lost(input.feeds);
+    let mut flight_lost_pushed = false;
     for at in 0..lines.len() {
         let Some((text, kind)) = lines.line(at) else {
             continue;
         };
         if let Some((kind, subject)) = status_kind(kind) {
+            // The loss of the flight feed is its own kind, with the feed line's words.
+            let lost = kind == dif::STATUS_FEED && flight_lost == Some(subject);
+            flight_lost_pushed |= lost;
+            let kind = if lost {
+                dif::STATUS_FLIGHT_DATA_LOST
+            } else {
+                kind
+            };
             push_status(p, kind, subject, required, text);
         }
+    }
+    // A loss of flight data is not left out because the banner had no room for its line.
+    if let (Some(at), false) = (flight_lost, flight_lost_pushed) {
+        let mut line = oa_display::core::text::text_new();
+        if let Some(feed) = input.feeds.get(usize::from(at)) {
+            oa_display::core::safety::feed_line(&mut line, feed);
+        }
+        push_status(
+            p,
+            dif::STATUS_FLIGHT_DATA_LOST,
+            at,
+            required,
+            oa_display::core::text::text_str(&line),
+        );
     }
     let missing = oa_display::core::safety::not_provided_text(lines.not_provided);
     if lines.not_provided != 0 {

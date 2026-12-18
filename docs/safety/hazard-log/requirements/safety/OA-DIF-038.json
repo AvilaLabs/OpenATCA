@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-038",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If a degraded state had one text in the frame and another in the display, the message table or the handbook, or were sent beside a second status for the same fault, a controller or a technician could not tell what the engine said; the one text, and the one status for the loss of flight data, keep them the same."
+}

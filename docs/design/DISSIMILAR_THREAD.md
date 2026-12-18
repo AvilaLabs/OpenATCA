@@ -7,7 +7,7 @@ selector below are later increments, not built. Spec: `dissimilar/SPEC.md`; form
 requirements: `docs/requirements/dissimilar.md` (OA-DIS). 17 Dec 2026: the pair agreement was raised
 (shown alerts held 3 s, the code 1200 pair left out, the minima of a run); on the same hour at the session's
 own minima agreement is 15.86 % and 6 pairs are open at the takeover against the session's 19 (stage 1: 3.07
-% and 392, at 5 NM and 1,000 ft); see `dissimilar/README.md`. These takeover figures depend on the thread running at the session's adapted minima (here its development volumes of 1,300 m and 300 ft); the drill passes them to the thread with `--thread-arg`. The live drill on that hour, at those minima, marked the simple thread after 3,016 ms with 9 pairs open against the session's 19.
+% and 392, at 5 NM and 1,000 ft); see `dissimilar/README.md`. These takeover figures depend on the thread running at the session's adapted minima (here its development volumes of 1,300 m and 300 ft); the drill passes them to the thread with `--thread-arg`. The live drill on that hour, at those minima, marked the simple thread after 3,016 ms with 9 pairs open against the session's 19. The backup's picture reaches a display on the interface through `tools/oa-dis-adapter` (row w5-18, OA-DIF-041): it reads the `DIS2` stream and writes frames with a status of kind 23; the selector that starts it when the main system is lost is still a later increment.
 
 ## Purpose and first scope
 

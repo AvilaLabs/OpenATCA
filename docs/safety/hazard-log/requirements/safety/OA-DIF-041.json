@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-041",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "When the main engine is lost a display shows nothing, or the last picture, unless the backup's picture reaches it; and a backup picture that fills what the backup cannot give, or does not say whose it is, would be taken for the main system's."
+}

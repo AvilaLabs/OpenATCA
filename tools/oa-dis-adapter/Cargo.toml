@@ -1,0 +1,37 @@
+[package]
+name = "oa-dis-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Presents the dissimilar backup's DIS2 stream as presentation frames when the main system is lost (row w5-18, LS-005, OA-DIF-041)"
+publish = false
+
+[lints]
+workspace = true
+
+# Nothing of the engine and nothing of the backup: the adapter reads the backup's output as text, by
+# the format of `dissimilar/FORMAT.md`, and writes the frame and the stream of `docs/interface`.
+[dependencies]
+# The frame it writes (docs/interface/PRESENTATION_FRAME.md).
+oa-display-interface = { path = "../../crates/oa-display-interface" }
+# The local stream it publishes the frames on (docs/interface/STREAM.md); import site: main.rs.
+oa-display-stream = { path = "../../crates/oa-display-stream" }
+# Open the stream file through the guard; import site: main.rs.
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[[bin]]
+name = "oa-dis-adapter"
+path = "src/main.rs"
+
+[dev-dependencies]
+# The display the frames are shown on, the kit run against it, and the session it takes over from.
+oa-display-kit = { path = "../../crates/oa-display-kit" }
+oa-display-kit-reference = { path = "../oa-display-kit-reference" }
+oa-regional-session = { path = "../oa-regional-session" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: the display's picture from the backup when the main system is lost (row w5-18).
+role = "support"

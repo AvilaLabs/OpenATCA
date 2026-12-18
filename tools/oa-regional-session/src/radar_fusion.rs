@@ -163,6 +163,11 @@ impl SessionRadar {
         })
     }
 
+    /// The site table the fusion was built over.
+    pub(crate) fn sites(&self) -> &RadarSites {
+        &self.sites
+    }
+
     /// The SHA-256 of the site table the fusion was built over.
     pub fn sites_sha256(&self) -> [u8; 32] {
         self.sites_sha256

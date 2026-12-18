@@ -80,6 +80,8 @@ pub enum AutomationDegradation {
     None,
     OperatorSelectedFlightDataOnly,
     SurveillanceUnavailable,
+    /// The track feed and the flight feed are both lost.
+    SurveillanceAndFlightDataUnavailable,
     FusionUnavailable,
 }
 
@@ -1239,6 +1241,13 @@ fn automation_status(
         .iter()
         .find(|feed| feed.name == *b"TRACK\0\0\0")
         .is_some_and(|feed| feed.state == FeedState::Live);
+    let flight_lost = feeds.iter().any(|feed| {
+        feed.name == *b"FLIGHT\0\0"
+            && matches!(
+                feed.state,
+                FeedState::Lost { .. } | FeedState::LostAgeOverflow | FeedState::Disconnected
+            )
+    });
     let (effective, degradation) = match selected {
         RegionalAutomationMode::FlightDataOnly => (
             EffectiveAutomationMode::FlightDataOnly,
@@ -1247,6 +1256,10 @@ fn automation_status(
         RegionalAutomationMode::Surveillance if surveillance_live => (
             EffectiveAutomationMode::Surveillance,
             AutomationDegradation::None,
+        ),
+        RegionalAutomationMode::Surveillance if flight_lost => (
+            EffectiveAutomationMode::FlightDataOnly,
+            AutomationDegradation::SurveillanceAndFlightDataUnavailable,
         ),
         RegionalAutomationMode::Surveillance => (
             EffectiveAutomationMode::FlightDataOnly,
@@ -1271,6 +1284,10 @@ pub(crate) fn automation_status_label(status: RegionalAutomationStatus) -> &'sta
             EffectiveAutomationMode::FlightDataOnly,
             AutomationDegradation::SurveillanceUnavailable,
         ) => oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
+        (
+            EffectiveAutomationMode::FlightDataOnly,
+            AutomationDegradation::SurveillanceAndFlightDataUnavailable,
+        ) => oa_display::core::status_strip::RegionalOperatorMode::SurveillanceAndFlightDataLost,
         (EffectiveAutomationMode::FlightDataOnly, _) => {
             oa_display::core::status_strip::RegionalOperatorMode::FlightDataOnly
         }
@@ -2421,6 +2438,7 @@ fn maximum_operator_status_label() -> &'static str {
         oa_display::core::status_strip::RegionalOperatorMode::FlightDataOnly,
         oa_display::core::status_strip::RegionalOperatorMode::Surveillance,
         oa_display::core::status_strip::RegionalOperatorMode::SurveillanceLost,
+        oa_display::core::status_strip::RegionalOperatorMode::SurveillanceAndFlightDataLost,
     ]
     .iter()
     .map(|mode| oa_display::core::status_strip::regional_operator_mode_label(*mode))
@@ -5183,7 +5201,8 @@ fn execute(
         AutomationDegradation::OperatorSelectedFlightDataOnly => {
             Some(surveillance::ProductUnavailableReason::OperatorSelectedFlightDataOnly)
         }
-        AutomationDegradation::SurveillanceUnavailable => {
+        AutomationDegradation::SurveillanceUnavailable
+        | AutomationDegradation::SurveillanceAndFlightDataUnavailable => {
             Some(surveillance::ProductUnavailableReason::SurveillanceFeedUnavailable)
         }
         AutomationDegradation::FusionUnavailable => {
@@ -6294,12 +6313,17 @@ pub fn regional_last_cutoff_audit(runtime: &RegionalRuntime) -> CutoffAudit {
     runtime.last_cutoff_audit
 }
 
-/// Gives the 3 NM separation mode the radar plots and feed states of the frame about to be made.
-pub(crate) fn regional_set_radar(
+/// Gives the 3 NM separation mode the radar plots and feed states of the frame about to be made, and
+/// the receipt of each radar's latest north marker, from which a lost radar is published as a lost
+/// feed named by its site. A session with radar fusion keeps the markers itself, from the rows it
+/// is given (the input log's too), and ignores these; a run without fusion tells it here. The run
+/// that reads a recording calls it each frame; so does the kit's recorder.
+pub fn regional_set_radar(
     runtime: &mut RegionalRuntime,
     sites: &crate::radar_input::RadarSites,
     reports: &[crate::radar_input::RadarReport],
     feeds: &[crate::radar_input::SensorFeed],
+    markers: &[Option<i64>],
     now_ns: i64,
 ) {
     surveillance::surveillance_set_radar(
@@ -6307,6 +6331,7 @@ pub(crate) fn regional_set_radar(
         Some(sites),
         reports,
         feeds,
+        markers,
         now_ns,
     );
 }

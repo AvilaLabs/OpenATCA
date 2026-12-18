@@ -60,12 +60,15 @@ pub enum StatusStripRow {
     Console(usize),
 }
 
-/// One of the three mode labels the regional runtime can publish.
+/// One of the four mode labels the regional runtime can publish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionalOperatorMode {
     FlightDataOnly,
     Surveillance,
     SurveillanceLost,
+    /// The track feed and the flight feed are both lost: neither surveillance nor flight data is
+    /// in use, so the label says neither (JO 7110.65 para 13-1-16).
+    SurveillanceAndFlightDataLost,
 }
 
 pub const fn regional_operator_mode_label(mode: RegionalOperatorMode) -> &'static str {
@@ -74,6 +77,9 @@ pub const fn regional_operator_mode_label(mode: RegionalOperatorMode) -> &'stati
         RegionalOperatorMode::Surveillance => "MODE SURVEILLANCE | FUSION OFF",
         RegionalOperatorMode::SurveillanceLost => {
             "MODE FLIGHT DATA ONLY | SURVEILLANCE LOST | FUSION OFF - REPORT TO TECHNICIAN"
+        }
+        RegionalOperatorMode::SurveillanceAndFlightDataLost => {
+            "MODE NO SURVEILLANCE | NO FLIGHT DATA | FUSION OFF - REPORT TO TECHNICIAN"
         }
     }
 }
@@ -481,6 +487,7 @@ pub fn regional_strip_requirements_with(
         RegionalOperatorMode::FlightDataOnly,
         RegionalOperatorMode::Surveillance,
         RegionalOperatorMode::SurveillanceLost,
+        RegionalOperatorMode::SurveillanceAndFlightDataLost,
     ] {
         let width =
             plan.minimum_width_for_operator_rows(regional_operator_mode_label(mode), console)?;

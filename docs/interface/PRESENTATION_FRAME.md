@@ -223,13 +223,19 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
-separation (not required), 20 display not presenting, 21 required items not presented. Statuses appear in rank order; a display draws them in that order and
-may not drop a required one. Kinds 20 and 21 are written only
+separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking. Statuses appear in rank order; a display draws them in that order and
+may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
 named required items it did not present, and its text counts them by reason. A display that does not know a
-kind shows the text of the status and does not drop it. A frozen status means the picture is not being updated: a display
-must show it however its other layers look.
+kind shows the text of the status and does not drop it. Kind 22 says the flight feed is lost (it reported itself down, has sent nothing past its limit, or is disconnected): the plans,
+amendments and ownership drawn may not be current (JO 7110.65 para 13-1-16). Its `subject` is the feed's place in the engine's
+feed list (1), its text is the feed line, `FEED FLIGHT LOST - REPORT TO TECHNICIAN, AGE <age>`, and it is written in place of
+the feed status (kind 8) of that feed, never beside it. A flight feed that is slow, has sent nothing yet or sent a bad message
+is a kind 8 status as before. Every other feed's loss stays kind 8, with `subject` its place in the feed list (0 track, 1
+flight, 2 route, 3 weather, 4 adaptation, 5 and up the notices of the radar fusion) and the feed's name in the text.
+A frozen status means the picture is not being updated: a display
+must show it however its other layers look. Kind 23 is written only by the backup's adapter (`tools/oa-dis-adapter`), while the dissimilar backup is the source of the picture because the main system is lost (LS-005): subject 0 is the loss and tells the controller to report to the technician (message 645), subject 1 says the backup's picture holds tracks and conflict alert only (646), and subject 2 that its alert work was incomplete in the cycle (647). The adapter marks everything the backup cannot give as not provided (section 7).
 
 ### 3.5 List row (section 5), 32 bytes plus text
 
@@ -415,4 +421,5 @@ These are marked in the frame as not provided; none is sent as a default.
   `number` of the row says how many wait.
 - An estimate the engine does not hold: eta_state 0.
 - A start the engine does not keep is the first update that published the alert (section 3.3).
+- From the backup's adapter (kind 23): the vertical rate, source, radius, callsign and beacon code of a track, and the grade (0) and margin of a conflict alert; every list is one row of state 0xFF, and no flight, route or entry is sent.
   The quarantine reason bits of `other` are the engine's own reason bits of the item.

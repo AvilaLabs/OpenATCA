@@ -325,6 +325,25 @@ impl RadarSites {
         &self.rows
     }
 
+    /// The name a feed line gives sensor `sensor`: the site's name in capitals, cut at 8 characters,
+    /// or `R` and its SAC and SIC when the name is empty or not plain ASCII. Zero padded.
+    pub fn label(&self, sensor: usize) -> [u8; 8] {
+        let mut out = [0u8; 8];
+        let Some(row) = self.rows.get(sensor) else {
+            return out;
+        };
+        let name = row.name.trim();
+        let text = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic()) {
+            name.to_ascii_uppercase()
+        } else {
+            format!("R{:03}/{:03}", row.sac, row.sic)
+        };
+        for (slot, byte) in out.iter_mut().zip(text.bytes()) {
+            *slot = byte;
+        }
+        out
+    }
+
     /// The sensor number of SAC/SIC `sac`/`sic`, if it is in the table.
     pub fn sensor(&self, sac: u8, sic: u8) -> Option<usize> {
         self.index.get(&(sac, sic)).copied()
@@ -571,6 +590,21 @@ fn admit_service(window: &SessionWindow, row: &RadarRow, counts: &mut SensorCoun
         _ => counts.service_other += 1,
     }
     true
+}
+
+/// The sensor whose north marker `row` is: a CAT034 row of a site in the table that
+/// [`admit_service`] admits as a north marker (one well-formed record from the row's own site,
+/// with a time of day inside the window). None for any other row. The one test of a marker, for
+/// the run that reads a recording and for the session's own record of each radar's latest marker.
+pub(crate) fn north_marker_sensor(sites: &RadarSites, row: &RadarRow) -> Option<usize> {
+    if row.block.first() != Some(&34) {
+        return None;
+    }
+    let sensor = sites.sensor(row.sac, row.sic)?;
+    let window = SessionWindow::new(row.receipt_ns, RADAR_TIME_WINDOW_NS).ok()?;
+    let mut counts = SensorCounts::default();
+    let admitted = admit_service(&window, row, &mut counts);
+    (admitted && counts.markers == 1).then_some(sensor)
 }
 
 /// Decodes one row into `counts` (the one CAT048 decoder, then the row-level checks; CAT034
@@ -1333,6 +1367,16 @@ impl<'a> RadarFrames<'a> {
     /// The feed states set by [`Self::update_feeds`].
     pub fn feeds(&self) -> &[SensorFeed] {
         &self.feeds
+    }
+
+    /// Receipt of the latest north marker of each sensor, in table order, none for a sensor with
+    /// no marker yet, as of the last [`Self::update_feeds`] (it fills `out`, which is cleared).
+    pub fn last_markers(&self, out: &mut Vec<Option<i64>>) {
+        out.clear();
+        out.extend(
+            (0..self.side.sites.rows.len())
+                .map(|sensor| self.tracks.get(sensor).and_then(|t| t.last_marker)),
+        );
     }
 
     /// The sites of the table.

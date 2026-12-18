@@ -86,7 +86,12 @@ const BASE: &str = include_str!("../examples/synthetic-session.tsv");
 /// events at 1 s (at 1.5 s), at the same receipt as the events at 2 s (the tie), a garbled
 /// code, an unknown source, and one after the last frame.
 fn v2_text(digest: &str) -> String {
-    let radar = [
+    v2_text_with(digest, &[])
+}
+
+/// As [`v2_text`], with `more` radar rows among the others, in receipt order.
+fn v2_text_with(digest: &str, more: &[String]) -> String {
+    let mut radar = vec![
         radar_row(1_500_000_000, 1, 0, 3000, Some((0o1200, false))),
         marker_row(1_500_000_000, 1, 0),
         radar_row(2_000_000_000, 1, 1, 900, Some((0o7777, true))),
@@ -97,6 +102,8 @@ fn v2_text(digest: &str) -> String {
         radar_row(5_000_000_000, 9, 9, 3000, None),
         radar_row(60_000_000_000, 1, 1, 900, None),
     ];
+    radar.extend_from_slice(more);
+    radar.sort_by_key(|r| radar_receipt(r));
     let mut out = format!("OA-RS\t2\nRADAR_SITES\t{digest}\tsites.tsv\n");
     let mut pending = radar.iter().peekable();
     for line in BASE.lines().skip(1) {
@@ -178,10 +185,24 @@ fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
     }
     // Every frame, picture and report the base run wrote, the radar run wrote identically.
     let mut compared = 0;
+    let mut differing = 0;
     for entry in fs::read_dir(&a).unwrap() {
         let name = entry.unwrap().file_name();
         let n = name.to_string_lossy().to_string();
         if matches!(n.as_str(), "manifest.tsv" | "COMPLETE" | "settings.tsv") {
+            continue;
+        }
+        // A radar whose north markers stop for more than three of its 1 s scans is a lost feed
+        // named by its site: from 6 s, when ORD (last marker at 2 s) is lost, a frame carries
+        // its line and the files made of it differ. No frame before then does.
+        let from = n
+            .strip_prefix("frame-")
+            .and_then(|rest| rest.get(..4))
+            .and_then(|digits| digits.parse::<u32>().ok());
+        if from.is_some_and(|second| second >= 6) {
+            if fs::read(a.join(&name)).unwrap() != fs::read(b.join(&name)).unwrap() {
+                differing += 1;
+            }
             continue;
         }
         assert_eq!(
@@ -192,6 +213,10 @@ fn a_session_computes_the_same_with_radar_rows_and_publishes_radar_frames() {
         compared += 1;
     }
     assert!(compared > 10, "{compared}");
+    assert!(
+        differing > 0,
+        "the lost radar is published, so the frames from 6 s differ"
+    );
     // The radar run has one more file; the settings differ by the radar lines alone.
     let extra: Vec<String> = fs::read_dir(&b)
         .unwrap()
@@ -568,5 +593,62 @@ fn radar_fusion_is_an_option_of_a_radar_recording_and_leaves_the_default_run_alo
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("needs a version-2 recording"));
     assert!(!out.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+// A radar session knows a radar's loss from the rows it is given (JO 7110.65 13-1-16). The same
+// recording with ORD's north markers kept to 8 s gives the same frames as the one where they stop
+// at 2 s until the radar is lost (from 6 s, three 1 s scans on), and different ones from then on;
+// the session was told nothing but the rows (the log replay is drilled in the input-log radar tests).
+// REQ: OA-DIF-037, OA-DIF-040
+#[test]
+fn a_fusion_session_shows_a_radar_lost_when_its_markers_stop_from_the_rows_alone() {
+    let _serial = CLI_PROCESS_LOCK.lock().unwrap();
+    let root = scratch("lostfusion");
+    let exe = install(&root);
+    let kept: Vec<String> = (3..=8)
+        .map(|second| marker_row(second * 1_000_000_000, 1, 1))
+        .collect();
+    let mut outs = Vec::new();
+    for (name, more) in [("stops", Vec::new()), ("kept", kept)] {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("radar.tsv");
+        fs::write(&input, v2_text_with(&digest(), &more)).unwrap();
+        fs::write(dir.join("sites.tsv"), SITES).unwrap();
+        let out = root.join(format!("{name}-out"));
+        let log = root.join(format!("{name}.log"));
+        let log_text = log.to_string_lossy().to_string();
+        let args = [
+            "run",
+            "--synthetic-model",
+            "--radar-fusion",
+            "--input-log",
+            &log_text,
+        ];
+        let r = run(&exe, &args, &input, &out);
+        assert!(
+            r.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        outs.push(out);
+    }
+    let image =
+        |out: &Path, second: u32| fs::read(out.join(format!("frame-{second:04}.ppm"))).unwrap();
+    for second in [3, 4, 5] {
+        assert_eq!(
+            image(&outs[0], second),
+            image(&outs[1], second),
+            "{second} s"
+        );
+    }
+    for second in [7, 8] {
+        assert_ne!(
+            image(&outs[0], second),
+            image(&outs[1], second),
+            "{second} s"
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }

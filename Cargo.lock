@@ -199,6 +199,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-dis-adapter"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-display-kit",
+ "oa-display-kit-reference",
+ "oa-display-stream",
+ "oa-regional-session",
+ "oa-sealed",
+]
+
+[[package]]
 name = "oa-dis-compare"
 version = "0.0.1"
 dependencies = [

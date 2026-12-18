@@ -190,6 +190,8 @@ const fn banner_kind(kind: u8) -> bool {
             | dif::STATUS_PROBE_DEGRADED
             | dif::STATUS_PROBE_SUA
             | dif::STATUS_FEED
+            | dif::STATUS_FLIGHT_DATA_LOST
+            | dif::STATUS_BACKUP_TRACKING
             | dif::STATUS_DISPLAY_NOT_PRESENTING
             | dif::STATUS_REQUIRED_NOT_PRESENTED
     )
