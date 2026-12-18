@@ -6,9 +6,11 @@
 //! replay, and [`grade`] sets our tracks against the STDDS ones. The shadow row (w5-03,
 //! docs/design/SHADOW_COMPARISON.md) adds [`feeds`] (the recorded feeds, read for comparison),
 //! [`census`] (what each feed carries) and [`shadow`] (the comparison per output, over the same
-//! grader).
+//! grader). [`day_compare`] sets two records of the same days against each other, second by second
+//! (row w2-67).
 
 pub mod census;
+pub mod day_compare;
 pub mod feeds;
 pub mod grade;
 pub mod shadow;

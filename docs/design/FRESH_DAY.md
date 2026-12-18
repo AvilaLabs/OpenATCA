@@ -228,6 +228,53 @@ with what is done, or why it cannot run out in ten years at the peak rate (3.15e
 | Flight refusal and conflict logs (1,024 each) | Not a stop. The log keeps its first 1,024 entries and every later one is counted in `refusals_unlisted` and `conflicts_unlisted` (u64, which 3.15e8 seconds at a million a second does not reach). The lists are samples; the counts are the record. Unchanged. |
 | Route revisions, fences and cursors (256 each; 8,192 revisions in the flight-plan profile) | Retired after 24 h in both profiles by one pass a minute, the interval kept in the key's history expiry for 24 h more, so a lookup reports it expired. Bounded by the flights of 48 hours; the capacity limits flights at once (OA-REG-018). |
 
+## The continuous session against the bounded one
+
+Row w2-67 asks that the safety outputs of the 72-hour session equal those of the bounded session wherever
+they overlap. The bounded session is the same engine run one day at a time, a fresh session per day, so
+the overlap is the first day in full: both start from the same empty state, and the later days differ
+by design at each midnight, because the continuous session carries its tracks across it.
+`compare-days --first BOUNDED --second CONTINUOUS --seconds N` (`tools/oa-fresh-day`, module
+`day_compare`) sets the two records against each other, second by second. A second is identical when
+its block of `tracks-HHHH.bin.gz` is the same bytes, and when the alert episodes open at it are the same;
+an episode that was over inside the seconds is also compared in every field of `alerts.tsv`. The tool
+prints the chain of the SHA-256 of every second's block and of its open episodes for each record, so a
+second run is checked by its digests. It exits 1 when a second differs. The records carry no per-second
+safety digest, so the tracks and the alert episodes are what is compared; the run's chained safety digest
+covers all three days and is not comparable.
+
+Run of 18 December 2026. The continuous record is the 72-hour run (binary SHA-256 `308ddbd5...1e81`, source
+d029057, one-times pace, one command every ten seconds). The bounded one is 8 December alone, the same clip and
+snapshot, unpaced and with no commands (86,400 updates; neither pace nor the commands is an input of the tracks
+or the alerts, which the comparison itself bears out).
+
+The first comparison, with the recorder as it was, found 565 seconds at the end of the day whose alerts differed:
+62 episodes that began in the last 565 s were in the continuous record and not in the bounded one. The cause was the
+120 s alert hold (`CA_ALERT_HOLD_NS`). An alert whose conflict has lapsed is held for 120 s before it is finished into
+the log, and is shown only for the first 3 s; `alerts.tsv` wrote the finished ones and the shown ones at the end, so a
+session that stopped lost the alerts it still held, in every day graded as one session. The recorder now writes
+each alert the session holds at the end of the run, in state `held` (state `open` is one still shown; `closed` is
+unchanged, and a reader that counts the states it knows ignores the new one). The engine is unchanged: the safety
+digest and the frames digest of the run are the same with and without the change, and its binary differs from the
+72-hour run's only in the recorder.
+
+Second comparison, with that recorder (binary of d029057 and the recorder change only), 86,400 seconds:
+
+* Tracks are identical in 86,399 seconds. The one that differs is the last (00:00:00 on 9 December), the update at
+  which the continuous session first receives a report of the next day's cut; the first record of that cut is for
+  the one track that differs there (a report the bounded session does not have). It is the day seam.
+* The first 86,399 seconds are identical in the tracks and the alerts: the chains of the tracks match, 74,203
+  episodes in each record, 74,122 over inside the seconds and equal in every field, 81 open or held at the end of
+  the bounded record (62 of them held), each equal to the continuous episode in start, addresses and every field its
+  end time fixes (the first time to loss; the peak fields when the peak is the same cycle; the smallest misses no
+  larger in the continuous one, which went on). No episode is in one record only.
+* The chain over the open episodes is not compared: a held episode counts as open to its last conflict in the
+  bounded record and to its final end in the continuous one.
+
+To run it again: `compare-days --first derived/fresh-day/2026.12.08-bounded-compare-2 --second
+derived/fresh-day/2026.12.08-to-2026.12.10 --seconds 86399 --names bounded,continuous` gives IDENTICAL; with
+`--seconds 86400` it names the seam. The records stay on the laptop; only these counts and the tool are in the repository.
+
 ## Parked items
 
 Found while working on this row, not part of it, kept so they are not lost.

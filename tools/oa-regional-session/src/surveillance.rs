@@ -3646,6 +3646,12 @@ pub(crate) fn surveillance_ca_track_work_max(s: &Surveillance) -> u64 {
     oa_ca::ca_last_max_track_work(&s.ca)
 }
 
+/// Every alert the conflict-alert service holds open, shown or only held (a read for the harness's
+/// record at the end of a run).
+pub(crate) fn surveillance_ca_open_all(s: &Surveillance) -> &[oa_ca::Alert] {
+    ca_open(&s.ca)
+}
+
 pub(crate) fn surveillance_ca_run_settings(s: &Surveillance) -> CaRunSettings {
     s.ca_run
 }

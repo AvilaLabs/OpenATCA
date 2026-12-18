@@ -35,6 +35,8 @@ mod whole_nas_days_tests;
 #[cfg(test)]
 mod whole_nas_empty_tests;
 pub mod whole_nas_frames;
+#[cfg(test)]
+mod whole_nas_held_tests;
 pub mod whole_nas_pace;
 pub mod whole_nas_plans;
 pub mod whole_nas_record;

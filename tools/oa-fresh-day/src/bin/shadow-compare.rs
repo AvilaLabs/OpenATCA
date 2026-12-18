@@ -100,7 +100,10 @@ fn line_count(path: &Path) -> Result<(u64, u64), String> {
     // seal-allow: reads back the alerts.tsv this run's own record holds
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let closed = text.lines().filter(|l| l.starts_with("closed\t")).count() as u64;
-    let open = text.lines().filter(|l| l.starts_with("open\t")).count() as u64;
+    let open = text
+        .lines()
+        .filter(|l| l.starts_with("open\t") || l.starts_with("held\t"))
+        .count() as u64;
     Ok((closed, open))
 }
 

@@ -1275,7 +1275,7 @@ pub fn run_whole_nas_events_marked(
     // Every record the run handed to its writer is on disk, or the run fails with why, before
     // anything reads them.
     let track_bytes = match stepper.recorder.take() {
-        Some(recorder) => recorder.finish(&mut stepper.writer)?,
+        Some(recorder) => recorder.finish_run(&mut stepper.writer, runtime)?,
         None => 0,
     };
     stepper.writer.drain()?;

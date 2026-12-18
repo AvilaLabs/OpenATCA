@@ -7,8 +7,9 @@
 //!   latitude and longitude (1e-7 degree) i32, altitude (feet) i32, east and north velocity
 //!   (millimetres a second) i32, both `i32::MIN` (not provided) when the track's `O_VELOCITY_UNKNOWN` is set (OA-TRK-453), the track's flags u16 (`O_*` of the tracker) and two zero bytes.
 //! * `alerts.tsv`, a line for every conflict-alert episode the session closed (and, at the end of
-//!   the run, those still open): the two addresses, the start, the end and the peak time in Unix
-//!   ns, the first and peak time to loss in seconds, the horizontal separation at the peak and
+//!   the run, those still open, state `open`, and those the session still holds after their
+//!   conflict lapsed, state `held`, which a longer session would finish later): the two
+//!   addresses, the start, the end and the peak time in Unix ns, the first and peak time to loss in seconds, the horizontal separation at the peak and
 //!   the smallest predicted horizontal miss in metres, the smallest predicted vertical miss in
 //!   feet and the midpoint of the pair in 1e-7 degree.
 //!
@@ -68,7 +69,8 @@ pub struct DayRecorder {
     block: Vec<u8>,
     /// The buffer of a block already written, for the next one.
     spare: Arc<Mutex<Vec<u8>>>,
-    last_open: Vec<oa_ca::Alert>,
+    /// The time of the last update, Unix ns, which says which alerts are shown at the end.
+    last_ns: i64,
     /// For each flight of the table the hash of the fields of its last `flights.tsv` line.
     flights_seen: HashMap<u128, u64>,
     /// The bytes a track compressor holds, which never change; 0 before the first update.
@@ -82,11 +84,6 @@ impl DayRecorder {
             "run",
             "recorder block buffer (DayRecorder.block)",
             &self.block,
-        );
-        rows.vec(
-            "run",
-            "recorder open alerts (DayRecorder.last_open)",
-            &self.last_open,
         );
         let held = (self.flights_seen.capacity() as u64)
             .saturating_mul((std::mem::size_of::<u128>() + std::mem::size_of::<u64>() + 1) as u64);
@@ -316,7 +313,7 @@ impl DayRecorder {
             hour: hour.max(1),
             block: Vec::new(),
             spare: Arc::new(Mutex::new(Vec::new())),
-            last_open: Vec::new(),
+            last_ns: 0,
             flights_seen: HashMap::new(),
             compressor: 0,
         })
@@ -377,7 +374,7 @@ impl DayRecorder {
         for a in &s.ca_closed {
             closed.push_str(&alert_line("closed", a));
         }
-        self.last_open.clone_from(&s.ca_open);
+        self.last_ns = s.time_ns;
         let open = if lock(&self.files).open.is_some() {
             let mut line = format!("{index}\t{}\t{}", s.time_ns, s.ca_open.len());
             for a in &s.ca_open {
@@ -399,11 +396,28 @@ impl DayRecorder {
         })
     }
 
+    /// [`Self::finish`] with the alerts the runtime holds at the end of the run.
+    pub fn finish_run(
+        self,
+        writer: &mut RecordWriter,
+        runtime: &oa_regional_session::runtime::RegionalRuntime,
+    ) -> Result<u64, String> {
+        let open = oa_regional_session::measure_access::ca_open_all(runtime);
+        self.finish(writer, &open)
+    }
+
     /// Ends the files once the writer has made every write, and gives the track bytes written.
-    pub fn finish(self, writer: &mut RecordWriter) -> Result<u64, String> {
+    pub fn finish(self, writer: &mut RecordWriter, open: &[oa_ca::Alert]) -> Result<u64, String> {
+        // `open` is every alert the session holds at the end. One shown at the last update is
+        // `open`; one only held, its conflict lapsed, is `held`: a session that went on would finish it.
         let mut text = String::new();
-        for a in &self.last_open {
-            text.push_str(&alert_line("open", a));
+        for a in open {
+            let state = if oa_regional_session::measure_access::ca_alert_shown(a, self.last_ns) {
+                "open"
+            } else {
+                "held"
+            };
+            text.push_str(&alert_line(state, a));
         }
         let files = Arc::clone(&self.files);
         writer.send(move || lock(&files).finish(&text))?;
@@ -472,7 +486,7 @@ mod tests {
         let mut writer = RecordWriter::start().unwrap();
         let mut recorder = DayRecorder::start(&dir, 4).unwrap();
         recorder.update(0, &frame, &mut writer).unwrap();
-        assert!(recorder.finish(&mut writer).unwrap() > 0);
+        assert!(recorder.finish(&mut writer, &[]).unwrap() > 0);
         let thread = take_stall(&dir, "alerts-write");
         // seal-allow: test reads the alerts file it wrote in its temp dir
         let alerts = std::fs::read_to_string(dir.join("alerts.tsv")).unwrap();
@@ -606,7 +620,7 @@ mod tests {
             recorder.update(0, &frame, &mut writer).unwrap();
             frame.surveillance.ca_open.clear();
             recorder.update(1, &frame, &mut writer).unwrap();
-            recorder.finish(&mut writer).unwrap();
+            recorder.finish(&mut writer, &[]).unwrap();
             // seal-allow: test reads the file it wrote in its temp dir
             texts.push(std::fs::read_to_string(dir.join("open-alerts.tsv")).ok());
             let _ = std::fs::remove_dir_all(&dir);

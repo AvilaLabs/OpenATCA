@@ -189,6 +189,11 @@ const ALLOW: &[Allow] = &[
         reason: "finite() immediately rejects parse errors and non-finite final-monitor adaptation numbers",
     },
     Allow {
+        file: "tools/oa-fresh-day/src/day_compare.rs",
+        needle: "at(e, n).parse::<f64>().ok().filter(|v| v.is_finite())",
+        reason: "a value of a record's own alerts.tsv set against the same field of another record; a non-finite value is dropped, so no comparison is made on it",
+    },
+    Allow {
         file: "crates/oa-ca/src/preset.rs",
         needle: "s.parse::<f64>()",
         reason: "parse_f64 immediately rejects parse errors and non-finite preset minima",

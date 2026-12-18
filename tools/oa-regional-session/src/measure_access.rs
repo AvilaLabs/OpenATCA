@@ -52,6 +52,17 @@ pub fn model_with_thresholds(thresholds: &[(&str, &str, i32, i32)]) -> oa_airspa
     crate::final_monitor::test_support::model_with_thresholds(thresholds)
 }
 
+/// Every alert the conflict-alert service holds open at this moment, shown or only held
+/// (`runtime::regional_ca_open_all`), for the run's record at its end (row w2-67).
+pub fn ca_open_all(runtime: &RegionalRuntime) -> Vec<oa_ca::Alert> {
+    crate::runtime::regional_ca_open_all(runtime).to_vec()
+}
+
+/// Whether an open alert is shown at `time_ns` (`surveillance::ca_alert_shown`).
+pub fn ca_alert_shown(alert: &oa_ca::Alert, time_ns: i64) -> bool {
+    crate::surveillance::ca_alert_shown(alert, time_ns)
+}
+
 /// The vertical-rate bound in force (`surveillance::ca_vrate_bound_fpm`).
 pub fn ca_vrate_bound_fpm() -> f64 {
     crate::surveillance::ca_vrate_bound_fpm()

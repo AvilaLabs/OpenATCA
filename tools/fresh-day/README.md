@@ -14,6 +14,7 @@ go to GitHub; these scripts and their tests are code only.
   day to the last. The cuts' own windows (their `.source` files) must follow one another; a gap or an overlap is
   refused by name before the run starts. The record goes to `derived/fresh-day/<D1>-to-<last>/`. `--from N` and
   `--seconds N` start and end the run N seconds into the first day, to run a seam alone.
+* `compare-days` (`tools/oa-fresh-day`) sets two replay records of the same days side by side, second by second, in the tracks and the alert episodes. It serves the check that the one 72-hour session gives what the same days run one at a time give (row w2-67, docs/design/FRESH_DAY.md).
 * `fresh-day-replay.service.example` runs a day's replay as a user unit under `guard.sh`.
 
 ## Commands through the day

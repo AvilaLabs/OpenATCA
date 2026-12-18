@@ -556,6 +556,11 @@ pub(crate) fn regional_ca_track_work_max(runtime: &RegionalRuntime) -> u64 {
     surveillance::surveillance_ca_track_work_max(&runtime.surveillance)
 }
 
+/// Every alert the conflict-alert service holds open, shown or only held.
+pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert] {
+    surveillance::surveillance_ca_open_all(&runtime.surveillance)
+}
+
 // A7.2: cold subsystem composition. All core memory belongs to its originating subsystem.
 pub struct RegionalRuntime {
     model: Model,
