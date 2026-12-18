@@ -2025,3 +2025,390 @@ fn a_removal_names_the_kind_of_the_control_it_ends() {
         assert!(removed.removed && removed.id == id && removed.kind == kind);
     }
 }
+
+/// The aural events of the frame the runtime last published.
+fn aural_of(runtime: &RegionalRuntime) -> Vec<oa_display_interface::AuralEvent> {
+    runtime.presentation_frame().expect("a frame").aural.clone()
+}
+
+/// The event of the pair `k` among `events`.
+fn pair_event(
+    events: &[oa_display_interface::AuralEvent],
+    k: u32,
+) -> Option<&oa_display_interface::AuralEvent> {
+    let (a, b) = pair(k);
+    events.iter().find(|e| (e.key_a, e.key_b) == (a, b))
+}
+
+// Derivation: the three stationary pairs each open one alert, and each sounds from the frame it
+// opens in. A pair suppression at 5 s (the control of the console's `CA_SUPPRESS`, audited first)
+// makes the pair's alert listed as suppressed in the frame of 6 s: one stop, acknowledged, in
+// that frame and no other; the other two pairs go on. The suppression ends at 8 s, the same
+// alert instance is presented again and its sound starts again from that frame, with the alert's
+// own start. The pairs keep one position, so no pair is diverging.
+// REQ: OA-CA-083, OA-CA-035
+#[test]
+fn a_pair_suppression_stops_its_sound_once_and_the_sound_returns_with_the_alert() {
+    use oa_display_interface as dif;
+    let mut f = fixture();
+    let before = warm(&mut f.runtime);
+    let start = before
+        .surveillance
+        .ca_open
+        .iter()
+        .find(|a| (a.addr_a, a.addr_b) == pair(0))
+        .unwrap()
+        .start_ns;
+    let events = aural_of(&f.runtime);
+    assert_eq!(events.len(), 3, "each open alert sounds");
+    for k in 0..3 {
+        let e = pair_event(&events, k).expect("the pair sounds");
+        assert_eq!(e.kind, dif::AURAL_CONFLICT_ALERT);
+        assert_eq!(e.phase, dif::AURAL_CONTINUING, "since the frames before");
+        assert!(e.start_ns <= 5 * S && e.start_ns >= start);
+    }
+    control(&mut f, &command(51, 5, pair_request(0, 3)));
+    // The act is audited as an acknowledgement of an alert, before the sound stops.
+    assert_eq!(
+        records(&f).last().unwrap().event.action,
+        oa_audit_core::Action::AlertAcknowledge
+    );
+    let sounding_since = pair_event(&events, 0).unwrap().start_ns;
+    let frame = step(&mut f.runtime, 6);
+    assert!(!has_pair(&frame, 0));
+    let events = aural_of(&f.runtime);
+    let stop = pair_event(&events, 0).expect("the sound of the suppressed pair stops");
+    assert_eq!(
+        (stop.phase, stop.stop_reason),
+        (dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)
+    );
+    assert_eq!(
+        (stop.alert_start_ns, stop.start_ns),
+        (start, sounding_since)
+    );
+    assert!(f
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .alerts
+        .iter()
+        .any(|a| (a.key_a, a.key_b) == pair(0) && a.ack == dif::ACK_SUPPRESSED));
+    for k in 1..3 {
+        assert_eq!(pair_event(&events, k).unwrap().phase, dif::AURAL_CONTINUING);
+    }
+    // Not stated again while the suppression stands.
+    step(&mut f.runtime, 7);
+    let events = aural_of(&f.runtime);
+    assert!(pair_event(&events, 0).is_none());
+    assert_eq!(events.len(), 2);
+    // The alert is presented again as the same instance and sounds from this frame.
+    step(&mut f.runtime, 8);
+    let events = aural_of(&f.runtime);
+    let back = pair_event(&events, 0).expect("the sound returns");
+    assert_eq!((back.phase, back.start_ns), (dif::AURAL_START, 8 * S));
+    assert_eq!(back.alert_start_ns, start);
+}
+
+// Derivation: an area inhibit that covers pair 0 is audited as an acknowledgement and the pair's
+// alert is listed as suppressed, so its sound stops, acknowledged, in the frame of 6 s (the area
+// holds 5 s to 7 s); the other two pairs go on.
+// REQ: OA-CA-083, OA-CA-035
+#[test]
+fn an_area_inhibit_over_a_pair_stops_its_sound_as_the_controllers_act() {
+    use oa_display_interface as dif;
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    control(&mut f, &command(53, 5, area_request(2)));
+    step(&mut f.runtime, 6);
+    let events = aural_of(&f.runtime);
+    let stop = pair_event(&events, 0).expect("the sound of the hidden pair stops");
+    assert_eq!(
+        (stop.phase, stop.stop_reason),
+        (dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)
+    );
+    assert_eq!(events.len(), 3);
+}
+
+// Derivation: the terrain inhibit of an aircraft counts as acknowledging its terrain warning, so
+// the frame lists an alert of that aircraft as acknowledged. The aircraft is inhibited from the
+// receipt of the control until the control is removed and for no other aircraft.
+// REQ: OA-MSAW-208
+#[test]
+fn an_aircraft_terrain_inhibit_is_what_acknowledges_its_terrain_warning() {
+    let mut f = fixture();
+    warm(&mut f.runtime);
+    let (held, other) = (0x00ac_0000, 0x00ac_0002);
+    assert!(!surveillance::surveillance_aircraft_inhibited(
+        &f.runtime.surveillance,
+        held
+    ));
+    let receipt = control(&mut f, &command(51, 5, aircraft_request(0, TrackCase::Vfr)));
+    assert!(surveillance::surveillance_aircraft_inhibited(
+        &f.runtime.surveillance,
+        held
+    ));
+    assert!(!surveillance::surveillance_aircraft_inhibited(
+        &f.runtime.surveillance,
+        other
+    ));
+    let removed = control(
+        &mut f,
+        &command(
+            51,
+            5,
+            AlertControlRequest::Remove {
+                kind: AlertControlKind::TerrainAircraft,
+                id: receipt.id,
+            },
+        ),
+    );
+    assert!(removed.removed);
+    assert!(!surveillance::surveillance_aircraft_inhibited(
+        &f.runtime.surveillance,
+        held
+    ));
+}
+
+/// The controlled aircraft of the intruder tests, which holds a flight owned by `SECTOR1`.
+const CONTROLLED: u32 = 0x00ac_0010;
+/// The aircraft with no flight, 7 km east of it: outside the conflict alert's 3 NM, inside the
+/// intruder config's 8 km.
+const INTRUDER: u32 = 0x00ac_0011;
+
+/// A runtime with the intruder alert on and the two aircraft reported from 1 s to `until`; the
+/// flight of the controlled one is entered with the first report.
+fn intruder_fixture(until: i64) -> Fixture {
+    let mut f = fixture();
+    let config = crate::mci_session::parse_config(
+        b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 8000\nvertical_ft 1000\n",
+    )
+    .unwrap();
+    crate::runtime::regional_enable_mci(&mut f.runtime, &config).unwrap();
+    for second in 1..=until {
+        intruder_step(&mut f.runtime, second);
+    }
+    f
+}
+
+fn intruder_step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
+    let t = second * S;
+    let mut events = Vec::new();
+    for (k, (address, lon)) in [(CONTROLLED, -870_000_000), (INTRUDER, -869_167_000)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut e = report(
+            runtime,
+            t,
+            0,
+            u64::try_from(second).unwrap() * 100 + k as u64,
+        );
+        e.identity.aircraft_address = address;
+        if let EventKind::Position { longitude_e7, .. } = &mut e.kind {
+            *longitude_e7 = lon;
+        }
+        events.push(e);
+    }
+    if second == 1 {
+        for (n, body) in [
+            "FLIGHT\tPLAN\tPLAN00000001\t2",
+            "FLIGHT\tADDRESS",
+            "FLIGHT\tIDENTITY_PARTIAL\tABC101\t-\t-",
+            "FLIGHT\tASSIGNED\t12000",
+            "FLIGHT\tOWNER\tSECTOR1",
+        ]
+        .iter()
+        .enumerate()
+        {
+            events.push(
+                crate::parse_event_line(&format!(
+                    "v1\t{t}\t{t}\t{}\tFLIGHT\t{:032X}\t{CONTROLLED:06X}\tZAU1\t{body}",
+                    900 + n,
+                    1
+                ))
+                .unwrap(),
+            );
+        }
+    }
+    regional_step(
+        runtime,
+        &ReceiptBatch {
+            route_text: Default::default(),
+            receipt_ns: t,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+    .expect("frame")
+}
+
+/// The sound of the intruder alert among `events`.
+fn intruder_event(
+    events: &[oa_display_interface::AuralEvent],
+) -> Option<&oa_display_interface::AuralEvent> {
+    events
+        .iter()
+        .find(|e| e.kind == oa_display_interface::AURAL_MODE_C_INTRUDER)
+}
+
+// Derivation: the controlled aircraft holds a flight; the other has none and stands 7 km from it,
+// inside the intruder config (8 km, 1,000 ft) and outside the conflict alert (3 NM), so one
+// intruder alert opens and no conflict alert does, and it sounds. Suppressing the pair at 5 s for
+// 3 s is audited as an acknowledgement (principal 51, the operate role) and the alert is listed
+// suppressed in the frame of 6 s: its sound stops once, reason acknowledged, with the alert's own
+// start. It is not stated at 7 s. At 8 s the suppression has ended, the same instance is shown
+// again and sounds again from that frame. Naming a pair that is no intruder alert refuses.
+// REQ: OA-CA-085, OA-CA-083, OA-CA-035
+#[test]
+fn an_intruder_suppression_acknowledges_the_alert_and_stops_its_sound() {
+    use oa_display_interface as dif;
+    let mut f = intruder_fixture(5);
+    let sounding = aural_of(&f.runtime);
+    let first = intruder_event(&sounding).expect("the intruder alert sounds");
+    assert_eq!(first.phase, dif::AURAL_CONTINUING);
+    assert!(f
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .alerts
+        .iter()
+        .all(|a| a.net != dif::NET_CONFLICT_ALERT));
+    assert!(crate::runtime::regional_pair_is_mci(
+        &f.runtime, CONTROLLED, INTRUDER
+    ));
+    // A pair with no alert is refused, audited, and nothing is suppressed.
+    let nothing = AlertControlRequest::PairSuppress {
+        addr_a: CONTROLLED,
+        addr_b: 0x00ac_0099,
+        duration_ns: 3 * S,
+    };
+    assert!(
+        regional_alert_control(&mut f.runtime, &mut f.audit, &command(51, 5, nothing)).is_err()
+    );
+    let receipt = control(
+        &mut f,
+        &command(
+            51,
+            5,
+            AlertControlRequest::PairSuppress {
+                addr_a: INTRUDER,
+                addr_b: CONTROLLED,
+                duration_ns: 3 * S,
+            },
+        ),
+    );
+    assert!(!receipt.removed);
+    let last = records(&f).last().unwrap().event.action;
+    assert_eq!(last, oa_audit_core::Action::AlertAcknowledge);
+    intruder_step(&mut f.runtime, 6);
+    let events = aural_of(&f.runtime);
+    let stop = intruder_event(&events).expect("the sound stops");
+    assert_eq!(
+        (stop.phase, stop.stop_reason),
+        (dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)
+    );
+    assert_eq!(stop.alert_start_ns, first.alert_start_ns);
+    assert!(f
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .alerts
+        .iter()
+        .any(|a| a.net == dif::NET_MODE_C_INTRUDER && a.ack == dif::ACK_SUPPRESSED));
+    intruder_step(&mut f.runtime, 7);
+    assert!(intruder_event(&aural_of(&f.runtime)).is_none());
+    intruder_step(&mut f.runtime, 8);
+    let events = aural_of(&f.runtime);
+    let back = intruder_event(&events).expect("the sound returns");
+    assert_eq!((back.phase, back.start_ns), (dif::AURAL_START, 8 * S));
+    assert_eq!(back.alert_start_ns, first.alert_start_ns);
+}
+
+// Derivation: the suppression follows the alert. When the intruder's track is lost (no more reports
+// for it) the alert closes and the control ends at the next frame with the track lost, so a
+// later alert between the same aircraft is a new instance the control does not cover.
+// REQ: OA-CA-085
+#[test]
+fn an_intruder_suppression_ends_when_the_pair_parts() {
+    let mut f = intruder_fixture(5);
+    control(
+        &mut f,
+        &command(
+            51,
+            5,
+            AlertControlRequest::PairSuppress {
+                addr_a: CONTROLLED,
+                addr_b: INTRUDER,
+                duration_ns: 60 * S,
+            },
+        ),
+    );
+    assert!(crate::surveillance::surveillance_mci_suppressed(
+        &f.runtime.surveillance,
+        CONTROLLED,
+        INTRUDER,
+        5 * S
+    ));
+    // The intruder is no longer reported from 6 s on; the tracker drops it and the alert closes.
+    let mut parted = None;
+    for second in 6..=90 {
+        let t = second * S;
+        let mut stays = report(&f.runtime, t, 0, u64::try_from(second).unwrap() * 100 + 1);
+        stays.identity.aircraft_address = CONTROLLED;
+        if let EventKind::Position { longitude_e7, .. } = &mut stays.kind {
+            *longitude_e7 = -870_000_000;
+        }
+        regional_step(
+            &mut f.runtime,
+            &ReceiptBatch {
+                route_text: Default::default(),
+                receipt_ns: t,
+                source_clock_regressions: 0,
+                events: vec![stays],
+            },
+        )
+        .expect("frame");
+        if parted.is_none()
+            && !crate::runtime::regional_pair_is_mci(&f.runtime, CONTROLLED, INTRUDER)
+        {
+            parted = Some(second);
+        } else if parted.is_some() {
+            // One frame after the alert is gone, the control ends with it.
+            break;
+        }
+    }
+    let parted = parted.expect("the alert closes once the intruder is dropped");
+    assert!(!crate::runtime::regional_pair_is_mci(
+        &f.runtime, CONTROLLED, INTRUDER
+    ));
+    assert!(!crate::surveillance::surveillance_mci_suppressed(
+        &f.runtime.surveillance,
+        CONTROLLED,
+        INTRUDER,
+        (parted + 1) * S
+    ));
+    assert!(
+        !strip_texts(&f.runtime)
+            .iter()
+            .any(|text| text.contains("CA SUPPRESSIONS 1")),
+        "the control no longer counts as in force"
+    );
+}
+
+// Derivation: the position that holds the flight of either aircraft may suppress its intruder
+// alert (JO 7110.65BB 5-14-6c.4 and 5-13-1c.3: not applied for another position without
+// coordination). SECTOR1 owns the controlled aircraft; unit 1 holds it, unit 2 does not, and an
+// address no flight claims, or no unit at all, is not held.
+// REQ: OA-CA-085
+#[test]
+fn the_position_that_owns_either_flight_may_suppress_and_no_other() {
+    let mut f = intruder_fixture(5);
+    let frame = intruder_step(&mut f.runtime, 6);
+    let held = |unit, a, b| crate::operator::position_holds_a_flight(&frame, unit, [a, b]);
+    assert!(held(1, CONTROLLED, INTRUDER));
+    assert!(held(1, INTRUDER, CONTROLLED));
+    assert!(!held(2, CONTROLLED, INTRUDER));
+    assert!(!held(0, CONTROLLED, INTRUDER));
+    assert!(!held(3, CONTROLLED, INTRUDER));
+    assert!(!held(1, INTRUDER, 0x00ac_0099));
+}

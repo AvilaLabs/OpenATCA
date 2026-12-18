@@ -259,6 +259,29 @@ pub fn random_frame(seed: u64) -> PresentationFrame {
         });
     }
     random_picture(&mut r, &mut f);
+    for _ in 0..r.below(4) {
+        let phase = r.below(4) as u8;
+        f.aural.push(AuralEvent {
+            kind: 1 + r.below(5) as u8,
+            net: r.below(10) as u8,
+            key_a: r.word() as u32,
+            key_b: r.word() as u32,
+            key_c: r.word() as u32,
+            alert_start_ns: r.word() as i64,
+            grade: r.below(4) as u8,
+            phase,
+            stop_reason: if phase == AURAL_STOP {
+                1 + r.below(3) as u8
+            } else {
+                0
+            },
+            start_ns: r.word() as i64,
+        });
+    }
+    if !f.aural.is_empty() {
+        // The encoder states minor 2 for a frame with aural events.
+        f.header.minor = f.header.minor.max(INTERFACE_MINOR_AURAL);
+    }
     f
 }
 

@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-085",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a controller's suppression of a Mode C intruder alert did not acknowledge it, or could be made by a position that owns neither aircraft's flight, the sound could go on after the controller had acted, or be silenced at a position that does not hold the aircraft, so that the position that does hold it is no longer told."
+}

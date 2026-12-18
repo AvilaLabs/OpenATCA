@@ -33,6 +33,8 @@ pub const INHIBIT_FIELDS: usize = 1 + 8 + 8 + 1;
 pub const FACTS_FIELDS: usize = 8 + 8 + 4 + 4 + 4;
 /// The fields of an overlay before its vertices and its text.
 pub const OVERLAY_FIELDS: usize = 1 + 1 + 4 * 4 + 4 + 8 + 8 + 2;
+/// The fields of an aural event.
+pub const AURAL_FIELDS: usize = 1 + 1 + 4 + 4 + 4 + 8 + 1 + 1 + 1 + 8;
 /// One route point on the wire.
 pub const ROUTE_POINT_LEN: usize = 16;
 /// One trail or inhibit vertex on the wire.
@@ -53,3 +55,5 @@ pub const INHIBIT_MAX: usize =
 pub const FACTS_MAX: usize = RECORD_PREFIX_LEN + FACTS_FIELDS;
 /// An overlay at its longest, less its vertices (a frame is given room for those by count).
 pub const OVERLAY_MAX: usize = RECORD_PREFIX_LEN + OVERLAY_FIELDS + 1 + TEXT_MAX;
+/// An aural event with its prefix.
+pub const AURAL_MAX: usize = RECORD_PREFIX_LEN + AURAL_FIELDS;

@@ -75,4 +75,5 @@ PresentationReport {
         },
     ],
     text: None,
+    aural: None,
 }

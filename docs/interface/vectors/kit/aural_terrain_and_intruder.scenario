@@ -1,0 +1,7 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_terrain_and_intruder
+exercises: a terrain warning and a mode C intruder pair sound from their first frame; the controller's inhibit of the aircraft acknowledges the terrain warning and its sound stops once, and the intruder alert closing stops its sound with the reason alert closed
+frame: aural_terrain_and_intruder_1.hex
+frame: aural_terrain_and_intruder_2.hex
+frame: aural_terrain_and_intruder_3.hex
+frame: aural_terrain_and_intruder_4.hex

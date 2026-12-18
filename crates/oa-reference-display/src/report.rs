@@ -374,4 +374,31 @@ pub fn build_report(
     }
     list_rows(out, frame, placed.scratch);
     out.text = Some(text_stated(placed.sizes));
+    aural_entries(out, frame, placed.scratch);
+}
+
+/// What the display showed of each event of the frame that sounds: its mark on the strip, or no
+/// mark where the row had no room or the display has no word for the kind. Stops are not entries.
+fn aural_entries(
+    out: &mut PresentationReport,
+    frame: &dif::PresentationFrame,
+    scratch: &DisplayScratch,
+) {
+    let mut entries = out.aural.take().unwrap_or_default();
+    entries.clear();
+    for (index, event) in frame.aural.iter().enumerate() {
+        if event.phase == dif::AURAL_STOP {
+            continue;
+        }
+        let index = u16::try_from(index).unwrap_or(u16::MAX);
+        entries.push(dif::ReportAural {
+            index,
+            outcome: if scratch.aural_shown.contains(&index) {
+                dif::AURAL_SHOWN
+            } else {
+                dif::AURAL_NOT_SHOWN
+            },
+        });
+    }
+    out.aural = Some(entries);
 }

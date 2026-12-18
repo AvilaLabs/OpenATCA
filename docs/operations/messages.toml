@@ -8535,6 +8535,19 @@ held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
+[[message]]
+id = "MSG-648"
+text = "CA_SUPPRESS: neither aircraft of the intruder alert is a flight this position owns; coordinate with its owner"
+condition = "the pair named is a Mode C intruder alert and the position entering the suppression owns the flight of neither aircraft (JO 7110.65BB 5-14-6c.4)"
+next_action = "coordinate with its owner"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "terrain-aircraft"

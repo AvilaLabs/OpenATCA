@@ -191,6 +191,73 @@ fn overlay_trail() -> Vec<TrailPoint> {
     ]
 }
 
+/// The frame of the vector `aural_events`: five events, a start, a rise, a continuing sound and two stops.
+fn aural_vector() -> PresentationFrame {
+    let now = 1_800_000_000_000_000_000;
+    let ca = |a, b, grade, phase, stop_reason, start_ns| AuralEvent {
+        kind: AURAL_CONFLICT_ALERT,
+        net: NET_CONFLICT_ALERT,
+        key_a: a,
+        key_b: b,
+        key_c: 0,
+        alert_start_ns: 1_799_999_990_000_000_000,
+        grade,
+        phase,
+        stop_reason,
+        start_ns,
+    };
+    PresentationFrame {
+        header: Header {
+            minor: INTERFACE_MINOR_AURAL,
+            ..header(6)
+        },
+        aural: vec![
+            ca(0xA1B2C3, 0xD4E5F6, 3, AURAL_START, AURAL_NO_STOP, now),
+            AuralEvent {
+                kind: AURAL_TERRAIN,
+                net: NET_TERRAIN,
+                key_a: 0xA1B2C3,
+                key_b: 0,
+                key_c: 0,
+                alert_start_ns: 1_799_999_995_000_000_000,
+                grade: 3,
+                phase: AURAL_RAISED,
+                stop_reason: AURAL_NO_STOP,
+                start_ns: now - 4_000_000_000,
+            },
+            AuralEvent {
+                kind: AURAL_MODE_C_INTRUDER,
+                net: NET_MODE_C_INTRUDER,
+                key_a: 0x123456,
+                key_b: 0x40000001,
+                key_c: 0,
+                alert_start_ns: now - 9_000_000_000,
+                grade: 0,
+                phase: AURAL_CONTINUING,
+                stop_reason: AURAL_NO_STOP,
+                start_ns: now - 9_000_000_000,
+            },
+            ca(
+                0x111111,
+                0x222222,
+                2,
+                AURAL_STOP,
+                AURAL_STOP_ACKNOWLEDGED,
+                now - 30_000_000_000,
+            ),
+            ca(
+                0x333333,
+                0x444444,
+                1,
+                AURAL_STOP,
+                AURAL_STOP_DIVERGING,
+                now - 12_000_000_000,
+            ),
+        ],
+        ..PresentationFrame::default()
+    }
+}
+
 fn vectors() -> Vec<(&'static str, PresentationFrame)> {
     let empty = PresentationFrame {
         header: header(1),
@@ -331,11 +398,13 @@ fn vectors() -> Vec<(&'static str, PresentationFrame)> {
         ..PresentationFrame::default()
     };
     let scope = scope_vector();
+    let aural = aural_vector();
     vec![
         ("empty", empty),
         ("one_track_one_flight", one_track),
         ("alerts_status_lists_entries", alerts),
         ("scope_picture", scope),
+        ("aural_events", aural),
     ]
 }
 
@@ -456,5 +525,45 @@ fn the_section_rule_vectors_decode_as_the_specification_says() {
                 })
             ),
         }
+    }
+}
+
+// REQ: OA-DIF-032
+#[test]
+fn the_aural_vector_is_minor_2_with_eleven_sections_and_reads_back_its_five_events() {
+    let bytes = read_hex(&dir().join("aural_events.hex"));
+    assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 2);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 11);
+    let (frame, info) = decode(&bytes).unwrap();
+    assert_eq!(info.skipped_sections, 0);
+    let phases: Vec<(u8, u8)> = frame
+        .aural
+        .iter()
+        .map(|e| (e.phase, e.stop_reason))
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            (AURAL_START, 0),
+            (AURAL_RAISED, 0),
+            (AURAL_CONTINUING, 0),
+            (AURAL_STOP, AURAL_STOP_ACKNOWLEDGED),
+            (AURAL_STOP, AURAL_STOP_DIVERGING)
+        ]
+    );
+    // The other vectors state minor 1 and ten sections, as before the aural section existed.
+    for name in [
+        "empty",
+        "one_track_one_flight",
+        "alerts_status_lists_entries",
+        "scope_picture",
+    ] {
+        let b = read_hex(&dir().join(format!("{name}.hex")));
+        assert_eq!(u16::from_le_bytes([b[6], b[7]]), 1, "{name}");
+        assert_eq!(
+            u32::from_le_bytes(b[12..16].try_into().unwrap()),
+            10,
+            "{name}"
+        );
     }
 }

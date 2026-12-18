@@ -33,7 +33,10 @@ const LOG_SHA256: &str = "300111789e27296a4b99ec7cb9617c238b142639c46338e07a6876
 /// records' chain hashes that follow from them differ, re-recorded (17 Dec 2026, OA-DIF-030) for the status strip's safety rows going from
 /// 8 to 10 px, which changes every picture; the record kinds, order and the log itself are main's, and
 /// the replay reached every other field of every record unchanged. Main's file hashed to 7715f27f...22bfa4.
-const EVIDENCE_SHA256: &str = "817ded2fb65145a9396316d0600492893d3749c6e6a1f65069a741d3b9cc3bab";
+/// Re-recorded again (17 Dec 2026, OA-DIF-032) for the aural events the frames now carry (the frame's digest) and
+/// the sound marks on the strip (the picture), which move the same records and the chain hashes that follow from
+/// them; the file before it hashed to 817ded2f...bc3bab.
+const EVIDENCE_SHA256: &str = "1a12ba7851df7ab3b7452486a0e0a3c5e7f5855233d994a903b3300f8763c5e1";
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

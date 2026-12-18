@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-175",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a display showed no cue for a sound that is due, a controller on a position with no sound, or one whose sound failed, would have no sign that an alert sounds, and the report could not say the display showed it."
+}

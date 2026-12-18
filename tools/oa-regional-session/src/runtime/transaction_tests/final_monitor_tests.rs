@@ -997,6 +997,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // 854033eb...c012. Checked by dumping all 300 frames on the base and on this change: the only differences are the frame hashes,
 // the display counts of the wider scope (drawn, off_map, displayed, leader_lines, ownership_unknown_tracks, altitude_only_blocks,
 // coasting, uncertain, shown) and the count in the `DATA BLOCK +n NOT PLACED` notice; every track, alert, receipt and counter is identical.
+// Re-recorded (17 Dec 2026, OA-DSP-175) for the sound marks: the 300th frame draws a conflict alert that sounds, so the strip's data-block
+// row now carries `SND` and the alert's mark; its hash is now 8443a47d...1dee (was 94ad6545...2c57) and the output digest 1a2d5cc4...54c4
+// (was 854033eb...c012). Cut proof: with the marks not drawn both old values come back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1004,10 +1007,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "94ad6545f13317ac136e010ad2aa19cf8af0ac5a6c1b832833f209b065ba2c57"
+        "8443a47d6fa7b0cefe2669f8b3195669a03e06852dcc5b1cb34e4e931e0d1dee"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "854033ebca0f9953b3eafd32e9e50fb782227e4d05141c21c46e17dde4e9c012"
+        "1a2d5cc4e9ff2576228e2154fe94313f80af8d387203805e110aeb8603de54c4"
     );
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-034",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If the conformance kit did not check that a sound is stated for each alert that sounds, stops once the controller has acted and is not stated for diverging aircraft, a display and an engine could fail in the way the Ueberlingen and DCA reviews describe and nothing would say so."
+}

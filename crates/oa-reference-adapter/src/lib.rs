@@ -72,6 +72,11 @@ impl ReferenceDisplay {
         })
     }
 
+    /// The words the last draw put on the screen (see `Display::drawn_text`).
+    pub fn drawn_text(&self) -> &str {
+        self.display.drawn_text()
+    }
+
     fn report_of(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
         let start = Instant::now();
         let mut drawn = self.draw(frame)?;

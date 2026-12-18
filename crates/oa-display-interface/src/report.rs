@@ -21,6 +21,17 @@ pub const REPORT_MINOR: u16 = 1;
 /// The report minor version of a report that also states the smallest text it drew (section 2.3
 /// of the specification); a higher minor is read and its extra bytes after the text are skipped.
 pub const REPORT_MINOR_TEXT: u16 = 2;
+/// The report minor version of a report that also states what it showed of the aural events of the
+/// frame (section 2.4 of the specification); a higher minor is read and its extra bytes are skipped.
+pub const REPORT_MINOR_AURAL: u16 = 3;
+/// Bytes of one aural entry (minor 3): the event's place and the outcome.
+pub const REPORT_AURAL_LEN: usize = 3;
+/// Most aural entries a report may hold.
+pub const REPORT_AURAL_MAX: usize = 1_024;
+/// `ReportAural::outcome`: the display showed the event's marker.
+pub const AURAL_SHOWN: u8 = 1;
+/// The display had no marker for the event.
+pub const AURAL_NOT_SHOWN: u8 = 2;
 /// Bytes of the text sizes (minor 2): two `u16`.
 pub const REPORT_TEXT_LEN: usize = 4;
 /// The smallest angle, in tenths of an arc minute, that text read quickly (data blocks and alert
@@ -46,7 +57,9 @@ pub const REPORT_MAX_LEN: usize = REPORT_HEADER_LEN
     + REPORT_ITEMS_MAX * REPORT_ITEM_LEN
     + 2
     + REPORT_ROWS_MAX * REPORT_ROW_LEN
-    + REPORT_TEXT_LEN;
+    + REPORT_TEXT_LEN
+    + 2
+    + REPORT_AURAL_MAX * REPORT_AURAL_LEN;
 
 /// `ReportRow::list`: the conflict list, which holds the conflict pairs and then the mode C
 /// intruder pairs.
@@ -119,6 +132,17 @@ pub struct ReportText {
     pub other_tenths: u16,
 }
 
+/// What the display showed of one aural event of the frame (minor 3): the event's place in the
+/// frame's aural section, and whether its marker is on the screen. The display plays nothing; a
+/// marker is what it has to show that a sound is due.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportAural {
+    /// The event's place in the frame's aural section, 0 first.
+    pub index: u16,
+    /// [`AURAL_SHOWN`] or [`AURAL_NOT_SHOWN`].
+    pub outcome: u8,
+}
+
 /// One presentation report.
 // A7.2: cold struct, one per frame, reserved at start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,6 +166,10 @@ pub struct PresentationReport {
     /// states none: a reader is told the display did not say. A report that states it states its
     /// rows (possibly none), as minor 2 holds minor 1's.
     pub text: Option<ReportText>,
+    /// What the display showed of the frame's aural events that sound (a start, a continuing sound
+    /// or a rise: not a stop), in the order of the frame (minor 3). `None` in a report of a lower
+    /// minor, which states none. A report that states it states its text.
+    pub aural: Option<Vec<ReportAural>>,
 }
 
 /// Why a report was refused, on writing or on reading.
@@ -176,6 +204,12 @@ pub enum ReportError {
     /// A report of minor 2 or more with no room for its text sizes, or a report that states text
     /// sizes without stating its rows.
     TextTruncated,
+    /// A report of minor 3 or more with no room for its aural entries, a count over the limit, a
+    /// report that states aural entries without its text sizes, or entries not in ascending order
+    /// of place.
+    AuralTruncated,
+    /// An aural entry whose outcome is neither shown nor not shown.
+    BadAuralOutcome { outcome: u8 },
 }
 
 impl ReportError {
@@ -195,6 +229,8 @@ impl ReportError {
             ReportError::RowsTruncated => "report_rows_truncated",
             ReportError::BadRowList { .. } => "report_bad_row_list",
             ReportError::TextTruncated => "report_text_truncated",
+            ReportError::AuralTruncated => "report_aural_truncated",
+            ReportError::BadAuralOutcome { .. } => "report_bad_aural_outcome",
         }
     }
 }
@@ -234,6 +270,21 @@ pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
     if report.text.is_some() && !report.rows_stated {
         return Err(ReportError::TextTruncated);
     }
+    if let Some(aural) = &report.aural {
+        if report.text.is_none() || aural.len() > REPORT_AURAL_MAX {
+            return Err(ReportError::AuralTruncated);
+        }
+        let mut last: Option<u16> = None;
+        for a in aural {
+            if a.outcome != AURAL_SHOWN && a.outcome != AURAL_NOT_SHOWN {
+                return Err(ReportError::BadAuralOutcome { outcome: a.outcome });
+            }
+            if last.is_some_and(|l| l >= a.index) {
+                return Err(ReportError::AuralTruncated);
+            }
+            last = Some(a.index);
+        }
+    }
     for row in &report.rows {
         if row.list != ROW_LIST_CONFLICT && row.list != ROW_LIST_TERRAIN {
             return Err(ReportError::BadRowList { list: row.list });
@@ -249,7 +300,9 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     let start = out.len();
     out.extend_from_slice(&REPORT_MAGIC);
     out.extend_from_slice(&REPORT_MAJOR.to_le_bytes());
-    let minor = if report.text.is_some() {
+    let minor = if report.aural.is_some() {
+        REPORT_MINOR_AURAL
+    } else if report.text.is_some() {
         REPORT_MINOR_TEXT
     } else if report.rows_stated {
         REPORT_MINOR
@@ -263,6 +316,9 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     }
     if report.text.is_some() {
         len += REPORT_TEXT_LEN;
+    }
+    if let Some(aural) = &report.aural {
+        len += 2 + aural.len() * REPORT_AURAL_LEN;
     }
     out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&report.display_seq.to_le_bytes());
@@ -300,6 +356,13 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     if let Some(text) = &report.text {
         out.extend_from_slice(&text.quick_tenths.to_le_bytes());
         out.extend_from_slice(&text.other_tenths.to_le_bytes());
+    }
+    if let Some(aural) = &report.aural {
+        out.extend_from_slice(&u16::try_from(aural.len()).unwrap_or(u16::MAX).to_le_bytes());
+        for a in aural {
+            out.extend_from_slice(&a.index.to_le_bytes());
+            out.push(a.outcome);
+        }
     }
     debug_assert_eq!(out.len() - start, len);
     Ok(())
@@ -339,6 +402,7 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
     out.rows.clear();
     out.rows_stated = false;
     out.text = None;
+    out.aural = None;
     if bytes.len() < REPORT_HEADER_LEN {
         return Err(E::TooShort);
     }
@@ -402,6 +466,22 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
             if text_end != bytes.len() && minor == REPORT_MINOR_TEXT {
                 return Err(E::TrailingBytes);
             }
+            if minor >= REPORT_MINOR_AURAL {
+                let n = bytes
+                    .get(text_end..text_end + 2)
+                    .and_then(|b| <[u8; 2]>::try_from(b).ok())
+                    .map(u16::from_le_bytes)
+                    .map(usize::from)
+                    .ok_or(E::AuralTruncated)?;
+                let aural_end = n
+                    .checked_mul(REPORT_AURAL_LEN)
+                    .and_then(|k| k.checked_add(text_end + 2))
+                    .filter(|e| *e <= bytes.len() && n <= REPORT_AURAL_MAX)
+                    .ok_or(E::AuralTruncated)?;
+                if aural_end != bytes.len() && minor == REPORT_MINOR_AURAL {
+                    return Err(E::TrailingBytes);
+                }
+            }
         }
         out.rows_stated = true;
         for _ in 0..count {
@@ -419,6 +499,17 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
                 quick_tenths: r.u16().ok_or(E::TextTruncated)?,
                 other_tenths: r.u16().ok_or(E::TextTruncated)?,
             });
+        }
+        if minor >= REPORT_MINOR_AURAL {
+            let n = usize::from(r.u16().ok_or(E::AuralTruncated)?);
+            let mut aural = Vec::with_capacity(n);
+            for _ in 0..n {
+                aural.push(ReportAural {
+                    index: r.u16().ok_or(E::AuralTruncated)?,
+                    outcome: r.u8().ok_or(E::AuralTruncated)?,
+                });
+            }
+            out.aural = Some(aural);
         }
     }
     check_report(out)

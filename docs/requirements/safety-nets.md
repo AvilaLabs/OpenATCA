@@ -585,9 +585,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     entry, the conflict probe by time left (none last), the others by address (OA-DIF-004). A grade never changes the
     moment an alert fires: an alert opens at the grade of its first cycle and is raised only by a later cycle that
     finds the loss sooner (`an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next`, `crates/oa-ca/tests/ca.rs`; the rise and the never falling are `grade.rs`).
-  - **Sound grades.** The sound row (w2-69) is not on main; its work in progress takes the grades 1 to 3 of
-    `oa_ca::grade::Grade` for the conflict alert and the same numbers for terrain and final monitor cautions and
-    warnings, so the visual and sound grades are one answer by construction. To be tested when that row lands.
+  - **Sound grades.** The sound (row w2-69, OA-CA-083) takes the grades 1 to 3 of `oa_ca::grade::Grade` for the
+    conflict alert and the alert's own grade for terrain (2 caution, 3 warning), so the visual and sound grades are one
+    answer by construction: an event states the grade of its alert record (`aural_stated` of the kit checks it).
   - **Approach runway verification (JO 7110.65 5-14-9).** Not built; held pending Connor's decision (held 9 Dec as a terminal
     function). It would need the runway and approach clearance state of the flight, the final approach course of
     each runway, and an alert list of its own with its own order.
@@ -608,14 +608,72 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
     `the_terrain_order_is_severity_then_time_to_impact_then_time_open_then_address` (`surveillance.rs`).
   - **Tests.** `crates/oa-ca/tests/grade.rs`.
-- **OA-CA-075** `oa_ca::grade::pair_diverging` says whether the horizontal distance of two tracks is not shrinking on the
-  straight lines the alert predicts: the time of closest approach of the solver (`closest_time`) is now. Today it is a
-  measurement classifier only (`tools/oa-regional-measure`, `scale_alert_load`): nothing in the product calls it, no
-  alert is silenced or withheld by it, and it ignores the vertical, so a pair closing vertically reads as diverging.
-  Silencing a sound for a diverging pair waits on the sound row (w2-69), and before it is wired the test must handle
-  a pair closing vertically, co-moving pairs (a relative speed under `STATIONARY_SPEED_MPS`) and turning pairs; a pair
-  is diverging only when both the horizontal and the vertical separation are increasing. The shortest way over the
-  antimeridian is taken. Tests: `crates/oa-ca/tests/grade.rs`.
+- **OA-CA-075** `oa_ca::grade::pair_diverging` says whether two tracks are diverging: the horizontal distance is
+  growing now and the vertical separation is not shrinking, each on the straight lines the alert predicts. It is the
+  test the sound of OA-CA-083 uses and the measurement classifier of `tools/oa-regional-measure` (`scale_alert_load`).
+  The shortest way over the antimeridian is taken. It first had no vertical and counted a pair on one velocity as
+  diverging; OA-CA-083 replaces that. Tests: `crates/oa-ca/tests/grade.rs`.
+
+- **OA-CA-083** Each sound of a conflict alert is due, continues and stops by a written rule, and the engine states it
+  (row w2-69, `docs/design/AURAL_ALERTS.md`); the display only plays. Each frame, from the alert state the session
+  already has, the session states one aural event for each conflict alert, terrain alert and Mode C intruder alert that
+  sounds, and one for each sound that stops (OA-DIF-032). An alert sounds while it is listed unacknowledged
+  (`ack` 0) and, for a pair, the pair is not diverging; its grade is the alert's own (OA-CA-074), so a rise of grade
+  is a raised sound and a fall never happens while the alert is open.
+  - **Start and stop.** The first frame the alert sounds is a start, with the frame's time; the frames after it
+    continue, with that start. The sound stops once, in the first frame it is not due: acknowledged when the alert is
+    listed with `ack` other than 0, diverging when the pair is diverging, alert closed when the alert is not listed.
+    An alert that comes back (an expired suppression) sounds again from that frame, with the same alert start and a
+    new sound start. Identity is the alert's: the net, the three keys and its start.
+  - **Diverging.** A pair is diverging when it is opening horizontally now (a relative speed of at least
+    `STATIONARY_SPEED_MPS`, the closest approach behind it, and a range rate above 0) and its vertical separation is not
+    closing. The vertical closes when the higher aircraft descends toward the lower, or the lower climbs toward the
+    higher, faster than a level rate (`LEVEL_RATE_FPS`); it is left out when an altitude is not known on either
+    track (the alert judges the pair horizontally, as the conflict alert does), and a vertical rate not stated for a
+    track with a known altitude cannot rule a closing out, so that pair is not diverging. A pair on one velocity keeps
+    its distance and is not diverging. A velocity not stated on either track says nothing of the motion: not
+    diverging. The tracks are the frame's, so a turn that brings the pair together ends the diverging in the frame that
+    shows it. No sound is made for a pair that is diverging, and one that was sounding stops, diverging, in the first
+    frame it is; the alert, its grade and the lists are not changed by it.
+  - **Why.** The sound is withheld for the pair the controller need not act on, as the nuisance criterion of FAA
+    TC-07/22 and HFES 2008 and NTSB AIR-26-02 (section 1.7.8.4, alerts for diverging aircraft) say; it stays until the
+    controller acts, as BFU 10/2004 recommends (`docs/M5_DESIGN.md`). Neither says how a diverging pair is told; the
+    rule is Avila Labs' own and is labelled ours, for a facility to adapt.
+  - **Acknowledgement.** The existing entries: the suppression of a pair (`CA_SUPPRESS`, kind 40, for a conflict alert
+    or a Mode C intruder alert, OA-CA-085) and the area and group inhibits, each audited as `AlertAcknowledge` and
+    replayed with the other entries; JO 7110.65BB 5-13-1c.2 and 5-14-6c.3 treat the suppression as the
+    acknowledgment. No new entry is added.
+  - **Tests.** `crates/oa-ca/tests/grade.rs`; `aural_events::tests` and `alert_control_tests.rs` in
+    `tools/oa-regional-session`.
+- **OA-CA-084** The written list of the alerts that sound is `docs/design/AURAL_ALERTS.md` (row w2-69). It names each
+  alert the engine raises that ERAM or STARS sound (conflict alert, terrain, Mode C intruder), with the public source
+  of the alert and, where the sound is not public (it is not, for ERAM and STARS), says so with why and the next step,
+  inventing no source. It lists the alerts the engine raises that have no sound, the emergency codes the engine does
+  not raise and the row that would, the grade each event states, when it starts and stops, the diverging rule and the
+  entries that acknowledge. A test holds the table to the kit's and the session's tables of kinds.
+  - **Tests.** `the_written_list_names_what_the_engine_and_the_kit_sound`
+    (`tools/oa-display-kit-reference/tests/reference.rs`).
+- **OA-CA-085** A controller can suppress a Mode C intruder alert, and the suppression acknowledges it (row w2-69).
+  JO 7110.65BB 5-14-6c (STARS) and 5-13-1c (ERAM): the suppress function may be used to suppress the display of a
+  specific CA/MCI alert (5-14-6c.1), the computer entry of a message suppressing it constitutes acknowledgment
+  (5-14-6c.3; 5-13-1c.2), and it may not be suppressed at or for another control position without coordination
+  (5-14-6c.4; 5-13-1c.3). The console's `CA_SUPPRESS` (the selected flight and the other aircraft's address, entry
+  kind 40) names an intruder alert as it names a conflict alert, through the same request path, audited as
+  `AlertAcknowledge` and replayed. The pair is an intruder alert when it is open and no conflict alert is shown for
+  it. The suppression covers that alert instance (the pair and the time the alert was first seen), is in force for
+  the command's window, and ends when the pair parts (the alert closes) or a track is lost, with the reason on the
+  audit chain, as for a conflict alert. Within the window the alert is listed as suppressed and its sound stops,
+  reason acknowledged (OA-CA-083, OA-DIF-034).
+  - **Ownership.** Read as: the position that enters it owns the flight of at least one of the two aircraft (the
+    owner stated, not in doubt, the entering position's unit, and one flight only at the address); otherwise the
+    entry is refused without a command being made, with the reason. The conflict alert's entry has no ownership check
+    today and is unchanged. The aircraft with no flight is not selected, so it is not held to the identity check the
+    conflict alert's second aircraft is.
+  - **Tests.** `an_intruder_suppression_acknowledges_the_alert_and_stops_its_sound`,
+    `an_intruder_suppression_ends_when_the_pair_parts` and
+    `the_position_that_owns_either_flight_may_suppress_and_no_other` (`alert_control_tests.rs`);
+    `a_console_suppression_of_an_intruder_alert_is_held_to_the_owning_position` (`operator.rs`);
+    `an_intruder_sound_stops_once_in_the_frame_the_controller_suppresses_it` (`crates/oa-display-kit/tests/kit.rs`).
 
 - **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-72). Two times
   are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to
@@ -1306,8 +1364,17 @@ FAA value.
   - **Tests.** `crates/oa-msaw/tests/rename.rs` and the unit tests of `crates/oa-msaw/src/rename.rs`; the session's
     use is OA-REG-100.
 
-## M5 — Terrain and obstacles
+- **OA-MSAW-208** A terrain alert is acknowledged when the controller inhibits that aircraft's terrain alerts (row w2-69).
+  While an aircraft terrain inhibit (entry kind 53, OA-CA-062) is in force for the alert's aircraft, the frame lists the
+  alert with `ack` `ACK_ACKNOWLEDGED` (1), where it was always listed unacknowledged; the alert is not closed by it
+  and goes on being listed. The sound of the alert (OA-CA-083) stops, acknowledged, in the first frame it is so
+  listed, and the alert is silent while it is. JO 7110.65BB 5-13-2 and 5-14-7 give the inhibit as the controller's
+  act on a minimum safe altitude warning; they give no sound. A volume or function inhibit is not an
+  acknowledgement of one alert: those alerts are not listed while they stand.
+  - **Tests.** `an_aircraft_terrain_inhibit_is_what_acknowledges_its_terrain_warning`
+    (`tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs`).
 
+## M5 — Terrain and obstacles
 ### GeoTIFF elevation (oa-tiff)
 
 - **OA-TIFF-001** Reads classic TIFF 6.0 in little and big endian; a bad byte-order mark or magic

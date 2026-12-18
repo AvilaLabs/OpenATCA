@@ -41,4 +41,5 @@ PresentationReport {
     rows_stated: false,
     rows: [],
     text: None,
+    aural: None,
 }

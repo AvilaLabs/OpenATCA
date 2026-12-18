@@ -3,18 +3,19 @@
 
 use crate::encode::frame_digest;
 use crate::frame::{
-    AlertRecord, EntryResult, FlightRecord, InhibitArea, ListRow, Overlay, PictureFacts,
-    PresentationFrame, RoutePoint, RouteRecord, ScopeTarget, StatusRecord, TrackRecord, TrailPoint,
-    ALT_REPORTED, INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_ENTRIES,
+    AlertRecord, AuralEvent, EntryResult, FlightRecord, InhibitArea, ListRow, Overlay,
+    PictureFacts, PresentationFrame, RoutePoint, RouteRecord, ScopeTarget, StatusRecord,
+    TrackRecord, TrailPoint, ALT_REPORTED, AURAL_RAISED, AURAL_STOP, AURAL_STOP_DIVERGING,
+    INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES,
     SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS,
     SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{
-    ALERT_FIELDS, ALERT_TAIL_FIELDS, DIGEST_AT, ENTRY_FIELDS, FACTS_FIELDS, FLIGHT_FIELDS,
-    HEADER_LEN, INHIBIT_FIELDS, LIST_FIELDS, MAGIC, OVERLAY_FIELDS, RECORD_PREFIX_LEN,
-    ROUTE_FIELDS, ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS, TRACK_FIELDS,
-    TRACK_SCOPE_FIELDS, TRAIL_MAX, TRAIL_POINT_LEN,
+    ALERT_FIELDS, ALERT_TAIL_FIELDS, AURAL_FIELDS, DIGEST_AT, ENTRY_FIELDS, FACTS_FIELDS,
+    FLIGHT_FIELDS, HEADER_LEN, INHIBIT_FIELDS, LIST_FIELDS, MAGIC, OVERLAY_FIELDS,
+    RECORD_PREFIX_LEN, ROUTE_FIELDS, ROUTE_POINT_LEN, SECTION_HEADER_LEN, STATUS_FIELDS,
+    TRACK_FIELDS, TRACK_SCOPE_FIELDS, TRAIL_MAX, TRAIL_POINT_LEN,
 };
 
 /// Why a display cannot take the frame as written by an engine of this interface.
@@ -270,6 +271,7 @@ fn decode_into_checked(
             SECTION_INHIBITS => inhibits(tag, &mut body, frame)?,
             SECTION_FACTS => facts(tag, &mut body, frame)?,
             SECTION_OVERLAYS => overlays(tag, &mut body, frame)?,
+            SECTION_AURAL => records(tag, &mut body, &mut frame.aural, aural)?,
             _ if flags & 1 == 1 => {
                 return Err(DecodeError::InterfaceVersionNotSupported(
                     VersionReason::UnknownRequiredSection { tag },
@@ -635,6 +637,41 @@ fn alert(tag: u16, r: &mut Reader<'_>) -> Result<AlertRecord, DecodeError> {
         });
     }
     Ok(a)
+}
+
+/// One aural event. A kind this version does not know is read (a later minor adds kinds, as it
+/// adds status kinds); the values of the other fields are checked.
+fn aural(tag: u16, r: &mut Reader<'_>) -> Result<AuralEvent, DecodeError> {
+    if r.left() < AURAL_FIELDS {
+        return Err(short(tag));
+    }
+    let e = AuralEvent {
+        kind: r.u8().ok_or(short(tag))?,
+        net: r.u8().ok_or(short(tag))?,
+        key_a: r.u32().ok_or(short(tag))?,
+        key_b: r.u32().ok_or(short(tag))?,
+        key_c: r.u32().ok_or(short(tag))?,
+        alert_start_ns: r.i64().ok_or(short(tag))?,
+        grade: r.u8().ok_or(short(tag))?,
+        phase: r.u8().ok_or(short(tag))?,
+        stop_reason: r.u8().ok_or(short(tag))?,
+        start_ns: r.i64().ok_or(short(tag))?,
+    };
+    let range = |field: &'static str| Err(DecodeError::ValueOutOfRange { tag, field });
+    if e.kind == 0 {
+        return range("kind");
+    }
+    if e.grade > 3 {
+        return range("grade");
+    }
+    if e.phase > AURAL_RAISED {
+        return range("phase");
+    }
+    // A stop says why, and only a stop does.
+    if e.stop_reason > AURAL_STOP_DIVERGING || (e.phase == AURAL_STOP) != (e.stop_reason != 0) {
+        return range("stop_reason");
+    }
+    Ok(e)
 }
 
 fn status(tag: u16, r: &mut Reader<'_>) -> Result<StatusRecord, DecodeError> {

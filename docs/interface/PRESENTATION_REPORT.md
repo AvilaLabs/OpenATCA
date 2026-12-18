@@ -27,8 +27,8 @@ A report is a 66-byte fixed part and the items.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OAPR` |
 | 4 | 2 | major | 1 |
-| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), or 2 when it also states the smallest text it drew (section 2.3) |
-| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, and in minor 2 four more; at most 15,426 in minor 0, 16,196 in minor 1 and 16,200 in minor 2 |
+| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), 2 when it also states the smallest text it drew (section 2.3), or 3 when it also states what it showed of the aural events (section 2.4) |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, in minor 2 four more, and in minor 3 two more and 3 for each aural entry; at most 15,426 in minor 0, 16,196 in minor 1, 16,200 in minor 2 and 19,274 in minor 3 |
 | 12 | 8 | display_seq | the display's own number of this report; one more each report |
 | 20 | 4 | position | the position the display is: a unit number, 0 for none |
 | 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
@@ -108,6 +108,18 @@ engine counts the frames drawn with either class stated under its floor and acts
 fails them (`CONFORMANCE_KIT.md`). A display that states a larger angle than it draws defeats both. A report of minor 0 or
 1 states no text, and a reader cannot tell that from a display that did not say.
 
+### 2.4 Aural events shown (minor 3)
+
+A report of minor 3 has, after its text sizes (a report that states aural entries states its text), a `u16` count of
+entries (at most 1,024) and then that many entries of 3 bytes: the event's place in the frame's aural section
+(`PRESENTATION_FRAME.md`, section 3.13) as a `u16`, 0 first, and one byte, 1 when the display showed the event's
+marker or 2 when it did not. There is one entry for each event of the frame whose phase is not a stop, in ascending
+order of place; a stop has none. A display that plays nothing states what it showed: a mark on the screen for each
+sound due (the reference display's, `OA-DSP-175`). A display that shows none says so by an empty list. A report of a
+lower minor states none, and a reader cannot tell that from a display that did not say. The engine reads the entries
+and does not act on them; the conformance check `aural_presented` fails an event stated not shown
+(`CONFORMANCE_KIT.md`). The sound itself is the buyer's, and the engine cannot hear it.
+
 ## 3. Required items
 
 The items of a report are the required items of the frame it answers, each once, in the order of
@@ -140,10 +152,11 @@ does not list exactly those items is refused by the engine (section 5).
 ## 4. Versioning and refusal
 
 - A report whose major version is not 1 is refused with `report_version_not_supported`.
-- A report of minor 1 is read with its rows, and one of minor 2 with its rows and its text sizes. A report of a
-  higher minor version is read: the items, rows and text sizes are those of minor 2 and any bytes after them are
-  skipped. In a report of minor 0 bytes after the items are refused, in a report of minor 1 bytes after the rows, and
-  in a report of minor 2 bytes after the text sizes.
+- A report of minor 1 is read with its rows, one of minor 2 with its rows and its text sizes, and one of minor 3 with
+  those and its aural entries. A report of a higher minor version is read: the items, rows, text sizes and aural
+  entries are those of minor 3 and any bytes after them are skipped. In a report of minor 0 bytes after the items are
+  refused, in a report of minor 1 bytes after the rows, in a report of minor 2 bytes after the text sizes, and in a
+  report of minor 3 bytes after the aural entries.
 - A report is refused, with the reason named, for: shorter than the fixed part
   (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
   is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
@@ -154,7 +167,9 @@ does not list exactly those items is refused by the engine (section 5).
   bytes after the items in minor 0, after the rows in minor 1 and after the text sizes in minor 2 (`report_trailing_bytes`), a
   report of minor 1 with no room for its row count, a count over 256 or rows that do not fit the
   bytes (`report_rows_truncated`), a row whose list is neither 1 nor 2 (`report_bad_row_list`), and a report of minor 2 with no room for its text sizes
-  (`report_text_truncated`).
+  (`report_text_truncated`), a report of minor 3 with no room for its aural entries, a count over 1,024, entries that are
+  not in ascending order of place or that state aural entries without text sizes (`report_aural_truncated`), and an
+  entry whose outcome is neither 1 nor 2 (`report_bad_aural_outcome`).
 
 ## 5. What the engine does
 
@@ -223,6 +238,9 @@ sent. An item is presented when:
   (off the visible area when the row was cut short of them), an inhibition the outline and label of its area, and
   the mode, the loss of surveillance and the not-provided notice their own rows.
 
+The reference display states its aural entries (minor 3): for each event that sounds, shown when its mark is on the
+strip (`OA-DSP-175`) and not shown when it had no room for it, and an empty list for a frame with none.
+
 The reference display states its text (minor 2) against 350 micrometre pixels seen from 500 mm, the scope's default
 profile: 24.1 arc minutes for the 10 pixel data block and strip safety row, the smallest text it draws that is read quickly,
 and 16.8 for the 7 pixel rows of the strip, the smallest of the rest. The safety row of the status strip was raised from 8
@@ -255,6 +273,7 @@ reports every alert not drawn.
 | `no_items` | a frame with no required item |
 | `rows_listed` | minor 1: an alert and a status presented, with the rows of the conflict list and the terrain list |
 | `text_stated` | minor 2: the same, and the smallest text drawn, 24.0 and 16.8 arc minutes |
+| `aural_stated` | minor 3: the same, and two aural events, the one at place 0 shown and the one at place 2 not shown |
 | `refused_bad_magic` | refused: `report_bad_magic` |
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |

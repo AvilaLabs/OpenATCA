@@ -491,10 +491,8 @@ pub struct Surveillance {
     ended_controls: Box<crate::alert_control::EndedControls>,
     /// The facility's alert-control limits from the issued preset; none without one.
     alert_policy: oa_safety::inhibit::InhibitConfig,
-    /// Whether the flight at each address that holds an aircraft inhibit is active, set by the
-    /// runtime before each frame from its flight table (row w4-27); an address not listed has no
-    /// status that can end.
-    flight_status: Vec<(u32, bool)>,
+    /// What the alert controls read of the aircraft they name.
+    controls_view: ControlsView,
     seen: [Option<i64>; 5],
     down: [bool; 5],
     /// Per input source: events refused over its share of a cutoff since the start, and the receipt
@@ -1273,7 +1271,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         inhibits: Box::new(source.inhibits.as_ref().clone()),
         ended_controls: Box::new(source.ended_controls.as_ref().clone()),
         alert_policy: source.alert_policy,
-        flight_status: source.flight_status.clone(),
+        controls_view: source.controls_view.clone(),
         seen: source.seen,
         down: source.down,
         input_refused: source.input_refused,
@@ -2926,7 +2924,7 @@ pub fn surveillance_new_with_profile_and_ca(
         inhibits: Box::new(inhibits_new()),
         ended_controls: Box::new(crate::alert_control::EndedControls::new()),
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
-        flight_status: Vec::new(),
+        controls_view: ControlsView::default(),
         seen: [None; 5],
         down: [false; 5],
         input_refused: [(0, 0); 5],
@@ -3302,6 +3300,123 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
     config
 }
 
+/// What the session knows of the aircraft the alert controls name, set by the runtime each frame.
+#[derive(Clone, Debug, Default)]
+struct ControlsView {
+    /// Whether the flight at each address that holds an aircraft inhibit is active, set by the
+    /// runtime before each frame from its flight table (row w4-27); an address not listed has no
+    /// status that can end.
+    flight_status: Vec<(u32, bool)>,
+    /// The mode C intruder alerts open at the last frame, each with the time it was first seen: the
+    /// instances a controller's suppression names (JO 7110.65BB 5-14-6c, OA-CA-085). Empty without
+    /// the monitor.
+    mci_open: Vec<McOpen>,
+}
+
+/// One mode C intruder alert open at the last frame: the pair, ordered by address, and the time it
+/// was first seen. The pair and the time name the instance a suppression covers, as for a conflict
+/// alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct McOpen {
+    lo: u32,
+    hi: u32,
+    start_ns: i64,
+}
+
+/// Keeps the intruder alerts of this frame, each with the time its pair was first seen: the time
+/// of the earlier list when the pair was in it, else `time_ns`. An alert that left the list and
+/// came back is a new instance.
+pub(crate) fn surveillance_set_mci(
+    s: &mut Surveillance,
+    frame: &crate::mci_session::MciFrame,
+    time_ns: i64,
+) {
+    let earlier = std::mem::take(&mut s.controls_view.mci_open);
+    s.controls_view.mci_open = frame
+        .alerts
+        .iter()
+        .map(|a| {
+            let (lo, hi) = (a.controlled.min(a.untracked), a.controlled.max(a.untracked));
+            let start_ns = earlier
+                .iter()
+                .find(|o| o.lo == lo && o.hi == hi)
+                .map_or(time_ns, |o| o.start_ns);
+            McOpen { lo, hi, start_ns }
+        })
+        .collect();
+}
+
+/// The intruder alerts as open alerts the control table can name: the pair and the time it was
+/// first seen, nothing else.
+fn mci_as_open(open: &[McOpen]) -> impl Iterator<Item = oa_ca::Alert> + '_ {
+    open.iter().map(|o| oa_ca::Alert {
+        addr_a: o.lo,
+        addr_b: o.hi,
+        start_ns: o.start_ns,
+        end_ns: o.start_ns,
+        peak_ns: o.start_ns,
+        ttl_first_s: f32::NAN,
+        ttl_peak_s: f32::NAN,
+        h_now_peak_m: f32::NAN,
+        h_miss_peak_m: f32::NAN,
+        min_h_miss_m: f32::NAN,
+        min_v_miss_ft: f32::NAN,
+        h_eff_m: f32::NAN,
+        v_eff_ft: f32::NAN,
+        alt_ft: f32::NAN,
+        lat_e7: 0,
+        lon_e7: 0,
+        ticks_conflict: 0,
+        ticks_current: 0,
+        ticks_unevaluated: 0,
+        flags: 0,
+        ground_either: 0,
+    })
+}
+
+/// The conflict alerts shown, then the intruder alerts open: the alerts a suppression may name.
+fn controllable_open(s: &Surveillance, time_ns: i64) -> Vec<oa_ca::Alert> {
+    let mut open = ca_shown_open(&s.ca, time_ns);
+    open.extend(mci_as_open(&s.controls_view.mci_open));
+    open
+}
+
+/// Whether the pair is an intruder alert open now and no conflict alert is shown for it: the pair a
+/// suppression would name as a mode C intruder alert.
+pub(crate) fn surveillance_pair_is_mci(s: &Surveillance, a: u32, b: u32) -> bool {
+    let (lo, hi) = (a.min(b), a.max(b));
+    s.controls_view
+        .mci_open
+        .iter()
+        .any(|o| o.lo == lo && o.hi == hi)
+        && !ca_shown_open(&s.ca, s.previous_ns.unwrap_or(0))
+            .iter()
+            .any(|c| c.addr_a.min(c.addr_b) == lo && c.addr_a.max(c.addr_b) == hi)
+}
+
+/// Whether a controller's suppression of this intruder alert is in force at `now_ns`: the entry
+/// that acknowledges it (JO 7110.65BB 5-14-6c.3).
+pub(crate) fn surveillance_mci_suppressed(s: &Surveillance, a: u32, b: u32, now_ns: i64) -> bool {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let Some(open) = s
+        .controls_view
+        .mci_open
+        .iter()
+        .find(|o| o.lo == lo && o.hi == hi)
+    else {
+        return false;
+    };
+    oa_safety::inhibit::pair_suppressions(&s.inhibits)
+        .iter()
+        .any(|c| {
+            c.addr_a == lo
+                && c.addr_b == hi
+                && c.alert_start_ns == open.start_ns
+                && c.start_ns <= now_ns
+                && now_ns < c.end_ns
+        })
+}
+
 /// Takes one operator alert-control command (pair or group suppression, area inhibit, or the
 /// removal of one) on this session's table, audited before it takes effect. See
 /// [`crate::alert_control`].
@@ -3311,7 +3426,7 @@ pub fn surveillance_alert_control(
     command: &crate::alert_control::AlertControlCommand,
 ) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
     // A command names an alert on the scope: one only held has none (OA-CA-076).
-    let shown = ca_shown_open(&s.ca, s.previous_ns.unwrap_or(0));
+    let shown = controllable_open(s, s.previous_ns.unwrap_or(0));
     crate::alert_control::run(
         &mut s.inhibits,
         &mut s.ended_controls,
@@ -3347,10 +3462,18 @@ pub(crate) fn surveillance_inhibited_aircraft(s: &Surveillance) -> Vec<u32> {
         .collect()
 }
 
+/// Whether a terrain inhibit of the aircraft at `address` is in force: the controller's act on its
+/// terrain warning, which counts as acknowledging it (OA-CA-062, OA-MSAW-208).
+pub(crate) fn surveillance_aircraft_inhibited(s: &Surveillance, address: u32) -> bool {
+    oa_safety::inhibit::track_inhibits_slice(&s.inhibits)
+        .iter()
+        .any(|i| i.addr == address)
+}
+
 /// Sets whether the flight at each of those addresses is active (OA-CA-062): the sweep of the
 /// next frame ends an aircraft inhibit whose flight was active and no longer is.
 pub(crate) fn surveillance_set_flight_status(s: &mut Surveillance, status: Vec<(u32, bool)>) {
-    s.flight_status = status;
+    s.controls_view.flight_status = status;
 }
 
 /// Ends the aircraft terrain inhibits whose track the frame does not hold or whose flight's
@@ -3364,6 +3487,7 @@ fn sweep_aircraft_inhibits(s: &mut Surveillance, tracks: &[ObservedTrack], now_n
         .map(|t| oa_safety::inhibit::TrackLive {
             addr: t.address,
             active: s
+                .controls_view
                 .flight_status
                 .iter()
                 .find(|(address, _)| *address == t.address)
@@ -5919,7 +6043,7 @@ fn route_deviation_marks(
 fn end_pairs_without_alert(s: &mut Surveillance, tracks: &[ObservedTrack], time_ns: i64) {
     // An alert only held, out of conflict for the display hold, is gone from the scope and ends its
     // suppression; the pair in conflict again is shown unsuppressed (OA-CA-076).
-    let shown = ca_shown_open(&s.ca, time_ns);
+    let shown = controllable_open(s, time_ns);
     let lost = crate::alert_control::end_pairs_without_alert(
         &mut s.inhibits,
         &shown,

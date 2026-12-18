@@ -18,6 +18,7 @@
 //! tables.
 
 use super::{RegionalFrame, RegionalRuntime};
+use crate::aural_events::{AuralBook, AURAL_ROOM};
 use crate::surveillance::{self as surv, CaPairState, ObservedTrack, Surveillance};
 use oa_display::core::ownership::{OwnershipLine, OwnershipStatus};
 use oa_display::core::safety::{BannerKind, StatusLines};
@@ -240,6 +241,8 @@ pub(crate) struct Presentation {
     /// The open terrain alerts in the list's order.
     terrain: Vec<surv::MsawListEntry>,
     starts: StartBook,
+    /// What sounded in the last frame, from which the aural events of this one are made.
+    aural: AuralBook,
     /// The sequence and state of the entry result last published for the scope.
     last_entry: Option<(u64, u8)>,
     /// Entry results the operator console made since the last frame.
@@ -288,6 +291,7 @@ impl Presentation {
             inhibits: dif::INHIBIT_AREAS_MAX,
             overlays: OVERLAY_ROOM,
             overlay_points,
+            aural: AURAL_ROOM,
         };
         Self {
             frame: PresentationFrame::with_capacity(capacity),
@@ -302,6 +306,7 @@ impl Presentation {
             clamped: Vec::with_capacity(max_tracks),
             terrain: Vec::with_capacity(64),
             starts: StartBook::new(),
+            aural: AuralBook::new(),
             last_entry: None,
             console_entries: Vec::with_capacity(ENTRY_ROOM),
             display_seqs: [(0, 0); DISPLAY_SEQ_ROOM],
@@ -393,6 +398,8 @@ impl Presentation {
         rows.vec(RUNTIME, "presentation: terrain rows", &self.terrain);
         rows.vec(RUNTIME, "presentation: alert starts", &self.starts.old);
         rows.vec(RUNTIME, "presentation: alert starts next", &self.starts.new);
+        self.aural.memory_rows(rows);
+        rows.vec(RUNTIME, "presentation: aural events", &self.frame.aural);
         rows.vec(
             RUNTIME,
             "presentation: console entries",
@@ -769,6 +776,12 @@ fn assemble(
     routes(p, rt, frame);
     tracks(p, &rt.surveillance, &input);
     alerts(p, rt, frame, &input);
+    p.aural.update(
+        input.time_ns,
+        &p.frame.alerts,
+        &p.frame.tracks,
+        &mut p.frame.aural,
+    );
     p.starts.finish();
     statuses(
         p,
@@ -1440,6 +1453,15 @@ fn alerts(
             a.mark_a = row.controlled;
             a.mark_b = row.untracked;
             a.margin = row.h_miss_m.round() as i32;
+            // The controller's suppression of the alert acknowledges it (JO 7110.65BB 5-14-6c.3).
+            if surv::surveillance_mci_suppressed(
+                &rt.surveillance,
+                row.controlled,
+                row.untracked,
+                now,
+            ) {
+                a.ack = dif::ACK_SUPPRESSED;
+            }
             p.frame.alerts.push(a);
         }
     }
@@ -1626,6 +1648,7 @@ fn terrain_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_
         let (mark, ack) = marked(&p.marks, open.addr, |e| e.terrain);
         a.mark_a = mark;
         a.ack = ack;
+
         a.margin = open.worst_margin_ft.round() as i32;
         let mut row = Text::EMPTY;
         if surv::msaw_list_row_into(&mut row, entry, names).is_err() {
@@ -1634,6 +1657,18 @@ fn terrain_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_
         a.msg = p.messages.number(row.as_str());
         a.text = row;
         p.frame.alerts.push(a);
+    }
+    // An inhibit of the aircraft's terrain warning is the controller's act on it and counts as
+    // acknowledging it (OA-CA-062): the alert stays listed until it closes, and is silent.
+    for a in p
+        .frame
+        .alerts
+        .iter_mut()
+        .filter(|a| a.net == dif::NET_TERRAIN)
+    {
+        if surv::surveillance_aircraft_inhibited(s, a.key_a) {
+            a.ack = dif::ACK_ACKNOWLEDGED;
+        }
     }
 }
 

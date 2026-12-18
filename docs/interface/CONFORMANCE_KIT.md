@@ -99,7 +99,11 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `degraded` | the degraded states as the session publishes them after a fault is injected into it: the flight feed lost (kind 22), the route, weather and adaptation feeds lost (kind 8, each named), the track feed lost (kind 8 and the loss of surveillance), a radar whose markers stop (kind 8 named by its site, from a site table) and return, the tracker failed and the picture raw (kind 10), and the frames between with nothing standing |
 | `entry_round_trip` | the controller selects an aircraft; the frames that follow answer the request, recording, recording late, then accepted |
 | `track_control_round_trip` | the controller drops a track; the frames that follow answer the request, recording, then refused because another position owns the aircraft |
-| `unknown_required_section` | a frame with an unknown section that is not required, which is drawn, and one with an unknown required section, which is refused |
+| `unknown_required_section` | a frame with an unknown section (tag 12) that is not required, which is drawn, and one with an unknown required section, which is refused |
+| `aural_conflict` | a conflict alert sounds from its first frame, is raised when its grade rises, stops once when the controller suppresses the pair, and says nothing after |
+| `aural_diverging` | a conflict alert of a pair moving apart never sounds; it sounds when the pair closes and stops, diverging, when it opens again |
+| `aural_intruder_suppressed` | a mode C intruder pair sounds; the controller's suppression of the pair acknowledges it (JO 7110.65BB 5-14-6c.3) and its sound stops once, acknowledged; when the suppression ends it sounds again |
+| `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
 
 In `entry_round_trip` the kit makes the entry at your display, takes the request you build, and writes
 that request's `display_seq` into the entry results of the frames that follow, so your display sees
@@ -129,6 +133,10 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | `entries_well_formed` | the request the display builds is well formed and is the entry the kit made, and so is every request in a reply | pass |
 | `entry_states_shown` | the display shows each entry's state | not checkable |
 | `unknown_required_section` | an unknown required section is refused with the version message, not drawn, and the display says it refused | pass |
+| `aural_stated` | an aural event is stated for every conflict, terrain and mode C intruder alert that sounds (unacknowledged and not diverging), with its net's kind and its grade, a start in the first frame and a continuing phase after | pass |
+| `aural_stop_follows_ack` | a sound stops once, with its reason, in the first frame the alert is acknowledged, closed or diverging; none sounds for an acknowledged alert, and none stops that did not sound the frame before | pass |
+| `aural_none_for_diverging` | no sound is stated for a pair that is diverging | pass |
+| `aural_presented` | the report says each sounding event was shown | pass |
 
 **List order.** A report of minor 1 states the rows of the lists the display shows (the conflict list,
 which holds the conflict pairs and then the mode C intruder pairs, and the terrain list), in the
@@ -146,6 +154,15 @@ the same the engine counts against. A frame in which either class is stated unde
 example names the class and the size. A class stated as 0 is not checked. The figure is the display's own: the kit
 cannot see a pixel, so it cannot tell a display that states a larger angle than it draws. A display that writes a report
 of minor 0 or 1, or states no text in any frame, is not checkable, and the check says so.
+
+**The sounds.** `docs/design/AURAL_ALERTS.md` lists the alerts that sound, and the first three checks hold the
+frames to it; they read the frames the kit plays, so they check the engine's states as well as a display. A pair is
+diverging by the rule of OA-CA-083, which the kit writes again on the frame's own data (it cannot link the engine) with
+a dead band: a pair too near the line of the rule to call from the rounded values (a relative speed along the line of
+sight under 0.01 m/s) is left out of every aural check. A display plays nothing the kit can hear; `aural_presented` reads
+the display's own account (`PRESENTATION_REPORT.md`, section 2.4): each sounding event must be reported shown, and an
+entry for a place that holds no sounding event is a failure. A run whose frames carry no event is not checkable for the
+first three; a display whose reports are of minor 2 or less is not checkable for the fourth, and the check says so.
 
 **The time.** The kit reads its own clock before it calls `present` and after, so the time is of the
 whole call, and it compares the time the report states (`visible_ns` against the frame's

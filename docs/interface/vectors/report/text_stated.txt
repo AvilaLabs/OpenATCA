@@ -80,4 +80,5 @@ PresentationReport {
             other_tenths: 168,
         },
     ),
+    aural: None,
 }

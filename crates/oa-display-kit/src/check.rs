@@ -712,6 +712,181 @@ fn unknown_required_section(recording: &Recording) -> Verdict {
     )
 }
 
+/// The frames of each scenario, in the order they were sent, for the checks that read a sound
+/// across frames. A frame the display must refuse, or that does not read, is left out.
+fn by_scenario(recording: &Recording) -> Vec<(&str, Vec<(&FrameRun, &dif::PresentationFrame)>)> {
+    let mut out: Vec<(&str, Vec<(&FrameRun, &dif::PresentationFrame)>)> = Vec::new();
+    for run in recording.frames.iter().filter(|r| !r.refused_version) {
+        let Some(frame) = run.frame.as_ref() else {
+            continue;
+        };
+        match out.last_mut() {
+            Some((name, frames)) if *name == run.scenario => frames.push((run, frame)),
+            _ => out.push((run.scenario.as_str(), vec![(run, frame)])),
+        }
+    }
+    out
+}
+
+/// Runs one of the frame rules of [`crate::aural`] over each scenario and makes its verdict.
+/// `needs` says whether a scenario has what the check is about; with none that does, the check is
+/// not checkable and the reason says so.
+fn aural_rule(
+    recording: &Recording,
+    mut b: Builder,
+    rule: fn(&[&dif::PresentationFrame]) -> Vec<crate::aural::Finding>,
+    needs: fn(&[&dif::PresentationFrame]) -> bool,
+    missing: &str,
+    pass: &str,
+    fail: &str,
+) -> Verdict {
+    let (mut scenarios, mut frames_read) = (0usize, 0usize);
+    for (_, frames) in by_scenario(recording) {
+        let only: Vec<&dif::PresentationFrame> = frames.iter().map(|(_, f)| *f).collect();
+        if !needs(&only) {
+            continue;
+        }
+        scenarios += 1;
+        frames_read += only.len();
+        for (at, text) in rule(&only) {
+            if let Some((run, _)) = frames.get(at) {
+                b.fail(run, text);
+            }
+        }
+    }
+    if scenarios == 0 {
+        return b.not_checkable(missing.into());
+    }
+    b.verdict(
+        format!("{pass} ({frames_read} frames in {scenarios} scenarios)"),
+        fail,
+    )
+}
+
+fn has_sound_alert(frames: &[&dif::PresentationFrame]) -> bool {
+    frames
+        .iter()
+        .any(|f| f.alerts.iter().any(|a| crate::aural::sounds(a.net)))
+}
+
+fn has_event(frames: &[&dif::PresentationFrame]) -> bool {
+    frames.iter().any(|f| !f.aural.is_empty())
+}
+
+fn aural_stated(recording: &Recording) -> Verdict {
+    aural_rule(
+        recording,
+        Builder::new(
+            "aural_stated",
+            "an aural event is stated for every conflict, terrain and Mode C intruder alert that sounds",
+        ),
+        crate::aural::stated,
+        has_sound_alert,
+        "no scenario carries a conflict, terrain or Mode C intruder alert",
+        "every alert that sounds has its event, with its kind, grade and start",
+        "alerts that sound with no event, or events that do not match their alert",
+    )
+}
+
+fn aural_stop_follows_acknowledgement(recording: &Recording) -> Verdict {
+    aural_rule(
+        recording,
+        Builder::new(
+            "aural_stop_follows_ack",
+            "a sound stops once, with its reason, in the first frame the controller has acted or the alert has closed",
+        ),
+        crate::aural::stop_follows_acknowledgement,
+        has_event,
+        "no scenario states an aural event",
+        "every sound that stops does so once, in the frame it is due, and none sounds after acknowledgement",
+        "sounds that do not stop when due, stop without cause, or sound after acknowledgement",
+    )
+}
+
+fn aural_none_for_diverging(recording: &Recording) -> Verdict {
+    aural_rule(
+        recording,
+        Builder::new(
+            "aural_none_for_diverging",
+            "no sound is stated for a pair that is diverging",
+        ),
+        crate::aural::none_for_diverging,
+        has_sound_alert,
+        "no scenario carries a conflict, terrain or Mode C intruder alert",
+        "no event sounds for a diverging pair",
+        "events that sound for a pair that is diverging",
+    )
+}
+
+/// The display's report says what it showed of each sounding event of the frame.
+fn aural_presented(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "aural_presented",
+        "the report states, for each sounding event of the frame, that the display showed its marker",
+    );
+    let (mut frames, mut events) = (0usize, 0usize);
+    let mut says = false;
+    for a in answered(recording) {
+        let Some(report) = &a.report else { continue };
+        let sounding: Vec<usize> = a
+            .frame
+            .aural
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.phase != dif::AURAL_STOP)
+            .map(|(at, _)| at)
+            .collect();
+        let Some(entries) = &report.aural else {
+            if !sounding.is_empty() {
+                frames += 1;
+            }
+            continue;
+        };
+        says = true;
+        frames += 1;
+        for at in &sounding {
+            events += 1;
+            match entries.iter().find(|e| usize::from(e.index) == *at) {
+                None => b.fail(
+                    a.run,
+                    format!("sounding event at place {at} is not in the report"),
+                ),
+                Some(e) if e.outcome != dif::AURAL_SHOWN => b.fail(
+                    a.run,
+                    format!("sounding event at place {at} is reported not shown"),
+                ),
+                Some(_) => {}
+            }
+        }
+        for e in entries {
+            if !sounding.contains(&usize::from(e.index)) {
+                b.fail(
+                    a.run,
+                    format!(
+                        "the report names place {} and the frame has no sounding event there",
+                        e.index
+                    ),
+                );
+            }
+        }
+    }
+    if events == 0 && says {
+        return b.not_checkable("no scenario carries a sounding event".into());
+    }
+    if frames == 0 {
+        return b.not_checkable("no scenario carries a sounding event".into());
+    }
+    if !says {
+        return b.not_checkable(
+            "the display's report does not state its aural events (report minor 3); a display that shows none says so by stating an empty list".into(),
+        );
+    }
+    b.verdict(
+        format!("{events} sounding events in {frames} frames, each reported shown"),
+        "sounding events not reported shown, or reported where there is none",
+    )
+}
+
 /// Every check, in the order the output prints them.
 pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
     vec![
@@ -727,5 +902,9 @@ pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
         entries_well_formed(recording),
         entry_states_shown(recording),
         unknown_required_section(recording),
+        aural_stated(recording),
+        aural_stop_follows_acknowledgement(recording),
+        aural_none_for_diverging(recording),
+        aural_presented(recording),
     ]
 }

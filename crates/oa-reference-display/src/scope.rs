@@ -86,6 +86,9 @@ pub struct DisplayScratch {
     pub cues_drawn: usize,
     /// The text the last draw put on the strip's track-loss row, as it fitted.
     pub loss_row: String,
+    /// The places (in the frame's aural section) of the sounding events whose marker the last draw
+    /// put on the screen.
+    pub aural_shown: Vec<u16>,
 }
 
 impl DisplayScratch {
@@ -113,6 +116,7 @@ impl DisplayScratch {
             ghosts_drawn: 0,
             cues_drawn: 0,
             loss_row: String::with_capacity(if scope { 512 } else { 0 }),
+            aural_shown: Vec::with_capacity(if scope { 64 } else { 0 }),
         }
     }
 
@@ -136,6 +140,7 @@ impl DisplayScratch {
             ghosts_drawn: 0,
             cues_drawn: 0,
             loss_row: String::with_capacity(self.loss_row.capacity()),
+            aural_shown: Vec::with_capacity(self.aural_shown.capacity()),
         }
     }
 }
@@ -567,6 +572,7 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     scratch.ghosts_drawn = 0;
     scratch.cues_drawn = 0;
     scratch.loss_row.clear();
+    scratch.aural_shown.clear();
     scratch.held.clear();
     scratch.held_known = frame
         .overlays

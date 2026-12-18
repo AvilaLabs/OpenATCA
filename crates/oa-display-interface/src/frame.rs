@@ -11,6 +11,10 @@ pub const INTERFACE_MAJOR: u16 = 1;
 /// The interface minor version this crate writes. A frame of a higher minor is read: what this
 /// version does not know is skipped by the rules of the specification.
 pub const INTERFACE_MINOR: u16 = 1;
+/// The minor version of a frame that carries aural events (section 11). The encoder states it, in
+/// place of a lower one, only for a frame that has the section: a frame with no aural event is the
+/// bytes of minor 1, so a display of minor 1 reads every frame an engine of this version writes.
+pub const INTERFACE_MINOR_AURAL: u16 = 2;
 
 /// Section tags.
 pub const SECTION_TRACKS: u16 = 1;
@@ -26,10 +30,12 @@ pub const SECTION_INHIBITS: u16 = 8;
 pub const SECTION_FACTS: u16 = 9;
 /// Minor 1: the marks, outlines and notices the picture draws that no other section carries.
 pub const SECTION_OVERLAYS: u16 = 10;
+/// Minor 2: the aural alert events. The section is written only while it has a record.
+pub const SECTION_AURAL: u16 = 11;
 
 /// Whether this version marks the section `tag` required: a display that does not know a required
 /// section refuses the frame. Tracks, alerts, status and entry results are required; flight data,
-/// the lists, the routes, the inhibit areas and the facts are not.
+/// the lists, the routes, the inhibit areas, the facts, the overlays and the aural events are not.
 pub const fn section_required(tag: u16) -> bool {
     matches!(
         tag,
@@ -643,6 +649,60 @@ pub struct Overlay {
     pub text: Text,
 }
 
+/// `AuralEvent::kind`: the conflict alert sounds.
+pub const AURAL_CONFLICT_ALERT: u8 = 1;
+/// The terrain warning (MSAW) sounds.
+pub const AURAL_TERRAIN: u8 = 2;
+/// The Mode C intruder alert sounds.
+pub const AURAL_MODE_C_INTRUDER: u8 = 3;
+/// An emergency beacon code (7500, 7600, 7700) sounds. Reserved: the engine raises no alert for
+/// one today (`docs/design/AURAL_ALERTS.md`), so no frame carries this kind.
+pub const AURAL_EMERGENCY_CODE: u8 = 4;
+
+/// `AuralEvent::phase`: the sound starts in this frame.
+pub const AURAL_START: u8 = 0;
+/// The sound started in an earlier frame and is still due.
+pub const AURAL_CONTINUING: u8 = 1;
+/// The sound stops in this frame, for the reason in `stop_reason`. A stop is written once.
+pub const AURAL_STOP: u8 = 2;
+/// The sound goes on and the grade rose in this frame: the sound of the new grade is due.
+pub const AURAL_RAISED: u8 = 3;
+
+/// `AuralEvent::stop_reason`: the event does not stop in this frame.
+pub const AURAL_NO_STOP: u8 = 0;
+/// The controller acted on the alert: a pair suppression, or an inhibit of the aircraft, that the
+/// engine accepted and recorded.
+pub const AURAL_STOP_ACKNOWLEDGED: u8 = 1;
+/// The alert closed.
+pub const AURAL_STOP_ALERT_CLOSED: u8 = 2;
+/// The pair is diverging (`oa_ca::grade::pair_diverging`): the alert stays open and is silent.
+pub const AURAL_STOP_DIVERGING: u8 = 3;
+
+/// One aural alert event: the sound the engine says is due for an open alert, or has stopped.
+/// Section 11 (minor 2). The engine decides when a sound starts, goes on and stops; a display only
+/// plays it, in whatever sound it has. The alert is named by the same identity the alert section
+/// gives it (`net`, `key_a`, `key_b`, `key_c` and `alert_start_ns`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuralEvent {
+    /// `AURAL_*` kind of sound.
+    pub kind: u8,
+    /// The net of the alert (`NET_*`).
+    pub net: u8,
+    pub key_a: u32,
+    pub key_b: u32,
+    pub key_c: u32,
+    /// The start of the alert, as its alert record gives it.
+    pub alert_start_ns: i64,
+    /// The alert's grade, as its alert record gives it: 0 for a net without grades, else 1 to 3.
+    pub grade: u8,
+    /// `AURAL_START`, `AURAL_CONTINUING`, `AURAL_STOP` or `AURAL_RAISED`.
+    pub phase: u8,
+    /// `AURAL_NO_STOP` unless `phase` is [`AURAL_STOP`], else `AURAL_STOP_*`.
+    pub stop_reason: u8,
+    /// The engine time of the update in which this sound started, which is the start of the event.
+    pub start_ns: i64,
+}
+
 /// One presentation frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresentationFrame {
@@ -662,6 +722,8 @@ pub struct PresentationFrame {
     pub facts: Option<PictureFacts>,
     pub overlays: Vec<Overlay>,
     pub overlay_points: Vec<TrailPoint>,
+    /// The aural alert events (minor 2): the sounds due in this frame and those that stop in it.
+    pub aural: Vec<AuralEvent>,
 }
 
 impl PresentationFrame {
@@ -684,6 +746,7 @@ impl PresentationFrame {
             facts: None,
             overlays: Vec::with_capacity(c.overlays),
             overlay_points: Vec::with_capacity(c.overlay_points),
+            aural: Vec::with_capacity(c.aural),
         }
     }
 
@@ -703,6 +766,7 @@ impl PresentationFrame {
         self.facts = None;
         self.overlays.clear();
         self.overlay_points.clear();
+        self.aural.clear();
     }
 }
 
@@ -721,6 +785,7 @@ pub struct Capacity {
     pub inhibits: usize,
     pub overlays: usize,
     pub overlay_points: usize,
+    pub aural: usize,
 }
 
 impl Capacity {
@@ -741,5 +806,8 @@ impl Capacity {
             + crate::wire::FACTS_MAX
             + self.overlays * crate::wire::OVERLAY_MAX
             + self.overlay_points * crate::wire::TRAIL_POINT_LEN
+            + crate::wire::SECTION_HEADER_LEN
+            + 4
+            + self.aural * crate::wire::AURAL_MAX
     }
 }

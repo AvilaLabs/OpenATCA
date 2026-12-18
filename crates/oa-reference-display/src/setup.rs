@@ -49,6 +49,10 @@ pub struct ScopeView {
 /// plan adds the data-block omission row's exact maximum bytes at admission.
 pub const STATUS_AUX_TEXT_BYTES: usize = 256;
 
+/// Bytes of the sound marks the strip carries for the events that sound (`SND` and a mark for each
+/// event, up to what the row holds): one text row.
+pub const AURAL_NOTICE_BYTES: usize = 64;
+
 /// Bytes of a CA label: `CA`, `CA!` or `CA!!`. Who the pair is, and doubt about it, are in the CA list and the
 /// connector (dashed for doubt), because a label with two identities cannot be kept clear of the
 /// other text of a dense scope.
@@ -75,7 +79,7 @@ pub const SURVEILLANCE_LOST_BYTES: usize = 24;
 
 /// Text rows the data-age line, the lost-surveillance notice and the CA list add to the status
 /// reservation, and their bytes.
-pub const NOTE_TEXT_ROWS: usize = 1 + 1 + 1 + 1 + CA_LIST_ROWS + 1 + MSAW_LIST_ROWS;
+pub const NOTE_TEXT_ROWS: usize = 1 + 1 + 1 + 1 + CA_LIST_ROWS + 1 + MSAW_LIST_ROWS + 1;
 
 pub const NOTE_TEXT_BYTES: usize = oa_display::core::safety::DATA_AGE_TEXT_BYTES
     + SURVEILLANCE_LOST_BYTES
@@ -83,7 +87,8 @@ pub const NOTE_TEXT_BYTES: usize = oa_display::core::safety::DATA_AGE_TEXT_BYTES
     + CA_DOUBT_NOTE_BYTES
     + CA_LIST_ROWS * CA_LIST_ROW_BYTES
     + MSAW_LIST_HEADING_BYTES
-    + MSAW_LIST_ROWS * MSAW_LIST_ROW_BYTES;
+    + MSAW_LIST_ROWS * MSAW_LIST_ROW_BYTES
+    + AURAL_NOTICE_BYTES;
 
 /// Lines of one first-report symbol: the two strokes of the plus.
 pub const FIRST_REPORT_LINES: usize = 2;

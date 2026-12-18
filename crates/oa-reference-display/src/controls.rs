@@ -558,6 +558,91 @@ pub struct BlockNotices {
     pub decluttered: usize,
 }
 
+/// The mark of a sounding event on the strip: the net's two letters and the grade (`CA3`, `MS2`,
+/// `MC0`). A kind this display has no word for has no mark.
+fn aural_mark(event: &dif::AuralEvent) -> Option<String> {
+    let word = match event.kind {
+        dif::AURAL_CONFLICT_ALERT => "CA",
+        dif::AURAL_TERRAIN => "MS",
+        dif::AURAL_MODE_C_INTRUDER => "MC",
+        _ => return None,
+    };
+    Some(format!("{word}{}", event.grade.min(9)))
+}
+
+/// The longest data-age text the row's right end carries (`DATA 00:00:00 AGE 99999 S`), which the
+/// marks keep clear of.
+const AGE_SAMPLE: &str = "DATA 00:00:00 AGE 99999 S";
+
+/// The longest data-block notice the row's left end carries, which the marks keep clear of.
+const NOTICE_SAMPLE: &str = "DATA BLOCK +4096 DECLUTTERED";
+
+/// Draws a mark for each event that sounds, after `SND`, on the data-block row between the data-block
+/// notice at its left and the data age at its right, and keeps the places of the events whose mark
+/// fitted there for the report. This display plays nothing: the mark is what it has to show that a
+/// sound is due. Events of a stop are not marked, and an event the room runs out for has none.
+pub fn append_aural_marks(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+) -> Result<(), String> {
+    scratch.aural_shown.clear();
+    if !frame
+        .aural
+        .iter()
+        .any(|e| e.phase != dif::AURAL_STOP && aural_mark(e).is_some())
+    {
+        return Ok(());
+    }
+    let placement = oa_display::core::status_strip::regional_status_plan_with(sizes)
+        .map_err(err)?
+        .row(StatusStripRow::DataBlockOmitted)
+        .ok_or("status notice row is unavailable")?;
+    let width = i32::try_from(scope.spec.width).map_err(|_| "frame width")?;
+    let age = placement.bounds_for(AGE_SAMPLE).map_err(err)?;
+    let notice = placement.bounds_for(NOTICE_SAMPLE).map_err(err)?;
+    // The marks end 8 px before the data age's room and may begin 8 px after the notice's.
+    let right = width
+        .checked_sub(8 + (age.x1 - age.x0) + 8)
+        .ok_or("frame width")?;
+    let room = right - notice.x1 - 8;
+    let mut text = String::from("SND");
+    for (index, event) in frame.aural.iter().enumerate() {
+        if event.phase == dif::AURAL_STOP {
+            continue;
+        }
+        let Some(mark) = aural_mark(event) else {
+            continue;
+        };
+        if text.len() + 1 + mark.len() > crate::setup::AURAL_NOTICE_BYTES {
+            continue;
+        }
+        let longer = format!("{text} {mark}");
+        let bounds = placement.bounds_for(&longer).map_err(err)?;
+        if bounds.x1 - bounds.x0 > room {
+            continue;
+        }
+        text = longer;
+        scratch
+            .aural_shown
+            .push(u16::try_from(index).unwrap_or(u16::MAX));
+    }
+    if scratch.aural_shown.is_empty() {
+        return Ok(());
+    }
+    oa_display::core::list::push_text(
+        &mut scope.list,
+        (right * 16, placement.y_px() * 16),
+        placement.size(),
+        oa_display::core::list::ALIGN_RIGHT,
+        oa_display::core::palette::ALERT,
+        placement.layer(),
+        &text,
+    )
+    .map_err(err)
+}
+
 /// The strip's notices: the data-block row, the controls on the mode row and the track-loss row,
 /// from the pieces the frame states and the counts the display made.
 pub fn append_strip_notices(
@@ -568,6 +653,7 @@ pub fn append_strip_notices(
     blocks: BlockNotices,
 ) -> Result<(), String> {
     push_alert_controls_notice(scope, sizes, frame)?;
+    append_aural_marks(scope, scratch, sizes, frame)?;
     let data_block = if blocks.not_placed > 0 {
         let notice = oa_display::core::status_strip::data_block_notice_text(blocks.not_placed)
             .map_err(err)?;

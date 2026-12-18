@@ -1784,12 +1784,14 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // `altitude_forms_not_carried`): the first value of each row moves; the rendered column does not.
     // Re-recorded (17 Dec 2026, OA-DIF-030): status-strip safety row 8 -> 10 px, frame 1200 x 604. Both columns move: the
     // frame text prints the picture's hash and the display counts of the wider scope.
+    // Re-recorded again (17 Dec 2026, OA-DSP-175) for the sound marks on the strip's data-block row and the aural events the
+    // frame text prints: the first five rows move in both columns; unknown_flight sounds nothing and is unchanged.
     let expected: [&str; 6] = [
-        "baseline 4e862cff06a8b435a01ba7f273be49bfcebd35fd8110ca25840f1b75a886230e cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
-        "opt_in 399274a3d0d180d4751c3789db1075356143004f5b967201f1fb02fe097ef7a6 cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
-        "mismatched_key 7f0709ecd072e9f2339bf153fc9901da518f8fbca8f227ee947da74b9178ed4e cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
-        "duplicate 44a4cc945990b6ce817580bca04241f3ac537793d1bb6dbc9accca7f40d08f03 cad83b229d1512084b4202add8d545713bcdd69b6048bc3d04871bcb6410b805",
-        "plan_changed ab43ee95e6151733ffc7ed9aeb08d0d6253cc14f8e57b8355dfe43b8fc1207ec 8e3eec0c09b418c90501c2d883a97960d1587005cd2fe6905a66bf1f1018e508",
+        "baseline 50f4eb86f9d72a2baeae3ce0973a8ba0efcf5f3b3fb32a3d6634eeccc6170973 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
+        "opt_in 0e38012fb489ec372063592aea2c47f94e4bf610b9346c36cfbcb644a430c1c8 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
+        "mismatched_key 06b042dcedd5eda46ff725b43e031830d794043fab4dade4a8d7939825b5178e 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
+        "duplicate a2334110cc9580279f2031bbd0f78088eac3bac3aae6d5476a6e032bef7433e0 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
+        "plan_changed 7a9c4b31088096ce54a965bf2f0efc0118c6c3fd51a4b96a4e61b1a2c3ed29a2 eac6be9d19b0dc65863472033e5d52da94ea7ddcd8584490dec5aedc0865b507",
         "unknown_flight 1f4990d1d0bdedfd0c038ba9005bbd0ddf78da82cc4e501d1947ca242b897006 72b728a6f441674afecab786f7b00d5ab9b7e9885ae360d7dec301b104c4620b",
     ];
     assert_eq!(actual, expected, "{actual:#?}");

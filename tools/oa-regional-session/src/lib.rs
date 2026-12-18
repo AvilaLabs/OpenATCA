@@ -11,6 +11,7 @@
 mod active_leg;
 pub mod adsb_check;
 pub mod alert_control;
+pub mod aural_events;
 mod block_marks;
 pub(crate) use oa_reference_display::block_grid;
 pub mod bundle;

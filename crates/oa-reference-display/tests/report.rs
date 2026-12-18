@@ -373,3 +373,54 @@ fn the_report_states_the_smallest_text_the_display_drew() {
         })
     );
 }
+
+fn sound(kind: u8, grade: u8, phase: u8) -> dif::AuralEvent {
+    dif::AuralEvent {
+        kind,
+        grade,
+        phase,
+        stop_reason: if phase == dif::AURAL_STOP {
+            dif::AURAL_STOP_ACKNOWLEDGED
+        } else {
+            dif::AURAL_NO_STOP
+        },
+        ..dif::AuralEvent::default()
+    }
+}
+
+// Derivation: the display shows a mark for each event that sounds and none for a stop. The report
+// has an entry for each sounding event, by its place in the frame's aural section (the stop at 1
+// has none), shown for the two the display marked, and not shown for the kind it has no word for
+// (kind 4, the emergency code, which is reserved) and for the mark the strip's row has no room
+// for (sixty-four bytes: `SND` and fifteen marks of `CA3` at four bytes each). A frame with no
+// events states an empty list: the display says it shows none.
+// REQ: OA-DIF-033
+#[test]
+fn the_report_states_what_the_display_showed_of_each_sounding_event() {
+    let mut f = frame();
+    let none = report_of(&f, &DisplayScratch::new(0, false), &[], &[]);
+    assert_eq!(none.aural, Some(Vec::new()));
+    f.aural = vec![
+        sound(dif::AURAL_CONFLICT_ALERT, 3, dif::AURAL_START),
+        sound(dif::AURAL_CONFLICT_ALERT, 2, dif::AURAL_STOP),
+        sound(dif::AURAL_EMERGENCY_CODE, 3, dif::AURAL_START),
+        sound(dif::AURAL_TERRAIN, 2, dif::AURAL_CONTINUING),
+    ];
+    let mut scratch = DisplayScratch::new(0, false);
+    scratch.aural_shown = vec![0, 3];
+    let report = report_of(&f, &scratch, &[], &[]);
+    let entries: Vec<(u16, u8)> = report
+        .aural
+        .unwrap()
+        .iter()
+        .map(|a| (a.index, a.outcome))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (0, dif::AURAL_SHOWN),
+            (2, dif::AURAL_NOT_SHOWN),
+            (3, dif::AURAL_SHOWN)
+        ]
+    );
+}

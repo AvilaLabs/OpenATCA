@@ -36,6 +36,26 @@ fn status(kind: u8) -> StatusRecord {
     }
 }
 
+/// The event of `phase` for `alert`, as the list gives it; none for a net that does not sound.
+fn sound_of(alert: &AlertRecord, phase: u8) -> Option<dif::AuralEvent> {
+    Some(dif::AuralEvent {
+        kind: oa_display_kit::aural::kind_of(alert.net)?,
+        net: alert.net,
+        key_a: alert.key_a,
+        key_b: alert.key_b,
+        key_c: alert.key_c,
+        alert_start_ns: alert.start_ns,
+        grade: alert.grade,
+        phase,
+        stop_reason: if phase == dif::AURAL_STOP {
+            dif::AURAL_STOP_ACKNOWLEDGED
+        } else {
+            dif::AURAL_NO_STOP
+        },
+        start_ns: 0,
+    })
+}
+
 /// A frame with one alert at each grade, a tie of two terrain alerts, a probe result that is not
 /// required, a status and an entry result.
 fn frame() -> PresentationFrame {
@@ -65,12 +85,27 @@ fn frame() -> PresentationFrame {
             ..AlertRecord::default()
         },
     ];
+    // The three pairs and the two terrain alerts sound, from this frame.
+    f.aural = f
+        .alerts
+        .iter()
+        .filter_map(|a| sound_of(a, dif::AURAL_START))
+        .collect();
     f.statuses = vec![status(dif::STATUS_FROZEN), status(dif::STATUS_FEED)];
     f.entries = vec![EntryResult {
         channel: dif::ENTRY_CHANNEL_CONSOLE,
         state: dif::ENTRY_RECORDING,
         ..EntryResult::default()
     }];
+    f
+}
+
+/// `frame()` one frame later: the sounds are the same, so they continue.
+fn frame_after() -> PresentationFrame {
+    let mut f = frame();
+    for e in &mut f.aural {
+        e.phase = dif::AURAL_CONTINUING;
+    }
     f
 }
 
@@ -134,6 +169,15 @@ struct Fake {
     /// The request the display builds for an entry: the entry itself, another, bytes that are not
     /// a request, or none (it cannot be driven).
     entry: u8,
+    /// What the report says of the sounding events: nothing, each shown, or the first not shown.
+    aural: Aural,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Aural {
+    Unstated,
+    Shown,
+    FirstNotShown,
 }
 
 impl Fake {
@@ -149,6 +193,7 @@ impl Fake {
             text: Some((240, 168)),
             refusal: Refusal::Says("INTERFACE VERSION NOT SUPPORTED"),
             entry: 0,
+            aural: Aural::Shown,
         }
     }
 }
@@ -215,8 +260,17 @@ impl DisplayUnderTest for Fake {
                 .map(|&index| dif::ReportRow { list, index })
                 .collect()
         };
+        let of_net = |net: u8| -> Vec<u16> {
+            (0..f.alerts.len() as u16)
+                .filter(|&at| {
+                    f.alerts[usize::from(at)].net == net && f.alerts[usize::from(at)].flags != 0
+                })
+                .collect()
+        };
         let (conflict, terrain): (&[u16], &[u16]) = match self.rows {
-            Rows::InOrder | Rows::Unstated => (&[0, 1, 2], &[3, 4]),
+            Rows::InOrder | Rows::Unstated => {
+                (&of_net(dif::NET_CONFLICT_ALERT), &of_net(dif::NET_TERRAIN))
+            }
             Rows::TieSwapped => (&[0, 1, 2], &[4, 3]),
             Rows::Reversed => (&[1, 0, 2], &[3, 4]),
         };
@@ -226,6 +280,20 @@ impl DisplayUnderTest for Fake {
         if self.wrong_digest {
             digest[0] ^= 1;
         }
+        let aural: Vec<dif::ReportAural> = f
+            .aural
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.phase != dif::AURAL_STOP)
+            .map(|(at, _)| dif::ReportAural {
+                index: at as u16,
+                outcome: if self.aural == Aural::FirstNotShown && at == 0 {
+                    dif::AURAL_NOT_SHOWN
+                } else {
+                    dif::AURAL_SHOWN
+                },
+            })
+            .collect();
         let report = dif::PresentationReport {
             display_seq: 1,
             position: 1,
@@ -244,6 +312,10 @@ impl DisplayUnderTest for Fake {
                     other_tenths,
                 },
             ),
+            aural: (self.aural != Aural::Unstated
+                && self.text.is_some()
+                && self.rows != Rows::Unstated)
+                .then_some(aural),
         };
         let mut out = Vec::new();
         dif::encode_report(&report, &mut out).unwrap();
@@ -308,7 +380,7 @@ fn assert_only_fails(v: &[Verdict], failing: &[&str]) {
 fn refused_frame() -> Step {
     // An unknown required section after the frame's own.
     let mut f = bytes_of(&frame());
-    f.extend_from_slice(&[11, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+    f.extend_from_slice(&[12, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
     let len = f.len() as u32;
     f[8..12].copy_from_slice(&len.to_le_bytes());
     f[12..16].copy_from_slice(&11u32.to_le_bytes());
@@ -333,7 +405,7 @@ fn an_honest_display_fails_no_check_and_the_gaps_are_named_not_checkable() {
             Step::Enter(select()),
             Step::Frame {
                 file: "a.hex".into(),
-                bytes: bytes_of(&frame()),
+                bytes: bytes_of(&frame_after()),
                 answers_entry: true,
                 refused_version: false,
             },
@@ -352,6 +424,9 @@ fn an_honest_display_fails_no_check_and_the_gaps_are_named_not_checkable() {
         "text_size",
         "entries_well_formed",
         "unknown_required_section",
+        "aural_stated",
+        "aural_none_for_diverging",
+        "aural_presented",
     ] {
         assert_eq!(of(&v, id).status, Status::Pass, "{id}");
     }
@@ -721,6 +796,273 @@ fn the_output_says_what_the_kit_cannot_do_first_and_one_line_for_each_check() {
     // A failure is followed by the example that names it.
     assert!(text.contains("    s / f.hex: required alert of net 0 at place 0 is not reported"));
     assert!(text.trim_end().ends_with("not checkable"));
-    assert_eq!(v.len(), 12);
+    assert_eq!(v.len(), 16);
     assert!(v.iter().all(|v| !v.reason.is_empty()));
+}
+
+/// A frame of closing aircraft `a` and `b`: 11 km apart, level, the first flying north and the
+/// second flying `b_north` metres per second north.
+fn closing_frame(a_north: i32, b_north: i32) -> PresentationFrame {
+    let mut f = PresentationFrame::default();
+    f.header.engine_time_ns = 5_000_000_000;
+    let track = |key, lat_e7, north| dif::TrackRecord {
+        key,
+        lat_e7,
+        lon_e7: -870_000_000,
+        altitude_ft: 20_000,
+        altitude_kind: dif::ALT_REPORTED,
+        east_mmps: 0,
+        north_mmps: north * 1000,
+        vertical_rate_fpm: 0,
+        ..dif::TrackRecord::default()
+    };
+    f.tracks = vec![
+        track(1, 400_000_000, a_north),
+        track(2, 401_000_000, b_north),
+    ];
+    f
+}
+
+fn pair_alert(ack: u8) -> AlertRecord {
+    AlertRecord {
+        net: dif::NET_CONFLICT_ALERT,
+        key_a: 1,
+        key_b: 2,
+        start_ns: 4_000_000_000,
+        grade: 2,
+        ack,
+        flags: dif::FLAG_REQUIRED,
+        margin: dif::NO_MARGIN,
+        ..AlertRecord::default()
+    }
+}
+
+/// `f` with the pair alert of `ack` and the events `phases` for it, in the order given.
+fn with_pair(mut f: PresentationFrame, ack: u8, events: &[(u8, u8)]) -> PresentationFrame {
+    let alert = pair_alert(ack);
+    f.aural = events
+        .iter()
+        .filter_map(|(phase, reason)| {
+            sound_of(&alert, *phase).map(|e| dif::AuralEvent {
+                stop_reason: *reason,
+                ..e
+            })
+        })
+        .collect();
+    f.alerts = vec![alert];
+    f
+}
+
+const START: (u8, u8) = (dif::AURAL_START, 0);
+const CONTINUING: (u8, u8) = (dif::AURAL_CONTINUING, 0);
+const STOP_ACK: (u8, u8) = (dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED);
+const STOP_DIVERGING: (u8, u8) = (dif::AURAL_STOP, dif::AURAL_STOP_DIVERGING);
+const STOP_CLOSED: (u8, u8) = (dif::AURAL_STOP, dif::AURAL_STOP_ALERT_CLOSED);
+
+fn run_frames(frames: &[PresentationFrame]) -> Vec<Verdict> {
+    verdicts(
+        &mut Fake::honest(),
+        frames.iter().map(|f| step(bytes_of(f))).collect(),
+    )
+}
+
+// Derivation: an alert that sounds (unacknowledged, not diverging) must have its event, with the
+// kind of its net and its grade; a pair 11 km apart closing at 200 m/s sounds. Leaving the event
+// out, stating the grade of another, or starting it again in the second frame is named, by the
+// one check that reads events against alerts.
+// REQ: OA-DIF-034
+#[test]
+fn an_alert_that_sounds_needs_its_event_with_its_kind_and_grade() {
+    let closing = || closing_frame(100, -100);
+    let ok = run_frames(&[
+        with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]),
+        with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[CONTINUING]),
+    ]);
+    assert_only_fails(&ok, &[]);
+    assert_eq!(of(&ok, "aural_stated").status, Status::Pass);
+    let none = run_frames(&[with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[])]);
+    assert_only_fails(&none, &["aural_stated"]);
+    assert!(of(&none, "aural_stated")
+        .notes
+        .iter()
+        .any(|n| n.contains("no event is stated")));
+    let mut grade = with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]);
+    grade.aural[0].grade = 3;
+    assert_only_fails(&run_frames(&[grade]), &["aural_stated"]);
+    let mut kind = with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]);
+    kind.aural[0].kind = dif::AURAL_TERRAIN;
+    assert_only_fails(&run_frames(&[kind]), &["aural_stated"]);
+    // A start again in the second frame, and a continuing sound in the first.
+    let twice = run_frames(&[
+        with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]),
+        with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]),
+    ]);
+    assert_only_fails(&twice, &["aural_stated"]);
+    let early = run_frames(&[with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[CONTINUING])]);
+    assert_only_fails(&early, &["aural_stated"]);
+}
+
+// Derivation: a pair moving apart (the first flying south at 100 m/s, the second north) is
+// diverging, so it needs no event and an event for it is named; a pair on one velocity keeps its
+// distance, which the rounded values cannot call, so the kit asks nothing of it; a pair with no
+// velocity stated sounds. A pair moving apart that sounded the
+// frame before stops, reason diverging, in the first frame it is moving apart.
+// REQ: OA-DIF-034
+#[test]
+fn no_sound_for_a_diverging_pair_and_a_stop_with_that_reason_when_it_opens() {
+    let opening = || closing_frame(-100, 100);
+    let closing = || closing_frame(100, -100);
+    let quiet = run_frames(&[with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[])]);
+    assert_only_fails(&quiet, &[]);
+    assert_eq!(of(&quiet, "aural_none_for_diverging").status, Status::Pass);
+    let sounds = run_frames(&[with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[START])]);
+    assert_only_fails(&sounds, &["aural_none_for_diverging"]);
+    let stops = run_frames(&[
+        with_pair(closing(), dif::ACK_UNACKNOWLEDGED, &[START]),
+        with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[STOP_DIVERGING]),
+        with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[]),
+    ]);
+    assert_only_fails(&stops, &[]);
+    assert_eq!(of(&stops, "aural_stop_follows_ack").status, Status::Pass);
+    // The same pair on one velocity keeps its distance and must sound; so must one with no
+    // velocity stated. (One velocity is on the line of the rule: the kit asks nothing of it.)
+    let abreast = run_frames(&[with_pair(
+        closing_frame(100, 100),
+        dif::ACK_UNACKNOWLEDGED,
+        &[],
+    )]);
+    assert_only_fails(&abreast, &[]);
+    let mut unknown = closing_frame(-100, 100);
+    unknown.tracks[0].north_mmps = dif::NOT_PROVIDED_I32;
+    let silent = run_frames(&[with_pair(unknown, dif::ACK_UNACKNOWLEDGED, &[])]);
+    assert_only_fails(&silent, &["aural_stated"]);
+}
+
+// Derivation: the controller acts in the second frame (the alert is listed suppressed): one stop,
+// reason acknowledged, is due there; none stated, a stop for another reason, a stop twice, a sound
+// still stated, or a stop in a frame whose frame before had no sound are each named.
+// REQ: OA-DIF-034
+#[test]
+fn a_sound_stops_once_in_the_frame_the_controller_acts_and_not_otherwise() {
+    let f = || closing_frame(100, -100);
+    let acked = |events: &[(u8, u8)]| with_pair(f(), dif::ACK_SUPPRESSED, events);
+    let first = || with_pair(f(), dif::ACK_UNACKNOWLEDGED, &[START]);
+    let honest = run_frames(&[first(), acked(&[STOP_ACK]), acked(&[])]);
+    assert_only_fails(&honest, &[]);
+    assert_eq!(of(&honest, "aural_stop_follows_ack").status, Status::Pass);
+    for (events, why) in [
+        (&[][..], "no stop is stated"),
+        (&[STOP_CLOSED][..], "the rule says"),
+        (&[STOP_ACK, STOP_ACK][..], "more than once"),
+        (&[CONTINUING][..], "acknowledged and still sounds"),
+    ] {
+        let v = run_frames(&[first(), acked(events)]);
+        let verdict = of(&v, "aural_stop_follows_ack");
+        assert_eq!(verdict.status, Status::Fail, "{why}");
+        assert!(
+            verdict.notes.iter().any(|n| n.contains(why)),
+            "{why}: {:?}",
+            verdict.notes
+        );
+    }
+    // A stop where nothing sounded before it.
+    let v = run_frames(&[acked(&[STOP_ACK])]);
+    assert_eq!(of(&v, "aural_stop_follows_ack").status, Status::Fail);
+    // A sound that goes on after the alert is gone from the frame must stop, alert closed.
+    let mut gone = f();
+    gone.alerts.clear();
+    let v = run_frames(&[first(), gone.clone()]);
+    assert_eq!(of(&v, "aural_stop_follows_ack").status, Status::Fail);
+    gone.aural = vec![dif::AuralEvent {
+        stop_reason: dif::AURAL_STOP_ALERT_CLOSED,
+        phase: dif::AURAL_STOP,
+        ..sound_of(&pair_alert(0), dif::AURAL_STOP).unwrap()
+    }];
+    assert_only_fails(&run_frames(&[first(), gone]), &[]);
+}
+
+/// `f` with the mode C intruder alert of `ack` for the same two aircraft and the events `phases`.
+fn with_intruder(mut f: PresentationFrame, ack: u8, events: &[(u8, u8)]) -> PresentationFrame {
+    let alert = AlertRecord {
+        net: dif::NET_MODE_C_INTRUDER,
+        ..pair_alert(ack)
+    };
+    f.aural = events
+        .iter()
+        .filter_map(|(phase, reason)| {
+            sound_of(&alert, *phase).map(|e| dif::AuralEvent {
+                stop_reason: *reason,
+                ..e
+            })
+        })
+        .collect();
+    f.alerts = vec![alert];
+    f
+}
+
+// Derivation: the controller's suppression of an intruder pair acknowledges it (JO 7110.65BB
+// 5-14-6c.3 and 5-13-1c.2), so the same rule holds for the net as for a conflict alert: the alert is
+// listed suppressed in the second frame and one stop, reason acknowledged, is due there. None
+// stated, a stop for another reason, and a sound still stated are each named.
+// REQ: OA-DIF-034, OA-CA-085
+#[test]
+fn an_intruder_sound_stops_once_in_the_frame_the_controller_suppresses_it() {
+    let f = || closing_frame(100, -100);
+    let first = || with_intruder(f(), dif::ACK_UNACKNOWLEDGED, &[START]);
+    let acked = |events: &[(u8, u8)]| with_intruder(f(), dif::ACK_SUPPRESSED, events);
+    let honest = run_frames(&[first(), acked(&[STOP_ACK]), acked(&[])]);
+    assert_only_fails(&honest, &[]);
+    assert_eq!(of(&honest, "aural_stop_follows_ack").status, Status::Pass);
+    assert_eq!(of(&honest, "aural_stated").status, Status::Pass);
+    for (events, why) in [
+        (&[][..], "no stop is stated"),
+        (&[STOP_CLOSED][..], "the rule says"),
+        (&[CONTINUING][..], "acknowledged and still sounds"),
+    ] {
+        let v = run_frames(&[first(), acked(events)]);
+        let verdict = of(&v, "aural_stop_follows_ack");
+        assert_eq!(verdict.status, Status::Fail, "{why}");
+        assert!(
+            verdict.notes.iter().any(|n| n.contains(why)),
+            "{why}: {:?}",
+            verdict.notes
+        );
+    }
+    // The alert sounding for the intruder net carries its kind.
+    let mut wrong = first();
+    wrong.aural[0].kind = dif::AURAL_CONFLICT_ALERT;
+    assert_only_fails(&run_frames(&[wrong]), &["aural_stated"]);
+}
+
+// Derivation: the report says for each sounding event whether the display showed it. A display
+// that says not shown for the first of the five events of the frame fails; one that states no
+// aural entries (a report of minor 2) is not checkable; a stop needs no entry.
+// REQ: OA-DIF-034
+#[test]
+fn the_report_must_say_each_sounding_event_was_shown() {
+    let frames = [step(bytes_of(&frame()))];
+    let v = verdicts(
+        &mut Fake {
+            aural: Aural::FirstNotShown,
+            ..Fake::honest()
+        },
+        frames.to_vec(),
+    );
+    assert_only_fails(&v, &["aural_presented"]);
+    assert!(of(&v, "aural_presented")
+        .notes
+        .iter()
+        .any(|n| n.contains("place 0 is reported not shown")));
+    let v = verdicts(
+        &mut Fake {
+            aural: Aural::Unstated,
+            ..Fake::honest()
+        },
+        frames.to_vec(),
+    );
+    assert_eq!(of(&v, "aural_presented").status, Status::NotCheckable);
+    assert!(of(&v, "aural_presented").reason.contains("minor 3"));
+    // A scenario with no sounding event leaves the check not checkable, whatever the display says.
+    let v = run_frames(&[closing_frame(100, -100)]);
+    assert_eq!(of(&v, "aural_presented").status, Status::NotCheckable);
 }

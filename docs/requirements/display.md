@@ -2422,6 +2422,14 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `the_row_the_label_and_the_block_tags_carry_the_one_grade` (`surveillance.rs`), `crates/oa-display/src/core/eram.rs`
     (`a_graded_banner_...`), `crates/oa-demo-engine/tests/scenario_view.rs`.
 
+- **OA-DSP-175** The reference display shows a mark for each aural event that sounds (OA-DIF-032) and plays nothing:
+  `SND` and then, for each event that is not a stop, the net's two letters and the grade (`CA3`, `MS2`, `MC0`), on
+  the strip's data-block row in the alert colour, right-aligned between the room of the longest data-block notice at
+  its left and that of the data age at its right, as many as fit in that room and in 64 bytes. An event the room
+  runs out for, or of a kind the display has no word for, has no mark and its report entry is not shown
+  (OA-DIF-033), which the kit fails; a stop has none. The strip's text reservation grows by that row.
+  - **Tests.** `the_reference_display_marks_each_sounding_event_and_a_stop_has_none`
+    (`tools/oa-display-kit-reference/tests/reference.rs`).
 ## Display interface (oa-display-interface)
 
 - **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of
@@ -2601,6 +2609,36 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   which either class is stated under its floor (OA-DIF-030), naming the class and the size; a class stated as 0 is not
   checked, and a run whose reports are of minor 0 or 1, or state no text in any frame, is not checkable and says why. The
   kit's floors are the interface crate's, which the engine counts against.
+- **OA-DIF-032** A frame states the sounds of its alerts as aural events, in an optional section 11 of minor 2 that is
+  written only while the frame has one (row w2-69, `docs/design/AURAL_ALERTS.md`). A record states the event's kind (1
+  conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code, reserved), the alert's net, three keys and start (the
+  alert's identity, as the alert list has it), its grade, the phase (start, continuing, stop, raised), the reason of a
+  stop (acknowledged, alert closed, diverging) and the time the sound started. A frame with no event is minor 1 with
+  ten sections, the same bytes as before the section; one with an event is minor 2 with eleven, and a reader of minor 1
+  skips the section. A frame is refused, by the reason named, for a kind of 0, a grade, phase or stop reason out of range, or
+  a stop with no reason or another phase with one. The engine decides what sounds and when it stops; the display keeps
+  no state and plays what the frame states. The sound's design, volume and playback belong to the buyer.
+  - **Tests.** `crates/oa-display-interface/tests/codec.rs` and `golden.rs` (the vector `aural_events`).
+- **OA-DIF-033** A report of minor 3 states, after the text sizes of minor 2, what the display showed of each aural
+  event of the frame that sounds (not a stop): the event's place in the frame's aural section and whether its marker
+  was shown. A report of a lower minor states none, and one that states them states its text sizes, as minor 2 holds
+  minor 1's; entries are in ascending order of place, an outcome other than shown or not shown is refused by a named
+  reason, and a higher minor is read as minor 3 with its extra bytes skipped. A display that shows none says so by
+  an empty list. The reference display draws the sound marks of OA-DSP-175 and reports them from what it drew.
+  - **Tests.** `crates/oa-display-interface/tests/report.rs`; `crates/oa-reference-display/tests/report.rs`.
+- **OA-DIF-034** The conformance kit checks the sounds: `aural_stated` (an event for every conflict, terrain and Mode C
+  intruder alert that is unacknowledged and not diverging, with the kind of its net, its grade, a start in the first
+  frame it sounds and a continuing phase after), `aural_stop_follows_ack` (a sound stops once, with its reason, in the
+  first frame it is acknowledged, its alert has closed or its pair diverges, none sounds for an acknowledged alert, and
+  a stop is stated only for a sound of the frame before), `aural_none_for_diverging` (no sound for a pair that is
+  diverging) and `aural_presented` (the report says each sounding event was shown). The kit writes the rule of
+  OA-CA-083 for a pair moving apart on the frame's own data with a dead band, because it cannot link the engine, and
+  leaves out of its checks a pair too near the line of the rule to call. A test holds the kit's rule to the engine's
+  over 2,400 pairs. Four recorded scenarios (`aural_conflict`, `aural_diverging`, `aural_intruder_suppressed`, `aural_terrain_and_intruder`) are
+  recorded from the session's own decision (`AuralBook`) and the kit's other scenarios that carry alerts now carry their
+  events. A run whose frames carry no event, or whose reports state no aural entries, is not checkable and says why.
+  - **Tests.** `crates/oa-display-kit/tests/kit.rs`; `tools/oa-display-kit-reference/tests/reference.rs`.
+
 - **OA-DIF-036** The track entries, the departure release and the auto-acquisition area are entry request kinds
   (110 to 115, 120 to 124, 125, 126 and 130; `ENTRY_REQUEST.md`). A request is read by the rules the console grammar reads:
   the point of a start, a coast or a tag by the one range rule, the name of an area or a callsign (of a coast or a tag, with the key of a tag by its own range) by the one name rule, the

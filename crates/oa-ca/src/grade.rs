@@ -18,7 +18,7 @@
 //! alert is open. A time that is not a number grades [`Grade::Warning`] and lists first: an alert
 //! whose urgency is unknown is shown as the most urgent, never the least.
 
-use crate::solve::closest_time;
+use crate::solve::{closest_time, LEVEL_RATE_FPS, STATIONARY_SPEED_MPS};
 use crate::types::{Alert, CaTrack};
 use core::cmp::Ordering;
 
@@ -124,11 +124,9 @@ pub fn list_order(a: &Alert, b: &Alert) -> Ordering {
     list_order_cmp(a, b).then_with(|| (a.addr_a, a.addr_b).cmp(&(b.addr_a, b.addr_b)))
 }
 
-/// True when the two tracks are moving apart, or not relative to each other, in the horizontal
-/// plane on the straight lines the alert predicts: the time of the closest approach is now (the
-/// solver's own [`closest_time`]). Only a measurement classifier today (OA-CA-075): nothing in the
-/// product calls it, and it ignores the vertical, so a pair closing vertically reads as diverging.
-pub fn pair_diverging(a: &CaTrack, b: &CaTrack) -> bool {
+/// The relative position of `b` from `a`, metres east and north, by the shortest way over the
+/// antimeridian, and their relative velocity, metres per second.
+fn relative(a: &CaTrack, b: &CaTrack) -> (f64, f64, f64, f64) {
     let mean_lat = (a.lat_deg + b.lat_deg) / 2.0;
     let cos = oa_math::cos(mean_lat * (core::f64::consts::PI / 180.0));
     let mut d_lon = b.lon_deg - a.lon_deg;
@@ -141,5 +139,43 @@ pub fn pair_diverging(a: &CaTrack, b: &CaTrack) -> bool {
     let (rx, ry) = (d_lon * cos * M_PER_DEG, (b.lat_deg - a.lat_deg) * M_PER_DEG);
     let vx = f64::from(b.vel_east_mps) - f64::from(a.vel_east_mps);
     let vy = f64::from(b.vel_north_mps) - f64::from(a.vel_north_mps);
-    closest_time(rx, ry, vx, vy, 1.0e4) == 0.0
+    (rx, ry, vx, vy)
+}
+
+/// True when the horizontal distance of the two tracks is growing now, on the straight lines the
+/// alert predicts: the closest approach is behind them and they move relative to each other. A
+/// pair on one velocity keeps its distance and is not opening.
+fn horizontal_opening(a: &CaTrack, b: &CaTrack) -> bool {
+    let (rx, ry, vx, vy) = relative(a, b);
+    let rel_sq = vx * vx + vy * vy;
+    rel_sq >= STATIONARY_SPEED_MPS * STATIONARY_SPEED_MPS
+        && closest_time(rx, ry, vx, vy, 1.0e4) == 0.0
+        && rx * vx + ry * vy > 0.0
+}
+
+/// True when the vertical separation of the two tracks is shrinking, or may be: both altitudes
+/// are known and the higher aircraft is descending relative to the lower, or climbing relative
+/// to it from below, faster than a level rate, or a vertical rate is not known so a closing
+/// cannot be ruled out. An altitude unknown on either track leaves the vertical out, as the
+/// conflict alert does, which then judges the pair horizontally only.
+fn vertical_closing(a: &CaTrack, b: &CaTrack) -> bool {
+    if !a.alt_ft.is_finite() || !b.alt_ft.is_finite() {
+        return false;
+    }
+    if !a.vrate_fpm.is_finite() || !b.vrate_fpm.is_finite() {
+        return true;
+    }
+    let dz = f64::from(b.alt_ft) - f64::from(a.alt_ft);
+    let dvz = (f64::from(b.vrate_fpm) - f64::from(a.vrate_fpm)) / 60.0;
+    (dz > 0.0 && dvz < -LEVEL_RATE_FPS) || (dz < 0.0 && dvz > LEVEL_RATE_FPS)
+}
+
+/// True when the two tracks are diverging: the horizontal distance is growing now and the vertical
+/// separation is not shrinking, each on the straight lines the alert predicts. A sound is withheld
+/// for such a pair and for no other (OA-CA-075, OA-CA-083). A pair that keeps its distance (one
+/// velocity), a pair closing vertically while it opens horizontally, and a pair whose vertical
+/// rate is not known are not diverging, so the alert sounds; the tracks of the frame are the ones
+/// read, so a turn that brings the pair together ends the diverging in the frame that shows it.
+pub fn pair_diverging(a: &CaTrack, b: &CaTrack) -> bool {
+    horizontal_opening(a, b) && !vertical_closing(a, b)
 }

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-033",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a display did not state what it showed of each sound due, the engine and the conformance kit could not tell a display that marks every sound from one that marks none, and a missing cue would go unseen."
+}

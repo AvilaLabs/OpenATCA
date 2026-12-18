@@ -38,7 +38,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
     assert_eq!(record().unwrap(), files);
 }
 
-// REQ: OA-DIF-021, OA-DIF-039
+// REQ: OA-DIF-021, OA-DIF-034, OA-DIF-039
 #[test]
 fn the_scenarios_exercise_what_the_design_lists() {
     let scenarios = load_dir(&committed()).unwrap();
@@ -46,6 +46,10 @@ fn the_scenarios_exercise_what_the_design_lists() {
     assert_eq!(
         names,
         [
+            "aural_conflict",
+            "aural_diverging",
+            "aural_intruder_suppressed",
+            "aural_terrain_and_intruder",
             "conflict_mixed",
             "degraded",
             "entry_round_trip",
@@ -202,6 +206,92 @@ fn the_scenarios_exercise_what_the_design_lists() {
     assert!(!frames("quiet")[0].0.tracks.is_empty());
 }
 
+/// The events of each frame of the scenario `name`, as (kind, phase, stop reason).
+fn events_of(scenarios: &[oa_display_kit::Scenario], name: &str) -> Vec<Vec<(u8, u8, u8)>> {
+    scenarios
+        .iter()
+        .filter(|s| s.name == name)
+        .flat_map(|s| s.steps.iter())
+        .filter_map(|step| match step {
+            Step::Frame { bytes, .. } => dif::decode(bytes).ok().map(|(f, _)| {
+                f.aural
+                    .iter()
+                    .map(|e| (e.kind, e.phase, e.stop_reason))
+                    .collect()
+            }),
+            Step::Enter(_) => None,
+        })
+        .collect()
+}
+
+// Derivation: a conflict alert that starts, is raised, stops on suppression and says nothing after;
+// a pair that opens that never sounds, sounds when it closes and stops, diverging, when it opens
+// again; a terrain warning stopped by the aircraft's inhibit and an intruder pair stopped by its
+// alert closing.
+// REQ: OA-DIF-034
+#[test]
+fn the_aural_scenarios_state_the_sounds_the_design_lists() {
+    let scenarios = load_dir(&committed()).unwrap();
+    let events = |name: &str| events_of(&scenarios, name);
+    const CA: u8 = dif::AURAL_CONFLICT_ALERT;
+    assert_eq!(
+        events("aural_conflict"),
+        [
+            vec![(CA, dif::AURAL_START, 0)],
+            vec![(CA, dif::AURAL_RAISED, 0)],
+            vec![(CA, dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)],
+            vec![],
+            vec![],
+        ]
+    );
+    assert_eq!(
+        events("aural_diverging"),
+        [
+            vec![],
+            vec![],
+            vec![(CA, dif::AURAL_START, 0)],
+            vec![(CA, dif::AURAL_STOP, dif::AURAL_STOP_DIVERGING)],
+            vec![],
+        ]
+    );
+    // The intruder pair: sounds, is suppressed (acknowledged, one stop), stays quiet, and sounds
+    // again from its own start when the suppression ends.
+    const MCI: u8 = dif::AURAL_MODE_C_INTRUDER;
+    assert_eq!(
+        events("aural_intruder_suppressed"),
+        [
+            vec![(MCI, dif::AURAL_START, 0)],
+            vec![(MCI, dif::AURAL_CONTINUING, 0)],
+            vec![(MCI, dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)],
+            vec![],
+            vec![(MCI, dif::AURAL_START, 0)],
+        ]
+    );
+    let both = events("aural_terrain_and_intruder");
+    assert_eq!(both[0].len(), 2);
+    assert_eq!(both[1].len(), 2);
+    assert!(both[1].iter().all(|e| e.1 == dif::AURAL_CONTINUING));
+    assert_eq!(
+        both[2],
+        [
+            (dif::AURAL_MODE_C_INTRUDER, dif::AURAL_CONTINUING, 0),
+            (
+                dif::AURAL_TERRAIN,
+                dif::AURAL_STOP,
+                dif::AURAL_STOP_ACKNOWLEDGED
+            )
+        ]
+    );
+    assert_eq!(
+        both[3],
+        [(
+            dif::AURAL_MODE_C_INTRUDER,
+            dif::AURAL_STOP,
+            dif::AURAL_STOP_ALERT_CLOSED
+        )]
+    );
+}
+
 fn kit_on_reference() -> (oa_display_kit::Recording, Vec<oa_display_kit::Verdict>) {
     let scenarios = load_dir(&committed()).unwrap();
     let mut display = reference_display().unwrap();
@@ -267,7 +357,7 @@ fn verdicts_of_liar(lie: fn(&mut dif::PresentationReport)) -> Vec<(&'static str,
         .collect()
 }
 
-// REQ: OA-DIF-022
+// REQ: OA-DIF-022, OA-DIF-033, OA-DIF-034
 #[test]
 fn the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie() {
     let status =
@@ -305,6 +395,80 @@ fn the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie() {
     // Shows its list upside down.
     let v = verdicts_of_liar(|r| r.rows.reverse());
     assert_eq!(status(&v, "list_order"), Status::Fail);
+    // Says it showed none of the sounding events, or one the frame did not sound.
+    let v = verdicts_of_liar(|r| {
+        if let Some(aural) = r.aural.as_mut() {
+            for a in aural.iter_mut() {
+                a.outcome = dif::AURAL_NOT_SHOWN;
+            }
+        }
+    });
+    assert_eq!(status(&v, "aural_presented"), Status::Fail);
+    let v = verdicts_of_liar(|r| {
+        if let Some(aural) = r.aural.as_mut() {
+            aural.push(dif::ReportAural {
+                index: 400,
+                outcome: dif::AURAL_SHOWN,
+            });
+        }
+    });
+    assert_eq!(status(&v, "aural_presented"), Status::Fail);
+    // Says nothing of its aural events: the kit names the gap and fails nothing.
+    let v = verdicts_of_liar(|r| r.aural = None);
+    assert_eq!(status(&v, "aural_presented"), Status::NotCheckable);
+}
+
+// Derivation: the kit writes the rule for a pair moving apart again from the public text, with a dead
+// band, because it cannot link the engine; the engine's own test (`tracks_diverging`) must say
+// the same wherever the kit calls it. Pairs 11 km apart, levels from 0 to 2,000 ft apart, vertical
+// rates of -1,500, 0 and 1,500 ft/min and speeds of -150, -30, 0, 30 and 150 m/s north for each,
+// and the cases of an altitude or a vertical rate not stated.
+// REQ: OA-DIF-034
+#[test]
+fn the_kits_rule_for_a_diverging_pair_is_the_engines() {
+    use oa_display_kit::aural::{divergence, Divergence};
+    let track = |key, lat_e7, north: i32, alt: i32, vrate: i32, known: bool| dif::TrackRecord {
+        key,
+        lat_e7,
+        lon_e7: -870_000_000,
+        altitude_ft: if known { alt } else { dif::NO_ALTITUDE },
+        altitude_kind: if known {
+            dif::ALT_REPORTED
+        } else {
+            dif::ALT_UNKNOWN
+        },
+        north_mmps: north * 1000,
+        east_mmps: 0,
+        vertical_rate_fpm: vrate,
+        ..dif::TrackRecord::default()
+    };
+    let (mut compared, mut skipped) = (0usize, 0usize);
+    for north_a in [-150, -30, 0, 30, 150] {
+        for north_b in [-150, -30, 0, 30, 150] {
+            for dz in [0, 500, 2_000, -500] {
+                for vrate_a in [-1_500, 0, 1_500, dif::NOT_PROVIDED_I32] {
+                    for vrate_b in [-1_500, 0, 1_500] {
+                        for known_b in [true, false] {
+                            let a = track(1, 400_000_000, north_a, 20_000, vrate_a, true);
+                            let b = track(2, 401_000_000, north_b, 20_000 + dz, vrate_b, known_b);
+                            let engine =
+                                oa_regional_session::aural_events::tracks_diverging(&a, &b);
+                            match divergence(&a, &b) {
+                                Divergence::Diverging => assert!(engine, "{a:?} {b:?}"),
+                                Divergence::NotDiverging => assert!(!engine, "{a:?} {b:?}"),
+                                Divergence::Unclear => skipped += 1,
+                            }
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        compared > 1_000 && skipped < compared / 2,
+        "{compared} {skipped}"
+    );
 }
 
 // The display that links nothing of the engine draws what the display hosted in the session's
@@ -345,4 +509,98 @@ fn the_display_without_the_engine_reports_what_the_one_in_the_session_reports() 
         }
     }
     assert!(frames >= 20, "{frames} frames compared");
+}
+
+// Derivation: the reference display shows a mark for each event that sounds and none for a stop,
+// `SND` and then the net's two letters and the grade for each, on the strip's data-block row. The
+// recorded scenario `aural_conflict` has a conflict alert starting at grade 2, raised to grade 3,
+// and stopped when suppressed: the marks are `SND CA2`, `SND CA3` and none, and the report of each
+// draw says shown for the mark that was drawn. The display plays nothing.
+// REQ: OA-DSP-175
+#[test]
+fn the_reference_display_marks_each_sounding_event_and_a_stop_has_none() {
+    let scenario = load_dir(&committed())
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "aural_conflict")
+        .unwrap();
+    let mut display = reference_display().unwrap();
+    let mut seen = Vec::new();
+    for step in &scenario.steps {
+        let Step::Frame { bytes, .. } = step else {
+            continue;
+        };
+        let drawn = display.draw(bytes).unwrap();
+        let sounding = drawn
+            .frame
+            .aural
+            .iter()
+            .filter(|e| e.phase != dif::AURAL_STOP)
+            .count();
+        let report = drawn.report.aural.as_ref().unwrap();
+        assert_eq!(report.len(), sounding);
+        assert!(report.iter().all(|a| a.outcome == dif::AURAL_SHOWN));
+        seen.push(
+            ["SND CA2", "SND CA3"]
+                .into_iter()
+                .filter(|mark| display.drawn_text().contains(mark))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(
+        seen,
+        [vec!["SND CA2"], vec!["SND CA3"], vec![], vec![], vec![]]
+    );
+}
+
+// Derivation: the written list names the three kinds the kit and the engine know, with their nets,
+// and says the kind that nothing raises and the alerts that have no sound; a list that falls out
+// of step with the kit's own table is caught here.
+// REQ: OA-CA-084
+#[test]
+fn the_written_list_names_what_the_engine_and_the_kit_sound() {
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/AURAL_ALERTS.md"),
+    )
+    .unwrap();
+    for (kind, net, name) in [
+        (
+            dif::AURAL_CONFLICT_ALERT,
+            dif::NET_CONFLICT_ALERT,
+            "Conflict alert",
+        ),
+        (
+            dif::AURAL_TERRAIN,
+            dif::NET_TERRAIN,
+            "Terrain (MSAW) warning",
+        ),
+        (
+            dif::AURAL_MODE_C_INTRUDER,
+            dif::NET_MODE_C_INTRUDER,
+            "Mode C intruder alert",
+        ),
+    ] {
+        let row = format!("| {kind} | {name} | {net} |");
+        assert!(text.contains(&row), "{row}");
+        assert_eq!(oa_display_kit::aural::kind_of(net), Some(kind));
+        assert_eq!(
+            oa_regional_session::aural_events::kind_of_net(net),
+            Some(kind)
+        );
+    }
+    for net in [
+        dif::NET_LEVEL_BUST,
+        dif::NET_ROUTE_CONFORMANCE,
+        dif::NET_FINAL_MONITOR,
+        dif::NET_WAKE_CUE,
+        dif::NET_CONVERGING_RUNWAY,
+        dif::NET_CONFLICT_PROBE,
+        dif::NET_SPECIAL_USE_AIRSPACE,
+    ] {
+        assert_eq!(oa_display_kit::aural::kind_of(net), None);
+        assert_eq!(oa_regional_session::aural_events::kind_of_net(net), None);
+    }
+    assert!(text.contains("Emergency codes 7500, 7600 and 7700"));
+    assert!(text.contains("not public"));
+    assert!(text.contains("kind 4, `AURAL_EMERGENCY_CODE`"));
 }

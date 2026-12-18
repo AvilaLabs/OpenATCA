@@ -38,7 +38,7 @@ A frame is a 128-byte header followed by sections.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OADF` |
 | 4 | 2 | major | interface major version, 1 |
-| 6 | 2 | minor | interface minor version, 1 |
+| 6 | 2 | minor | interface minor version: 1, or 2 when the frame has the aural section (3.13) |
 | 8 | 4 | frame_len | length of the whole frame in bytes, header included |
 | 12 | 4 | section_count | number of sections that follow |
 | 16 | 8 | sequence | the engine's update number; one more each frame |
@@ -65,7 +65,8 @@ bytes after them (a later minor version may add fields at the end). A record sho
 fields of its version is refused.
 
 Sections come in strictly ascending tag order, one of each tag, so a frame from this version has
-all ten, in this order. Counts of zero are written as a section with count 0.
+all ten, in this order, and an eleventh, the aural section, only while it has an event (3.13). Counts of
+zero are written as a section with count 0.
 
 | Tag | Section | Required |
 |---|---|---|
@@ -79,6 +80,7 @@ all ten, in this order. Counts of zero are written as a section with count 0.
 | 8 | inhibit areas (minor 1) | no |
 | 9 | picture facts (minor 1) | no |
 | 10 | overlays (minor 1) | no |
+| 11 | aural events (minor 2, written only while there is one) | no |
 
 ## 3. Records
 
@@ -360,6 +362,34 @@ on a display and whether it fits are the display's.
 The log, alert-end and point-out lines of the strip, the count of tracks held at 5 NM (ISR) and the
 capacity notices are statuses (section 4), not overlays. A profile that draws no scope has no overlays.
 
+### 3.13 Aural events (section 11, optional, minor 2)
+
+One record for each sound the engine says is due in this frame, and one for each sound it says stops in this
+frame (row w2-69, `docs/design/AURAL_ALERTS.md`). The engine decides; the display plays. A frame with no
+event has no section 11 and states minor 1, so a frame without events is the same bytes as before; a frame
+with one states minor 2 and has eleven sections. A reader of minor 1 skips the section (its flags are 0). A
+display keeps no state: the sounds due are the records whose phase is not stop.
+
+A record is 33 bytes, then any bytes a later minor adds:
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | kind | 1 conflict alert, 2 terrain, 3 Mode C intruder, 4 emergency code (reserved: nothing raises it). A reader takes a kind above 0 it does not know and plays nothing for it; 0 is refused |
+| 1 | 1 | net | the alert's net (3.3) |
+| 2 | 4 | key_a | the alert's keys, as the alert record has them (the lower address of a pair, the aircraft of a terrain alert) |
+| 6 | 4 | key_b | |
+| 10 | 4 | key_c | |
+| 14 | 8 | alert_start_ns | the alert's start (i64): net, the three keys and this are the alert's identity |
+| 22 | 1 | grade | the alert's grade, 0 to 3, as the alert record states it |
+| 23 | 1 | phase | 0 start, 1 continuing, 2 stop, 3 raised (the grade rose) |
+| 24 | 1 | stop_reason | 0 for a phase other than stop; for a stop 1 the controller acknowledged the alert, 2 the alert closed, 3 the pair is diverging |
+| 25 | 8 | start_ns | the engine time of the frame the sound started in (i64); for a stop, the time the stopped sound started |
+
+A frame is refused for a kind of 0, a grade above 3, a phase above 3, a stop reason above 3, or a stop reason
+of 0 on a stop or other than 0 on a phase that is not a stop. The sounds due come in the order of the alerts
+and the stops after them in the order of the identities. A stop is written once. There are at most as many sounds due as alerts in the
+frame, and as many stops as sounds due in the frame before.
+
 ## 4. Message numbers
 
 Each text of an alert, status, list row or entry result carries the number of a message in
@@ -405,6 +435,7 @@ use airspace alert texts, and the engine's own list lines (holds, sectors, speci
 | `alerts_status_lists_entries` | one record in each of the other sections, with texts |
 | `unknown_optional_section` | a section with an unknown tag and flags 0: skip it |
 | `unknown_required_section` | an unknown tag with bit 0 set: refuse as version not supported |
+| `aural_events` | minor 2, eleven sections, and five events: a conflict alert starting, a terrain warning raised, a Mode C intruder continuing, and two stops (acknowledged, diverging) |
 
 ## 7. Not yet provided
 

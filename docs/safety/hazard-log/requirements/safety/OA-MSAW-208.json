@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-208",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a terrain alert whose aircraft the controller has inhibited were still listed as unacknowledged, its sound could not be stopped by the controller's act and would repeat for a warning the controller has answered."
+}

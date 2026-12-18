@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_conflict
+exercises: a conflict alert of a closing pair sounds from its first frame, is raised when its grade rises, stops once when the controller suppresses the pair (the alert stays listed as suppressed) and says nothing after
+frame: aural_conflict_1.hex
+frame: aural_conflict_2.hex
+frame: aural_conflict_3.hex
+frame: aural_conflict_4.hex
+frame: aural_conflict_5.hex

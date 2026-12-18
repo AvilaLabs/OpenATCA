@@ -1,9 +1,10 @@
 //! The encoder: a [`PresentationFrame`] to the bytes of the specification.
 
 use crate::frame::{
-    section_required, PresentationFrame, ScopeTarget, TrackRecord, TrailPoint, SECTION_ALERTS,
-    SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS,
-    SECTION_OVERLAYS, SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
+    section_required, PresentationFrame, ScopeTarget, TrackRecord, TrailPoint,
+    INTERFACE_MINOR_AURAL, SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES, SECTION_FACTS,
+    SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS, SECTION_ROUTES,
+    SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{DIGEST_AT, HEADER_LEN, MAGIC};
@@ -160,6 +161,26 @@ fn put_scope(out: &mut Vec<u8>, s: &ScopeTarget, trail_points: &[TrailPoint]) {
     }
 }
 
+/// The aural section (11): one record for each sound due and each sound that stops.
+fn put_aural_section(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    section(out, SECTION_AURAL, frame.aural.len(), |out| {
+        frame.aural.iter().try_for_each(|e| {
+            record(out, |out| {
+                out.push(e.kind);
+                out.push(e.net);
+                put_u32(out, e.key_a);
+                put_u32(out, e.key_b);
+                put_u32(out, e.key_c);
+                put_i64(out, e.alert_start_ns);
+                out.push(e.grade);
+                out.push(e.phase);
+                out.push(e.stop_reason);
+                put_i64(out, e.start_ns);
+            })
+        })
+    })
+}
+
 /// The inhibit areas, the picture facts and the overlays, sections 8, 9 and 10.
 fn put_picture_sections(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     section(out, SECTION_INHIBITS, frame.inhibits.len(), |out| {
@@ -229,9 +250,18 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
     let h = &frame.header;
     out.extend_from_slice(&MAGIC);
     put_u16(out, h.major);
-    put_u16(out, h.minor);
+    // A frame with aural events is minor 2 whatever the header says; one without is as it always was.
+    let aural = !frame.aural.is_empty();
+    put_u16(
+        out,
+        if aural {
+            h.minor.max(INTERFACE_MINOR_AURAL)
+        } else {
+            h.minor
+        },
+    );
     put_u32(out, 0);
-    put_u32(out, 10);
+    put_u32(out, if aural { 11 } else { 10 });
     put_u64(out, h.sequence);
     put_i64(out, h.engine_time_ns);
     out.extend_from_slice(&h.build_id);
@@ -350,6 +380,9 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
         })
     })?;
     put_picture_sections(frame, out)?;
+    if aural {
+        put_aural_section(frame, out)?;
+    }
     let total = u32::try_from(out.len()).map_err(|_| EncodeError::FrameTooLarge)?;
     patch(out, 8, &total.to_le_bytes());
     let digest = frame_digest(out).ok_or(EncodeError::FrameTooLarge)?;

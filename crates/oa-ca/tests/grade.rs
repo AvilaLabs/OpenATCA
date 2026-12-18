@@ -181,12 +181,13 @@ fn a_pair_moving_apart_is_diverging_and_a_pair_closing_is_not() {
         track(45.0, lon_10km, 250.0, 0.0),
     );
     assert!(pair_diverging(&a, &b));
-    // Two on one velocity keep their distance: no closing, so no reason to sound.
+    // Two on one velocity keep their distance. They are not opening, so a pair of them inside the
+    // minima is a standing loss, and the alert sounds.
     let (a, b) = (
         track(45.0, 0.0, 200.0, 0.0),
         track(45.0, lon_10km, 200.0, 0.0),
     );
-    assert!(pair_diverging(&a, &b));
+    assert!(!pair_diverging(&a, &b));
     // Crossing tracks that are still closing are not diverging; the same crossing after the
     // closest approach is.
     let (a, b) = (track(45.0, 0.0, 0.0, 250.0), track(45.1, 0.1, 250.0, 0.0));
@@ -209,4 +210,76 @@ fn the_test_for_diverging_takes_the_short_way_over_the_antimeridian() {
         track(0.0, -179.9, 100.0, 0.0),
     );
     assert!(pair_diverging(&a, &b));
+}
+
+/// `track` at an altitude and a vertical rate.
+fn climbing(mut t: CaTrack, alt_ft: f32, vrate_fpm: f32) -> CaTrack {
+    t.alt_ft = alt_ft;
+    t.vrate_fpm = vrate_fpm;
+    t
+}
+
+// Derivation: B is 10 km east of A and both fly apart horizontally (A west, B east, 250 m/s each).
+// Level at 35,000 ft, or at 34,000 and 35,000 ft, the vertical separation is not shrinking: diverging.
+// B 1,000 ft above A and descending at 1,000 ft/min against A level: the 1,000 ft closes at 1,000
+// ft/min, so the pair is not diverging whatever it does horizontally. The same B climbing is opening
+// vertically as well: diverging. A below B and climbing at it is closing: not diverging.
+// REQ: OA-CA-083
+#[test]
+fn a_pair_closing_vertically_is_not_diverging_whatever_it_does_horizontally() {
+    let lon_10km = 10_000.0 / (111_194.9 * std::f64::consts::FRAC_1_SQRT_2);
+    let apart = |a_alt, a_rate, b_alt, b_rate| {
+        (
+            climbing(track(45.0, 0.0, -250.0, 0.0), a_alt, a_rate),
+            climbing(track(45.0, lon_10km, 250.0, 0.0), b_alt, b_rate),
+        )
+    };
+    let (a, b) = apart(35_000.0, 0.0, 35_000.0, 0.0);
+    assert!(pair_diverging(&a, &b), "level at one altitude");
+    let (a, b) = apart(34_000.0, 0.0, 35_000.0, 0.0);
+    assert!(pair_diverging(&a, &b), "level, apart in altitude");
+    let (a, b) = apart(34_000.0, 0.0, 35_000.0, -1_000.0);
+    assert!(
+        !pair_diverging(&a, &b),
+        "the upper one descending to the lower"
+    );
+    let (a, b) = apart(34_000.0, 0.0, 35_000.0, 1_000.0);
+    assert!(pair_diverging(&a, &b), "the upper one climbing away");
+    let (a, b) = apart(34_000.0, 1_000.0, 35_000.0, 0.0);
+    assert!(
+        !pair_diverging(&a, &b),
+        "the lower one climbing to the upper"
+    );
+    let (a, b) = apart(36_000.0, 0.0, 35_000.0, 1_000.0);
+    assert!(
+        !pair_diverging(&a, &b),
+        "the upper one is A, and B climbs to it"
+    );
+    // One aircraft above the other and moving apart in both: both opening.
+    let (a, b) = apart(36_000.0, 500.0, 35_000.0, -500.0);
+    assert!(pair_diverging(&a, &b), "apart in altitude and in the plane");
+    // A rate the track does not have cannot rule a closing out: the alert sounds.
+    let (a, b) = apart(34_000.0, f32::NAN, 35_000.0, 0.0);
+    assert!(!pair_diverging(&a, &b), "a vertical rate not known");
+    // An altitude the track does not have leaves the vertical out: judged horizontally only.
+    let (a, b) = apart(f32::NAN, 0.0, 35_000.0, -1_000.0);
+    assert!(pair_diverging(&a, &b), "an altitude not known");
+}
+
+// Derivation: relative speed under STATIONARY_SPEED_MPS (5e-5 m/s) is taken as zero by the solver; a
+// pair at that speed keeps its separation and is not opening. A relative speed of exactly 1 m/s
+// along the line between them is opening (the range grows 1 m each second).
+// REQ: OA-CA-083
+#[test]
+fn a_pair_that_keeps_its_distance_is_not_diverging_and_one_that_opens_slowly_is() {
+    let lon_10km = 10_000.0 / (111_194.9 * std::f64::consts::FRAC_1_SQRT_2);
+    let a = track(45.0, 0.0, 0.0, 0.0);
+    let b = track(45.0, lon_10km, 1.0e-5, 0.0);
+    assert!(!pair_diverging(&a, &b));
+    let b = track(45.0, lon_10km, 1.0, 0.0);
+    assert!(pair_diverging(&a, &b));
+    // At the closest approach (the relative velocity at right angles to the line between them) the
+    // distance is neither shrinking nor growing: not diverging.
+    let b = track(45.0, lon_10km, 0.0, 100.0);
+    assert!(!pair_diverging(&a, &b));
 }

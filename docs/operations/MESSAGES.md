@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-646 texts, 594 of them failures or refusals: 180 already named a next action, 371 changed to name one (214 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
+647 texts, 595 of them failures or refusals: 180 already named a next action, 372 changed to name one (214 of them say REPORT TO TECHNICIAN), 42 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -618,6 +618,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-645 | `BACKUP TRACKING - MAIN SYSTEM LOST - REPORT TO TECHNICIAN` | the main system is lost and the picture is the dissimilar backup's, through the adapter | REPORT TO TECHNICIAN | `tools/oa-dis-adapter/src/status.rs` |
 | MSG-646 | `BACKUP PROVIDES TRACKS AND CONFLICT ALERT ONLY` | the picture is the backup's, which holds tracks and conflict alert and no flight data, list, route or other alert | none: not a failure | `tools/oa-dis-adapter/src/status.rs` |
 | MSG-647 | `BACKUP CONFLICT ALERT INCOMPLETE - REPORT TO TECHNICIAN` | the backup's conflict alert work was incomplete in the cycle | REPORT TO TECHNICIAN | `tools/oa-dis-adapter/src/status.rs` |
+| MSG-648 | `CA_SUPPRESS: neither aircraft of the intruder alert is a flight this position owns; coordinate with its owner` | the pair named is a Mode C intruder alert and the position entering the suppression owns the flight of neither aircraft (JO 7110.65BB 5-14-6c.4) | coordinate with its owner | `tools/oa-regional-session/src/operator.rs` |
 | MSG-607 | `ACQ refused: the last area on cannot be turned off; every aircraft outside one would show no flight` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: ACQ refused: the last area on cannot be turned off; every aircraft outside one would show no flight | none: the refusal is the answer | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-608 | `DEPARTURE HOLD refused: the flight is already held for release` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE HOLD refused: the flight is already held for release | none: the refusal is the answer | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-609 | `DEPARTURE minutes must be 1 to 1440` | a track, departure or acquisition entry, or the area file, breaks a rule of that entry: DEPARTURE minutes must be 1 to 1440 | the text says what to enter | `tools/oa-regional-session/src/track_control.rs` |

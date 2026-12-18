@@ -9,6 +9,7 @@
 
 use oa_display_interface as dif;
 use oa_display_interface::{AlertRecord, EntryResult, PresentationFrame, StatusRecord};
+use oa_regional_session::aural_events::AuralBook;
 use oa_regional_session::parse_event_line;
 use oa_regional_session::radar_input::{parse_sites, RadarSites, SensorFeed, SITES_HEADER};
 use oa_regional_session::runtime::{
@@ -78,6 +79,7 @@ impl Builder {
             .ok_or("the scene has no such second")?
             .clone();
         frame.alerts.clear();
+        frame.aural.clear();
         frame.statuses.clear();
         frame.entries.clear();
         frame.header.build_id = oa_sha256::sha256(b"openatca display kit scenarios 1");
@@ -232,6 +234,9 @@ struct Writer {
     manifest: String,
     files: Files,
     frames: usize,
+    /// The sounds of the scenario so far: the events of each frame are the session's own decision
+    /// from its alerts and tracks, as the engine publishes them.
+    sounds: AuralBook,
 }
 
 impl Writer {
@@ -243,7 +248,20 @@ impl Writer {
             ),
             files: Vec::new(),
             frames: 0,
+            sounds: AuralBook::new(),
         }
+    }
+
+    /// The bytes of `frame` with the aural events the session would publish for its alerts and
+    /// tracks, after the frames of the scenario before it.
+    fn publish(&mut self, frame: &PresentationFrame) -> Result<Vec<u8>, String> {
+        let mut frame = frame.clone();
+        let (alerts, tracks) = (&frame.alerts, &frame.tracks);
+        let mut events = Vec::new();
+        self.sounds
+            .update(frame.header.engine_time_ns, alerts, tracks, &mut events);
+        frame.aural = events;
+        encode(&frame)
     }
 
     /// Adds a frame step; `flags` are the manifest's words after the file name.
@@ -357,7 +375,8 @@ fn quiet(b: &mut Builder) -> Result<Files, String> {
     );
     for second in 0..2 {
         let frame = b.base(second)?;
-        w.frame(&encode(&frame)?, "");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
     }
     Ok(w.finish())
 }
@@ -393,7 +412,8 @@ fn conflict_mixed(b: &mut Builder) -> Result<Files, String> {
                 tenths,
             ));
         }
-        w.frame(&encode(&frame)?, "");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
     }
     Ok(w.finish())
 }
@@ -424,7 +444,8 @@ fn mode_c_intruder(b: &mut Builder) -> Result<Files, String> {
             a.start_ns = frame.header.engine_time_ns;
             frame.alerts.push(a);
         }
-        w.frame(&encode(&frame)?, "");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
     }
     Ok(w.finish())
 }
@@ -452,7 +473,163 @@ fn terrain(b: &mut Builder) -> Result<Files, String> {
                 feet,
             ));
         }
-        w.frame(&encode(&frame)?, "");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+/// Puts the aircraft `a` and `b` of `frame` 0.1 degree of latitude (11 km) apart, level at 20,000 ft,
+/// flying north at `a_north` and `b_north` metres per second: the pair closes when `a` flies north
+/// and `b` south, and opens the other way about.
+fn set_pair(
+    frame: &mut PresentationFrame,
+    a: u32,
+    b: u32,
+    a_north: i32,
+    b_north: i32,
+) -> Result<(), String> {
+    let at = frame
+        .tracks
+        .iter()
+        .find(|t| t.key == a)
+        .map(|t| (t.lat_e7, t.lon_e7))
+        .ok_or("the scene lacks the first aircraft")?;
+    for (key, lat, north) in [(a, at.0, a_north), (b, at.0 + 1_000_000, b_north)] {
+        let t = frame
+            .tracks
+            .iter_mut()
+            .find(|t| t.key == key)
+            .ok_or("the scene lacks an aircraft")?;
+        t.lat_e7 = lat;
+        t.lon_e7 = at.1;
+        t.altitude_ft = 20_000;
+        t.altitude_kind = dif::ALT_REPORTED;
+        t.east_mmps = 0;
+        t.north_mmps = north * 1000;
+        t.vertical_rate_fpm = 0;
+    }
+    Ok(())
+}
+
+/// The seconds of the scene the aural scenarios use for the same moment each time, and the start
+/// of their alerts.
+fn alert_start(b: &Builder) -> i64 {
+    b.scene.first().map_or(0, |f| f.header.engine_time_ns)
+}
+
+fn aural_conflict(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_conflict",
+        "a conflict alert of a closing pair sounds from its first frame, is raised when its grade rises, stops once when the controller suppresses the pair (the alert stays listed as suppressed) and says nothing after",
+    );
+    let (a, c) = (b.key(0)?, b.key(1)?);
+    let start = alert_start(b);
+    // Grade 2, grade 3, grade 3 suppressed, the same, then the alert closed.
+    for (second, grade, ack) in [
+        (0usize, 2u8, dif::ACK_UNACKNOWLEDGED),
+        (1, 3, dif::ACK_UNACKNOWLEDGED),
+        (2, 3, dif::ACK_SUPPRESSED),
+        (3, 3, dif::ACK_SUPPRESSED),
+        (4, 0, dif::ACK_UNACKNOWLEDGED),
+    ] {
+        let mut frame = b.base(second)?;
+        set_pair(&mut frame, a, c, 100, -100)?;
+        if grade > 0 {
+            let mut pair = conflict_pair(a, c, grade, 0, 300);
+            pair.start_ns = start;
+            pair.ack = ack;
+            frame.alerts.push(pair);
+        }
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+fn aural_diverging(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_diverging",
+        "a conflict alert of a pair that is moving apart never sounds; when the pair closes it sounds, and when it moves apart again the sound stops, diverging, once",
+    );
+    let (a, c) = (b.key(2)?, b.key(3)?);
+    let start = alert_start(b);
+    // Opening, opening, closing, opening, opening: a flies north at 100 m/s and c south (closing)
+    // or the other way about.
+    for (second, closing) in [
+        (0usize, false),
+        (1, false),
+        (2, true),
+        (3, false),
+        (4, false),
+    ] {
+        let mut frame = b.base(second)?;
+        let (north_a, north_c) = if closing { (100, -100) } else { (-100, 100) };
+        set_pair(&mut frame, a, c, north_a, north_c)?;
+        let mut pair = conflict_pair(a, c, 2, 0, 300);
+        pair.start_ns = start;
+        frame.alerts.push(pair);
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+fn aural_terrain_and_intruder(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_terrain_and_intruder",
+        "a terrain warning and a mode C intruder pair sound from their first frame; the controller's inhibit of the aircraft acknowledges the terrain warning and its sound stops once, and the intruder alert closing stops its sound with the reason alert closed",
+    );
+    let (t, a, c) = (b.key(4)?, b.key(5)?, b.key(6)?);
+    let start = alert_start(b);
+    for (second, acknowledged, intruder) in [
+        (0usize, false, true),
+        (1, false, true),
+        (2, true, true),
+        (3, true, false),
+    ] {
+        let mut frame = b.base(second)?;
+        set_pair(&mut frame, a, c, 100, -100)?;
+        let mut terrain = terrain_alert(t, dif::MARK_WARNING, 0, -200);
+        terrain.start_ns = start;
+        if acknowledged {
+            terrain.ack = dif::ACK_ACKNOWLEDGED;
+        }
+        frame.alerts.push(terrain);
+        if intruder {
+            let mut mci = alert(dif::NET_MODE_C_INTRUDER, a, c, 0, 0, 1_500);
+            mci.start_ns = start;
+            frame.alerts.push(mci);
+        }
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+fn aural_intruder_suppressed(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "aural_intruder_suppressed",
+        "a mode C intruder pair sounds from its first frame; the controller's suppression of the pair acknowledges it (JO 7110.65BB 5-14-6c.3) and its sound stops once, with the reason acknowledged; when the suppression ends the same alert sounds again",
+    );
+    let (a, c) = (b.key(7)?, b.key(8)?);
+    let start = alert_start(b);
+    // Unacknowledged, unacknowledged, suppressed, suppressed, unacknowledged again.
+    for (second, ack) in [
+        (0usize, dif::ACK_UNACKNOWLEDGED),
+        (1, dif::ACK_UNACKNOWLEDGED),
+        (2, dif::ACK_SUPPRESSED),
+        (3, dif::ACK_SUPPRESSED),
+        (4, dif::ACK_UNACKNOWLEDGED),
+    ] {
+        let mut frame = b.base(second)?;
+        set_pair(&mut frame, a, c, 100, -100)?;
+        let mut mci = alert(dif::NET_MODE_C_INTRUDER, a, c, 0, 0, 1_500);
+        mci.start_ns = start;
+        mci.ack = ack;
+        frame.alerts.push(mci);
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
     }
     Ok(w.finish())
 }
@@ -467,7 +644,8 @@ fn statuses(b: &mut Builder) -> Result<Files, String> {
         for (kind, subject, words) in *group {
             status(&mut frame, *kind, *subject, words);
         }
-        w.frame(&encode(&frame)?, "");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
     }
     // Kind 10 stands with the raw picture, and kind 13 with the area of its inhibition.
     let mut raw = b.base(0)?;
@@ -484,7 +662,8 @@ fn statuses(b: &mut Builder) -> Result<Files, String> {
         1,
         "NEWEST REPORT 4.2 S OLD",
     );
-    w.frame(&encode(&raw)?, "");
+    let bytes = w.publish(&raw)?;
+    w.frame(&bytes, "");
     let mut inhibit = b.base(1)?;
     let label = "CA INHIBITED BY ALICE: SYNTHETIC DRILL";
     let first_vertex = u32::try_from(inhibit.inhibit_points.len()).map_err(|_| "vertices")?;
@@ -504,7 +683,8 @@ fn statuses(b: &mut Builder) -> Result<Files, String> {
         label: text(label),
     });
     status(&mut inhibit, dif::STATUS_INHIBIT, 0, label);
-    w.frame(&encode(&inhibit)?, "");
+    let bytes = w.publish(&inhibit)?;
+    w.frame(&bytes, "");
     Ok(w.finish())
 }
 
@@ -515,7 +695,8 @@ fn entry_round_trip(b: &mut Builder) -> Result<Files, String> {
     );
     let target = b.key(0)?;
     let quiet = b.base(0)?;
-    w.frame(&encode(&quiet)?, "");
+    let bytes = w.publish(&quiet)?;
+    w.frame(&bytes, "");
     w.line(&format!(
         "enter: seq=7 kind={} position=1 principal=ALICE args=u32:{target}",
         dif::request_kind::SELECT
@@ -531,7 +712,8 @@ fn entry_round_trip(b: &mut Builder) -> Result<Files, String> {
     for (n, (state, words)) in states.into_iter().enumerate() {
         let mut frame = b.base(1 + n)?;
         entry(&mut frame, state, words);
-        w.frame(&encode(&frame)?, "answers-entry");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "answers-entry");
     }
     Ok(w.finish())
 }
@@ -568,10 +750,10 @@ fn unknown_required_section(b: &mut Builder) -> Result<Files, String> {
         "a frame with a section of an unknown tag that is not required is drawn as if it were not there; one with an unknown required section is refused with the version message and not drawn",
     );
     let base = encode(&b.base(0)?)?;
-    w.frame(&with_unknown_section(&base, 11, false)?, "");
+    w.frame(&with_unknown_section(&base, 12, false)?, "");
     let refused = encode(&b.base(1)?)?;
     w.frame(
-        &with_unknown_section(&refused, 11, true)?,
+        &with_unknown_section(&refused, 12, true)?,
         "refused-version",
     );
     Ok(w.finish())
@@ -726,6 +908,11 @@ pub fn record() -> Result<Files, String> {
         track_control_round_trip,
         unknown_required_section,
         degraded,
+        // After the scenarios recorded before them, so those keep their frame numbers.
+        aural_conflict,
+        aural_diverging,
+        aural_terrain_and_intruder,
+        aural_intruder_suppressed,
     ] {
         files.extend(make(&mut builder)?);
     }

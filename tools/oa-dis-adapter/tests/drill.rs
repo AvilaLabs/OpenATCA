@@ -165,7 +165,15 @@ fn the_same_display_keeps_presenting_from_the_backup_after_the_main_engine_is_ki
 fn the_kit_runs_against_the_display_on_the_backups_frames_and_nothing_fails() {
     let mut display = reference_display().expect("display");
     let before = main_engine(&mut display, 10);
-    let frames = adapter_frames(&backup_stream(&before, 10, 8), before.header.sequence);
+    let mut frames = adapter_frames(&backup_stream(&before, 10, 8), before.header.sequence);
+    // The adapter states the backup's alerts and no sounds; the sounds are the display
+    // interface's, stated by the engine's own decision (OA-DIF-032), so they are added here the
+    // way the engine adds them before the kit reads the frames.
+    let mut book = oa_regional_session::aural_events::AuralBook::new();
+    for f in &mut frames {
+        let now = f.header.engine_time_ns;
+        book.update(now, &f.alerts, &f.tracks, &mut f.aural);
+    }
     let steps = frames
         .iter()
         .enumerate()

@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_diverging
+exercises: a conflict alert of a pair that is moving apart never sounds; when the pair closes it sounds, and when it moves apart again the sound stops, diverging, once
+frame: aural_diverging_1.hex
+frame: aural_diverging_2.hex
+frame: aural_diverging_3.hex
+frame: aural_diverging_4.hex
+frame: aural_diverging_5.hex

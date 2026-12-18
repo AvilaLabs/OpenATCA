@@ -247,6 +247,15 @@ id = "HZ-DISPLAY-005"
   source = "OA-DIF-030"
 
 [[hazard]]
+id = "HZ-DISPLAY-006"
+  [[hazard.gap]]
+  missing = "A sound due that the display did not show a mark for, or that a facility display did not play."
+  counter = "aural_not_shown_frames"
+  counts = "Frames answered by a report of minor 3 that states a sounding event not shown, one count for each report taken. The engine reads the entries today and counts none; the sound itself cannot be heard by the engine."
+  hole = "FIELD-MON-AURAL-SOUND"
+  next = "Count the report entries the way the text sizes are counted, in tools/oa-regional-session/src/display_report.rs, when the first facility display plays sounds; the playback is the buyer's and is read from the display's own statement."
+
+[[hazard]]
 id = "HZ-ENTRY-001"
   [[hazard.indicator]]
   means = "Every controller entry accepted, refused, expired or undone, in the durable audit chain."

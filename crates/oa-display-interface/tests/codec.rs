@@ -95,6 +95,7 @@ fn the_encoded_length_is_within_the_capacity_bound() {
             inhibits: f.inhibits.len(),
             overlays: f.overlays.len(),
             overlay_points: f.overlay_points.len(),
+            aural: f.aural.len(),
         };
         assert!(encoded(&f).len() <= c.max_encoded_len(), "seed {seed}");
     }
@@ -117,6 +118,7 @@ fn a_buffer_reserved_to_the_bound_is_not_grown_by_encoding() {
         inhibits: 3,
         overlays: 6,
         overlay_points: 24,
+        aural: 3,
     };
     let mut out = Vec::with_capacity(c.max_encoded_len());
     let at = out.as_ptr();
@@ -441,4 +443,158 @@ fn a_route_that_names_more_points_than_it_has_is_refused() {
             field: "point_count"
         }
     );
+}
+
+fn aural_event() -> AuralEvent {
+    AuralEvent {
+        kind: AURAL_CONFLICT_ALERT,
+        net: NET_CONFLICT_ALERT,
+        key_a: 0xA1B2C3,
+        key_b: 0xD4E5F6,
+        key_c: 0,
+        alert_start_ns: 1_000,
+        grade: 3,
+        phase: AURAL_START,
+        stop_reason: AURAL_NO_STOP,
+        start_ns: 2_000,
+    }
+}
+
+/// Sets the header's minor, the length and the digest of encoded bytes to those of `frame` after
+/// a change `f` makes to its aural events, written by hand so the encoder's own check is bypassed.
+fn with_aural_body(events: &[AuralEvent]) -> Vec<u8> {
+    let mut body = (events.len() as u32).to_le_bytes().to_vec();
+    for e in events {
+        let mut rec = vec![e.kind, e.net];
+        rec.extend_from_slice(&e.key_a.to_le_bytes());
+        rec.extend_from_slice(&e.key_b.to_le_bytes());
+        rec.extend_from_slice(&e.key_c.to_le_bytes());
+        rec.extend_from_slice(&e.alert_start_ns.to_le_bytes());
+        rec.extend_from_slice(&[e.grade, e.phase, e.stop_reason]);
+        rec.extend_from_slice(&e.start_ns.to_le_bytes());
+        body.extend_from_slice(&(rec.len() as u16).to_le_bytes());
+        body.extend_from_slice(&rec);
+    }
+    with_section(
+        &encoded(&PresentationFrame::default()),
+        SECTION_AURAL,
+        0,
+        &body,
+    )
+}
+
+// Derivation: a frame with no aural event is the bytes of minor 1 and ten sections, as it always was;
+// one with an event is minor 2 and eleven, and the aural section is not required, so a reader of
+// minor 1 skips it by its tag and its flags and reads the rest.
+// REQ: OA-DIF-032
+#[test]
+fn a_frame_states_minor_2_and_the_eleventh_section_only_while_it_has_an_aural_event() {
+    let mut f = PresentationFrame::default();
+    let plain = encoded(&f);
+    assert_eq!(u16::from_le_bytes([plain[6], plain[7]]), 1);
+    assert_eq!(u32::from_le_bytes(plain[12..16].try_into().unwrap()), 10);
+    f.aural.push(aural_event());
+    let with = encoded(&f);
+    assert_eq!(
+        u16::from_le_bytes([with[6], with[7]]),
+        INTERFACE_MINOR_AURAL
+    );
+    assert_eq!(u32::from_le_bytes(with[12..16].try_into().unwrap()), 11);
+    // The section is the last, tag 11, flags 0 (not required), count 1, one record of 33 bytes.
+    let at = plain.len();
+    assert_eq!(&with[at..at + 4], &[11, 0, 0, 0]);
+    assert!(!section_required(SECTION_AURAL));
+    assert_eq!(
+        u32::from_le_bytes(with[at + 4..at + 8].try_into().unwrap()),
+        4 + 2 + 33
+    );
+    // A reader that does not know the section reads the other ten: the same frame, one section
+    // skipped. This reader is told the tag is unknown by moving the section to tag 200.
+    let mut as_unknown = with.clone();
+    as_unknown[at..at + 2].copy_from_slice(&200u16.to_le_bytes());
+    redigest(&mut as_unknown);
+    let (back, info) = decode(&as_unknown).unwrap();
+    assert_eq!(info.skipped_sections, 1);
+    assert!(back.aural.is_empty());
+    let mut expected = f.clone();
+    expected.aural.clear();
+    expected.header.minor = INTERFACE_MINOR_AURAL;
+    assert_eq!(back, expected);
+}
+
+// REQ: OA-DIF-032
+#[test]
+fn an_aural_event_is_read_back_and_a_value_outside_its_range_is_refused() {
+    let good = aural_event();
+    let (frame, _) = decode(&with_aural_body(&[good])).unwrap();
+    assert_eq!(frame.aural, vec![good]);
+    // A kind this version does not know is read.
+    let unknown = AuralEvent { kind: 9, ..good };
+    assert_eq!(
+        decode(&with_aural_body(&[unknown])).unwrap().0.aural,
+        vec![unknown]
+    );
+    let refused = |e: AuralEvent, field: &'static str| {
+        assert_eq!(
+            decode(&with_aural_body(&[e])).unwrap_err(),
+            DecodeError::ValueOutOfRange {
+                tag: SECTION_AURAL,
+                field
+            },
+            "{field}"
+        );
+    };
+    refused(AuralEvent { kind: 0, ..good }, "kind");
+    refused(AuralEvent { grade: 4, ..good }, "grade");
+    refused(AuralEvent { phase: 4, ..good }, "phase");
+    // A stop says why, and only a stop does.
+    refused(
+        AuralEvent {
+            phase: AURAL_STOP,
+            ..good
+        },
+        "stop_reason",
+    );
+    refused(
+        AuralEvent {
+            stop_reason: AURAL_STOP_DIVERGING,
+            ..good
+        },
+        "stop_reason",
+    );
+    refused(
+        AuralEvent {
+            phase: AURAL_STOP,
+            stop_reason: 4,
+            ..good
+        },
+        "stop_reason",
+    );
+    let stop = AuralEvent {
+        phase: AURAL_STOP,
+        stop_reason: AURAL_STOP_ALERT_CLOSED,
+        ..good
+    };
+    assert_eq!(
+        decode(&with_aural_body(&[stop])).unwrap().0.aural,
+        vec![stop]
+    );
+    // A record shorter than its fields is refused, and bytes after them (a later minor) are skipped.
+    let whole = with_aural_body(&[good]);
+    let at = whole.len() - 33 - 2 - 4;
+    let (head, body) = whole.split_at(at);
+    let _ = head;
+    let mut shorter = body.to_vec();
+    shorter[4..6].copy_from_slice(&32u16.to_le_bytes());
+    shorter.truncate(shorter.len() - 1);
+    let base = encoded(&PresentationFrame::default());
+    assert_eq!(
+        decode(&with_section(&base, SECTION_AURAL, 0, &shorter)).unwrap_err(),
+        DecodeError::RecordTooShort { tag: SECTION_AURAL }
+    );
+    let mut longer = body.to_vec();
+    longer[4..6].copy_from_slice(&36u16.to_le_bytes());
+    longer.extend_from_slice(&[0xEE; 3]);
+    let (frame, _) = decode(&with_section(&base, SECTION_AURAL, 0, &longer)).unwrap();
+    assert_eq!(frame.aural, vec![good]);
 }

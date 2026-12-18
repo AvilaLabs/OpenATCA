@@ -308,6 +308,7 @@ fn the_rows_a_report_states_are_read_and_not_acted_on() {
     report.rows.clear();
     report.rows_stated = false;
     report.text = None;
+    report.aural = None;
     report.rows.clear();
     let mut bytes = Vec::new();
     dif::encode_report(&report, &mut bytes).expect("encodes");
@@ -349,6 +350,10 @@ fn a_frame_drawn_with_text_under_a_floor_is_counted_once_and_a_report_that_state
             quick_tenths,
             other_tenths,
         });
+        // A report that states no text is of minor 1 and states no aural entries either.
+        if case.is_none() {
+            report.aural = None;
+        }
         let mut bytes = Vec::new();
         dif::encode_report(&report, &mut bytes).expect("encodes");
         assert!(rig.accept(&bytes).is_ok(), "{case:?}");

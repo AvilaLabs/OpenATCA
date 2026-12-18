@@ -33,6 +33,11 @@ special use airspace, point-outs, raw fallback) reach the frame as overlays (sec
 statuses and, for the raw picture, bare tracks; the reference display reads them there and nowhere
 else (OA-DIF-007).
 
+Aural alerts reach the frame as aural events (section 11, minor 2): the engine decides what sounds and when it
+stops, from the alert state it already has, and the display plays what the frame states. The written list of
+the alerts that sound, with sources, is `docs/design/AURAL_ALERTS.md`; the sound's design, volume and playback
+belong to the buyer (OA-DIF-032).
+
 ## The rule
 
 The engine decides; the display draws. Anything whose wrong rendering could hide or misstate a
@@ -129,7 +134,9 @@ transport) and reads the presentation reports and the entries it receives. It ch
 - every text shown keyed by its message number;
 - entries well formed, and the display showing each entry's state, including recording and
   recording late;
-- an unknown required section refused with the version message.
+- an unknown required section refused with the version message;
+- the aural events (row w2-69, `AURAL_ALERTS.md`): an event stated for every alert that sounds, a stop once the
+  controller has acted, none for diverging traffic, and each sounding event reported shown.
 
 (Built in step 5: the report carries the rows of the lists it shows, in minor 1; it carries neither the texts
 shown nor the states of the entries, so those two checks are named not checkable in the kit's output until a

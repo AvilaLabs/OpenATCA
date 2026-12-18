@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-083",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If the sound of an alert were made for a pair of aircraft that is moving apart, kept after the controller acted, or never stopped, controllers would hear sounds they need not act on and learn to discount them, or hear one they had answered."
+}

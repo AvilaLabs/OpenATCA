@@ -983,6 +983,34 @@ pub use crate::operator_journal::{
     OperatorJournal, MAX_OPERATOR_JOURNAL_BYTES,
 };
 
+/// Whether the flight of either address is held by the position `unit` (1 or 2) in the frame's
+/// flight data: its owner is stated, not in doubt, and is that position's, and exactly one flight
+/// claims the address. JO 7110.65BB 5-14-6c.4 and 5-13-1c.3: the suppress function is not applied
+/// for another position without coordination.
+pub(crate) fn position_holds_a_flight(
+    frame: &RegionalFrame,
+    unit: u32,
+    addresses: [u32; 2],
+) -> bool {
+    let Some(owner) = crate::commands::UNITS
+        .get(usize::try_from(unit.wrapping_sub(1)).unwrap_or(usize::MAX))
+        .copied()
+    else {
+        return false;
+    };
+    addresses.iter().any(|address| {
+        let mut claims = frame
+            .flight_data
+            .iter()
+            .filter(|view| view.address == *address);
+        matches!(
+            (claims.next(), claims.next()),
+            (Some(view), None)
+                if view.owner_unit == owner && !view.in_doubt(oa_flight::DOUBT_OWNER)
+        )
+    })
+}
+
 /// Checks address uniqueness and captures the exact positive flight identity at the current view.
 pub fn selected_target(
     views: &[TargetView],
@@ -2150,7 +2178,16 @@ impl SessionRunner {
                 );
             };
             let first = selected.identity.aircraft_address;
-            if selected_target(&frame.controller_views, other, view_sequence).is_err() {
+            // A mode C intruder alert names an aircraft with no flight, so the second address is
+            // not one of the bound flights; the pair is then held to the ownership rule below.
+            if crate::runtime::regional_pair_is_mci(&self.runtime, first, other) {
+                if !position_holds_a_flight(frame, unit, [first, other]) {
+                    return self.refusal(
+                        ordinal,
+                        "CA_SUPPRESS: neither aircraft of the intruder alert is a flight this position owns; coordinate with its owner",
+                    );
+                }
+            } else if selected_target(&frame.controller_views, other, view_sequence).is_err() {
                 return self.refusal(ordinal, "CA_SUPPRESS: unknown flight; check the id");
             }
             (
@@ -6614,7 +6651,12 @@ mod entry_console_tests {
     /// group suppression and a 60 s area inhibit up to 5 degrees across, and a registry of principal
     /// 51 (operate), 52 (monitor) and 53 (configure). Test values, not facility minima.
     fn control_runner(name: &str) -> (SessionRunner, PathBuf) {
-        let (mut runner, output) = runner_with_rows(name, 5_000_000_000, &conflict_rows());
+        control_runner_on(name, &conflict_rows(), false)
+    }
+
+    /// The control runner over `rows`, with the intruder alert on when `mci` (8 km, 1,000 ft).
+    fn control_runner_on(name: &str, rows: &str, mci: bool) -> (SessionRunner, PathBuf) {
+        let (mut runner, output) = runner_with_rows(name, 5_000_000_000, rows);
         let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
         let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
         runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
@@ -6641,6 +6683,13 @@ mod entry_console_tests {
                 .unwrap(),
             },
         );
+        if mci {
+            let config = crate::mci_session::parse_config(
+                b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 8000\nvertical_ft 1000\n",
+            )
+            .unwrap();
+            crate::runtime::regional_enable_mci(&mut runner.runtime, &config).unwrap();
+        }
         for _ in 0..5 {
             run(&mut runner, 0, "NEXT");
         }
@@ -6847,6 +6896,85 @@ mod entry_console_tests {
         run(&mut runner, 0, "NEXT");
         assert_eq!(ci_blocks(&runner), 0);
         assert_eq!(audit_records(&runner, &output), 3);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    /// Rows of the intruder tests: the aircraft `ABD201` holds a flight owned by `SECTOR1`, and
+    /// `ABD202`, 7 km east of it, has none. Reported every second from 6 s to 30 s.
+    fn intruder_rows() -> String {
+        let mut rows = String::new();
+        for (n, second) in (6..=30_u64).enumerate() {
+            let ns = second * 1_000_000_000;
+            let seq = 1000 + 8 * n;
+            rows.push_str(&format!(
+                "v1\t{ns}\t{ns}\t{seq}\tSURVEILLANCE\t00000000000000000000000000000000\tABD201\tZAU1\tPOS\t405000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tABD201\n"
+            ));
+            rows.push_str(&format!(
+                "v1\t{ns}\t{ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\tABD202\tZAU1\tPOS\t405000000\t-869167000\t10000\t0\t0\t0\tCALLSIGN\tABD202\n",
+                seq + 1
+            ));
+            if n == 0 {
+                for (i, body) in [
+                    "FLIGHT\tPLAN\tPLAN00000001\t2",
+                    "FLIGHT\tADDRESS",
+                    "FLIGHT\tIDENTITY_PARTIAL\tABD201\t-\t-",
+                    "FLIGHT\tASSIGNED\t12000",
+                    "FLIGHT\tOWNER\tSECTOR1",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    rows.push_str(&format!(
+                        "v1\t{ns}\t{ns}\t{}\tFLIGHT\t00000000000000000000000000000003\tABD201\tZAU1\t{body}\n",
+                        seq + 2 + i
+                    ));
+                }
+            }
+        }
+        rows
+    }
+
+    // Derivation: ABD201 holds a flight owned by SECTOR1 (unit 1) and ABD202 has none, 7 km east of
+    // it: an intruder alert and no conflict alert. With ABD201 selected, unit 2 names ABD202 and is
+    // refused, unaudited, for the reason of JO 7110.65BB 5-14-6c.4 (the position owns neither
+    // flight); unit 1 names it and the entry is accepted, audited as an acknowledgement, although
+    // ABD202 is no bound flight; the alert is then listed suppressed in the next frame.
+    // REQ: OA-CA-085
+    #[test]
+    fn a_console_suppression_of_an_intruder_alert_is_held_to_the_owning_position() {
+        let (mut runner, output) = control_runner_on("ca-suppress-mci", &intruder_rows(), true);
+        for _ in 0..4 {
+            run(&mut runner, 0, "NEXT");
+        }
+        run(&mut runner, 0, "SELECT ABD201");
+        run(&mut runner, 0, "ACTOR 2");
+        run(&mut runner, 0, "CA_SUPPRESS ABD202");
+        assert_eq!(control_count(&runner), 0, "refused before any command");
+        assert!(
+            !output.join(ENTRY_AUDIT_FILE).exists(),
+            "nothing is audited"
+        );
+        assert!(
+            crate::runtime::regional_text_rows_for_test(&runner.runtime)
+                .iter()
+                .any(|text| text.contains("neither aircraft of the intruder alert")),
+            "the refusal is on the console: {:?}",
+            crate::runtime::regional_text_rows_for_test(&runner.runtime)
+        );
+        run(&mut runner, 0, "ACTOR 1");
+        run(&mut runner, 0, "CA_SUPPRESS ABD202");
+        assert!(
+            last_control(&runner).starts_with("CA_SUPPRESS 00ABD201 00ABD202 ACCEPTED "),
+            "{}",
+            last_control(&runner)
+        );
+        assert_eq!(audit_records(&runner, &output), 1);
+        run(&mut runner, 0, "NEXT");
+        let shown = runner.runtime.presentation_frame().expect("a frame");
+        assert!(shown.alerts.iter().any(|a| {
+            a.net == oa_display_interface::NET_MODE_C_INTRUDER
+                && a.ack == oa_display_interface::ACK_SUPPRESSED
+        }));
         let _ = fs::remove_dir_all(output);
     }
 

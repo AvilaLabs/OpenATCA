@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "FIELD-MON-AURAL-SOUND",
+  "revisit": true,
+  "detail": "The engine states when a sound is due and when it stops (OA-CA-083) and reads a report that says whether the display showed a mark for each (report minor 3, OA-DIF-033), but it counts neither the sounds stated nor the reports that say a sounding event was not shown, and it cannot hear a sound. Revisit when a facility display plays sounds: count (`aural_not_shown_frames`) the frames whose report states a sounding event not shown, as the engine counts text under a floor, and read a sound played from the display's own statement. Mitigates HZ-DISPLAY-006 when closed."
+}

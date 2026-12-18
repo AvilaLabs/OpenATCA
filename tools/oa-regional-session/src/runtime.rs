@@ -2774,6 +2774,12 @@ pub fn regional_acknowledge_quarantine_before_commit(
     })
 }
 
+/// Whether the two addresses are a mode C intruder alert open now and no conflict alert: the pair a
+/// suppression names as an intruder alert (OA-CA-085).
+pub(crate) fn regional_pair_is_mci(runtime: &RegionalRuntime, a: u32, b: u32) -> bool {
+    surveillance::surveillance_pair_is_mci(&runtime.surveillance, a, b)
+}
+
 /// Takes one operator conflict-alert control command on the session: a pair or group suppression,
 /// an area inhibit, or the removal of one. The command names its principal, is appended to the
 /// audit log before it takes effect, and a command the facility policy refuses is refused with its
@@ -5881,6 +5887,11 @@ fn execute(
             &claims,
         );
         mci.put_claims(claims);
+        surveillance::surveillance_set_mci(
+            &mut runtime.surveillance,
+            mci.frame(),
+            surveillance.time_ns,
+        );
     }
     stage_clock::leave(monitor_mark);
     let probe_mark = stage_clock::enter(Stage::ConflictProbe);
@@ -10136,6 +10147,8 @@ mod transaction_tests {
             .iter()
             .filter(|row| {
                 !expected_operator_lines.iter().any(|line| line == &row.text)
+                    // The sound marks (OA-DSP-175) share the notice row too, and are not safety rows.
+                    && !row.text.starts_with("SND ")
                     && row.bounds.y0 > msaw_bounds.y0
                     && row.bounds.y1
                         < i32::try_from(

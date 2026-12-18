@@ -18,6 +18,10 @@ fn bytes_of(r: &PresentationReport) -> Vec<u8> {
     out
 }
 
+fn encode(r: &PresentationReport) -> Result<(), ReportError> {
+    encode_report(r, &mut Vec::new())
+}
+
 fn item(section: u8, class: u8, index: u16, outcome: u8, reason: u8) -> ReportItem {
     ReportItem {
         section,
@@ -66,6 +70,7 @@ fn random_report(seed: u64) -> PresentationReport {
         rows_stated: r.below(2) == 0,
         rows: Vec::new(),
         text: None,
+        aural: None,
     };
     if report.rows_stated {
         report.rows = (0..r.below(30))
@@ -79,6 +84,16 @@ fn random_report(seed: u64) -> PresentationReport {
                 quick_tenths: r.word() as u16,
                 other_tenths: r.word() as u16,
             });
+            if r.below(2) == 0 {
+                report.aural = Some(
+                    (0..r.below(6))
+                        .map(|k| ReportAural {
+                            index: (k * 3 + r.below(3)) as u16,
+                            outcome: 1 + r.below(2) as u8,
+                        })
+                        .collect(),
+                );
+            }
         }
     }
     report
@@ -101,6 +116,10 @@ fn decode_of_encode_is_the_report_and_encode_of_decode_is_the_bytes() {
                 + REPORT_ITEM_LEN * report.items.len()
                 + rows
                 + report.text.map_or(0, |_| REPORT_TEXT_LEN)
+                + report
+                    .aural
+                    .as_ref()
+                    .map_or(0, |a| 2 + REPORT_AURAL_LEN * a.len())
         );
         assert_eq!(&bytes[..4], b"OAPR");
         assert_eq!(
@@ -136,6 +155,24 @@ fn good() -> PresentationReport {
         rows_stated: false,
         rows: Vec::new(),
         text: None,
+        aural: None,
+    }
+}
+
+/// `good_text()` as a report of minor 3, which states what it showed of two aural events.
+fn good_aural() -> PresentationReport {
+    PresentationReport {
+        aural: Some(vec![
+            ReportAural {
+                index: 0,
+                outcome: AURAL_SHOWN,
+            },
+            ReportAural {
+                index: 2,
+                outcome: AURAL_NOT_SHOWN,
+            },
+        ]),
+        ..good_text()
     }
 }
 
@@ -245,17 +282,23 @@ fn a_malformed_report_is_refused_by_its_named_reason() {
 // REQ: OA-DIF-013
 #[test]
 fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
-    // Minor 3 holds the rows of minor 1 and the text sizes of minor 2, then bytes this version
-    // does not know.
-    let mut b = bytes_of(&good_text());
-    b[6] = 3;
+    // Minor 4 holds the rows of minor 1, the text sizes of minor 2 and the aural entries of minor 3,
+    // then bytes this version does not know.
+    let mut b = bytes_of(&good_aural());
+    b[6] = 4;
     b.extend_from_slice(&[0xEE; 5]);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode_report(&b).unwrap(), good_text());
-    // The same extra bytes in a minor 2 report are refused, and in a minor 1 and a minor 0 report.
-    b[6] = 2;
+    assert_eq!(decode_report(&b).unwrap(), good_aural());
+    // The same extra bytes in a minor 3 report are refused, and in a minor 2, a minor 1 and a
+    // minor 0 report.
+    b[6] = 3;
     assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
+    let mut t = bytes_of(&good_text());
+    t.extend_from_slice(&[0xEE; 5]);
+    let len = t.len() as u32;
+    t[8..12].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(decode_report(&t), Err(ReportError::TrailingBytes));
     let mut rows = bytes_of(&good_rows());
     rows.extend_from_slice(&[0xEE; 5]);
     let len = rows.len() as u32;
@@ -318,6 +361,14 @@ fn a_report_of_minor_2_states_the_smallest_text_and_minor_0_and_1_state_none() {
         })
         .collect();
     longest.text = good_text().text;
+    longest.aural = Some(
+        (0..REPORT_AURAL_MAX as u16)
+            .map(|index| ReportAural {
+                index,
+                outcome: AURAL_SHOWN,
+            })
+            .collect(),
+    );
     let bytes = bytes_of(&longest);
     assert_eq!(bytes.len(), REPORT_MAX_LEN);
     assert_eq!(decode_report(&bytes).unwrap(), longest);
@@ -466,7 +517,15 @@ fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
     // The same report of minor 2, which also states the smallest text drawn.
     let mut text = good_text();
     text.display_seq = 11;
+    // The same report of minor 3, which also states what the display showed of two aural events.
+    let mut aural = good_aural();
+    aural.display_seq = 12;
     vec![
+        (
+            "aural_stated",
+            "the report of text_stated as minor 3: two aural events, the one at place 0 shown and the one at place 2 not shown, display sequence 12 (minor 3)",
+            aural,
+        ),
         (
             "text_stated",
             "the report of rows_listed as minor 2: the smallest text drawn, 24.0 arc minutes for the text read quickly and 16.8 for the rest, display sequence 11 (minor 2)",
@@ -559,4 +618,40 @@ fn the_refusal_vectors_are_refused_by_the_reason_their_names_give() {
         let note = std::fs::read_to_string(dir().join(format!("{vector}.txt"))).unwrap();
         assert_eq!(note.trim(), format!("refused: {reason}"));
     }
+}
+
+// Derivation: a report of minor 3 is a report of minor 2 and a u16 count with 3 bytes for each event
+// (its place in the frame's aural section as a u16, then 1 shown or 2 not shown): two entries here,
+// 0x0000 shown and 0x0002 not shown, so the bytes after the text are 02 00 00 00 01 02 00 02. A
+// report of minor 2 states none, and refusals are named.
+// REQ: OA-DIF-033
+#[test]
+fn a_report_of_minor_3_states_what_it_showed_of_each_aural_event() {
+    use ReportError as E;
+    let report = good_aural();
+    let bytes = bytes_of(&report);
+    assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 3);
+    assert_eq!(&bytes[bytes.len() - 8..], &[2, 0, 0, 0, 1, 2, 0, 2]);
+    assert_eq!(decode_report(&bytes).unwrap(), report);
+    assert_eq!(decode_report(&bytes_of(&good_text())).unwrap().aural, None);
+    // A report that states entries and no text, an entry out of order or twice, and an outcome
+    // that is neither, are refused by their reasons.
+    let mut no_text = report.clone();
+    no_text.text = None;
+    assert_eq!(encode(&no_text), Err(E::AuralTruncated));
+    let mut twice = report.clone();
+    twice.aural.as_mut().unwrap()[1].index = 0;
+    assert_eq!(encode(&twice), Err(E::AuralTruncated));
+    let mut bad = report.clone();
+    bad.aural.as_mut().unwrap()[0].outcome = 3;
+    assert_eq!(encode(&bad), Err(E::BadAuralOutcome { outcome: 3 }));
+    // A count the bytes cannot hold.
+    let mut short = bytes.clone();
+    let at = short.len() - 8;
+    short[at..at + 2].copy_from_slice(&3u16.to_le_bytes());
+    assert_eq!(decode_report(&short), Err(E::AuralTruncated));
+    // A report of minor 3 with no room for its count.
+    let mut cut = bytes_of(&good_text());
+    cut[6] = 3;
+    assert_eq!(decode_report(&cut), Err(E::AuralTruncated));
 }

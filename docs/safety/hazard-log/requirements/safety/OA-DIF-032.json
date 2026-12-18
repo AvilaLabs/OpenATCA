@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-032",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If the engine did not state the sounds of its alerts in the frame, or stated them in a way an older display misread or a display could not tell from another, a controller could go without the sound of an alert the engine raised, or hear one the engine had stopped."
+}

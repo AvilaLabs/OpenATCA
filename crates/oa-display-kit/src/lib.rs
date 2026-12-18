@@ -12,6 +12,7 @@
 //! is a second implementation of the same trait, one that writes the frame to a stream and reads
 //! the reply from it; the checks do not change. The kit's only dependency is the interface crate.
 
+pub mod aural;
 mod check;
 mod cli;
 mod play;

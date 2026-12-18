@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: aural_intruder_suppressed
+exercises: a mode C intruder pair sounds from its first frame; the controller's suppression of the pair acknowledges it (JO 7110.65BB 5-14-6c.3) and its sound stops once, with the reason acknowledged; when the suppression ends the same alert sounds again
+frame: aural_intruder_suppressed_1.hex
+frame: aural_intruder_suppressed_2.hex
+frame: aural_intruder_suppressed_3.hex
+frame: aural_intruder_suppressed_4.hex
+frame: aural_intruder_suppressed_5.hex

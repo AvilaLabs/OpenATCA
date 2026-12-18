@@ -105,6 +105,12 @@ impl Display {
         )
     }
 
+    /// The words of every text the last draw put in its list, one after the other with no
+    /// separator: what a test reads to see that a row or a mark was drawn.
+    pub fn drawn_text(&self) -> &str {
+        &self.scope.list.text
+    }
+
     /// The report of the draw just made of `frame`, in `out`.
     pub fn report(
         &self,
