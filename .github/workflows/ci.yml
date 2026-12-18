@@ -538,7 +538,15 @@ jobs:
           # The lock file records the x86-64 archives' hashes. On another architecture the same
           # exact versions (alire.toml pins each with "=") resolve to that architecture's archives,
           # whose hashes the Alire index carries, so the lock is set aside there.
-          if [ "$(uname -m)" != x86_64 ]; then rm -f alire/alire.lock; fi
+          # Alire then has to solve for them, and its solver has a time limit: when it runs out the
+          # tools are left missing, so the solve alone is tried up to three times.
+          if [ "$(uname -m)" != x86_64 ]; then
+            for try in 1 2 3; do
+              rm -f alire/alire.lock
+              if alr -n exec -- gprbuild --version > /dev/null; then break; fi
+              echo "attempt $try of 3: Alire did not resolve the toolchain"
+            done
+          fi
           alr -n build
           # sed reads all of the output, so the tools never write into a closed pipe.
           alr -n exec -- gnat --version | sed -n 1p
