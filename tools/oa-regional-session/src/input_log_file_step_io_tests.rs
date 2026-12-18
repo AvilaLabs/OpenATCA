@@ -1,5 +1,9 @@
-//! The step thread never waits on the disk for the input log or its evidence (row w2-67): what they
-//! hold is the bytes it was before, and a file operation that stalls does not hold the caller.
+//! The step thread does not call the disk for the input log or its evidence (row w2-67): what they
+//! hold is the bytes it was before, and a file operation that stalls does not hold the caller, except
+//! where an input has to wait for the writer: a cutoff at the lag limit, and an input that waits for its
+//! own record and the audit sync. Those waits end at the writer's limit (OA-REG-115, and
+//! `input_log_file_wait_tests.rs`), not at the end of the call, and the entry audit's own write is made on
+//! the step thread and is not bounded.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

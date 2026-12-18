@@ -45,7 +45,8 @@
     "OA-REG-104",
     "OA-AUDIT-013",
     "OA-SHA-005",
-    "OA-REG-113"
+    "OA-REG-113",
+    "OA-REG-115"
   ],
   "source_refs": [
     {
@@ -95,6 +96,10 @@
     {
       "document": "docs/requirements/regional-session.md",
       "locator": "OA-REG-113"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-115"
     }
   ],
   "verification_refs": [
@@ -737,6 +742,41 @@
       "requirement_id": "OA-REG-077",
       "file": "tools/oa-regional-session/src/input_log_tests.rs",
       "test_name": "an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_entry_chain"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_hung_log_write_ends_every_kind_of_wait_at_the_limit_and_stops_the_log"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_hung_log_sync_ends_every_kind_of_wait_at_the_limit_and_stops_the_log"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_hung_audit_sync_ends_every_kind_of_wait_at_the_limit_and_stops_the_log"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_call_that_returns_after_the_stop_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-115",
+      "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
+      "test_name": "a_two_second_stall_is_waited_for_and_does_not_stop_the_log"
     }
   ],
   "proof_refs": []

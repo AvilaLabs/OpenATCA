@@ -1913,3 +1913,25 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tests/os_faults.rs` (`a_seam_injected_panic_in_the_frame_loop_...`,
     `a_seam_injected_panic_in_another_thread_or_the_sync_worker_...`,
     `without_the_hook_a_thread_panic_leaves_the_process_running_on_a_dead_thread`).
+
+- **OA-REG-115** No wait on the input log's writer is without an end. A call on the disk that does not return,
+  with no error, is given up at the limit `WRITER_WAIT` (ten seconds, `CHANNEL_CUTOFFS` cutoffs at one a second):
+  every wait on the writer (for room behind the lag limit, the hand-over to a full queue, a cutoff's own sync,
+  an audit sync, and the close) ends at the first of the input's one deadline, shared by all the waits that input
+  makes, and the item the writer is running having run for the limit. At the limit the log stops through the path
+  of any failed sync (`INPUT LOG STOPPED`, OA-REG-113): the session goes on, the log stays a prefix, the records the
+  writer had not written are counted as not logged, and nothing waits on that writer again. A call that returns
+  after the stop moves no count and no item behind it is run; a write that was already in the call lands, so the log
+  file can be longer than the stop says by that record. The close does not join a writer for longer than the limit.
+  A disk that is slow and answers within the limit is waited for and does not stop the log. The entry audit's own
+  append on the step thread is not bounded by this requirement.
+  - **Tests.** `input_log_file_wait_tests.rs` (`a_hung_log_write_...`, `a_hung_log_sync_...`,
+    `a_hung_audit_sync_ends_every_kind_of_wait_at_the_limit_and_stops_the_log`,
+    `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum`,
+    `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so`,
+    `a_call_that_returns_after_the_stop_changes_nothing`, `a_write_that_returns_late_lands_alone_and_moves_no_count`,
+    `a_full_queue_behind_a_hung_write_ends_at_the_limit`,
+    `a_two_second_stall_is_waited_for_and_does_not_stop_the_log`,
+    `without_a_stall_the_bytes_are_the_same_whatever_the_limit`), `durable_sync_tests.rs`
+    (`a_wait_behind_a_hung_call_ends_at_the_limit_and_nothing_waits_after`,
+    `the_close_does_not_join_a_hung_writer_for_ever`). Design: `docs/design/OS_FAULTS.md` section 6.

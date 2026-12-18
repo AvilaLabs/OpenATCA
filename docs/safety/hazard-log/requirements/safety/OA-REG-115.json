@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-115",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A disk that hangs without an error must not hold the picture for ever: every wait on the log's writer ends at a limit, the log stops and says so, and a late return changes nothing."
+}

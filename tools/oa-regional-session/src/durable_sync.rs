@@ -11,16 +11,42 @@
 //! The writes of the input log and its evidence go through the same channel (row w2-67), so the
 //! step makes no call on their files and the writer makes them in the order the step did. A write
 //! that fails is kept for the caller to read, as a failed sync is.
+//!
+//! No wait on the writer is without an end (row w5-05). The writer runs one item at a time, so a
+//! call that never returns, a disk that hangs without an error, would hold every wait behind it
+//! for ever. A wait ends at the first of two things: the input's own deadline, [`WRITER_WAIT`]
+//! after it began and shared by every wait it makes, and the item the writer is running having
+//! run for [`WRITER_WAIT`] (so a step that reaches the lag limit behind a hung call, which has
+//! had its time already, does not wait for another). The wait then gives the writer up: the
+//! failure it returns is the disk not answering, the caller stops the log through the path of any
+//! failed sync, and nothing waits on that writer again. What the hung call does when it returns
+//! changes nothing: no later item runs and no counter moves (see [`Shared::abandon`]). The
+//! thread is not killed (std has no way to), and `finish` does not join it for ever.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Cutoffs that may wait behind the one being synced: ten seconds at one cutoff a second. A crash
 /// loses at most these and the one being synced.
 pub const CHANNEL_CUTOFFS: usize = 10;
+
+/// The longest an input waits on the writer, and the longest one item may run before the writer
+/// is given up on: [`CHANNEL_CUTOFFS`] cutoffs at one cutoff a second, the time the lag limit is
+/// itself worth. A disk that has not answered one call in that time is down, not slow: more than
+/// the 187 to 690 ms the fsync p95 reached on the development laptop under load, by a factor of
+/// fourteen at the least.
+pub const WRITER_WAIT: Duration = Duration::from_secs(CHANNEL_CUTOFFS as u64);
+
+/// How often a wait looks again when nothing woke it. A bound on how late a wait sees the end of
+/// the writer or its own deadline.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How often a hand-over to a full channel looks for room again. Short, as room is made by every
+/// item the writer finishes and is not announced.
+const ROOM_POLL: Duration = Duration::from_millis(5);
 
 /// Items the channel holds: the cutoffs, and between them the records, evidence lines and audit
 /// syncs. Past it the caller waits, as it does at [`CHANNEL_CUTOFFS`].
@@ -88,6 +114,15 @@ struct Shared {
     last_sync_ns: AtomicU64,
     /// Woken after each sync, so a caller waiting for one cutoff can look again.
     done: Condvar,
+    /// The clock the stamps below count from.
+    epoch: Instant,
+    /// When the item the writer is running began, as nanoseconds after `epoch` plus one; 0 when it
+    /// is running none.
+    running_since: AtomicU64,
+    /// When the input now being applied began, in the same terms; 0 between inputs.
+    input_began: AtomicU64,
+    /// Whether a caller gave the writer up (see [`Shared::abandon`]).
+    abandoned: AtomicBool,
 }
 
 impl Shared {
@@ -105,17 +140,6 @@ impl Shared {
         self.done.notify_all();
     }
 
-    fn fail_write(&self, what: Lost, reason: String) {
-        if what == Lost::Record {
-            self.record_lost.store(true, Ordering::Release);
-        }
-        self.write_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert((what, reason));
-        self.wake();
-    }
-
     fn write_failure(&self) -> Option<(Lost, String)> {
         self.write_failure
             .lock()
@@ -123,15 +147,54 @@ impl Shared {
             .clone()
     }
 
-    /// Wakes a waiter, under its lock, so it cannot miss this between its check and its wait.
-    fn wake(&self) {
-        drop(self.failure.lock().unwrap_or_else(PoisonError::into_inner));
+    /// `at` as a stamp: nanoseconds after `epoch`, plus one so that 0 can mean none.
+    fn stamp(&self, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.epoch).as_nanos())
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1)
+    }
+
+    /// The instant a stamp is.
+    fn instant(&self, stamp: u64) -> Option<Instant> {
+        self.epoch
+            .checked_add(Duration::from_nanos(stamp.saturating_sub(1)))
+    }
+
+    /// How long the item the writer is running has been running; `None` when it is running none.
+    fn running_for(&self) -> Option<Duration> {
+        let since = self.running_since.load(Ordering::Acquire);
+        if since == 0 {
+            return None;
+        }
+        let began = self.instant(since)?;
+        Some(Instant::now().saturating_duration_since(began))
+    }
+
+    /// Gives the writer up: a caller waited as long as it may. The failure becomes `reason` (or
+    /// stays the failure that came first, which is returned). From here the writer runs no item,
+    /// publishes nothing and takes nothing, so what the log reports at its stop is final: a call
+    /// that was running and returns later changes no count, and the items queued behind it are
+    /// never run. Done under the lock the writer publishes under, so a publication is wholly
+    /// before or wholly refused.
+    fn abandon(&self, reason: String) -> String {
+        let mut slot = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        self.abandoned.store(true, Ordering::Release);
+        // The records the writer has not written are not written now, whatever its queue holds.
+        self.record_lost.store(true, Ordering::Release);
+        let text = slot.get_or_insert(reason).clone();
+        drop(slot);
         self.done.notify_all();
+        text
     }
 
     /// Runs one item and publishes what it did.
     fn run(&self, item: Item) {
         let Item { job, work, queued } = item;
+        // After the writer is given up nothing is run, the evidence lines included: the log is
+        // closed where it stood, and a call that was left running is the only one that finishes.
+        if self.abandoned.load(Ordering::Acquire) {
+            return;
+        }
         let record_lost = self.record_lost.load(Ordering::Acquire);
         // After a failed sync nothing more is claimed durable, and after a record that was not
         // written no record follows it; the queue is still emptied, so no caller waits on a full
@@ -147,27 +210,35 @@ impl Shared {
             return;
         }
         let started = Instant::now();
+        self.running_since
+            .store(self.stamp(started), Ordering::Release);
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
             Ok(outcome) => outcome.map_err(|error| error.to_string()),
             Err(_) => Err("the sync worker panicked".into()),
         };
+        self.running_since.store(0, Ordering::Release);
+        // What a call that returns after the writer was given up did is on disk and nowhere else.
+        let mut gate = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.abandoned.load(Ordering::Acquire) {
+            return;
+        }
         let timing = || {
             let queue_ns = crate::wait_split::ns_between(queued, started);
             self.last_queue_ns.store(queue_ns, Ordering::Relaxed);
             let sync_ns = crate::wait_split::since_ns(started);
             self.last_sync_ns.store(sync_ns, Ordering::Relaxed);
         };
+        // Whether a caller may be waiting for what this item did.
+        let mut wake = true;
         match (work, outcome) {
             (Work::Cutoff { records }, Ok(())) => {
                 timing();
                 self.durable_records.store(records, Ordering::Release);
                 self.durable_cutoffs.fetch_add(1, Ordering::Release);
-                self.wake();
             }
             (Work::Audit, Ok(())) => {
                 timing();
                 self.audit_done.fetch_add(1, Ordering::Release);
-                self.wake();
             }
             (Work::Record { tail }, Ok(())) => {
                 *self
@@ -175,12 +246,29 @@ impl Shared {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = tail;
                 self.records_written.fetch_add(1, Ordering::Release);
+                wake = false;
             }
-            (Work::Line, Ok(())) => {}
-            (Work::Cutoff { .. } | Work::Audit, Err(reason)) => self.fail(reason),
-            (Work::Record { .. }, Err(reason)) => self.fail_write(Lost::Record, reason),
-            (Work::Line, Err(reason)) => self.fail_write(Lost::Evidence, reason),
+            (Work::Line, Ok(())) => wake = false,
+            (Work::Cutoff { .. } | Work::Audit, Err(reason)) => {
+                gate.get_or_insert(reason);
+            }
+            (Work::Record { .. }, Err(reason)) => {
+                self.record_lost.store(true, Ordering::Release);
+                self.note_write_failure(Lost::Record, reason);
+            }
+            (Work::Line, Err(reason)) => self.note_write_failure(Lost::Evidence, reason),
         }
+        drop(gate);
+        if wake {
+            self.done.notify_all();
+        }
+    }
+
+    fn note_write_failure(&self, what: Lost, reason: String) {
+        self.write_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert((what, reason));
     }
 }
 
@@ -218,6 +306,9 @@ pub struct Drained {
     pub durable_cutoffs: u64,
     pub durable_records: u64,
     pub failure: Option<String>,
+    /// Whether the writer was given up: a call on its thread did not return in time and was left
+    /// running, so the thread may still be alive and the log's files may still be held by it.
+    pub abandoned: bool,
     pub behind: BehindSummary,
 }
 
@@ -230,6 +321,8 @@ pub struct SyncWriter {
     audit_requested: u64,
     behind: BehindSummary,
     raised: bool,
+    /// How long a wait lasts and how long an item may run: [`WRITER_WAIT`], shorter in a test.
+    limit: Duration,
 }
 
 impl SyncWriter {
@@ -247,6 +340,10 @@ impl SyncWriter {
             records_written: AtomicU64::new(0),
             written_tail: Mutex::new([0; 32]),
             done: Condvar::new(),
+            epoch: Instant::now(),
+            running_since: AtomicU64::new(0),
+            input_began: AtomicU64::new(0),
+            abandoned: AtomicBool::new(false),
         });
         let (send, receive) = sync_channel::<Item>(QUEUE_ITEMS);
         let theirs = Arc::clone(&shared);
@@ -265,68 +362,143 @@ impl SyncWriter {
             audit_requested: 0,
             behind: BehindSummary::default(),
             raised: false,
+            limit: WRITER_WAIT,
         })
     }
 
     /// Hands `job` over for the cutoff at which the log holds `records` records, and returns the
     /// cutoff's number (counting from 1). With [`CHANNEL_CUTOFFS`] cutoffs waiting behind the one
     /// being synced this waits for room, and is counted: nothing is dropped. `Err` when the writer
-    /// has stopped.
+    /// has stopped or the wait for room reached its limit.
     pub fn submit(&mut self, job: SyncJob, records: u64) -> Result<u64, String> {
         let mut waited = false;
         if self.lag() > CHANNEL_CUTOFFS as u64 {
             waited = true;
             self.behind.full_waits = self.behind.full_waits.saturating_add(1);
-            self.wait_for_room();
+            self.wait_for_room()?;
         }
         self.hand(job, Work::Cutoff { records }, waited)?;
         self.requested = self.requested.saturating_add(1);
         Ok(self.requested)
     }
 
+    /// The wording of the failure a wait that reached its limit returns.
+    fn gave_up(&self, what: &str) -> String {
+        self.shared.abandon(format!(
+            "the disk did not answer within {:?} ({what})",
+            self.limit
+        ))
+    }
+
+    /// Starts the deadline of the input now being applied, shared by every wait it makes, at
+    /// [`WRITER_WAIT`] from now. `false` when an input began already (the caller that began it ends
+    /// it). A wait made outside an input has a deadline of its own, from when it begins.
+    pub fn begin_input(&self) -> bool {
+        let began = self.shared.stamp(Instant::now());
+        self.shared
+            .input_began
+            .compare_exchange(0, began, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Ends the input [`SyncWriter::begin_input`] began.
+    pub fn end_input(&self) {
+        self.shared.input_began.store(0, Ordering::Release);
+    }
+
+    /// The instant the wait now made must end by.
+    fn deadline(&self) -> Instant {
+        let began = self.shared.input_began.load(Ordering::Acquire);
+        let from = self
+            .shared
+            .instant(began)
+            .filter(|_| began != 0)
+            .unwrap_or_else(Instant::now);
+        from.checked_add(self.limit).unwrap_or(from)
+    }
+
+    /// Whether a wait that ends at `deadline` has run out: the deadline is past, or the item the
+    /// writer is running has run for the limit.
+    fn expired(&self, deadline: Instant) -> bool {
+        Instant::now() >= deadline
+            || self
+                .shared
+                .running_for()
+                .is_some_and(|running| running >= self.limit)
+    }
+
     /// Waits until the cutoffs behind the one being synced leave room, or the writer can finish
-    /// no more of them.
-    fn wait_for_room(&self) {
+    /// no more of them. `Err` when the wait ran out: the writer is given up.
+    fn wait_for_room(&self) -> Result<(), String> {
+        let deadline = self.deadline();
         let mut slot = self
             .shared
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        while self.lag() > CHANNEL_CUTOFFS as u64
-            && slot.is_none()
-            && !self.shared.record_lost.load(Ordering::Acquire)
-            && !self.handle.as_ref().is_some_and(|h| h.is_finished())
-        {
+        loop {
+            if self.shared.abandoned.load(Ordering::Acquire) {
+                return Err(slot.clone().unwrap_or_default());
+            }
+            if self.lag() <= CHANNEL_CUTOFFS as u64
+                || slot.is_some()
+                || self.shared.record_lost.load(Ordering::Acquire)
+                || self.handle.as_ref().is_some_and(|h| h.is_finished())
+            {
+                return Ok(());
+            }
+            if self.expired(deadline) {
+                drop(slot);
+                return Err(self.gave_up("waiting for room behind the syncs"));
+            }
             slot = self
                 .shared
                 .done
-                .wait_timeout(slot, std::time::Duration::from_millis(50))
+                .wait_timeout(slot, POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
     }
 
     /// Sends one item. A full channel makes this wait for room, counted unless `waited` says this
-    /// hand-over is counted already.
+    /// hand-over is counted already, and for no longer than the limit.
     fn hand(&mut self, job: SyncJob, work: Work, waited: bool) -> Result<(), String> {
+        if self.shared.abandoned.load(Ordering::Acquire) {
+            return Err(self.shared.failure().unwrap_or_default());
+        }
         let Some(send) = self.send.as_ref() else {
             return Err("the sync writer is finished".into());
         };
-        let item = Item {
+        let mut item = Item {
             job,
             work,
             queued: Instant::now(),
         };
-        match send.try_send(item) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(item)) => {
-                if !waited {
-                    self.behind.full_waits = self.behind.full_waits.saturating_add(1);
-                }
-                send.send(item)
-                    .map_err(|_| "the sync writer stopped".to_string())
+        let mut deadline = None;
+        loop {
+            match send.try_send(item) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => return Err("the sync writer stopped".into()),
+                Err(TrySendError::Full(back)) => item = back,
             }
-            Err(TrySendError::Disconnected(_)) => Err("the sync writer stopped".into()),
+            let by = match deadline {
+                Some(by) => by,
+                None => {
+                    if !waited {
+                        self.behind.full_waits = self.behind.full_waits.saturating_add(1);
+                    }
+                    let by = self.deadline();
+                    deadline = Some(by);
+                    by
+                }
+            };
+            if self.shared.abandoned.load(Ordering::Acquire) {
+                return Err(self.shared.failure().unwrap_or_default());
+            }
+            if self.expired(by) {
+                return Err(self.gave_up("waiting for room in the queue"));
+            }
+            std::thread::sleep(ROOM_POLL);
         }
     }
 
@@ -428,7 +600,8 @@ impl SyncWriter {
         self.shared.failure()
     }
 
-    /// Waits until cutoff `cutoff` is on disk. `Err` is the failure that came first.
+    /// Waits until cutoff `cutoff` is on disk. `Err` is the failure that came first, or the disk
+    /// not answering in time.
     pub fn wait_for(&self, cutoff: u64) -> Result<(), String> {
         self.wait_on(&self.shared.durable_cutoffs, cutoff, true)
     }
@@ -445,31 +618,36 @@ impl SyncWriter {
         if self.handle.as_ref().is_some_and(|h| h.is_finished()) {
             return Some(Err("the sync writer stopped".into()));
         }
+        // Not a wait, but the ticket of a command that never leaves "recording" when the call
+        // ahead of its sync does not return: that call has run for the limit, so it is given up.
+        if self
+            .shared
+            .running_for()
+            .is_some_and(|running| running >= self.limit)
+        {
+            return Some(Err(self.gave_up("a call on the writer did not return")));
+        }
         None
     }
 
-    /// Waits until audit sync number `audit` has run. `Err` is the failure that came first.
+    /// Waits until audit sync number `audit` has run. `Err` is the failure that came first, or the
+    /// disk not answering in time.
     pub fn wait_for_audit(&self, audit: u64) -> Result<(), String> {
         self.wait_on(&self.shared.audit_done, audit, false)
     }
 
     /// `of_log` is whether a record that was not written ends the wait, as it does for a cutoff.
     fn wait_on(&self, counter: &AtomicU64, cutoff: u64, of_log: bool) -> Result<(), String> {
+        let deadline = self.deadline();
         let mut slot = self
             .shared
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // A test never waits for ever: a sync that is lost makes it fail in half a minute.
-        #[cfg(test)]
-        let give_up = Instant::now() + std::time::Duration::from_secs(30);
         loop {
+            // What a writer that was given up finished before then counts; nothing after.
             if counter.load(Ordering::Acquire) >= cutoff {
                 return Ok(());
-            }
-            #[cfg(test)]
-            if Instant::now() > give_up {
-                return Err("the test gave up waiting for the sync".into());
             }
             if let Some(reason) = slot.clone() {
                 return Err(reason);
@@ -480,23 +658,67 @@ impl SyncWriter {
             if self.handle.as_ref().is_some_and(|h| h.is_finished()) {
                 return Err("the sync writer stopped".into());
             }
+            if self.expired(deadline) {
+                drop(slot);
+                return Err(self.gave_up(if of_log {
+                    "waiting for the log's sync"
+                } else {
+                    "waiting for the entry audit's sync"
+                }));
+            }
             // A bounded wait: the worker's last wake and a thread that ended are both seen.
             slot = self
                 .shared
                 .done
-                .wait_timeout(slot, std::time::Duration::from_millis(50))
+                .wait_timeout(slot, POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
     }
 
-    /// Closes the channel, lets every queued write and sync run and joins the thread. What was durable is
-    /// read after the join, so it is final.
+    /// Whether a caller gave the writer up (see the module doc): the thread may be alive, in a call
+    /// that has not returned.
+    pub fn abandoned(&self) -> bool {
+        self.shared.abandoned.load(Ordering::Acquire)
+    }
+
+    /// Closes the channel, lets every queued write and sync run and joins the thread. What was
+    /// durable is read after the join, so it is final. The join is bounded: when the writer has
+    /// not finished within the limit of the close beginning, or the item it is running has run
+    /// for the limit, the writer is given up and the thread is left (its handle is dropped, so it
+    /// runs on detached; it ends when its call returns, finds the writer given up and runs
+    /// nothing more, or with the process). The failure then says the disk did not answer.
     pub fn finish(&mut self) -> Drained {
         self.send = None;
         if let Some(handle) = self.handle.take() {
-            if handle.join().is_err() {
-                self.shared.fail("the sync worker panicked".into());
+            let deadline = Instant::now()
+                .checked_add(self.limit)
+                .unwrap_or_else(Instant::now);
+            loop {
+                if handle.is_finished() {
+                    if handle.join().is_err() {
+                        self.shared.fail("the sync worker panicked".into());
+                    }
+                    break;
+                }
+                if self.abandoned() {
+                    break;
+                }
+                if self.expired(deadline) {
+                    self.gave_up("closing the log");
+                    break;
+                }
+                let slot = self
+                    .shared
+                    .failure
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                drop(
+                    self.shared
+                        .done
+                        .wait_timeout(slot, ROOM_POLL)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
             }
         }
         let (durable_cutoffs, durable_records) = self.durable();
@@ -507,8 +729,15 @@ impl SyncWriter {
             durable_cutoffs,
             durable_records,
             failure: self.shared.failure(),
+            abandoned: self.abandoned(),
             behind,
         }
+    }
+
+    /// Tests: a shorter limit than [`WRITER_WAIT`], so a hang is met in a fraction of a second.
+    #[cfg(test)]
+    pub(crate) fn set_limit(&mut self, limit: Duration) {
+        self.limit = limit;
     }
 }
 

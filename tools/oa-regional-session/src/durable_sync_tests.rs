@@ -265,3 +265,58 @@ fn a_channel_full_of_lines_makes_the_step_wait_and_counts_it() {
     assert_eq!(ran.load(Ordering::SeqCst), QUEUE_ITEMS as u64 + 1);
     assert_eq!(drained.behind.full_waits, 1);
 }
+
+// Derivation: a sync that does not return, a limit of 150 ms. The wait for it ends at the limit
+// with the disk not answering; a second wait and a hand-over after that end at once; the call
+// returns later and the watermark stays where it was, and the close joins the thread that is
+// free by then.
+// REQ: OA-REG-115
+#[test]
+fn a_wait_behind_a_hung_call_ends_at_the_limit_and_nothing_waits_after() {
+    let mut writer = SyncWriter::start().unwrap();
+    writer.set_limit(Duration::from_millis(150));
+    let (job, open, started) = gated();
+    let cutoff = writer.submit(job, 5).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    let began = std::time::Instant::now();
+    let reason = writer.wait_for(cutoff).unwrap_err();
+    let waited = began.elapsed();
+    assert!(waited >= Duration::from_millis(100), "{waited:?}");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert!(reason.contains("did not answer"), "{reason}");
+    assert!(writer.abandoned());
+    // Nothing waits on it again.
+    let again = std::time::Instant::now();
+    assert!(writer.wait_for(cutoff).is_err());
+    assert!(writer.wait_for_audit(1).is_err());
+    assert!(writer.submit(done(), 6).is_err());
+    assert!(writer.submit_line(done()).is_err());
+    assert!(again.elapsed() < Duration::from_millis(100));
+    open.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(writer.durable(), (0, 0), "the late call counted nothing");
+    let drained = writer.finish();
+    assert!(drained.abandoned);
+    assert_eq!(drained.durable_cutoffs, 0);
+    assert_eq!(drained.failure.as_deref(), Some(reason.as_str()));
+}
+
+// Derivation: the close finds the call still running and the limit passed: it returns after the
+// limit with the writer given up and does not join the thread for ever.
+// REQ: OA-REG-115
+#[test]
+fn the_close_does_not_join_a_hung_writer_for_ever() {
+    let mut writer = SyncWriter::start().unwrap();
+    writer.set_limit(Duration::from_millis(150));
+    let (job, open, started) = gated();
+    writer.submit(job, 1).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    let began = std::time::Instant::now();
+    let drained = writer.finish();
+    assert!(began.elapsed() < Duration::from_secs(2));
+    assert!(drained.abandoned);
+    assert!(drained
+        .failure
+        .is_some_and(|reason| reason.contains("did not answer")));
+    drop(open);
+}

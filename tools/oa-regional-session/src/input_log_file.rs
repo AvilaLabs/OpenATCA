@@ -123,6 +123,19 @@ fn lock<T>(file: &Mutex<T>) -> MutexGuard<'_, T> {
     file.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// As [`lock`], except that when the writer was given up the file may be held by a call that has
+/// not returned and never will, and `None` says it is held: the closing thread must not wait for it.
+fn lock_unless_held<T>(file: &Mutex<T>, abandoned: bool) -> Option<MutexGuard<'_, T>> {
+    if !abandoned {
+        return Some(lock(file));
+    }
+    match file.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The log's side of its file: with a writer thread the bytes of each write are kept and handed to
 /// it, and the whole of a cutoff's sync is its job; without one they are written at once.
 // A7.2: cold struct, size guard waived; one per run.
@@ -765,7 +778,21 @@ impl FileLog {
         std::mem::take(&mut self.settled)
     }
 
+    /// One input, under one deadline for every wait it makes on the writer: the lines that wait
+    /// for it, its record and its evidence line.
     fn apply_inner(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        input: &LogInput,
+        allow_deferral: bool,
+    ) -> Applied {
+        let began = self.session.begin_input();
+        let applied = self.apply_input(runtime, input, allow_deferral);
+        self.session.end_input(began);
+        applied
+    }
+
+    fn apply_input(
         &mut self,
         runtime: &mut RegionalRuntime,
         input: &LogInput,
@@ -833,13 +860,17 @@ impl FileLog {
         let line = evidence.line();
         let file = Arc::clone(&self.evidence.file);
         let written = self.session.written();
+        let abandoned = self.session.writer_abandoned();
         let outcome = self.session.write_behind(Box::new(move || {
             // A record the writer could not write has no line, as one that did not reach the log
             // has none.
             if written.is_some_and(|written| written.lost(record)) {
                 return Ok(());
             }
-            writeln!(lock(&file), "{record}\t{line}")
+            match lock_unless_held(&file, abandoned) {
+                Some(mut file) => writeln!(file, "{record}\t{line}"),
+                None => Err(std::io::Error::other("the evidence file is held")),
+            }
         }));
         if let Err(error) = outcome {
             self.session
@@ -944,7 +975,9 @@ impl FileLog {
 
     /// Writes the stop line into the evidence file the first time the log is seen stopped.
     fn note_stop(&mut self) {
-        if self.stop_written {
+        // A writer that was given up takes nothing, and the step does not write to the disk it
+        // hung on: the line is written when the log closes.
+        if self.stop_written || self.session.writer_given_up() {
             return;
         }
         if let Some(stop) = self.session.stop() {
@@ -955,10 +988,15 @@ impl FileLog {
                 stop.reason.replace(['\t', '\n'], " ")
             );
             let file = Arc::clone(&self.evidence.file);
-            // Best effort: when the evidence file is what failed, this fails too.
-            let _ = self
-                .session
-                .write_behind(Box::new(move || writeln!(lock(&file), "{line}")));
+            let abandoned = self.session.writer_abandoned();
+            // Best effort: when the evidence file is what failed, this fails too. A file held by
+            // a call that did not return has no line.
+            let _ = self.session.write_behind(Box::new(move || {
+                match lock_unless_held(&file, abandoned) {
+                    Some(mut file) => writeln!(file, "{line}"),
+                    None => Err(std::io::Error::other("the evidence file is held")),
+                }
+            }));
         }
     }
 
@@ -989,9 +1027,9 @@ impl FileLog {
             self.write_evidence(record, &evidence);
         }
         self.pending_len = 0;
-        let flushed = {
-            let mut evidence = lock(&self.evidence.file);
-            evidence
+        let abandoned = durable.as_ref().is_some_and(|drained| drained.abandoned);
+        let flushed = match lock_unless_held(&self.evidence.file, abandoned) {
+            Some(mut evidence) => evidence
                 .flush()
                 .map_err(|error| format!("evidence flush failed: {error}"))
                 .and_then(|()| {
@@ -999,16 +1037,18 @@ impl FileLog {
                         .get_ref()
                         .sync_all()
                         .map_err(|error| format!("evidence sync failed: {error}"))
-                })
+                }),
+            None => Err("evidence not flushed: a write of it did not return".to_owned()),
         };
         if let Err(reason) = flushed {
             self.session.stop_logging(reason);
         }
         self.note_stop();
         if self.session.stop().is_some() {
-            let mut evidence = lock(&self.evidence.file);
-            let _ = writeln!(evidence, "{UNLOGGED_MARK}\t{}", self.session.unlogged());
-            let _ = evidence.flush();
+            if let Some(mut evidence) = lock_unless_held(&self.evidence.file, abandoned) {
+                let _ = writeln!(evidence, "{UNLOGGED_MARK}\t{}", self.session.unlogged());
+                let _ = evidence.flush();
+            }
         }
         if let Some(drained) = &durable {
             // What is on disk when the writer stopped, and how far behind it ran: a file of its
@@ -1272,3 +1312,7 @@ mod rolling_tests;
 #[cfg(test)]
 #[path = "input_log_file_step_io_tests.rs"]
 mod step_io_tests;
+
+#[cfg(test)]
+#[path = "input_log_file_wait_tests.rs"]
+mod wait_tests;

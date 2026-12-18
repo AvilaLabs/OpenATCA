@@ -26,6 +26,7 @@ test names say which.
 | File system errors | a log directory removed under the run; a directory made read-only under a rolling log | |
 | Clock jump | | a step added to the wall clock the stamp reads: setting the system clock needs root |
 | Thread starvation | CPU spinners (not yet run, see Left) | a stall between the cutoff and the frame |
+| Hung disk | | a call on the log's writer thread that does not return for the length of a test (`step_io::stall_point`), with the wait limit set short: a real hang needs a device that stops answering |
 
 No test uses `sudo`. The engine for the drills is the integration test binary run again as a child
 (`engine_child`) on the real runtime, a real file log and the 20-aircraft dense load, so the fault is made
@@ -252,6 +253,78 @@ investigator needs later, and the log's own failure is told on the scope, which 
   met by the engine alone and the status is how the picture's lateness reaches the controller. The engine itself
   is not given a priority or an affinity here; that is a deployment setting (see Left).
 
+## 6. A disk that hangs
+
+The rule, and the requirement it ties to (OA-REG-115, with OA-REG-078, OA-REG-113 and HZ-EVIDENCE-001):
+
+> No wait on the log's writer is without an end. A call on the disk that does not return, with no error,
+> stops the input log after at most ten seconds: the session goes on, the strip says `INPUT LOG STOPPED n`
+> from the next frame, and nothing waits on that writer again. A disk that is only slow, as slow as nine
+> seconds a call, is waited for, and the log does not stop.
+
+A full disk and a failing one answer with an error, and section 3 handles them. A disk that hangs answers
+with nothing. The log's writer is one thread that runs every write and sync in the order the step handed them
+over, so one call that does not return holds every wait behind it. Before this section nothing ended such a
+wait in an engine build: the step that reached the lag limit (ten cutoffs not on disk) waited for room, the
+command that waits for its own record waited for its sync and then for the audit sync, one after another, and
+a full queue (1,024 items) held the hand-over. The picture was held for as long as the call took, which is for
+ever.
+
+- **Contained by.** `WRITER_WAIT` in `durable_sync.rs`: ten seconds, which is `CHANNEL_CUTOFFS` cutoffs at one a
+  second, the time the lag limit is itself worth (the fsync p95 under load was 187 to 690 ms, so the limit is
+  fourteen times the worst slow call measured). Every wait on the writer (for room, the hand-over to a full
+  queue, a cutoff's sync, an audit sync) ends at the first of two things: the input's deadline, `WRITER_WAIT`
+  after the input began, shared by all the waits the input makes so that they cannot add up past it; and the
+  item the writer is running having run for `WRITER_WAIT`, so a step that reaches the lag limit behind a hung
+  call, which has had its time already, does not wait for a second ten seconds.
+- **At the limit** the writer is given up: the failure is "the disk did not answer within 10s", the log stops
+  through the path of any failed sync (`fail_writer`, kind 11), the step goes on and the log stays a prefix.
+  The records the writer had not written are counted as not logged, as for a failed write. After the stop no
+  later input waits on that writer at all (a hand-over or a wait on it returns at once).
+- **A late return changes nothing.** The thread cannot be killed. The call that was left running may return
+  after the stop, and the writer then publishes nothing and runs no item behind it: no count moves past what
+  the stop reported, no record or evidence line queued behind the call is written. A write that was already in
+  the call lands on the disk, so the file can be longer than the stop says by that one record and no more.
+- **The close is bounded by the same limit.** `finish` waits for the writer for at most `WRITER_WAIT`, then gives
+  it up, drops the thread's handle (the thread runs on detached and ends when its call returns, or with the
+  process), says so in the stop and in the durable file's `abandoned` state, and does not take the evidence
+  file's lock when the thread may hold it (it tries it once).
+- **Detected by.** The wait itself, and for a command that does not wait (one that is not at a cutoff and
+  shows as recording) the ticket's poll: a ticket whose sync is behind a call that has run for the limit fails.
+- **Evidence.** The stop line in the evidence file ("the disk did not answer within 10s (waiting for the log's
+  sync)"), written when the log closes: the step does not write to the disk that hung.
+
+| Hang in | Input that waits | What it waited (limit 300 ms in the test) | Test |
+|---|---|---|---|
+| log write, log sync, audit sync | a plain cutoff, at the lag limit | the rest of the limit after the call began | `a_hung_log_write_...`, `a_hung_log_sync_...`, `a_hung_audit_sync_ends_every_kind_of_wait_...` |
+| the same | an operator step (waits for its own sync, then the audit sync) | the limit | the same |
+| the same | an audited command (a ticket, no wait) | none; its ticket fails at the limit | the same |
+| three calls of 400 ms in a row, limit 1 s | an operator step | 1.017 s, not 1.2 s | `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum` |
+| log sync at close | `finish` | the limit, not the 3 s of the call | `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so` |
+| log write, queue full | a console line | the limit | `a_full_queue_behind_a_hung_write_ends_at_the_limit` |
+| log sync, 2 s, limit 10 s | an operator step | 2.02 s, and the log does not stop | `a_two_second_stall_is_waited_for_and_does_not_stop_the_log` |
+
+  After each stop the next four inputs (a step, an operator step, an audited command, a console line) took under
+  half the limit. A call that returns late: `a_call_that_returns_after_the_stop_changes_nothing` and
+  `a_write_that_returns_late_lands_alone_and_moves_no_count`. Unchanged bytes without a stall:
+  `without_a_stall_the_bytes_are_the_same_whatever_the_limit` (log, evidence and entry audit chain).
+
+- **What is left, and is not bounded here.**
+  - The entry audit append runs on the step thread (`entry_audit.rs`, under the process-wide chain table's lock,
+    with `stall_point("audit-write")` in front of the write). A deadline cannot interrupt a write in progress,
+    so a hang in that write holds the command that makes the record, and the step that runs it, for as long as
+    the call lasts. Drilled to one stall (`a_stalled_audit_write_holds_the_audited_command_...`), not bounded.
+  - An operator step still waits, for up to the limit, for its own record and the audit sync before its frame
+    is published. A picture held for ten seconds is still too long; the proposal for moving both off the step
+    thread is in the row's report.
+  - After the stop, the audit sync of an audited input is not made (the writer is given up and the step does not
+    sync on its own thread): its record is written and not synced, and the command was already shown as
+    accepted or refused by the audit rule of the time.
+  - The close writes and syncs the evidence file and the durable file on the closing thread; a hang there is a
+    hang of the close and not bounded here.
+  - A write that hangs in the kernel in uninterruptible sleep keeps its thread until the device answers; the
+    thread's file stays open until then.
+
 ## Pins moved by this row
 
 - `docs/interface/vectors/kit/`: seven files added (`os_faults.scenario`, `os_faults_1.hex` to
@@ -272,6 +345,16 @@ investigator needs later, and the log's own failure is told on the scope, which 
 
 ## Left
 
+- The 33 s input. A run of `a_stalled_log_write_does_not_hold_the_step` with a stall of 10 s and a limit of 5 s,
+  under about 320 busy-loop processes (four arenas of 80), once had a cutoff take about 33 s. It was seen once,
+  and 300 later runs at 16 or fewer spinners did not show it again. It is unexplained: one stalled call on the
+  writer adds one stall to a wait and no more (section 6), so three 10 s stalls plus 3 s of load would have
+  needed three armed calls, and the test armed one. What the 10 s bound now does about any such wait: no wait
+  on the writer outlasts it, whatever its cause, and the log is stopped with the reason named, so the next
+  time it can be seen in the stop line instead of as a silent 33 s.
+- The entry audit append on the step thread, and the operator step's wait for its record and its audit sync
+  (section 6): the picture can still be held by them for up to the limit, or for the length of a hung audit
+  write.
 - Scheduling priority or CPU affinity for the engine on a loaded host: the drill measures the effect of load and
   does not change how the engine is scheduled.
 - A supervisor that starts the engine again after a kill or a panic. None exists in the repository, and the

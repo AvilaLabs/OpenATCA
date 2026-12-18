@@ -2058,13 +2058,51 @@ impl<W: Write> SessionLog<W> {
     /// disk before the input it follows. A failed sync is read at the next input and closes the
     /// log where it stands; every input goes on being applied.
     fn apply_live_grouped(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+        // Every wait this input makes on the writer ends by one deadline (see durable_sync).
+        let began = self.begin_input();
         // Entry audit records written by the input are not synced here: their sync goes to the
         // writer, behind the input's own record, and the input is acknowledged once it has run.
         oa_audit_log::shell::defer_syncs(true);
         let applied = self.apply_live_grouped_inner(runtime, input);
         oa_audit_log::shell::defer_syncs(false);
         self.hand_over_audit_sync(closes_cutoff(input));
+        self.end_input(began);
         applied
+    }
+
+    /// Starts the deadline of the input now being applied, unless an outer caller started it.
+    pub(crate) fn begin_input(&self) -> bool {
+        self.writer.as_ref().is_some_and(SyncWriter::begin_input)
+    }
+
+    /// Ends the deadline [`SessionLog::begin_input`] started, if it was this caller's.
+    pub(crate) fn end_input(&self, began: bool) {
+        if let (true, Some(writer)) = (began, self.writer.as_ref()) {
+            writer.end_input();
+        }
+    }
+
+    /// Whether the writer is still held and was given up: it takes no more work.
+    pub(crate) fn writer_given_up(&self) -> bool {
+        self.writer.as_ref().is_some_and(SyncWriter::abandoned)
+    }
+
+    /// Whether the writer was given up (see `durable_sync`), whether it is still held or was
+    /// drained after: a call on its thread may not have returned.
+    pub(crate) fn writer_abandoned(&self) -> bool {
+        self.writer.as_ref().is_some_and(SyncWriter::abandoned)
+            || self
+                .drained
+                .as_ref()
+                .is_some_and(|drained| drained.abandoned)
+    }
+
+    /// Tests: a shorter limit on the writer than [`crate::durable_sync::WRITER_WAIT`].
+    #[cfg(test)]
+    pub(crate) fn set_writer_limit(&mut self, limit: std::time::Duration) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_limit(limit);
+        }
     }
 
     /// Hands the writer the sync of the audit chain's records the last input wrote, if it wrote
@@ -2348,7 +2386,9 @@ impl<W: Write> SessionLog<W> {
         if let Some(mut writer) = self.writer.take() {
             self.drained = Some(writer.finish());
             self.read_failures(&writer);
-            if let Some(set_queued) = self.set_queued {
+            // A writer that was given up may still hold the log's file in a call that has not
+            // returned: the sink stays queued, so no later write of the step takes that lock.
+            if let (Some(set_queued), false) = (self.set_queued, writer.abandoned()) {
                 set_queued(self.log.sink_mut(), false);
             }
         }
