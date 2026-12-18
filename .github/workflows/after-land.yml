@@ -671,8 +671,9 @@ jobs:
           # The session hashes its own executable and the guard refuses a file with two names, which cargo's build
           # directory gives it (target/release and target/release/deps), so the program runs from a copy.
           cp target/release/oa-node-checkpoints "$out/oa-node-checkpoints"
-          "$out/oa-node-checkpoints" "$out/run-cpu" "$out/checkpoints.txt" | tee "$out/cpu.txt"
-          "$out/oa-node-checkpoints" --scalar "$out/run-scalar" "$out/checkpoints-scalar.txt" | tee "$out/scalar.txt"
+          recording=testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf
+          "$out/oa-node-checkpoints" "$recording" "$out/run-cpu" "$out/checkpoints.txt" | tee "$out/cpu.txt"
+          "$out/oa-node-checkpoints" --scalar "$recording" "$out/run-scalar" "$out/checkpoints-scalar.txt" | tee "$out/scalar.txt"
           cmp "$out/checkpoints.txt" "$out/checkpoints-scalar.txt"
           rounds="$(awk -F'\t' '$1 == "sha256 rounds" {print $2}' "$out/cpu.txt")"
           # A CPU with the SHA extensions must have run them, or the two runs above compared one path with itself.

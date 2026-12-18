@@ -51,12 +51,10 @@ pub fn runtime() -> Result<RegionalRuntime, String> {
     replay_runtime(&ModelSource::Synthetic, &MsawSource::Disabled, options()?)
 }
 
-/// The committed recording.
-pub fn recording_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/adsblol")
-        .join(RECORDING)
-}
+/// Where the recording is in the repository, from its root. The caller says where the root is: a
+/// path taken from the build here would put the build directory into the program, and two builds
+/// of one commit would then differ.
+pub const RECORDING_DIR: &str = "testdata/adsblol";
 
 /// What a node with its comparison lane closed over the excerpt: its checkpoints for each window,
 /// oldest first.
@@ -67,14 +65,16 @@ pub struct Checkpoints {
     pub lane: Vec<CheckpointBody>,
 }
 
-/// Converts the recording and runs the session over it, writing its input log to
-/// `dir/input.oalog`, and returns the log's path. `dir` is made if it is missing and must not
+/// Converts `recording`, the committed file [`RECORDING`], and runs the session over it, writing
+/// its input log to `dir/input.oalog`, and returns the log's path. `dir` is made if it is missing and must not
 /// hold a log already.
-pub fn write_log(dir: &Path) -> Result<PathBuf, String> {
+pub fn write_log(recording: &Path, dir: &Path) -> Result<PathBuf, String> {
+    if recording.file_name().and_then(|name| name.to_str()) != Some(RECORDING) {
+        return Err(format!("{}: not {RECORDING}", recording.display()));
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let recording = recording_path();
     // The guard refuses a sealed path before anything reads it, as it does for every program.
-    oa_sealed::open(&recording).map_err(|e| format!("{}: {e:?}", recording.display()))?;
+    oa_sealed::open(recording).map_err(|e| format!("{}: {e:?}", recording.display()))?;
     // The converter wants both streams: the second is a status-only frame.
     let status = dir.join("status.oaf");
     let mut frame = vec![0; oa_feed::HEADER_LEN + oa_feed::TRAILER_LEN + 16];
@@ -94,7 +94,7 @@ pub fn write_log(dir: &Path) -> Result<PathBuf, String> {
         &[
             RecordingInput {
                 source: RecordingSource::Adsb,
-                path: recording,
+                path: recording.to_path_buf(),
             },
             RecordingInput {
                 source: RecordingSource::Sfdps,
@@ -165,8 +165,8 @@ pub fn without_clock_readings(inputs: &mut [LogInput]) {
 /// Runs the whole excerpt: writes its log under `dir` ([`write_log`]) and has a node consume it
 /// ([`run_log`]). `dir` must be new: the log is written there and the node's audit files beside
 /// it.
-pub fn run(dir: &Path) -> Result<Checkpoints, String> {
-    let log = write_log(dir)?;
+pub fn run(recording: &Path, dir: &Path) -> Result<Checkpoints, String> {
+    let log = write_log(recording, dir)?;
     run_log(&log, dir)
 }
 

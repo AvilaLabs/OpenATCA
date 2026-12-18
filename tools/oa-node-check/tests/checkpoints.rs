@@ -21,6 +21,13 @@ fn golden_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+fn recording() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(excerpt::RECORDING_DIR)
+        .join(excerpt::RECORDING)
+}
+
 fn golden() -> String {
     std::fs::read_to_string(golden_path("excerpt.checkpoints")).unwrap()
 }
@@ -34,7 +41,7 @@ fn fresh_dir(name: &str) -> PathBuf {
 
 const HOW_TO_UPDATE: &str = "if the change was meant (the engine's state or the excerpt's inputs \
     moved), list this pin among the landing's moved pins and regenerate it: build `oa-node-checkpoints`, copy the binary (the \
-    session refuses to hash an executable with two names) and run it with a new scratch \
+    session refuses to hash an executable with two names) and run it with the recording, a new scratch \
     directory and `tools/oa-node-check/tests/golden/excerpt.checkpoints` as the output, then \
     `sha256sum excerpt.checkpoints > excerpt.checkpoints.sha256` beside it";
 
@@ -49,7 +56,7 @@ fn the_excerpt_run_writes_the_committed_checkpoint_file_with_either_sha256_path(
     // differently, would make a run differ from the committed file, and the difference is named.
     let want = golden();
     let dir = fresh_dir("default");
-    let log = excerpt::write_log(&dir).unwrap();
+    let log = excerpt::write_log(&recording(), &dir).unwrap();
     let first = render(&excerpt::run_log(&log, &dir).unwrap());
     let found = differences(&want, &first);
     assert!(

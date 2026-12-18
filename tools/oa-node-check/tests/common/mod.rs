@@ -21,6 +21,14 @@ pub fn options() -> RegionalSessionOptions {
     excerpt::options().unwrap()
 }
 
+/// The committed recording, from this crate's place in the repository.
+fn recording() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(excerpt::RECORDING_DIR)
+        .join(excerpt::RECORDING)
+}
+
 fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-node-check-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -30,7 +38,7 @@ fn scratch() -> PathBuf {
 /// The log of the run, written once.
 pub fn log_path() -> &'static Path {
     static LOG: OnceLock<PathBuf> = OnceLock::new();
-    LOG.get_or_init(|| excerpt::write_log(&scratch()).unwrap())
+    LOG.get_or_init(|| excerpt::write_log(&recording(), &scratch()).unwrap())
 }
 
 /// A fresh engine built the way the recorded run built it.

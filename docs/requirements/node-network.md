@@ -92,7 +92,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   `oa-node-checkpoints` (one node with its comparison lane, the session's clock readings set to zero), writes every
   checkpoint as canonical text: the record size, record root, input hash and state hash of each 5 s window, 60 of the
   live lane and 59 of the comparison lane, in base64 as the checkpoint note has them, and nothing of the machine (no
-  time, host, path or origin). The file is the committed `tests/golden/excerpt.checkpoints` whichever SHA-256 rounds
+  time, host, path or origin). The program takes the recording's path as an argument: no program holds the directory it
+  was built in, so two builds of one commit stay the same bytes. The file is the committed `tests/golden/excerpt.checkpoints` whichever SHA-256 rounds
   hash (the CPU's or the portable ones), and its SHA-256 is the committed `excerpt.checkpoints.sha256`. The
   after-land workflow runs the program from the same commit on an x86-64 and an arm64 runner, each from the
   recording, and `check_node_checkpoints.py` fails unless the two files are the same bytes and the committed digest;
@@ -102,7 +103,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   live line and a comparison line of the committed file, is named by that lane, window and value; a file that is
   malformed, short or not in order is refused. The excerpt is ADS-B surveillance with a synthetic adaptation: radar,
   flight, route and weather input and the terrain provider are not run, and only one x86-64 runner (Ubuntu 26.04) and one
-  arm64 runner (Ubuntu 24.04) are compared. Tests: `tests/checkpoints.rs` of `oa-node-check`,
+  arm64 runner (Ubuntu 24.04) are compared. Tests: `tests/checkpoints.rs` and `tests/platform_maths.rs` of `oa-node-check`,
   `.github/scripts/test_check_node_checkpoints.py`.
 - **OA-NOD-016** No crate a node links (the normal path dependencies of `oa-node-check`, followed to the end) calls
   the platform's maths library outside test code, except three lines (the summary of the `oa-adsb` command line and

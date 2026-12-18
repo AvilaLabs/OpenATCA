@@ -2,7 +2,8 @@
 //! every checkpoint of both lanes as canonical text (`checkpoint_file`): the file two machines of
 //! different architectures compare byte for byte (docs/NODE_NETWORK.md section 6b).
 //!
-//! Usage: `oa-node-checkpoints [--scalar] <new_scratch_dir> <out_file>`. The scratch directory
+//! Usage: `oa-node-checkpoints [--scalar] <recording> <new_scratch_dir> <out_file>`. The recording is the
+//! committed `testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf`. The scratch directory
 //! holds the run's input log and audit files and must be new: a run refuses a directory that already
 //! holds an input log. With
 //! `--scalar` the SHA-256 rounds are the portable ones even on a CPU with the SHA extensions, to
@@ -15,18 +16,18 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: oa-node-checkpoints [--scalar] <new_scratch_dir> <out_file>";
+    let usage = "usage: oa-node-checkpoints [--scalar] <recording> <new_scratch_dir> <out_file>";
     let (scalar, rest) = match args.split_first() {
         Some((first, rest)) if first == "--scalar" => (true, rest),
         _ => (false, args),
     };
-    let [scratch, out] = rest else {
+    let [recording, scratch, out] = rest else {
         return Err(usage.into());
     };
     if scalar {
         oa_sha256_ni::force_scalar();
     }
-    let run = excerpt::run(Path::new(scratch))?;
+    let run = excerpt::run(Path::new(recording), Path::new(scratch))?;
     let text = render(&run);
     std::fs::write(out, &text).map_err(|e| format!("{out}: {e}"))?;
     println!("sha256 rounds\t{}", oa_sha256_ni::path().name());

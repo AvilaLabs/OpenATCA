@@ -312,3 +312,45 @@ fn the_engine_calls_no_platform_maths_but_the_listed() {
          same bits on every machine), or a listed call that is gone"
     );
 }
+
+/// The lines of `text` outside test code that take the build directory as a value. Inside
+/// `include!(concat!(` it only tells the compiler where a file is and reaches no program.
+fn build_directory_values(text: &str) -> Vec<usize> {
+    let raw: Vec<&str> = text.lines().collect();
+    outside_tests(text)
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| raw[n - 1].contains("env!(\"CARGO_MANIFEST_DIR\")"))
+        .filter(|n| *n < 2 || !raw[n - 2].trim_end().ends_with("concat!("))
+        .collect()
+}
+
+// REQ: OA-NOD-015
+#[test]
+fn no_program_takes_its_build_directory_as_a_value() {
+    // Derivation: a program that holds the directory it was built in differs between two builds of
+    // one commit, which the cross-host reproducible build refuses, but only after a landing.
+    // This is the same rule at the source, for every crate of the workspace.
+    assert_eq!(
+        build_directory_values(
+            "fn a() { Path::new(env!(\"CARGO_MANIFEST_DIR\")) }\ninclude!(concat!(\n    env!(\"CARGO_MANIFEST_DIR\"),\n    \"/x\"));\n#[cfg(test)]\nmod t {\n    fn b() { env!(\"CARGO_MANIFEST_DIR\") }\n}"
+        ),
+        [1]
+    );
+    let mut files = Vec::new();
+    for group in ["crates", "tools"] {
+        for krate in std::fs::read_dir(repo().join(group)).unwrap() {
+            rs_files(&krate.unwrap().path().join("src"), &mut files);
+        }
+    }
+    assert!(files.len() > 300, "{} files read", files.len());
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            build_directory_values(&std::fs::read_to_string(file).unwrap())
+                .into_iter()
+                .map(|n| format!("{}:{n}", file.display()))
+        })
+        .collect();
+    assert_eq!(found, Vec::<String>::new(), "take the path as an argument");
+}
