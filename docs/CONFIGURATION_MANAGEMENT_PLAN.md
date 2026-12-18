@@ -210,6 +210,13 @@ contains:
 
 The VDD, SBOM and safety tables are attached to the GitHub release by the release workflow.
 
+**Long-term support.** Certifying a release costs far more than building it, so a deployment
+needs a base that stays fixed for years. Once a release is deployed, it may be named a
+long-term-support release. It then receives safety and security corrections only, as PATCH
+releases, for a period stated when it is named. A correction lands on main first and is then
+applied to the support branch, keeping the main commit's reference. No function is added to a
+support branch.
+
 ## 9. Records
 
 - **Change records** are the git history: each commit on `main` with its train, CI run IDs and

@@ -203,6 +203,17 @@ tests, not by review alone.
   module. [R]
 - **D5 MUST.** Encapsulate subsystems, not records. [R]
 - **D6 MUST.** Features are vertical slices. [R]
+- **D7 MUST.** A released interface is never broken. The published interfaces are the display
+  interface (`docs/interface`), the configuration format and the record formats. Within one
+  interface major version, a released field is never removed, moved or given a new meaning, and
+  additions come only with a new minor version that older readers skip. [R] until the first
+  release; from then [T], with every earlier release's conformance vectors run against the
+  current engine.
+- **D8 MUST.** Nothing outside D7 is a published interface. Crates, functions, internal types and
+  file layouts may change in any release, and an integrator who depends on them is not
+  protected by D7. [R]
+- **D9 MUST.** A facility differs only by its adaptation data. No code is specific to a facility,
+  and no facility runs a fork. [R]
 
 ## E. Failure and isolation
 
