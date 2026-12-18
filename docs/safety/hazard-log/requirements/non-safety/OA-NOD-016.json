@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-016",
+  "function": "no_platform_maths",
+  "rationale": "This is a source check of the crates the offline test node links; it changes no behaviour of the engine.",
+  "register_clause": "No crate a node links calls the platform maths library outside test code except three listed lines that no node program reaches."
+}

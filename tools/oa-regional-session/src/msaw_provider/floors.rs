@@ -318,7 +318,7 @@ impl ObstacleIndex {
             let (lat, lon) = (f64::from(la) / 1e7, f64::from(lo) / 1e7);
             let dlat = f64::from(h_m) / M_PER_DEG_LAT_MIN;
             // The footprint is widest in longitude at its higher-latitude edge.
-            let cos = (lat.abs() + dlat).min(89.99).to_radians().cos().max(0.01);
+            let cos = oa_math::cos((lat.abs() + dlat).min(89.99).to_radians()).max(0.01);
             let dlon = f64::from(h_m) / (M_PER_DEG_LAT_MIN * cos);
             for a in cell_of(lat - dlat, OBST_CELL_DEG)..=cell_of(lat + dlat, OBST_CELL_DEG) {
                 for b in cols_of(lon, dlon, OBST_CELL_DEG) {
@@ -345,7 +345,7 @@ impl ObstacleIndex {
         let Some(cells) = &self.coverage else {
             return true;
         };
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         let (dlat, dlon) = (
             radius_m / M_PER_DEG_LAT_MIN,
             radius_m / (M_PER_DEG_LAT_MIN * cos),
@@ -414,7 +414,7 @@ impl ObstacleIndex {
         lon: f64,
         radius_m: f64,
     ) -> Option<(i32, u32, f64)> {
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         let (dlat, dlon) = (
             radius_m / M_PER_DEG_LAT_MIN,
             radius_m / (M_PER_DEG_LAT_MIN * cos),
@@ -446,7 +446,7 @@ impl ObstacleIndex {
         radius_m: f64,
         keep: &dyn Fn(i32, i32, i32) -> bool,
     ) -> i32 {
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         let (dlat, dlon) = (
             radius_m / M_PER_DEG_LAT_MIN,
             radius_m / (M_PER_DEG_LAT_MIN * cos),
@@ -469,7 +469,7 @@ impl ObstacleIndex {
 
     /// The highest top within `radius_m` of the point, feet; [`FLOOR_NONE`] if there is none.
     pub fn highest_within(&self, lat: f64, lon: f64, radius_m: f64) -> i32 {
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         let dlat = radius_m / M_PER_DEG_LAT_MIN;
         let dlon = radius_m / (M_PER_DEG_LAT_MIN * cos);
         let (a0, a1) = (
@@ -534,7 +534,8 @@ impl Area {
             }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * 111_194.926_644_558_74;
-                let dx = lon_diff_deg(lon, *lo) * 111_194.926_644_558_74 * la.to_radians().cos();
+                let dx =
+                    lon_diff_deg(lon, *lo) * 111_194.926_644_558_74 * oa_math::cos(la.to_radians());
                 dx * dx + dy * dy <= r * r
             }
             Area::Polygon(v) => {
@@ -569,7 +570,7 @@ impl Area {
     /// vertices, the circle's centre and 16 points of the circle's edge.
     pub fn overlaps(&self, lat: f64, lon: f64, radius_m: f64) -> bool {
         const M: f64 = 111_194.926_644_558_74;
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         match self {
             Area::Box(s, n, w, e) => {
                 let lon = near_lon(lon, (w + e) / 2.0);
@@ -579,7 +580,7 @@ impl Area {
             }
             Area::Circle(la, lo, r) => {
                 let dy = (lat - la) * M;
-                let dx = lon_diff_deg(lon, *lo) * M * la.to_radians().cos();
+                let dx = lon_diff_deg(lon, *lo) * M * oa_math::cos(la.to_radians());
                 (dx * dx + dy * dy).sqrt() <= r + radius_m
             }
             Area::Polygon(v) => {
@@ -595,8 +596,8 @@ impl Area {
                 (0..16).any(|k| {
                     let a = f64::from(k) * core::f64::consts::TAU / 16.0;
                     self.holds(
-                        lat + radius_m * a.cos() / M,
-                        lon + radius_m * a.sin() / (M * cos),
+                        lat + radius_m * oa_math::cos(a) / M,
+                        lon + radius_m * oa_math::sin(a) / (M * cos),
                     )
                 })
             }
@@ -777,10 +778,10 @@ pub(crate) struct TerrainServiceLimits {
 fn reaches(c: &Corridor, lat: f64, lon: f64, radius_m: f64) -> bool {
     let (tlat, tlon) = (f64::from(c.thr_lat_e7) / 1e7, f64::from(c.thr_lon_e7) / 1e7);
     let dy = (lat - tlat) * 111_200.0;
-    let dx = lon_diff_deg(lon, tlon) * 111_200.0 * tlat.to_radians().cos();
+    let dx = lon_diff_deg(lon, tlon) * 111_200.0 * oa_math::cos(tlat.to_radians());
     let b = c.out_bearing_deg.to_radians();
-    let along = dx * b.sin() + dy * b.cos();
-    let across = (dx * b.cos() - dy * b.sin()).abs();
+    let along = dx * oa_math::sin(b) + dy * oa_math::cos(b);
+    let across = (dx * oa_math::cos(b) - dy * oa_math::sin(b)).abs();
     let wide = c.near_half_width_m.max(c.far_half_width_m);
     along >= -radius_m && along <= c.length_m + radius_m && across <= wide + 2.0 * radius_m
 }
@@ -855,7 +856,7 @@ fn add_circle_cells(
     radius_m: f64,
 ) -> Result<(), String> {
     let dlat = radius_m / METRES_PER_DEG;
-    let dlon = dlat / lat.to_radians().cos().max(0.01);
+    let dlon = dlat / oa_math::cos(lat.to_radians()).max(0.01);
     add_box_cells(out, lat - dlat, lat + dlat, lon - dlon, lon + dlon)
 }
 
@@ -1132,7 +1133,7 @@ impl Floors {
         for a in self.airports.get(from..to).unwrap_or(&[]) {
             let (dy, dx) = (
                 (a.lat - clat) * M,
-                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
+                lon_diff_deg(a.lon, clon) * M * oa_math::cos(a.lat.to_radians()),
             );
             if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
                 best = Some(match best {

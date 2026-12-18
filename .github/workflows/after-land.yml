@@ -627,6 +627,95 @@ jobs:
           { echo "### two builds, one log"; echo '```'; cat "$out/a.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/check_two_builds.py --records 70 --evidence "$log.evidence" \
             "a=$out/a.txt:$out/a.lines" "b=$out/b.txt:$out/b.lines" | tee -a "$GITHUB_STEP_SUMMARY"
+  # Row w5-07 (OA-NOD-015): the same recording gives the same checkpoints on x86-64 and arm64. A node with its comparison
+  # lane runs over the committed five-minute ZAU excerpt (`oa-node-checkpoints`, tools/oa-node-check) and writes the record
+  # size, root, input hash and state hash of every 5 s window of each lane as text. The compare job requires the two files to
+  # be the same bytes and the committed digest, and when they are not names the first window that differs in each lane and
+  # which value (a record size, root or input hash means the machines were given other inputs; the state hash alone means the
+  # engine computed another state). It is here and not in ci.yml for its cost, as ci.yml's header says of portability and
+  # aarch64: a release build of the whole engine, cold, on each of two runners, then a minute of running. Cold, each runner took
+  # two minutes in all when it was first run. The two runners are two Ubuntu releases, by name, so two C libraries. It runs on each landing and nightly, and on
+  # a dispatch of this workflow on a branch. The Rust test of the same file (tools/oa-node-check/tests/checkpoints.rs) runs in
+  # the landing gate and, in the arm job below, on arm64, against the committed file. Reads the committed excerpt only: no
+  # FAA data goes to CI.
+  node-checkpoints:
+    name: node checkpoints (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-node-checkpoints-${{ matrix.runner }}-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the program
+        run: cargo +1.89.0 build --release --locked -p oa-node-check --bin oa-node-checkpoints
+      - name: Run the excerpt twice, on the CPU's SHA-256 rounds and on the portable ones
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/node-checkpoints"
+          mkdir -p "$out"
+          # The session hashes its own executable and the guard refuses a file with two names, which cargo's build
+          # directory gives it (target/release and target/release/deps), so the program runs from a copy.
+          cp target/release/oa-node-checkpoints "$out/oa-node-checkpoints"
+          "$out/oa-node-checkpoints" "$out/run-cpu" "$out/checkpoints.txt" | tee "$out/cpu.txt"
+          "$out/oa-node-checkpoints" --scalar "$out/run-scalar" "$out/checkpoints-scalar.txt" | tee "$out/scalar.txt"
+          cmp "$out/checkpoints.txt" "$out/checkpoints-scalar.txt"
+          rounds="$(awk -F'\t' '$1 == "sha256 rounds" {print $2}' "$out/cpu.txt")"
+          # A CPU with the SHA extensions must have run them, or the two runs above compared one path with itself.
+          if grep -qw sha_ni /proc/cpuinfo && [ "$rounds" != sha-ni ]; then
+            echo "::error::this CPU lists sha_ni and the program used the $rounds rounds"
+            exit 1
+          fi
+          { echo "### node checkpoints: ${{ matrix.runner }} ($(uname -m))"; echo '```'; lscpu | grep -i 'model name' || true; echo "SHA-256 rounds on this CPU: $rounds; the portable rounds gave the same file"; cat "$out/cpu.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          rm -r "$out/run-cpu" "$out/run-scalar" "$out/oa-node-checkpoints" "$out/checkpoints-scalar.txt"
+      - name: Keep the checkpoints (small, one day)
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-checkpoints-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/node-checkpoints/checkpoints.txt
+            ${{ runner.temp }}/node-checkpoints/cpu.txt
+          retention-days: 1
+          if-no-files-found: error
+  node-checkpoints-compare:
+    name: node checkpoints, x86-64 against arm64 and the committed digest
+    needs: node-checkpoints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: node-checkpoints-*
+          path: runs
+      - name: The checker itself finds a flipped bit and names its window and value
+        run: python3 .github/scripts/test_check_node_checkpoints.py
+      - name: Byte-for-byte comparison, and the committed digest
+        run: |
+          set -euo pipefail
+          ls -l runs/*/
+          { echo "### node checkpoints, x86-64 against arm64"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 .github/scripts/check_node_checkpoints.py \
+            --pin tools/oa-node-check/tests/golden/excerpt.checkpoints.sha256 \
+            --golden tools/oa-node-check/tests/golden/excerpt.checkpoints \
+            x86-64=runs/node-checkpoints-ubuntu-26.04/checkpoints.txt \
+            arm64=runs/node-checkpoints-ubuntu-24.04-arm/checkpoints.txt 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:

@@ -454,7 +454,7 @@ impl Qnh {
         );
         let (start, end) = (key.2 * BUCKET_S, (key.2 + 1) * BUCKET_S);
         let start_ms = start.saturating_mul(1000);
-        let cos = clat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(clat.to_radians()).max(0.01);
         let mut near: Vec<(f64, usize)> = Vec::new();
         for (i, s) in self.stations.iter().enumerate() {
             let (dy, dx) = ((s.lat - clat) * M_PER_DEG, (s.lon - clon) * M_PER_DEG * cos);
@@ -513,7 +513,7 @@ impl Qnh {
             (f64::from(key.1) + 0.5) * CELL_DEG,
         );
         let start = key.2 * BUCKET_S;
-        let cos = clat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(clat.to_radians()).max(0.01);
         let limit = FALLBACK_RADIUS_NM * NM_M;
         let mut low: Option<f64> = None;
         for s in &self.stations {

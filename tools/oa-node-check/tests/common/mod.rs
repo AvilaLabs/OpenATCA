@@ -2,40 +2,23 @@
 //! excerpt, converted and run through the CLI path with its input log, which the nodes then read.
 #![allow(
     dead_code,
+    unused_imports,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing
 )]
 
+use oa_node_check::excerpt;
 use oa_node_check::{read_inputs, Node, NodeConfig};
-use oa_regional_session::cli::{
-    replay_runtime, run_session_with_radar, ModelSource, MsawSource, RecordedHourWindow,
-    RegionalCliProfile, RegionalSessionOptions, SessionInput,
-};
+use oa_regional_session::cli::RegionalSessionOptions;
 use oa_regional_session::input_log::{InputSide, LogInput};
-use oa_regional_session::recordings_cli::convert_recorded_hour_window_scoped;
-use oa_regional_session::recordings_reader::{RecordingInput, RecordingSource};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const SECOND: i64 = 1_000_000_000;
-pub const FROM_NS: i64 = 1_794_690_000 * SECOND;
-/// Seconds of the excerpt the tests run: the whole five minutes, which is 60 windows of 5 s.
-pub const SECONDS: i64 = 300;
+pub use excerpt::{FROM_NS, SECONDS};
 
 pub fn options() -> RegionalSessionOptions {
-    RegionalSessionOptions {
-        profile: RegionalCliProfile::RecordedHourRendered,
-        recorded_hour: Some(RecordedHourWindow::new(FROM_NS, FROM_NS + SECONDS * SECOND).unwrap()),
-        review_view: None,
-        display: Default::default(),
-        route_conform: None,
-        crda: None,
-        mci: None,
-        code_bank: None,
-        sua: None,
-        wake: None,
-    }
+    excerpt::options().unwrap()
 }
 
 fn scratch() -> PathBuf {
@@ -47,62 +30,12 @@ fn scratch() -> PathBuf {
 /// The log of the run, written once.
 pub fn log_path() -> &'static Path {
     static LOG: OnceLock<PathBuf> = OnceLock::new();
-    LOG.get_or_init(|| {
-        let dir = scratch();
-        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf");
-        let status = dir.join("status.oaf");
-        let mut frame = vec![0; oa_feed::HEADER_LEN + oa_feed::TRAILER_LEN + 16];
-        let len = oa_feed::encode_frame(
-            &mut frame,
-            oa_feed::Kind::Status as u8,
-            0,
-            0,
-            FROM_NS,
-            FROM_NS / 1_000_000,
-            b"synthetic status",
-        )
-        .unwrap();
-        frame.truncate(len);
-        std::fs::write(&status, frame).unwrap();
-        let converted = convert_recorded_hour_window_scoped(
-            &[
-                RecordingInput {
-                    source: RecordingSource::Adsb,
-                    path: recording,
-                },
-                RecordingInput {
-                    source: RecordingSource::Sfdps,
-                    path: status,
-                },
-            ],
-            *b"ZAU1",
-            (FROM_NS, FROM_NS + SECONDS * SECOND),
-            None,
-        )
-        .unwrap();
-        let log = dir.join("input.oalog");
-        run_session_with_radar(
-            SessionInput {
-                bytes: converted.normalized_tsv.as_bytes(),
-                radar: None,
-                input_log: Some(&log),
-            },
-            &dir.join("out"),
-            &ModelSource::Synthetic,
-            &MsawSource::Disabled,
-            None,
-            options(),
-            None,
-        )
-        .unwrap();
-        log
-    })
+    LOG.get_or_init(|| excerpt::write_log(&scratch()).unwrap())
 }
 
 /// A fresh engine built the way the recorded run built it.
 pub fn runtime() -> oa_regional_session::runtime::RegionalRuntime {
-    replay_runtime(&ModelSource::Synthetic, &MsawSource::Disabled, options()).unwrap()
+    excerpt::runtime().unwrap()
 }
 
 /// The recorded inputs, in order.

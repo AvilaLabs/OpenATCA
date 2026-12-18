@@ -469,6 +469,8 @@ dependencies = [
  "oa-record",
  "oa-regional-session",
  "oa-sealed",
+ "oa-sha256",
+ "oa-sha256-ni",
 ]
 
 [[package]]

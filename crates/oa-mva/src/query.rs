@@ -217,7 +217,7 @@ fn seg_dist_nm(p: (f64, f64), a: (f64, f64), b: (f64, f64), kx: f64, ky: f64) ->
 /// Nautical miles per degree of longitude that never exceeds the true value anywhere between
 /// latitude 0 and `max_abs_lat_deg`.
 fn kx_for(max_abs_lat_deg: f64) -> f64 {
-    NM_PER_DEG_LON_EQUATOR * max_abs_lat_deg.min(90.0).to_radians().cos()
+    NM_PER_DEG_LON_EQUATOR * oa_math::cos(max_abs_lat_deg.min(90.0).to_radians())
 }
 
 /// Distance from the point to sector `s`, nautical miles: 0 inside, else the distance to the

@@ -180,9 +180,10 @@ pub fn indicated_altitude_ft(pressure_alt_ft: f64, qnh_hpa: f64) -> Option<f64> 
     {
         return None;
     }
-    let ratio = (1.0 - pressure_alt_ft / FT_PER_M / H0_M).powf(1.0 / EXP);
+    // The project's own power: the platform's differs in the last bit between CPUs and C libraries.
+    let ratio = oa_math::pow(1.0 - pressure_alt_ft / FT_PER_M / H0_M, 1.0 / EXP);
     let p = ISA_SEA_LEVEL_HPA * ratio;
-    Some(H0_M * (1.0 - (p / qnh_hpa).powf(EXP)) * FT_PER_M)
+    Some(H0_M * (1.0 - oa_math::pow(p / qnh_hpa, EXP)) * FT_PER_M)
 }
 
 #[cfg(test)]

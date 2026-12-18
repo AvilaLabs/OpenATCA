@@ -12,6 +12,8 @@
 //! a node fetches are values the caller passes in. The engine, its input log encoding and its
 //! replay are the ones the session itself uses.
 
+pub mod checkpoint_file;
+pub mod excerpt;
 pub mod lane;
 pub mod node;
 pub mod repair;

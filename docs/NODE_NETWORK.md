@@ -14,11 +14,20 @@ divide the workload. It can exist for three other things:
 - **Resilience.** Every facility can compute the national picture, so a facility can take over a
   neighbour's airspace without first building a picture of it.
 - **Independent checking.** Facilities fed the same inputs are to reach the same state bit for bit,
-  so a facility whose state differs is found within seconds. Today that holds only for the same
-  build on the same kind of machine: the tracker core (`oa-track-core`) is a core crate, off platform
-  maths, but `oa-track` is still `unsplit` (RULESET B9) and calls the platform maths library, whose
-  last bit can differ between CPUs and C library versions. It holds across machines once that
-  crate is split (B7).
+  so a facility whose state differs is found within seconds. Between two architectures this is
+  checked today for one recording and no more (section 6b). The committed five-minute ZAU excerpt,
+  run from the recording to the checkpoints on an x86-64 GitHub runner (Ubuntu 26.04) and an arm64
+  one (Ubuntu 24.04), so under two C library versions, writes the same file on both, byte for byte: for each 5 s window,
+  the record size, the record root, the input hash and the state hash, 60 windows of the live lane
+  and 59 of the comparison lane. The two files are also compared with a committed digest of the
+  file. The check runs on every landing on main and every night. It does not cover another
+  recording; flight, route, weather, radar or terrain data (the excerpt is ADS-B surveillance with
+  a synthetic adaptation and no terrain warning); a run longer than five minutes; any other C library
+  version or CPU of either architecture; or the clock readings each node takes of its own
+  clocks, which the program sets to zero. The equality of the maths is by construction and not by
+  luck: no crate a node links calls the platform's maths library, whose last bit differs between
+  CPUs and C library versions, except three lines, in `oa-adsb`'s summary and in `oa-fixm`'s `track_ddeg`, that no node program
+  reaches, and a test fails on a new call. Section 6b lists what else could differ between the two and what was found.
 - **Local survival.** A facility cut off from the shared network keeps working on its own sensors.
 
 Control authority is not part of the network. Exactly one position is responsible for each
@@ -334,6 +343,43 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   The two weakened variants (a fetched window accepted without its hash; a rebuilt node serving
   without its shadow matches) each fail with a counterexample. `tools/check_node_model.sh` runs
   them. The bounds are small and the model abstracts hashes and time. Liveness is not checked.
+- **The same recording on two architectures.** `oa-node-checkpoints` (`tools/oa-node-check`) converts the
+  committed excerpt, runs the session over it to its input log, has one node with its comparison lane consume
+  the log, and writes every checkpoint as text (`tests/golden/excerpt.checkpoints`, 123 lines, 18.9 kB): the
+  record size, record root, input hash and state hash of each window, 60 of the live lane and 59 of the
+  comparison lane, and nothing of the machine (no time, host, path or origin). The after-land workflow
+  (`node-checkpoints`, two minutes on each runner when first run) builds and runs it from the same commit on
+  `ubuntu-26.04` (x86-64) and `ubuntu-24.04-arm` (arm64), each from the recording and not from the other's
+  log, and on each a second time with the portable SHA-256 rounds, because the first run uses the SHA
+  extensions where the CPU has them and the arm64 CPU has none. `check_node_checkpoints.py` fails unless the
+  files are the same bytes and the committed digest, and names the first window of each lane that differs and
+  every value of its line that differs: a different size, root or input hash means the machines were given
+  other inputs, a different state hash alone means the same inputs and another state from the engine. A
+  failure of this job is a defect on main. Tests flip one bit of one value of each of the five columns of the
+  committed file, in a live line and a comparison line, and require that the comparison name that lane,
+  window and value (`tests/checkpoints.rs`, `test_check_node_checkpoints.py`). The Rust test of the same file
+  runs in the landing gate and, on arm64, in the after-land `arm` job against the committed file.
+- **What is set aside.** The session stamps each cutoff with the wall and monotonic clock of the machine that
+  ran it, and the live lane's leaf for the cutoff includes the stamp, so two runs of the session over the same
+  recording on one machine give different live roots and input hashes (the state hashes are equal). The program
+  sets the stamps to zero before the node consumes the log. Between real nodes the live lane's input hashes
+  differ in them, a counted difference of inputs and not an alarm (section 6c). The excerpt has ADS-B
+  surveillance only: no radar, flight, route or weather input, a synthetic adaptation, no terrain warning, no
+  controller entry, no host record. Those paths are not run by this check.
+- **What could differ between the two machines.** Every crate a node links (90, none from outside the
+  repository) was searched. Platform maths: 31 lines called it. Two, in `identity_book::distance_m`, a great-circle
+  distance compared against thresholds, were reached by the excerpt; the other 29 (the terrain provider, the
+  coast route, the QNH conversion, the MVA queries, one replay converter) were reached by none of its inputs.
+  All now call `oa-math`, and `tests/platform_maths.rs` fails on a new call, leaving three lines that no node program calls.
+  No `mul_add`, and Rust does not fuse a multiply and an add on its own. A float cast to an integer saturates
+  on both. `usize` is 64 bits and the byte order little on both, so neither can differ between these two
+  machines. A hash map's iteration order can differ between them even with a fixed hasher, since its table
+  probes 16 slots at a time with SSE2 and 8 with NEON; no iteration order of a hash map reaches an output in
+  the code read. The SHA-256 rounds are chosen at run time, the SHA extensions on x86-64 and the portable
+  rounds on arm64, and give the same digests (the crate's own tests and the second run above). One thing is
+  left: the state digest writes an `f32` as its raw bits (`input_log_state.rs`), and a NaN that arithmetic
+  makes has a different sign on the two architectures; the excerpt writes none, and the writer does not
+  canonicalise it yet.
 - **Not built.** Signatures and the validated gateway; links between nodes and the witness
   protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
   the switch of a picture (section 6); observer nodes; the simulation of section 11. The windows

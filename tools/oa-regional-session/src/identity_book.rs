@@ -82,8 +82,11 @@ pub(crate) fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
     let rad = |e7: i32| f64::from(e7) * 1.0e-7_f64.to_radians();
     let (la, lb) = (rad(a.0), rad(b.0));
     let dl = rad(b.1) - rad(a.1);
-    let h = ((lb - la) / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dl / 2.0).sin().powi(2);
-    2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin()
+    // The project's own sine, cosine and arcsine: the platform's differ in the last bit between
+    // CPUs and C libraries, and a distance this near a threshold would then differ in its verdict.
+    let (s_lat, s_lon) = (oa_math::sin((lb - la) / 2.0), oa_math::sin(dl / 2.0));
+    let h = s_lat * s_lat + oa_math::cos(la) * oa_math::cos(lb) * s_lon * s_lon;
+    2.0 * 6_371_000.0 * oa_math::asin(h.sqrt().min(1.0))
 }
 
 impl IdentityBook {

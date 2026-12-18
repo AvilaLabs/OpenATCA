@@ -16,13 +16,16 @@ oa-record = { path = "../../crates/oa-record" }
 # The engine a node runs, its input log records, and the replay it is rebuilt with.
 oa-regional-session = { path = "../oa-regional-session" }
 
-# The sealed-data guard the lateness tool opens its recordings through.
+# The sealed-data guard the programs open their recordings through.
 oa-sealed = { path = "../../crates/oa-sealed" }
+
+# The status frame the excerpt run gives the converter, as the session's own tests do.
+oa-feed = { path = "../../crates/oa-feed" }
+# The SHA-256 the engine's frame digests use (SHA extensions where the CPU has them), which
+# `oa-node-checkpoints --scalar` sets aside, and the portable one the file's digest is made with.
+oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
+oa-sha256 = { path = "../../crates/oa-sha256" }
 
 [package.metadata.openatca]
 class = "shell"
 role = "product"
-
-[dev-dependencies]
-# The status frame the real-excerpt tests give the converter, as the session's own tests do.
-oa-feed = { path = "../../crates/oa-feed" }

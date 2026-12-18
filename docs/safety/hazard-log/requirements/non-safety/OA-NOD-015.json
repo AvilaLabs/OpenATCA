@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-015",
+  "function": "cross_architecture_checkpoints",
+  "rationale": "This is a check of an offline test node and the build that runs it; nothing it writes or compares is shown to a controller.",
+  "register_clause": "The committed excerpt writes the same checkpoint file on x86-64 and arm64 and the committed digest, and a difference is named by lane, window and value."
+}

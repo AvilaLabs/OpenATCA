@@ -222,11 +222,14 @@ fn fill_sector(
 fn nm_per_deg(lat_deg: f64) -> (f64, f64) {
     const A_M: f64 = 6_378_137.0;
     const E2: f64 = 0.006_694_379_990_141_316;
-    let s = lat_deg.to_radians().sin();
+    let s = oa_math::sin(lat_deg.to_radians());
     let w = 1.0 - E2 * s * s;
     let (m, n) = (A_M * (1.0 - E2) / (w * w.sqrt()), A_M / w.sqrt());
     let per_deg = std::f64::consts::PI / 180.0 / 1852.0;
-    (m * per_deg, n * lat_deg.to_radians().cos() * per_deg)
+    (
+        m * per_deg,
+        n * oa_math::cos(lat_deg.to_radians()) * per_deg,
+    )
 }
 
 /// Area in square nautical miles of a small patch `dlat_deg` by `dlon_deg` centred at `lat_deg`:

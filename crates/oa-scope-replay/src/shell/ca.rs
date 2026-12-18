@@ -114,8 +114,8 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
         lat_deg: f64::from(*c.lat_e7.get(i)?) * 1e-7,
         lon_deg: f64::from(*c.lon_e7.get(i)?) * 1e-7,
         addr: *c.addr.get(i)?,
-        vel_east_mps: (speed * course.sin()) as f32,
-        vel_north_mps: (speed * course.cos()) as f32,
+        vel_east_mps: (speed * oa_math::sin(course)) as f32,
+        vel_north_mps: (speed * oa_math::cos(course)) as f32,
         r95_m: c.r95_m.get(i).copied().unwrap_or(f32::NAN),
         alt_ft: if alt == NO_ALT { f32::NAN } else { alt as f32 },
         vrate_fpm: if vr == NO_VRATE {

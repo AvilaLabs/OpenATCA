@@ -238,7 +238,7 @@ impl CoarseTerrain {
     /// touches by its bounding box (taken with the smallest metres per degree, which only widens
     /// it), widened by one cell.
     pub fn cell_box(lat: f64, lon: f64, radius_m: f64) -> (i32, i32, i32, i32) {
-        let cos = lat.to_radians().cos().max(0.01);
+        let cos = oa_math::cos(lat.to_radians()).max(0.01);
         let dlat = radius_m / M_PER_DEG_LAT_MIN;
         let dlon = radius_m / (M_PER_DEG_LAT_MIN * cos);
         (

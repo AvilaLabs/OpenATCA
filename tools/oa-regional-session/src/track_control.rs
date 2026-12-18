@@ -1536,7 +1536,7 @@ fn within(lat_a: i32, lon_a: i32, lat_b: i32, lon_b: i32) -> bool {
     const M_PER_E7: f64 = 0.011_131_949_079_327_36;
     let dlat = f64::from(lat_b) - f64::from(lat_a);
     let mid = (f64::from(lat_a) + f64::from(lat_b)) / 2.0 / 1.0e7;
-    let dlon = (f64::from(lon_b) - f64::from(lon_a)) * mid.to_radians().cos();
+    let dlon = (f64::from(lon_b) - f64::from(lon_a)) * oa_math::cos(mid.to_radians());
     let metres = (dlat * dlat + dlon * dlon).sqrt() * M_PER_E7;
     metres <= START_POINT_RADIUS_M
 }
@@ -1556,7 +1556,7 @@ pub fn propagate(route: &[(i32, i32)], coast: &CoastTrack, now_ns: i64) -> Optio
         return None;
     }
     // A local flat plane about the report: metres east and north.
-    let cos = (f64::from(coast.lat_e7) / 1.0e7).to_radians().cos();
+    let cos = oa_math::cos((f64::from(coast.lat_e7) / 1.0e7).to_radians());
     let local = |(lat, lon): (i32, i32)| {
         (
             f64::from(lon.saturating_sub(coast.lon_e7)) * M_PER_E7 * cos,

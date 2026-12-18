@@ -53,7 +53,7 @@ capabilities.
 | Mutation testing | `cargo mutants` on changed safety sources, in CI | A surviving mutant fails the job unless it is reviewed as equivalent. The session crate and the replay tool are tested after landing and never fail it. |
 | Fuzzing | libFuzzer targets over the byte-level decoders ([FUZZING.md](FUZZING.md)) | Most targets have run for hours, not weeks. |
 | Allocation checks | A counting allocator over named tracker routes | Not every hot path is covered. |
-| Determinism | Tracker replay output is compared bit for bit between x86-64 and aarch64 in CI | No other platform is tested. |
+| Determinism | Tracker replay output is compared bit for bit between x86-64 and aarch64 in CI; a node's checkpoints over the committed five-minute ZAU excerpt are compared byte for byte between the two and with a committed digest (docs/NODE_NETWORK.md section 6b) | No other platform is tested. The excerpt is ADS-B surveillance only. |
 
 ## Ruleset gaps
 

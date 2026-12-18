@@ -80,7 +80,7 @@ fn area_box(area: &Area) -> Option<(f64, f64, f64, f64)> {
             (*s, *n, *w, *e)
         }
         Area::Circle(la, lo, r) => {
-            let cos = la.to_radians().cos().abs();
+            let cos = oa_math::cos(la.to_radians()).abs();
             if !(la.is_finite() && lo.is_finite() && r.is_finite())
                 || *r < 0.0
                 || !circle_cos_fits(cos)
@@ -262,7 +262,7 @@ fn query_span(n_areas: usize, lat: f64, lon: f64, rad: f64) -> Option<Span> {
     if !(lat.is_finite() && lon.is_finite() && rad.is_finite() && rad >= 0.0) {
         return None;
     }
-    let cos = lat.to_radians().cos().clamp(0.01, MIN_CIRCLE_COS);
+    let cos = oa_math::cos(lat.to_radians()).clamp(0.01, MIN_CIRCLE_COS);
     let half_lat = rad / M + PAD_DEG;
     let half_lon = rad / (M * cos) + PAD_DEG;
     // A query whose box reaches across the antimeridian meets areas on the other side of it: the

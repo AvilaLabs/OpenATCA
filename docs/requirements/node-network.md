@@ -88,3 +88,25 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (optimized with debuginfo), one node took 4.6 to 4.8 s for the live lane alone and 6.4 to 7.3 s with the comparison
   lane, and its peak resident memory rose from about 64 MB to about 97 to 104 MB. Measured and reported, not bounded.
   Tests: `tests/lanes.rs`.
+- **OA-NOD-015** The committed five-minute ZAU excerpt, run from the recording to the checkpoints by
+  `oa-node-checkpoints` (one node with its comparison lane, the session's clock readings set to zero), writes every
+  checkpoint as canonical text: the record size, record root, input hash and state hash of each 5 s window, 60 of the
+  live lane and 59 of the comparison lane, in base64 as the checkpoint note has them, and nothing of the machine (no
+  time, host, path or origin). The file is the committed `tests/golden/excerpt.checkpoints` whichever SHA-256 rounds
+  hash (the CPU's or the portable ones), and its SHA-256 is the committed `excerpt.checkpoints.sha256`. The
+  after-land workflow runs the program from the same commit on an x86-64 and an arm64 runner, each from the
+  recording, and `check_node_checkpoints.py` fails unless the two files are the same bytes and the committed digest;
+  where they differ it names the first window of each lane that differs and every value of that line that differs,
+  and says that the inputs differ (a different record size, root or input hash) or that the inputs are the same and
+  the engine's state differs (the state hash alone). Flipping one bit of one value, in each of the five columns, in a
+  live line and a comparison line of the committed file, is named by that lane, window and value; a file that is
+  malformed, short or not in order is refused. The excerpt is ADS-B surveillance with a synthetic adaptation: radar,
+  flight, route and weather input and the terrain provider are not run, and only one x86-64 runner (Ubuntu 26.04) and one
+  arm64 runner (Ubuntu 24.04) are compared. Tests: `tests/checkpoints.rs` of `oa-node-check`,
+  `.github/scripts/test_check_node_checkpoints.py`.
+- **OA-NOD-016** No crate a node links (the normal path dependencies of `oa-node-check`, followed to the end) calls
+  the platform's maths library outside test code, except three lines (the summary of the `oa-adsb` command line and
+  `oa-fixm`'s `track_ddeg`, which no node program calls), by method (`sin`, `cos`, `atan2`, `exp`, `powf`, `hypot`,
+  `mul_add` and the rest) or as `f64::name`; the engine takes them from `oa-math`, whose results are the same bits on
+  every IEEE-754 machine. A call added to a crate the node links fails the test until it uses `oa-math` or is listed
+  with the reason it reaches no hash. Tests: `tests/platform_maths.rs`.
