@@ -136,7 +136,7 @@ fn replay(args: &[String]) -> Result<ExitCode, String> {
         for (time, node, notice) in &outcome.record.notices {
             if matches!(
                 notice,
-                Notice::Revised { .. } | Notice::Deep { .. } | Notice::Budget { .. }
+                Notice::Revised { .. } | Notice::Deep { .. } | Notice::Budget { .. } | Notice::Disagree { .. } | Notice::Split { .. } | Notice::Compute { .. } | Notice::Voided { .. } | Notice::Phase(_)
             ) {
                 println!("  {time} ms n{node} {notice:?}");
             }

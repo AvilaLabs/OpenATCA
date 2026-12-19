@@ -154,7 +154,7 @@ const FOUND: [(&str, u64, char, u64); 15] = [
     ("first-summary-wins", 4, 'i', 20),
     ("trust-relay", 33, 'a', 40),
     ("ask-listers-only", 115, 'i', 400),
-    ("wait-for-withholder", 126, 'b', 400),
+    ("wait-for-withholder", 370, 'b', 400),
     ("no-replay-budget", 80, 'k', 400),
 ];
 
@@ -803,6 +803,27 @@ fn a_flood_of_large_summaries_inside_the_bounds_is_not_kept_and_the_member_is_na
     }
     let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
     assert!(outcome.stats.held_bytes <= burst);
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_member_that_is_void_for_a_window_does_not_hold_a_naming_back_for_ever() {
+    // Derivation: seed 510 of the first 800 failed (b): member 0 lies the whole run (a report of
+    // another window in each summary, so every honest node voids it for every window, and a
+    // second summary kept back and dripped), and member 2 has a bit flip in its state at 40.8 s.
+    // Nodes 1 and 3 hold the same checkpoint of the same inputs against node 2's, which is two
+    // against one, but they waited for member 0 as one whose claim could still join: its claim
+    // (made for a set that has it in) is below theirs for ever, since its own node never voids
+    // itself. The naming of node 2 was held back for good and said as a disagreement. A member
+    // void for the window is not waited for, so node 2 is named within the bound. The plan is
+    // the seed's with the faults that did not matter dropped.
+    let plan = Plan::generate(510).without(&[0, 1, 3, 4, 5, 6, 8, 9, 10, 11]);
+    assert_eq!(plan.faults.len(), 4);
+    assert!(plan.to_string().contains("memory bit flip n2 at 40809 ms in State"));
+    assert!(plan.to_string().contains("report of another window n0"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.named_after_ms.len(), 2, "n1 and n3 name n2");
 }
 
 // REQ: OA-NOD-025

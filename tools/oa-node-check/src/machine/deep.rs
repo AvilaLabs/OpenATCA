@@ -20,23 +20,25 @@
 use super::*;
 
 impl<E: Engine> Machine<E> {
-    /// The members each window is missing that the claims of one member show: those whose
+    /// The members each window is missing that the claims of each member show: those whose
     /// summaries its checkpoint covers and the node's own windows do not, and those it says are
-    /// void and the node's do not.
-    fn cover_wants_of(&self, claimant: usize) -> BTreeMap<u64, u64> {
-        let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
+    /// void and the node's do not. One map for each member, from window to members.
+    fn cover_wants_by(&self) -> Vec<BTreeMap<u64, u64>> {
+        let mut wants: Vec<BTreeMap<u64, u64>> = vec![BTreeMap::new(); self.cfg.members];
         for ((member, lane, _), claim) in &self.direct {
-            if *lane != LaneKind::Compare || *member != claimant || *member == self.cfg.id {
+            if *lane != LaneKind::Compare || *member == self.cfg.id {
                 continue;
             }
-            let mine = &self.cells;
-            for (start, count, members) in claim.cover.above(mine) {
+            let Some(mine) = wants.get_mut(*member) else {
+                continue;
+            };
+            for (start, count, members) in claim.cover.above(&self.cells) {
                 let end = start.saturating_add(u64::from(count)).min(self.cells.len());
                 for i in start..end {
                     let window = self.cfg.first_window.saturating_add(i);
                     let extra = members & self.needed_mask(window);
                     if extra != 0 {
-                        *wants.entry(window).or_insert(0) |= extra;
+                        *mine.entry(window).or_insert(0) |= extra;
                     }
                 }
             }
@@ -47,20 +49,20 @@ impl<E: Engine> Machine<E> {
     /// The same for every member's claims together.
     pub(super) fn cover_wants(&self) -> BTreeMap<u64, u64> {
         let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
-        for claimant in 0..self.cfg.members {
-            for (window, members) in self.cover_wants_of(claimant) {
-                *wants.entry(window).or_insert(0) |= members;
-            }
+        for (window, members) in self.cover_wants_by().into_iter().flatten() {
+            *wants.entry(window).or_insert(0) |= members;
         }
         wants
     }
 
-    /// The same, for the windows older than memory holds, as the members whose claims want them.
+    /// The members whose claims want windows older than memory holds, one bit each.
     pub(super) fn deep_askers(&self) -> u64 {
         let floor = self.normal_horizon();
-        (0..self.cfg.members)
-            .filter(|c| self.cover_wants_of(*c).keys().any(|w| *w < floor))
-            .fold(0, |mask, c| mask | 1 << c)
+        self.cover_wants_by()
+            .iter()
+            .enumerate()
+            .filter(|(_, wants)| wants.keys().any(|w| *w < floor))
+            .fold(0, |mask, (member, _)| mask | 1 << member)
     }
 
     /// Reads the log when it is wanted and drops it again when its time is up.

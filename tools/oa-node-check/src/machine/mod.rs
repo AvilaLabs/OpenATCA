@@ -2372,8 +2372,9 @@ impl<E: Engine> Machine<E> {
     /// Members whose claim could still join a group: those the node's own window counts, whose
     /// claim has not come, or came for a smaller or different set than its own (it may grow into
     /// this group), and the node itself when its own claim is not in the group. A member that is
-    /// ahead (its set is the larger) cannot join, and a member left out of the node's window that
-    /// has been silent for `SILENT_TICKS` is taken to be gone.
+    /// ahead (its set is the larger) cannot join, a member that is void for the window cannot
+    /// either, and a member left out of the node's window that has been silent for
+    /// `SILENT_TICKS` is taken to be gone.
     fn unknown_for(
         &self,
         lane: LaneKind,
@@ -2397,12 +2398,18 @@ impl<E: Engine> Machine<E> {
                 .claim_sent
                 .get(&(lane, window))
                 .is_some_and(|sent| self.ticks.saturating_sub(*sent) >= WITHHOLD_TICKS);
+        // A member that is void for the window is not waited for: its checkpoint is of a set that
+        // has it in, and it stays so for as long as it holds it there.
+        let void = self.void_mask(window) | self.have(window).void;
         (0..self.cfg.members)
             .filter(|m| self.needs(*m, window))
             .filter(|m| !group.iter().any(|(g, _)| g == m))
             .filter(|m| {
                 if *m == self.cfg.id {
                     return true;
+                }
+                if void >> *m & 1 == 1 {
+                    return false;
                 }
                 if in_window >> *m & 1 == 0 && self.silent(*m) {
                     return false;
