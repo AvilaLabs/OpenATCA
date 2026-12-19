@@ -351,7 +351,7 @@ pub(crate) fn run(
         &mut crate::entry_held::Sink::direct(),
     ) {
         Ok(Pass::Done(taken)) => Ok(taken),
-        Ok(Pass::Queued) => Err(refuse("a direct command was queued; REPORT TO TECHNICIAN")),
+        Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),
     }
 }

@@ -304,6 +304,10 @@ impl Sink<'_> {
 pub(crate) const CHANGED_WHILE_RECORDING: &str =
     "the table changed while the command was recording; enter it again";
 
+/// What a family says when the direct sink, which has nothing to queue, reports a command as
+/// queued: an internal fault.
+pub(crate) const DIRECT_QUEUED: &str = "a direct command was queued; REPORT TO TECHNICIAN";
+
 /// Why a held command is refused when a command on its subject took effect at once after it was
 /// entered: it was checked against a table that command has since changed.
 pub(crate) const LATER_ENTRY_FIRST: &str = "a later entry took effect first; enter it again";

@@ -5562,7 +5562,7 @@ technician = false
 
 [[message]]
 id = "MSG-411"
-text = "SUA UNIT {unit} {} {} (WAS {}) AUDIT {}"
+text = "SUA UNIT {unit} {} {} (WAS {}) {audit}"
 condition = "the result of a SUA entry"
 next_action = "none: not a failure"
 source = "tools/oa-regional-session/src/sua.rs"
@@ -9510,3 +9510,35 @@ changed = false
 no_action = true
 held = false
 technician = false
+
+[[message]]
+id = "MSG-715"
+text = "ACCEPTED {} (WAS {}) AUDIT {}"
+condition = "a SUA command that waited for its record has taken effect: the row that said it was waiting says what it came to"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-716"
+text = "NOT RECORDED; REPORT TO TECHNICIAN"
+condition = "a SUA command made ACTIVE took effect at once and its record could not be put on the chain"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the record is lost to a disk or an audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "SUA UNIT {unit} {} {}"
+why = "the start of the row of a SUA command that waits for its record; what it came to follows when it takes effect, and the reasons are the rows of sua.rs"

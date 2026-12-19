@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-680 texts, 619 of them failures or refusals: 185 already named a next action, 388 changed to name one (230 of them say REPORT TO TECHNICIAN), 45 need none, 1 are held (their text is not changed yet, see the why of each row).
+682 texts, 620 of them failures or refusals: 185 already named a next action, 389 changed to name one (231 of them say REPORT TO TECHNICIAN), 45 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -421,7 +421,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-408 | `the position must be unit 1 or 2` | the position of a SUA entry is not 1 or 2 | the text gives the units | `tools/oa-regional-session/src/sua.rs` |
 | MSG-409 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | a SUA refusal could not be recorded on the audit chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
 | MSG-410 | ` NO OUTLINE {} PROBED {}` | the end of a SUA result line | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
-| MSG-411 | `SUA UNIT {unit} {} {} (WAS {}) AUDIT {}` | the result of a SUA entry | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
+| MSG-411 | `SUA UNIT {unit} {} {} (WAS {}) {audit}` | the result of a SUA entry | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
 | MSG-412 | `SUA file line {n}: {} is not ACTIVE, INACTIVE or UNKNOWN` | a SUA file line has another status word | the text gives the words | `tools/oa-regional-session/src/sua.rs` |
 | MSG-413 | `SUA file line {} is not UTF-8; correct the file and start again` | a SUA file line is not UTF-8 text | correct the file and start again | `tools/oa-regional-session/src/sua.rs` |
 | MSG-414 | `SUA file names {}, which the airspace model lacks; remove the area from the file` | the SUA file names an area the model has not | remove the area from the file | `tools/oa-regional-session/src/sua.rs` |
@@ -689,3 +689,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-712 | `the disk did not answer; the entry was not recorded; REPORT TO TECHNICIAN` | the writer of the audit chain gave up, or the log stopped, before the entry was recorded; the entry is refused and changes nothing | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_pump.rs` |
 | MSG-713 | `the entry was not recorded in time; REPORT TO TECHNICIAN` | the record of an entry was not on the chain within five seconds of its admission; the entry is refused and changes nothing | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_pump.rs` |
 | MSG-714 | `the session restarted before the entry was recorded` | the engine restarted while an entry waited for its record; the entry is refused at the restart and changes nothing | none: the entry changed nothing and may be entered again | `tools/oa-regional-session/src/entry_pump.rs` |
+| MSG-715 | `ACCEPTED {} (WAS {}) AUDIT {}` | a SUA command that waited for its record has taken effect: the row that said it was waiting says what it came to | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
+| MSG-716 | `NOT RECORDED; REPORT TO TECHNICIAN` | a SUA command made ACTIVE took effect at once and its record could not be put on the chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
