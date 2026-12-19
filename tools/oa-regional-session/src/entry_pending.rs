@@ -254,6 +254,9 @@ pub struct Queued {
 }
 
 /// The details text of a row: in the row's own storage, or in a box when it is longer.
+// The inline form is the common one and lives in the table's fixed storage; boxing it would put an
+// allocation on every row, and the table is allocated once at the start.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq)]
 enum Details {
     Inline {

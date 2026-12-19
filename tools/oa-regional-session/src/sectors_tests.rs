@@ -773,7 +773,7 @@ fn a_move_is_checked_and_queued_at_pass_one_and_takes_effect_only_at_pass_two() 
     let done =
         crate::sectors::run_with(&mut live, None, &facts, &mut a, &command, &mut sink).unwrap();
     let Pass::Done(receipt) = done else {
-        panic!("pass 2 takes effect");
+        unreachable!("pass 2 takes effect");
     };
     assert_eq!((receipt.version, receipt.audit_sequence), (2, 4));
 }
