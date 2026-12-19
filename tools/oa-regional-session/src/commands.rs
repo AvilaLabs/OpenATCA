@@ -1425,7 +1425,7 @@ pub const RECORDING_RESULT: &str = crate::input_log_file::RECORDING_MARK;
 
 pub use crate::entry_pending::{
     Body, DispatchBody, EndKey, EndState, EntryState, Flushed, Held, HeldCommand, HeldTable,
-    PendingEntries, PendingEntry, ENTRY_RECORD_LIMIT_NS, MAX_OUTBOX, MAX_PENDING_ENTRIES,
+    PendingEntries, PendingEntry, Subject, ENTRY_RECORD_LIMIT_NS, MAX_OUTBOX, MAX_PENDING_ENTRIES,
 };
 use crate::entry_pending::{
     Queued, EARLIER_RECORDING, NOT_RECORDED, OUTBOX_FULL, TOO_MANY_RECORDING,

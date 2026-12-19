@@ -1643,7 +1643,18 @@ pub(crate) fn run(
                 // A command that brings a warning back is never refused for the disk: the row
                 // is counted lost and the receipt says so.
                 Append::Failed(_) if sink.never_refused() => AUDIT_NOT_RECORDED,
-                Append::Failed(reason) if sink.is_second() => return Err(refuse(reason.0)),
+                // The record on the chain says accepted and the command did not take effect: its
+                // refusal is queued behind it.
+                Append::Failed(reason) if sink.is_second() => {
+                    let reason = reason.0;
+                    let refused = audit_event(cmd.principal, role, &planned, cmd, Err(&reason))
+                        .map_err(refuse)?;
+                    let audited = matches!(
+                        sink.append(audit, refused, Record::Refusal),
+                        Append::Recorded { .. } | Append::Queued
+                    );
+                    return Err(AlertControlRefusal { reason, audited });
+                }
                 Append::Failed(error) => {
                     return Err(refuse(format!(
                         "alert control audit append: {error:?}; REPORT TO TECHNICIAN"
@@ -2469,6 +2480,66 @@ mod tests {
             let id = pair_suppressions(&table)[0].id;
             let lost = end_pairs_without_alert(&mut table, &[other], |_| true, 3 * S);
             assert_eq!(lost, [(id, EndReason::AlertClosed)]);
+        }
+    }
+
+    // Derivation: the largest record the family writes is a command with the most text: an area
+    // inhibit of 32 vertices (the library's most) at the widest coordinates, a group of 64
+    // addresses (its most), a principal of 20 digits, the longest reason and a claimed role, and as a
+    // refusal the longest refusal text. A row of the outbox holds every one of them, so a command
+    // that is accepted today is not refused for its length once records are queued.
+    // REQ: OA-REG-116
+    #[test]
+    fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+        let vertices: Vec<Vertex> = (0..32)
+            .map(|i| (-899_999_999 + i, -1_799_999_999 + i))
+            .collect();
+        let requests = [
+            AlertControlRequest::AreaInhibit {
+                vertices,
+                alt_low_ft: -2000,
+                alt_high_ft: 60_000,
+                duration_ns: i64::MAX,
+            },
+            AlertControlRequest::GroupSuppress {
+                members: (0..64).map(|i| 0x00FF_FFFF - i).collect(),
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: i64::MAX,
+            },
+        ];
+        for request in requests {
+            let cmd = AlertControlCommand {
+                principal: u64::MAX,
+                time_ns: u64::MAX >> 1,
+                reason: "R".repeat(200),
+                role: Some(oa_audit_core::Role::Configure),
+                request,
+            };
+            let planned = plan(&cmd, &[], i64::MAX);
+            let applied = Applied {
+                id: u32::MAX,
+                removed: false,
+                start_ns: i64::MAX,
+                end_ns: i64::MAX,
+            };
+            let refusal = "x".repeat(400);
+            for outcome in [Ok(&applied), Err(refusal.as_str())] {
+                let event = audit_event(
+                    cmd.principal,
+                    oa_audit_core::Role::Configure,
+                    &planned,
+                    &cmd,
+                    outcome,
+                )
+                .unwrap();
+                let row = crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None);
+                assert!(
+                    row.is_ok(),
+                    "{} bytes against {}",
+                    event.details_len,
+                    crate::entry_pending::ROW_DETAILS_MAX
+                );
+            }
         }
     }
 }

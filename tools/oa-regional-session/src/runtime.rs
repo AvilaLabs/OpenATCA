@@ -2894,13 +2894,20 @@ pub fn regional_ca_control_deferred(
         );
         let mut sink =
             crate::entry_held::Sink::new(pending, crate::entry_held::Mode::Taken { notice });
-        return match surveillance::surveillance_alert_control_with(
+        let taken = surveillance::surveillance_alert_control_with(
             &mut runtime.surveillance,
             audit,
             command,
             &mut sink,
-        ) {
-            Ok(Ran::Done(receipt)) => CaTaken::Done(Ok(receipt)),
+        );
+        return match taken {
+            Ok(Ran::Done(receipt)) => {
+                // It took effect: a command entered before it that still waits was checked
+                // against a table it has changed, and is refused.
+                let subject = commands::HeldCommand::Alert(command.clone()).subject();
+                supersede_held(runtime, subject);
+                CaTaken::Done(Ok(receipt))
+            }
             Ok(Ran::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
             Err(refusal) => CaTaken::Done(Err(refusal)),
         };
@@ -7000,6 +7007,32 @@ fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
             }
         }
     }
+}
+
+/// A command took effect at once: every held command entered before it on its subject, planned or
+/// not, is refused here, inside the same logged input, and the one held behind them is checked now.
+fn supersede_held(runtime: &mut RegionalRuntime, subject: commands::Subject) {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return;
+    };
+    for ticket in pending.held_on(subject) {
+        let Some(entry) = pending.remove_entry(ticket) else {
+            continue;
+        };
+        if let commands::Body::Held(held) = entry.body {
+            let text = crate::entry_held::refuse_held(
+                audit,
+                pending,
+                &held,
+                crate::entry_held::LATER_ENTRY_FIRST,
+            );
+            pending.note_display(ticket, text);
+        }
+    }
+    plan_held_next(runtime, subject.table);
 }
 
 /// What entries and notices came to that the input that resolved them did not say: a record lost

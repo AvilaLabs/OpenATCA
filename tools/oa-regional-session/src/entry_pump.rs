@@ -328,12 +328,22 @@ impl<W: Write> SessionLog<W> {
     /// record is that row (by its sequence and its hash chain, not its content alone), and as
     /// lost when it is not, so a record that landed is "recorded, not applied".
     fn inherit(&mut self, runtime: &mut RegionalRuntime, next: u64) {
+        // A held command that was never checked is refused first: refusing the one ahead of it
+        // would check it and queue a record for it, which a restart only refuses.
         let tickets: Vec<u64> = crate::runtime::regional_pending_entries(runtime)
             .map(|pending| {
-                pending
-                    .rows
-                    .iter()
-                    .filter(|row| row.state == EntryState::Admitted)
+                let admitted = || {
+                    pending
+                        .rows
+                        .iter()
+                        .filter(|row| row.state == EntryState::Admitted)
+                };
+                let unchecked = |row: &&crate::entry_pending::PendingEntry| {
+                    matches!(&row.body, crate::entry_pending::Body::Held(held) if held.plan.is_none())
+                };
+                admitted()
+                    .filter(unchecked)
+                    .chain(admitted().filter(|row| !unchecked(row)))
                     .map(|row| row.ticket)
                     .collect()
             })
@@ -465,6 +475,17 @@ impl<W: Write> SessionLog<W> {
     /// leaves the entries to be refused. The step makes no call on a file and no wait.
     pub(super) fn pump_entries(&mut self, runtime: &mut RegionalRuntime) {
         self.ensure_pump(runtime);
+        // What the input just applied resolved without a settling input: a held command refused
+        // because a command took effect after it.
+        let extra = crate::runtime::regional_take_display(runtime);
+        if let Some(pump) = self.pump.as_mut() {
+            for resolution in extra {
+                if pump.resolutions.len() >= MAX_RESOLUTIONS {
+                    pump.resolutions.remove(0);
+                }
+                pump.resolutions.push(resolution);
+            }
+        }
         let log_hung = self.writer.as_ref().is_some_and(SyncWriter::hung)
             || self
                 .drained

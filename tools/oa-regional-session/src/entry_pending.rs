@@ -37,9 +37,13 @@ pub const MAX_OUTBOX: usize = 256;
 pub const ENTRY_RECORD_LIMIT_NS: i64 = 5_000_000_000;
 
 /// The longest details text a row holds. An entry record is about 330 bytes with an ordinary
-/// result; the longest result (a console limit refusal) adds 190, so 768 holds every record with
-/// room. A longer record is refused as the chain refuses an invalid event.
-pub const ROW_DETAILS_MAX: usize = 768;
+/// result; the longest result (a console limit refusal) adds 190. The longest record of a family's own
+/// command is an area inhibit of 32 vertices (the library's most) at the widest coordinates, about
+/// 1,030 bytes with the longest reason and a refusal text. 2,048 holds every record of every
+/// family with room (each family's largest command is a test of its own). A longer record is
+/// refused as the chain refuses an invalid event. With 256 rows and 64 plans of a held command
+/// this is at most about 0.7 MiB, fixed when the table is made.
+pub const ROW_DETAILS_MAX: usize = 2048;
 
 /// Why an entry is refused while an earlier one on its flight waits for its record: two entries
 /// on one flight would each be checked against a flight the first has not yet changed.
@@ -96,10 +100,39 @@ pub enum HeldTable {
     Alerts,
 }
 
+/// What a command is about: the table and a key within it (0 for the whole table). A command that
+/// takes effect at once refuses every earlier held command on its subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Subject {
+    pub table: HeldTable,
+    pub key: u64,
+}
+
+impl Subject {
+    /// The whole of `table`.
+    pub const fn whole(table: HeldTable) -> Self {
+        Self { table, key: 0 }
+    }
+
+    /// Whether two commands on these subjects can undo one another: the same table, and the same
+    /// key or either one the whole table.
+    pub fn meets(self, other: Self) -> bool {
+        self.table == other.table && (self.key == 0 || other.key == 0 || self.key == other.key)
+    }
+}
+
 impl HeldCommand {
     pub fn table(&self) -> HeldTable {
         match self {
             Self::Alert(_) => HeldTable::Alerts,
+        }
+    }
+
+    /// What the command is about. For alert control it is the whole table: a group or an area can
+    /// cover a pair, so a removal anywhere can undo a suppression held anywhere.
+    pub fn subject(&self) -> Subject {
+        match self {
+            Self::Alert(_) => Subject::whole(HeldTable::Alerts),
         }
     }
 }
@@ -578,23 +611,45 @@ impl PendingEntries {
             self.outbox.push(row);
             return Some(abs);
         }
-        let time = row.time_ns;
+        self.count_loss(row.time_ns);
+        None
+    }
+
+    /// Counts one record that was never queued as lost, to be marked as a gap before the next row.
+    pub(crate) fn count_loss(&mut self, time_ns: u64) {
         let bind = self.next_abs();
         match self.tally.as_mut() {
             Some(tally) => {
                 tally.lost = tally.lost.saturating_add(1);
-                tally.last_ns = time;
+                tally.last_ns = time_ns;
             }
             None => {
                 self.tally = Some(DropTally {
                     bind_abs: bind,
                     lost: 1,
-                    first_ns: time,
-                    last_ns: time,
+                    first_ns: time_ns,
+                    last_ns: time_ns,
                 });
             }
         }
-        None
+    }
+
+    /// Whether an alert end record can be queued with its notice now: a row and a notice slot are
+    /// free. One that cannot is kept by its caller and tried again, and nothing is counted lost.
+    pub(crate) fn has_end_room(&self) -> bool {
+        self.has_room(1) && self.notices.len() < MAX_PENDING_ENTRIES
+    }
+
+    /// The tickets of the held commands whose subject meets `subject`, oldest first.
+    pub(crate) fn held_on(&self, subject: Subject) -> Vec<u64> {
+        self.rows
+            .iter()
+            .filter(|row| match &row.body {
+                Body::Held(held) => held.command.subject().meets(subject),
+                Body::Dispatch(_) => false,
+            })
+            .map(|row| row.ticket)
+            .collect()
     }
 
     /// The losses to mark before the row numbered `abs`, once.

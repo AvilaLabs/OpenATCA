@@ -391,11 +391,20 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   states what it does when its row is queued. A command that hides or changes something is applied in two
   passes that run the family's own code: pass 1, at its logged input, checks it on a trial copy and queues its
   record; pass 2, at the logged input after the record is on the chain, runs the same code with the sequence the
-  chain gave and takes effect only if it builds the record that was admitted (otherwise the chain says
-  "requested" and the command is refused). Two commands on one table are taken one at a time, because pass 1
+  chain gave and takes effect only if it builds the record that was admitted (otherwise the command is
+  refused). The rule for the chain: every record that says "result accepted" and whose command did not
+  take effect (the time ran out, the session restarted, a later command took effect first, the table
+  changed) is followed by a refusal record of that command; the accepted record stays as it was written. Two commands on one table are taken one at a time, because pass 1
   works on a copy: the second is held as entered, unchecked, with no row, and is checked and queued inside the
   input that applies or refuses the first, so a replay does the same; its time limit counts from its own
-  admission. A command that brings a warning back never waits and is never refused for the disk: the three end
+  admission. A command that takes effect at once refuses every earlier command on its subject that is still held,
+  planned or not, inside its own logged input ("A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN"): one held
+  behind it was checked against a table it has since changed and could undo it (for alert control the subject
+  is the whole table, since a group or an area can cover a pair). A restart refuses the held commands that were
+  never checked first, so it queues no record for a command it only refuses. A record is at most 2,048 bytes
+  of details (the largest record of a family's command is an area inhibit of 32 vertices, about 1,030 bytes);
+  an end record that finds no room is kept and tried at the next frame and counts nothing lost.
+  A command that brings a warning back never waits and is never refused for the disk: the three end
   records (a terrain aircraft inhibit, an emergency acknowledgment and a pair suppression that ended) and a
   controller's removal of a suppression, inhibit or acknowledgment take effect at their own logged input and
   their rows go to the outbox. A row lost at the flush is counted in the gap marker, and says so to the

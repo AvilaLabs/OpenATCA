@@ -3096,3 +3096,183 @@ fn an_end_record_is_queued_by_the_frame_and_one_lost_at_the_flush_is_counted_on_
     step(&mut f.runtime, 10);
     assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 1);
 }
+
+// ---- fixes to the pattern ----
+
+/// The number after `word` in the strip text of the alert controls.
+fn strip_count(f: &Fixture, word: &str) -> usize {
+    strip_texts(&f.runtime)
+        .iter()
+        .map(|text| {
+            text.split_whitespace()
+                .skip_while(|w| *w != word)
+                .nth(1)
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+const LATER_FIRST: &str = "REFUSED: A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN";
+
+// Derivation: a controller turns a warning back on with a removal, which takes effect at once. An
+// earlier command that was held, planned or not, was checked against a table that still had the
+// suppression; had it taken effect after the removal it would turn the warning off again, which the
+// controller did not enter after the removal. So a command that takes effect at once refuses every
+// earlier held command on its subject (for alert control, the whole table: a group or an area can
+// cover the pair), inside its own logged input, and the record of one that had its record queued is
+// followed by its refusal. The pair stays free and nothing waits.
+// REQ: OA-REG-116, OA-CA-060
+#[test]
+fn a_removal_refuses_every_earlier_held_command_planned_or_not_and_the_warning_stays_on() {
+    let mut f = deferred();
+    let first = admit(&mut f, pair_request(0, 60));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, first).unwrap();
+    step(&mut f.runtime, 6);
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 1);
+    // One planned (its record queued) and one held unchecked behind it.
+    let planned = admit_at(&mut f, 6, area_request(60));
+    let unplanned = admit_at(&mut f, 6, pair_request(0, 30));
+    assert_eq!(queued(&f), (2, 1));
+    let removal = command(
+        51,
+        6,
+        AlertControlRequest::Remove {
+            kind: AlertControlKind::Pair,
+            id: 1,
+        },
+    );
+    let receipt = took(crate::runtime::regional_ca_control_deferred(
+        &mut f.runtime,
+        &removal,
+    ));
+    assert!(receipt.removed);
+    assert_eq!(queued(&f).0, 0, "no entry waits after the removal");
+    let told = crate::runtime::regional_take_display(&mut f.runtime);
+    let mut tickets: Vec<u64> = told.iter().map(|(t, _)| *t).collect();
+    tickets.sort_unstable();
+    assert_eq!(tickets, [planned, unplanned], "{told:?}");
+    assert!(told.iter().all(|(_, text)| text == LATER_FIRST), "{told:?}");
+    // Whatever the disk does now, neither takes effect.
+    let rows = queued(&f).1;
+    flush(&mut f, rows, 0);
+    step(&mut f.runtime, 7);
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 0, "the warning stays on");
+    assert_eq!(strip_count(&f, "INHIBITS"), 0);
+    // The planned one's record is on the chain, accepted, and its refusal follows it.
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    let accepted = texts
+        .iter()
+        .filter(|t| t.contains("result\taccepted"))
+        .count();
+    let refused = texts
+        .iter()
+        .filter(|t| t.contains("result\trefused"))
+        .count();
+    assert_eq!((accepted, refused), (3, 2), "{texts:#?}");
+}
+
+// Derivation: an end record that finds the outbox full is kept and tried again at the next frame, so
+// it is not a loss: nothing is counted for it, and the tally of the chain's gap marker is left
+// alone however many frames pass. Once there is room the record is queued.
+// REQ: OA-REG-116
+#[test]
+fn an_end_record_that_waits_for_room_adds_nothing_to_the_loss_tally() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, pair_request(0, 3));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut f.runtime).unwrap();
+        let event = audit_filler();
+        for _ in 0..crate::entry_pending::MAX_OUTBOX {
+            let row = crate::entry_pending::Queued::from_event(&event, None, None).unwrap();
+            assert!(pending.queue_engine(row).is_some());
+        }
+    }
+    for second in 6..=12 {
+        step(&mut f.runtime, second);
+    }
+    let pending = crate::runtime::regional_pending_entries(&f.runtime).unwrap();
+    assert_eq!(pending.tally(), None, "waiting is not losing");
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 1);
+    flush(&mut f, crate::entry_pending::MAX_OUTBOX, 0);
+    step(&mut f.runtime, 13);
+    assert_eq!(queued(&f), (0, 1), "queued once there is room");
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 0);
+}
+
+// Derivation: a suppression is entered for the alert between two aircraft; while it waits for its
+// record the alert ends and a new one opens, so the record the command builds again names another
+// alert instance. The chain has the first record, which says "result accepted", and nothing took
+// effect; the rule is that every accepted record that did not take effect is followed by a refusal
+// record, so the chain does not leave the controller's entry standing as applied.
+// REQ: OA-REG-116, OA-CA-060
+#[test]
+fn a_command_whose_alert_changed_while_it_waited_is_refused_after_its_record() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, pair_request(0, 60));
+    // The alert ends and a new one opens while the record is written.
+    for second in 6..=140 {
+        step_moved(&mut f, second, &[1]);
+    }
+    let frame = (142..=150).fold(step_moved(&mut f, 141, &[]), |_, second| {
+        step_moved(&mut f, second, &[])
+    });
+    assert!(has_pair(&frame, 0), "the alert is open again");
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    // The table's own check refuses the old command against the new alert before the record
+    // is compared; either way the chain says accepted and a refusal follows.
+    assert!(text.starts_with("REFUSED"), "{text}");
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 0);
+    let rows = queued(&f).1;
+    flush(&mut f, rows, 0);
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
+}
+
+// Derivation: the second pass builds the record again and takes effect only if it is the record
+// that was admitted. Here the admitted record is changed after the first pass (as a table that
+// changed under the command would change it, in a way the table's own checks accept): the command is
+// refused with the text of the changed table, nothing takes effect, and the refusal is queued
+// behind the accepted record, so the chain does not stand as applied.
+// REQ: OA-REG-116
+#[test]
+fn a_record_that_is_not_the_one_admitted_is_followed_by_its_refusal() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, area_request(60));
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut f.runtime).unwrap();
+        let entry = pending
+            .rows
+            .iter_mut()
+            .find(|e| e.ticket == ticket)
+            .unwrap();
+        let crate::commands::Body::Held(held) = &mut entry.body else {
+            panic!("a held command");
+        };
+        let mut event = *held.plan.as_ref().unwrap().event();
+        event.time_ns += 1;
+        held.plan =
+            Some(crate::entry_pending::Queued::from_event(&event, Some(ticket), None).unwrap());
+    }
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    assert_eq!(
+        text,
+        "REFUSED: THE TABLE CHANGED WHILE THE COMMAND WAS RECORDING; ENTER IT AGAIN"
+    );
+    step(&mut f.runtime, 6);
+    assert_eq!(strip_count(&f, "INHIBITS"), 0);
+    let rows = queued(&f).1;
+    assert_eq!(rows, 1, "its refusal is queued");
+    flush(&mut f, rows, 0);
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
+}

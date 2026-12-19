@@ -10,13 +10,24 @@
 //! 2. At the logged input after its record is on the chain, the same code runs again with the
 //!    sequence the chain gave ([`Append::Recorded`]), against the table as it is by then, and
 //!    builds the record again. If it builds a different record from the one admitted, the table
-//!    changed while the command waited and the command is refused: the chain says "requested".
+//!    changed while the command waited and the command is refused, with its refusal queued behind the
+//!    record (which says "result accepted" and stays as it was written).
 //!
 //! Pass 1 works on a copy, so a second command on the same table would be checked against a table
 //! the first has not changed. A second command is therefore held as it was entered, unchecked and
 //! with no record queued, behind the first, and is checked and queued inside the logged input
 //! that applies or refuses the one before it, so a replay does the same. Its time limit counts
 //! from its own admission.
+//!
+//! A command that takes effect at once refuses every command entered before it on its subject
+//! that is still held, planned or not, in its own logged input ([`LATER_ENTRY_FIRST`]): one held
+//! behind it was checked against a table it has since changed, and taking effect after it could
+//! undo it.
+//!
+//! The rule for the chain: every record that says "result accepted" and whose command did not take
+//! effect is followed by a refusal record of that command. A record that lands after its command
+//! was refused (the time ran out, the session restarted, a later command took effect first, the table
+//! changed) stays on the chain as it was written and the refusal is written behind it.
 //!
 //! A command that brings a warning back never waits and is never refused because of the disk: it
 //! takes effect at its own logged input and its record goes to the outbox with no ticket. If that
@@ -197,8 +208,18 @@ impl<'a> Sink<'a> {
             },
             (Mode::Taken { notice }, Record::Command) => match built(None) {
                 Ok(row) => fact(pending, row, Some((notice.as_str(), false))),
-                Err(error) => Append::Failed(error.into()),
+                // The command takes effect and is not retried, so a record that cannot be built
+                // is a loss like one the outbox cannot hold: counted for the gap marker.
+                Err(error) => {
+                    pending.count_loss(event.time_ns);
+                    Append::Failed(error.into())
+                }
             },
+            // An end record is kept by its caller and tried again at the next frame: with no room
+            // nothing is queued and nothing is counted, so a wait is not a loss.
+            (Mode::End, Record::End) if !pending.has_end_room() => {
+                Append::Failed(crate::entry_pending::OUTBOX_FULL.into())
+            }
             (Mode::End, Record::End) => match built(None) {
                 Ok(row) => fact(pending, row, Some(("", true))),
                 Err(error) => Append::Failed(error.into()),
@@ -219,6 +240,10 @@ impl<'a> Sink<'a> {
 /// that the command no longer does what the record says.
 pub(crate) const CHANGED_WHILE_RECORDING: &str =
     "the table changed while the command was recording; enter it again";
+
+/// Why a held command is refused when a command on its subject took effect at once after it was
+/// entered: it was checked against a table that command has since changed.
+pub(crate) const LATER_ENTRY_FIRST: &str = "a later entry took effect first; enter it again";
 
 /// What the controller is told of a command that took effect and whose record was lost.
 pub(crate) const NOT_RECORDED_TAKEN: &str = "NOT RECORDED; REPORT TO TECHNICIAN";
@@ -338,5 +363,27 @@ mod tests {
         );
         assert_eq!(pending.outbox_len(), 2);
         assert_eq!(pending.rows_from(1).next().unwrap().1.ticket, None);
+    }
+
+    // Derivation: a command that takes effect at once and whose row cannot be built (its record does
+    // not fit a row) is not recorded, and the loss is counted for the gap marker like any other
+    // record the outbox cannot take.
+    // REQ: OA-REG-116
+    #[test]
+    fn a_taken_command_whose_row_cannot_be_built_is_counted_lost() {
+        let mut pending = PendingEntries::new();
+        let mut audit = audit();
+        let long = vec![b'x'; crate::entry_pending::ROW_DETAILS_MAX + 1];
+        let mut sink = Sink::new(
+            &mut pending,
+            Mode::Taken {
+                notice: "NOT RECORDED".into(),
+            },
+        );
+        assert!(matches!(
+            sink.append(&mut audit, event(&long), Record::Command),
+            Append::Failed(_)
+        ));
+        assert!(pending.tally().is_some(), "the loss is counted");
     }
 }

@@ -1419,3 +1419,171 @@ fn a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warnin
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// What a live session left, replayed: its evidence line for line and its chain byte for byte.
+fn assert_replays_exactly(live: Live, name: &str) {
+    let live_chain = bytes_of(&live.dir.join("entry-audit.log"));
+    let log_path = live.dir.join("run.log");
+    let (summary, dir) = live.finish();
+    assert_eq!(summary.stop, None);
+    let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&log_path)))
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1.to_owned())
+        .collect();
+    let replay_dir = scratch(name);
+    let mut side = InputSide::in_dir(&replay_dir);
+    side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+    let replayed =
+        replay_log_with(&mut runtime_with(true), &mut side, &bytes_of(&log_path)).expect("replay");
+    let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+    assert_eq!(replayed, evidence, "evidence, record for record");
+    assert_eq!(
+        bytes_of(&replay_dir.join("entry-audit.log")),
+        live_chain,
+        "the chain, byte for byte"
+    );
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: a removal takes effect at once and refuses every command entered before it that is
+// still held, one with its record queued and one held unchecked, in its own logged input: neither
+// takes effect after the controller turned the warning back on, whatever the disk does. The
+// session's log replays to the same evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn a_removal_that_refuses_earlier_held_commands_replays_to_the_same_evidence_and_chain() {
+    let mut live = Live::start_alerts("alert-later", None, None, &[]);
+    live.alert(area(60));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 1);
+    live.alert(area(45));
+    live.alert(area(30));
+    let removed = live.alert(remove_area(1));
+    assert!(matches!(
+        removed.outcome,
+        crate::input_log::Outcome::AlertControl(_)
+    ));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 0, "the warning is back on");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 0, "and stays on");
+    let told: Vec<String> = live
+        .log
+        .take_resolutions()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        told.iter()
+            .filter(|t| t.as_str() == "REFUSED: A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN")
+            .count(),
+        2,
+        "{told:?}"
+    );
+    assert_replays_exactly(live, "alert-later-again");
+}
+
+/// The log of `kept` followed by the inputs of `again`, as one log.
+fn combined(kept: &[u8], again: &[u8]) -> Vec<u8> {
+    use crate::input_log::{InputLogWriter, LogReader};
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut writer = InputLogWriter::new(Vec::new(), adaptation, 100_000, 64 << 20).unwrap();
+    for bytes in [kept, again] {
+        let mut reader = LogReader::new(bytes, &adaptation).unwrap();
+        while let Some((_, input)) = reader.next_record().unwrap() {
+            writer.append(&input).unwrap();
+        }
+    }
+    writer.into_inner()
+}
+
+// Derivation: a restart finds one command with its record queued and two held unchecked behind it.
+// Each is refused; the held ones are refused first, so refusing the planned one plans nothing and
+// no record is queued for a command that is only being refused. Every row the restart queues is a
+// refusal, the console is told three times, and the log of the restart, after the log it
+// continues, replays to the same evidence. Both cases: the first record landed on the chain or did
+// not.
+// REQ: OA-REG-116
+#[test]
+fn a_restart_with_one_planned_and_two_held_commands_refuses_all_three_and_queues_no_record() {
+    let mut live = Live::start_alerts("alert-restart", None, None, &[]);
+    live.alert(area(60));
+    live.alert(area(45));
+    live.alert(area(30));
+    live.settle(Duration::from_secs(5));
+    let chain = live.dir.join("entry-audit.log");
+    let landed = bytes_of(&chain);
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let kept = prefix(&bytes, records_before_the_flush(&bytes));
+    for (name, chain_bytes) in [("landed", Some(&landed)), ("not-landed", None)] {
+        let restart_dir = scratch(&format!("alert-restart-{name}"));
+        let mut side = InputSide::in_dir(&restart_dir);
+        side.entry_audit_path = Some(restart_dir.join("entry-audit.log"));
+        let mut rt = runtime_with(true);
+        replay_log_with(&mut rt, &mut side, &kept).expect("replay of the prefix");
+        assert!(
+            regional_pending_entries(&rt).is_some_and(|p| p.len() == 3),
+            "{name}"
+        );
+        if let Some(chain_bytes) = chain_bytes {
+            std::fs::write(restart_dir.join("entry-audit.log"), chain_bytes).unwrap();
+        }
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let again_path = restart_dir.join("again.log");
+        let mut restart = FileLog::create(&again_path, adaptation).unwrap();
+        restart.side_mut().entry_audit_path = Some(restart_dir.join("entry-audit.log"));
+        let next = 4 * SECOND;
+        let applied = restart.apply(&mut rt, &batch(next, vec![position(next, 900)]));
+        assert!(applied.frame.is_some(), "{name}: {:?}", applied.evidence);
+        let pending = regional_pending_entries(&rt).unwrap();
+        assert!(pending.is_empty(), "{name}: every command is refused");
+        let rows: Vec<String> = pending
+            .rows_from(pending.flushed())
+            .map(|(_, row)| {
+                String::from_utf8_lossy(
+                    &row.event().details[..usize::from(row.event().details_len)],
+                )
+                .into_owned()
+            })
+            .collect();
+        assert_eq!(rows.len(), 3, "{name}: {rows:#?}");
+        assert!(
+            rows.iter().all(|row| row.contains("result\trefused")),
+            "{name}: no record is queued for a command that is only refused: {rows:#?}"
+        );
+        let told = restart.take_resolutions();
+        assert_eq!(told.len(), 3, "{name}: {told:?}");
+        assert!(
+            told.iter()
+                .all(|(_, text)| text.starts_with("REFUSED: THE SESSION RESTARTED")),
+            "{name}: {told:?}"
+        );
+        let _ = restart.finish();
+        // The restart's own log, after the log it continues, replays to the same evidence.
+        let all = combined(&kept, &bytes_of(&again_path));
+        let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&again_path)))
+            .unwrap()
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1.to_owned())
+            .collect();
+        let replay_dir = scratch(&format!("alert-restart-replay-{name}"));
+        let mut side = InputSide::in_dir(&replay_dir);
+        side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+        let replayed = replay_log_with(&mut runtime_with(true), &mut side, &all).expect("replay");
+        let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+        assert_eq!(
+            replayed[replayed.len() - evidence.len()..],
+            evidence[..],
+            "{name}: the restart's evidence"
+        );
+        let _ = std::fs::remove_dir_all(replay_dir);
+        let _ = std::fs::remove_dir_all(restart_dir);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
