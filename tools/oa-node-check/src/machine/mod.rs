@@ -77,6 +77,10 @@ pub const KEEP_WINDOWS: u64 = 64;
 /// that before it reads it again.
 pub const DEEP_TICKS: u64 = 60;
 pub const DEEP_COOLDOWN: u64 = 20;
+/// The longest a member that made a node read its log for nothing can be made to wait before it
+/// can cause another read: the wait doubles with each, from the 80 ticks a read costs, up to an
+/// hour.
+pub const DEEP_BACKOFF_MAX: u64 = 3_600;
 /// Windows by which two nodes may be apart without one asking the other for what it no longer
 /// holds: a question about a window this much older than its memory makes it read its log.
 pub const DEEP_MARGIN: u64 = 2;
@@ -106,6 +110,9 @@ pub const WINDOW_TICKS: u64 = WINDOW_NS as u64 / 1_000_000 / TICK_MS;
 /// largest windows then still gets all of them in one go; a longer cut-off is caught up at one
 /// summary of the largest size per window period, or faster when the windows are smaller.
 pub const BUDGET_BURST_SUMMARIES: usize = 16;
+/// Ticks a bucket takes to fill from empty, and so how long a member's budget counts as run out
+/// after the last thing of its that was not kept.
+pub const BUDGET_EPISODE_TICKS: u64 = BUDGET_BURST_SUMMARIES as u64 * WINDOW_TICKS;
 /// The bytes of a summary of `items` reports as the log holds it: a leaf is 32 bytes, the rest
 /// (window, input hash, count, member, tag, frame) 80.
 pub const fn summary_bytes_of(items: usize) -> usize {
@@ -436,6 +443,8 @@ struct Own {
     /// The node's own work this time differs from what it published before the restart: it is
     /// not a claim the node makes and is left out of the comparisons.
     diverged: bool,
+    /// The node's tag on this version, made once when it is first wanted and kept with the mark.
+    tag: Option<Tag>,
 }
 
 /// What waits for a sync before it is sent.
@@ -467,8 +476,8 @@ pub struct Machine<E: Engine> {
     unsynced: Vec<Pending>,
     awaiting: BTreeMap<u64, Vec<Pending>>,
     own: BTreeMap<(LaneKind, u64), Own>,
-    /// The latest mark of each checkpoint: its rank and the hash of the body.
-    marked: BTreeMap<(LaneKind, u64), (u64, Hash)>,
+    /// The latest mark of each checkpoint: its rank, the hash of the body and the node's tag.
+    marked: BTreeMap<(LaneKind, u64), (u64, Hash, Tag)>,
     /// What each member gave directly (the claim with the largest cover), and every distinct claim
     /// about a member's checkpoint (given directly or passed on).
     direct: BTreeMap<(usize, LaneKind, u64), Claim>,
@@ -501,6 +510,9 @@ pub struct Machine<E: Engine> {
     /// Adopted windows that may lack a member's summary the node now holds.
     stale: BTreeSet<u64>,
     last_revise_tick: u64,
+    /// The tick before which the node does not go back again: the windows the last revision
+    /// replayed, over [`Engine::REPLAY_WINDOWS_PER_TICK`], after it.
+    replay_ready: u64,
     last_idle_tick: u64,
     last_absent: u64,
     revisions: u64,
@@ -515,8 +527,17 @@ pub struct Machine<E: Engine> {
     deep_reading: bool,
     /// The peers whose messages about windows older than memory ask for the log.
     deep_wanted_by: BTreeSet<usize>,
-    /// The members the read now going on is for, one bit each.
+    /// The members the read now going on is for, one bit each: those whose checkpoints want
+    /// windows older than memory, and those whose messages asked about them.
     deep_blame: u64,
+    deep_blame_cover: u64,
+    /// Things kept for windows older than memory since the node began to read its log, and the
+    /// count when this read began.
+    deep_gain: u64,
+    deep_gain_at_read: u64,
+    /// For each member whose checkpoints or questions made the node read its log for nothing:
+    /// how long it has to wait before it can cause another, and the tick it can.
+    deep_backoff: BTreeMap<usize, (u64, u64)>,
     deep_ready: u64,
     deep_sessions: u64,
     auth: Arc<dyn Auth>,
@@ -528,13 +549,23 @@ pub struct Machine<E: Engine> {
     /// Larger checkpoints of a member that were held in memory and not logged (nor passed on)
     /// because its bucket was empty.
     throttled: u64,
+    /// Bytes of summaries, and of proofs against it, each member may still make the node keep:
+    /// buckets that [`summary_budget`] sizes and fills each tick.
+    summary_budget: Vec<usize>,
+    proof_budget: Vec<usize>,
+    /// The members whose budget has run out, each with the tick of the last thing refused: an
+    /// episode lasts while something is refused within the time a bucket takes to fill, and is
+    /// said once.
+    budget_out: BTreeMap<usize, u64>,
+    /// Summaries and proofs not kept because their member's budget was empty.
+    throttled_summaries: u64,
     /// What the node dropped without keeping: not signed by the member it is of, and out of the
     /// bounds a peer may make it hold.
     refused_unsigned: u64,
     refused_bounds: u64,
     /// Windows whose summaries the node still has to ask for, because claims show equal covers
-    /// and different inputs.
-    /// and the tick each was first seen, for [`MISMATCH_TICKS`].
+    /// and different inputs (some member signed two summaries), each with the tick it was first
+    /// seen, for [`MISMATCH_TICKS`].
     mismatched: BTreeMap<u64, u64>,
 }
 
@@ -595,6 +626,7 @@ impl<E: Engine> Machine<E> {
             frozen_at: BTreeMap::new(),
             stale: BTreeSet::new(),
             last_revise_tick: u64::MAX,
+            replay_ready: 0,
             last_idle_tick: 0,
             last_absent: 0,
             revisions: 0,
@@ -605,12 +637,20 @@ impl<E: Engine> Machine<E> {
             deep_reading: false,
             deep_wanted_by: BTreeSet::new(),
             deep_blame: 0,
+            deep_blame_cover: 0,
+            deep_gain: 0,
+            deep_gain_at_read: 0,
+            deep_backoff: BTreeMap::new(),
             deep_ready: 0,
             deep_sessions: 0,
             auth,
             claim_sent: BTreeMap::new(),
             claim_budget: vec![CLAIM_BUCKET_BYTES; members],
             throttled: 0,
+            summary_budget: vec![summary_budget(E::LARGEST_HONEST_ITEMS).0; members],
+            proof_budget: vec![summary_budget(E::LARGEST_HONEST_ITEMS).0; members],
+            budget_out: BTreeMap::new(),
+            throttled_summaries: 0,
             refused_unsigned: 0,
             refused_bounds: 0,
             mismatched: BTreeMap::new(),
@@ -667,6 +707,11 @@ impl<E: Engine> Machine<E> {
     /// Larger checkpoints of a member that were not logged because its bucket was empty.
     pub fn throttled(&self) -> u64 {
         self.throttled
+    }
+
+    /// Summaries and proofs not kept because the budget of their member was empty.
+    pub fn throttled_summaries(&self) -> u64 {
+        self.throttled_summaries
     }
 
     /// Messages dropped because they were outside the bounds a peer may make a node hold.
@@ -876,10 +921,11 @@ impl<E: Engine> Machine<E> {
                 let lane = LaneKind::from_tag(r.u8()?)?;
                 let window = r.u64()?;
                 let rank = r.u64()?;
-                Some((lane, window, rank, r.hash()?))
+                let hash = r.hash()?;
+                Some((lane, window, rank, hash, get_tag(&mut r)?))
             })();
-            if let Some((lane, window, rank, hash)) = entry {
-                self.marked.insert((lane, window), (rank, hash));
+            if let Some((lane, window, rank, hash, tag)) = entry {
+                self.marked.insert((lane, window), (rank, hash, tag));
             }
         }
         let (log_frames, log_len, log_tail) = frames(log);
@@ -935,14 +981,17 @@ impl<E: Engine> Machine<E> {
         for key in keys {
             let own_rank = self.own.get(&key).map(|o| rank(key.0, &o.body, &o.cover));
             match (self.marked.get(&key), own_rank) {
-                (Some((marked, hash)), Some(r)) if r == *marked => {
+                (Some((marked, hash, tag)), Some(r)) if r == *marked => {
                     let same = self
                         .own
                         .get(&key)
                         .is_some_and(|o| body_hash(&o.body) == *hash);
+                    let tag = *tag;
                     if let Some(o) = self.own.get_mut(&key) {
                         o.sendable = same;
                         o.diverged = !same;
+                        // What the node signed before the restart is not signed again.
+                        o.tag = same.then_some(tag);
                     }
                 }
                 // The log is ahead of the marks (a revision that was not published): publish it.
@@ -986,10 +1035,9 @@ impl<E: Engine> Machine<E> {
                 true
             }
             Some(TAG_SUMMARY) => {
-                let Some(summary) = get_summary(&mut r) else {
+                let (Some(summary), Some(tag)) = (get_summary(&mut r), get_tag(&mut r)) else {
                     return false;
                 };
-                let tag = self.auth.sign(self.cfg.id, &summary_bytes(&summary));
                 self.summaries
                     .insert((summary.window, self.cfg.id), Signed { summary, tag });
                 true
@@ -1088,7 +1136,7 @@ impl<E: Engine> Machine<E> {
     /// Whether the disk does not reach what was published: a marked checkpoint that replay did not
     /// derive, or derived with less than was marked.
     fn damaged(&self) -> bool {
-        self.marked.iter().any(|(key, (marked, _))| {
+        self.marked.iter().any(|(key, (marked, _, _))| {
             self.own
                 .get(key)
                 .is_none_or(|own| rank(key.0, &own.body, &own.cover) < *marked)
@@ -1127,6 +1175,7 @@ impl<E: Engine> Machine<E> {
                 version,
                 sendable: false,
                 diverged: false,
+                tag: None,
             },
         );
         // During a replay the mark may already be on disk; `start` settles that after it.
@@ -1135,7 +1184,24 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// The node's tag on its checkpoint of `key`: made the first time it is wanted for the
+    /// version and kept, so that a checkpoint is signed once however often it is sent.
+    fn own_tag(&mut self, key: (LaneKind, u64)) -> Option<Tag> {
+        let own = self.own.get(&key)?;
+        if let Some(tag) = own.tag {
+            return Some(tag);
+        }
+        let tag = self.sign_claim(key.0, &own.body, &own.cover);
+        if let Some(o) = self.own.get_mut(&key) {
+            o.tag = Some(tag);
+        }
+        Some(tag)
+    }
+
     fn queue_publish(&mut self, key: (LaneKind, u64)) {
+        let Some(tag) = self.own_tag(key) else {
+            return;
+        };
         let Some(own) = self.own.get(&key) else {
             return;
         };
@@ -1145,6 +1211,7 @@ impl<E: Engine> Machine<E> {
             .u64(key.1)
             .u64(rank(key.0, &own.body, &own.cover))
             .hash(&body_hash(&own.body));
+        put_tag(&mut w, &tag);
         let payload = w.0;
         self.write(File::Marks, &payload);
         if self.cfg.bugs.has(Bug::PublishBeforeSync) {
@@ -1165,7 +1232,9 @@ impl<E: Engine> Machine<E> {
         else {
             return;
         };
-        let tag = self.sign_claim(key.0, &body, &cover);
+        let Some(tag) = self.own_tag(key) else {
+            return;
+        };
         self.claim_sent.entry(key).or_insert(self.ticks);
         for to in self.peers() {
             self.send(
@@ -1304,14 +1373,16 @@ impl<E: Engine> Machine<E> {
                 .filter(|item| E::verify(item, window))
                 .collect();
             let summary = summary_of(window, local.iter().map(E::leaf).collect());
+            // Signed once, here: the tag is kept with the summary in the log.
+            let tag = self.auth.sign(me, &summary_bytes(&summary));
             let mut w = Writer::default();
             w.u8(TAG_SUMMARY);
             put_summary(&mut w, &summary);
+            put_tag(&mut w, &tag);
             self.write(File::Log, &w.0);
             for item in local {
                 self.items.entry((window, E::leaf(&item))).or_insert(item);
             }
-            let tag = self.auth.sign(me, &summary_bytes(&summary));
             self.summaries.insert((window, me), Signed { summary, tag });
             self.frozen_at.insert(window, self.ticks);
             self.unsynced.push(Pending::Summary(window));
@@ -1690,8 +1761,7 @@ impl<E: Engine> Machine<E> {
                 .get(&(lane, window))
                 .filter(|o| o.sendable)
                 .map(|o| (o.body.clone(), o.cover.clone()));
-            if let Some((body, cover)) = mine {
-                let tag = self.sign_claim(lane, &body, &cover);
+            if let (Some((body, cover)), Some(tag)) = (mine, self.own_tag((lane, window))) {
                 self.send(
                     from,
                     Message::Checkpoint {
@@ -1768,7 +1838,11 @@ impl<E: Engine> Machine<E> {
         let mut w = Writer::default();
         w.u8(TAG_VOID);
         put_proof::<E>(&mut w, member, window, &proof);
+        if !self.charge(member, w.0.len() + store::FRAME_OVERHEAD, true) {
+            return;
+        }
         self.write(File::Log, &w.0);
+        self.note_gain(window);
         self.unsynced.push(Pending::Void(member, window));
         self.voids.insert((window, member), proof);
         self.out
@@ -1779,6 +1853,37 @@ impl<E: Engine> Machine<E> {
             self.stale_since.entry(window).or_insert(self.ticks);
         }
         self.dirty.insert((LaneKind::Compare, window));
+    }
+
+    /// Something was kept for `window`: if it is older than memory, the read of the log that
+    /// asked about such windows brought something.
+    fn note_gain(&mut self, window: u64) {
+        if window < self.normal_horizon() {
+            self.deep_gain += 1;
+        }
+    }
+
+    /// Takes `cost` bytes from a member's bucket (of summaries, or of proofs against it). If it is
+    /// not there, the member is named once, and the thing is not kept now: it is asked for again.
+    fn charge(&mut self, member: usize, cost: usize, proof: bool) -> bool {
+        let bucket = if proof {
+            &mut self.proof_budget
+        } else {
+            &mut self.summary_budget
+        };
+        match bucket.get_mut(member) {
+            Some(left) if *left >= cost => {
+                *left -= cost;
+                true
+            }
+            _ => {
+                self.throttled_summaries += 1;
+                if self.budget_out.insert(member, self.ticks).is_none() {
+                    self.out.push(Action::Publish(Notice::Budget { member }));
+                }
+                false
+            }
+        }
     }
 
     fn on_void(&mut self, from: usize, member: usize, window: u64, proof: Proof<E::Item>) {
@@ -1844,13 +1949,16 @@ impl<E: Engine> Machine<E> {
             w.u8(TAG_PEER_SUMMARY)
                 .u8(u8::try_from(member).unwrap_or(u8::MAX));
             put_signed(&mut w, &signed);
-            self.write(File::Log, &w.0);
-            self.unsynced.push(Pending::Kept);
-            self.summaries.insert((window, member), signed);
-            self.last_idle_tick = 0;
-            if window < self.next {
-                self.stale.insert(window);
-                self.stale_since.entry(window).or_insert(self.ticks);
+            if self.charge(member, w.0.len() + store::FRAME_OVERHEAD, false) {
+                self.write(File::Log, &w.0);
+                self.unsynced.push(Pending::Kept);
+                self.note_gain(window);
+                self.summaries.insert((window, member), signed);
+                self.last_idle_tick = 0;
+                if window < self.next {
+                    self.stale.insert(window);
+                    self.stale_since.entry(window).or_insert(self.ticks);
+                }
             }
         }
         if reply {
@@ -1935,6 +2043,9 @@ impl<E: Engine> Machine<E> {
             if self.cfg.bugs.has(Bug::PeerDataInLiveLane) {
                 self.engine.ingest_peer(&item);
             }
+            if !self.items.contains_key(&(window, leaf)) {
+                self.note_gain(window);
+            }
             let slot = self
                 .items
                 .entry((window, leaf))
@@ -1956,6 +2067,13 @@ impl<E: Engine> Machine<E> {
         for budget in &mut self.claim_budget {
             *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
         }
+        let (burst, refill) = summary_budget(E::LARGEST_HONEST_ITEMS);
+        for bucket in self.summary_budget.iter_mut().chain(&mut self.proof_budget) {
+            *bucket = (*bucket + refill).min(burst);
+        }
+        let now = self.ticks;
+        self.budget_out
+            .retain(|_, last| now.saturating_sub(*last) < BUDGET_EPISODE_TICKS);
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         self.deep_step();
         if self.ticks % 4 == 0 {
@@ -2101,7 +2219,9 @@ impl<E: Engine> Machine<E> {
             else {
                 continue;
             };
-            let tag = self.sign_claim(key.0, &body, &cover);
+            let Some(tag) = self.own_tag(key) else {
+                continue;
+            };
             self.send(
                 peer,
                 Message::Checkpoint {

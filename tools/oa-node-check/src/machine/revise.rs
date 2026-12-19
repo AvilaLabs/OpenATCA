@@ -4,9 +4,12 @@
 //! back to the state before the first window that changes (a snapshot held in memory), adopts
 //! the union and replays the windows after it, then publishes revised checkpoints, each with a
 //! cover strictly larger than the one it replaces. What bounds the work: a node goes back at most
-//! once a tick, at most [`super::KEEP_WINDOWS`] windows, and a summary of a member for a window
-//! changes that window once (the sets only grow), so a member that sends summaries late can cost
-//! a replay a tick and no more.
+//! [`super::KEEP_WINDOWS`] windows (all of them, after reading its log), a summary of a member
+//! for a window changes that window once (the sets only grow), and after a revision that replayed
+//! `k` windows the next waits `k` over [`super::Engine::REPLAY_WINDOWS_PER_TICK`] ticks, whatever
+//! came meanwhile going into that one. A member that sends summaries one at a time so that each
+//! makes a node go back far can then cost it that many windows a tick and no more, and no
+//! summary is lost: the node ends with the same sets, a little later.
 
 use super::*;
 
@@ -44,7 +47,9 @@ impl<E: Engine> Machine<E> {
         let Some(first) = late.first().copied() else {
             return false;
         };
-        if self.last_revise_tick == self.ticks {
+        if self.last_revise_tick == self.ticks
+            || (self.ticks < self.replay_ready && !self.cfg.bugs.has(Bug::NoReplayBudget))
+        {
             return false;
         }
         if self.ticks.saturating_sub(self.last_idle_tick) < 4 {
@@ -136,6 +141,9 @@ impl<E: Engine> Machine<E> {
             self.recheck_shadow(target.window);
         }
         self.last_revise_tick = self.ticks;
+        self.replay_ready = self
+            .ticks
+            .saturating_add(replayed.div_ceil(E::REPLAY_WINDOWS_PER_TICK.max(1)));
         self.revisions += 1;
         self.out.push(Action::Publish(Notice::Revised {
             from: first,

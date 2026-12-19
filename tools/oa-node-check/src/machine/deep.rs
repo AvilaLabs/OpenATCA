@@ -8,7 +8,12 @@
 //! [`super::DEEP_TICKS`], asks its peers for the summaries and reports the claims they published
 //! show it lacks, and goes back to the start of the comparison lane (the snapshot taken before
 //! the first window) to adopt every window again, in the same way as a revision. A node reads its
-//! log at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks.
+//! log at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks, and
+//! a member whose checkpoints or questions made it read for nothing (what they wanted is still
+//! wanted, or nothing was kept for the windows asked about) waits twice as long as it did before
+//! it can cause another read, from those 80 ticks up to [`super::DEEP_BACKOFF_MAX`]; one whose
+//! read brought what it wanted is forgiven. A member that is honest and was cut off pays nothing,
+//! because nothing is held against a member until a read it caused has come to nothing.
 //! A gap longer than the log is not bridged here: that node is rebuilt from a peer's snapshot,
 //! as a node is today.
 
@@ -63,21 +68,64 @@ impl<E: Engine> Machine<E> {
         if self.deep.is_some_and(|until| self.ticks >= until) {
             self.deep = None;
             self.deep_ready = self.ticks.saturating_add(DEEP_COOLDOWN);
+            self.settle_blame();
             self.prune();
         }
         if self.deep.is_some() || self.deep_reading || self.ticks < self.deep_ready {
             return;
         }
+        // Whoever made the node read its log for nothing waits longer each time before it can
+        // cause another read.
+        let free = |p: usize| {
+            self.deep_backoff
+                .get(&p)
+                .is_none_or(|(_, until)| self.ticks >= *until)
+        };
+        let askers = self.deep_askers();
+        let covers = (0..self.cfg.members)
+            .filter(|p| askers >> p & 1 == 1 && free(*p))
+            .fold(0u64, |mask, p| mask | 1 << p);
         let asked_by = self
             .deep_wanted_by
             .iter()
-            .fold(self.deep_askers(), |mask, p| mask | 1 << p);
+            .filter(|p| free(**p))
+            .fold(covers, |mask, p| mask | 1 << p);
+        self.deep_wanted_by.clear();
         if asked_by != 0 {
-            self.deep_wanted_by.clear();
             self.deep_blame = asked_by;
+            self.deep_blame_cover = covers;
+            self.deep_gain_at_read = self.deep_gain;
             self.deep_reading = true;
             self.out.push(Action::ReadLog);
         }
+    }
+
+    /// At the end of a read: a member whose checkpoint wanted windows older than memory and no
+    /// longer does, or whose questions came with something kept for them, is forgiven; any other
+    /// waits twice as long as it did before it can cause a read again.
+    fn settle_blame(&mut self) {
+        let gained = self.deep_gain > self.deep_gain_at_read;
+        let still = self.deep_askers();
+        for p in 0..self.cfg.members {
+            if self.deep_blame >> p & 1 == 0 {
+                continue;
+            }
+            let covered = self.deep_blame_cover >> p & 1 == 1;
+            let brought = if covered { still >> p & 1 == 0 } else { gained };
+            if brought {
+                self.deep_backoff.remove(&p);
+            } else {
+                let wait = self
+                    .deep_backoff
+                    .get(&p)
+                    .map_or(DEEP_TICKS + DEEP_COOLDOWN, |(wait, _)| wait.saturating_mul(2))
+                    .min(DEEP_BACKOFF_MAX);
+                self.deep_backoff
+                    .insert(p, (wait, self.ticks.saturating_add(wait)));
+            }
+        }
+        self.deep_blame = 0;
+        self.deep_blame_cover = 0;
     }
 
     /// Keeps what the log holds for the windows older than memory, for a while.
@@ -86,17 +134,15 @@ impl<E: Engine> Machine<E> {
             return;
         }
         self.deep_reading = false;
-        let me = self.cfg.id;
         let (log_frames, _, _) = frames(log);
         let mut sets: BTreeMap<u64, BTreeSet<Hash>> = BTreeMap::new();
         for payload in log_frames {
             let mut r = Reader::new(payload);
             match r.u8() {
                 Some(TAG_SUMMARY) => {
-                    if let Some(summary) = get_summary(&mut r) {
-                        let tag = self.auth.sign(me, &summary_bytes(&summary));
+                    if let (Some(summary), Some(tag)) = (get_summary(&mut r), get_tag(&mut r)) {
                         self.summaries
-                            .entry((summary.window, me))
+                            .entry((summary.window, self.cfg.id))
                             .or_insert(Signed { summary, tag });
                     }
                 }
@@ -154,6 +200,7 @@ impl<E: Engine> Machine<E> {
             if self.held_mask(window) & !have.present != 0
                 || self.void_mask(window) & !have.void != 0
             {
+                self.deep_gain += 1;
                 self.stale.insert(window);
                 self.stale_since.entry(window).or_insert(self.ticks);
             }

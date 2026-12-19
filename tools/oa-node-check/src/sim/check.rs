@@ -53,8 +53,9 @@ pub const CUT_OFF_LAG_MS: u64 = ABSENT_NS / 1_000_000 + 20_000;
 /// four times the largest log of seeds 0 to 799 (256,069 bytes).
 pub const LOG_CEILING: usize = 1_000_000;
 /// How long a node may go without a second read of its log for the same member after a read that
-/// brought nothing: the read's own time (60 s) and the wait (80 s) the first fruitless one costs.
-pub const REREAD_MS: u64 = 140_000;
+/// brought nothing: the read's own time (60 s) and the wait (80 s) the first fruitless one costs,
+/// less a tenth for the clocks' drift and skew.
+pub const REREAD_MS: u64 = 126_000;
 /// How long after a read of the log a revision still counts as what it brought, in virtual ms.
 pub const REREAD_FRUIT_MS: u64 = 80_000;
 /// The span in which a node's replay is counted, in virtual ms.
@@ -176,8 +177,9 @@ struct Facts {
     compute: Vec<usize>,
     corrupt: Vec<usize>,
     equivocators: Vec<usize>,
-    /// Nodes that may be accused of equivocation: those that equivocate on a checkpoint and
-    /// those that flood with different ones.
+    /// Nodes that may be accused of equivocation: those that equivocate on a checkpoint, those
+    /// that flood with different ones, and those that inflate a cover (two of its claims
+    /// that cannot both be true are the proof, when it revises its claim after it stops).
     accusable: Vec<usize>,
     /// Nodes that may be voided.
     voidable: Vec<usize>,
@@ -216,7 +218,7 @@ fn facts(plan: &Plan, record: &Record) -> Facts {
         .collect();
     let mut accusable = plan.equivocators();
     accusable.extend(plan.faults.iter().filter_map(|f| match f {
-        Fault::Flood { node, .. } => Some(*node),
+        Fault::Flood { node, .. } | Fault::InflatedCover { node, .. } => Some(*node),
         _ => None,
     }));
     Facts {
