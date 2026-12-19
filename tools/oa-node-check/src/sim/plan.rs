@@ -376,9 +376,7 @@ impl fmt::Display for Fault {
             } => {
                 write!(f, "memory bit flip n{node} at {at} ms in {target:?}")
             }
-            Self::Equivocate { node, from, to } => {
-                write!(f, "equivocate n{node} {from}..{to} ms")
-            }
+            Self::Equivocate { node, from, to } => write!(f, "equivocate n{node} {from}..{to} ms"),
             Self::Compute { node, from } => write!(f, "compute fault n{node} from {from} ms"),
             Self::Dead { node, at } => write!(f, "dead n{node} from {at} ms for the whole run"),
             Self::TwoSummaries { .. }

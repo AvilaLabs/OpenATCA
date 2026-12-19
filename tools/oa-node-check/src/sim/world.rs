@@ -457,9 +457,11 @@ impl<'a, S: Scenario> World<'a, S> {
                     .as_ref()
                     .map_or(Phase::Starting, Machine::phase),
             );
-            record.held.push(node.machine.as_ref().map_or_else(Vec::new, |m| {
-                (0..self.plan.members).map(|x| m.held_bytes(x)).collect()
-            }));
+            record
+                .held
+                .push(node.machine.as_ref().map_or_else(Vec::new, |m| {
+                    (0..self.plan.members).map(|x| m.held_bytes(x)).collect()
+                }));
             self.hash.bytes(&node.log.durable);
             self.hash.bytes(&node.marks.durable);
         }

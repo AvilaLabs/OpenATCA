@@ -11,8 +11,8 @@
 )]
 
 use oa_node_check::machine::{
-    claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase,
-    Relation, ABSENT_NS,
+    claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase, Relation,
+    ABSENT_NS,
 };
 use oa_node_check::sim::check::{
     CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS, REPLAY_SPAN_MS, REQUIRED_WINDOWS,
@@ -704,7 +704,11 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     let quiet = run_plan(&lying_plan(4, Vec::new()), Bugs::none()).unwrap();
     assert!(outcome.stats.log_bytes <= LOG_CEILING);
     let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
-    assert!(outcome.stats.held_bytes <= burst, "{}", outcome.stats.held_bytes);
+    assert!(
+        outcome.stats.held_bytes <= burst,
+        "{}",
+        outcome.stats.held_bytes
+    );
     assert!(
         outcome.stats.log_bytes * 10 <= quiet.stats.log_bytes * 11 + 20_000,
         "{} against {}",
@@ -736,7 +740,11 @@ fn a_member_that_inflates_its_cover_makes_a_node_read_its_log_twice_in_a_run_not
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     assert!(outcome.stats.log_reads >= 1, "the lie made no node read");
-    assert!(outcome.stats.log_reads <= 2, "{} reads", outcome.stats.log_reads);
+    assert!(
+        outcome.stats.log_reads <= 2,
+        "{} reads",
+        outcome.stats.log_reads
+    );
 }
 
 // REQ: OA-NOD-023
@@ -819,7 +827,9 @@ fn a_member_that_is_void_for_a_window_does_not_hold_a_naming_back_for_ever() {
     // the seed's with the faults that did not matter dropped.
     let plan = Plan::generate(510).without(&[0, 1, 3, 4, 5, 6, 8, 9, 10, 11]);
     assert_eq!(plan.faults.len(), 4);
-    assert!(plan.to_string().contains("memory bit flip n2 at 40809 ms in State"));
+    assert!(plan
+        .to_string()
+        .contains("memory bit flip n2 at 40809 ms in State"));
     assert!(plan.to_string().contains("report of another window n0"));
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);

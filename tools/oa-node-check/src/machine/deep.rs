@@ -120,7 +120,9 @@ impl<E: Engine> Machine<E> {
                 let wait = self
                     .deep_backoff
                     .get(&p)
-                    .map_or(DEEP_TICKS + DEEP_COOLDOWN, |(wait, _)| wait.saturating_mul(2))
+                    .map_or(DEEP_TICKS + DEEP_COOLDOWN, |(wait, _)| {
+                        wait.saturating_mul(2)
+                    })
                     .min(DEEP_BACKOFF_MAX);
                 self.deep_backoff
                     .insert(p, (wait, self.ticks.saturating_add(wait)));

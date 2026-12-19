@@ -133,12 +133,14 @@ impl<S: Scenario> World<'_, S> {
                         more.extend(self.fabricated_leaf(window, 5, false));
                         let second = summary_of(window, more);
                         let tag = self.auth.sign(from, &summary_bytes(&second));
-                        self.dripped.entry((to, window)).or_insert(Message::Summary {
-                            member,
-                            summary: second,
-                            tag,
-                            reply: false,
-                        });
+                        self.dripped
+                            .entry((to, window))
+                            .or_insert(Message::Summary {
+                                member,
+                                summary: second,
+                                tag,
+                                reply: false,
+                            });
                     }
                 }
                 Some(message)
@@ -270,7 +272,8 @@ impl<S: Scenario> World<'_, S> {
                 .get(to)
                 .and_then(|n| n.machine.as_ref())
                 .map_or(0, |m| m.next_window().saturating_sub(keep));
-            self.dripped.retain(|(peer, window), _| *peer != to || *window >= oldest);
+            self.dripped
+                .retain(|(peer, window), _| *peer != to || *window >= oldest);
             let next = self
                 .dripped
                 .range((to, 0)..=(to, u64::MAX))

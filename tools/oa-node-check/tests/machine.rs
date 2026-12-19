@@ -1080,7 +1080,11 @@ fn a_checkpoint_with_a_wrong_tag_or_a_cover_of_the_wrong_shape_is_dropped_and_co
 }
 
 /// A signed checkpoint of one cell from member 1, naming `present` and `void` of the members.
-fn claim_of_member_1(body: &oa_record::CheckpointBody, present: u64, void: u64) -> Message<ToyItem> {
+fn claim_of_member_1(
+    body: &oa_record::CheckpointBody,
+    present: u64,
+    void: u64,
+) -> Message<ToyItem> {
     let cover = Cover::from_runs(vec![oa_node_check::machine::Run {
         count: 1,
         cell: Cell { present, void },
@@ -1127,7 +1131,12 @@ fn a_member_that_fills_the_claim_set_with_growing_claims_is_still_accused_when_i
     body.origin = "n1".into();
     let mut accused = 0;
     for (present, void) in [(0b001, 0), (0b011, 0), (0b011, 0b100), (0b001, 0b110)] {
-        let actions = deliver(&mut m, &mut disk, 1, claim_of_member_1(&body, present, void));
+        let actions = deliver(
+            &mut m,
+            &mut disk,
+            1,
+            claim_of_member_1(&body, present, void),
+        );
         accused += equivocations(&actions);
     }
     assert_eq!((accused, m.held().2), (0, MAX_CLAIMS));
@@ -1142,7 +1151,12 @@ fn a_member_that_fills_the_claim_set_with_growing_claims_is_still_accused_when_i
 /// A summary of `count` leaves of one window that member `who` signed, as a message.
 fn summary_of_size(who: usize, window: u64, count: u64, salt: u64) -> Message<ToyItem> {
     let leaves = (0..count)
-        .map(|k| SCENARIO.fabricated(window, 16 + k + salt * 10_000, false).unwrap().leaf)
+        .map(|k| {
+            SCENARIO
+                .fabricated(window, 16 + k + salt * 10_000, false)
+                .unwrap()
+                .leaf
+        })
         .collect();
     signed_summary(who, summary_of(window, leaves))
 }
@@ -1196,7 +1210,10 @@ fn what_a_member_may_make_a_node_keep_of_summaries_is_a_bucket_that_fills_by_the
     assert!(m.holds_summary(1, first + 16));
     // The lane: one summary of its largest window (262,144 reports) a window period.
     let (lane_burst, lane_refill) = summary_budget(oa_node_check::MAX_EVENTS_PER_WINDOW);
-    assert_eq!(summary_bytes_of(oa_node_check::MAX_EVENTS_PER_WINDOW), 8_388_688);
+    assert_eq!(
+        summary_bytes_of(oa_node_check::MAX_EVENTS_PER_WINDOW),
+        8_388_688
+    );
     assert_eq!((lane_burst, lane_refill), (134_219_008, 1_677_738));
 }
 
@@ -1273,7 +1290,12 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
         tick(&mut m, &mut disk);
     }
     let claim = inflated_claim(&m);
-    let reads = |actions: &[Act]| actions.iter().filter(|a| matches!(a, Action::ReadLog)).count();
+    let reads = |actions: &[Act]| {
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::ReadLog))
+            .count()
+    };
     let asked_by = |actions: &[Act]| {
         actions.iter().find_map(|a| match a {
             Action::Publish(Notice::Deep { asked_by, .. }) => Some(*asked_by),
@@ -1293,7 +1315,12 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
             let read = m.handle(Event::LogRead {
                 log: disk.log.clone(),
             });
-            assert_eq!(asked_by(&read), Some(0b10), "read {} for member 1", at.len());
+            assert_eq!(
+                asked_by(&read),
+                Some(0b10),
+                "read {} for member 1",
+                at.len()
+            );
             ended = t + 60;
         }
         // The claim of member 1 is the same, however often it says it.
@@ -1307,7 +1334,11 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
     let gaps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(at.len() >= 4, "reads at {at:?}");
     // Reads start the session; the next comes `60 + wait` ticks after: 60 + 80, 60 + 160, 60 + 320.
-    assert_eq!(gaps.get(..3), Some(&[140u64, 220, 380][..]), "{at:?} ended {ended}");
+    assert_eq!(
+        gaps.get(..3),
+        Some(&[140u64, 220, 380][..]),
+        "{at:?} ended {ended}"
+    );
 }
 
 // REQ: OA-NOD-025
@@ -1344,7 +1375,10 @@ fn a_member_that_has_caused_a_read_for_nothing_does_not_hold_back_a_read_another
     assert!(first_read.is_some());
     // Member 1's wait runs until tick 60 + 80 after its read; member 2's claim comes inside it.
     let mut claim = inflated_claim(&m);
-    if let Message::Checkpoint { body, cover, tag, .. } = &mut claim {
+    if let Message::Checkpoint {
+        body, cover, tag, ..
+    } = &mut claim
+    {
         body.origin = "n2".into();
         *tag = authority().sign(2, &claim_bytes(LaneKind::Compare, body, cover));
     }
@@ -1422,7 +1456,7 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
         };
         let mut seen: Vec<(u64, u64)> = Vec::new();
         let mut now = 0u64;
-        let mut note = |actions: &[Act], now: u64, seen: &mut Vec<(u64, u64)>| {
+        let note = |actions: &[Act], now: u64, seen: &mut Vec<(u64, u64)>| {
             seen.extend(revisions(actions).into_iter().map(|k| (now, k)));
         };
         let got = give(&mut m, &mut disk, first);
@@ -1539,7 +1573,10 @@ fn a_node_signs_each_summary_and_each_checkpoint_once_and_a_restart_signs_nothin
             tag: [0; 8],
             reply: true,
         };
-        m.handle(Event::Message { from: 1, message: ask });
+        m.handle(Event::Message {
+            from: 1,
+            message: ask,
+        });
     }
     assert_eq!(count(), signed, "sending again signs nothing");
     // Restart.

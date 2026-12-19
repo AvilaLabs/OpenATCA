@@ -1677,11 +1677,13 @@ impl<E: Engine> Machine<E> {
         if held.contains(claim) {
             return;
         }
-        let proof = held.iter().position(|e| match claim.cover.relation(&e.cover) {
-            Relation::Equal => e.body != claim.body,
-            Relation::Cross => true,
-            Relation::Under | Relation::Over => false,
-        });
+        let proof = held
+            .iter()
+            .position(|e| match claim.cover.relation(&e.cover) {
+                Relation::Equal => e.body != claim.body,
+                Relation::Cross => true,
+                Relation::Under | Relation::Over => false,
+            });
         let limit = if known { 2 } else { MAX_CLAIMS };
         if held.len() >= limit {
             // A full set still takes a claim that contradicts one of its own: the accusation is
