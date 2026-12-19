@@ -750,6 +750,32 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     );
 }
 
+// REQ: OA-NOD-028
+#[test]
+fn a_member_that_floods_valid_summaries_does_not_keep_honest_nodes_apart() {
+    // Derivation: member 4 of five signs, for each window in the bounds, one valid summary of
+    // 500 to 900 reports it serves when asked (in half the windows a second one report longer,
+    // for the peers of odd number), eight windows a second to the peers in a different order
+    // for each window, from 5 s to the end of the run; member 0 computes wrong. The three
+    // healthy nodes each hold what the budget lets them keep of member 4, and which windows
+    // those are depends on what reached each of them first. Check (m) requires that, for each
+    // window ready 5 s after the flood began, the three hold the same member set and the same
+    // checkpoint within `FLOOD_LAG_MS` of its being ready, and name member 0.
+    let plan = lying_plan(
+        5,
+        vec![
+            Fault::Compute { node: 0, from: 0 },
+            Fault::Flood {
+                node: 4,
+                from: 5_000,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
 // REQ: OA-NOD-025
 #[test]
 fn a_member_that_inflates_its_cover_makes_a_node_read_its_log_twice_in_a_run_not_three_times() {

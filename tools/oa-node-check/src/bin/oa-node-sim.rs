@@ -45,7 +45,7 @@ fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='l' {
+    for check in 'a'..='m' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -71,7 +71,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         (Vec::new(), 0, 0, 0, 0, 0u64);
     let (mut lag, mut cut_off, mut revisions, mut deep) = (0u64, 0u64, 0u64, 0u64);
     let mut log_bytes = 0usize;
-    let (mut held, mut replayed, mut reads) = (0usize, 0u64, 0u64);
+    let (mut held, mut replayed, mut reads, mut flood_lag) = (0usize, 0u64, 0u64, 0u64);
     for seed in first..first.saturating_add(count) {
         let outcome = run_seed(seed, bugs)?;
         named.extend(outcome.stats.named_after_ms.iter().copied());
@@ -87,6 +87,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         held = held.max(outcome.stats.held_bytes);
         replayed = replayed.max(outcome.stats.replayed);
         reads = reads.max(outcome.stats.log_reads);
+        flood_lag = flood_lag.max(outcome.stats.flood_lag_ms);
         deep += outcome.stats.deep_sessions;
         let Some(first_failure) = outcome.failures.first() else {
             continue;
@@ -100,7 +101,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     named.sort_unstable();
     println!(
-        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows replayed in a minute beyond the largest revision {replayed}, most log reads by one node {reads}, messages {messages}",
+        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows replayed in a minute beyond the largest revision {replayed}, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms, messages {messages}",
         named.len(),
         named.get(named.len() / 2).copied().unwrap_or(0),
         named.last().copied().unwrap_or(0),
