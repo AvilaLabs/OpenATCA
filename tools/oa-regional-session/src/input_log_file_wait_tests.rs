@@ -27,13 +27,17 @@ use std::time::{Duration, Instant};
 /// stall (which is a finding in itself, listed in the report, and not what these scenarios time).
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The limit on a wait in these tests, in place of `WRITER_WAIT` (ten seconds).
-const LIMIT: Duration = Duration::from_millis(300);
+/// The limit on a wait in these tests, in place of `WRITER_WAIT` (ten seconds). The tests tell what
+/// waited for the limit from what did not wait, and what stopped at the limit from what was held
+/// for ever, by a factor and not by milliseconds, so a loaded machine cannot turn one into the
+/// other: an input that waits takes the limit (two seconds) and one that does not takes a few
+/// milliseconds, and a call that is held lasts a day.
+const LIMIT: Duration = Duration::from_secs(2);
 /// A call that does not return for the length of a test.
-const HANG: Duration = Duration::from_secs(3);
-/// What a wait may overrun its limit by: the writer is looked at every 50 ms, and a loaded machine
-/// is slow.
-const SLACK: Duration = Duration::from_millis(250);
+const HANG: Duration = FOREVER;
+/// What a wait may overrun its limit by: the writer is looked at every 50 ms and a loaded machine
+/// is slow, but a wait that is not ended by the limit is not ended at all (a day).
+const SLACK: Duration = Duration::from_secs(5);
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-log-wait-{name}-{}", std::process::id()));
@@ -184,6 +188,12 @@ impl Run {
         let _ = std::fs::remove_dir_all(&self.dir);
         summary
     }
+
+    /// The close with `limit` in place of [`super::FINISH_LIMIT`]; the directory is left for the
+    /// test to read and remove.
+    fn finish_within(self, limit: Duration) -> (LogSummary, PathBuf) {
+        (self.log.finish_within(limit), self.dir)
+    }
 }
 
 /// The reason a log stopped because the disk did not answer says so.
@@ -299,30 +309,31 @@ fn a_hung_audit_sync_ends_every_kind_of_wait_at_the_limit_and_stops_the_log() {
     }
 }
 
-// Derivation: each call is held for 400 ms and the limit is 1 s. The operator step waits for its
-// own sync (the record write and the sync, 800 ms: inside the limit) and then for the audit sync
-// (a third 400 ms: 1.2 s from the start). The waits would add to 1.2 s; the one deadline ends
-// them at 1 s, in the second wait, and the log is stopped. Without the deadline each wait is
-// inside any limit of its own and the step waits the whole of it.
+// Derivation: the record's write and the sync are held for 1.4 s each and the limit is 4 s. The
+// operator step waits for its own sync (the write and the sync, 2.8 s: inside the limit) and then
+// for the audit sync, which is held for 4 s. Each wait is inside a limit of its own, and the
+// two come to 6.8 s; the one deadline ends them at 4 s, in the second wait, and the log is
+// stopped. Without the deadline the step waits the 6.8 s. The bound is 5.5 s, 1.3 s from each.
 // REQ: OA-REG-115
 #[test]
 fn slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum() {
-    let each = Duration::from_millis(400);
-    let limit = Duration::from_secs(1);
+    let each = Duration::from_millis(1_400);
+    let audit = Duration::from_secs(4);
+    let limit = Duration::from_secs(4);
     let mut run = Run::start(
         "in-a-row",
         Some(limit),
         &[
             ("input-log-write", each),
             ("input-log-sync", each),
-            ("audit-sync", each),
+            ("audit-sync", audit),
         ],
     );
     let waited = run.apply(&operator_step(2));
-    eprintln!("three calls of {each:?}: the operator step waited {waited:?} (their sum is 1.2 s)");
+    eprintln!("calls of {each:?}, {each:?} and {audit:?}: the operator step waited {waited:?} (their sum is 6.8 s)");
     assert!(waited >= limit * 9 / 10, "{waited:?}");
-    assert!(waited <= limit + SLACK / 2, "{waited:?}");
-    assert_gave_up(run.stopped(), "three slow calls");
+    assert!(waited <= limit + Duration::from_millis(1_500), "{waited:?}");
+    assert_gave_up(run.stopped(), "slow calls in a row");
     // The first wait was inside the limit: the log's own sync had finished.
     let durable = run.log.session.durable_watermark().unwrap();
     assert!(
@@ -332,9 +343,9 @@ fn slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_thei
     let _ = run.finish();
 }
 
-// Derivation: the call held 3 s; the limit is 300 ms, so the log stops at the first cutoff that
+// Derivation: the call is held for ever; the limit is 2 s, so the log stops at the first cutoff that
 // waits. Three steps are queued behind it, and the close finds the call still running: it gives the
-// writer up at the limit and returns, and the call returns at the end of the 3 s, to nothing.
+// writer up at the limit and returns.
 // REQ: OA-REG-115
 #[test]
 fn a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so() {
@@ -346,9 +357,8 @@ fn a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so() {
     let began = Instant::now();
     let summary = run.finish();
     let took = began.elapsed();
-    eprintln!("a hang at close: the close took {took:?} (the call holds {HANG:?})");
+    eprintln!("a hang at close: the close took {took:?} (the call holds for ever)");
     assert!(took <= LIMIT + SLACK, "{took:?}");
-    assert!(took < HANG / 2);
     assert_gave_up(summary.stop, "close");
     assert!(summary.durable.as_ref().is_some_and(|d| d.abandoned));
     assert_eq!(
@@ -358,29 +368,32 @@ fn a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so() {
     );
 }
 
-// Derivation: the sync of the first cutoff is held for 700 ms and the limit is 150 ms. Two plain
-// steps queue behind it; the operator step waits and gives the writer up at about 150 ms, with
-// the log at the records written. The held sync returns at 700 ms: nothing it does moves a count,
-// and neither the records nor the evidence lines behind it are written.
+// Derivation: the sync of the first cutoff is held until the test lets it go and the limit is 1 s.
+// Two plain steps queue behind it; the operator step waits and gives the writer up at about 1 s,
+// with the log at the records written. The held sync is then let go: nothing it does moves a
+// count, and neither the records nor the evidence lines behind it are written.
 // REQ: OA-REG-115
 #[test]
 fn a_call_that_returns_after_the_stop_changes_nothing() {
-    let late = Duration::from_millis(700);
-    let mut run = Run::start(
-        "late",
-        Some(Duration::from_millis(150)),
-        &[("input-log-sync", late)],
-    );
+    let mut run = Run::start("late", Some(Duration::from_secs(1)), &[]);
+    let held = crate::step_io::arm_held_after(&run.dir, "input-log-sync", 0);
     for second in 2..=3 {
         run.apply(&step(second));
     }
+    // Lines of the console queue their records and evidence behind the held sync, and a late return
+    // must write none of them.
+    for n in 0..3 {
+        run.apply(&LogInput::Console(format!("ZZ {n}")));
+    }
     let waited = run.apply(&operator_step(4));
-    assert!(waited < late / 2, "{waited:?}");
+    assert!(held.held(), "the sync is the call that is held");
+    assert!(waited <= Duration::from_secs(1) + SLACK, "{waited:?}");
     let stop = assert_gave_up(run.stopped(), "late");
     let durable_then = run.log.session.durable_watermark().unwrap();
     let (log_then, evidence_then) = (run.log_len(), run.evidence_len());
     // The call returns, and then some.
-    std::thread::sleep(late + Duration::from_millis(300));
+    held.release();
+    std::thread::sleep(AFTER_RELEASE);
     assert_eq!(run.log.session.durable_watermark(), Some(durable_then));
     assert_eq!(
         run.log_len(),
@@ -404,33 +417,54 @@ fn a_call_that_returns_after_the_stop_changes_nothing() {
     assert_eq!(stop.records, summary.records, "the stop and the log agree");
 }
 
-// Derivation: the first record's write is held for 700 ms and the limit is 150 ms. The write is
-// already in the call that does not return, so it lands on the disk when the call does (one
-// record the stop did not count: the log is longer than the stop says by it and by no more),
-// and nothing queued behind it is written.
+/// The records in the log file at `path`, counted as a reader of the log reads them.
+fn records_in(path: &std::path::Path) -> u64 {
+    use crate::input_log::LogReader;
+    let bytes = bytes_of(path);
+    let adaptation = regional_adaptation_sha256(&runtime());
+    let mut reader = LogReader::new(&bytes[..], &adaptation).unwrap();
+    let mut records = 0;
+    while let Ok(Some(_)) = reader.next_record() {
+        records += 1;
+    }
+    records
+}
+
+/// How long a test looks after a held call is let go for what it should not do: the call has
+/// nothing to do but return, so a beat is long, and a longer one only makes a slower test.
+const AFTER_RELEASE: Duration = Duration::from_secs(1);
+
+// Derivation: the first record's write is held until the test lets it go and the limit is 1 s.
+// The write is already in the call that does not return, so it lands on the disk when the call
+// does (one record the stop did not count: the log is longer than the stop says by it and by no
+// more), and nothing queued behind it is written.
 // REQ: OA-REG-115
 #[test]
 fn a_write_that_returns_late_lands_alone_and_moves_no_count() {
-    let late = Duration::from_millis(700);
-    let mut run = Run::start(
-        "late-write",
-        Some(Duration::from_millis(150)),
-        &[("input-log-write", late)],
-    );
+    let mut run = Run::start("late-write", Some(Duration::from_secs(1)), &[]);
+    let held = crate::step_io::arm_held_after(&run.dir, "input-log-write", 0);
     for second in 2..=3 {
         run.apply(&step(second));
     }
+    for n in 0..3 {
+        run.apply(&LogInput::Console(format!("ZZ {n}")));
+    }
     run.apply(&operator_step(4));
+    assert!(held.held(), "the write is the call that is held");
     let stop = assert_gave_up(run.stopped(), "late write");
     let durable_then = run.log.session.durable_watermark().unwrap();
-    let (log_then, evidence_then) = (run.log_len(), run.evidence_len());
-    std::thread::sleep(late + Duration::from_millis(300));
+    let evidence_then = run.evidence_len();
+    held.release();
+    std::thread::sleep(AFTER_RELEASE);
     assert_eq!(run.log.session.durable_watermark(), Some(durable_then));
     assert_eq!(run.evidence_len(), evidence_then);
-    let landed = run.log_len() - log_then;
-    // One input's records only: the three steps' records and the operator step's, a few hundred
-    // bytes each, would be several thousand.
-    assert!(landed < 4096, "the held write landed {landed} bytes");
+    // One record only: the write that was in the call. The records queued behind it are not
+    // written, so the log holds the stop's count and that one more.
+    assert_eq!(
+        records_in(&run.dir.join("run.log")),
+        stop.records + 1,
+        "the held write landed alone"
+    );
     let summary = run.finish();
     assert_eq!(
         summary
@@ -507,11 +541,11 @@ fn an_unpaced_full_queue_behind_a_hung_write_ends_at_the_limit() {
 // REQ: OA-REG-097
 #[test]
 fn a_stalled_audit_write_holds_the_audited_command_that_makes_it_and_no_other_input() {
-    let stall = Duration::from_secs(1);
+    let stall = Duration::from_secs(4);
     let mut run = Run::start("audit-write", None, &[("audit-write", stall)]);
     let held = run.apply(&pair_command(2));
     assert!(
-        held >= stall * 4 / 5 && held < stall + Duration::from_secs(2),
+        held >= stall * 4 / 5 && held < stall + Duration::from_secs(5),
         "{held:?}"
     );
     for input in [step(3), operator_step(4), LogInput::Console("ZZ".into())] {
@@ -561,6 +595,161 @@ fn without_a_stall_the_bytes_are_the_same_whatever_the_limit() {
         assert_eq!(engine[1], other[1], "the evidence");
         assert_eq!(engine[2], other[2], "the entry audit chain");
         return;
+    }
+    panic!("the disk was behind in every run");
+}
+
+/// A call that does not return for as long as the process lives.
+const FOREVER: Duration = Duration::from_secs(24 * 3600);
+/// The close's limit in these tests, in place of [`super::FINISH_LIMIT`] (twenty seconds).
+const CLOSE: Duration = Duration::from_secs(3);
+
+/// A run of six steps, an audited command and an operator step, closed with `limit` and the
+/// stalls given; what the close took, what it says and the directory.
+fn closed_with(name: &str, stalls: &[(&'static str, Duration)]) -> (Duration, LogSummary, PathBuf) {
+    let mut run = Run::start(name, Some(LIMIT), stalls);
+    for second in 2..=6 {
+        run.apply(&step(second));
+    }
+    run.apply(&pair_command(6));
+    run.apply(&operator_step(7));
+    let began = Instant::now();
+    let (summary, dir) = run.finish_within(CLOSE);
+    (began.elapsed(), summary, dir)
+}
+
+// Derivation: the evidence file's flush never returns. The close waits for it until its one
+// deadline (three seconds here, twenty in the engine) and gives it up: the summary names the file,
+// the stop says the file did not answer, and what the log and the entry audit hold is as it was.
+// REQ: OA-REG-116
+#[test]
+fn a_close_with_the_evidence_file_hung_for_ever_ends_at_its_limit_and_names_the_file() {
+    let (took, summary, dir) = closed_with("close-evidence", &[("evidence-close", FOREVER)]);
+    assert!(took <= CLOSE + SLACK, "{took:?}");
+    assert_eq!(summary.unanswered, vec![super::EVIDENCE_FILE]);
+    let stop = assert_gave_up(summary.stop.clone(), "evidence");
+    assert!(stop.reason.contains("evidence"), "{}", stop.reason);
+    assert!(summary
+        .line()
+        .contains("CLOSE INCOMPLETE: evidence file DID NOT ANSWER"));
+    assert!(summary.records > 0, "what was logged stays");
+    assert!(size_of(&dir.join("run.log")) > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the durable line's file never answers. The evidence is whole (its own call returned)
+// and only that line is missing; the close ends at its deadline.
+// REQ: OA-REG-116
+#[test]
+fn a_close_with_the_durable_line_file_hung_for_ever_ends_at_its_limit_and_names_the_file() {
+    let (took, summary, dir) = closed_with("close-durable", &[("durable-write", FOREVER)]);
+    assert!(took <= CLOSE + SLACK, "{took:?}");
+    assert_eq!(summary.unanswered, vec![super::DURABLE_LINE_FILE]);
+    assert_eq!(summary.stop, None, "the run's own records are whole");
+    assert!(
+        String::from_utf8(bytes_of(&evidence_path(&dir.join("run.log"))))
+            .unwrap()
+            .lines()
+            .count()
+            > 5
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the log's own sync never returns, as at the first cutoff of a run. The writer is given
+// up at its limit (two seconds here, ten in the engine) and the close is over inside its own.
+// REQ: OA-REG-116
+#[test]
+fn a_close_with_the_input_log_hung_for_ever_ends_at_its_limit() {
+    let (took, summary, dir) = closed_with("close-log", &[("input-log-sync", FOREVER)]);
+    assert!(took <= CLOSE + SLACK, "{took:?}");
+    assert!(summary.durable.as_ref().is_some_and(|d| d.abandoned));
+    assert_gave_up(summary.stop, "log");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the log, the evidence file and the durable line's file all never answer. The three
+// waits share one deadline, so the close is over at it and not at three times it.
+// REQ: OA-REG-116
+#[test]
+fn a_close_with_every_file_hung_for_ever_ends_at_one_limit_not_at_their_sum() {
+    let (took, summary, dir) = closed_with(
+        "close-all",
+        &[
+            ("input-log-sync", FOREVER),
+            ("evidence-close", FOREVER),
+            ("durable-write", FOREVER),
+        ],
+    );
+    // Three waits that each ran to the limit would take three times it: the bound is twice.
+    assert!(took <= CLOSE * 2, "{took:?}");
+    assert!(summary.unanswered.contains(&super::EVIDENCE_FILE));
+    assert!(summary.unanswered.contains(&super::DURABLE_LINE_FILE));
+    assert_gave_up(summary.stop, "all");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The durable line with the most cutoffs the disk was ever behind set to 0: it is how far one sync
+/// ran behind at its worst moment, which is the machine's load and not the close's, and it moves
+/// nothing else of the files.
+fn durable_without_the_lag(line: &str) -> String {
+    let mut fields: Vec<&str> = line.trim_end().split('\t').collect();
+    if let Some(lag) = fields.get_mut(5) {
+        *lag = "0";
+    }
+    format!("{}\n", fields.join("\t"))
+}
+
+/// The digests of the files of a healthy run, closed with the engine's own limits: the log, the
+/// evidence, the entry audit chain and the durable line's text. `None` when the disk was behind at all.
+fn healthy_close_files(name: &str) -> Option<[String; 4]> {
+    let mut run = Run::start(name, None, &[]);
+    for second in 2..=6 {
+        run.apply(&step(second));
+        run.apply(&pair_command(second));
+        run.apply(&LogInput::Console(format!("ZZ {second}")));
+    }
+    run.apply(&operator_step(7));
+    let dir = run.dir.clone();
+    let summary = run.log.finish();
+    assert_eq!(summary.stop, None);
+    assert!(summary.unanswered.is_empty());
+    // A run in which "log behind" was raised has a line of it in the log; the digests are of a run
+    // where it was not.
+    let behind = summary.durable.is_some_and(|d| d.behind.episodes != 0);
+    let hex = |bytes: &[u8]| oa_sha256::to_hex(&oa_sha256::sha256(bytes));
+    let files = [
+        hex(&bytes_of(&dir.join("run.log"))),
+        hex(&bytes_of(&evidence_path(&dir.join("run.log")))),
+        hex(&bytes_of(&dir.join("entry-audit.log"))),
+        durable_without_the_lag(
+            &String::from_utf8(bytes_of(&super::durable_path(&dir.join("run.log")))).unwrap(),
+        ),
+    ];
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(run._alone);
+    (!behind).then_some(files)
+}
+
+// Derivation: the digests are those the close gave before it ran its file calls on threads of its
+// own, taken once from the run of the commit before this change (the same session, the same
+// limits). A healthy close writes the same lines in the same order to the same files.
+// REQ: OA-REG-116
+#[test]
+fn a_healthy_close_gives_byte_for_byte_the_files_the_unbounded_close_gave() {
+    for i in 0..5 {
+        if let Some(files) = healthy_close_files(&format!("golden{i}")) {
+            assert_eq!(
+                files,
+                [
+                    "31a6420245aa2eed45c744e9668dfe77b8d5ac75454e9008d09f8c370e02e7b5",
+                    "10a57805ca90e8ce8e3d0bd077a97de6c14612f1ac21cf7afc32bb3300a54062",
+                    "3e54a1ff68cd7f9e632c0d8f3a421bdd113e0b1ffc3b5057986b10191e4666d1",
+                    "durable\t17\t6\t6\t0\t0\t0\t0\n",
+                ]
+            );
+            return;
+        }
     }
     panic!("the disk was behind in every run");
 }

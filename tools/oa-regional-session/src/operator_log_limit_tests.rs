@@ -50,6 +50,18 @@ pub(super) fn logged_runner_sync(
     accepting: bool,
     beside: bool,
 ) -> (SessionRunner, PathBuf) {
+    logged_runner_after(name, log, accepting, beside, 5)
+}
+
+/// As [`logged_runner_sync`], with `nexts` frames stepped before it is handed over: the recording
+/// holds four, so a runner given none has all of them to come.
+pub(super) fn logged_runner_after(
+    name: &str,
+    log: &Path,
+    accepting: bool,
+    beside: bool,
+    nexts: usize,
+) -> (SessionRunner, PathBuf) {
     let source = String::from_utf8(
         oa_sealed::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
@@ -97,7 +109,7 @@ pub(super) fn logged_runner_sync(
         let log = runner.log.as_mut().unwrap();
         log.apply_strict(&mut runner.runtime, &audit).unwrap();
     }
-    for _ in 0..5 {
+    for _ in 0..nexts {
         run_line(&mut runner, "NEXT");
     }
     (runner, output)

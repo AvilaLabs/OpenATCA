@@ -180,8 +180,20 @@ fn a_command_not_seen_or_a_screen_time_over_the_limit_fails_the_response_part() 
         group_commit: true,
     }));
     let mut commands = with.commands.unwrap();
-    assert!(passes(&commands));
+    // What the run measured of this machine is set aside: the test is of what `passes` makes of the
+    // figures, and a busy machine moves a measured one over the bar. Every command is seen and
+    // shown in a millisecond, and nothing is wrong with the audit; then each fault is made alone.
+    for sample in &mut commands.samples {
+        sample.seen = true;
+        sample.wait_ns = 0;
+        sample.compute_ns = 1_000_000;
+        sample.present_ns = 1_000_000;
+    }
+    commands.accepts = vec![1_000_000];
+    commands.audit_error.clear();
     // The figures are read from the run's summary, which is rebuilt after each change to the samples.
+    commands.stats = CommandStats::from_samples(&commands.samples);
+    assert!(passes(&commands), "the figures with nothing wrong pass");
     commands.samples[0].seen = false;
     commands.stats = CommandStats::from_samples(&commands.samples);
     assert!(!passes(&commands));

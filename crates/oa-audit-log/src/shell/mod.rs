@@ -1,5 +1,6 @@
 //! Durable file operations. One variable-length record (V2) is appended per action; V1 files, whose
 //! records are fixed width, are verified and read as they were and never appended to.
+pub mod refusals;
 pub mod watch;
 pub use crate::encoding::MAX_RECORDS;
 use crate::encoding::{

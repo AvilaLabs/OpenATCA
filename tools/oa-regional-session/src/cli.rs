@@ -2474,7 +2474,95 @@ pub(crate) fn replay_runtime_log(
         },
     };
     let _ = std::fs::remove_dir_all(&dir);
-    replayed
+    let closed = closed_normally(log);
+    replayed.and_then(|text| unapplied_report(text, &runtime, closed))
+}
+
+/// Whether the session that wrote `log` closed normally. The log's durable line is written by
+/// its own close, which a killed session never makes; but a close can end incomplete after it (a
+/// file did not answer), and then the session did not close normally. Where the session's output
+/// is beside the log, its manifest and completion marker say which: a manifest with a
+/// `close_incomplete` line, or a manifest with no `COMPLETE` marker beside it, is a close that did
+/// not finish. The manifest is used only when it is this log's: it names the log by file name and
+/// holds the log's hash (`-` where the close could not take it), and a manifest of another session
+/// (another log, or the same name with other bytes) is not read. Where there is no manifest of this
+/// log beside it the durable line is all there is to go by.
+pub(crate) fn closed_normally(log: &Path) -> bool {
+    if oa_sealed::open_regular(&crate::input_log_file::durable_path(log)).is_err() {
+        return false;
+    }
+    let beside = log
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Ok(manifest) = oa_sealed::read(beside.join("manifest.tsv")) else {
+        return true;
+    };
+    let manifest = String::from_utf8_lossy(&manifest);
+    if !manifest_is_of(&manifest, log) {
+        return true;
+    }
+    !manifest
+        .lines()
+        .any(|line| line.starts_with("close_incomplete\t"))
+        && oa_sealed::open_regular(&beside.join("COMPLETE")).is_ok()
+}
+
+/// Whether `manifest` names `log`: the file name, and the length and the hash of the ends of the
+/// bytes the log has now ([`crate::input_log_identity`]; at most 128 KiB are read). This names the
+/// log and does not check its contents.
+pub(crate) fn manifest_is_of(manifest: &str, log: &Path) -> bool {
+    let name = crate::operator::log_file_name(log);
+    let Some(rest) = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix(crate::input_log_file::INPUT_LOG_MARK))
+    else {
+        return false;
+    };
+    let Some((named, identity)) = rest.split_once('\t') else {
+        return false;
+    };
+    if named != name {
+        return false;
+    }
+    // A close that was given up wrote no identity: the name is all it says.
+    identity == "-\t-" || crate::input_log_identity::log_identity(log).as_deref() == Ok(identity)
+}
+
+/// `text` followed by the list of commands whose record is on the chain and that did not take
+/// effect (see [`crate::entry_outcome`]): a list, not an error and not a gap, and the verdict on the
+/// replay does not change for it. Except that a command with no outcome in a session that closed
+/// normally is an error: its close waits for every entry, so none can be left.
+pub(crate) fn unapplied_report(
+    text: String,
+    runtime: &crate::runtime::RegionalRuntime,
+    closed: bool,
+) -> Result<String, String> {
+    let (listed, omitted) = crate::runtime::regional_unapplied(runtime);
+    if listed.is_empty() && omitted == 0 {
+        return Ok(text);
+    }
+    let mut lines: Vec<String> = listed
+        .iter()
+        .map(crate::entry_outcome::Unapplied::line)
+        .collect();
+    if omitted > 0 {
+        lines.push(format!(
+            "{}_omitted\t{omitted}",
+            crate::entry_outcome::LINE_MARK
+        ));
+    }
+    let no_outcome = listed
+        .iter()
+        .filter(|entry| entry.why == crate::entry_outcome::Why::NoOutcome)
+        .count();
+    if closed && no_outcome > 0 {
+        return Err(format!(
+            "{no_outcome} accepted record(s) have no outcome in a session that closed normally; REPORT TO TECHNICIAN\n{}",
+            lines.join("\n")
+        ));
+    }
+    Ok(format!("{text}\n{}", lines.join("\n")))
 }
 
 /// Opens the input log when asked for, with the MSAW manifest path an audited replay needs.

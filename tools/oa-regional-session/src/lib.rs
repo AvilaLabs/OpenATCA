@@ -11,8 +11,10 @@
 mod active_leg;
 pub mod adsb_check;
 pub mod alert_control;
+pub(crate) mod archive_writer;
 pub mod aural_events;
 mod block_marks;
+pub(crate) mod bounded_call;
 pub(crate) use oa_reference_display::block_grid;
 pub mod bundle;
 pub mod bundle_program;
@@ -40,6 +42,7 @@ pub(crate) mod entry_chain_writer;
 mod entry_held;
 #[cfg(test)]
 mod entry_inline_tests;
+pub mod entry_outcome;
 pub mod entry_pending;
 #[cfg(test)]
 mod entry_pending_tests;
@@ -72,6 +75,7 @@ mod input_log_ext_tests;
 pub mod input_log_file;
 #[cfg(test)]
 mod input_log_group_tests;
+pub mod input_log_identity;
 pub mod input_log_more;
 #[cfg(test)]
 mod input_log_more_codec_tests;
@@ -93,6 +97,8 @@ pub mod interference;
 pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;
+#[cfg(test)]
+mod loop_files_tests;
 pub mod loop_wake;
 mod map;
 pub mod mci_session;

@@ -3,7 +3,12 @@
 //! pushes one out, its manifest row goes to `frames.log` beside the output and its two files are
 //! removed. The log is what says what the removed files held (their hashes), so the evidence of a
 //! session of any length stays whole while the disk and memory the frames take stay fixed.
+//!
+//! With an archive writer (see [`crate::archive_writer`]) the ring makes no call on the disk: the
+//! row's move to the log and the removal of the two files are handed to the writer, in the order
+//! the ring makes them. Without one (the ring's own tests) they are made at once.
 
+use crate::archive_writer::Archive;
 use crate::surveillance::MAX_FRAMES;
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -31,6 +36,8 @@ pub(crate) struct FrameRing {
     /// Files that could not be removed when their frame left the ring (they stay on disk and are
     /// counted, never a stop of the session).
     removal_failures: u64,
+    /// The writer that makes the calls on the disk, when the ring has one.
+    archive: Option<Archive>,
 }
 
 impl FrameRing {
@@ -45,19 +52,33 @@ impl FrameRing {
             rows: VecDeque::with_capacity(capacity),
             logged: 0,
             removal_failures: 0,
+            archive: None,
         }
+    }
+
+    /// The ring's calls on the disk are made by `archive`, in order, and not by the caller.
+    pub(crate) fn through(mut self, archive: Archive) -> Self {
+        self.archive = Some(archive);
+        self
     }
 
     /// Keeps the frame; when the ring is full the oldest frame goes to the log first.
     pub(crate) fn push(&mut self, sequence: u64, row: String) -> Result<(), String> {
         if self.rows.len() >= self.capacity {
             if let Some((old, old_row)) = self.rows.pop_front() {
-                self.log_row(&old_row)?;
-                self.logged += 1;
-                for name in frame_files(old) {
-                    // Removes a file this run wrote in its own output directory.
-                    if std::fs::remove_file(self.output.join(name)).is_err() {
-                        self.removal_failures += 1;
+                if let Some(archive) = self.archive.as_ref() {
+                    // A row the writer cannot take is counted lost there, and its files stay; the
+                    // ring goes on.
+                    archive.submit_log_row(old, old_row, frame_files(old));
+                    self.logged += 1;
+                } else {
+                    self.log_row(&old_row)?;
+                    self.logged += 1;
+                    for name in frame_files(old) {
+                        // Removes a file this run wrote in its own output directory.
+                        if std::fs::remove_file(self.output.join(name)).is_err() {
+                            self.removal_failures += 1;
+                        }
                     }
                 }
             }
@@ -85,27 +106,58 @@ impl FrameRing {
     }
 
     /// The manifest text: a line naming the log (its hash and row count) when any frame has gone to
-    /// it, then the rows of the frames kept.
+    /// it, then the rows of the frames kept. What the writer did not write is stated: the frames
+    /// whose files are not written (the first and last), the rows of the log that are lost, and
+    /// the files that could not be removed.
     pub(crate) fn manifest(&self) -> Result<String, String> {
         let mut text = String::new();
         if self.logged > 0 {
             let path = self.output.join(FRAMES_LOG_FILE);
-            let file = oa_sealed::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let hash = oa_sha256::sha256_reader(file).map_err(|e| e.to_string())?;
-            text.push_str(&format!(
-                "frames_log\t{FRAMES_LOG_FILE}\t{}\t{}\n",
-                oa_sha256::to_hex(&hash),
-                self.logged
-            ));
+            let hash = oa_sealed::open(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))
+                .and_then(|file| oa_sha256::sha256_reader(file).map_err(|e| e.to_string()));
+            match (hash, self.archive.is_some()) {
+                (Ok(hash), _) => text.push_str(&format!(
+                    "frames_log\t{FRAMES_LOG_FILE}\t{}\t{}\n",
+                    oa_sha256::to_hex(&hash),
+                    self.logged
+                )),
+                (Err(error), false) => return Err(error),
+                // The writer could not make the log: the manifest says so and the close goes on.
+                (Err(_), true) => text.push_str(&format!(
+                    "frames_log\t{FRAMES_LOG_FILE}\tnot_written\t{}\n",
+                    self.logged
+                )),
+            }
         }
-        if self.removal_failures > 0 {
-            text.push_str(&format!(
-                "frame_files_not_removed\t{}\n",
-                self.removal_failures
-            ));
+        let removal_failures = self.removal_failures
+            + self
+                .archive
+                .as_ref()
+                .map_or(0, crate::archive_writer::Archive::removals_failed);
+        if removal_failures > 0 {
+            text.push_str(&format!("frame_files_not_removed\t{removal_failures}\n"));
         }
-        for (_, row) in &self.rows {
-            text.push_str(row);
+        if let Some(archive) = self.archive.as_ref() {
+            if let Some((first, last)) = archive.failed_span() {
+                text.push_str(&format!(
+                    "frame_files_not_written\t{}\t{first}\t{last}\n",
+                    archive.frames_failed()
+                ));
+            }
+            if archive.rows_lost() > 0 {
+                text.push_str(&format!("frames_log_rows_lost\t{}\n", archive.rows_lost()));
+            }
+        }
+        for (sequence, row) in &self.rows {
+            let failed = self
+                .archive
+                .as_ref()
+                .is_some_and(|archive| archive.frame_not_written(*sequence));
+            text.push_str(&crate::archive_writer::mark_not_written(
+                row.clone(),
+                failed,
+            ));
         }
         Ok(text)
     }
@@ -123,6 +175,14 @@ impl FrameRing {
     #[cfg(test)]
     pub(crate) fn removal_failures(&self) -> u64 {
         self.removal_failures
+    }
+}
+
+#[cfg(test)]
+impl FrameRing {
+    /// Whether the ring's disk calls go to the archive writer.
+    pub(crate) fn is_through_archive(&self) -> bool {
+        self.archive.is_some()
     }
 }
 

@@ -2312,6 +2312,14 @@ impl<W: Write> SessionLog<W> {
                 .is_some_and(|drained| drained.abandoned)
     }
 
+    /// Tests: the lag past which "log behind" is raised.
+    #[cfg(test)]
+    pub(crate) fn set_behind_after(&mut self, lag: u64) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_behind_after(lag);
+        }
+    }
+
     /// Tests: a shorter limit on the writer than [`crate::durable_sync::WRITER_WAIT`].
     #[cfg(test)]
     pub(crate) fn set_writer_limit(&mut self, limit: std::time::Duration) {

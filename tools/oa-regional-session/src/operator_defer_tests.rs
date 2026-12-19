@@ -336,7 +336,7 @@ fn a_run_that_ends_in_an_error_settles_the_digests_that_wait_and_closes_the_log(
                 .contains(&"g".repeat(64)),
             "a digest waits"
         );
-        runner.close_after_error();
+        let runner = close_session(runner, None).0.unwrap();
         let journal = String::from_utf8_lossy(operator_journal_bytes(&runner.journal)).into_owned();
         assert!(
             !journal.contains(&"g".repeat(64)) && runner.later.is_empty() && runner.log.is_none()
@@ -443,8 +443,7 @@ fn an_error_after_the_last_frame_settles_the_digests_that_wait_and_returns_the_e
             crate::runtime::regional_fail_held_digests(&mut runner.runtime, true);
         }
         step(&mut runner, &Step::Typed("A"));
-        let result = runner.close_on_error(Err("inventory mismatch".into()));
-        assert_eq!(result, Err("inventory mismatch".into()));
+        let runner = close_session(runner, None).0.unwrap();
         assert!(runner.log.is_none() && runner.later.is_empty());
         let rows = digest_fields(operator_journal_bytes(&runner.journal))[earlier..].to_vec();
         assert_eq!(rows.len(), 1);

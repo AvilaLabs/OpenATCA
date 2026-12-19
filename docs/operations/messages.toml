@@ -7991,6 +7991,21 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-736"
+text = "the close is incomplete: {}; REPORT TO TECHNICIAN"
+condition = "a session ended in an error and its close was incomplete: what did not answer, the archive items not written and a journal that could not be written are named after the session's own error; the files written so far stay and no manifest is written"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
 [[label]]
 source = "tools/oa-regional-session/src/host_faults.rs"
 text = "panic"
@@ -9609,3 +9624,214 @@ no_action = false
 held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-722"
+text = "CLOSING: STILL WAITING FOR {}; THE CLOSE ENDS WITHIN {} S"
+condition = "a close has run for two seconds and has not finished (a healthy close that is slow says it too, and the wait may end the next moment); the display is closed by then, so it is said on the terminal only, with the call the close is at and the seconds of the close's limit"
+next_action = "none; the close ends by itself within the seconds the text gives"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+terminal = true
+
+[[message]]
+id = "MSG-723"
+text = "OPERATOR JOURNAL LOG NOT WRITTEN; ITS WINDOW HOLDS THE ROWS UNTIL IT IS FULL; REPORT TO TECHNICIAN"
+condition = "the archive writer's write of the operator journal's log was refused or does not answer; the journal keeps the rows in its window until the window is full, then counts and tells the entries that no longer fit"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-724"
+text = "PREFERENCES NOT SAVED: the archive writer could not take the write"
+condition = "the sign-out's preferences were not handed to the archive writer (its queue was closed or full)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+why = "the sign-out has taken effect and the picture is unchanged; the text says what was not saved and the preferences are entered again at the next sign-in"
+
+[[message]]
+id = "MSG-725"
+text = "a session that settles its entries needs an input log; REPORT TO TECHNICIAN"
+condition = "a device session started with no input log to record its entries in"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-726"
+text = "oa-regional-console: no --input-log named; the input log is {} (--input-log names another place)"
+condition = "a device session was started without --input-log: the log is written in the output directory under the fixed name, said once at the start"
+next_action = "none; --input-log names another place"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-727"
+text = "the close could not start; REPORT TO TECHNICIAN"
+condition = "the thread that makes the close could not be started"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-728"
+text = "the close was given up after {} s (limit {} s): {step} did not answer; the files written so far stay"
+condition = "the close was given up with a file or a thread that did not answer, when the limit less the manifest's reserve had passed, and the seconds say how long the close had run; its record is stated incomplete in the manifest"
+next_action = "REPORT TO TECHNICIAN (the close is incomplete line says so)"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+why = "the sentence is followed on the terminal by the close is incomplete text, which names the technician"
+
+[[message]]
+id = "MSG-729"
+text = "the close ended without a result; REPORT TO TECHNICIAN"
+condition = "the thread that makes the close ended with no result"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-730"
+text = "the close is incomplete: {} did not answer; manifest.tsv says so and no completion marker was written; REPORT TO TECHNICIAN"
+condition = "a close ended incomplete: the files written so far stay and the manifest says what did not answer"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-731"
+text = "the close was given up"
+condition = "a step of the close found the close already given up at its limit and did not start"
+next_action = "none; the close ends within its limit"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+why = "an internal step reason inside the close; what the controller sees is the close is incomplete text"
+
+[[message]]
+id = "MSG-732"
+text = "the manifest did not answer"
+condition = "the manifest write did not return when the close ended"
+next_action = "REPORT TO TECHNICIAN (the close is incomplete line says so)"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+why = "an internal step reason; what the controller sees is the close is incomplete text"
+
+[[message]]
+id = "MSG-733"
+text = "the manifest did not finish within {} s ({} did not answer)"
+condition = "the manifest write did not return within the close's reserve"
+next_action = "REPORT TO TECHNICIAN (the close is incomplete line says so)"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+why = "an internal step reason; what the controller sees is the close is incomplete text"
+
+[[message]]
+id = "MSG-734"
+text = "{said}; REPORT TO TECHNICIAN"
+condition = "the close ended incomplete and the terminal says which step did not answer"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-735"
+text = "the entries are already deferred; the second deferral is refused and changes nothing"
+condition = "a second input that defers the entries came when they were already deferred, live or in a replay; the first deferral and all that is held or waiting stand"
+next_action = "none; the refusal is the answer"
+source = "tools/oa-regional-session/src/entry_pending.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "session.oalog"
+why = "the fixed name of the input log a device session writes in its output directory when --input-log names none"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "entry chain"
+why = "the name of the entry chain file in the close's list of steps, said when it did not answer"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "refusal record"
+why = "the name of the refusal record in the close's list of steps, said when it did not answer"

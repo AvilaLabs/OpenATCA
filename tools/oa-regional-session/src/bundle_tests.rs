@@ -142,6 +142,7 @@ fn a_good_bundle_exports_verifies_and_replays_to_its_manifest() {
             pinned: true,
             allow_build: false,
             rendered: true,
+            unapplied: (Vec::new(), 0),
         }
     );
     assert_eq!(

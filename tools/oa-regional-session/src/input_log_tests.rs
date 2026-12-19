@@ -856,7 +856,7 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             // inputs they apply (the flush, the apply, the refusal) are logged inputs of the log.
             "if log.entries_waiting(&self.runtime) && log.entries_due(&mut self.runtime) {",
             "log.settle_due(&mut self.runtime);",
-            "log.drain_entries(&mut self.runtime);",
+            "if !log.drain_entries_until(&mut self.runtime, gate.until) {",
             // The display's report is made from what the draw placed and numbered by the
             // display; the engine takes it through the logged input.
             "match crate::runtime::regional_display_report(&mut self.runtime, position, latency) {",

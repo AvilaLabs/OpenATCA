@@ -557,6 +557,7 @@ pub(crate) fn regional_ca_track_work_max(runtime: &RegionalRuntime) -> u64 {
 }
 
 /// Every alert the conflict-alert service holds open, shown or only held.
+#[cfg(feature = "measure")]
 pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert] {
     surveillance::surveillance_ca_open_all(&runtime.surveillance)
 }
@@ -7441,13 +7442,29 @@ pub fn regional_defer_entries(runtime: &mut RegionalRuntime) -> Result<(), Strin
     let Some(audit) = runtime.entry_audit.as_ref() else {
         return Err("no entry audit chain to defer".into());
     };
-    if runtime.pending_entries.is_none() {
-        if !crate::entry_audit::defer_chain(&audit.audit_log) {
-            return Err("the entry chain cannot be deferred; REPORT TO TECHNICIAN".into());
-        }
-        runtime.pending_entries = Some(commands::PendingEntries::new());
+    // A table of entries exists only once the chain is deferred, and whatever is held or waiting
+    // is in it: a second deferral, which would find the table in use, is refused by name and
+    // changes nothing, in a live session and in the replay of its log alike.
+    if runtime.pending_entries.is_some() {
+        return Err(crate::entry_pending::ENTRIES_ALREADY_DEFERRED.into());
     }
+    if !crate::entry_audit::defer_chain(&audit.audit_log) {
+        return Err("the entry chain cannot be deferred; REPORT TO TECHNICIAN".into());
+    }
+    runtime.pending_entries = Some(commands::PendingEntries::new());
     Ok(())
+}
+
+/// The commands whose record is on the chain and that did not take effect (see
+/// [`crate::entry_outcome`]), and the count of those the list let go; empty for a run that does not
+/// defer its entries.
+pub fn regional_unapplied(
+    runtime: &RegionalRuntime,
+) -> (Vec<crate::entry_outcome::Unapplied>, u64) {
+    runtime
+        .pending_entries
+        .as_ref()
+        .map_or_else(|| (Vec::new(), 0), commands::PendingEntries::unapplied)
 }
 
 /// The entries waiting and the records queued, if the run defers them.
@@ -7581,7 +7598,7 @@ pub fn regional_refuse_entry(
     {
         return Err(format!("entry {ticket} is not a flight-data entry"));
     }
-    let Some(entry) = pending.remove_entry(ticket) else {
+    let Some(entry) = pending.remove_refused(ticket, reason) else {
         return Err(format!("entry {ticket} is not waiting"));
     };
     let commands::Body::Dispatch(body) = entry.body else {
@@ -7677,7 +7694,7 @@ pub fn regional_refuse_entry_result(
     ) else {
         return Err("the run does not defer entries".into());
     };
-    let Some(entry) = pending.remove_entry(ticket) else {
+    let Some(entry) = pending.remove_refused(ticket, reason) else {
         return Err(format!("entry {ticket} is not waiting"));
     };
     let commands::Body::Held(held) = entry.body else {
@@ -7787,7 +7804,7 @@ fn supersede_held(runtime: &mut RegionalRuntime, subject: commands::Subject, cam
         AtOnce::Refused(unit) => (Some(unit), crate::entry_held::LATER_ENTRY_CANCELLED),
     };
     for ticket in pending.held_on(subject, principal) {
-        let Some(entry) = pending.remove_entry(ticket) else {
+        let Some(entry) = pending.remove_refused(ticket, reason) else {
             continue;
         };
         if let commands::Body::Held(held) = entry.body {

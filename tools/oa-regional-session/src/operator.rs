@@ -23,7 +23,7 @@ use oa_display_interface::EntryRequest;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Bytes reserved for the report of a frame: its fixed part and the items of a frame that holds
@@ -1304,6 +1304,23 @@ struct SessionRunner {
     /// Conflict-alert controls shown as recording, until their records are on the chain and they
     /// take effect or are refused. At most [`crate::entry_pending::MAX_PENDING_ENTRIES`].
     waiting_controls: Vec<WaitingControl>,
+    /// The writer of the console's files on the disk: the frames, `frames.log`, the journal's
+    /// log and the preferences (see [`crate::archive_writer`]).
+    archive: crate::archive_writer::Archive,
+    /// The count at which the loop next tells the technician of each thing the archive writer
+    /// could not do: frames, rows of `frames.log`, the journal's log, preferences. The first, and
+    /// each doubling.
+    archive_told: [u64; 4],
+    /// Where the input log is, when the session has one: the manifest names it and its hash.
+    log_path: Option<PathBuf>,
+    /// The time the display's report is given as having taken, in place of the clock's: `None`
+    /// except in a test, so that two runs of the same actions make the same frames on a machine
+    /// that is not quiet.
+    report_latency_ns: Option<i64>,
+    /// The files whose call at the close did not return (see [`FileLog::finish_within`]).
+    close_unanswered: Vec<&'static str>,
+    /// The limit of the whole close; [`CLOSE_LIMIT`] unless a test sets a shorter one.
+    close_limit: std::time::Duration,
 }
 
 /// A command of a family that waits for its record, shown as recording until it is applied or
@@ -1626,7 +1643,40 @@ impl SessionRunner {
             }
         }
         self.tell_refusal_failures()?;
+        self.journal.reap();
+        self.tell_archive()?;
         self.show_resolved()
+    }
+
+    /// Draws one console line for each thing the archive writer could not do: at the first, and
+    /// each time the count doubles, not at every one. The writer counts them on its thread.
+    fn tell_archive(&mut self) -> Result<(), String> {
+        let archive = self.archive.clone();
+        let (prefs, reason) = archive.prefs_failed();
+        let counts = [
+            archive.frames_failed(),
+            archive.rows_lost(),
+            archive.spill_failures(),
+            prefs,
+        ];
+        for (at, count) in counts.into_iter().enumerate() {
+            let Some(next) = self.archive_told.get_mut(at) else {
+                continue;
+            };
+            if count < *next {
+                continue;
+            }
+            *next = count.saturating_mul(2);
+            let row = match at {
+                0 => format!("FRAME FILES NOT WRITTEN; REPORT TO TECHNICIAN ({count} SO FAR)"),
+                1 => format!("FRAMES LOG ROWS LOST; REPORT TO TECHNICIAN ({count} SO FAR)"),
+                2 => "OPERATOR JOURNAL LOG NOT WRITTEN; ITS WINDOW HOLDS THE ROWS UNTIL IT IS FULL; REPORT TO TECHNICIAN".to_owned(),
+                _ => format!("PREFERENCES NOT SAVED: {reason}"),
+            };
+            self.journal_event(format!("ARCHIVE\t{}\t{row}\n", self.next_action))?;
+            self.refusal_row_noted(&row, self.next_action)?;
+        }
+        Ok(())
     }
 
     /// Draws one console line when the disk has refused the refusal record's writes: at the first,
@@ -1780,9 +1830,10 @@ impl SessionRunner {
 
     /// Waits for every command still shown as recording to be on disk and shows its result, so
     /// the session does not end with a row that reads as not accepted for a record that is. The
-    /// wait is on the writers' ring, with the idle pass as its bound.
-    fn drain_recordings(&mut self) {
-        let until = Instant::now() + std::time::Duration::from_secs(30);
+    /// wait is on the writers' ring, with the idle pass as its bound, and ends at `until` at the
+    /// latest.
+    fn drain_recordings(&mut self, until: Instant) {
+        let until = until.min(Instant::now() + std::time::Duration::from_secs(30));
         let wake = self.wake();
         while !self.recording.is_empty() && Instant::now() < until {
             // What was rung is taken before the state is read, so a ring after it is kept.
@@ -1803,13 +1854,15 @@ impl SessionRunner {
         }
     }
 
-    /// Waits for the refusal record's writer, for at most the entry chain's drain limit, and says
-    /// on the terminal how many refusals are not on the record.
-    fn drain_refusals(&mut self) {
+    /// Waits for the refusal record's writer, for at most the entry chain's drain limit and not
+    /// past `until`, and says on the terminal how many refusals are not on the record.
+    fn drain_refusals(&mut self, until: Instant) {
         let Some(writer) = self.refusal_writer.as_mut() else {
             return;
         };
-        writer.drain(crate::refusal_writer::REFUSAL_DRAIN_LIMIT);
+        let limit = crate::refusal_writer::REFUSAL_DRAIN_LIMIT
+            .min(until.saturating_duration_since(Instant::now()));
+        let drained = writer.drain(limit);
         let lost = writer.lost();
         if lost > 0 {
             eprintln!(
@@ -1817,45 +1870,46 @@ impl SessionRunner {
                 lost
             );
         }
+        if !drained {
+            self.close_unanswered.push(REFUSAL_RECORD_FILE);
+        }
     }
 
-    fn finish_log(&mut self) -> Result<(), String> {
+    /// The close of the log within `gate`: each wait ends at its own limit or at the gate's
+    /// deadline, whichever is sooner, and each file call the close makes is named to the gate
+    /// first.
+    fn finish_log_gated(&mut self, gate: &CloseGate) -> Result<(), String> {
+        gate.step("entries")?;
         if let Some(log) = self.log.as_mut() {
-            log.drain_entries(&mut self.runtime);
+            if !log.drain_entries_until(&mut self.runtime, gate.until) {
+                self.close_unanswered.push(ENTRY_CHAIN_FILE);
+            }
         }
         // A row that fails to show here (the presentation window is full at the close) is not an
         // error of the close: the entry is on the log and the chain either way.
         let _ = self.show_resolved();
-        self.drain_recordings();
-        self.drain_refusals();
+        gate.step("recordings")?;
+        self.drain_recordings(gate.until);
+        gate.step("refusal record")?;
+        self.drain_refusals(gate.until);
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
         // The log is closed whether or not the digests could be settled.
+        gate.step("digests")?;
         let settled = self.settle_digests();
         if settled.is_err() {
             self.dash_waiting();
         }
+        gate.step("input log")?;
         if let Some(log) = self.log.take() {
-            eprintln!("{}", log.finish().line());
+            let left = gate.until.saturating_duration_since(Instant::now());
+            let summary = log.finish_within(left.min(crate::input_log_file::FINISH_LIMIT));
+            self.close_unanswered
+                .extend(summary.unanswered.iter().copied());
+            eprintln!("{}", summary.line());
         }
         settled
-    }
-
-    /// The run ended in an error: the digests that wait are settled as they would be at its end,
-    /// dashes stand for any that cannot be, and the log is closed, so the journal the run leaves
-    /// holds no placeholder and the evidence a line for every record.
-    fn close_after_error(&mut self) {
-        let _ = self.finish_log();
-    }
-
-    /// `result` of the last step of a run, as it is; an error closes the log first, as for any
-    /// other error that ends the run.
-    fn close_on_error(&mut self, result: Result<(), String>) -> Result<(), String> {
-        if result.is_err() {
-            self.close_after_error();
-        }
-        result
     }
 
     /// Dashes in every journal place still waiting for a digest.
@@ -2352,21 +2406,37 @@ impl SessionRunner {
                 oa_sha256::to_hex(&digest)
             ),
         )?;
-        let (report_hash, ppm_hash) = save_frame(&self.output, &frame, &self.runtime)?;
-        self.frames.push(
-            frame.sequence,
-            format!(
-                "frame\t{}\t{}\tframe-{:04}.txt\t{}\tframe-{:04}.ppm\t{}\n",
-                frame.sequence,
-                frame.surveillance.time_ns,
-                frame.sequence,
-                oa_sha256::to_hex(&report_hash),
-                frame.sequence,
-                oa_sha256::to_hex(&ppm_hash)
-            ),
-        )?;
+        self.file_frame(&frame)?;
         self.console_redraws.advance_to(frame.sequence);
         self.current_frame = Some(frame);
+        Ok(())
+    }
+
+    /// Draws the frame's report and picture and hands their files to the archive writer, with its
+    /// row for the ring.
+    fn file_frame(&mut self, frame: &RegionalFrame) -> Result<(), String> {
+        let rendered = render_frame(frame, &self.runtime)?;
+        let (report_hash, ppm_hash) = (rendered.report_hash, rendered.ppm_hash);
+        // The files are written by the archive writer, behind this loop; a frame it cannot take is
+        // not written, and its row says so (it never costs the live picture).
+        let written =
+            self.archive
+                .submit_frame(frame.sequence, rendered.report.into_bytes(), rendered.ppm);
+        let mut row = format!(
+            "frame\t{}\t{}\tframe-{:04}.txt\t{}\tframe-{:04}.ppm\t{}",
+            frame.sequence,
+            frame.surveillance.time_ns,
+            frame.sequence,
+            oa_sha256::to_hex(&report_hash),
+            frame.sequence,
+            oa_sha256::to_hex(&ppm_hash)
+        );
+        if !written {
+            row.push_str("\tfile_not_written");
+        }
+        row.push('\n');
+        self.frames.push(frame.sequence, row)?;
+        self.tell_archive()?;
         Ok(())
     }
 
@@ -2376,6 +2446,7 @@ impl SessionRunner {
     /// there and is not an error of the session.
     fn report_display(&mut self, began: Instant) -> Result<(), String> {
         let latency = i64::try_from(began.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        let latency = self.report_latency_ns.unwrap_or(latency);
         let position = self.actor.unwrap_or(0);
         let mut bytes = std::mem::take(&mut self.report_buf);
         bytes.clear();
@@ -3258,10 +3329,13 @@ impl SessionRunner {
             }
         };
         file.set(name, saved);
-        let path = console.path.as_deref()?;
-        write_preferences(path, file)
-            .err()
-            .map(|reason| format!("PREFERENCES NOT SAVED: {reason}"))
+        let path = console.path.clone()?;
+        let text = file.to_text();
+        // Handed to the archive writer after the sign-out took effect; a write it cannot finish
+        // is told when it fails (see [`Self::tell_archive`]) and at the close.
+        (!self.archive.submit_preferences(path, text)).then(|| {
+            "PREFERENCES NOT SAVED: the archive writer could not take the write".to_owned()
+        })
     }
 
     /// Tells a session that has sectors which position this console is: the position named as the
@@ -4204,6 +4278,9 @@ struct Loaded<'a> {
     signin: Option<&'a SignInSetup>,
     /// The scope's size when it is not the 1200x604 default.
     scope: Option<(u32, u32)>,
+    /// The session's loop settles its entries (the device session's): the deferral is logged once,
+    /// after the entry chain is set and before the first cutoff and any entry (OA-REG-116).
+    defer_entries: bool,
 }
 
 impl Loaded<'_> {
@@ -4373,6 +4450,18 @@ fn init_runner_with_holds(
         })
         .transpose()?;
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
+    if loaded.defer_entries {
+        // Logged by the session itself and not a setting: there is no way to start a session whose
+        // loop settles entries without it. A session with no log cannot defer, so it does not start.
+        let Some(log) = log.as_mut() else {
+            return Err(
+                "a session that settles its entries needs an input log; REPORT TO TECHNICIAN"
+                    .into(),
+            );
+        };
+        log.apply_strict(&mut runtime, &LogInput::DeferEntries)?;
+    }
+    let archive = crate::archive_writer::Archive::new(output);
     let mut runner = SessionRunner {
         runtime,
         local_activation,
@@ -4391,10 +4480,15 @@ fn init_runner_with_holds(
         current_frame: None,
         journal: {
             let mut journal = operator_journal_new();
-            journal.spill_to(&output.join(crate::operator_journal::JOURNAL_LOG_FILE));
+            journal.spill_through(
+                &output.join(crate::operator_journal::JOURNAL_LOG_FILE),
+                archive.clone(),
+            );
             journal
         },
-        frames: crate::operator_frames::FrameRing::new(output),
+        frames: crate::operator_frames::FrameRing::new(output).through(archive.clone()),
+        archive,
+        archive_told: [1; 4],
         output: output.to_path_buf(),
         settings_sha256,
         console_redraws: crate::redraw_window::RedrawWindow::new(),
@@ -4411,6 +4505,10 @@ fn init_runner_with_holds(
         recording: Vec::new(),
         waiting_entries: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
         waiting_controls: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
+        log_path: input_log.map(Path::to_path_buf),
+        report_latency_ns: None,
+        close_unanswered: Vec::new(),
+        close_limit: CLOSE_LIMIT,
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -4427,17 +4525,511 @@ fn init_runner_with_holds(
     Ok((runner, model_sha, executable_sha))
 }
 
-fn close_output(
-    runner: &mut SessionRunner,
+/// The input log a device session writes in its output directory when `--input-log` names none.
+pub const DEVICE_LOG_FILE: &str = "session.oalog";
+
+/// The names [`SessionRunner::close_unanswered`] gives the files the close did not hear from.
+const REFUSAL_RECORD_FILE: &str = "refusal record";
+const ENTRY_CHAIN_FILE: &str = "entry chain";
+
+/// How long the whole close of an operated session takes at the most, from the end of the loop to
+/// the exit: 75 s. The waits of the close have 50 s: the entry drain limit (30 s,
+/// [`crate::input_log_file::ENTRY_DRAIN_LIMIT`], twice the longest an entry can wait), the wait
+/// for the log's writer (10 s, [`crate::durable_sync::WRITER_WAIT`]) and the wait for the archive
+/// writer (10 s, [`crate::archive_writer::ARCHIVE_DRAIN_LIMIT`]). The calls on the files after
+/// them (the hashes, the journal, the chain's last marker) have 12.5 s, and the manifest has the
+/// last 12.5 s ([`CLOSE_RESERVE_DIVISOR`]). Every wait ends at its own limit or at the 50 s,
+/// whichever is sooner, so the waits do not add up past it.
+pub const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// The part of the limit kept for the manifest, as a divisor: a sixth, 12.5 s of 75. What comes
+/// before the manifest has the rest. A close that is not finished by then writes the manifest in
+/// its stead, stating the record incomplete.
+const CLOSE_RESERVE_DIVISOR: u32 = 6;
+
+/// After this long without an end, the close says on the terminal what it waits for.
+const CLOSE_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the manifest says of a session that is not what it closed: the four hashes the session was
+/// given, and the settings' hash, which the incomplete manifest also names.
+// A7.2: cold struct, size guard waived; one per close.
+#[derive(Clone)]
+struct CloseIdentity {
     input_sha: [u8; 32],
     model_sha: [u8; 32],
     executable_sha: [u8; 32],
     script_sha: [u8; 32],
+    settings_sha: [u8; 32],
+    log_path: Option<PathBuf>,
+}
+
+impl CloseIdentity {
+    fn new(
+        runner: &SessionRunner,
+        input_sha: [u8; 32],
+        model_sha: [u8; 32],
+        executable_sha: [u8; 32],
+        script_sha: [u8; 32],
+    ) -> Self {
+        Self {
+            input_sha,
+            model_sha,
+            executable_sha,
+            script_sha,
+            settings_sha: runner.settings_sha256,
+            log_path: runner.log_path.clone(),
+        }
+    }
+}
+
+/// Where the close stands, shared by the thread that closes and the thread that watches it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClosePhase {
+    /// Closing: the files before the manifest.
+    Open,
+    /// The manifest and the marker are being written; nothing can take the close away now.
+    Committing,
+    /// The watcher gave the close up and wrote the manifest itself; the thread writes no more.
+    Abandoned,
+}
+
+/// The gate of a close: the step it is at, whether it may go on, and the instant its waits end.
+// A7.2: cold struct, size guard waived; one per close.
+struct CloseGate {
+    state: Mutex<(ClosePhase, &'static str)>,
+    /// The directory the close's file calls are named under, for the test stall points.
+    scope: PathBuf,
+    /// The instant the waits of the close end at: the limit less two reserves, the second being
+    /// the time the file calls after the waits have.
+    until: Instant,
+}
+
+impl CloseGate {
+    fn new(scope: &Path, until: Instant) -> Self {
+        Self {
+            state: Mutex::new((ClosePhase::Open, "starting")),
+            scope: scope.to_path_buf(),
+            until,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (ClosePhase, &'static str)> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Names the call the close is about to make. `Err` when the close was given up: it stops.
+    fn step(&self, name: &'static str) -> Result<(), String> {
+        {
+            let mut state = self.lock();
+            if state.0 == ClosePhase::Abandoned {
+                return Err("the close was given up".into());
+            }
+            state.1 = name;
+        }
+        crate::step_io::stall_point(&self.scope, &format!("close-{name}"));
+        Ok(())
+    }
+
+    /// The close is about to write the manifest: from here the watcher waits for it.
+    fn commit(&self) -> Result<(), String> {
+        {
+            let mut state = self.lock();
+            if state.0 == ClosePhase::Abandoned {
+                return Err("the close was given up".into());
+            }
+            *state = (ClosePhase::Committing, "manifest");
+        }
+        crate::step_io::stall_point(&self.scope, "close-manifest");
+        Ok(())
+    }
+
+    /// Gives the close up when it is still before its manifest; `false` when the manifest is
+    /// already being written.
+    fn abandon(&self) -> bool {
+        let mut state = self.lock();
+        if state.0 == ClosePhase::Open {
+            state.0 = ClosePhase::Abandoned;
+            return true;
+        }
+        false
+    }
+
+    /// The call the close is at.
+    fn at(&self) -> &'static str {
+        self.lock().1
+    }
+}
+
+/// The part of the close that makes the calls: the log, the archive writer and the journal, then,
+/// when the session names itself, the rest of the output. A session that ends in an error has no
+/// identity and writes no manifest, but its frames, the rows of its logs and its journal are
+/// written all the same: they are the evidence nearest the failure.
+fn close_steps(
+    runner: &mut SessionRunner,
+    identity: Option<&CloseIdentity>,
+    gate: &CloseGate,
 ) -> Result<(), String> {
+    let logged = runner.finish_log_gated(gate);
+    match identity {
+        Some(identity) if logged.is_ok() => close_output(runner, identity, gate),
+        _ => {
+            // Every error is kept, the log's first: none of the calls hides another's.
+            let records = close_records(runner, gate);
+            all_errors([logged, records])
+        }
+    }
+}
+
+/// The errors of `results` in their order, as one; `Ok` when there are none.
+fn all_errors<const N: usize>(results: [Result<(), String>; N]) -> Result<(), String> {
+    let mut errors: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    errors.dedup();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Says on the terminal which files the close did not hear from, and gives back their names for
+/// the error that ends the session; `None` when every call answered. The one function for the
+/// close of a session that names itself and the close of one that ended in an error.
+fn say_close_left_out(runner: &SessionRunner) -> Option<String> {
+    if runner.close_unanswered.is_empty() {
+        return None;
+    }
+    let names = runner.close_unanswered.join(", ");
+    eprintln!("CLOSE INCOMPLETE: {} DID NOT ANSWER", names.to_uppercase());
+    Some(names)
+}
+
+/// An error that ends a session, with what its close came to: the session's own error stays first
+/// and the close's is added to it.
+fn with_close_result(error: String, closed: Closed) -> String {
+    match closed.1 {
+        Ok(()) => error,
+        Err(close_error) => format!("{error}; the close of its files: {close_error}"),
+    }
+}
+
+/// The close of a session that has no manifest to write: the archive writer is waited for, the
+/// journal is written. Each call is named to the gate first. What was left out (a file that did
+/// not answer, the items the archive writer did not write) is said on the terminal and is in the
+/// error, with a journal that could not be written.
+fn close_records(runner: &mut SessionRunner, gate: &CloseGate) -> Result<(), String> {
+    let unfinished = drain_archive(runner, gate)?;
+    let written = gate.step("operator journal").and_then(|()| {
+        write_new(
+            &runner.output.join("operator.tsv"),
+            operator_journal_bytes(&runner.journal),
+        )
+    });
+    let mut errors: Vec<String> = Vec::new();
+    if let Some(left_out) = say_close_left_out(runner) {
+        errors.push(if unfinished > 0 {
+            format!("{left_out} did not answer ({unfinished} archive items not written)")
+        } else {
+            format!("{left_out} did not answer")
+        });
+    }
+    if let Err(error) = written {
+        errors.push(format!("operator.tsv was not written: {error}"));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the close is incomplete: {}; REPORT TO TECHNICIAN",
+            errors.join("; ")
+        ))
+    }
+}
+
+/// Waits for the archive writer, once nothing more is handed to it: the frames, the rows of the
+/// logs and the preferences are on disk, or the close says which are not. Gives back how many
+/// items it did not write, and reaps the journal's spills.
+fn drain_archive(runner: &mut SessionRunner, gate: &CloseGate) -> Result<u64, String> {
+    gate.step("archive writer")?;
+    let until = (Instant::now() + crate::archive_writer::ARCHIVE_DRAIN_LIMIT).min(gate.until);
+    let unfinished = match runner.archive.drain_until(until) {
+        Ok(()) => 0,
+        Err(unfinished) => {
+            let running = runner.archive.running();
+            runner.close_unanswered.push(if running.is_empty() {
+                "archive writer"
+            } else {
+                running
+            });
+            unfinished
+        }
+    };
+    runner.journal.reap();
+    Ok(unfinished)
+}
+
+/// What a session's close gives back: the runner when the close finished, and how it ended.
+type Closed = (Option<SessionRunner>, Result<(), String>);
+
+/// Closes the session within its limit, whatever file does not answer (OA-REG-116). The closing
+/// runs on a thread of its own and this one watches it: after [`CLOSE_NOTICE_AFTER`] it says on the
+/// terminal what the close waits for; at the limit less the manifest's reserve it gives the close
+/// up and, if the session named itself, writes a manifest that states the record incomplete; the
+/// thread that did not return is left behind, never joined, and writes nothing more. With no
+/// identity (the session ended in an error) the entries, the log, the archive writer and the journal
+/// are closed and there is no manifest.
+fn close_session(runner: SessionRunner, identity: Option<CloseIdentity>) -> Closed {
+    let limit = runner.close_limit;
+    let reserve = limit / CLOSE_RESERVE_DIVISOR;
+    let began = Instant::now();
+    let deadline = began.checked_add(limit).unwrap_or(began);
+    let soft = deadline.checked_sub(reserve).unwrap_or(began);
+    let waits = soft.checked_sub(reserve).unwrap_or(began);
+    let gate = Arc::new(CloseGate::new(&runner.output, waits));
+    let output = runner.output.clone();
+    let cell = Arc::new(Mutex::new(Some(runner)));
+    let (send, receive) = std::sync::mpsc::sync_channel::<Closed>(1);
+    let worker = {
+        let (cell, gate) = (Arc::clone(&cell), Arc::clone(&gate));
+        let identity = identity.clone();
+        std::thread::Builder::new()
+            .name("close".into())
+            .spawn(move || {
+                let taken = cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if let Some(mut runner) = taken {
+                    let result = close_steps(&mut runner, identity.as_ref(), &gate);
+                    let _ = send.send((Some(runner), result));
+                }
+            })
+    };
+    if worker.is_err() {
+        // No thread to close on: the close is made here, as it always was.
+        let taken = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        return match taken {
+            Some(mut runner) => {
+                let result = close_steps(&mut runner, identity.as_ref(), &gate);
+                (Some(runner), result)
+            }
+            None => (
+                None,
+                Err("the close could not start; REPORT TO TECHNICIAN".into()),
+            ),
+        };
+    }
+    let mut told = false;
+    loop {
+        let now = Instant::now();
+        let next = if told {
+            soft
+        } else {
+            began + CLOSE_NOTICE_AFTER
+        }
+        .min(soft);
+        match receive.recv_timeout(next.saturating_duration_since(now)) {
+            Ok(closed) => return closed,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return (
+                    None,
+                    Err("the close ended without a result; REPORT TO TECHNICIAN".into()),
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() >= soft {
+            break;
+        }
+        if !told {
+            told = true;
+            eprintln!(
+                "CLOSING: STILL WAITING FOR {}; THE CLOSE ENDS WITHIN {} S",
+                gate.at().to_uppercase(),
+                limit.as_secs()
+            );
+        }
+    }
+    let step = gate.at();
+    if gate.abandon() {
+        let given_up_after = began.elapsed();
+        let text = format!(
+            "the close was given up after {} s (limit {} s): {step} did not answer; the files written so far stay",
+            given_up_after.as_secs(),
+            limit.as_secs()
+        );
+        let end = identity.map_or(Ok(()), |identity| {
+            let manifest = incomplete_manifest(&identity, step, given_up_after);
+            let path = output.join("manifest.tsv");
+            match crate::bounded_call::call_until(deadline, "manifest", move || {
+                write_new(&path, manifest.as_bytes())
+            }) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err("the manifest did not answer".to_owned()),
+            }
+        });
+        let said = match end {
+            Ok(()) => format!("{text}; manifest.tsv states the record incomplete"),
+            Err(error) => format!("{text}; manifest.tsv was not written ({error})"),
+        };
+        eprintln!("CLOSE INCOMPLETE: {said}; REPORT TO TECHNICIAN");
+        return (None, Err(format!("{said}; REPORT TO TECHNICIAN")));
+    }
+    // The manifest is being written: it gets what is left of the limit.
+    match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(closed) => closed,
+        Err(_) => {
+            let said = format!(
+                "the manifest did not finish within {} s ({} did not answer)",
+                limit.as_secs(),
+                gate.at()
+            );
+            eprintln!("CLOSE INCOMPLETE: {said}; REPORT TO TECHNICIAN");
+            (None, Err(format!("{said}; REPORT TO TECHNICIAN")))
+        }
+    }
+}
+
+/// The manifest lines for what the archive writer did not do, whether or not it answered.
+fn archive_manifest_lines(runner: &SessionRunner, archive_unfinished: u64) -> String {
+    let mut lines = String::new();
+    if archive_unfinished > 0 {
+        lines.push_str(&format!(
+            "archive_items_not_written\t{archive_unfinished}\n"
+        ));
+    }
+    let (prefs_failed, prefs_reason) = runner.archive.prefs_failed();
+    if prefs_failed > 0 {
+        let reason: String = prefs_reason
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        lines.push_str(&format!(
+            "preferences_not_saved\t{prefs_failed}\t{reason}\n"
+        ));
+    }
+    if runner.archive.spill_failures() > 0 {
+        lines.push_str(&format!(
+            "operator_journal_log_failed\t{}\n",
+            runner.archive.spill_failures()
+        ));
+    }
+    lines
+}
+
+/// Writes the completion marker, which holds the manifest's hash, and syncs it with `directory`.
+/// A marker that cannot be made whole is removed.
+fn write_completion_marker(
+    output: &Path,
+    manifest: &[u8],
+    directory: &fs::File,
+) -> Result<(), String> {
+    let marker = output.join("COMPLETE");
+    let complete = format!("{}\n", oa_sha256::to_hex(&oa_sha256::sha256(manifest)));
+    oa_sealed::refuse(&marker).map_err(|e| e.to_string())?;
+    // seal-allow: create-new completion marker after path refusal; remove only this created file
+    // if verification, write, fsync or parent-directory sync fails.
+    let mut marker_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&marker)
+        .map_err(|e| format!("create completion marker: {e}"))?;
+    let marker_result = oa_sealed::Sealed::production()
+        .verify_open(&marker, &marker_file)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            marker_file
+                .write_all(complete.as_bytes())
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|_| marker_file.sync_all().map_err(|e| e.to_string()))
+        .and_then(|_| directory.sync_all().map_err(|e| e.to_string()));
+    drop(marker_file);
+    if let Err(error) = marker_result {
+        let _ = fs::remove_file(&marker);
+        let _ = directory.sync_all();
+        return Err(format!(
+            "could not durably close operated session: {error}; REPORT TO TECHNICIAN"
+        ));
+    }
+    Ok(())
+}
+
+/// The manifest a close that did not finish writes in place of the whole one: what the session
+/// was, and that its record is incomplete, with the call it was at and how long the close had run
+/// when it was given up.
+fn incomplete_manifest(
+    identity: &CloseIdentity,
+    step: &str,
+    given_up_after: std::time::Duration,
+) -> String {
+    let mut text = format!(
+        "OA_OPERATED_MANIFEST\t1\nmode\tRECORDED_REPLAY\ninput_sha256\t{}\nmodel_sha256\t{}\nexecutable_sha256\t{}\nsettings\tsettings.tsv\t{}\nscript_sha256\t{}\n",
+        oa_sha256::to_hex(&identity.input_sha),
+        oa_sha256::to_hex(&identity.model_sha),
+        oa_sha256::to_hex(&identity.executable_sha),
+        oa_sha256::to_hex(&identity.settings_sha),
+        oa_sha256::to_hex(&identity.script_sha),
+    );
+    if let Some(path) = identity.log_path.as_ref() {
+        // The log's identity is not taken: the close was given up before it could be.
+        text.push_str(&format!(
+            "{}{}\t-\t-\n",
+            crate::input_log_file::INPUT_LOG_MARK,
+            log_file_name(path)
+        ));
+    }
+    text.push_str(&format!(
+        "close_incomplete\t{step}\tdid not answer; the close was given up after {} s\n",
+        given_up_after.as_secs()
+    ));
+    text
+}
+
+/// The file name of an input log, which is how the manifest names it.
+pub(crate) fn log_file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// The manifest line that names the input log with its length and the hash of its two ends
+/// ([`crate::input_log_identity`]), so that the log and the manifest can be told to belong to one
+/// another; `-` for both when the log could not be read. It names the log and does not check its
+/// contents: the replay and the entry chain do that.
+fn input_log_line(path: &Path) -> String {
+    let identity =
+        crate::input_log_identity::log_identity(path).unwrap_or_else(|_| "-\t-".to_owned());
+    format!(
+        "{}{}\t{identity}\n",
+        crate::input_log_file::INPUT_LOG_MARK,
+        log_file_name(path)
+    )
+}
+
+fn close_output(
+    runner: &mut SessionRunner,
+    identity: &CloseIdentity,
+    gate: &CloseGate,
+) -> Result<(), String> {
+    let CloseIdentity {
+        input_sha,
+        model_sha,
+        executable_sha,
+        script_sha,
+        ..
+    } = *identity;
+    let archive_unfinished = drain_archive(runner, gate)?;
+    gate.step("processor report")?;
     write_processor_report(
         &runner.output.join("processor-report.tsv"),
         runner.processor_report.as_bytes(),
     )?;
+    gate.step("operator journal")?;
     write_new(
         &runner.output.join("operator.tsv"),
         operator_journal_bytes(&runner.journal),
@@ -4451,6 +5043,7 @@ fn close_output(
     // A session longer than the journal's window: the rows moved out are in the log, which is
     // named here with its hash; operator.tsv holds the newest window.
     if let Some((log_path, rows, bytes)) = runner.journal.moved() {
+        gate.step("operator journal log")?;
         let file = oa_sealed::open(log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
         let hash = oa_sha256::sha256_reader(file).map_err(|e| e.to_string())?;
         manifest.push_str(&format!(
@@ -4459,11 +5052,17 @@ fn close_output(
             oa_sha256::to_hex(&hash)
         ));
     }
+    if let Some(path) = identity.log_path.as_ref() {
+        gate.step("input log hash")?;
+        manifest.push_str(&input_log_line(path));
+    }
+    manifest.push_str(&archive_manifest_lines(runner, archive_unfinished));
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
     // A gap still open is closed by a last marker if the log takes one; what is lost, and any
     // gap that stays open, is in the manifest (the exit leaves no other record of it). The marker
     // moves the end of the chain, so the final position is named and carried by the runtime.
     if let Some(checkpoint) = crate::runtime::regional_entry_checkpoint(&runner.runtime) {
+        gate.step("entry chain")?;
         let close = crate::entry_audit::close_chain(&audit_path, checkpoint);
         if close.lost_total > 0 {
             manifest.push_str(&format!("entry_audit_lost\t{}\n", close.lost_total));
@@ -4494,6 +5093,7 @@ fn close_output(
         manifest.push_str(&format!("entry_audit_uncounted\t{uncounted}\n"));
     }
     if audit_path.exists() {
+        gate.step("entry chain hash")?;
         // Streamed: the chain has no size limit and is never held whole in memory.
         let (audit_file, _) =
             oa_sealed::open_regular(&audit_path).map_err(|e| format!("guarded input: {e}"))?;
@@ -4514,6 +5114,7 @@ fn close_output(
     // The refusal record, when a refusal was made with a position set; not part of any replay.
     let refusal_path = runner.output.join(REFUSAL_AUDIT_FILE);
     if refusal_path.exists() {
+        gate.step("refusal record hash")?;
         let (refusal_file, _) =
             oa_sealed::open_regular(&refusal_path).map_err(|e| format!("guarded input: {e}"))?;
         let refusal_hash = oa_sha256::sha256_reader(refusal_file).map_err(|e| e.to_string())?;
@@ -4522,41 +5123,25 @@ fn close_output(
             oa_sha256::to_hex(&refusal_hash)
         ));
     }
+    gate.step("frames")?;
     manifest.push_str(&runner.frames.manifest()?);
+    // A file whose call at the close did not return is named in the manifest: the record is
+    // stated incomplete, and no completion marker follows it.
+    for name in &runner.close_unanswered {
+        manifest.push_str(&format!("close_incomplete\t{name}\tdid not answer\n"));
+    }
+    gate.commit()?;
     write_new(&runner.output.join("manifest.tsv"), manifest.as_bytes())?;
     let directory = oa_sealed::open(&runner.output).map_err(|e| e.to_string())?;
     directory.sync_all().map_err(|e| e.to_string())?;
-    let marker = runner.output.join("COMPLETE");
-    let complete = format!(
-        "{}\n",
-        oa_sha256::to_hex(&oa_sha256::sha256(manifest.as_bytes()))
-    );
-    oa_sealed::refuse(&marker).map_err(|e| e.to_string())?;
-    // seal-allow: create-new completion marker after path refusal; remove only this created file
-    // if verification, write, fsync or parent-directory sync fails.
-    let mut marker_file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&marker)
-        .map_err(|e| format!("create completion marker: {e}"))?;
-    let marker_result = oa_sealed::Sealed::production()
-        .verify_open(&marker, &marker_file)
-        .map_err(|e| e.to_string())
-        .and_then(|_| {
-            marker_file
-                .write_all(complete.as_bytes())
-                .map_err(|e| e.to_string())
-        })
-        .and_then(|_| marker_file.sync_all().map_err(|e| e.to_string()))
-        .and_then(|_| directory.sync_all().map_err(|e| e.to_string()));
-    drop(marker_file);
-    if let Err(error) = marker_result {
-        let _ = fs::remove_file(&marker);
-        let _ = directory.sync_all();
+    if let Some(left_out) = say_close_left_out(runner) {
         return Err(format!(
-            "could not durably close operated session: {error}; REPORT TO TECHNICIAN"
+            "the close is incomplete: {} did not answer; manifest.tsv says so and no completion marker was written; REPORT TO TECHNICIAN",
+            left_out
         ));
     }
+    gate.step("completion marker")?;
+    write_completion_marker(&runner.output, manifest.as_bytes(), &directory)?;
     Ok(())
 }
 
@@ -4645,22 +5230,6 @@ fn read_preferences(
     }
     let bytes = crate::cli::read_guarded(path, crate::signin::MAX_PREFERENCE_BYTES)?;
     crate::signin::parse_preferences(&bytes, registry)
-}
-
-/// Writes the preference file whole: a new file beside it, then the rename over it, so the file
-/// is the old one or the new one and never half of either.
-fn write_preferences(path: &Path, file: &crate::signin::PreferenceFile) -> Result<(), String> {
-    oa_sealed::refuse(path)?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".new");
-    let beside = PathBuf::from(name);
-    match std::fs::remove_file(&beside) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    write_new(&beside, file.to_text().as_bytes())?;
-    std::fs::rename(&beside, path).map_err(|e| e.to_string())
 }
 
 /// The controller registry the caller named, read through the guard and checked, with the
@@ -4808,9 +5377,13 @@ pub fn run_script_session_with_files(
             terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: files.scope,
+            defer_entries: false,
         },
     )?;
     runner.set_aside = set_aside;
+    // A script runs as fast as it is driven and has no picture to keep live: a full queue of the
+    // archive writer is waited out, as the input log's is, and no frame file is lost to speed.
+    runner.archive.set_unpaced();
     // A script has no operator to see a recording mark: its audit sync runs in the step, so a
     // command's row is its result and the journal does not depend on the speed of the disk.
     if let Some(log) = runner.log.as_mut() {
@@ -4837,22 +5410,17 @@ pub fn run_script_session_with_files(
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = write_new(
-            &output.join("operator.tsv"),
-            operator_journal_bytes(&runner.journal),
-        );
-        return Err(error);
+        // The same close as for any error: the entries, the log and the archive writer are waited
+        // for within the limit and the journal is written, and no manifest.
+        return Err(with_close_result(error, close_session(runner, None)));
     }
     let inventory = finish_processor_inventory(&mut runner);
-    runner.close_on_error(inventory)?;
-    runner.finish_log()?;
-    close_output(
-        &mut runner,
-        input_sha,
-        model_sha,
-        executable_sha,
-        script_sha,
-    )
+    if let Err(error) = inventory {
+        // The log is closed as for any other error that ends the run.
+        return Err(with_close_result(error, close_session(runner, None)));
+    }
+    let identity = CloseIdentity::new(&runner, input_sha, model_sha, executable_sha, script_sha);
+    close_session(runner, Some(identity)).1
 }
 
 /// Clears `buffer` (a native frame of `width` by `height` pixels) and copies the regional frame,
@@ -5145,6 +5713,17 @@ pub fn run_device_session_with_files(
     let input_sha = oa_sha256::sha256(&input_bytes);
     let mut set_aside = SetAsideRows::default();
     let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
+    // A session with a controller in front of it always has an input log, for the entries are
+    // recorded off its loop and settled by it: with none named it writes one in its output
+    // directory, under a fixed name, and says so. If the log cannot be created the session does
+    // not start (see `init_runner_with_holds`).
+    let log_path = input_log.map_or_else(|| output.join(DEVICE_LOG_FILE), Path::to_path_buf);
+    if input_log.is_none() {
+        eprintln!(
+            "oa-regional-console: no --input-log named; the input log is {} (--input-log names another place)",
+            log_path.display()
+        );
+    }
     // The display is opened first: the scope is drawn at its size (OA-REG-089), which the runtime
     // is built for. A refusal from here on closes it explicitly.
     let mut display = oa_display_present::open_kms(drm, tty, connector)
@@ -5160,7 +5739,7 @@ pub fn run_device_session_with_files(
         output,
         model_source,
         batches,
-        input_log,
+        Some(&log_path),
         holds,
         Loaded {
             sectors: sectors.as_ref(),
@@ -5170,6 +5749,7 @@ pub fn run_device_session_with_files(
             terrain_volumes: terrain_volumes.as_ref(),
             signin: signin.as_ref(),
             scope: Some(scope),
+            defer_entries: true,
         },
     );
     let (mut runner, model_sha, executable_sha) = match started {
@@ -5527,11 +6107,9 @@ pub fn run_device_session_with_files(
     })();
     let close_result = display.close();
     if let Err(error) = operation {
-        runner.close_after_error();
-        let _ = write_new(
-            &output.join("operator.tsv"),
-            operator_journal_bytes(&runner.journal),
-        );
+        // The close is the one every error makes: the entries, the log and the archive writer are
+        // waited for within the limit and the journal is written, and no manifest.
+        let error = with_close_result(error, close_session(runner, None));
         return match close_result {
             Ok(()) => Err(error),
             Err(close_error) => Err(format!("{error}; KMS cleanup failed ({close_error:?}); dedicated owner process must terminate; REPORT TO TECHNICIAN")),
@@ -5540,15 +6118,17 @@ pub fn run_device_session_with_files(
     close_result
         .map_err(|e| format!("KMS close: {e:?}; dedicated owner process must terminate"))?;
     let inventory = finish_processor_inventory(&mut runner);
-    runner.close_on_error(inventory)?;
-    runner.finish_log()?;
-    close_output(
-        &mut runner,
+    if let Err(error) = inventory {
+        return Err(with_close_result(error, close_session(runner, None)));
+    }
+    let identity = CloseIdentity::new(
+        &runner,
         input_sha,
         model_sha,
         executable_sha,
         oa_sha256::sha256(b"NO_SCRIPT_DEVICE_MODE"),
-    )
+    );
+    close_session(runner, Some(identity)).1
 }
 
 /// Rebuilds the console's runtime from `model_source` the way a session does, without writing
@@ -5652,6 +6232,7 @@ pub fn replay_input_log_with_files(
         terrain_volumes: terrain_volumes.as_ref(),
         signin: signin.as_ref(),
         scope: files.scope,
+        defer_entries: false,
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
@@ -5679,7 +6260,7 @@ fn load_model(source: &crate::cli::ModelSource) -> Result<(Model, [u8; 32], &'st
     Ok((model, oa_sha256::sha256(&bytes), label))
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     oa_sealed::refuse(path)?;
     // seal-allow: create-new output after path refusal; verify the opened file before writing.
     let mut file = OpenOptions::new()
@@ -5695,11 +6276,17 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-fn save_frame(
-    output: &Path,
-    frame: &RegionalFrame,
-    runtime: &RegionalRuntime,
-) -> Result<([u8; 32], [u8; 32]), String> {
+/// A frame's report and picture, and their hashes, ready to be written.
+struct RenderedFrame {
+    report: String,
+    ppm: Vec<u8>,
+    report_hash: [u8; 32],
+    ppm_hash: [u8; 32],
+}
+
+/// The frame's two files as bytes in memory: the report and the picture, with their hashes. The
+/// archive writer writes them (see [`crate::archive_writer`]).
+fn render_frame(frame: &RegionalFrame, runtime: &RegionalRuntime) -> Result<RenderedFrame, String> {
     let pixels = regional_pixels(runtime)?;
     let spec = regional_frame_spec(runtime)?;
     let mut ppm = Vec::new();
@@ -5711,15 +6298,12 @@ fn save_frame(
         return Err("frame report exceeds 512 KiB; REPORT TO TECHNICIAN".into());
     }
     let report_hash = oa_sha256::sha256(report.as_bytes());
-    write_new(
-        &output.join(format!("frame-{:04}.txt", frame.sequence)),
-        report.as_bytes(),
-    )?;
-    write_new(
-        &output.join(format!("frame-{:04}.ppm", frame.sequence)),
-        &ppm,
-    )?;
-    Ok((report_hash, ppm_hash))
+    Ok(RenderedFrame {
+        report,
+        ppm,
+        report_hash,
+        ppm_hash,
+    })
 }
 
 #[cfg(test)]
@@ -5921,6 +6505,18 @@ mod entry_request_runner_tests;
 mod loop_tests;
 
 #[cfg(test)]
+#[path = "operator_close_tests.rs"]
+mod close_tests;
+
+#[cfg(test)]
+#[path = "operator_archive_tests.rs"]
+mod archive_tests;
+
+#[cfg(test)]
+#[path = "operator_hung_tests.rs"]
+mod hung_tests;
+
+#[cfg(test)]
 mod entry_console_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -6081,6 +6677,7 @@ mod entry_console_tests {
     fn first_frame_ppm(name: &str, scope: Option<(u32, u32)>) -> Vec<u8> {
         let (mut runner, output) = runner_at(name, scope);
         run(&mut runner, 0, "NEXT");
+        runner.archive_settled();
         let ppm = fs::read(output.join("frame-0001.ppm")).unwrap();
         let _ = fs::remove_dir_all(&output);
         ppm
@@ -8437,7 +9034,8 @@ mod relief_page_tests {
 
     #[allow(clippy::unwrap_used)]
     fn closed_manifest(runner: &mut SessionRunner) -> String {
-        close_output(runner, [1; 32], [2; 32], [3; 32], [4; 32]).unwrap();
+        let identity = CloseIdentity::new(runner, [1; 32], [2; 32], [3; 32], [4; 32]);
+        close_output(runner, &identity, &CloseGate::unbounded()).unwrap();
         fs::read_to_string(runner.output.join("manifest.tsv")).unwrap()
     }
 

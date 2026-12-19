@@ -6,7 +6,18 @@
 //! A deferred digest leaves a placeholder in a row that is written into later, so the window keeps
 //! every row from the earliest placeholder not yet filled (the pin) to the end; with no room left
 //! that way a push is refused, as a full journal is.
+//!
+//! With an archive writer (see [`crate::archive_writer`]) the move is a hand-over: the rows are
+//! copied to the writer and stay in the window until the writer says they are on disk, so a row is
+//! never only in memory and gone from it. Which rows move is decided as it always was, from the
+//! rows pushed and not from when the disk answers, so a healthy disk gives the log and the window
+//! it always gave. Room is kept for [`SPILL_ROOM_PARTS`] eighths of the window of rows handed over
+//! and not yet on disk; when a hand-over would pass it, or the writer cannot take one or has had a
+//! spill fail, nothing moves and the window fills, as it does with no log: the entries that no longer
+//! fit are refused at the journal's limit and counted, and the rest of the session goes on.
 
+use crate::archive_writer::Archive;
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,6 +27,10 @@ pub const JOURNAL_LOG_FILE: &str = "operator-journal.log";
 
 /// The window: 16 MiB.
 pub const MAX_OPERATOR_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
+
+/// The window's memory beyond itself that rows handed over and not yet on disk may take, in eighths
+/// of the window: five. A hand-over is a quarter of the window and a row, so this holds two.
+pub const SPILL_ROOM_PARTS: usize = 5;
 
 /// A7.2: cold operator evidence. The storage is one window of bytes; older rows are in the log.
 #[derive(Debug)]
@@ -32,6 +47,13 @@ pub struct OperatorJournal {
     /// Rows and bytes moved to the log.
     moved_rows: u64,
     window: usize,
+    /// The writer the log is written through, when it is not written at once.
+    archive: Option<Archive>,
+    /// The stream position up to which rows are handed over: `base` plus the rows still in the
+    /// window that are on the writer's queue or being written.
+    committed: usize,
+    /// The length and rows of each hand-over not yet on disk, oldest first.
+    handed: VecDeque<(usize, u64)>,
 }
 
 pub fn operator_journal_new() -> OperatorJournal {
@@ -48,10 +70,53 @@ impl OperatorJournal {
             log: None,
             moved_rows: 0,
             window,
+            archive: None,
+            committed: 0,
+            handed: VecDeque::new(),
+        }
+    }
+
+    /// Older rows go to `path` through `archive`, which makes the calls on the disk.
+    pub(crate) fn spill_through(&mut self, path: &Path, archive: Archive) {
+        self.log = Some(path.to_path_buf());
+        self.archive = Some(archive);
+    }
+
+    /// The bytes of the window that are handed over and not on disk.
+    fn unacked(&self) -> usize {
+        match self.archive.as_ref() {
+            None => 0,
+            Some(archive) => {
+                let acked = usize::try_from(archive.spilled()).unwrap_or(usize::MAX);
+                self.committed.saturating_sub(self.base.max(acked))
+            }
+        }
+    }
+
+    /// The bytes at the front of the window that are handed over: not for the window's own room.
+    fn handed_len(&self) -> usize {
+        self.committed.saturating_sub(self.base)
+    }
+
+    /// Takes off the window the rows the writer has put on disk.
+    pub(crate) fn reap(&mut self) {
+        let Some(archive) = self.archive.as_ref() else {
+            return;
+        };
+        let acked = usize::try_from(archive.spilled()).unwrap_or(usize::MAX);
+        while let Some(&(len, rows)) = self.handed.front() {
+            if self.base.saturating_add(len) > acked {
+                break;
+            }
+            self.handed.pop_front();
+            self.bytes.drain(..len);
+            self.base += len;
+            self.moved_rows += rows;
         }
     }
 
     /// Older rows go to `path` (appended) instead of being refused at the window's size.
+    #[cfg(test)]
     pub(crate) fn spill_to(&mut self, path: &Path) {
         self.log = Some(path.to_path_buf());
     }
@@ -78,12 +143,24 @@ impl OperatorJournal {
         if self.log.is_none() {
             return 0;
         }
-        let limit = match self.pin {
+        let from = self.handed_len();
+        let mut limit = match self.pin {
             Some(pin) => pin.saturating_sub(self.base).min(self.bytes.len()),
             None => self.bytes.len(),
         };
-        match self.bytes.get(..limit) {
-            Some(held) if self.pin.is_some() => held
+        let mut bounded = self.pin.is_some();
+        if let Some(archive) = self.archive.as_ref() {
+            let room = (self.window / 8 * SPILL_ROOM_PARTS).saturating_sub(self.unacked());
+            if archive.spill_broken() || room == 0 {
+                return 0;
+            }
+            if from.saturating_add(room) < limit {
+                limit = from + room;
+                bounded = true;
+            }
+        }
+        match self.bytes.get(from..limit) {
+            Some(held) if bounded => held
                 .iter()
                 .rposition(|&b| b == b'\n')
                 .map_or(0, |at| at + 1),
@@ -97,6 +174,7 @@ impl OperatorJournal {
         let over = self
             .bytes
             .len()
+            .saturating_sub(self.handed_len())
             .saturating_add(extra)
             .saturating_sub(self.window);
         over <= self.movable()
@@ -104,6 +182,7 @@ impl OperatorJournal {
 
     /// The patch of a deferred digest: `text` goes where the placeholder is.
     pub(crate) fn patch(&mut self, at: usize, text: &[u8]) -> Result<(), &'static str> {
+        self.reap();
         let held = at
             .checked_sub(self.base)
             .and_then(|from| self.bytes.get_mut(from..from.checked_add(text.len())?))
@@ -114,6 +193,7 @@ impl OperatorJournal {
 
     /// Fills `from..from + len` with `fill` (a digest that cannot be taken).
     pub(crate) fn fill(&mut self, at: usize, len: usize, fill: u8) {
+        self.reap();
         if let Some(held) = at
             .checked_sub(self.base)
             .and_then(|from| self.bytes.get_mut(from..from.checked_add(len)?))
@@ -126,39 +206,53 @@ impl OperatorJournal {
     /// window when that is more (so the log is written in pieces, not per row), to a row boundary,
     /// never past the pin. Returns whether `need` bytes were moved.
     fn make_room(&mut self, need: usize) -> Result<bool, String> {
+        self.reap();
         let movable = self.movable();
         if movable < need {
             return Ok(false);
         }
+        let from = self.handed_len();
         let want = need.max(self.window / 4).min(movable);
-        let cut = match self.bytes.get(want.saturating_sub(1)..movable) {
+        let cut = match self
+            .bytes
+            .get(from + want.saturating_sub(1)..from + movable)
+        {
             Some(tail) => want - 1 + tail.iter().position(|&b| b == b'\n').map_or(0, |at| at + 1),
             None => movable,
         }
         .min(movable);
-        let Some(path) = self.log.as_ref() else {
+        let Some(path) = self.log.clone() else {
             return Ok(false);
         };
-        let Some(moving) = self.bytes.get(..cut) else {
+        let Some(moving) = self.bytes.get(from..from + cut) else {
             return Ok(false);
         };
-        oa_sealed::refuse(path)?;
+        let rows = moving.iter().filter(|&&b| b == b'\n').count() as u64;
+        if let Some(archive) = self.archive.as_ref() {
+            if !archive.submit_spill(path, moving.to_vec()) {
+                return Ok(false);
+            }
+            self.handed.push_back((cut, rows));
+            self.committed += cut;
+            return Ok(true);
+        }
+        oa_sealed::refuse(&path)?;
         // seal-allow: append to the log this run creates in its own output directory, after path
         // refusal; the opened file is verified before writing.
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         oa_sealed::Sealed::production()
-            .verify_open(path, &file)
+            .verify_open(&path, &file)
             .map_err(|e| e.to_string())?;
         file.write_all(moving)
             .and_then(|_| file.sync_data())
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let rows = moving.iter().filter(|&&b| b == b'\n').count() as u64;
         self.bytes.drain(..cut);
         self.base += cut;
+        self.committed = self.base;
         self.moved_rows += rows;
         Ok(true)
     }
@@ -174,6 +268,7 @@ pub fn operator_journal_push(journal: &mut OperatorJournal, row: String) -> Resu
     let next = journal
         .bytes
         .len()
+        .saturating_sub(journal.handed_len())
         .checked_add(row.len())
         .ok_or("operator journal size overflow; REPORT TO TECHNICIAN")?;
     if next > journal.window {

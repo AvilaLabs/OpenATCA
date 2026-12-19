@@ -816,11 +816,14 @@ pub struct Replayed {
     pub pinned: bool,
     pub allow_build: bool,
     pub rendered: bool,
+    /// The commands whose record is on the chain and that did not take effect, and how many older
+    /// ones the list let go (see [`crate::entry_outcome`]).
+    pub unapplied: (Vec<crate::entry_outcome::Unapplied>, u64),
 }
 
 impl Replayed {
     pub fn text(&self) -> String {
-        format!(
+        let mut text = format!(
             "replay matches the bundle: {} records\nstate_sha256\t{}\npixels_sha256\t{}\nbuild_id\t{}{}\n{}",
             self.records,
             to_hex(&self.state),
@@ -828,7 +831,19 @@ impl Replayed {
             self.build_id,
             not_rendered(self.rendered),
             checked_lines(self.pinned, self.allow_build)
-        )
+        );
+        // A list, not an error: a command recorded and not applied is what the session did.
+        for entry in &self.unapplied.0 {
+            text.push_str(&format!("{}\n", entry.line()));
+        }
+        if self.unapplied.1 > 0 {
+            text.push_str(&format!(
+                "{}_omitted\t{}\n",
+                crate::entry_outcome::LINE_MARK,
+                self.unapplied.1
+            ));
+        }
+        text
     }
 }
 
@@ -909,6 +924,7 @@ pub fn replay(
         pinned: opened.pinned,
         allow_build: opened.allow_build,
         rendered: opened.settings.render,
+        unapplied: crate::runtime::regional_unapplied(&runtime),
     })
 }
 #[cfg(test)]

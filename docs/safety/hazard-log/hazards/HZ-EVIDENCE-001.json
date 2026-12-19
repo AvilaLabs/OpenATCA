@@ -821,11 +821,6 @@
     {
       "requirement_id": "OA-REG-116",
       "file": "tools/oa-regional-session/src/entry_live_tests.rs",
-      "test_name": "two_runs_that_differ_only_in_a_pending_entry_have_different_frame_digests"
-    },
-    {
-      "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
       "test_name": "a_record_that_lands_after_its_entry_was_refused_is_on_the_chain_once_and_the_replay_agrees"
     },
     {
@@ -856,11 +851,6 @@
     {
       "requirement_id": "OA-REG-116",
       "file": "tools/oa-regional-session/tests/entry_commit.rs",
-      "test_name": "a_second_entry_on_a_flight_that_is_recording_is_refused"
-    },
-    {
-      "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/tests/entry_commit.rs",
       "test_name": "an_entry_takes_effect_only_when_recorded_and_oldest"
     },
     {
@@ -880,18 +870,8 @@
     },
     {
       "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/tests/entry_commit.rs",
-      "test_name": "a_point_out_stays_open_until_its_end_is_on_the_chain"
-    },
-    {
-      "requirement_id": "OA-REG-116",
       "file": "tools/oa-regional-session/src/entry_row_tests.rs",
       "test_name": "two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes_on"
-    },
-    {
-      "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_row_tests.rs",
-      "test_name": "a_loss_tally_met_while_the_path_is_busy_is_counted_once_and_the_chain_equals_the_replays"
     },
     {
       "requirement_id": "OA-REG-116",
@@ -900,13 +880,33 @@
     },
     {
       "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
-      "test_name": "a_sync_that_fails_with_a_failed_cut_accepts_nothing_and_sends_the_controller_to_the_technician"
+      "file": "tools/oa-regional-session/src/operator_hung_tests.rs",
+      "test_name": "each_file_of_the_record_hung_in_turn_leaves_the_frames_and_the_steps_as_the_healthy_run_made_them"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/operator_hung_tests.rs",
+      "test_name": "every_file_of_the_record_hung_together_leaves_the_frames_and_the_steps_as_the_healthy_run_made_them"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/loop_files_tests.rs",
+      "test_name": "every_file_call_the_loop_thread_can_reach_is_named_and_none_is_made_while_it_runs"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/operator_close_tests.rs",
+      "test_name": "a_close_with_every_file_hung_for_ever_ends_at_one_limit_not_at_their_sum"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/operator_archive_tests.rs",
+      "test_name": "a_journal_log_that_never_answers_fills_the_window_refuses_entries_and_loses_no_row"
     },
     {
       "requirement_id": "OA-REG-116",
       "file": "tools/oa-regional-session/src/entry_live_tests.rs",
-      "test_name": "an_open_gap_and_an_append_that_lands_late_leave_the_marker_and_the_record_once_each"
+      "test_name": "a_second_deferral_is_refused_by_name_and_changes_nothing_live_and_in_replay"
     }
   ],
   "proof_refs": []

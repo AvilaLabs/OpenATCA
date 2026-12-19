@@ -294,41 +294,46 @@ ever.
 - **Evidence.** The stop line in the evidence file ("the disk did not answer within 10s (waiting for the log's
   sync)"), written when the log closes: the step does not write to the disk that hung.
 
-| Hang in | Input that waits | What it waited (limit 300 ms in the test) | Test |
+| Hang in | Input that waits | What it waited (limit 2 s in the test, the call held for ever) | Test |
 |---|---|---|---|
 | log write, log sync, audit sync | a plain cutoff, at the lag limit | the rest of the limit after the call began | `a_hung_log_write_...`, `a_hung_log_sync_...`, `a_hung_audit_sync_ends_every_kind_of_wait_...` |
 | the same | an operator step (waits for its own sync, then the audit sync) | the limit | the same |
 | the same | an audited command (a ticket, no wait) | none; its ticket fails at the limit | the same |
-| three calls of 400 ms in a row, limit 1 s | an operator step | 1.017 s, not 1.2 s | `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum` |
-| log sync at close | `finish` | the limit, not the 3 s of the call | `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so` |
+| calls of 1.4 s, 1.4 s and 4 s in a row, limit 4 s | an operator step | the limit (4 s), not the 6.8 s of the calls | `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum` |
+| log sync at close | `finish` | the limit, the call being held for ever | `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so` |
 | log write, queue full | a console line | the limit | `a_full_queue_behind_a_hung_write_ends_at_the_limit` |
 | log sync, 2 s, limit 10 s | an operator step | 2.02 s, and the log does not stop | `a_two_second_stall_is_waited_for_and_does_not_stop_the_log` |
 
   After each stop the next four inputs (a step, an operator step, an audited command, a console line) took under
   half the limit. A call that returns late: `a_call_that_returns_after_the_stop_changes_nothing` and
-  `a_write_that_returns_late_lands_alone_and_moves_no_count`. Unchanged bytes without a stall:
+  `a_write_that_returns_late_lands_alone_and_moves_no_count`, where the held call is let go by the test and not after
+  a time. These tests tell what waited from what did not by a factor and not by milliseconds: a wait ends at the limit
+  (2 s) or not at all (the bound is 7 s, short of the engine's own ten, and the call is held for a day), an input that does not wait is bounded at
+  half the limit and takes a few milliseconds, and where a sum of waits is told from the limit the calls are
+  chosen so that the sum is 1.7 times it or more. Unchanged bytes without a stall:
   `without_a_stall_the_bytes_are_the_same_whatever_the_limit` (log, evidence and entry audit chain).
 
-- **What is left, and is not bounded here.**
+- **What is left, and is not bounded here.** What follows is for a session that does not defer its entries (a
+  script, a replay, a run of `main.rs`, and the device session of an older build). The device session defers, and
+  for it the two bullets below that name the step are not live behaviour: its step makes no call on the chain, the
+  log or the evidence, and the disk limit of ten seconds bounds the input log's own writer and nothing a picture
+  waits for (see the entry record off the step thread, below).
   - The entry audit append runs on the step thread (`entry_audit.rs`, under the process-wide chain table's lock,
     with `stall_point("audit-write")` in front of the write). A deadline cannot interrupt a write in progress,
     so a hang in that write holds the command that makes the record, and the step that runs it, for as long as
     the call lasts. Drilled to one stall (`a_stalled_audit_write_holds_the_audited_command_...`), not bounded.
-  - An operator step still waits, for up to the limit, for its own record and the audit sync before its frame
-    is published. A picture held for ten seconds is still too long. The way off the step thread is built and
-    tested (below) and is not on in live sessions: a session turns it on with the logged `DeferEntries` input,
-    and the engine does not log one yet. Until it does, the two bullets above are the live behaviour.
+  - An operator step of such a session still waits, for up to the limit, for its own record and the audit sync
+    before its frame is published. A picture held for ten seconds is still too long, which is why the device
+    session does not run this way.
   - After the stop, the audit sync of an audited input is not made (the writer is given up and the step does not
     sync on its own thread): its record is written and not synced, and the command was already shown as
     accepted or refused by the audit rule of the time.
-  - The close writes and syncs the evidence file and the durable file on the closing thread; a hang there is a
-    hang of the close and not bounded here.
   - A write that hangs in the kernel in uninterruptible sleep keeps its thread until the device answers; the
     thread's file stays open until then.
 
-### The entry record off the step thread (OA-REG-116): built, tested, not yet on in live sessions
+### The entry record off the step thread (OA-REG-116): on in the device session
 
-A session that has logged `DeferEntries` admits a controller's entry at its step and does not wait for the
+A session that has logged `DeferEntries` (the device session logs it itself, before its first cutoff; scripts, replays and runs of `main.rs` do not, and stay as the bullets above describe them) admits a controller's entry at its step and does not wait for the
 chain. The record goes to a fixed outbox (64 entries, 256 rows) and a writer thread appends it; the chain's
 checkpoint moves only through the logged `ChainFlush`, and the entry takes effect through the logged `EntryApply`
 once the flush that holds its record is synced, so the replay appends the same rows at the same log positions.
@@ -355,8 +360,8 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   close wait the same way (`FileLog::drain_entries`, `drain_recordings`). No loop sleeps for this. A ring that is
   lost or early costs one look at the state, which the loop always reads for itself; `a_loop_whose_wake_is_never_rung_...`
   runs every entry through with the rings muted. The console's old ticket path (`recording`, `poll_recordings`,
-  `patch_settled`) still serves a session that does not defer, so it stays until the switch; with the deferral
-  on it has nothing to do for the records the outbox takes.
+  `patch_settled`) still serves a session that does not defer (a script); with the deferral on, which the device
+  session has, it has nothing to do for the records the outbox takes.
 - **Measured in the console's loop** (the real `SessionRunner` and input log, 60 entries on one runner, the
   loop's pass without the display, in the test build; milliseconds from the NEXT that carries the entry to the entry shown as
   accepted; one run, this laptop's disk, where one durable append took p50 3.9 ms, p99 8.5 ms at idle and
@@ -376,6 +381,24 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   extra whole step to carry the settle; the console settles with `FileLog::settle_due` and waits on the ring,
   and the wait after the step is 0.06 ms at p50. Other runs of the same measurement moved the idle figures by
   a few milliseconds and the spinners' p99 by tens, which is the machine's load and not the code's.
+- **Measured again at the switch** (the same loop and test, run twice on the final code, this laptop under its
+  normal load, then with sixteen busy threads; milliseconds from the NEXT that carries the entry to the entry shown
+  as accepted, 60 entries a run, the median and the largest of the run; the key is the one that enters the line,
+  and the loop takes it at once, so the time is the NEXT's). Reproduce with `cargo test -p oa-regional-session
+  --lib -- --ignored operator_loop_entry_times --nocapture`, with `CARGO_BUILD_JOBS=3` under the memory guard.
+
+  | Load | no entry, median / largest | today (the step holds for the record) | deferred, the whole to accepted |
+  |---|---|---|---|
+  | normal, run 1 | 18.0 / 23.2 | 34.6 / 37.3 | 25.5 / 30.4 |
+  | normal, run 2 | 18.0 / 22.9 | 37.1 / 72.9 | 29.6 / 50.6 |
+  | 16 spinners, run 1 | 69.1 / 111.5 | 70.0 / 143.1 | 83.0 / 195.3 |
+  | 16 spinners, run 2 | 44.1 / 155.3 | 79.8 / 181.1 | 89.6 / 159.4 |
+
+  Under normal load the deferred entry is accepted about 8 ms sooner at the median (the step no longer holds for
+  the record). With sixteen busy threads the deferred median is 6 to 13 ms above today's, which is about the spread
+  between two runs of the same case (today's own two medians differ by 10 ms), and the largest moves with the
+  load as the no-entry column does. A controller would not notice either way: every figure is under a fifth of a
+  second.
 - **What the console shows, and when.** An entry shown as "RECORDING, NOT YET ACCEPTED" is shown as accepted or
   refused when the loop settles it (`SessionRunner::show_resolved`): the row is a redraw of the present state
   with no frame stepped and no cutoff added, so the recording has no extra step in it. A display on the interface
@@ -462,9 +485,89 @@ The step makes no call on the chain, the log or the evidence file and makes no w
 - **No inline append.** `entry_inline_tests.rs` walks the module tree and lists every call of the inline append
   that is not in a test, with why each is allowed (a session that does not defer, a deferred chain refusing it
   at the file, the quarantine release, an expired take, the refusal record's own thread); a new caller fails it.
-- **Left.** Deferral is not on in live sessions: no live loop logs `DeferEntries`. The switch is a separate
-  commit. A close with the evidence file's write hung for good does not return (measured while building the
-  safety-alert test; a stall of a few seconds is waited out).
+- **Always an input log, and the deferral logged by the session.** The device session logs `DeferEntries` once,
+  after its entry chain is set and before its first cutoff (`init_runner_with_holds`, `Loaded::defer_entries`); it
+  is not a setting, and a session with no log to record in does not start. A device session with no `--input-log`
+  writes `session.oalog` in its output directory, says so on the terminal, and does not start if it cannot create
+  it. The sessions that defer are the device sessions; scripts, replays and runs of `main.rs` stay inline, and so
+  do the logs written before this build. A second `DeferEntries`, or one with anything held or waiting, is refused
+  by name and changes nothing, live and in replay (`a_second_deferral_is_refused_by_name_...`). The console has no
+  resume; the library's `resume` keeps the mode its log's own records give (`a_resumed_log_keeps_the_mode_...`).
+- **One archive writer for the console's own files** (`archive_writer.rs`). The frame files (with their `sync_all`),
+  the rows of `frames.log` and the ring's removals, the spill of the operator journal's window and the preferences
+  at a sign-out were written on the loop thread, so a file that did not answer stopped the picture. They are
+  handed to one writer thread through a queue of 4,096 items and 64 MiB of frames (nine frames of the largest
+  scope, 6.7 MB each), in the order the loop gives them. A healthy disk gives the same directory, `frames.log`,
+  journal and manifest hashes as before (`archive_writer_tests.rs`, pinned from the code before the change). A
+  frame the queue cannot take, or the disk refuses, is not written: counted with its first and last sequence,
+  told on one console line at the first and at each doubling, marked `file_not_written` in its row of `frames.log`
+  when that can be written, and in its row of the manifest while it is in the ring (the sequences are kept from the
+  failure until the row is written or lost, which is no more than the ring and the queue hold, so a burst of failures
+  as long as the session forgets none). A frame's row and the removal of its two files are one job: the files go once
+  the row is on disk, and stay, counted in `frame_files_not_removed`, when the row is lost or the queue cannot take it. A script session, which runs as fast as it is driven and has no picture to keep live, waits for room in the queue
+  (at most ten seconds, the log writer's limit; a wait that runs out is the last, and the session goes on as the device
+  session does) and loses no file to its speed. The journal's window is not overwritten before its spill is on
+  disk (at most five eighths of it is handed over at once); when a spill does not return the window fills, the
+  entries that no longer fit are counted and told, and the engine, the picture and the audit chain go on. The
+  preferences are written after the sign-out took effect, beside the file and renamed, so a sign-in that reads
+  while a write is under way gets the last whole file; a write that fails or is not answered is told on the
+  console and at the close.
+- **The close ends within `CLOSE_LIMIT` (75 s).** The close runs on a thread, with a watcher. Its waits have the first
+  50 s: the entry drain (30 s at the most), the input log's close (the writer, 10 s, and the evidence and durable-line
+  files, 10 s more: 20 s at the most) and the archive writer (10 s) each end at their own limit or at the 50 s,
+  whichever is first, so they do not add up past it. The calls on the files after them have the next 12.5 s, and the
+  last 12.5 s (a sixth) is kept for the manifest and the marker. A close that is not finished at 62.5 s is given up:
+  the watcher writes a manifest that says the record incomplete, and a manifest that does not return ends the close at
+  75 s. After two seconds the terminal says `CLOSING: STILL WAITING FOR ...` (the display is closed by then; it is said
+  of a healthy slow close too, and the wait may end the next moment). What does not answer is named (`CLOSE
+  INCOMPLETE: ... DID NOT ANSWER` on the terminal, a `close_incomplete` line in `manifest.tsv` for each; the line says
+  `did not answer`, or, in the manifest of a close given up, `did not answer; the close was given up after N s`,
+  and never a time that was not waited), the files written so far stay, and no `COMPLETE` marker is written. A close
+  with nothing hung writes the same files in the same order, byte for byte
+  (`a_healthy_close_gives_byte_for_byte_...`), and adds one manifest line, `input_log`, with the log's file name, its length in
+  bytes and the SHA-256 of its first 64 KiB and its last 64 KiB (all of it when it is 128 KiB or less), so that the
+  close reads at most 128 KiB of a log that may be 4 GiB (the plain log's cap) and a healthy long session does not
+  spend its close reading its log back. The line names the log; it is not a check of the log's contents, which the
+  replay and the entry chain are (a change between the two ends is not seen by it).
+- **A session that ends in an error closes the same way.** The device session's loop error, the inventory error and
+  the script session's error all go through the one close with no identity: the entries, the input log and the
+  archive writer are waited for within the same limit, the journal is written to `operator.tsv` inside the gate, and
+  no manifest is written. The frames still queued behind the writer, the rows of `frames.log` and the journal's
+  spill, which are the evidence nearest the failure, are on disk when the error is returned or the limit says why
+  they are not (`a_session_that_ends_in_an_error_has_its_queued_frames_...`, with a writer slow for a second, and
+  with the frame files hung for good). What the close left out is said as the close of a session that names itself
+  says it (`CLOSE INCOMPLETE: <names> DID NOT ANSWER` on the terminal, from one function) and is in the error the
+  session ends with, after the session's own error, which stays first: the names, the number of archive items not
+  written, and a journal that could not be written. The log's error and the records' are both kept.
+- **After the close.** `oa-audit-verify` and the replay list the commands recorded and not applied, with the reason.
+  Whether a session closed normally is the durable line, and, where a `manifest.tsv` sits beside the log and is this
+  log's, its `COMPLETE` marker and no `close_incomplete` line. A manifest is this log's when its `input_log` line
+  names the log's file and holds the log's length and the hash of its two ends (`-` and `-` where the close was
+  given up before it could take them; at most 128 KiB are read, and this names the log without checking it); a manifest of another session, or of other bytes under the same name, is not read and the durable
+  line alone decides.
+- **What the loop thread touches.** `loop_files_tests.rs` lists every line in the code the loop runs that reaches a
+  file, and with what part of the session it belongs: the start (the files the run was given, the output
+  directory, the log's creation), the close, a writer's thread, or a path the device session does not take. The
+  list of what the loop makes while a session runs is empty. Not covered by it: the console's output to the
+  terminal (a refusal line is written to standard output), which is not a file of the record, and the log's
+  group-commit writer, which if the system gives no thread leaves the sync beside the step as before.
+- **The real loop with each file hung** (`operator_hung_tests.rs`): the console's own loop with a real input log,
+  the deferral the device session logs, and each of the frame files, `frames.log`, the journal's log, the entry
+  chain, the input log's sync and write, and the evidence hung for good, in turn and all together, against a
+  healthy run of the same actions: every step takes what the healthy one took (within three times and a second, the
+  second being what a loaded machine adds and a loop held by a file would exceed by ten), the frames (their digest, which
+  holds the alerts and the strip, and the scope's pixels) are the healthy run's, every frame, once, whatever the load.
+  Two things in a frame depend on the machine and are held still in the test: the time the display's report says it
+  took (a given value in place of the clock's) and the strip that says the input log is behind (raised only past a
+  thousand cutoffs not on disk, which these runs do not reach, in place of two; a hung input log is still stopped and
+  told after the frames, which is the design). An entry is accepted when only a file behind the archive writer or the
+  evidence hangs and is refused with the disk's reason inside its limit when a file of its record hangs, and the
+  close ends inside its limit and says the record incomplete. A suppression and a restore
+  of a warning are not made through the console in these runs (the test sessions have no conflict-alert preset);
+  they are drilled with every file hung in `a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warning_back`
+  and `a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_with_any_disk_hung`.
+- **Left.** The terminal output above. A write that hangs in uninterruptible sleep keeps its thread until the
+  device answers; the writers' threads that have not returned are left, not joined, and the close names them.
 
 ## 7. The engine goes silent
 
@@ -531,8 +634,8 @@ frame, and a controller works from an old picture that looks live. The rule is t
   on the writer outlasts it, whatever its cause, and the log is stopped with the reason named, so the next
   time it can be seen in the stop line instead of as a silent 33 s.
 - The entry audit append on the step thread, and the operator step's wait for its record and its audit sync
-  (section 6): the picture can still be held by them for up to the limit, or for the length of a hung audit
-  write.
+  (section 6) remain for a session that does not defer its entries (a script, a replay); the device session defers
+  and the picture is not held by them.
 - Scheduling priority or CPU affinity for the engine on a loaded host: the drill measures the effect of load and
   does not change how the engine is scheduled.
 - A supervisor that starts the engine again after a kill or a panic. None exists in the repository, and the

@@ -1567,6 +1567,7 @@ pub(crate) fn flush_records(
     let mut held_refused = Vec::new();
     for row in flushed {
         let Some(ticket) = row.ticket else { continue };
+        pending.unapplied_flushed(ticket, row.sequence);
         // A record of a command that took effect at once: the controller is told only if it was
         // lost.
         if let Some(notice) = pending.take_notice(ticket) {

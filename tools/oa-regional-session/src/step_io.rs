@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -19,6 +19,42 @@ struct Stall {
     /// Runs of the operation still to let past before the one that stalls.
     skip: u32,
     fired: Option<ThreadId>,
+    /// When set the stall lasts until the test releases it (and `time` is the ceiling).
+    hold: Option<Arc<Hold>>,
+}
+
+/// What a held stall waits on and what the test learns from it. A7.2: cold struct.
+#[doc(hidden)]
+pub struct Hold {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+/// The test's end of a held stall: it ends when the test says, not after a time.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Release(Arc<Hold>);
+
+impl Release {
+    /// Lets the held call go on.
+    pub fn release(&self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1 = true;
+        self.0.changed.notify_all();
+    }
+
+    /// Whether the operation has reached the stall and is held.
+    pub fn held(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+    }
 }
 
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -42,8 +78,33 @@ pub fn arm_stall_after(scope: &Path, label: &'static str, skip: u32, time: Durat
         time,
         skip,
         fired: None,
+        hold: None,
     });
     ARMED.store(true, Ordering::Release);
+}
+
+/// As [`arm_stall_after`], for a stall that lasts until the test calls [`Release::release`] (a day
+/// at the most), so that what the stalled call does after it returns is looked at when the test
+/// says and not after a time that a loaded machine may overrun.
+#[doc(hidden)]
+pub fn arm_held_after(scope: &Path, label: &'static str, skip: u32) -> Release {
+    let hold = Arc::new(Hold {
+        state: Mutex::new((false, false)),
+        changed: Condvar::new(),
+    });
+    let mut stalls = STALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    stalls.push(Stall {
+        scope: scope.to_path_buf(),
+        label,
+        time: Duration::from_secs(24 * 3600),
+        skip,
+        fired: None,
+        hold: Some(Arc::clone(&hold)),
+    });
+    ARMED.store(true, Ordering::Release);
+    Release(hold)
 }
 
 /// Removes the stall armed for `label` under `scope` and gives the thread it ran on; `None` when
@@ -64,7 +125,7 @@ pub fn stall_point(scope: &Path, label: &str) {
     if !ARMED.load(Ordering::Acquire) {
         return;
     }
-    let time = {
+    let stall = {
         let mut stalls = STALLS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -77,10 +138,28 @@ pub fn stall_point(scope: &Path, label: &str) {
                     return None;
                 }
                 s.fired = Some(std::thread::current().id());
-                Some(s.time)
+                Some((s.time, s.hold.clone()))
             })
     };
-    if let Some(time) = time {
-        std::thread::sleep(time);
+    match stall {
+        Some((time, Some(hold))) => {
+            let mut state = hold
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.0 = true;
+            while !state.1 {
+                let (next, timeout) = hold
+                    .changed
+                    .wait_timeout(state, time)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+        Some((time, None)) => std::thread::sleep(time),
+        None => {}
     }
 }

@@ -347,6 +347,9 @@ pub struct SyncWriter {
     audit_requested: u64,
     behind: BehindSummary,
     raised: bool,
+    /// The earlier cutoffs not yet on disk past which "log behind" is raised: [`BEHIND_AFTER`],
+    /// another in a test that holds the strip still on a machine that is not.
+    behind_after: u64,
     /// How long a wait lasts and how long an item may run: [`WRITER_WAIT`], shorter in a test.
     limit: Duration,
 }
@@ -396,6 +399,7 @@ impl SyncWriter {
             audit_requested: 0,
             behind: BehindSummary::default(),
             raised: false,
+            behind_after: BEHIND_AFTER,
             limit: WRITER_WAIT,
             pacing: Pacing::Paced,
         })
@@ -646,11 +650,17 @@ impl SyncWriter {
             .saturating_sub(self.shared.durable_cutoffs.load(Ordering::Acquire))
     }
 
+    /// Tests: the lag past which "log behind" is raised, in place of [`BEHIND_AFTER`].
+    #[cfg(test)]
+    pub(crate) fn set_behind_after(&mut self, lag: u64) {
+        self.behind_after = lag;
+    }
+
     /// Notes the lag seen as a cutoff is written and returns whether "log behind" is raised now:
     /// raised past [`BEHIND_AFTER`], cleared at [`CAUGHT_UP`] or less.
     pub fn note_lag(&mut self, lag: u64) -> bool {
         self.behind.max_lag = self.behind.max_lag.max(lag);
-        if !self.raised && lag > BEHIND_AFTER {
+        if !self.raised && lag > self.behind_after {
             self.raised = true;
             self.behind.episodes = self.behind.episodes.saturating_add(1);
         } else if self.raised && lag <= CAUGHT_UP {

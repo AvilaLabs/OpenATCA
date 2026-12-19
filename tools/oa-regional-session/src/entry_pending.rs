@@ -31,6 +31,10 @@ pub const MAX_PENDING_ENTRIES: usize = 64;
 /// record the engine makes by itself that finds none is counted as lost and marked as a gap.
 pub const MAX_OUTBOX: usize = 256;
 
+/// What a deferral that comes when the entries are already deferred is refused with.
+pub const ENTRIES_ALREADY_DEFERRED: &str =
+    "the entries are already deferred; the second deferral is refused and changes nothing";
+
 /// The longest an entry waits for its record before it is refused: five seconds, about seven
 /// times the worst fsync p95 measured under load (690 ms), and under the ten seconds after which
 /// the console says a recording is late (`RECORDING_LATE_AFTER`).
@@ -438,6 +442,9 @@ pub struct PendingEntries {
     /// outgoing controller's preferences and shows the row as the direct path does. Display only,
     /// as `display` is.
     done: Done,
+    /// The commands refused after their record landed, for the replay's list (see
+    /// [`crate::entry_outcome`]). A view: not state, not in the digest, equal whatever it holds.
+    unapplied: crate::entry_outcome::UnappliedList,
 }
 
 /// The record of a command that took effect without waiting for it, and what to tell the
@@ -517,6 +524,7 @@ impl Clone for PendingEntries {
                 kept.extend(self.done.0.iter().cloned());
                 Done(kept)
             },
+            unapplied: self.unapplied.clone(),
         }
     }
 }
@@ -542,6 +550,7 @@ impl PendingEntries {
             ends_lost: 0,
             display: Display(Vec::with_capacity(MAX_DISPLAY)),
             done: Done(Vec::with_capacity(MAX_DISPLAY)),
+            unapplied: crate::entry_outcome::UnappliedList::new(),
         }
     }
 
@@ -933,6 +942,39 @@ impl PendingEntries {
     pub(crate) fn remove_entry(&mut self, ticket: u64) -> Option<PendingEntry> {
         let at = self.rows.iter().position(|row| row.ticket == ticket)?;
         Some(self.rows.remove(at))
+    }
+
+    /// As [`PendingEntries::remove_entry`], for an entry that is refused for `reason`: when its
+    /// record is on the chain it is noted for the list of commands that were recorded and did not
+    /// take effect.
+    pub(crate) fn remove_refused(&mut self, ticket: u64, reason: &str) -> Option<PendingEntry> {
+        let entry = self.remove_entry(ticket)?;
+        self.unapplied.note_refused(&entry, reason);
+        Some(entry)
+    }
+
+    /// The flush wrote the record of `ticket` at `sequence` or did not write it.
+    pub(crate) fn unapplied_flushed(&mut self, ticket: u64, sequence: Option<u64>) {
+        self.unapplied.flushed(ticket, sequence);
+    }
+
+    /// The commands whose record is on the chain and that did not take effect: those refused
+    /// after it, oldest first, then those still waiting for an outcome, in the order of their
+    /// records, and the count of the refused the list let go. After a replay that ends with the
+    /// entries still waiting, those are the ones the session ended on.
+    pub fn unapplied(&self) -> (Vec<crate::entry_outcome::Unapplied>, u64) {
+        let (refused, omitted) = self.unapplied.refused();
+        let mut list: Vec<_> = refused.cloned().collect();
+        let mut waiting: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                crate::entry_outcome::describe(row, crate::entry_outcome::Why::NoOutcome)
+            })
+            .collect();
+        waiting.sort_by_key(|entry| entry.sequence);
+        list.extend(waiting);
+        (list, omitted)
     }
 
     /// Takes the first `records` rows onto the chain: the writer's receipts when the live session

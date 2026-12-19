@@ -13,7 +13,7 @@ use std::time::Duration;
 impl SessionRunner {
     /// The loop's pass without the input device: what it does at the top of a pass, the wait on
     /// the writers' ring bounded as the device read is, and what it does when woken.
-    fn wait_pass(&mut self) -> Result<(), String> {
+    pub(super) fn wait_pass(&mut self) -> Result<(), String> {
         self.service()?;
         let wait = self.wait_ms(IDLE_PASS_WAIT_MS);
         if let Some(wake) = self.wake() {
@@ -62,7 +62,12 @@ fn long_recording(seconds: u64) -> String {
 
 /// A runner on a real log with the writer thread, advanced to the first frame, entries deferred
 /// when `defer`. The setting is a logged input, as the engine's own will be.
-fn runner_with(name: &str, log: &Path, seconds: u64, defer: bool) -> (SessionRunner, PathBuf) {
+pub(super) fn runner_with(
+    name: &str,
+    log: &Path,
+    seconds: u64,
+    defer: bool,
+) -> (SessionRunner, PathBuf) {
     let output = std::env::temp_dir().join(format!("oa-loop-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&output);
     let _ = fs::remove_file(log);
@@ -93,7 +98,7 @@ fn runner_with(name: &str, log: &Path, seconds: u64, defer: bool) -> (SessionRun
 
 /// The line of the entry made at step `i`: a pointout request and its cancellation in turn, both
 /// entries the audit records.
-fn entry_line(i: usize) -> &'static str {
+pub(super) fn entry_line(i: usize) -> &'static str {
     if i % 2 == 0 {
         "PO_REQUEST 2"
     } else {
@@ -102,7 +107,7 @@ fn entry_line(i: usize) -> &'static str {
 }
 
 /// Whether nothing waits for a record: no entry, no row shown as recording.
-fn nothing_waits(runner: &SessionRunner) -> bool {
+pub(super) fn nothing_waits(runner: &SessionRunner) -> bool {
     runner.recording.is_empty()
         && !runner
             .log
@@ -293,7 +298,7 @@ fn a_loop_whose_wake_is_never_rung_still_accepts_every_entry() {
 }
 
 /// The console rows the journal holds, oldest first.
-fn console_rows(runner: &SessionRunner) -> Vec<String> {
+pub(super) fn console_rows(runner: &SessionRunner) -> Vec<String> {
     String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
         .lines()
         .filter(|row| row.starts_with("CONSOLE\t"))
@@ -302,7 +307,7 @@ fn console_rows(runner: &SessionRunner) -> Vec<String> {
 }
 
 /// The scope's pixels as the console would present them now.
-fn pixels_now(runner: &SessionRunner) -> Vec<u8> {
+pub(super) fn pixels_now(runner: &SessionRunner) -> Vec<u8> {
     crate::runtime::regional_pixels(&runner.runtime)
         .unwrap()
         .to_vec()
@@ -473,7 +478,7 @@ fn where_the_step_with_an_entry_spends_its_time() {
 /// A runner on a real log with the writer thread, the controllers ALPHA, BRAVO and CHARLIE, the
 /// two units as positions of their own sectors, and the preferences file at `prefs`; two frames
 /// stepped and the entries deferred.
-fn signin_runner(name: &str, prefs: &Path) -> (SessionRunner, PathBuf, PathBuf) {
+pub(super) fn signin_runner(name: &str, prefs: &Path) -> (SessionRunner, PathBuf, PathBuf) {
     let log = std::env::temp_dir().join(format!("oa-loop-{name}-{}.oalog", std::process::id()));
     let output = std::env::temp_dir().join(format!("oa-loop-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&output);
@@ -520,13 +525,14 @@ fn signin_runner(name: &str, prefs: &Path) -> (SessionRunner, PathBuf, PathBuf) 
 }
 
 /// Runs the loop's pass until no entry and no row waits for its record.
-fn settled(runner: &mut SessionRunner) {
+pub(super) fn settled(runner: &mut SessionRunner) {
     let until = Instant::now() + Duration::from_secs(5);
     while (!nothing_waits(runner) || !runner.waiting_controls.is_empty()) && Instant::now() < until
     {
         runner.wait_pass().unwrap();
     }
     assert!(nothing_waits(runner) && runner.waiting_controls.is_empty());
+    runner.archive_settled();
 }
 
 /// The rows of the console's journal that start with `kind`.
@@ -611,6 +617,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
     }
     assert_eq!(inode_of(&prefs), written, "saved once");
     run_line(&mut runner, "SIGNOUT 1");
+    runner.archive_settled();
     assert!(oa_sealed::read_to_string(&prefs)
         .unwrap()
         .contains("controller BRAVO\n"));
@@ -639,6 +646,7 @@ fn a_refused_console_relief_saves_nothing() {
     settled(&mut runner);
     run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
     run_line(&mut runner, "SIGNOUT 1");
+    runner.archive_settled();
     let after_signout = inode_of(&prefs);
     settled(&mut runner);
     let rows = journal_rows(&runner, "SIGNIN");
@@ -661,4 +669,110 @@ fn a_refused_console_relief_saves_nothing() {
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
     let _ = fs::remove_dir_all(output);
+}
+
+/// The inputs of the log at `log`, in order, read the way a replay reads them.
+fn logged_inputs(runner: &SessionRunner, log: &Path) -> Vec<LogInput> {
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runner.runtime);
+    let source = crate::input_log_file::open_log(log).unwrap();
+    let mut reader = crate::input_log::StreamReader::new(source, &adaptation).unwrap();
+    let mut inputs = Vec::new();
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        inputs.push(input);
+    }
+    inputs
+}
+
+// A session whose loop settles its entries logs the deferral itself, after the entry chain is set
+// and before any cutoff and any entry; it is not a setting. With no log to record in it does not
+// start, with the reason.
+// REQ: OA-REG-116
+#[test]
+fn a_session_that_settles_its_entries_logs_the_deferral_before_its_first_cutoff() {
+    let log = std::env::temp_dir().join(format!("oa-loop-defers-{}.oalog", std::process::id()));
+    let output = std::env::temp_dir().join(format!("oa-loop-defers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let _ = fs::remove_file(&log);
+    let batches = parse_recording(long_recording(8).as_bytes()).unwrap();
+    let (mut runner, _, _) = init_runner_with_holds(
+        &output,
+        &crate::cli::ModelSource::Synthetic,
+        batches,
+        Some(&log),
+        None,
+        Loaded {
+            defer_entries: true,
+            ..Loaded::default()
+        },
+    )
+    .unwrap();
+    assert!(regional_pending_entries(&runner.runtime).is_some());
+    run_line(&mut runner, "NEXT");
+    runner.finish_log().unwrap();
+    let inputs = logged_inputs(&runner, &log);
+    let tags: Vec<&str> = inputs
+        .iter()
+        .map(|input| match input {
+            LogInput::SetAudit { .. } => "audit",
+            LogInput::DeferEntries => "defer",
+            LogInput::Step { .. } | LogInput::StepPerformance { .. } => "cutoff",
+            _ => "other",
+        })
+        .collect();
+    let defer = tags.iter().position(|t| *t == "defer").unwrap();
+    let audit = tags.iter().position(|t| *t == "audit").unwrap();
+    let first_cutoff = tags.iter().position(|t| *t == "cutoff").unwrap();
+    assert!(audit < defer && defer < first_cutoff, "{tags:?}");
+    assert_eq!(tags.iter().filter(|t| **t == "defer").count(), 1);
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(&output);
+    // No log: the session does not start.
+    let batches = parse_recording(long_recording(8).as_bytes()).unwrap();
+    let refused = init_runner_with_holds(
+        &output,
+        &crate::cli::ModelSource::Synthetic,
+        batches,
+        None,
+        None,
+        Loaded {
+            defer_entries: true,
+            ..Loaded::default()
+        },
+    );
+    assert!(
+        refused.is_err_and(|e| e.contains("needs an input log")),
+        "no log, no start"
+    );
+    let _ = fs::remove_dir_all(&output);
+}
+
+// Derivation: the frame ring and the log of a session that has a controller in front of it are made
+// by the one start every such session goes through, and that start gives the ring its archive
+// writer; so the ring's synchronous calls, named in `loop_files_tests`, are not made by it.
+// REQ: OA-REG-116
+#[test]
+fn a_session_with_a_controller_gives_its_frame_ring_the_archive_writer() {
+    let output = std::env::temp_dir().join(format!("oa-loop-files-{}", std::process::id()));
+    let log = std::env::temp_dir().join(format!("oa-loop-files-{}.oalog", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let _ = fs::remove_file(&log);
+    let batches = parse_recording(long_recording(4).as_bytes()).unwrap();
+    let (runner, _, _) = init_runner_with_holds(
+        &output,
+        &crate::cli::ModelSource::Synthetic,
+        batches,
+        Some(&log),
+        None,
+        Loaded {
+            defer_entries: true,
+            ..Loaded::default()
+        },
+    )
+    .unwrap();
+    assert!(runner.frames.is_through_archive());
+    drop(runner);
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(&output);
 }

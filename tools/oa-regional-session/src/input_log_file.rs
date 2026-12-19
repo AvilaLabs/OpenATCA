@@ -3,6 +3,7 @@
 //! record, which a replay from the log alone is checked against. With the group commit every
 //! call on these files is made by the writer thread (row w2-67).
 
+use crate::bounded_call::{Call, CallEnd};
 use crate::durable_sync::{Drained, SyncJob};
 use crate::fill_monitor::FillSample;
 use crate::input_log::{
@@ -312,6 +313,8 @@ impl Write for EvidenceSink {
 // A7.2: cold struct, size guard waived; one per run.
 struct EvidenceOut {
     file: Arc<Mutex<BufWriter<EvidenceSink>>>,
+    /// The path its file operations are named under, for the test stall points.
+    scope: PathBuf,
     /// The bytes of the writer's buffer and of the compressor, which never change: read once.
     buffer: u64,
     compressor: u64,
@@ -323,8 +326,13 @@ impl EvidenceOut {
             EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
             EvidenceSink::Plain(..) => 0,
         };
+        let scope = match &sink {
+            EvidenceSink::Plain(_, path) => path.clone(),
+            EvidenceSink::Rolling(rolling) => rolling.dir.clone(),
+        };
         let file = BufWriter::new(sink);
         Self {
+            scope,
             buffer: file.capacity() as u64,
             compressor,
             file: Arc::new(Mutex::new(file)),
@@ -572,15 +580,24 @@ pub struct LogSummary {
     pub stop: Option<LogStop>,
     /// Inputs the session applied without a record in the log.
     pub unlogged: u64,
+    /// The files whose call at the close had not returned when the close ended (see
+    /// [`FileLog::finish_within`]): what they were to hold is not there.
+    pub unanswered: Vec<&'static str>,
 }
 
 impl LogSummary {
     /// The line a finished run prints about its log.
     pub fn line(&self) -> String {
-        let base = format!(
+        let mut base = format!(
             "input log: {} records, {} fsyncs, {} failures",
             self.records, self.syncs, self.failures
         );
+        if !self.unanswered.is_empty() {
+            base.push_str(&format!(
+                "; CLOSE INCOMPLETE: {} DID NOT ANSWER",
+                self.unanswered.join(", ")
+            ));
+        }
         match &self.stop {
             None => base,
             Some(stop) => format!(
@@ -826,6 +843,19 @@ impl FileLog {
         resolved
     }
 
+    /// Tests: the lag past which the strip says the log is behind, so a run's frames do not depend
+    /// on how fast the machine syncs.
+    #[cfg(test)]
+    pub(crate) fn set_behind_after_for_test(&mut self, lag: u64) {
+        self.session.set_behind_after(lag);
+    }
+
+    /// Tests: a shorter limit on the writer than [`crate::durable_sync::WRITER_WAIT`].
+    #[cfg(test)]
+    pub(crate) fn set_writer_limit_for_test(&mut self, limit: std::time::Duration) {
+        self.session.set_writer_limit(limit);
+    }
+
     /// Tests: a shorter limit than [`crate::runtime::ENTRY_RECORD_LIMIT_NS`] on how long an entry
     /// waits for its record.
     #[cfg(test)]
@@ -850,7 +880,17 @@ impl FileLog {
     /// waiting. The wait is [`FileLog::wait_for_entries`] with the idle pass as its bound, and the
     /// whole is bounded by [`ENTRY_DRAIN_LIMIT`]. Says whether none is left.
     pub fn drain_entries(&mut self, runtime: &mut RegionalRuntime) -> bool {
-        let until = std::time::Instant::now() + ENTRY_DRAIN_LIMIT;
+        self.drain_entries_until(runtime, std::time::Instant::now() + ENTRY_DRAIN_LIMIT)
+    }
+
+    /// As [`FileLog::drain_entries`], ending at `until` when that is sooner than the limit: the
+    /// close of a session gives each of its waits what is left of its one deadline.
+    pub fn drain_entries_until(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        until: std::time::Instant,
+    ) -> bool {
+        let until = until.min(std::time::Instant::now() + ENTRY_DRAIN_LIMIT);
         while self.entries_waiting(runtime) {
             if std::time::Instant::now() >= until {
                 return false;
@@ -1114,49 +1154,126 @@ impl FileLog {
     }
 
     /// Flushes both files and fsyncs the evidence. A failure here is a stop like any other: it is
-    /// in the summary, and the run it ends is already complete.
-    pub fn finish(mut self) -> LogSummary {
+    /// in the summary, and the run it ends is already complete. The close ends within
+    /// [`FINISH_LIMIT`] whatever file does not answer.
+    pub fn finish(self) -> LogSummary {
+        self.finish_within(FINISH_LIMIT)
+    }
+
+    /// As [`FileLog::finish`], with the whole of the close bounded by `limit`: the wait for the
+    /// writer ends by [`crate::durable_sync::WRITER_WAIT`], and every call the close then makes on
+    /// a file runs on a thread of its own, started together and waited for until one deadline,
+    /// `limit` after the close began. A call that has not returned by then is left behind, its
+    /// file is named in [`LogSummary::unanswered`] and the evidence it was to hold is incomplete.
+    pub fn finish_within(mut self, limit: std::time::Duration) -> LogSummary {
+        let deadline = std::time::Instant::now()
+            .checked_add(limit)
+            .unwrap_or_else(std::time::Instant::now);
         // Every handed-over sync is finished before the run is called done; a sync that failed
         // closes the log here, where it stands.
         let durable = self.session.drain_writer();
         // A frame still held has no digest to give; its line says so.
+        let mut lines = Vec::with_capacity(self.pending_len);
         for i in 0..self.pending_len {
             let record = self.pending.get(i).copied().unwrap_or(0);
             let evidence = Evidence::Refused("the log closed before the digest was taken".into());
-            self.write_evidence(record, &evidence);
+            lines.push(format!("{record}\t{}", evidence.line()));
         }
         self.pending_len = 0;
         let abandoned = durable.as_ref().is_some_and(|drained| drained.abandoned);
-        let flushed = match lock_unless_held(&self.evidence.file, abandoned) {
-            Some(mut evidence) => evidence
+        let mut unanswered = Vec::new();
+        // The durable line is a file of its own: its call starts with the evidence's and neither
+        // waits for the other.
+        let durable_call = durable.as_ref().map(|drained| {
+            let path = self.durable_path.clone();
+            let line = durable_line(drained);
+            Call::start(deadline, "durable", move || {
+                crate::step_io::stall_point(&path, "durable-write");
+                create_new(&path).and_then(|mut file| {
+                    writeln!(file, "{line}")
+                        .and_then(|()| file.sync_all())
+                        .map_err(|error| error.to_string())
+                })
+            })
+        });
+        let scope = self.evidence.scope.clone();
+        let file = Arc::clone(&self.evidence.file);
+        let flush = Call::start(deadline, "evidence", move || {
+            crate::step_io::stall_point(&scope, "evidence-close");
+            let Some(mut evidence) = lock_unless_held(&file, abandoned) else {
+                return Flushed::Held;
+            };
+            for line in &lines {
+                if let Err(error) = writeln!(evidence, "{line}") {
+                    return Flushed::Failed(format!("evidence write failed: {error}"));
+                }
+            }
+            match evidence
                 .flush()
-                .map_err(|error| format!("evidence flush failed: {error}"))
-                .and_then(|()| {
-                    evidence
-                        .get_ref()
-                        .sync_all()
-                        .map_err(|error| format!("evidence sync failed: {error}"))
-                }),
-            None => Err("evidence not flushed: a write of it did not return".to_owned()),
+                .and_then(|()| evidence.get_ref().sync_all())
+            {
+                Ok(()) => Flushed::Done,
+                Err(error) => Flushed::Failed(format!("evidence flush failed: {error}")),
+            }
+        });
+        let evidence_open = match flush.wait_until(deadline) {
+            Ok(Flushed::Done) => true,
+            Ok(Flushed::Failed(reason)) => {
+                self.session.stop_logging(reason);
+                true
+            }
+            Ok(Flushed::Held) => {
+                self.session
+                    .stop_logging("evidence not flushed: a write of it did not return".to_owned());
+                unanswered.push(EVIDENCE_FILE);
+                false
+            }
+            Err(end) => {
+                self.session.stop_logging(match end {
+                    CallEnd::Unanswered => {
+                        format!("evidence not flushed: the file did not answer within {limit:?}")
+                    }
+                    CallEnd::Died => "evidence flush failed: the closing thread ended".to_owned(),
+                });
+                unanswered.push(EVIDENCE_FILE);
+                false
+            }
         };
-        if let Err(reason) = flushed {
-            self.session.stop_logging(reason);
-        }
-        self.note_stop();
-        if self.session.stop().is_some() {
-            if let Some(mut evidence) = lock_unless_held(&self.evidence.file, abandoned) {
-                let _ = writeln!(evidence, "{UNLOGGED_MARK}\t{}", self.session.unlogged());
-                let _ = evidence.flush();
+        // The stop line and the count of what was not logged, written when the evidence is there
+        // to take them: a file that did not answer has neither.
+        if evidence_open && self.session.stop().is_some() {
+            let mut tail = Vec::with_capacity(2);
+            if let (false, Some(stop)) = (self.stop_written, self.session.stop()) {
+                tail.push(format!(
+                    "{STOP_MARK}\t{}\t{}",
+                    stop.records,
+                    stop.reason.replace(['\t', '\n'], " ")
+                ));
+            }
+            self.stop_written = true;
+            tail.push(format!("{UNLOGGED_MARK}\t{}", self.session.unlogged()));
+            let scope = self.evidence.scope.clone();
+            let file = Arc::clone(&self.evidence.file);
+            let written = Call::start(deadline, "evidence-tail", move || {
+                crate::step_io::stall_point(&scope, "evidence-close");
+                if let Some(mut evidence) = lock_unless_held(&file, abandoned) {
+                    for line in &tail {
+                        let _ = writeln!(evidence, "{line}");
+                    }
+                    let _ = evidence.flush();
+                }
+            });
+            if written.wait_until(deadline).is_err() {
+                unanswered.push(EVIDENCE_FILE);
             }
         }
-        if let Some(drained) = &durable {
+        if let Some(call) = durable_call {
             // What is on disk when the writer stopped, and how far behind it ran: a file of its
-            // own beside the evidence, which stays one line to a record.
-            let _ = create_new(&self.durable_path).and_then(|mut file| {
-                writeln!(file, "{}", durable_line(drained))
-                    .and_then(|()| file.sync_all())
-                    .map_err(|error| error.to_string())
-            });
+            // own beside the evidence, which stays one line to a record. A line that was not
+            // written is not an error of the run.
+            if call.wait_until(deadline).is_err() {
+                unanswered.push(DURABLE_LINE_FILE);
+            }
         }
         let stop = self.session.stop().cloned();
         let unlogged = self.session.unlogged();
@@ -1169,9 +1286,30 @@ impl FileLog {
             tail: log.tail(),
             stop,
             unlogged,
+            unanswered,
         }
     }
 }
+
+/// What the evidence file's close came to.
+// A7.2: cold enum, size guard waived; one per close.
+enum Flushed {
+    Done,
+    /// The file is held by a call that never returned: nothing is written to it.
+    Held,
+    Failed(String),
+}
+
+/// The name [`LogSummary::unanswered`] gives the evidence file.
+pub const EVIDENCE_FILE: &str = "evidence file";
+/// The name [`LogSummary::unanswered`] gives the file of the durable line.
+pub const DURABLE_LINE_FILE: &str = "durable line file";
+
+/// How long [`FileLog::finish`] takes at the most: the wait for the writer is bounded by
+/// [`crate::durable_sync::WRITER_WAIT`] (ten seconds) and the calls on the evidence and durable
+/// files, which start together, share the same time again, so twice that.
+pub const FINISH_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(2 * crate::durable_sync::CHANNEL_CUTOFFS as u64);
 
 /// What the console row says of a command whose audit record is written but not yet on disk, in
 /// plain words: it is not accepted. Shown at once, and replaced by the command's result when the
@@ -1245,6 +1383,9 @@ pub const STOP_MARK: &str = "stopped";
 pub const DURABLE_MARK: &str = "durable";
 /// The file of a rolling log's folder that holds the durable line.
 pub const DURABLE_FILE: &str = "durable.txt";
+
+/// The start of the manifest line that names the session's input log and holds its hash.
+pub const INPUT_LOG_MARK: &str = "input_log\t";
 
 /// The durable line's file beside a plain log.
 pub fn durable_path(log: &Path) -> PathBuf {

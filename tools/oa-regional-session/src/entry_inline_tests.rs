@@ -63,7 +63,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
 /// The calls looked for.
 const CALLS: [&str; 2] = ["append_receipt", "append_entry"];
 
-fn text_of(path: &Path) -> String {
+pub(crate) fn text_of(path: &Path) -> String {
     let (mut file, _) = oa_sealed::open_regular(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let mut text = String::new();
     file.read_to_string(&mut text).unwrap();
@@ -71,7 +71,7 @@ fn text_of(path: &Path) -> String {
 }
 
 /// The source of `text` that is not test code: no comments, and no `#[cfg(test)]` module.
-fn live_lines(text: &str) -> Vec<&str> {
+pub(crate) fn live_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -105,7 +105,7 @@ fn live_lines(text: &str) -> Vec<&str> {
 
 /// The source files of the crate that are compiled outside the tests, found from the module
 /// declarations of `lib.rs`.
-fn live_files(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn live_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut work = vec![root.join("lib.rs")];
     while let Some(file) = work.pop() {

@@ -173,13 +173,19 @@ fn run_once(args: &[String]) -> Result<(), String> {
     oa_sealed::Sealed::production()
         .check(path)
         .map_err(|refusal| refusal.to_string())?;
-    match shell::verify(path, checkpoint) {
+    let mut matcher = shell::refusals::Matcher::new();
+    match shell::read_records(path, checkpoint, &mut |record| matcher.push(&record)) {
         Ok(actual) => {
             println!(
                 "valid\t{}\t{}",
                 actual.count,
                 oa_sha256::to_hex(&actual.tail)
             );
+            // After the verdict, which it does not change: the commands recorded and then
+            // refused by a record behind them (OA-REG-116).
+            for refused in matcher.refused() {
+                println!("{}", refused.line());
+            }
             Ok(())
         }
         Err(error) => Err(format_log_error(&error)),

@@ -1939,8 +1939,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-116** A controller's entry is recorded on the audit chain after the step that meets it, and takes effect
   only when its record is durable. The step makes no call on the chain, the log or the evidence, so a call that does
   not return delays no frame. What restores or adds a warning, or takes authority away, is never held back by the
-  disk. Built and tested; not yet on in live sessions, which turn it on with the logged `DeferEntries` input. A
-  session that does not defer its entries, and a log written before this requirement, behave and replay as they did.
+  disk. It is on in every session that has a controller in front of it (the device session): that session logs
+  `DeferEntries` itself, after its entry chain is set and before its first cutoff, and it is not a setting. Scripts,
+  replays, the runs of `main.rs` and a log written before this requirement do not defer their entries and behave
+  and replay as they did. A second `DeferEntries`, or one that comes with entries held or waiting, is refused by
+  name ("the entries are already deferred; the second deferral is refused and changes nothing") and changes
+  nothing, in a live session and in the replay of its log alike. The console has no resume of its own (a restarted
+  console starts a new session); the library's `resume` applies the old log's records to a new session, so a log
+  that carries the deferral resumes deferred and a script's resumes inline.
   - **Admission.** The entry is admitted at its step and waits (`RECORDING`). Its chain record is queued in a fixed
     outbox (`MAX_PENDING_ENTRIES` entries, 64) and written by a writer thread, never by the step. The chain's
     checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
@@ -1995,6 +2001,53 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     its own with a queue of 64, never by the step. A refusal lost to it is counted and told on its row, one console
     line says so when the disk refuses a write, and the close says so in the manifest.
   - **No inline append.** Every call of the inline append in the live path is named in a test.
+  - **A device session always has an input log.** With no `--input-log` it writes `session.oalog` in its output
+    directory and says so on the terminal at its start; `--input-log` names another place, and the manifest lists
+    the file as before. A session whose log cannot be created does not start, and says why. A session with no log
+    could not record its entries off the step, so none is made.
+  - **The loop thread makes no file call while a session runs.** The files of the console's own record are written
+    by one archive writer on a thread of its own (`archive_writer.rs`), in the order the loop gives them: the frame
+    files, the rows of `frames.log` and the ring's removals, the spill of the operator journal's window, and the
+    preferences written at a sign-out (written beside the file and renamed, so a reader gets the last whole file).
+    The writer's queue holds 4,096 items and 64 MiB of frames. A script session, which runs as fast as it is
+    driven, waits for room (ten seconds at the most, once) and loses no file to its speed. A frame the queue cannot take, or that the disk
+    refuses, is not written, and it is never silent and never costs a live picture: it is counted with its first and
+    last sequence, told on one console line at the first and at each doubling, marked `file_not_written` in its row
+    of `frames.log` when that can be written and in its manifest row while it is in the ring, and stated in the
+    manifest (`frame_files_not_written`, `frames_log_rows_lost`, `frame_files_not_removed`, `preferences_not_saved`,
+    `operator_journal_log_failed`). The files of a frame are removed only once its row is on disk: the row and the
+    removal are one job, and the files stay, and are counted, when the row is lost. The journal's window is not
+    overwritten until its spill is on disk; while a spill has not returned the window fills, the entries that no
+    longer fit are counted and told, and the engine, the picture and the audit chain go on. A restart finds the
+    journal log as far as the disk wrote it. A healthy disk gives the same directory, `frames.log`, journal and
+    manifest hashes as the loop's own writes gave (`archive_writer_tests.rs`, taken from the code before the change).
+    `loop_files_tests.rs` names every line that reaches a file in the code the loop runs, with the part of the
+    session it belongs to (start, close, a writer's thread, or a path the device session does not take); the loop
+    has none of its own.
+  - **The close is bounded.** The close of a session ends within `CLOSE_LIMIT` (75 s) whatever file does not
+    answer. Its waits have the first 50 s: it drains the entries (30 s at the most), the input log (the writer 10 s,
+    the evidence and durable-line files 10 s more) and the archive writer (10 s), each at its own limit or at the
+    50 s, so they do not add up past it; the calls on the files after them have the next 12.5 s, and a last sixth
+    (12.5 s) is kept for the manifest. A close not finished at 62.5 s is given up and gives up what has not answered.
+    The files written so far stay. The record is then stated incomplete: the terminal says `CLOSE INCOMPLETE`,
+    `manifest.tsv` has a `close_incomplete` line for each thing that did not answer (with no time that was not
+    waited), and no `COMPLETE` marker is written. After two seconds the terminal says `CLOSING: STILL WAITING FOR`
+    the call the close is at. A close with nothing hung writes the files it always wrote, and a manifest line,
+    `input_log`, that names the input log and holds its length and the SHA-256 of its first and last 64 KiB (the
+    whole of a log of 128 KiB or less), so that the close reads at most 128 KiB of a log that may be 4 GiB. The
+    line names the log; it is not a check of its contents, which the replay and the entry chain are.
+  - **A session that ends in an error closes the same way.** Every error exit (the device session's loop, the
+    inventory, a script) goes through that close with no identity: the entries, the input log and the archive
+    writer are waited for within the same limit and the journal is written inside it, so the frames, the rows of
+    `frames.log` and the journal's spill queued when the error came are on disk, and there is no manifest. What
+    the close left out (a file that did not answer, archive items not written, a journal not written) is said on the
+    terminal as `CLOSE INCOMPLETE: ... DID NOT ANSWER` and is added to the session's own error, which stays first.
+  - **After the close.** `oa-audit-verify` and the replay list the commands whose record is on the chain and that
+    did not take effect, with the reason (the refusal record that names them, or no outcome), and the replay of a
+    session that closed normally is an error if one has no outcome. A session closed normally is one with its
+    durable line, and, where a manifest of this log is beside it (its `input_log` line names the log's file and
+    holds its length and the hash of its two ends), a `COMPLETE` marker and no `close_incomplete` line; a close that ended incomplete
+    after the durable line was written is not a normal close. A manifest that is not this log's is not read.
   - **Tests.** `tests/entry_commit.rs`, `src/entry_pending_tests.rs`, `src/commands_pending_tests.rs`,
     `src/entry_row_tests.rs` (two writers meeting at a row in either order, a sync that failed with a failed cut, a
     loss tally met while the path is busy), `src/entry_live_tests.rs` (admission to accepted, the hang at every file
@@ -2003,6 +2056,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the deferral on, with the wake muted, the row shown as accepted or refused with no key, and the measurement),
     `src/entry_held.rs` (the second pass and the first pass), `src/runtime/transaction_tests/alert_control_tests.rs`
     (the alert-control family deferred), `src/entry_inline_tests.rs` (every inline append is named),
+    `src/loop_files_tests.rs` (every file call the loop can reach is named), `src/archive_writer_tests.rs`,
+    `src/operator_archive_tests.rs`, `src/operator_close_tests.rs` and `src/operator_hung_tests.rs` (the console's real
+    loop with each file of the record hung, and all together, against a healthy run), `src/entry_outcome_tests.rs`,
     `tests/input_log.rs`. The families' two passes, the at-once and cancelled commands, the changed row and the alert
     with any disk hung are in `src/entry_live_tests.rs`; the refusal record's writer is in `src/operator.rs`'s tests;
     the console's sign-in row with the deferral on is in `src/operator_loop_tests.rs`. Design:

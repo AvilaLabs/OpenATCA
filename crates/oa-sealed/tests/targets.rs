@@ -350,7 +350,9 @@ const ALLOW: &str = "seal-allow:";
 // Shadow comparison (w5-03): two reviewed reads, the run record's own flights.tsv and alerts.tsv, +2.
 // Entry request tests (w2-73): three reads of the synthetic session and the log a test wrote, +3.
 // Conformance kit (w2-73): five reads of the committed synthetic scenarios, +5.
-const ALLOW_COUNT: usize = 177;
+// Console archive writer (w5-05): its append to the frames log and the journal's log, which the ring
+// and the journal made before and now both go through, +1; a test's listing of the frame files it wrote, +1.
+const ALLOW_COUNT: usize = 179;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

@@ -217,6 +217,17 @@ struct Live {
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
+/// Sets the limits of a test on `log`: the writer's and the chain call's, and an entry's wait.
+fn set_limits(log: &mut FileLog, limit: Option<Duration>, entry_limit: Option<Duration>) {
+    if let Some(limit) = limit {
+        log.session.set_writer_limit(limit);
+        log.session.set_chain_call_limit(limit.max(CALL_FLOOR));
+    }
+    if let Some(limit) = entry_limit {
+        log.session.set_entry_limit(limit);
+    }
+}
+
 impl Live {
     /// `limit` is the wait limit of the writer and `entry_limit` how long an entry waits for its
     /// record, both in place of the engine's. The stalls are armed after the setup.
@@ -302,13 +313,7 @@ impl Live {
         if defer {
             log.apply_strict(&mut rt, &LogInput::DeferEntries).unwrap();
         }
-        if let Some(limit) = limit {
-            log.session.set_writer_limit(limit);
-            log.session.set_chain_call_limit(limit.max(CALL_FLOOR));
-        }
-        if let Some(limit) = entry_limit {
-            log.session.set_entry_limit(limit);
-        }
+        set_limits(&mut log, limit, entry_limit);
         for (label, time) in stalls {
             arm_stall(&dir, label, *time);
         }
@@ -387,6 +392,13 @@ impl Live {
             }
         }
         (steps, slowest)
+    }
+
+    /// The short limits of a test whose disk hangs, set just before the hang. What the test records
+    /// on the healthy disk before it has the engine's own limits: a disk that other tests sync to
+    /// may take longer than [`LIMIT`] for one record, and the entry would be refused.
+    fn limits_for_a_hang(&mut self) {
+        set_limits(&mut self.log, Some(LIMIT), Some(LIMIT));
     }
 
     /// Closes the log; the directory is the caller's to remove.
@@ -510,6 +522,19 @@ const LIMIT: Duration = Duration::from_millis(300);
 /// The longest a step may take: a quarter of the frame period, on a machine that is loaded.
 const PERIOD_SLACK: Duration = Duration::from_millis(250);
 
+/// The tests of every file call hung (below) tell a step that waited from one that did not by a
+/// factor and not by milliseconds: a step that waits for a hung call takes the writer's limit,
+/// which is a second here, and one that does not takes a few milliseconds, so the bound is half
+/// the limit and a loaded machine does not turn one into the other.
+const FILE_LIMIT: Duration = Duration::from_secs(1);
+/// The limit on an entry's wait in those tests: well above the writer's, so the fresh writer's
+/// record of the entry is made before the entry is refused, however slow the machine.
+const FILE_ENTRY_LIMIT: Duration = Duration::from_secs(3);
+/// The longest a step may take in those tests: half of [`FILE_LIMIT`].
+const FILE_STEP_BOUND: Duration = Duration::from_millis(500);
+/// A call that does not return for the length of those tests, which is longer than they run.
+const FILE_HANG: Duration = Duration::from_secs(40);
+
 // Every point at which the session makes a file call is hung for good, one at a time (the evidence
 // file is gzip-buffered and reaches its write only at a chunk's end, which the step_io tests hang).
 // No step waits for any of them, an entry step included, and every frame is published; the entry
@@ -519,7 +544,7 @@ const PERIOD_SLACK: Duration = Duration::from_millis(250);
 // REQ: OA-REG-116
 #[test]
 fn a_hang_at_any_file_call_delays_no_frame_and_refuses_the_entry_it_holds() {
-    hang_at_every_file_call(HANG);
+    hang_at_every_file_call(FILE_HANG);
 }
 
 // The same with a call that never returns for the life of the test: the frames go on well past the
@@ -544,7 +569,12 @@ fn hang_at_every_file_call(hang: Duration) {
         // Taken before the first call can hang, so the hang is not over while less than `hang` has
         // passed since.
         let started = Instant::now();
-        let mut live = Live::start(label, Some(LIMIT), Some(LIMIT), &[(label, hang)]);
+        let mut live = Live::start(
+            label,
+            Some(FILE_LIMIT),
+            Some(FILE_ENTRY_LIMIT),
+            &[(label, hang)],
+        );
         let mut slowest = Duration::ZERO;
         let (applied, took) = live.enter(SECOND);
         slowest = slowest.max(took);
@@ -560,7 +590,7 @@ fn hang_at_every_file_call(hang: Duration) {
         slowest = slowest.max(took);
         assert!(applied.frame.is_some(), "{label}: a second entry step");
         assert!(
-            slowest < PERIOD_SLACK,
+            slowest < FILE_STEP_BOUND,
             "{label}: the slowest step took {slowest:?}"
         );
         if chain_label {
@@ -569,14 +599,14 @@ fn hang_at_every_file_call(hang: Duration) {
         // The entry's time is up: it is refused, whatever the disk is doing.
         // The engine's loop: a step when an input is due.
         let waited = Instant::now();
-        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        while waited.elapsed() < FILE_ENTRY_LIMIT + Duration::from_millis(50) {
             std::thread::sleep(Duration::from_millis(5));
             if live.log.entries_due(&mut live.rt) {
                 live.step(SECOND, Vec::new());
             }
         }
         let (applied, took) = live.step(SECOND, Vec::new());
-        assert!(took < PERIOD_SLACK, "{label}: {took:?}");
+        assert!(took < FILE_STEP_BOUND, "{label}: {took:?}");
         assert!(applied.frame.is_some());
         assert!(
             regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
@@ -598,25 +628,25 @@ fn hang_at_every_file_call(hang: Duration) {
         // Well past every limit the frames keep coming, and an entry made now is refused too.
         let began = Instant::now();
         let mut frames = 0;
-        while began.elapsed() < LIMIT * 8 {
+        while began.elapsed() < FILE_LIMIT * 3 {
             std::thread::sleep(Duration::from_millis(100));
             let (applied, took) = live.step(SECOND, Vec::new());
             assert!(
                 applied.frame.is_some(),
                 "{label}: frame {frames} past the limits"
             );
-            assert!(took < PERIOD_SLACK, "{label}: {took:?}");
+            assert!(took < FILE_STEP_BOUND, "{label}: {took:?}");
             frames += 1;
         }
         assert!(frames >= 10, "{label}: {frames}");
         let (applied, took) = live.enter(SECOND);
         assert!(
-            applied.frame.is_some() && took < PERIOD_SLACK,
+            applied.frame.is_some() && took < FILE_STEP_BOUND,
             "{label}: {took:?}"
         );
         // The engine's loop: a step when an input is due.
         let waited = Instant::now();
-        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        while waited.elapsed() < FILE_ENTRY_LIMIT + Duration::from_millis(50) {
             std::thread::sleep(Duration::from_millis(5));
             if live.log.entries_due(&mut live.rt) {
                 live.step(SECOND, Vec::new());
@@ -929,6 +959,14 @@ fn a_restart_reads_the_chains_tail_and_a_record_that_landed_is_recorded_and_not_
         );
         let at = crate::runtime::regional_entry_checkpoint(&rt).unwrap();
         assert_eq!(at.count, count, "{name}: the chain as the restart left it");
+        // The record that landed is listed as refused behind itself; one that did not land is not.
+        let (listed, _) = crate::runtime::regional_unapplied(&rt);
+        assert_eq!(listed.len() as u64, count, "{name}: {listed:?}");
+        assert!(
+            listed.iter().all(|entry| matches!(&entry.why,
+            crate::entry_outcome::Why::Refused(reason) if reason.contains("restart"))),
+            "{name}: {listed:?}"
+        );
         let _ = restart.finish();
         let _ = std::fs::remove_dir_all(restart_dir);
     }
@@ -962,6 +1000,19 @@ fn two_runs_that_differ_only_in_a_pending_entry_have_different_frame_digests() {
 }
 
 /// Polls the way the engine's loop does for `for_how_long`: a step when an input is due.
+/// The engine's loop, a step when an input is due, until `done` says so; a state is waited for and
+/// not a time, so the bound is far beyond any time it takes.
+fn loop_until(live: &mut Live, mut done: impl FnMut(&mut Live) -> bool) {
+    let began = Instant::now();
+    while !done(live) {
+        assert!(
+            began.elapsed() < Duration::from_secs(120),
+            "the state was not reached"
+        );
+        run_loop(live, Duration::from_millis(20));
+    }
+}
+
 fn run_loop(live: &mut Live, for_how_long: Duration) {
     let began = Instant::now();
     while began.elapsed() < for_how_long {
@@ -1152,16 +1203,19 @@ fn an_open_gap_and_an_append_that_lands_late_leave_the_marker_and_the_record_onc
             Ok(())
         }),
     );
-    // The second append call is the one that stalls.
-    crate::step_io::arm_stall_after(&live.dir, "audit-write", 1, Duration::from_millis(1500));
+    // The second append call is the one that is held, until the test lets it go.
+    let held = crate::step_io::arm_held_after(&live.dir, "audit-write", 1);
     live.enter(SECOND);
+    loop_until(&mut live, |_| held.held());
     run_loop(&mut live, Duration::from_millis(500));
     assert_eq!(live.open_pointouts(), 0, "the first entry was not recorded");
     assert!(
         live.chain_texts().is_empty(),
         "the call that holds the chain has not returned"
     );
-    run_loop(&mut live, Duration::from_millis(1800));
+    held.release();
+    // The marker and the refusal land when the call returns: the loop goes on until they have.
+    loop_until(&mut live, |live| live.chain_texts().len() >= 2);
     oa_audit_log::shell::test_hooks::clear(&chain);
     live.enter(SECOND);
     live.settle(Duration::from_secs(5));
@@ -1465,11 +1519,12 @@ fn alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_ev
 fn a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warning_back() {
     use crate::input_log::Outcome;
     for hang in [HANG, Duration::from_secs(24 * 3600)] {
-        let mut live = Live::start_alerts("alert-hung", Some(LIMIT), Some(LIMIT), &[]);
+        let mut live = Live::start_alerts("alert-hung", None, None, &[]);
         live.alert(area(60));
         live.settle(Duration::from_secs(5));
         live.step(SECOND, Vec::new());
         assert_eq!(live.inhibits(), 1);
+        live.limits_for_a_hang();
         arm_stall(&live.dir, "audit-write", hang);
         // The removal does not wait for the chain.
         let began = Instant::now();
@@ -1588,6 +1643,297 @@ fn a_removal_that_refuses_earlier_held_commands_replays_to_the_same_evidence_and
     assert_replays_exactly(live, "alert-later-again");
 }
 
+/// A runtime after the replay of `bytes`, as the replay of a log leaves it.
+fn replayed_runtime(bytes: &[u8], name: &str) -> (RegionalRuntime, PathBuf) {
+    let dir = scratch(name);
+    let mut side = InputSide::in_dir(&dir);
+    side.entry_audit_path = Some(dir.join("entry-audit.log"));
+    let mut rt = runtime_with(true);
+    replay_log_with(&mut rt, &mut side, bytes).expect("replay");
+    (rt, dir)
+}
+
+// Derivation: a command refused after its record landed is on the chain as requested with the
+// refusal behind it. The replay lists it, with the record, the command, the position and why, and
+// the chain is as it was: the list is a view.
+// REQ: OA-REG-116
+#[test]
+fn a_command_refused_after_its_record_is_listed_by_the_replay_with_its_reason() {
+    let mut live = Live::start_alerts("alert-listed", None, None, &[]);
+    live.alert(area(60));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    live.alert(area(45));
+    live.alert(area(30));
+    live.alert(remove_area(1));
+    live.step(SECOND, Vec::new());
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let log_path = live.dir.join("run.log");
+    let chain = bytes_of(&live.dir.join("entry-audit.log"));
+    let (_, dir) = live.finish();
+    let (rt, replay_dir) = replayed_runtime(&bytes_of(&log_path), "alert-listed-replay");
+    let (listed, omitted) = crate::runtime::regional_unapplied(&rt);
+    assert_eq!(omitted, 0);
+    assert!(!listed.is_empty(), "the refused command is listed");
+    for entry in &listed {
+        assert_eq!(entry.position, 1);
+        assert!(
+            matches!(&entry.why, crate::entry_outcome::Why::Refused(reason)
+                if reason.contains("later entry took effect first")),
+            "{entry:?}"
+        );
+        assert!(entry.line().starts_with("recorded_not_applied\t"));
+    }
+    assert_eq!(
+        bytes_of(&replay_dir.join("entry-audit.log")),
+        chain,
+        "the list changes nothing on the chain"
+    );
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the log of a session that ended with an entry recorded on the chain and waiting to
+// take effect has no input that applies or refuses it. The replay lists it as having no outcome
+// because the session ended first, and the entry is not applied.
+// REQ: OA-REG-116
+#[test]
+fn an_entry_recorded_and_waiting_when_the_log_ends_is_listed_with_no_outcome() {
+    let mut live = Live::start("no-outcome", None, None, &[]);
+    live.enter(SECOND);
+    live.settle(Duration::from_secs(5));
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let (whole, whole_dir) = replayed_runtime(&bytes, "no-outcome-whole");
+    assert!(
+        crate::runtime::regional_unapplied(&whole).0.is_empty(),
+        "an entry that took effect is not listed"
+    );
+    let cut = records_before_the_first_apply(&bytes);
+    let (rt, replay_dir) = replayed_runtime(&prefix(&bytes, cut), "no-outcome-cut");
+    let (listed, _) = crate::runtime::regional_unapplied(&rt);
+    let [one] = listed.as_slice() else {
+        unreachable!("one command waits: {listed:?}");
+    };
+    assert_eq!(one.why, crate::entry_outcome::Why::NoOutcome);
+    assert_eq!(one.position, 1);
+    assert!(one.line().ends_with("no outcome: the session ended first"));
+    for dir in [replay_dir, whole_dir, dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// How many records of `bytes` come before its first entry apply.
+fn records_before_the_first_apply(bytes: &[u8]) -> u64 {
+    use crate::input_log::LogReader;
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut reader = LogReader::new(bytes, &adaptation).unwrap();
+    let mut n = 0;
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        if matches!(input, LogInput::EntryApply { .. }) {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
+// Derivation: the replay's report is the list after the usual text, whatever the list holds, and
+// the verdict is not changed by it, except that a command with no outcome in a session that closed
+// normally is an error: its close waits for every entry.
+// REQ: OA-REG-116
+#[test]
+fn the_report_lists_without_changing_the_verdict_and_an_unresolved_command_after_a_normal_close_is_an_error(
+) {
+    let mut live = Live::start("report", None, None, &[]);
+    live.enter(SECOND);
+    live.settle(Duration::from_secs(5));
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let (rt, replay_dir) = replayed_runtime(
+        &prefix(&bytes, records_before_the_first_apply(&bytes)),
+        "report-cut",
+    );
+    let text = crate::cli::unapplied_report("replay ok".into(), &rt, false).unwrap();
+    assert!(
+        text.starts_with("replay ok\nrecorded_not_applied\t"),
+        "{text}"
+    );
+    let error = crate::cli::unapplied_report("replay ok".into(), &rt, true).unwrap_err();
+    assert!(
+        error.contains("no outcome in a session that closed normally"),
+        "{error}"
+    );
+    assert!(error.contains("recorded_not_applied\t"), "{error}");
+    let (clean, clean_dir) = replayed_runtime(&bytes, "report-whole");
+    assert_eq!(
+        crate::cli::unapplied_report("replay ok".into(), &clean, true).unwrap(),
+        "replay ok"
+    );
+    for dir in [replay_dir, clean_dir, dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// Derivation: a second deferral comes when the table of entries exists and may hold entries; it
+// is refused by its name and changes nothing. The first deferral, the entry that waits and the one
+// accepted stand; the refusal is logged with the other inputs, so the replay refuses it the same
+// way and ends in the same state.
+// REQ: OA-REG-116
+#[test]
+fn a_second_deferral_is_refused_by_name_and_changes_nothing_live_and_in_replay() {
+    use crate::input_log::Evidence;
+    let mut live = Live::start("redefer", None, None, &[]);
+    live.enter(SECOND);
+    let waiting = regional_pending_entries(&live.rt).map(crate::commands::PendingEntries::len);
+    let applied = live.log.apply(&mut live.rt, &LogInput::DeferEntries);
+    assert_eq!(
+        applied.evidence,
+        Evidence::Refused(crate::entry_pending::ENTRIES_ALREADY_DEFERRED.into())
+    );
+    assert_eq!(
+        regional_pending_entries(&live.rt).map(crate::commands::PendingEntries::len),
+        waiting,
+        "nothing changed"
+    );
+    live.settle(Duration::from_secs(5));
+    assert_eq!(live.open_pointouts(), 1, "the entry still took effect");
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let replay_dir = scratch("redefer-replay");
+    let mut side = InputSide::in_dir(&replay_dir);
+    side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+    let mut rt = runtime();
+    let evidence = replay_log_with(&mut rt, &mut side, &bytes).unwrap();
+    assert!(
+        evidence.iter().any(|e| *e
+            == Evidence::Refused(crate::entry_pending::ENTRIES_ALREADY_DEFERRED.into())),
+        "the replay refuses it the same way"
+    );
+    assert_eq!(oa_flight::po_open(regional_pointouts(&rt)).count(), 1);
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the console has no resume of its own (a restarted console starts a new session); the
+// library's resume applies the records of the old log to a fresh runtime, so a log that carries
+// the deferral resumes deferred and one that does not (a script's) resumes inline, with its own
+// entries recorded in the step. Nothing adds or removes the deferral on the way.
+// REQ: OA-REG-116
+#[test]
+fn a_resumed_log_keeps_the_mode_its_own_records_gave_it() {
+    for defer in [true, false] {
+        let mut live = Live::start_mode(&format!("resume-{defer}"), defer, None, None, &[]);
+        live.enter(SECOND);
+        live.settle(Duration::from_secs(5));
+        let old = live.dir.join("run.log");
+        let (_, dir) = live.finish();
+        let resume_dir = scratch(&format!("resume-new-{defer}"));
+        let mut rt = runtime();
+        let mut fresh = FileLog::create(
+            &resume_dir.join("new.log"),
+            crate::runtime::regional_adaptation_sha256(&rt),
+        )
+        .unwrap();
+        fresh.side_mut().entry_audit_path = Some(resume_dir.join("entry-audit.log"));
+        let (log, resumed) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+        assert!(resumed.records > 0);
+        assert_eq!(
+            regional_pending_entries(&rt).is_some(),
+            defer,
+            "defer {defer}: the resumed session's mode is the log's"
+        );
+        let _ = log.finish();
+        let _ = std::fs::remove_dir_all(resume_dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// Derivation: the durable line says the log's own close was made; the manifest and the completion
+// marker beside the log say whether the whole close finished. A close that ended incomplete after
+// the durable line was written is not a normal close, so a command with no outcome in such a
+// session is listed and is not an error.
+// REQ: OA-REG-116
+#[test]
+fn a_session_is_closed_normally_by_its_marker_and_manifest_where_they_are_and_its_durable_line_where_not(
+) {
+    let dir = scratch("closed-normally");
+    let log = dir.join("run.oalog");
+    std::fs::write(&log, b"the bytes of this session's log").unwrap();
+    let hash = crate::input_log_identity::log_identity(&log).unwrap();
+    let theirs = format!(
+        "{}\t{}",
+        "another session's log".len(),
+        oa_sha256::to_hex(&oa_sha256::sha256(b"another session's log"))
+    );
+    let state = |durable: bool, manifest: Option<&str>, complete: bool| {
+        for name in ["run.oalog.durable", "manifest.tsv", "COMPLETE"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        if durable {
+            std::fs::write(
+                crate::input_log_file::durable_path(&log),
+                "durable\t1\t1\t1\t0\t0\t0\t0\n",
+            )
+            .unwrap();
+        }
+        if let Some(text) = manifest {
+            std::fs::write(dir.join("manifest.tsv"), text).unwrap();
+        }
+        if complete {
+            std::fs::write(dir.join("COMPLETE"), "x\n").unwrap();
+        }
+        crate::cli::closed_normally(&log)
+    };
+    let ours = format!("OA\ninput_log\trun.oalog\t{hash}\n");
+    assert!(!state(false, None, false), "killed: no durable line");
+    assert!(
+        state(true, None, false),
+        "no manifest beside the log: the durable line"
+    );
+    assert!(state(true, Some(&ours), true), "manifest and marker");
+    assert!(
+        !state(true, Some(&ours), false),
+        "a manifest and no marker: the close did not finish"
+    );
+    assert!(
+        !state(
+            true,
+            Some(&format!(
+                "{ours}close_incomplete\tevidence file\tdid not answer\n"
+            )),
+            true
+        ),
+        "a manifest that says the record incomplete"
+    );
+    assert!(
+        !state(
+            true,
+            Some("OA\ninput_log\trun.oalog\t-\t-\nclose_incomplete\tentry chain\tdid not answer; the close was given up after 62 s\n"),
+            false
+        ),
+        "a manifest a given-up close wrote names the log with no identity and is this log's"
+    );
+    // A manifest that is not this log's is not read: the other session's close says nothing of it.
+    let foreign = [
+        "OA\nclose_incomplete\tevidence file\tdid not answer\n".to_owned(),
+        format!("OA\ninput_log\tother.oalog\t{hash}\nclose_incomplete\tx\tdid not answer\n"),
+        format!("OA\ninput_log\trun.oalog\t{theirs}\nclose_incomplete\tx\tdid not answer\n"),
+        "OA\n".to_owned(),
+    ];
+    for text in &foreign {
+        assert!(
+            state(true, Some(text), false),
+            "another session's manifest does not decide: {text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The log of `kept` followed by the inputs of `again`, as one log.
 fn combined(kept: &[u8], again: &[u8]) -> Vec<u8> {
     use crate::input_log::{InputLogWriter, LogReader};
@@ -1664,6 +2010,14 @@ fn a_restart_with_one_planned_and_two_held_commands_refuses_all_three_and_queues
             told.iter()
                 .all(|(_, text)| text.starts_with("REFUSED: THE SESSION RESTARTED")),
             "{name}: {told:?}"
+        );
+        // Only the command whose record landed is listed as refused behind it: the two held
+        // unchecked have no record, and one whose record did not land has none to list.
+        let (listed, _) = crate::runtime::regional_unapplied(&rt);
+        assert_eq!(
+            listed.len(),
+            usize::from(name == "landed"),
+            "{name}: {listed:?}"
         );
         let _ = restart.finish();
         // The restart's own log, after the log it continues, replays to the same evidence.
@@ -2212,11 +2566,12 @@ fn sign_ins_wait_a_sign_out_does_not_and_refuses_what_waits_for_its_position_and
 fn a_hung_chain_delays_no_frame_refuses_the_sign_in_it_holds_and_never_holds_a_sign_out_back() {
     use crate::input_log::Outcome;
     use crate::signin::SignInRequest;
-    let mut live = Live::start_alerts("signin-hung", Some(LIMIT), Some(LIMIT), &[]);
+    let mut live = Live::start_alerts("signin-hung", None, None, &[]);
     live.signin(1, sign_in("ALPHA"));
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    live.limits_for_a_hang();
     arm_stall(&live.dir, "audit-write", HANG);
     let began = Instant::now();
     let out = live.signin(1, SignInRequest::SignOut);
@@ -2420,11 +2775,12 @@ fn track_entries_wait_unless_they_restore_and_the_log_replays_to_the_same_eviden
 fn a_hung_chain_delays_no_frame_never_holds_a_start_back_and_refuses_the_suspend_it_holds() {
     use crate::input_log::Outcome;
     use crate::track_control::TrackOp;
-    let mut live = Live::start_alerts("track-hung", Some(LIMIT), Some(LIMIT), &[]);
+    let mut live = Live::start_alerts("track-hung", None, None, &[]);
     live.track(TrackOp::Suspend);
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.track_marks(), (true, false));
+    live.limits_for_a_hang();
     arm_stall(&live.dir, "audit-write", HANG);
     let began = Instant::now();
     let start = live.track(TrackOp::Start);
@@ -2500,11 +2856,12 @@ const ALERT_HANG: Duration = Duration::from_secs(2);
 /// and ends during the frames. Each frame is published inside a step's slack. What each shows is
 /// returned.
 fn alert_timeline(name: &str, hung: &[&'static str], suppressed: bool) -> Vec<Shown> {
-    let mut live = Live::start_alerts(name, Some(LIMIT), Some(LIMIT), &[]);
+    let mut live = Live::start_alerts(name, None, None, &[]);
     if suppressed {
         live.alert(area(6));
         live.settle(Duration::from_secs(5));
     }
+    live.limits_for_a_hang();
     for label in hung {
         arm_stall(&live.dir, label, ALERT_HANG);
     }
