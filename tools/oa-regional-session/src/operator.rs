@@ -1317,6 +1317,19 @@ struct WaitingControl {
     signin: Option<Box<SigninContext>>,
 }
 
+/// The words of a row that name the audit number, said as what they are when the command took
+/// effect at once and its record is not on the chain: still being recorded, or lost.
+fn sequence_words(line: String, sequence: u64) -> String {
+    let word = format!("AUDIT {sequence}");
+    match sequence {
+        crate::alert_control::AUDIT_QUEUED => line.replace(&word, "RECORDING"),
+        crate::alert_control::AUDIT_NOT_RECORDED => {
+            line.replace(&word, "NOT RECORDED; REPORT TO TECHNICIAN")
+        }
+        _ => line,
+    }
+}
+
 /// What the console needs of a sign-in command to show its result as the command taken at its step
 /// is shown, kept while the command waits for its record.
 struct SigninContext {
@@ -2866,16 +2879,7 @@ impl SessionRunner {
                     crate::signin::receipt_line(unit, kind, &receipt)
                 };
                 // A sign-out takes effect at once and its record may not be on the chain yet.
-                let word = format!("{} {}", crate::signin::AUDIT_WORD, receipt.audit_sequence);
-                match receipt.audit_sequence {
-                    crate::alert_control::AUDIT_QUEUED => {
-                        line = line.replace(&word, "RECORDING");
-                    }
-                    crate::alert_control::AUDIT_NOT_RECORDED => {
-                        line = line.replace(&word, "NOT RECORDED; REPORT TO TECHNICIAN");
-                    }
-                    _ => {}
-                }
+                line = sequence_words(line, receipt.audit_sequence);
                 if kind == "SIGNOUT" && self.actor == Some(unit) {
                     self.actor = None;
                 }
@@ -3036,13 +3040,20 @@ impl SessionRunner {
             request: action.request,
         };
         let applied = self.input(&LogInput::View(command))?;
-        let Outcome::View(outcome) = applied.outcome else {
-            let line = format!("{kind} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
-        };
-        let line = match *outcome {
-            Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
-            Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::View(outcome) => match *outcome {
+                Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
+                Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!("{kind} UNIT {unit}");
+                self.waiting_row(ticket, ordinal, "VIEW", &label)
+            }
+            _ => {
+                let line = format!("{kind} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -3162,11 +3173,21 @@ impl SessionRunner {
             gufi,
         };
         let applied = self.input(&LogInput::Track(command))?;
-        let Outcome::Track(outcome) = applied.outcome else {
-            return self.refusal(ordinal, "TRACK REFUSED: unexpected evidence");
+        let outcome = match applied.outcome {
+            Outcome::Track(outcome) => outcome,
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = crate::track_control::row_label(unit, &command);
+                let line = self.waiting_row(ticket, ordinal, "TRACK", &label);
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => return self.refusal(ordinal, "TRACK REFUSED: unexpected evidence"),
         };
         let line = match *outcome {
-            Ok(receipt) => crate::track_control::receipt_line(unit, &receipt),
+            Ok(receipt) => {
+                let line = crate::track_control::receipt_line(unit, &receipt);
+                sequence_words(line, receipt.audit_sequence)
+            }
             Err(refusal) => return self.refusal(ordinal, &refusal.reason),
         };
         operator_journal_push(

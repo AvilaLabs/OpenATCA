@@ -106,6 +106,10 @@ pub enum HeldCommand {
     Sua(crate::sua::SuaCommand),
     /// A sign-in, sign-out or relief at a position.
     SignIn(crate::signin::SignInCommand),
+    /// A range, centre or viewing profile change.
+    View(crate::liveview::ViewCommand),
+    /// A track entry.
+    Track(crate::track_control::TrackCommand),
 }
 
 /// The table a held command is applied to: two commands on one table are taken one at a time,
@@ -117,6 +121,8 @@ pub enum HeldTable {
     Sectors,
     Sua,
     SignIn,
+    Views,
+    Tracks,
 }
 
 /// What a command is about: the table and a key within it (0 for the whole table). A command that
@@ -148,6 +154,8 @@ impl HeldCommand {
             Self::Sector(_) => HeldTable::Sectors,
             Self::Sua(_) => HeldTable::Sua,
             Self::SignIn(_) => HeldTable::SignIn,
+            Self::View(_) => HeldTable::Views,
+            Self::Track(_) => HeldTable::Tracks,
         }
     }
 
@@ -159,6 +167,8 @@ impl HeldCommand {
             Self::Sector(command) => Some(command.time_ns),
             Self::Sua(command) => Some(command.time_ns),
             Self::SignIn(command) => Some(command.time_ns),
+            Self::View(command) => Some(command.time_ns),
+            Self::Track(command) => Some(command.time_ns),
         };
         clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
@@ -171,6 +181,11 @@ impl HeldCommand {
             // Every hold command waits for its record, so nothing refuses one by subject; the
             // whole table is the safe answer.
             Self::Hold(_) => Subject::whole(HeldTable::Holds),
+            Self::View(_) => Subject::whole(HeldTable::Views),
+            // An entry that takes effect at once refuses every track entry held before it: the
+            // flight an entry names is resolved when it is checked, so the whole table is the
+            // subject.
+            Self::Track(_) => Subject::whole(HeldTable::Tracks),
             Self::Sector(_) => Subject::whole(HeldTable::Sectors),
             // An ACTIVE takes effect at once and refuses what is held for the same area.
             // A sign-out takes effect at once and refuses what is held for the same position.

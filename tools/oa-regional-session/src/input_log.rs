@@ -1807,7 +1807,16 @@ fn apply_signin(runtime: &mut RegionalRuntime, command: &SignInCommand) -> Appli
 /// A view change: the runtime's own entry chain audits it, and the evidence carries the chain
 /// position and the view the scope was given.
 fn apply_view(runtime: &mut RegionalRuntime, command: &ViewCommand) -> Applied {
-    let result = crate::runtime::regional_view(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_view_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "view change", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_view(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {
@@ -1873,7 +1882,16 @@ fn apply_sua(runtime: &mut RegionalRuntime, command: &SuaCommand) -> Applied {
 /// A track entry: the runtime's own entry chain audits it, and the evidence carries the chain
 /// position and what the entry did.
 fn apply_track(runtime: &mut RegionalRuntime, command: &TrackCommand) -> Applied {
-    let result = crate::runtime::regional_track_entry(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_track_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "track entry", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_track_entry(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {

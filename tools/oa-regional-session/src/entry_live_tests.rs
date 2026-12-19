@@ -2233,3 +2233,217 @@ fn a_hung_chain_delays_no_frame_refuses_the_sign_in_it_holds_and_never_holds_a_s
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- the view family ----
+
+impl Live {
+    /// A view command by unit 1 at the time of the last step.
+    fn view(&mut self, request: crate::liveview::ViewRequest) -> Applied {
+        let command = crate::liveview::ViewCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::View(command))
+    }
+
+    /// The range the scope shows, in nautical miles.
+    fn range(&self) -> i64 {
+        crate::runtime::regional_view_range_for_test(&self.rt)
+    }
+}
+
+// Derivation: a range change waits for its record: the scope keeps its range while it waits and
+// takes the new one at its own input after the flush. A second range change entered in the same
+// step is held unchecked behind the first and applied after it. The log replays to the same
+// evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn view_changes_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    use crate::liveview::ViewRequest;
+    let mut live = Live::start_alerts("view-replay", None, None, &[]);
+    let before = live.range();
+    let first = live.view(ViewRequest::Range { nm: 90 });
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.range(), before, "unchanged while it waits");
+    let second = live.view(ViewRequest::Range { nm: 60 });
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.range(), 60);
+    assert_eq!(live.chain_texts().len(), 2);
+    assert_replays_exactly(live, "view-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it; a range change entered
+// meanwhile waits for a record that cannot come and is refused when its time is up, the scope
+// keeping its range, and every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_view_change_it_holds() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("view-hung", Some(LIMIT), Some(LIMIT), &[]);
+    let before = live.range();
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.view(crate::liveview::ViewRequest::Range { nm: 90 });
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.range(), before);
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.range(), before);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the track-control family ----
+
+impl Live {
+    /// A track entry by unit 1 on the session's flight at the time of the last step.
+    fn track(&mut self, op: crate::track_control::TrackOp) -> Applied {
+        let command = crate::track_control::TrackCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            op,
+            address: ADDRESS,
+            gufi: FLIGHT,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Track(command))
+    }
+
+    /// Whether the track is suspended, and whether it is freed.
+    fn track_marks(&self) -> (bool, bool) {
+        crate::runtime::regional_track_marks_for_test(&self.rt, ADDRESS)
+    }
+}
+
+// Derivation: a suspend hides a data block, so it waits for its record: the track is not suspended
+// while it waits and is at its own input after the flush. A free entered behind it is held unchecked
+// and checked after it. A start (it lifts the hold that kept the block off the scope) takes effect
+// at once and refuses the free that still waits: the track is shown again and stays so. The log
+// replays to the same evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn track_entries_wait_unless_they_restore_and_the_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("track-replay", None, None, &[]);
+    let first = live.track(TrackOp::Suspend);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "not suspended while it waits"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (true, false),
+        "suspended at its own input"
+    );
+    let waiting = live.track(TrackOp::Free);
+    assert!(
+        matches!(waiting.outcome, Outcome::EntryWaiting(2)),
+        "{:?}",
+        waiting.evidence
+    );
+    let start = live.track(TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "shown again at its own input"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "the free that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    assert!(
+        texts.last().is_some_and(|t| t.contains("result\trefused")),
+        "{texts:#?}"
+    );
+    assert_replays_exactly(live, "track-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. A start made meanwhile
+// takes effect at its own input in under a step's slack whatever the disk does; a suspend waits for a
+// record that cannot come and is refused when its time is up, the track staying shown.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_never_holds_a_start_back_and_refuses_the_suspend_it_holds() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("track-hung", Some(LIMIT), Some(LIMIT), &[]);
+    live.track(TrackOp::Suspend);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.track_marks(), (true, false));
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let start = live.track(TrackOp::Start);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(start.outcome, Outcome::Track(_)),
+        "{:?}",
+        start.evidence
+    );
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "shown again whatever the disk is doing"
+    );
+    let waiting = live.track(TrackOp::Suspend);
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "not recorded, not applied"
+    );
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.track_marks(), (false, false));
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}

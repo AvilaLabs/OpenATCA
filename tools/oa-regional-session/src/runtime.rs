@@ -2960,6 +2960,28 @@ pub(crate) fn run_held(
             );
             (pass, row)
         }
+        commands::HeldCommand::Track(command) => {
+            let (result, row) = regional_track_with(runtime, command, mode);
+            let unit = u32::try_from(command.principal).unwrap_or(0);
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| {
+                    let text = crate::track_control::done_text(unit, command, &receipt);
+                    HeldPass::Done(text, None)
+                },
+            );
+            (pass, row)
+        }
+        commands::HeldCommand::View(command) => {
+            let (result, row) = regional_view_with(runtime, command, mode);
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| HeldPass::Done(crate::liveview::done_text(&receipt), None),
+            );
+            (pass, row)
+        }
         commands::HeldCommand::SignIn(command) => {
             let (result, row) = regional_signin_with(runtime, command, mode);
             let pass = held_pass(
@@ -3246,6 +3268,45 @@ fn apply_signin_taken(
     Ok(taken.receipt)
 }
 
+/// The view family's pass (see [`run_held`]): the record goes where `mode` says, and a command
+/// that takes effect gives the scope the view it calls for from the next frame.
+fn regional_view_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::liveview::ViewCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::liveview::ViewReceipt, crate::liveview::ViewRefusal> {
+    use crate::entry_held::Pass;
+    use crate::liveview::ViewRefusal;
+    let refused = |reason: &str| ViewRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    let outcome = surveillance::surveillance_resolve_view(&runtime.surveillance, &command.request);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let Some((result, row)) = with_chain(runtime, |_, audit, pending| {
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::liveview::run_with(outcome, clock, audit, command, &mut sink);
+        (result, sink.take_queued())
+    }) else {
+        return (Err(refused("no audit chain for this session")), None);
+    };
+    let Ok(Pass::Done(receipt)) = &result else {
+        return (result, row);
+    };
+    // The record is on the chain; the view follows it. `surveillance_resolve_view` made the same
+    // view the display is asked for here, so it cannot be refused now.
+    if let Err(reason) = apply_view(runtime, &receipt.resolved) {
+        return (
+            Err(ViewRefusal {
+                reason: format!("view refused after the record: {reason}"),
+                audited: true,
+            }),
+            row,
+        );
+    }
+    (result, row)
+}
+
 /// What a command of a family that defers its records came to at admission.
 // A7.2: cold enum, size guard waived; one per command.
 pub(crate) enum Admitted<R, F> {
@@ -3475,6 +3536,48 @@ pub(crate) fn regional_sua_deferred(
         &words,
         &|runtime, mode| regional_sua_with(runtime, command, mode),
     )
+}
+
+/// [`regional_view`] for a session that defers its entry records (OA-REG-116): every view change
+/// waits for its record. See [`admit_deferred`].
+pub(crate) fn regional_view_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::liveview::ViewCommand,
+) -> Admitted<crate::liveview::ViewReceipt, crate::liveview::ViewRefusal> {
+    let refuse = |reason: &str| crate::liveview::ViewRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a view change",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::View(*command),
+        None,
+        &words,
+        &|runtime, mode| regional_view_with(runtime, command, mode),
+    )
+}
+
+/// Tests: whether the track of `address` is suspended, and whether it is freed.
+#[cfg(test)]
+pub(crate) fn regional_track_marks_for_test(
+    runtime: &RegionalRuntime,
+    address: u32,
+) -> (bool, bool) {
+    let control = surveillance::surveillance_control(&runtime.surveillance);
+    (control.is_suspended(address), control.is_freed(address))
+}
+
+/// Tests: the range the scope shows now.
+#[cfg(test)]
+pub(crate) fn regional_view_range_for_test(runtime: &RegionalRuntime) -> i64 {
+    // Whole nautical miles, which is what a command names.
+    surveillance_view_now(&runtime.surveillance)
+        .range_nm
+        .round() as i64
 }
 
 /// Tests: the status the session holds for the area `id`.
@@ -4266,7 +4369,7 @@ pub fn regional_track_entry(
     runtime: &mut RegionalRuntime,
     command: &crate::track_control::TrackCommand,
 ) -> Result<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal> {
-    use crate::track_control::{Facts, TrackOp, TrackRefusal};
+    use crate::track_control::TrackRefusal;
     if runtime.failed {
         return Err(TrackRefusal {
             reason: "session failed; reconstruct before a track entry".to_owned(),
@@ -4279,6 +4382,27 @@ pub fn regional_track_entry(
             audited: false,
         });
     };
+    let prepared = track_prepare(runtime, command);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let result = crate::track_control::run(prepared.outcome, clock, &mut audit, &prepared.command);
+    runtime.entry_audit = Some(audit);
+    track_finish(runtime, &prepared, result)
+}
+
+/// What a track entry is checked against and decided to be, before its record is made: the entry
+/// with its flight and address resolved, the facts, and the table's decision.
+struct TrackPrepared {
+    command: crate::track_control::TrackCommand,
+    facts: crate::track_control::Facts,
+    outcome: Result<(), &'static str>,
+}
+
+/// Resolves the entry's flight and address and asks the table, as it is now.
+fn track_prepare(
+    runtime: &mut RegionalRuntime,
+    command: &crate::track_control::TrackCommand,
+) -> TrackPrepared {
+    use crate::track_control::{Facts, TrackOp};
     let actor = usize::try_from(command.principal)
         .ok()
         .and_then(|unit| unit.checked_sub(1))
@@ -4349,27 +4473,105 @@ pub fn regional_track_entry(
     }
     let outcome =
         surveillance::surveillance_control(&runtime.surveillance).decide(&command, &facts);
-    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let result = crate::track_control::run(outcome, clock, &mut audit, &command);
-    runtime.entry_audit = Some(audit);
+    TrackPrepared {
+        command,
+        facts,
+        outcome,
+    }
+}
+
+/// The record of a track entry is on the chain: the table follows it. A refusal of a tag for a
+/// flight tracked elsewhere names the other track.
+fn track_finish(
+    runtime: &mut RegionalRuntime,
+    prepared: &TrackPrepared,
+    result: Result<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal>,
+) -> Result<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal> {
+    use crate::track_control::TrackRefusal;
     let receipt = result.map_err(|mut refusal| {
-        // The refusal of a tag for a flight tracked elsewhere names the other track.
         if let (true, Some(key)) = (
             refusal.reason == crate::track_control::TAG_ELSEWHERE,
-            facts.tag.elsewhere,
+            prepared.facts.tag.elsewhere,
         ) {
             refusal.reason = format!("{} {key:08X}", refusal.reason);
         }
         refusal
     })?;
-    // The record is on the chain; the table follows it.
     surveillance::surveillance_control_mut(&mut runtime.surveillance)
-        .apply(&command, &facts)
+        .apply(&prepared.command, &prepared.facts)
         .map_err(|reason| TrackRefusal {
             reason: format!("{reason} after the record"),
             audited: true,
         })?;
     Ok(receipt)
+}
+
+/// The track-control family's pass (see [`run_held`]): the record goes where `mode` says, and a
+/// command that takes effect changes the table after it.
+fn regional_track_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::track_control::TrackCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal> {
+    use crate::entry_held::Pass;
+    use crate::track_control::TrackRefusal;
+    let refused = |reason: &str| TrackRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    let prepared = track_prepare(runtime, command);
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let Some((result, row)) = with_chain(runtime, |_, audit, pending| {
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::track_control::run_with(
+            prepared.outcome,
+            clock,
+            audit,
+            &prepared.command,
+            &mut sink,
+        );
+        (result, sink.take_queued())
+    }) else {
+        return (Err(refused("no audit chain for this session")), None);
+    };
+    let result = match result {
+        Ok(Pass::Done(receipt)) => track_finish(runtime, &prepared, Ok(receipt)).map(Pass::Done),
+        Ok(Pass::Queued) => Ok(Pass::Queued),
+        Err(refusal) => track_finish(runtime, &prepared, Err(refusal)).map(Pass::Done),
+    };
+    (result, row)
+}
+
+/// [`regional_track_entry`] for a session that defers its entry records (OA-REG-116). A command
+/// that restores a display or takes authority away takes effect at once whatever the disk does, and
+/// its record is queued with no ticket; any other waits for its record. See
+/// [`crate::track_control::takes_effect_at_once`] and [`admit_deferred`].
+pub(crate) fn regional_track_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::track_control::TrackCommand,
+) -> Admitted<crate::track_control::TrackReceipt, crate::track_control::TrackRefusal> {
+    let at_once = crate::track_control::takes_effect_at_once(&command.op).then(|| {
+        format!(
+            "{} TAKEN EFFECT, {}",
+            crate::track_control::row_label(u32::try_from(command.principal).unwrap_or(0), command),
+            crate::entry_held::NOT_RECORDED_TAKEN
+        )
+    });
+    let refuse = |reason: &str| crate::track_control::TrackRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a track entry",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::Track(*command),
+        at_once,
+        &words,
+        &|runtime, mode| regional_track_with(runtime, command, mode),
+    )
 }
 
 /// Gives the rows of the dropped aircraft the view of the flight each was dropped from, and says
