@@ -2872,3 +2872,34 @@ fn track_control_refuses_a_command_whose_row_changed_while_it_was_recording() {
         |live| live.track_marks() != (false, false),
     );
 }
+
+// Derivation: ALPHA holds unit 1; BRAVO's sign-in at unit 2 waits for its record, and BRAVO's
+// sign-in at unit 1, entered behind it, is held unchecked (it would be refused now: ALPHA holds
+// the position). ALPHA signs out, which takes effect at once and refuses that sign-in in its own
+// input: checked after the sign-out it would have succeeded, which the controller never asked for.
+// The position stays empty and BRAVO signs in.
+// REQ: OA-REG-116
+#[test]
+fn a_sign_out_refuses_the_sign_in_held_unchecked_for_its_position() {
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-stale", None, None, &[]);
+    live.signin(1, sign_in("ALPHA"));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    let first = live.signin(2, sign_in("BRAVO"));
+    assert!(waiting(&first, 2), "{:?}", first.evidence);
+    let stale = live.signin(1, sign_in("ALPHA"));
+    assert!(waiting(&stale, 3), "{:?}", stale.evidence);
+    let out = live.signin(1, SignInRequest::SignOut);
+    assert!(
+        matches!(out.outcome, crate::input_log::Outcome::SignIn(_)),
+        "{:?}",
+        out.evidence
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1), None, "the stale sign-in was refused");
+    assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
+    assert_replays_exactly(live, "signin-stale-again");
+}
