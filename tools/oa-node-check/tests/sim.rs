@@ -826,6 +826,30 @@ fn a_member_that_is_void_for_a_window_does_not_hold_a_naming_back_for_ever() {
     assert_eq!(outcome.stats.named_after_ms.len(), 2, "n1 and n3 name n2");
 }
 
+// REQ: OA-NOD-030
+#[test]
+fn a_node_is_not_named_on_part_of_a_group_while_the_members_are_revising() {
+    // Derivation: seed 929 of the first 1,600 failed (b) once a void member was no longer waited
+    // for. Of five members, 0 and 1 compute wrong the same way and 2 and 4 right (two claims
+    // with two holders each: a split, which nobody decides), and member 3 drips summaries, so the
+    // others learn that it is void for one window after another and revise, each at its own
+    // time. Node 0, with its claim and node 1's against node 2's, took node 4's, which was
+    // ahead of it (another set), for one that could not join, and named node 2. A member ahead
+    // is waited for as a member behind is, for `WITHHOLD_TICKS` from the first time the node
+    // sent the claim of the set it has now; the node revises, node 4's claim joins, the answer
+    // is the split, and nobody is named.
+    let plan = Plan::generate(929).without(&[0, 1, 3]);
+    assert_eq!(plan.faults.len(), 4);
+    let text = plan.to_string();
+    assert!(text.contains("compute fault n1 from 0 ms"));
+    assert!(text.contains("compute fault n0 from 0 ms"));
+    assert!(text.contains("dripped summaries n3"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.stats.named_after_ms.is_empty());
+    assert_eq!(outcome.stats.splits, 1);
+}
+
 // REQ: OA-NOD-025
 #[test]
 fn the_generator_makes_at_most_one_lying_member_and_never_one_that_is_otherwise_faulty() {

@@ -278,12 +278,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   peer whose own checkpoint for that window or a later one covers the member that listed it, so a member that gives a
   report to some peers only does not leave the others behind. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-030** A member that has given no claim for a window `WITHHOLD_TICKS` (30) ticks after the node published its
-  own, or whose claim has the same members and other inputs or members neither side holds of the other, stops
-  counting as a member whose claim could still join, so a naming is held back at most that long; a naming held back
-  is published as a disagreement meanwhile. A member that is void for the window is not waited for either: its claim
-  is of a set that has it in and stays so (seed 510 held a naming back for ever for it). A genuine split (two claims,
-  two holders each) stays a split. Tests:
-  `tests/machine.rs`, `tests/sim.rs`.
+  own, or whose claim has the same members and other inputs, members neither side holds of the other, or more members
+  than the node's (the node may be the one behind), stops counting as a member whose claim could still join, so a
+  naming is held back at most that long; a naming held back is published as a disagreement meanwhile. The 30 ticks
+  count from the first time the node sent its checkpoint of the set it has now, so a revision starts them again: the
+  other members revise too, and a naming made before their revised claims come would be made on a part of the group
+  (seed 929 named a node in a window where two claims had two holders each, once drip summaries made the nodes learn
+  of a void at different times). A member that is void for the window is not waited for: its claim is of a set that
+  has it in and stays so (seed 510 held a naming back for ever for it). A genuine split (two claims, two holders each)
+  stays a split. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-031** A cover is kept in memory, sent and logged as runs of windows that hold the same, each a count of 4
   bytes and the two masks of 8 bytes each (20 bytes), so a cover whose outages were all healed is one run: a day of
   17,280 windows is 20 bytes, with a hundred outages open at once at most 201 runs (4,020 bytes) against 138,240
