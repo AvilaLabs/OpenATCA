@@ -1276,7 +1276,7 @@ struct SessionRunner {
     host: crate::host_faults::HostWatch,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
-    refusal_audit: Option<crate::alert_control::AlertControlAudit>,
+    refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
     /// Every state-changing call goes through here: to the input log first, when there is one.
     log: Option<FileLog>,
     side: InputSide,
@@ -1780,6 +1780,22 @@ impl SessionRunner {
         }
     }
 
+    /// Waits for the refusal record's writer, for at most the entry chain's drain limit, and says
+    /// on the terminal how many refusals are not on the record.
+    fn drain_refusals(&mut self) {
+        let Some(writer) = self.refusal_writer.as_mut() else {
+            return;
+        };
+        writer.drain(crate::refusal_writer::REFUSAL_DRAIN_LIMIT);
+        let lost = writer.lost();
+        if lost > 0 {
+            eprintln!(
+                "{} refusal record(s) were not written; REPORT TO TECHNICIAN",
+                lost
+            );
+        }
+    }
+
     fn finish_log(&mut self) -> Result<(), String> {
         if let Some(log) = self.log.as_mut() {
             log.drain_entries(&mut self.runtime);
@@ -1788,6 +1804,7 @@ impl SessionRunner {
         // error of the close: the entry is on the log and the chain either way.
         let _ = self.show_resolved();
         self.drain_recordings();
+        self.drain_refusals();
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
@@ -1876,8 +1893,16 @@ impl SessionRunner {
         let ordinal = self.next_action;
         let row = limit.row(refused);
         self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
-        self.record_limit_refusal(&row)?;
-        if refused.is_power_of_two() {
+        // The record goes to the disk on a thread of its own, so the row is drawn at once. A record
+        // the queue cannot take is lost: the row says so, whether or not it is one of the rows the
+        // count of refusals draws.
+        let queued = self.record_limit_refusal(&row)?;
+        if refused.is_power_of_two() || !queued {
+            let row = if queued {
+                row
+            } else {
+                format!("{row}; REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
+            };
             self.refusal_row_noted(&row, ordinal)?;
         }
         Ok(())
@@ -1890,9 +1915,9 @@ impl SessionRunner {
     /// (same principals, same text rules as the entry chain) and not the entry chain: a refusal is
     /// not an input, so it is not in the input log, and a replay carries neither it nor a chain
     /// position it would have moved (OA-REG-082).
-    fn record_limit_refusal(&mut self, row: &str) -> Result<(), String> {
+    fn record_limit_refusal(&mut self, row: &str) -> Result<bool, String> {
         let Some(unit) = self.actor else {
-            return Ok(());
+            return Ok(true);
         };
         let controller = crate::runtime::regional_signin_holder(&self.runtime, unit);
         let clocks = clock_stamp(self.wall_start)?;
@@ -1918,25 +1943,20 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
-        if self.refusal_audit.is_none() {
+        if self.refusal_writer.is_none() {
             let path = std::path::absolute(self.output.join(REFUSAL_AUDIT_FILE))
                 .map_err(|e| format!("refusal record path: {e}"))?;
-            // Started at genesis, so the file must hold no records, as for the entry chain.
-            match oa_audit_log::shell::is_empty_chain(&path) {
-                Ok(true) => {}
-                Err(oa_audit_log::shell::LogError::Io(error))
-                    if error.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.to_owned()),
-            }
-            self.refusal_audit = Some(crate::alert_control::AlertControlAudit {
-                audit_log: path,
-                checkpoint: oa_audit_core::genesis(),
-                registry: crate::entry_audit::local_unit_registry()?,
-            });
+            self.refusal_writer = Some(crate::refusal_writer::RefusalWriter::new(
+                path,
+                crate::entry_audit::local_unit_registry()?,
+            ));
         }
-        match self.refusal_audit.as_mut() {
-            Some(audit) => crate::entry_audit::append_entry(audit, &record).map(|_| ()),
-            None => Ok(()),
+        match self.refusal_writer.as_mut() {
+            Some(writer) => {
+                let event = crate::entry_audit::event_of(writer.registry(), &record)?;
+                Ok(writer.submit(event))
+            }
+            None => Ok(true),
         }
     }
 
@@ -4361,7 +4381,7 @@ fn init_runner_with_holds(
         wall_start: start,
         host: crate::host_faults::HostWatch::new(),
         input_loss_unresolved: false,
-        refusal_audit: None,
+        refusal_writer: None,
         log,
         row_ticket: None,
         recording: Vec::new(),
@@ -4458,6 +4478,14 @@ fn close_output(
             "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
             oa_sha256::to_hex(&audit_hash)
         ));
+    }
+    // Refusals that never reached the refusal record: told, not hidden.
+    let refusals_lost = runner
+        .refusal_writer
+        .as_ref()
+        .map_or(0, crate::refusal_writer::RefusalWriter::lost);
+    if refusals_lost > 0 {
+        manifest.push_str(&format!("refusal_audit_lost\t{refusals_lost}\n"));
     }
     // The refusal record, when a refusal was made with a position set; not part of any replay.
     let refusal_path = runner.output.join(REFUSAL_AUDIT_FILE);
@@ -7761,7 +7789,9 @@ mod entry_console_tests {
         // The refusal record verifies as a chain and holds both, in order.
         let path = output2.join(REFUSAL_AUDIT_FILE);
         let mut rows = Vec::new();
-        let checkpoint = runner.refusal_audit.as_ref().unwrap().checkpoint;
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        assert!(writer.drain(std::time::Duration::from_secs(5)));
+        let checkpoint = writer.checkpoint().unwrap();
         assert_eq!(checkpoint.count, 2);
         oa_audit_log::shell::read_records(&path, checkpoint, &mut |record| {
             rows.push(
@@ -7777,6 +7807,51 @@ mod entry_console_tests {
         assert!(rows[1].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 2 REFUSED"));
         let _ = fs::remove_dir_all(output2);
         let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the refusal record is written on a thread of its own and no step waits for it.
+    // With the write on the disk stalled, a refused entry returns at once and its row is drawn;
+    // the queue holds REFUSAL_QUEUE records, and the refusals past it (and the one the thread is
+    // on, which is not on its queue) are lost, counted, and said on their own row to be not
+    // recorded. At the close the wait for the writer is bounded and what is still queued is counted
+    // lost as well.
+    // REQ: OA-REG-082
+    // REQ: OA-REG-116
+    #[test]
+    fn a_hung_refusal_record_delays_no_entry_and_a_lost_refusal_is_counted_and_told() {
+        use crate::refusal_writer::REFUSAL_QUEUE;
+        let (mut runner, output) = ready("limit-audit-hung");
+        run(&mut runner, 0, "ACTOR 1");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        let stall = std::time::Duration::from_millis(1500);
+        crate::step_io::arm_stall(&output, "audit-write", stall);
+        let total = REFUSAL_QUEUE + 6;
+        let began = std::time::Instant::now();
+        for _ in 0..total {
+            run(&mut runner, 0, "ACTOR 2");
+        }
+        assert!(
+            began.elapsed() < stall / 2,
+            "{total} refusals took {:?} with the disk stalled",
+            began.elapsed()
+        );
+        let counted = u64::try_from(total).unwrap();
+        assert_eq!(runner.limits.refused(), [0, counted]);
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        // One record is in the call that stalls, the queue holds REFUSAL_QUEUE more; the thread may
+        // not yet have taken the first when the last of them is queued.
+        let room = u64::try_from(REFUSAL_QUEUE).unwrap();
+        assert!(
+            (counted - room - 1..=counted - room).contains(&writer.lost()),
+            "{}",
+            writer.lost()
+        );
+        let lost_by_queue = writer.lost();
+        // The close does not wait longer than it was given, and counts what it did not wait for.
+        assert!(!writer.drain(std::time::Duration::from_millis(100)));
+        assert!(writer.lost() > lost_by_queue);
+        let _ = fs::remove_dir_all(output);
+        std::thread::sleep(stall + std::time::Duration::from_millis(200));
     }
 
     // Derivation: a session that logs its input, signs on at a position, takes an entry and is
@@ -7814,10 +7889,9 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.limits.refused(), [0, 2]);
-        assert_eq!(
-            runner.refusal_audit.as_ref().map(|a| a.checkpoint.count),
-            Some(2)
-        );
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        assert!(writer.drain(std::time::Duration::from_secs(5)));
+        assert_eq!(writer.checkpoint().map(|c| c.count), Some(2));
         let summary = runner.log.take().unwrap().finish();
         assert_eq!(summary.stop, None);
         let evidence = crate::input_log_file::evidence_path(&log);

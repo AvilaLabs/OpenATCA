@@ -38,6 +38,8 @@ pub mod emergency_alerts;
 pub mod entry_audit;
 pub(crate) mod entry_chain_writer;
 mod entry_held;
+#[cfg(test)]
+mod entry_inline_tests;
 pub mod entry_pending;
 #[cfg(test)]
 mod entry_pending_tests;
@@ -127,6 +129,7 @@ pub mod radar_merge;
 pub mod rate_stats;
 pub mod raw_fallback;
 mod redraw_window;
+pub(crate) mod refusal_writer;
 pub mod relief_brief;
 pub mod route;
 pub mod route_conform;

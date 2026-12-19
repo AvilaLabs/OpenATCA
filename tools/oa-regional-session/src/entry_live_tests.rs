@@ -2447,3 +2447,116 @@ fn a_hung_chain_delays_no_frame_never_holds_a_start_back_and_refuses_the_suspend
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- the safety alert, whatever the disks are doing ----
+
+/// A second aircraft at the first one's place: the two are in conflict.
+fn other_aircraft(receipt: i64, sequence: u64) -> NormalizedEvent {
+    parse_event_line(&format!("v1\t{receipt}\t{receipt}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000000\t{:06X}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tZZZ999", ADDRESS + 1))
+        .expect("valid position")
+}
+
+/// What a frame shows of the alerts: the open conflict alerts, the sounds (kind and phase) and the
+/// area suppressions in force.
+type Shown = (usize, Vec<(u8, u8)>, usize);
+
+fn shown(live: &Live) -> Shown {
+    let mut sounds: Vec<(u8, u8)> = live
+        .rt
+        .presentation_frame()
+        .map(|frame| frame.aural.iter().map(|e| (e.kind, e.phase)).collect())
+        .unwrap_or_default();
+    sounds.sort_unstable();
+    (
+        live.frame.surveillance.ca_open.len(),
+        sounds,
+        live.inhibits(),
+    )
+}
+
+/// How long the files stall in the frames below: far longer than the twelve frames, which take
+/// well under a tenth of a second, and short enough for the close to wait out.
+const ALERT_HANG: Duration = Duration::from_secs(2);
+
+/// Twelve frames of two aircraft that come into conflict at the second, with the files in `hung`
+/// stalled from before the first. With `suppressed` an area suppression is recorded first
+/// and ends during the frames. Each frame is published inside a step's slack. What each shows is
+/// returned.
+fn alert_timeline(name: &str, hung: &[&'static str], suppressed: bool) -> Vec<Shown> {
+    let mut live = Live::start_alerts(name, Some(LIMIT), Some(LIMIT), &[]);
+    if suppressed {
+        live.alert(area(6));
+        live.settle(Duration::from_secs(5));
+    }
+    for label in hung {
+        arm_stall(&live.dir, label, ALERT_HANG);
+    }
+    let mut frames = Vec::new();
+    for k in 0..12 {
+        let extra = if k >= 1 {
+            vec![other_aircraft(live.now_ns + SECOND, live.sequence + 500)]
+        } else {
+            Vec::new()
+        };
+        let (applied, took) = live.step(SECOND, extra);
+        assert!(
+            applied.frame.is_some() && took < PERIOD_SLACK,
+            "{name} frame {k}: {took:?}"
+        );
+        frames.push(shown(&live));
+    }
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    frames
+}
+
+// Derivation: the warning a controller depends on is on no disk's path. Two aircraft come into
+// conflict, and an area suppression on them ends, once with nothing hung and then with the entry
+// chain, the input log and the evidence file each hung (past the end of the frames) in turn and all three together.
+// Every frame is published inside a step's slack, and what each frame shows (the open alerts, the
+// sounds and the suppressions in force) is the same, frame for frame, as with nothing hung: the
+// alert starts, is drawn and sounds in the frame it does with no disk stalled, and the end of the
+// suppression brings it back in the frame it does then. So none is later than one normal frame, or
+// later at all.
+// REQ: OA-REG-116
+// REQ: OA-CA-083
+#[test]
+fn a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_with_any_disk_hung() {
+    use oa_display_interface as dif;
+    for suppressed in [false, true] {
+        let name = if suppressed {
+            "safety-suppressed"
+        } else {
+            "safety-new"
+        };
+        let normal = alert_timeline(name, &[], suppressed);
+        let starts: Vec<usize> = normal
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, sounds, _))| {
+                sounds.contains(&(dif::AURAL_CONFLICT_ALERT, dif::AURAL_START))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!starts.is_empty(), "the alert sounds: {normal:?}");
+        if suppressed {
+            assert!(
+                normal.iter().any(|(_, _, inhibits)| *inhibits > 0),
+                "the suppression is in force at first: {normal:?}"
+            );
+            assert!(
+                normal.last().is_some_and(|(_, _, inhibits)| *inhibits == 0),
+                "and ends: {normal:?}"
+            );
+        }
+        for hung in [
+            &["audit-write"][..],
+            &["input-log-write"],
+            &["evidence-write"],
+            &["audit-write", "input-log-write", "evidence-write"],
+        ] {
+            let frames = alert_timeline(name, hung, suppressed);
+            assert_eq!(frames, normal, "{hung:?}");
+        }
+    }
+}
