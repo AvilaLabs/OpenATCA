@@ -107,6 +107,40 @@ fn every_part_of_the_table_that_decides_what_later_inputs_do_is_in_its_digest() 
     let full = state_of(&lost);
     lost.queue_engine(row(9));
     assert_ne!(state_of(&lost), full, "a loss tally");
+    let mut other_role = base.clone();
+    let mut event = *row(1).event();
+    event.role = Role::Configure;
+    event.action = Action::AlertAcknowledge;
+    other_role
+        .queue_entry(Queued::from_event(&event, None, None).unwrap())
+        .unwrap();
+    assert_ne!(
+        state_of(&other_role),
+        state_of(&row_queued),
+        "the role and action a record is under"
+    );
+    let mut notice = row_queued.clone();
+    notice.queue_fact(row(3), Some(("TAKEN EFFECT, NOT RECORDED", false)));
+    let mut notice_other = row_queued.clone();
+    notice_other.queue_fact(row(3), Some(("TAKEN EFFECT, NOT RECORDED.", false)));
+    assert_ne!(
+        state_of(&notice),
+        state_of(&notice_other),
+        "a notice's text"
+    );
+    let mut no_notice = row_queued.clone();
+    no_notice.queue_fact(row(3), None);
+    assert_ne!(state_of(&notice), state_of(&no_notice), "a notice");
+    let mut ends = base.clone();
+    ends.note_end_lost();
+    assert_ne!(state_of(&ends), first, "an end record lost at a flush");
+    let mut shown = row_queued.clone();
+    shown.note_display(1, "REFUSED".into());
+    assert_eq!(
+        state_of(&shown),
+        state_of(&row_queued),
+        "what is waiting to be shown is not state"
+    );
     let mut told = row_queued.clone();
     told.note_receipts(vec![None]);
     assert_eq!(
@@ -149,4 +183,18 @@ fn a_refusal_with_a_disk_cause_says_report_to_technician_and_one_the_controller_
     for own in [EARLIER_RECORDING, TOO_MANY_RECORDING, RESTARTED] {
         assert!(!own.contains("TECHNICIAN"), "{own}");
     }
+}
+
+// Derivation: the first record queued for a command that is not a controller's entry keeps its
+// role and its action, so the chain records it under the role the principal holds and the
+// action of the family; a row cannot be made under another role by accident.
+// REQ: OA-REG-116
+#[test]
+fn a_row_keeps_the_role_and_action_it_was_made_under() {
+    let mut event = *row(1).event();
+    event.role = Role::Configure;
+    event.action = Action::AlertAcknowledge;
+    let queued = Queued::from_event(&event, None, None).unwrap();
+    assert_eq!(*queued.event(), event);
+    assert_ne!(*row(1).event(), event);
 }

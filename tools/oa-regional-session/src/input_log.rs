@@ -1250,6 +1250,8 @@ pub enum Outcome {
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
+    /// A console alert control that waits for its record, under this ticket (OA-REG-116).
+    AlertControlWaiting(u64),
     /// The receipt or the refusal of a hold entry.
     Hold(Box<Result<HoldReceipt, HoldRefusal>>),
     /// The receipt or the refusal of a sector entry.
@@ -1407,14 +1409,14 @@ fn apply_entry_flow(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied 
             }
         }
         LogInput::EntryRefuse { ticket, reason } => {
-            match crate::runtime::regional_refuse_entry(runtime, *ticket, reason) {
-                Ok(dispatch) => done_evidence(Ok(format!("entry {ticket} {}", dispatch.result))),
+            match crate::runtime::regional_refuse_entry_result(runtime, *ticket, reason) {
+                Ok(result) => done_evidence(Ok(format!("entry {ticket} {result}"))),
                 Err(reason) => done_evidence(Err(reason)),
             }
         }
         LogInput::EntryApply { ticket } => {
-            match crate::runtime::regional_apply_entry(runtime, *ticket) {
-                Ok(dispatch) => done_evidence(Ok(format!("entry {ticket} {}", dispatch.result))),
+            match crate::runtime::regional_apply_entry_result(runtime, *ticket) {
+                Ok(result) => done_evidence(Ok(format!("entry {ticket} {result}"))),
                 Err(reason) => done_evidence(Err(reason)),
             }
         }
@@ -1681,7 +1683,24 @@ fn alert_control_evidence(
 /// the runtime is needed to apply it again, and every record's evidence carries the chain
 /// position, so a replay that audits differently from the live session differs at that record.
 fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlCommand) -> Applied {
-    let result = regional_ca_control(runtime, command);
+    // A session that defers its entry records admits the command and its record; the command
+    // takes effect at the input after the record is on the chain (OA-REG-116).
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_ca_control_deferred(runtime, command) {
+            crate::runtime::CaTaken::Done(result) => result,
+            crate::runtime::CaTaken::Waiting(ticket) => {
+                let chain = regional_entry_checkpoint(runtime)
+                    .map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+                let mut applied = done_evidence(Ok(format!(
+                    "alert control waiting for its record, ticket {ticket} {chain}"
+                )));
+                applied.outcome = Outcome::AlertControlWaiting(ticket);
+                return applied;
+            }
+        }
+    } else {
+        regional_ca_control(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let mut applied = done_evidence(alert_control_evidence(&result, &chain));

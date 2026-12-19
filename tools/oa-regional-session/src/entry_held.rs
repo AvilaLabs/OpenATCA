@@ -1,0 +1,320 @@
+//! Commands of the families that wait for their record (OA-REG-116). Shell.
+//!
+//! A command that hides or changes something (a suppression, an inhibit, an acknowledgment, and
+//! in later families a hold, a sector, a track control) is not applied until its record is on the
+//! chain. It is applied in two passes, and both run the family's own code:
+//!
+//! 1. At its logged input the command is checked and applied to a trial copy of the family's
+//!    table; the record the family would write is queued instead of appended ([`Append::Queued`]),
+//!    and the command waits for the record with a ticket. The real table is not changed.
+//! 2. At the logged input after its record is on the chain, the same code runs again with the
+//!    sequence the chain gave ([`Append::Recorded`]), against the table as it is by then, and
+//!    builds the record again. If it builds a different record from the one admitted, the table
+//!    changed while the command waited and the command is refused: the chain says "requested".
+//!
+//! Pass 1 works on a copy, so a second command on the same table would be checked against a table
+//! the first has not changed. A second command is therefore held as it was entered, unchecked and
+//! with no record queued, behind the first, and is checked and queued inside the logged input
+//! that applies or refuses the one before it, so a replay does the same. Its time limit counts
+//! from its own admission.
+//!
+//! A command that brings a warning back never waits and is never refused because of the disk: it
+//! takes effect at its own logged input and its record goes to the outbox with no ticket. If that
+//! record is lost, the gap marker counts it and the controller is told the warning is back on and
+//! was not recorded.
+
+use crate::alert_control::AlertControlAudit;
+use crate::entry_pending::{PendingEntries, Queued};
+use oa_audit_core::Event;
+
+/// What an append came to.
+// A7.2: cold enum, size guard waived; one per record.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Append {
+    /// The record is on the chain at this sequence.
+    Recorded { sequence: u64 },
+    /// The record is queued for the chain: it has no sequence yet.
+    Queued,
+    /// The record was not written or queued; the reason.
+    Failed(String),
+}
+
+/// Which record an append is, so a sink can say what a failure means for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Record {
+    /// The record of the command itself.
+    Command,
+    /// The record of a command's refusal.
+    Refusal,
+    /// The record of the end of a control, found by the sweep.
+    End,
+}
+
+/// How a family's append is made, and so what the family does when it is queued.
+// A7.2: cold enum, size guard waived; one per command.
+#[derive(Debug)]
+pub(crate) enum Mode {
+    /// Append now, as a session without deferral does.
+    Direct,
+    /// Pass 1: queue the command's record under `ticket`; the command does not take effect.
+    /// `late` is for a command that was held unchecked behind another: its time was checked
+    /// against the session clock when it was admitted, and the clock has moved on since.
+    Hold { ticket: u64, late: bool },
+    /// A command that brings a warning back: it takes effect now, its record is queued with no
+    /// ticket, and `notice` is what the controller is told if the record is lost.
+    Taken { notice: String },
+    /// An end record found by the sweep: queued, counted on the strip if lost.
+    End,
+    /// Pass 2: the record `row` is on the chain at `sequence`; the command takes effect if the
+    /// record it builds now is that row.
+    Second { row: Box<Queued>, sequence: u64 },
+}
+
+/// The place a family's records go, and the mode they go in.
+pub(crate) struct Sink<'a> {
+    pending: Option<&'a mut PendingEntries>,
+    mode: Mode,
+    queued: Option<Queued>,
+}
+
+impl<'a> Sink<'a> {
+    pub(crate) fn direct() -> Sink<'static> {
+        Sink {
+            pending: None,
+            mode: Mode::Direct,
+            queued: None,
+        }
+    }
+
+    pub(crate) fn new(pending: &'a mut PendingEntries, mode: Mode) -> Self {
+        Self {
+            pending: Some(pending),
+            mode,
+            queued: None,
+        }
+    }
+
+    /// Whether the command takes effect at this pass: false for pass 1, which only queues.
+    pub(crate) fn takes_effect(&self) -> bool {
+        !matches!(self.mode, Mode::Hold { .. })
+    }
+
+    /// Whether this is pass 2.
+    pub(crate) fn is_second(&self) -> bool {
+        matches!(self.mode, Mode::Second { .. })
+    }
+
+    /// Whether the command's time was checked against the session clock before this pass, and
+    /// the clock has moved on since: pass 2, and pass 1 of a command that was held unchecked.
+    pub(crate) fn skips_clock(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Second { .. } | Mode::Hold { late: true, .. }
+        )
+    }
+
+    /// Whether the command takes effect whatever the disk does.
+    pub(crate) fn never_refused(&self) -> bool {
+        matches!(self.mode, Mode::Taken { .. })
+    }
+
+    /// The row pass 1 queued for the command, taken once.
+    pub(crate) fn take_queued(&mut self) -> Option<Queued> {
+        self.queued.take()
+    }
+
+    /// Makes the append of `event`. On a chain not deferred it is appended and the chain position
+    /// of `audit` moves; with the chain deferred it is queued, or compared with the record
+    /// admitted.
+    pub(crate) fn append(
+        &mut self,
+        audit: &mut AlertControlAudit,
+        event: Event,
+        record: Record,
+    ) -> Append {
+        let Some(pending) = self.pending.as_deref_mut() else {
+            return match crate::entry_audit::append_receipt(
+                &audit.audit_log,
+                audit.checkpoint,
+                event,
+            ) {
+                Ok((checkpoint, receipt)) => {
+                    audit.checkpoint = checkpoint;
+                    Append::Recorded {
+                        sequence: receipt.sequence(),
+                    }
+                }
+                Err(error) => Append::Failed(format!("{error:?}")),
+            };
+        };
+        let fact = |pending: &mut PendingEntries, row: Queued, notice: Option<(&str, bool)>| {
+            if pending.queue_fact(row, notice) {
+                Append::Queued
+            } else {
+                Append::Failed(crate::entry_pending::OUTBOX_FULL.into())
+            }
+        };
+        let built = |ticket: Option<u64>| {
+            Queued::from_event(&event, ticket, None).map_err(|error| format!("{error:?}"))
+        };
+        match (&self.mode, record) {
+            (_, Record::Refusal) => match built(None) {
+                Ok(row) => fact(pending, row, None),
+                Err(error) => Append::Failed(error),
+            },
+            (Mode::Direct, _) => Append::Failed("no outbox for a direct append".into()),
+            (Mode::Hold { ticket, .. }, Record::Command) => match built(Some(*ticket)) {
+                Ok(row) => match pending.queue_entry(row.clone()) {
+                    Ok(_) => {
+                        self.queued = Some(row);
+                        Append::Queued
+                    }
+                    Err(reason) => Append::Failed(reason),
+                },
+                Err(error) => Append::Failed(error),
+            },
+            (Mode::Taken { notice }, Record::Command) => match built(None) {
+                Ok(row) => fact(pending, row, Some((notice.as_str(), false))),
+                Err(error) => Append::Failed(error),
+            },
+            (Mode::End, Record::End) => match built(None) {
+                Ok(row) => fact(pending, row, Some(("", true))),
+                Err(error) => Append::Failed(error),
+            },
+            (Mode::Second { row, sequence }, Record::Command) => match built(row.ticket) {
+                Ok(again) if again == **row => Append::Recorded {
+                    sequence: *sequence,
+                },
+                Ok(_) => Append::Failed(CHANGED_WHILE_RECORDING.into()),
+                Err(error) => Append::Failed(error),
+            },
+            (_, _) => Append::Failed("record not allowed in this mode".into()),
+        }
+    }
+}
+
+/// Why a command whose record is on the chain is refused: the table was changed in the meantime so
+/// that the command no longer does what the record says.
+pub(crate) const CHANGED_WHILE_RECORDING: &str =
+    "the table changed while the command was recording; enter it again";
+
+/// What the controller is told of a command that took effect and whose record was lost.
+pub(crate) const NOT_RECORDED_TAKEN: &str = "NOT RECORDED; REPORT TO TECHNICIAN";
+
+/// Queues the refusal of a held command, by its family, and gives the text the row shows. The
+/// command was never applied, so nothing else changes; a record of it that is on the chain or
+/// lands later stays there as requested, with this refusal after it.
+pub(crate) fn refuse_held(
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    held: &crate::entry_pending::Held,
+    reason: &str,
+) -> String {
+    match &held.command {
+        crate::entry_pending::HeldCommand::Alert(command) => {
+            crate::alert_control::queue_refusal(audit, pending, command, reason)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use oa_audit_core::{Action, Role};
+
+    fn event(details: &[u8]) -> Event {
+        let (target, target_len) = oa_audit_core::target(b"CA-AREA vertices=3").unwrap();
+        let (details, details_len) = oa_audit_core::details(details).unwrap();
+        Event {
+            principal: 51,
+            role: Role::Operate,
+            action: Action::AlertAcknowledge,
+            target,
+            target_len,
+            time_ns: 5_000_000_000,
+            details,
+            details_len,
+        }
+    }
+
+    fn audit() -> AlertControlAudit {
+        AlertControlAudit {
+            audit_log: std::path::PathBuf::from("/nonexistent/never-opened.log"),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(
+                b"OACERT-LOCAL-PRINCIPALS-V1\n51\toperate\n",
+            )
+            .unwrap(),
+        }
+    }
+
+    // Derivation: the second pass takes effect only if it builds the record that was admitted: the
+    // same event gives the sequence the chain gave it, any other (the table changed while the
+    // command waited) is refused and the row of the admitted record is not touched.
+    // REQ: OA-REG-116
+    #[test]
+    fn the_second_pass_takes_effect_only_for_the_record_that_was_admitted() {
+        let mut pending = PendingEntries::new();
+        let admitted = Queued::from_event(&event(b"id\t1"), Some(7), None).unwrap();
+        let mut audit = audit();
+        let mut same = Sink::new(
+            &mut pending,
+            Mode::Second {
+                row: Box::new(admitted.clone()),
+                sequence: 3,
+            },
+        );
+        assert_eq!(
+            same.append(&mut audit, event(b"id\t1"), Record::Command),
+            Append::Recorded { sequence: 3 }
+        );
+        let mut other = Sink::new(
+            &mut pending,
+            Mode::Second {
+                row: Box::new(admitted),
+                sequence: 3,
+            },
+        );
+        assert_eq!(
+            other.append(&mut audit, event(b"id\t2"), Record::Command),
+            Append::Failed(CHANGED_WHILE_RECORDING.into())
+        );
+        assert_eq!(
+            pending.outbox_len(),
+            0,
+            "a second pass queues nothing for itself"
+        );
+    }
+
+    // Derivation: pass 1 queues the record and says so, and the row carries the ticket; a refusal
+    // and an end record are queued with no ticket; a full outbox is a failure for the command's
+    // own record and a counted loss for the others.
+    // REQ: OA-REG-116
+    #[test]
+    fn the_first_pass_queues_the_record_under_its_ticket_and_a_refusal_with_none() {
+        let mut pending = PendingEntries::new();
+        let mut audit = audit();
+        let mut hold = Sink::new(
+            &mut pending,
+            Mode::Hold {
+                ticket: 4,
+                late: false,
+            },
+        );
+        assert!(!hold.takes_effect());
+        assert_eq!(
+            hold.append(&mut audit, event(b"id\t1"), Record::Command),
+            Append::Queued
+        );
+        let row = hold.take_queued().expect("the queued row");
+        assert_eq!(row.ticket, Some(4));
+        assert_eq!(
+            hold.append(&mut audit, event(b"refused"), Record::Refusal),
+            Append::Queued
+        );
+        assert_eq!(pending.outbox_len(), 2);
+        assert_eq!(pending.rows_from(1).next().unwrap().1.ticket, None);
+    }
+}

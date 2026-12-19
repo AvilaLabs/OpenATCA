@@ -163,6 +163,51 @@ fn sync_times(n: usize) -> Vec<f64> {
     times
 }
 
+/// The median, over `n` NEXT steps on one runner, of the time each stage of the step took
+/// (milliseconds) and of the whole NEXT, with an entry in each when `entry`.
+fn stage_medians(
+    name: &str,
+    defer: bool,
+    entry: bool,
+    n: usize,
+) -> ([f64; crate::stage_clock::STAGE_COUNT], f64) {
+    let log = std::env::temp_dir().join(format!("oa-loop-{name}-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with(name, &log, 8 + 2 * n as u64, defer);
+    crate::stage_clock::set_enabled(true);
+    let mut per_stage = vec![Vec::new(); crate::stage_clock::STAGE_COUNT];
+    let mut totals = Vec::new();
+    for i in 0..n {
+        if entry {
+            run_line(&mut runner, "SELECT ABC101");
+            run_line(&mut runner, entry_line(i));
+        }
+        crate::stage_clock::begin_step();
+        let began = Instant::now();
+        run_line(&mut runner, "NEXT");
+        totals.push(began.elapsed().as_secs_f64() * 1e3);
+        for (at, ns) in crate::stage_clock::take().iter().enumerate() {
+            per_stage[at].push(*ns as f64 / 1e6);
+        }
+        while !nothing_waits(&runner) {
+            runner.wait_pass().unwrap();
+        }
+    }
+    crate::stage_clock::set_enabled(false);
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
+        v[v.len() / 2]
+    };
+    let mut out = [0.0; crate::stage_clock::STAGE_COUNT];
+    for (slot, v) in out.iter_mut().zip(per_stage.iter_mut()) {
+        *slot = median(v);
+    }
+    (out, median(&mut totals))
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let at = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len());
     sorted[at - 1]
@@ -247,6 +292,111 @@ fn a_loop_whose_wake_is_never_rung_still_accepts_every_entry() {
     let _ = fs::remove_dir_all(output);
 }
 
+/// The console rows the journal holds, oldest first.
+fn console_rows(runner: &SessionRunner) -> Vec<String> {
+    String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
+        .lines()
+        .filter(|row| row.starts_with("CONSOLE\t"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The scope's pixels as the console would present them now.
+fn pixels_now(runner: &SessionRunner) -> Vec<u8> {
+    crate::runtime::regional_pixels(&runner.runtime)
+        .unwrap()
+        .to_vec()
+}
+
+/// The console entries the last frame published to the interface: state and text.
+fn published_states(runner: &SessionRunner) -> Vec<(u8, String)> {
+    runner
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|e| e.channel == oa_display_interface::ENTRY_CHANNEL_CONSOLE)
+        .map(|e| (e.state, e.text.as_str().to_owned()))
+        .collect()
+}
+
+/// Runs the loop's passes until nothing waits and every entry's row is shown, with no key and no
+/// step of the recording.
+fn settle_by_the_loop(runner: &mut SessionRunner) {
+    let steps = runner.next_batch;
+    let began = Instant::now();
+    while !nothing_waits(runner) || !runner.waiting_entries.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(10), "an entry waited");
+        runner.wait_pass().unwrap();
+    }
+    assert_eq!(
+        runner.next_batch, steps,
+        "no step of the recording was made"
+    );
+}
+
+// The controller presses nothing after the entry: the loop's own passes settle it and the console
+// row, which the scope presents, changes from "recording" to the row the entry came to, with no
+// step of the recording. An accepted entry reads as accepted and one refused at its time (its
+// record did not land in it) as refused. A display on the interface is told at the next frame
+// (the entries of the console are published with a frame), which the last step of this test makes.
+// REQ: OA-REG-116
+#[test]
+fn an_entry_settled_by_the_loop_alone_is_shown_as_accepted_or_refused_without_a_key() {
+    let log = std::env::temp_dir().join(format!("oa-loop-shown-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("shown", &log, 20, true);
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "PO_REQUEST 2");
+    run_line(&mut runner, "NEXT");
+    let recording = pixels_now(&runner);
+    settle_by_the_loop(&mut runner);
+    let rows = console_rows(&runner);
+    let last = rows.last().unwrap();
+    assert!(
+        last.contains("PO -> SECTOR2 ACCEPTED") && !last.contains("RECORDING"),
+        "{last}"
+    );
+    assert_ne!(
+        pixels_now(&runner),
+        recording,
+        "the scope shows the new row"
+    );
+    // Refused: the entry's time is up before its record lands.
+    runner
+        .log
+        .as_mut()
+        .unwrap()
+        .set_entry_limit_for_test(Duration::ZERO);
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "PO_CANCEL 2");
+    run_line(&mut runner, "NEXT");
+    // That frame published the accepted one.
+    assert!(
+        published_states(&runner).iter().any(|(state, text)| *state
+            == oa_display_interface::ENTRY_ACCEPTED
+            && text.contains("PO -> SECTOR2 ACCEPTED")),
+        "{:?}",
+        published_states(&runner)
+    );
+    settle_by_the_loop(&mut runner);
+    let rows = console_rows(&runner);
+    let last = rows.last().unwrap();
+    assert!(
+        last.contains("REFUSED") && !last.contains("RECORDING"),
+        "{last}"
+    );
+    // The next frame publishes the refused one to a display on the interface.
+    run_line(&mut runner, "NEXT");
+    assert!(published_states(&runner)
+        .iter()
+        .any(|(state, _)| *state == oa_display_interface::ENTRY_REFUSED));
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
 /// Run by hand: `cargo test --release -p oa-regional-session --lib -- --ignored --nocapture
 /// operator_loop_entry_times`. Prints, in the operated session's loop, the time from the NEXT that
 /// carries an entry to the entry shown as accepted, with the deferral off (today) and on, idle
@@ -294,6 +444,26 @@ fn operator_loop_entry_times() {
         stop.store(true, Ordering::Relaxed);
         for thread in threads {
             let _ = thread.join();
+        }
+    }
+}
+
+/// Run by hand: `cargo test -p oa-regional-session --lib -- --ignored --nocapture
+/// where_the_step_with_an_entry_spends_its_time`. Prints, at idle, the stages of a NEXT that
+/// carries an entry (the deferral on) against one that carries none: where the extra goes.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn where_the_step_with_an_entry_spends_its_time() {
+    let (none, none_total) = stage_medians("w-none", false, false, 40);
+    let (deferred, deferred_total) = stage_medians("w-defer", true, true, 40);
+    let (today, today_total) = stage_medians("w-today", false, true, 40);
+    eprintln!(
+        "NEXT total p50: no entry {none_total:.2} ms, deferred entry {deferred_total:.2} ms, today's entry {today_total:.2} ms"
+    );
+    for (at, name) in crate::stage_clock::STAGE_NAMES.iter().enumerate() {
+        let (a, b, c) = (none[at], deferred[at], today[at]);
+        if (b - a).abs() > 0.2 || (c - a).abs() > 0.2 {
+            eprintln!("  {name:>28}: none {a:.2}  deferred {b:.2}  today {c:.2}");
         }
     }
 }

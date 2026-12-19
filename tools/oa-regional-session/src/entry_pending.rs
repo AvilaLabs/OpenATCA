@@ -66,14 +66,11 @@ pub enum EntryState {
     Recorded { sequence: u64 },
 }
 
-/// What the entry was checked against and what it will do, kept from admission to its effect.
+/// What a flight-data entry was checked against and what it will do, kept from admission to its
+/// effect.
 // A7.2: cold struct, size guard waived; at most MAX_PENDING_ENTRIES.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingEntry {
-    pub ticket: u64,
-    pub state: EntryState,
-    /// The absolute number of its record in the outbox.
-    pub record_abs: u64,
+pub struct DispatchBody {
     pub(crate) event: NormalizedEvent,
     pub(crate) request: OperatorCommand,
     pub(crate) head: ui::QueuedIntent,
@@ -84,12 +81,71 @@ pub struct PendingEntry {
     pub(crate) cutoff_ms: i64,
 }
 
-/// One record of the outbox, in fixed storage: every record the dispatch family makes is a
-/// controller entry by an operator, so only the principal, the time and the two texts vary.
-// A7.2: cold struct, size guard waived; at most MAX_OUTBOX.
+/// The command a table waits to take. One kind per family of commands that has a table of its own;
+/// each family adds a case.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeldCommand {
+    /// A conflict-alert or terrain-warning control (suppress, inhibit, acknowledge).
+    Alert(crate::alert_control::AlertControlCommand),
+}
+
+/// The table a held command is applied to: two commands on one table are taken one at a time,
+/// because the second is checked against what the first leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldTable {
+    Alerts,
+}
+
+impl HeldCommand {
+    pub fn table(&self) -> HeldTable {
+        match self {
+            Self::Alert(_) => HeldTable::Alerts,
+        }
+    }
+}
+
+/// A command that waits for its record: its table is changed only when the record is on the chain
+/// and the command is checked again against the table as it then is.
+// A7.2: cold struct, size guard waived; at most MAX_PENDING_ENTRIES.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub(crate) command: HeldCommand,
+    /// The record the first pass queued for it, which the second pass must build again. `None`
+    /// while an earlier command on the same table has not been applied or refused: the command is
+    /// held as it was entered, unchecked, and has no record queued. It is checked, and its record
+    /// queued, inside the input that applies or refuses the one before it.
+    pub(crate) plan: Option<Queued>,
+}
+
+/// What an admitted entry is. A flight-data entry, the common kind, sits inline in the table's fixed
+/// storage; a held command carries a planned record and is boxed.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Dispatch(DispatchBody),
+    Held(Box<Held>),
+}
+
+/// An entry admitted and waiting, kept from admission to its effect.
+// A7.2: cold struct, size guard waived; at most MAX_PENDING_ENTRIES.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingEntry {
+    pub ticket: u64,
+    pub state: EntryState,
+    /// The absolute number of its record in the outbox (for a held command with no plan yet, the
+    /// number its record will not have: it has none).
+    pub record_abs: u64,
+    pub(crate) body: Body,
+}
+
+/// One record of the outbox, in fixed storage: the principal, the role and action the chain
+/// records it under, the time and the two texts.
+// A7.2: cold struct, size guard waived; at most MAX_OUTBOX.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Queued {
     principal: u64,
+    role: Role,
+    action: Action,
     time_ns: u64,
     target_len: u8,
     target: [u8; oa_audit_core::TARGET_CAPACITY],
@@ -101,6 +157,36 @@ pub struct Queued {
     pub(crate) end: Option<EndKey>,
 }
 
+/// The row as its text, not its arrays: a held command's plan is in the table's digest as this.
+impl std::fmt::Debug for Queued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Queued")
+            .field("principal", &self.principal)
+            .field("role", &self.role)
+            .field("action", &self.action)
+            .field("time_ns", &self.time_ns)
+            .field(
+                "target",
+                &String::from_utf8_lossy(
+                    self.target
+                        .get(..usize::from(self.target_len))
+                        .unwrap_or(&[]),
+                ),
+            )
+            .field(
+                "details",
+                &String::from_utf8_lossy(
+                    self.details
+                        .get(..usize::from(self.details_len))
+                        .unwrap_or(&[]),
+                ),
+            )
+            .field("ticket", &self.ticket)
+            .field("end", &self.end)
+            .finish()
+    }
+}
+
 impl Queued {
     /// The row for `event`; `Err` when its text is longer than a row holds.
     pub(crate) fn from_event(
@@ -109,10 +195,7 @@ impl Queued {
         end: Option<EndKey>,
     ) -> Result<Self, String> {
         let details_len = usize::from(event.details_len);
-        if details_len > ROW_DETAILS_MAX
-            || event.role != Role::Operate
-            || event.action != Action::ControllerEntry
-        {
+        if details_len > ROW_DETAILS_MAX {
             return Err("entry record does not fit the outbox; REPORT TO TECHNICIAN".into());
         }
         let mut details = [0u8; ROW_DETAILS_MAX];
@@ -126,6 +209,8 @@ impl Queued {
         target.copy_from_slice(&event.target);
         Ok(Self {
             principal: event.principal,
+            role: event.role,
+            action: event.action,
             time_ns: event.time_ns,
             target_len: event.target_len,
             target,
@@ -146,8 +231,8 @@ impl Queued {
         }
         Box::new(Event {
             principal: self.principal,
-            role: Role::Operate,
-            action: Action::ControllerEntry,
+            role: self.role,
+            action: self.action,
             target: self.target,
             target_len: self.target_len,
             time_ns: self.time_ns,
@@ -204,7 +289,49 @@ pub struct PendingEntries {
     /// The receipts of the writer for the rows the next flush takes, set by the live session
     /// before the input is applied; none in a replay, which appends the rows itself.
     receipts: Option<Vec<Option<Checkpoint>>>,
+    /// The records of commands that took effect at once, queued and not yet flushed, whose loss
+    /// the controller is told of (see [`PendingEntries::queue_fact`]). At most
+    /// [`MAX_PENDING_ENTRIES`]; state, and in the digest.
+    notices: Vec<Notice>,
+    /// Alert end records that were queued and lost at the flush, not yet told to the strip: state
+    /// and in the digest while not zero (see [`PendingEntries::take_ends_lost`]).
+    ends_lost: u32,
+    /// What each entry and notice came to, for the loop that shows the controller: the ticket and
+    /// the text. Display only: no input reads it, it is not in the digest, and a live session
+    /// takes it while a replay does not, so two tables are equal whatever it holds.
+    display: Display,
 }
+
+/// The record of a command that took effect without waiting for it, and what to tell the
+/// controller if it is lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub(crate) ticket: u64,
+    /// The text shown when the record is lost: what took effect and that it is not recorded.
+    pub(crate) text: String,
+    /// The record is the end of an alert control: its loss is counted on the strip
+    /// ("ALERT END NOT AUDITED"), not shown as a row.
+    pub(crate) end: bool,
+}
+
+/// The longest notice text kept: a console row's width of text.
+pub const NOTICE_TEXT_MAX: usize = 160;
+
+/// Results kept for the loop to show, at most [`MAX_DISPLAY`]; the oldest is dropped past that.
+#[derive(Clone, Debug, Default)]
+pub struct Display(Vec<(u64, String)>);
+
+impl PartialEq for Display {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Display {}
+
+/// Results held for the loop to show: twice the entries that can wait, since one pass may find
+/// every waiting entry resolved and admit as many again. A loop that takes them each pass never
+/// reaches it; a session no loop serves drops the oldest.
+pub const MAX_DISPLAY: usize = MAX_PENDING_ENTRIES * 2;
 
 impl Clone for PendingEntries {
     /// A copy keeps every bound allocated, as the original has them: a checkpoint of the runtime
@@ -224,6 +351,17 @@ impl Clone for PendingEntries {
             ends_recorded,
             tally: self.tally,
             receipts: self.receipts.clone(),
+            notices: {
+                let mut notices = Vec::with_capacity(MAX_PENDING_ENTRIES);
+                notices.extend(self.notices.iter().cloned());
+                notices
+            },
+            ends_lost: self.ends_lost,
+            display: {
+                let mut kept = Vec::with_capacity(MAX_DISPLAY);
+                kept.extend(self.display.0.iter().cloned());
+                Display(kept)
+            },
         }
     }
 }
@@ -245,6 +383,9 @@ impl PendingEntries {
             ends_recorded: Vec::with_capacity(MAX_OUTBOX),
             tally: None,
             receipts: None,
+            notices: Vec::with_capacity(MAX_PENDING_ENTRIES),
+            ends_lost: 0,
+            display: Display(Vec::with_capacity(MAX_DISPLAY)),
         }
     }
 
@@ -273,6 +414,11 @@ impl PendingEntries {
         put(&len(self.outbox.len()));
         for row in &self.outbox {
             put(&row.principal.to_le_bytes());
+            // A record a controller's entry makes is under the role and action the table was made
+            // for; any other is marked, so the bytes of a table that holds none are unchanged.
+            if (row.role, row.action) != (Role::Operate, Action::ControllerEntry) {
+                put(&[0xFE, row.role as u8, row.action as u8]);
+            }
             put(&row.time_ns.to_le_bytes());
             put(&len(usize::from(row.target_len)));
             put(row.target.get(..usize::from(row.target_len)).unwrap_or(&[]));
@@ -314,6 +460,20 @@ impl PendingEntries {
                 put(&tally.last_ns.to_le_bytes());
             }
         }
+        // Present only while a notice waits, so a table that has none keeps its bytes.
+        if !self.notices.is_empty() {
+            put(b"notices");
+            put(&len(self.notices.len()));
+            for notice in &self.notices {
+                put(&notice.ticket.to_le_bytes());
+                put(notice.text.as_bytes());
+                put(&[u8::from(notice.end)]);
+            }
+        }
+        if self.ends_lost != 0 {
+            put(b"ends_lost");
+            put(&self.ends_lost.to_le_bytes());
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -336,14 +496,18 @@ impl PendingEntries {
 
     /// When the oldest entry was received, in nanoseconds of engine time.
     pub fn oldest_receipt_ns(&self) -> Option<i64> {
-        self.rows.first().map(|row| row.event.receipt_ns)
+        self.rows.iter().find_map(|row| match &row.body {
+            Body::Dispatch(body) => Some(body.event.receipt_ns),
+            Body::Held(_) => None,
+        })
     }
 
     /// Whether an entry on the flight at `address` waits.
     pub(crate) fn holds(&self, address: u32) -> bool {
-        self.rows
-            .iter()
-            .any(|row| row.event.identity.aircraft_address == address)
+        self.rows.iter().any(|row| match &row.body {
+            Body::Dispatch(body) => body.event.identity.aircraft_address == address,
+            Body::Held(_) => false,
+        })
     }
 
     pub(crate) fn next_ticket(&self) -> u64 {
@@ -469,6 +633,86 @@ impl PendingEntries {
             }
             None => false,
         }
+    }
+
+    /// Whether a command of `table` waits, planned or not.
+    pub(crate) fn holds_table(&self, table: HeldTable) -> bool {
+        self.rows.iter().any(|row| match &row.body {
+            Body::Held(held) => held.command.table() == table,
+            Body::Dispatch(_) => false,
+        })
+    }
+
+    /// Whether a command of `table` is checked and has its record queued.
+    pub(crate) fn planned_on(&self, table: HeldTable) -> bool {
+        self.rows.iter().any(|row| match &row.body {
+            Body::Held(held) => held.command.table() == table && held.plan.is_some(),
+            Body::Dispatch(_) => false,
+        })
+    }
+
+    /// The ticket of the oldest command of `table` that has no plan yet, if any.
+    pub(crate) fn next_unplanned(&self, table: HeldTable) -> Option<u64> {
+        self.rows.iter().find_map(|row| match &row.body {
+            Body::Held(held) if held.command.table() == table && held.plan.is_none() => {
+                Some(row.ticket)
+            }
+            _ => None,
+        })
+    }
+
+    /// Queues the record of a command that takes effect at once (it brings a warning back, it is
+    /// an alert end, or it is a refusal) and is not waited for. With a `notice` the record keeps a
+    /// ticket until it is flushed, and if it was lost then the controller is told (see
+    /// [`PendingEntries::take_notice`]). `false` when the outbox is full: the record is counted
+    /// as lost and marked as a gap, and the command goes on.
+    pub(crate) fn queue_fact(&mut self, mut row: Queued, notice: Option<(&str, bool)>) -> bool {
+        if let Some((text, end)) = notice {
+            if self.notices.len() < MAX_PENDING_ENTRIES && self.has_room(1) {
+                let ticket = self.take_ticket();
+                let mut kept = String::with_capacity(NOTICE_TEXT_MAX);
+                kept.extend(text.chars().take(NOTICE_TEXT_MAX));
+                self.notices.push(Notice {
+                    ticket,
+                    text: kept,
+                    end,
+                });
+                row.ticket = Some(ticket);
+            }
+        }
+        self.queue_engine(row).is_some()
+    }
+
+    /// Takes the notice of `ticket` out of the table, if it is one: its row was flushed.
+    pub(crate) fn take_notice(&mut self, ticket: u64) -> Option<Notice> {
+        let at = self
+            .notices
+            .iter()
+            .position(|known| known.ticket == ticket)?;
+        Some(self.notices.remove(at))
+    }
+
+    /// Counts one alert end record lost at the flush.
+    pub(crate) fn note_end_lost(&mut self) {
+        self.ends_lost = self.ends_lost.saturating_add(1);
+    }
+
+    /// The alert end records lost at flushes since this was last called.
+    pub(crate) fn take_ends_lost(&mut self) -> u32 {
+        std::mem::take(&mut self.ends_lost)
+    }
+
+    /// Notes what the entry or notice `ticket` came to, for the loop that shows the controller.
+    pub(crate) fn note_display(&mut self, ticket: u64, text: String) {
+        if self.display.0.len() >= MAX_DISPLAY {
+            self.display.0.remove(0);
+        }
+        self.display.0.push((ticket, text));
+    }
+
+    /// What each entry and notice came to since this was last called, oldest first.
+    pub fn take_display(&mut self) -> Vec<(u64, String)> {
+        self.display.0.drain(..).collect()
     }
 
     pub(crate) fn remove_entry(&mut self, ticket: u64) -> Option<PendingEntry> {

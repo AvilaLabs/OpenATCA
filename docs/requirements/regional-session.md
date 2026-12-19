@@ -1964,12 +1964,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   controller can act on keeps its own text. A session that does not defer its entries, and a log written before this
   requirement, behave and replay as they did. The loops that serve a session wait on the writers' wake (a row result
   published, a cutoff durable, the log failed) bounded by the nearest deadline of the entries, never on a sleep, and
-  a wake that is lost or early does no harm. Built and tested; not yet on in live sessions, which turn it on with
+  a wake that is lost or early does no harm. The records of a family's own commands go the same way, one family at
+  a time (alert control so far): a command that hides or changes something is checked at its logged input with its
+  record queued, and takes effect at the input after its record is on the chain, if it builds the same record
+  again; a second command on the same table is held unchecked behind the first and is checked inside the input
+  that applies or refuses the first; a command that brings a warning back (the end of a terrain aircraft inhibit,
+  of an emergency acknowledgment or of a pair suppression, and a controller's removal of a suppression, inhibit or
+  acknowledgment) never waits and is never refused for the disk, and a record of it that is lost is counted in the
+  chain's gap marker and told to the controller. Built and tested; not yet on in live sessions, which turn it on with
   the logged `DeferEntries` input.
   - **Tests.** `tests/entry_commit.rs`, `src/entry_pending_tests.rs`, `src/commands_pending_tests.rs`,
     `src/entry_row_tests.rs` (two writers meeting at a row in either order, a sync that failed with a failed cut, a
     loss tally met while the path is busy), `src/entry_live_tests.rs` (admission to accepted, the hang at every file
     call, the sync that has not returned, the open gap and an append that lands late, the thread budget, the close),
     `src/entry_audit.rs` (the busy path), `src/loop_wake.rs`, `src/operator_loop_tests.rs` (the console's loop with
-    the deferral on, with the wake muted, and the measurement), `tests/input_log.rs`. Design: `docs/design/OS_FAULTS.md` section 6.
+    the deferral on, with the wake muted, the row shown as accepted or refused with no key, and the measurement),
+    `src/entry_held.rs` (the second pass and the first pass), `src/runtime/transaction_tests/alert_control_tests.rs`
+    (the alert-control family deferred), `tests/input_log.rs`. Design: `docs/design/OS_FAULTS.md` section 6.
 

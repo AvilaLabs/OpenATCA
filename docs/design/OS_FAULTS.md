@@ -376,8 +376,38 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   extra whole step to carry the settle; the console settles with `FileLog::settle_due` and waits on the ring,
   and the wait after the step is 0.06 ms at p50. Other runs of the same measurement moved the idle figures by
   a few milliseconds and the spinners' p99 by tens, which is the machine's load and not the code's.
-- **Left.** Deferral is not on in live sessions: the families' own appends (alert control, holds, sectors, SUA,
-  sign-in, live view, track control) still record inline, and no live loop logs `DeferEntries`.
+- **What the console shows, and when.** An entry shown as "RECORDING, NOT YET ACCEPTED" is shown as accepted or
+  refused when the loop settles it (`SessionRunner::show_resolved`): the row is a redraw of the present state
+  with no frame stepped and no cutoff added, so the recording has no extra step in it. A display on the interface
+  learns of the final state at the next frame, because console entries are published with frames
+  (`presentation.rs`); changing that would be a change to the interface.
+- **Where the extra 6 ms of a step with an entry goes.** Measured in the same loop (`where_the_step_with_an_entry_spends_its_time`,
+  ignored, one run, idle): a NEXT is p50 29.3 ms with no entry, 34.6 ms with a deferred entry and 42.7 ms with
+  today's entry. The stages that differ are the controls redraw's digest (2.99 ms with no entry, 7.53 deferred,
+  7.34 today), its raster (0.40, 1.03, 1.09) and the apply of events (0.02, 0.06, 0.34). The ~5 ms is the redraw
+  an entry makes of the controls, which any entry causes; the deferral itself adds about nothing to the step.
+- **The families.** A family's own record is queued, not appended, in a session that defers
+  (`entry_held.rs`). The append says what it came to: `Recorded { sequence }`, `Queued` or `Failed`, so each site
+  states what it does when its row is queued. A command that hides or changes something is applied in two
+  passes that run the family's own code: pass 1, at its logged input, checks it on a trial copy and queues its
+  record; pass 2, at the logged input after the record is on the chain, runs the same code with the sequence the
+  chain gave and takes effect only if it builds the record that was admitted (otherwise the chain says
+  "requested" and the command is refused). Two commands on one table are taken one at a time, because pass 1
+  works on a copy: the second is held as entered, unchecked, with no row, and is checked and queued inside the
+  input that applies or refuses the first, so a replay does the same; its time limit counts from its own
+  admission. A command that brings a warning back never waits and is never refused for the disk: the three end
+  records (a terrain aircraft inhibit, an emergency acknowledgment and a pair suppression that ended) and a
+  controller's removal of a suppression, inhibit or acknowledgment take effect at their own logged input and
+  their rows go to the outbox. A row lost at the flush is counted in the gap marker, and says so to the
+  controller ("... TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN") or, for an end record, on the strip
+  ("ALERT END NOT AUDITED", which keeps its meaning). Sizes (test build): a row 976 B, an entry 1,104 B, so the
+  table and the outbox are 332,800 B in all (256 rows, 64 entries, 256 end keys), under 1 MiB; the bounds
+  of 64 entries and 256 rows are unchanged, a held command takes an entry and no row until it is checked, and
+  the notices (at most 64) and the display list (at most 128) are bounded.
+- **Built so far:** the alert-control family. The remaining families (holds, sectors, SUA, sign-in, live view,
+  track control) still record inline.
+- **Left.** Deferral is not on in live sessions: no live loop logs `DeferEntries`, and the families other
+  than alert control still append inline.
 
 ## 7. The engine goes silent
 

@@ -1424,8 +1424,8 @@ pub fn dispatch_audited(
 pub const RECORDING_RESULT: &str = crate::input_log_file::RECORDING_MARK;
 
 pub use crate::entry_pending::{
-    EndKey, EndState, EntryState, Flushed, PendingEntries, PendingEntry, ENTRY_RECORD_LIMIT_NS,
-    MAX_OUTBOX, MAX_PENDING_ENTRIES,
+    Body, DispatchBody, EndKey, EndState, EntryState, Flushed, Held, HeldCommand, HeldTable,
+    PendingEntries, PendingEntry, ENTRY_RECORD_LIMIT_NS, MAX_OUTBOX, MAX_PENDING_ENTRIES,
 };
 use crate::entry_pending::{
     Queued, EARLIER_RECORDING, NOT_RECORDED, OUTBOX_FULL, TOO_MANY_RECORDING,
@@ -1533,14 +1533,16 @@ fn admit(
         ticket,
         state: EntryState::Admitted,
         record_abs,
-        event,
-        request,
-        head,
-        stamp: trace.stamp,
-        preview: trace.preview.clone(),
-        new_value: trace.new_value,
-        effective,
-        cutoff_ms,
+        body: Body::Dispatch(DispatchBody {
+            event,
+            request,
+            head,
+            stamp: trace.stamp,
+            preview: trace.preview.clone(),
+            new_value: trace.new_value,
+            effective,
+            cutoff_ms,
+        }),
     });
     trace.pending_ticket = Some(ticket);
     Ok(FlightApplyOutcome {
@@ -1559,11 +1561,24 @@ pub(crate) fn flush_records(
     pending: &mut PendingEntries,
     records: usize,
     lost: u64,
-) -> Vec<Dispatch> {
+) -> (Vec<Dispatch>, Vec<(u64, HeldTable)>) {
     let flushed = pending.flush(audit, records, lost);
     let mut done = Vec::new();
+    let mut held_refused = Vec::new();
     for row in flushed {
         let Some(ticket) = row.ticket else { continue };
+        // A record of a command that took effect at once: the controller is told only if it was
+        // lost.
+        if let Some(notice) = pending.take_notice(ticket) {
+            if row.sequence.is_none() {
+                if notice.end {
+                    pending.note_end_lost();
+                } else {
+                    pending.note_display(ticket, notice.text);
+                }
+            }
+            continue;
+        }
         let Some(entry) = pending.entry(ticket) else {
             continue;
         };
@@ -1578,18 +1593,25 @@ pub(crate) fn flush_records(
             }
             None => {
                 if let Some(entry) = pending.remove_entry(ticket) {
-                    done.push(refuse_entry(
-                        interaction,
-                        audit,
-                        pending,
-                        entry,
-                        NOT_RECORDED,
-                    ));
+                    match entry.body {
+                        Body::Dispatch(body) => {
+                            let dispatch =
+                                refuse_entry(interaction, audit, pending, body, NOT_RECORDED);
+                            pending.note_display(ticket, dispatch.result.clone());
+                            done.push(dispatch);
+                        }
+                        Body::Held(held) => {
+                            held_refused.push((ticket, held.command.table()));
+                            let text =
+                                crate::entry_held::refuse_held(audit, pending, &held, NOT_RECORDED);
+                            pending.note_display(ticket, text);
+                        }
+                    }
                 }
             }
         }
     }
-    done
+    (done, held_refused)
 }
 
 /// The entry is refused instead of taking effect: its refusal is queued and nothing changes. An
@@ -1599,11 +1621,14 @@ pub(crate) fn refuse_entry(
     interaction: &mut ui::InteractionState,
     audit: &mut AlertControlAudit,
     pending: &mut PendingEntries,
-    mut entry: PendingEntry,
+    body: DispatchBody,
     reason: &str,
 ) -> Dispatch {
     // The refusal is recorded whether or not the entry's own record is on the chain.
-    entry.state = EntryState::Admitted;
+    let entry = DispatchEntry {
+        state: EntryState::Admitted,
+        body,
+    };
     let trace = Trace {
         preview: entry.preview.clone(),
         prior: Some(entry.head.prior),
@@ -1622,6 +1647,19 @@ pub(crate) fn refuse_entry(
     )
 }
 
+/// A flight-data entry with the state it is in: what `apply_entry` and the refusal work on.
+struct DispatchEntry {
+    state: EntryState,
+    body: DispatchBody,
+}
+
+impl std::ops::Deref for DispatchEntry {
+    type Target = DispatchBody;
+    fn deref(&self) -> &DispatchBody {
+        &self.body
+    }
+}
+
 /// The entry's record is on the chain: it takes effect. The flight is read again, because the
 /// frame it was checked against is gone: an entry whose flight changed in the meantime is refused
 /// after its record, as one refused by the flight data is.
@@ -1630,8 +1668,10 @@ pub(crate) fn apply_entry(
     interaction: &mut ui::InteractionState,
     audit: &mut AlertControlAudit,
     pending: &mut PendingEntries,
-    entry: PendingEntry,
+    state: EntryState,
+    body: DispatchBody,
 ) -> Dispatch {
+    let entry = DispatchEntry { state, body };
     let sequence = match entry.state {
         EntryState::Recorded { sequence } => Some(sequence),
         EntryState::Admitted => None,
@@ -1653,7 +1693,7 @@ fn apply_tail(
     interaction: &mut ui::InteractionState,
     audit: &mut AlertControlAudit,
     pending: &mut PendingEntries,
-    entry: &PendingEntry,
+    entry: &DispatchEntry,
     trace: &mut Trace,
 ) -> Result<FlightApplyOutcome, DispatchError> {
     let (event, request) = (&entry.event, entry.request);
@@ -1751,7 +1791,7 @@ fn apply_tail(
 fn finish_dispatch(
     audit: Option<&mut AlertControlAudit>,
     pending: Option<&mut PendingEntries>,
-    entry: &PendingEntry,
+    entry: &DispatchEntry,
     trace: Trace,
     outcome: Result<FlightApplyOutcome, DispatchError>,
 ) -> Dispatch {

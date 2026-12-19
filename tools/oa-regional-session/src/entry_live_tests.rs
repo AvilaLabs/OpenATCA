@@ -47,9 +47,32 @@ fn position(receipt: i64, sequence: u64) -> NormalizedEvent {
         .expect("valid position")
 }
 
+/// A preset with the whole globe as its default volume and area inhibits up to 120 s, starting
+/// now: test values, not facility minima.
+const PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+
 fn runtime() -> RegionalRuntime {
+    runtime_with(false)
+}
+
+/// The test runtime, with the conflict-alert preset when `preset` is set (alert controls need one).
+fn runtime_with(preset: bool) -> RegionalRuntime {
     let model = synthetic_model().expect("synthetic model");
     let bytes = oa_airspace::core::snapshot::encode(&model).expect("snapshot bytes");
+    if preset {
+        return crate::runtime::regional_new_with_ca_preset_for_test(
+            model,
+            oa_sha256::sha256(&bytes),
+            *b"ZAU1",
+            SurveillanceConfig {
+                centre_lat_e7: 410000000,
+                centre_lon_e7: -870000000,
+                range_nm: 180.0,
+            },
+            PRESET.as_bytes(),
+        )
+        .expect("runtime with a preset");
+    }
     regional_new(
         model,
         oa_sha256::sha256(&bytes),
@@ -131,11 +154,32 @@ impl Live {
         entry_limit: Option<Duration>,
         stalls: &[(&'static str, Duration)],
     ) -> Self {
+        Self::start_full(name, defer, false, limit, entry_limit, stalls)
+    }
+
+    /// As `start`, on a runtime with the conflict-alert preset, so alert controls can be made.
+    fn start_alerts(
+        name: &str,
+        limit: Option<Duration>,
+        entry_limit: Option<Duration>,
+        stalls: &[(&'static str, Duration)],
+    ) -> Self {
+        Self::start_full(name, true, true, limit, entry_limit, stalls)
+    }
+
+    fn start_full(
+        name: &str,
+        defer: bool,
+        preset: bool,
+        limit: Option<Duration>,
+        entry_limit: Option<Duration>,
+        stalls: &[(&'static str, Duration)],
+    ) -> Self {
         let alone = ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = scratch(name);
-        let mut rt = runtime();
+        let mut rt = runtime_with(preset);
         let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
         let mut log = FileLog::create(&dir.join("run.log"), adaptation).unwrap();
         log.side_mut().entry_audit_path = Some(dir.join("entry-audit.log"));
@@ -268,6 +312,32 @@ impl Live {
         } = self;
         let summary = log.finish();
         (summary, dir)
+    }
+
+    /// An alert-control command by principal 1 at the time of the last step.
+    fn alert(&mut self, request: crate::alert_control::AlertControlRequest) -> Applied {
+        let command = crate::alert_control::AlertControlCommand {
+            principal: 1,
+            time_ns: u64::try_from(self.now_ns).unwrap(),
+            reason: "SECTOR COORDINATION".to_owned(),
+            role: None,
+            request,
+        };
+        self.log
+            .apply(&mut self.rt, &LogInput::AlertControl(command))
+    }
+
+    /// Area inhibits in force, as the strip of the last frame says.
+    fn inhibits(&self) -> usize {
+        crate::runtime::regional_alert_strip_for_test(&self.rt)
+            .iter()
+            .filter_map(|text| {
+                text.split_whitespace()
+                    .skip_while(|word| *word != "INHIBITS")
+                    .nth(1)
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum()
     }
 
     fn open_pointouts(&self) -> usize {
@@ -1112,4 +1182,240 @@ fn past_two_hung_threads_no_thread_is_started_and_an_entry_is_refused_at_once() 
     );
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Watches a live session for `watch`, serving it as the loops do (a step when an input is due,
+/// otherwise the wait on the wake bounded by the nearest deadline), and returns the longest time
+/// the entries' deadline stood in the past with no input due: a state the loop would poll through
+/// without end.
+fn longest_past_deadline_with_nothing_due(live: &mut Live, watch: Duration) -> Duration {
+    let began = Instant::now();
+    let (mut since, mut longest) = (None::<Instant>, Duration::ZERO);
+    while began.elapsed() < watch {
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+            since = None;
+            continue;
+        }
+        let past = live
+            .log
+            .entry_deadline(&live.rt)
+            .is_some_and(|at| at <= Instant::now());
+        match (past, since) {
+            (true, None) => since = Some(Instant::now()),
+            (true, Some(at)) => longest = longest.max(at.elapsed()),
+            (false, _) => since = None,
+        }
+        live.log
+            .wait_for_entries(&mut live.rt, Duration::from_millis(25));
+    }
+    longest
+}
+
+// The loops wait for the nearest deadline and a wake. A deadline that is in the past with nothing
+// due would end that wait at once, every time (the floor of a millisecond keeps it from spinning,
+// and it is polling all the same). No state a disk can put the session in leaves one standing for
+// longer than a retry of the rows the fresh writer left: a hung log writer, a hung fresh writer,
+// and both threads given up (the budget of threads that have not returned).
+// REQ: OA-REG-116
+#[test]
+fn no_state_leaves_a_deadline_in_the_past_with_nothing_due_for_longer_than_a_retry() {
+    let forever = Duration::from_secs(24 * 3600);
+    let slack = crate::input_log::entry_pump::CHAIN_RETRY + Duration::from_millis(150);
+    // A hung log writer: the rows go to the fresh writer, which takes them.
+    let mut live = Live::start(
+        "past-log",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("input-log-sync", forever)],
+    );
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "hung log writer: {longest:?}");
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    // A hung fresh writer: the only writer is the fresh thread and it is in a call that does not
+    // return.
+    let mut live = Live::start(
+        "past-fresh",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("audit-write", forever)],
+    );
+    live.log.session.serve_from_fresh_writer(&mut live.rt);
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "hung fresh writer: {longest:?}");
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    // Both given up: the log writer's thread and the fresh thread have not returned.
+    let mut live = Live::start(
+        "past-both",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("input-log-write", forever), ("audit-write", forever)],
+    );
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "both threads given up: {longest:?}");
+    assert_eq!(live.log.session.chain_threads_started(), 1);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An area inhibit over the test airspace for `seconds`.
+fn area(seconds: i64) -> crate::alert_control::AlertControlRequest {
+    crate::alert_control::AlertControlRequest::AreaInhibit {
+        vertices: vec![
+            (405_000_000, -875_000_000),
+            (415_000_000, -875_000_000),
+            (415_000_000, -867_000_000),
+            (405_000_000, -867_000_000),
+        ],
+        alt_low_ft: 0,
+        alt_high_ft: 40_000,
+        duration_ns: seconds * SECOND,
+    }
+}
+
+fn remove_area(id: u32) -> crate::alert_control::AlertControlRequest {
+    crate::alert_control::AlertControlRequest::Remove {
+        kind: crate::alert_control::AlertControlKind::Area,
+        id,
+    }
+}
+
+// Derivation: alert controls in a live session. A suppression that waits for its record takes
+// effect at its own input after the flush is on disk; two entered in the same step take effect one
+// behind the other (the second is checked after the first); a removal takes effect at once and its
+// record follows. The log of the session replays to the same evidence, line for line, and the same
+// chain, byte for byte.
+// REQ: OA-REG-116
+#[test]
+fn alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("alert-replay", None, None, &[]);
+    let first = live.alert(area(60));
+    assert!(
+        matches!(first.outcome, Outcome::AlertControlWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.inhibits(), 0, "nothing in force while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 1, "it took effect after its record");
+    // Two in one step: the second is held unchecked behind the first.
+    let second = live.alert(area(45));
+    let third = live.alert(area(30));
+    assert!(matches!(second.outcome, Outcome::AlertControlWaiting(2)));
+    assert!(matches!(third.outcome, Outcome::AlertControlWaiting(3)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 3);
+    // A removal does not wait.
+    let removed = live.alert(remove_area(1));
+    let Outcome::AlertControl(result) = removed.outcome else {
+        panic!("a removal is answered at once: {:?}", removed.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.inhibits(),
+        2,
+        "the warning is back at the removal's own input"
+    );
+    live.settle(Duration::from_secs(5));
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    assert!(texts[3].contains("op\tremove"), "{}", texts[3]);
+
+    let live_chain = bytes_of(&live.dir.join("entry-audit.log"));
+    let log_path = live.dir.join("run.log");
+    let (summary, dir) = live.finish();
+    assert_eq!(summary.stop, None);
+    let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&log_path)))
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1.to_owned())
+        .collect();
+    let replay_dir = scratch("alert-replay-again");
+    let mut side = InputSide::in_dir(&replay_dir);
+    side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+    let replayed =
+        replay_log_with(&mut runtime_with(true), &mut side, &bytes_of(&log_path)).expect("replay");
+    let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+    assert_eq!(replayed, evidence, "evidence, record for record");
+    assert_eq!(
+        bytes_of(&replay_dir.join("entry-audit.log")),
+        live_chain,
+        "the chain, byte for byte"
+    );
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: with the chain's write hung for good, no step waits for it. A suppression made
+// meanwhile waits for a record that cannot come and is refused when its time is up, changing
+// nothing; a removal made meanwhile takes effect at its own input at once, in under a step's
+// slack, and the warning is back on whatever the disk is doing. Every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warning_back() {
+    use crate::input_log::Outcome;
+    for hang in [HANG, Duration::from_secs(24 * 3600)] {
+        let mut live = Live::start_alerts("alert-hung", Some(LIMIT), Some(LIMIT), &[]);
+        live.alert(area(60));
+        live.settle(Duration::from_secs(5));
+        live.step(SECOND, Vec::new());
+        assert_eq!(live.inhibits(), 1);
+        arm_stall(&live.dir, "audit-write", hang);
+        // The removal does not wait for the chain.
+        let began = Instant::now();
+        let removed = live.alert(remove_area(1));
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(removed.outcome, Outcome::AlertControl(_)),
+            "{:?}",
+            removed.evidence
+        );
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert_eq!(live.inhibits(), 0, "the warning is back on");
+        // A suppression waits for a record the disk cannot write.
+        let began = Instant::now();
+        let waiting = live.alert(area(60));
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(waiting.outcome, Outcome::AlertControlWaiting(_)),
+            "{:?}",
+            waiting.evidence
+        );
+        for _ in 0..14 {
+            let (applied, took) = live.step(SECOND, Vec::new());
+            assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        }
+        assert_eq!(
+            live.inhibits(),
+            0,
+            "a suppression that is not recorded is not applied"
+        );
+        // Its time is up: it is refused, whatever the disk is doing.
+        let waited = Instant::now();
+        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+            std::thread::sleep(Duration::from_millis(5));
+            if live.log.entries_due(&mut live.rt) {
+                live.step(SECOND, Vec::new());
+            }
+        }
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert!(
+            regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+            "the suppression is refused"
+        );
+        assert_eq!(live.inhibits(), 0);
+        let (_, dir) = live.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

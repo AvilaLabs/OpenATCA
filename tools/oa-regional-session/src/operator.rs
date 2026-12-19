@@ -1294,6 +1294,29 @@ struct SessionRunner {
     recording: Vec<Recording>,
     /// Set while a recording is being shown, so showing it does not poll again.
     polling: bool,
+    /// The entries admitted and waiting for their records, by their ticket, for the row each is
+    /// shown as when it is applied or refused (see [`SessionRunner::show_resolved`]). At most
+    /// [`crate::entry_pending::MAX_PENDING_ENTRIES`], the most that can wait.
+    waiting_entries: Vec<WaitingEntry>,
+    /// Conflict-alert controls shown as recording, until their records are on the chain and they
+    /// take effect or are refused. At most [`crate::entry_pending::MAX_PENDING_ENTRIES`].
+    waiting_controls: Vec<WaitingControl>,
+}
+
+/// A conflict-alert control shown as recording until it is applied or refused.
+struct WaitingControl {
+    ticket: u64,
+    ordinal: u64,
+    /// The command's label, which its row begins with.
+    label: String,
+}
+
+/// An entry shown as recording until its own record is on the chain and it is applied or refused.
+struct WaitingEntry {
+    ticket: u64,
+    command: PendingCommand,
+    /// What the engine said of the entry before its result.
+    preview: String,
 }
 
 /// An audited command shown as recording until its audit record is durable (OA-REG-098).
@@ -1356,6 +1379,7 @@ impl SessionRunner {
     /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
         self.poll_recordings()?;
+        self.show_resolved()?;
         let applied = match self.log.as_mut() {
             Some(log) => log.apply_at_once(&mut self.runtime, input),
             None => apply_with(&mut self.runtime, &mut self.side, input),
@@ -1566,7 +1590,71 @@ impl SessionRunner {
                 log.settle_due(&mut self.runtime);
             }
         }
+        self.show_resolved()
+    }
+
+    /// Shows each entry that was applied or refused since the last call as the row it came to, in
+    /// place of "recording", as a command whose record landed is. The row is a console redraw of
+    /// the present state: no frame is stepped and no cutoff is added. An accepted entry is the
+    /// one `UNDO` reverses, as an entry accepted at its step is.
+    fn show_resolved(&mut self) -> Result<(), String> {
+        let resolved = match self.log.as_mut() {
+            Some(log) => log.take_resolutions(),
+            None => return Ok(()),
+        };
+        for (ticket, result) in resolved {
+            let Some(at) = self.waiting_entries.iter().position(|w| w.ticket == ticket) else {
+                self.show_resolved_control(ticket, &result)?;
+                continue;
+            };
+            let waiting = self.waiting_entries.remove(at);
+            let text = if waiting.preview.is_empty() {
+                result.clone()
+            } else {
+                format!("{} {result}", waiting.preview)
+            };
+            let state = if result == ENTRY_MESSAGES.accepted || result == ENTRY_MESSAGES.undone {
+                oa_display_interface::ENTRY_ACCEPTED
+            } else {
+                oa_display_interface::ENTRY_REFUSED
+            };
+            if result == ENTRY_MESSAGES.undone {
+                self.last_entry = None;
+            } else if result == ENTRY_MESSAGES.accepted {
+                self.last_entry = Some(waiting.command);
+            }
+            let ordinal = waiting.command.ordinal;
+            self.runtime.note_console_entry(ordinal, state, &text);
+            let stamp = clock_stamp(self.wall_start)?;
+            self.show_overlay(&text, ordinal, stamp)?;
+        }
         Ok(())
+    }
+
+    /// What a conflict-alert control that waited for its record came to, or the notice that a
+    /// command that took effect at once was not recorded: the row is shown in place of
+    /// "recording" and journalled as the control's own result is.
+    fn show_resolved_control(&mut self, ticket: u64, result: &str) -> Result<(), String> {
+        let (ordinal, line) = match self
+            .waiting_controls
+            .iter()
+            .position(|w| w.ticket == ticket)
+        {
+            Some(at) => {
+                let waiting = self.waiting_controls.remove(at);
+                (waiting.ordinal, format!("{} {result}", waiting.label))
+            }
+            None => (self.next_action, result.to_owned()),
+        };
+        let stamp = clock_stamp(self.wall_start)?;
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "CA_CONTROL\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
     }
 
     /// The wake the writers ring, when the session has a log.
@@ -1619,6 +1707,9 @@ impl SessionRunner {
         if let Some(log) = self.log.as_mut() {
             log.drain_entries(&mut self.runtime);
         }
+        // A row that fails to show here (the presentation window is full at the close) is not an
+        // error of the close: the entry is on the log and the chain either way.
+        let _ = self.show_resolved();
         self.drain_recordings();
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
@@ -2315,18 +2406,37 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let applied = self.input(&LogInput::AlertControl(command))?;
-        let Outcome::AlertControl(outcome) = applied.outcome else {
-            return Err(format!(
-                "unexpected evidence {}; REPORT TO TECHNICIAN",
-                applied.evidence.line()
-            ));
-        };
-        let line = match *outcome {
-            Ok(receipt) => format!(
-                "{text} ACCEPTED {} AUDIT {}",
-                receipt.id, receipt.audit_sequence
-            ),
-            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::AlertControl(outcome) => match *outcome {
+                Ok(receipt) => match receipt.audit_sequence {
+                    crate::alert_control::AUDIT_QUEUED => {
+                        format!("{text} ACCEPTED {} RECORDING", receipt.id)
+                    }
+                    crate::alert_control::AUDIT_NOT_RECORDED => format!(
+                        "{text} ACCEPTED {} NOT RECORDED; REPORT TO TECHNICIAN",
+                        receipt.id
+                    ),
+                    sequence => format!("{text} ACCEPTED {} AUDIT {sequence}", receipt.id),
+                },
+                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::AlertControlWaiting(ticket) => {
+                if self.waiting_controls.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
+                    self.waiting_controls.push(WaitingControl {
+                        ticket,
+                        ordinal,
+                        label: text.to_owned(),
+                    });
+                }
+                format!("{text} {}", crate::commands::RECORDING_RESULT)
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected evidence {}; REPORT TO TECHNICIAN",
+                    applied.evidence.line()
+                ));
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -3518,6 +3628,17 @@ impl SessionRunner {
             } else {
                 format!("{} {}", dispatch.preview, dispatch.result)
             };
+            // An entry admitted to wait for its record is shown as recording; the row it comes to
+            // is shown when it is applied or refused.
+            if let Some(ticket) = dispatch.pending_ticket {
+                if self.waiting_entries.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
+                    self.waiting_entries.push(WaitingEntry {
+                        ticket,
+                        command: *command,
+                        preview: dispatch.preview.clone(),
+                    });
+                }
+            }
             operator_journal_push(
                 &mut self.journal,
                 format!(
@@ -4093,6 +4214,8 @@ fn init_runner_with_holds(
         log,
         row_ticket: None,
         recording: Vec::new(),
+        waiting_entries: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
+        waiting_controls: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),

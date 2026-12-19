@@ -2783,6 +2783,11 @@ pub fn regional_acknowledge_quarantine_before_commit(
     };
     oa_audit_core::validate_event(&event)
         .map_err(|error| format!("quarantine audit event: {error:?}"))?;
+    // Stays a direct append, and never goes through the outbox (OA-REG-116): it is the one-shot
+    // maintenance command that runs after the frame loop (`cli::acknowledge_quarantine`, from
+    // `main.rs`'s `--quarantine-release-*` flags, or from the tests), on the caller's own audit
+    // log and not the entry chain, with the caller waiting for the receipt it returns. No live
+    // loop reaches it.
     let (audit_checkpoint, receipt) =
         crate::entry_audit::append_receipt(audit_log, expected_checkpoint, event)
             .map_err(|error| format!("quarantine audit append: {error:?}"))?;
@@ -2834,6 +2839,146 @@ pub fn regional_ca_control(
     let result = regional_alert_control(runtime, &mut audit, command);
     runtime.entry_audit = Some(audit);
     result
+}
+
+/// What a conflict-alert control command came to in a session that defers its entry records.
+// A7.2: cold enum, size guard waived; one per command.
+pub enum CaTaken {
+    /// The command took effect or was refused at once.
+    Done(
+        Result<
+            crate::alert_control::AlertControlReceipt,
+            crate::alert_control::AlertControlRefusal,
+        >,
+    ),
+    /// The command waits for its record, under this ticket: nothing has changed.
+    Waiting(u64),
+}
+
+/// Whether the session defers its entry records.
+pub fn regional_defers_entries(runtime: &RegionalRuntime) -> bool {
+    runtime.pending_entries.is_some()
+}
+
+/// [`regional_ca_control`] for a session that defers its entry records (OA-REG-116). A command
+/// that brings a warning back (the removal of a suppression, inhibit or acknowledgment) takes
+/// effect now whatever the disk does, and its record is queued with no ticket. Any other waits
+/// for its record: it is checked now and its record queued, and it takes effect at the input after
+/// the record is on the chain; behind a command of the same table that waits, it is held as it was
+/// entered, unchecked. See [`crate::entry_held`].
+pub fn regional_ca_control_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) -> CaTaken {
+    use crate::alert_control::{AlertControlRefusal, AlertControlRequest, Ran};
+    let refused = |reason: &str| {
+        CaTaken::Done(Err(AlertControlRefusal {
+            reason: reason.into(),
+            audited: false,
+        }))
+    };
+    if runtime.failed {
+        return refused("session failed; reconstruct before alert control");
+    }
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return refused("no audit chain for this session");
+    };
+    if let AlertControlRequest::Remove { kind, id } = &command.request {
+        let notice = format!(
+            "CA-REMOVE {} id={id} TAKEN EFFECT, {}",
+            kind.word(),
+            crate::entry_held::NOT_RECORDED_TAKEN
+        );
+        let mut sink =
+            crate::entry_held::Sink::new(pending, crate::entry_held::Mode::Taken { notice });
+        return match surveillance::surveillance_alert_control_with(
+            &mut runtime.surveillance,
+            audit,
+            command,
+            &mut sink,
+        ) {
+            Ok(Ran::Done(receipt)) => CaTaken::Done(Ok(receipt)),
+            Ok(Ran::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
+            Err(refusal) => CaTaken::Done(Err(refusal)),
+        };
+    }
+    if pending.is_full() {
+        return refused(crate::entry_pending::TOO_MANY_RECORDING);
+    }
+    let ticket = pending.next_ticket();
+    let table = commands::HeldTable::Alerts;
+    if pending.holds_table(table) {
+        // Behind a command that waits: held as entered, checked when the one ahead is done. Its
+        // time is checked now, against the clock it was entered at.
+        if surveillance::surveillance_clock_ns(&runtime.surveillance)
+            .zip(i64::try_from(command.time_ns).ok())
+            .is_some_and(|(clock, now_ns)| now_ns < clock)
+        {
+            return refused(crate::alert_control::BEFORE_CLOCK);
+        }
+        let ticket = pending.take_ticket();
+        pending.rows.push(commands::PendingEntry {
+            ticket,
+            state: commands::EntryState::Admitted,
+            record_abs: 0,
+            body: commands::Body::Held(Box::new(commands::Held {
+                command: commands::HeldCommand::Alert(command.clone()),
+                plan: None,
+            })),
+        });
+        return CaTaken::Waiting(ticket);
+    }
+    // The command's record and the refusal that may follow it both need a row.
+    if !pending.has_room(2) {
+        return refused(crate::entry_pending::OUTBOX_FULL);
+    }
+    let mut sink = crate::entry_held::Sink::new(
+        pending,
+        crate::entry_held::Mode::Hold {
+            ticket,
+            late: false,
+        },
+    );
+    match surveillance::surveillance_alert_control_with(
+        &mut runtime.surveillance,
+        audit,
+        command,
+        &mut sink,
+    ) {
+        Ok(Ran::Queued) => {
+            let Some(row) = sink.take_queued() else {
+                return refused("command queued with no row; REPORT TO TECHNICIAN");
+            };
+            let record_abs = pending.next_abs().saturating_sub(1);
+            let ticket = pending.take_ticket();
+            pending.rows.push(commands::PendingEntry {
+                ticket,
+                state: commands::EntryState::Admitted,
+                record_abs,
+                body: commands::Body::Held(Box::new(commands::Held {
+                    command: commands::HeldCommand::Alert(command.clone()),
+                    plan: Some(row),
+                })),
+            });
+            CaTaken::Waiting(ticket)
+        }
+        Ok(Ran::Done(receipt)) => CaTaken::Done(Ok(receipt)),
+        Err(refusal) => CaTaken::Done(Err(refusal)),
+    }
+}
+
+/// Tests: the strip text of the alert controls in force and ended, as of the last frame.
+#[cfg(test)]
+pub(crate) fn regional_alert_strip_for_test(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.text)
+        .filter(|text| text.starts_with("CA SUPPRESSIONS"))
+        .collect()
 }
 
 /// Gives the session its table of holds on the caller's two limits. Without this every hold
@@ -5597,11 +5742,27 @@ fn execute(
     // entry and removal. A record that cannot be written stays pending and is tried again next
     // frame, and the strip says so; it never fails the step, because the suppression has ended
     // either way and the facility keeps its scope.
-    match runtime.entry_audit.as_mut() {
-        Some(audit) => {
-            let _ = surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit);
+    // In a session that defers its entry records the end records are queued, never appended on
+    // this thread, and one lost at the flush is counted on the strip.
+    match (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) {
+        (Some(audit), Some(pending)) => {
+            let lost = pending.take_ends_lost();
+            surveillance::surveillance_add_lost_ends(&mut runtime.surveillance, lost);
+            let mut sink = crate::entry_held::Sink::new(pending, crate::entry_held::Mode::End);
+            let _ =
+                surveillance::surveillance_audit_ended(&mut runtime.surveillance, audit, &mut sink);
         }
-        None => surveillance::surveillance_discard_ended_audit(&mut runtime.surveillance),
+        (Some(audit), None) => {
+            let _ = surveillance::surveillance_audit_ended(
+                &mut runtime.surveillance,
+                audit,
+                &mut crate::entry_held::Sink::direct(),
+            );
+        }
+        (None, _) => surveillance::surveillance_discard_ended_audit(&mut runtime.surveillance),
     }
     if surveillance.tracks.len() != current_flight_views.len() {
         return Err("exported tracks and cached flight views are not aligned".into());
@@ -6572,17 +6733,18 @@ pub fn regional_flush_chain(
             pending.outbox_len()
         ));
     }
-    Ok(commands::flush_records(
-        &mut runtime.interaction,
-        audit,
-        pending,
-        records,
-        lost,
-    ))
+    let (done, held_refused) =
+        commands::flush_records(&mut runtime.interaction, audit, pending, records, lost);
+    // A held command whose record was lost is refused, and the one held behind it is checked now.
+    for (_, table) in held_refused {
+        plan_held_next(runtime, table);
+    }
+    Ok(done)
 }
 
 /// Lets the oldest waiting entry, which must be the one numbered `ticket` and recorded, take
-/// effect. `Err` when it is not, or the controller bridge failed.
+/// effect. `Err` when it is not, or the controller bridge failed, or it is not a flight-data
+/// entry (see [`regional_apply_entry_result`]).
 pub fn regional_apply_entry(
     runtime: &mut RegionalRuntime,
     ticket: u64,
@@ -6599,15 +6761,25 @@ pub fn regional_apply_entry(
     if !recorded {
         return Err(format!("entry {ticket} is not the oldest, recorded"));
     }
+    if pending
+        .entry(ticket)
+        .is_some_and(|entry| matches!(entry.body, commands::Body::Held(_)))
+    {
+        return Err(format!("entry {ticket} is not a flight-data entry"));
+    }
     let Some(entry) = pending.remove_entry(ticket) else {
         return Err(format!("entry {ticket} is not waiting"));
+    };
+    let commands::Body::Dispatch(body) = entry.body else {
+        return Err(format!("entry {ticket} is not a flight-data entry"));
     };
     let dispatch = commands::apply_entry(
         &mut runtime.flights,
         &mut runtime.interaction,
         audit,
         pending,
-        entry,
+        entry.state,
+        body,
     );
     if dispatch.terminal_failure {
         return Err(format!(
@@ -6620,7 +6792,8 @@ pub fn regional_apply_entry(
 
 /// Refuses the waiting entry numbered `ticket` with `reason`: its refusal is queued and nothing
 /// changes. A record of the entry that is on the chain or written later stays there as requested,
-/// with the refusal after it.
+/// with the refusal after it. `Err` for an entry that is not a flight-data entry (see
+/// [`regional_refuse_entry_result`]).
 pub fn regional_refuse_entry(
     runtime: &mut RegionalRuntime,
     ticket: u64,
@@ -6632,16 +6805,210 @@ pub fn regional_refuse_entry(
     ) else {
         return Err("the run does not defer entries".into());
     };
+    if pending
+        .entry(ticket)
+        .is_some_and(|entry| matches!(entry.body, commands::Body::Held(_)))
+    {
+        return Err(format!("entry {ticket} is not a flight-data entry"));
+    }
     let Some(entry) = pending.remove_entry(ticket) else {
         return Err(format!("entry {ticket} is not waiting"));
+    };
+    let commands::Body::Dispatch(body) = entry.body else {
+        return Err(format!("entry {ticket} is not a flight-data entry"));
     };
     Ok(commands::refuse_entry(
         &mut runtime.interaction,
         audit,
         pending,
-        entry,
+        body,
         reason,
     ))
+}
+
+/// [`regional_apply_entry`] for an entry of any kind: the text of its result for the console row.
+/// A held command takes effect here by its second pass, and the next command held behind it on
+/// its table is checked and its record queued, inside this input.
+pub fn regional_apply_entry_result(
+    runtime: &mut RegionalRuntime,
+    ticket: u64,
+) -> Result<String, String> {
+    let held = runtime
+        .pending_entries
+        .as_ref()
+        .and_then(|pending| pending.entry(ticket))
+        .is_some_and(|entry| matches!(entry.body, commands::Body::Held(_)));
+    if !held {
+        return regional_apply_entry(runtime, ticket).map(|dispatch| dispatch.result);
+    }
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return Err("the run does not defer entries".into());
+    };
+    let recorded = pending.oldest().is_some_and(|entry| {
+        entry.ticket == ticket && matches!(entry.state, commands::EntryState::Recorded { .. })
+    });
+    if !recorded {
+        return Err(format!("entry {ticket} is not the oldest, recorded"));
+    }
+    let Some(entry) = pending.remove_entry(ticket) else {
+        return Err(format!("entry {ticket} is not waiting"));
+    };
+    let (commands::Body::Held(held), commands::EntryState::Recorded { sequence }) =
+        (entry.body, entry.state)
+    else {
+        return Err(format!("entry {ticket} is not recorded"));
+    };
+    let held = *held;
+    let table = held.command.table();
+    let text = match (held.command, held.plan) {
+        (commands::HeldCommand::Alert(command), Some(row)) => {
+            let mut sink = crate::entry_held::Sink::new(
+                pending,
+                crate::entry_held::Mode::Second {
+                    row: Box::new(row),
+                    sequence,
+                },
+            );
+            match surveillance::surveillance_alert_control_with(
+                &mut runtime.surveillance,
+                audit,
+                &command,
+                &mut sink,
+            ) {
+                Ok(crate::alert_control::Ran::Done(receipt)) => {
+                    format!("ACCEPTED {} AUDIT {}", receipt.id, receipt.audit_sequence)
+                }
+                Ok(crate::alert_control::Ran::Queued) => {
+                    return Err("a second pass queued a command; REPORT TO TECHNICIAN".into())
+                }
+                Err(refusal) => format!("REFUSED: {}", refusal.reason.to_ascii_uppercase()),
+            }
+        }
+        (commands::HeldCommand::Alert(_), None) => {
+            return Err(format!("entry {ticket} has no record to apply"))
+        }
+    };
+    plan_held_next(runtime, table);
+    Ok(text)
+}
+
+/// [`regional_refuse_entry`] for an entry of any kind: the text of its result for the console row.
+pub fn regional_refuse_entry_result(
+    runtime: &mut RegionalRuntime,
+    ticket: u64,
+    reason: &str,
+) -> Result<String, String> {
+    let held = runtime
+        .pending_entries
+        .as_ref()
+        .and_then(|pending| pending.entry(ticket))
+        .is_some_and(|entry| matches!(entry.body, commands::Body::Held(_)));
+    if !held {
+        return regional_refuse_entry(runtime, ticket, reason).map(|dispatch| dispatch.result);
+    }
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return Err("the run does not defer entries".into());
+    };
+    let Some(entry) = pending.remove_entry(ticket) else {
+        return Err(format!("entry {ticket} is not waiting"));
+    };
+    let commands::Body::Held(held) = entry.body else {
+        return Err(format!("entry {ticket} is not a held command"));
+    };
+    let table = held.command.table();
+    let text = crate::entry_held::refuse_held(audit, pending, &held, reason);
+    plan_held_next(runtime, table);
+    Ok(text)
+}
+
+/// The commands of one family wait one at a time (see [`crate::entry_held`]): when the one ahead
+/// is applied or refused, the oldest that was held unchecked is checked now, against the table as
+/// it is, and its record queued. One that is refused by its check is refused here, its refusal
+/// queued, and the next is taken in its place.
+fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
+    loop {
+        let (Some(audit), Some(pending)) = (
+            runtime.entry_audit.as_mut(),
+            runtime.pending_entries.as_mut(),
+        ) else {
+            return;
+        };
+        if pending.planned_on(table) {
+            return;
+        }
+        let Some(ticket) = pending.next_unplanned(table) else {
+            return;
+        };
+        let Some(entry) = pending.entry(ticket) else {
+            return;
+        };
+        let commands::Body::Held(held) = &entry.body else {
+            return;
+        };
+        let commands::HeldCommand::Alert(command) = held.command.clone();
+        let outcome = if pending.has_room(2) {
+            let mut sink = crate::entry_held::Sink::new(
+                pending,
+                crate::entry_held::Mode::Hold { ticket, late: true },
+            );
+            let result = surveillance::surveillance_alert_control_with(
+                &mut runtime.surveillance,
+                audit,
+                &command,
+                &mut sink,
+            );
+            match result {
+                Ok(crate::alert_control::Ran::Queued) => Ok(sink.take_queued()),
+                Ok(crate::alert_control::Ran::Done(_)) => {
+                    Err("a first pass took effect; REPORT TO TECHNICIAN".to_owned())
+                }
+                Err(refusal) => Err(format!("REFUSED: {}", refusal.reason.to_ascii_uppercase())),
+            }
+        } else {
+            let text = crate::alert_control::queue_refusal(
+                audit,
+                pending,
+                &command,
+                crate::entry_pending::OUTBOX_FULL,
+            );
+            Err(text)
+        };
+        match outcome {
+            Ok(Some(row)) => {
+                let abs = pending.next_abs().saturating_sub(1);
+                if let Some(entry) = pending.rows.iter_mut().find(|e| e.ticket == ticket) {
+                    entry.record_abs = abs;
+                    if let commands::Body::Held(held) = &mut entry.body {
+                        held.plan = Some(row);
+                    }
+                }
+                return;
+            }
+            Ok(None) => {
+                pending.remove_entry(ticket);
+                pending.note_display(ticket, "REFUSED: THE ENTRY WAS NOT QUEUED".to_owned());
+            }
+            Err(text) => {
+                pending.remove_entry(ticket);
+                pending.note_display(ticket, text);
+            }
+        }
+    }
+}
+
+/// What entries and notices came to that the input that resolved them did not say: a record lost
+/// at a flush, a held command refused by its check. Taken by the loop that shows the controller.
+pub fn regional_take_display(runtime: &mut RegionalRuntime) -> Vec<(u64, String)> {
+    runtime
+        .pending_entries
+        .as_mut()
+        .map_or_else(Vec::new, commands::PendingEntries::take_display)
 }
 
 /// The point-outs open between positions at the end of the last cutoff (OA-FLT-068).

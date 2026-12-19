@@ -37,6 +37,7 @@ pub mod durable_sync;
 pub mod emergency_alerts;
 pub mod entry_audit;
 pub(crate) mod entry_chain_writer;
+mod entry_held;
 pub mod entry_pending;
 #[cfg(test)]
 mod entry_pending_tests;

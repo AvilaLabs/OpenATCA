@@ -3470,6 +3470,24 @@ pub fn surveillance_alert_control(
     audit: &mut crate::alert_control::AlertControlAudit,
     command: &crate::alert_control::AlertControlCommand,
 ) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    match surveillance_alert_control_with(s, audit, command, &mut crate::entry_held::Sink::direct())
+    {
+        Ok(crate::alert_control::Ran::Done(receipt)) => Ok(receipt),
+        Ok(crate::alert_control::Ran::Queued) => Err(crate::alert_control::AlertControlRefusal {
+            reason: "command queued with no outbox; REPORT TO TECHNICIAN".into(),
+            audited: false,
+        }),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// [`surveillance_alert_control`] with the command's records going where `sink` says (OA-REG-116).
+pub(crate) fn surveillance_alert_control_with(
+    s: &mut Surveillance,
+    audit: &mut crate::alert_control::AlertControlAudit,
+    command: &crate::alert_control::AlertControlCommand,
+    sink: &mut crate::entry_held::Sink<'_>,
+) -> Result<crate::alert_control::Ran, crate::alert_control::AlertControlRefusal> {
     // A command names an alert on the scope: one only held has none (OA-CA-076).
     let shown = controllable_open(s, s.previous_ns.unwrap_or(0));
     crate::alert_control::run(
@@ -3483,6 +3501,7 @@ pub fn surveillance_alert_control(
         s.previous_ns,
         audit,
         command,
+        sink,
     )
 }
 
@@ -3605,8 +3624,14 @@ pub(crate) fn surveillance_emergency_acknowledged(
 pub(crate) fn surveillance_audit_ended(
     s: &mut Surveillance,
     audit: &mut crate::alert_control::AlertControlAudit,
+    sink: &mut crate::entry_held::Sink<'_>,
 ) -> Result<(), String> {
-    crate::alert_control::audit_ended(&mut s.ended_controls, audit)
+    crate::alert_control::audit_ended(&mut s.ended_controls, audit, sink)
+}
+
+/// Counts end records that were queued and lost as unwritten, for the strip.
+pub(crate) fn surveillance_add_lost_ends(s: &mut Surveillance, n: u32) {
+    s.ended_controls.add_lost(n);
 }
 
 /// Gives up the pending end records of a session that holds no audit chain.
