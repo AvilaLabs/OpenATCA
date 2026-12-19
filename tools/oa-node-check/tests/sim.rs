@@ -860,6 +860,28 @@ fn a_node_is_not_named_on_part_of_a_group_while_the_members_are_revising() {
     assert_eq!(outcome.stats.splits, 1);
 }
 
+// REQ: OA-NOD-020
+#[test]
+fn a_naming_that_was_right_when_made_is_not_failed_by_a_split_that_came_after() {
+    // Derivation: seed 5482 of the sweep failed (b). Of five members, 0 computes wrong from
+    // 25.4 s, and 3 from 47.1 s; member 2 drips summaries, so the others learn that it is void
+    // for window 358938003 late and revise it. At 56 s, 30 ticks after they first sent their
+    // claims, nodes 0, 1, 3 and 4 named member 0 with three claims (1, 3, 4) against one, which
+    // is right. Node 3 then replayed the window with its faulty engine and published the same
+    // wrong state as member 0, so in what was finally published the window is two claims with
+    // two nodes each. The check judged the naming by that final state; it judges it by the
+    // claims published up to the time of the naming. The window is still a split at the end,
+    // and a healthy node says so.
+    let plan = Plan::generate(5482).without(&[0, 1, 3, 5, 6, 7, 8]);
+    let text = plan.to_string();
+    assert!(text.contains("compute fault n0 from 25444 ms"));
+    assert!(text.contains("compute fault n3 from 47070 ms"));
+    assert!(text.contains("dripped summaries n2"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.splits, 1);
+}
+
 // REQ: OA-NOD-025
 #[test]
 fn the_generator_makes_at_most_one_lying_member_and_never_one_that_is_otherwise_faulty() {

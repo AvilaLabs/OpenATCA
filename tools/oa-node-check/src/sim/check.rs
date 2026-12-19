@@ -339,6 +339,28 @@ fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
     }
 }
 
+/// Whether two different claims of the same inputs each have two nodes behind them in what the
+/// nodes had published for a comparison window by `until` ms: a split at that time.
+fn split_by(f: &Facts, record: &Record, window: u64, until: u64) -> bool {
+    let pubs: Vec<(usize, &Pub)> = (0..f.members)
+        .filter_map(|n| {
+            record
+                .published
+                .get(&(n, LaneKind::Compare, window))
+                .and_then(|v| {
+                    v.iter()
+                        .filter(|p| p.time <= until)
+                        .max_by_key(|p| (p.cover.weight(), p.time))
+                })
+                .map(|p| (n, p))
+        })
+        .collect();
+    same_inputs_groups(&pubs).iter().any(|g| {
+        let bodies: Vec<CheckpointBody> = g.iter().map(|(_, b)| b.clone()).collect();
+        agreed_checkpoint(&bodies) == Agreement::Split
+    })
+}
+
 /// The comparison windows where two different claims of the same inputs each have two nodes
 /// behind them, in what the nodes finally published: a split.
 fn split_windows(f: &Facts, record: &Record) -> Vec<u64> {
@@ -372,8 +394,11 @@ fn check_b(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats
             member,
         } = notice
         {
+            // A node that began to compute wrong after a window was named can make the window a
+            // split by replaying it: what counts is the split at the time of the naming.
             if *lane == LaneKind::Compare
                 && splits.contains(window)
+                && split_by(f, record, *window, *time)
                 && f.equivocators.is_empty()
                 && !f.liars.contains(node)
             {
