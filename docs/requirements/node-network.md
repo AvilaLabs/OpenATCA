@@ -139,19 +139,23 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   bound, (h) with one member dead for the whole run, and in each side of a partition that holds at least two healthy
   members, comparison goes on within a stated lag past the window's readiness, and a compute fault in that side is
   still named where the naming rule allows, (i) once faults stop all healthy nodes hold the same member set and
-  the same comparison checkpoint for every window they still hold in memory, and (j) no healthy node ends with a log
-  of more than `LOG_CEILING` (1,000,000 bytes, about four times the largest log of seeds 0 to 799, 256,069 bytes). The plan may make
+  the same comparison checkpoint for every window they still hold in memory, (j) no healthy node ends with a log
+  of more than `LOG_CEILING` (1,000,000 bytes, about four times the largest log of seeds 0 to 799, 256,069 bytes) or
+  holds of one member more than its byte budget fills in the windows held (OA-NOD-028), (k) no node replays more
+  windows in a minute, beside its largest revision there, than the replay rate of its engine gives (OA-NOD-023), and
+  (l) no healthy node reads its log a second time for the same member within 126 s of a read that brought nothing
+  (OA-NOD-023). The plan may make
   one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the healthy nodes, which
   are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk node is still named
   within the stated bound. Checkpoints of different member sets are never compared as one. Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of fourteen planted bugs in the machine, behind a switch used only by tests (publishing before the
+- **OA-NOD-021** Each of fifteen planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
   as if equal, keeping the first of two summaries of a member, taking a relayed summary or checkpoint on the
   relayer's word, asking only the members that listed a report for it, waiting for a member that gives no
-  checkpoint), is found by the checker within a stated number of seeds (4, 33, 115 and 126 for the last four, from
-  the plans of those seeds), and the same seeds pass without it. Tests: `tests/sim.rs`.
+  checkpoint, letting a revision follow another at once), is found by the checker within a stated number of seeds (4,
+  33, 115, 126 and 80 for the last five, from the plans of those seeds), and the same seeds pass without it. Tests: `tests/sim.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
   members it compares without; its checkpoint carries a cover: for each window since the first, which members'
