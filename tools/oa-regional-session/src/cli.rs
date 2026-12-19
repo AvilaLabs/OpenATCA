@@ -2484,7 +2484,13 @@ fn open_input_log(
 ) -> Result<Option<FileLog>, String> {
     request
         .input_log
-        .map(|path| FileLog::create(path, regional_adaptation_sha256(&setup.runtime)))
+        .map(|path| {
+            let mut log = FileLog::create(path, regional_adaptation_sha256(&setup.runtime))?;
+            // A recording is replayed as fast as the machine goes: its wait for room is back
+            // pressure, not a disk that is down.
+            log.set_pacing(crate::durable_sync::Pacing::Unpaced);
+            Ok::<_, String>(log)
+        })
         .transpose()
 }
 
@@ -3107,7 +3113,9 @@ pub fn run_session_with_radar(
         log.as_mut(),
     )?;
     let published = publish_session_output(&request, &mut setup, rendered, log.as_mut());
-    if let Some(log) = log {
+    if let Some(mut log) = log {
+        // No entry is left waiting for its record when the run ends.
+        log.drain_entries(&mut setup.runtime);
         eprintln!("{}", log.finish().line());
     }
     published

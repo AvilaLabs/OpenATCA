@@ -852,6 +852,11 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             "log.settle(&mut self.runtime);",
             "Some(log) => log.apply(&mut self.runtime, input),",
             "None => apply_with(&mut self.runtime, &mut self.side, input),",
+            // The loop's pass and the close settle the entries that wait for their records: the
+            // inputs they apply (the flush, the apply, the refusal) are logged inputs of the log.
+            "if log.entries_waiting(&self.runtime) && log.entries_due(&mut self.runtime) {",
+            "log.settle_due(&mut self.runtime);",
+            "log.drain_entries(&mut self.runtime);",
             // The display's report is made from what the draw placed and numbered by the
             // display; the engine takes it through the logged input.
             "match crate::runtime::regional_display_report(&mut self.runtime, position, latency) {",

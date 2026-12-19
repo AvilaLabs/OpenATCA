@@ -11,6 +11,7 @@
 )]
 
 use super::{evidence_path, FileLog, LogSummary};
+use crate::durable_sync::Pacing;
 use crate::input::{EventKind, OperatorCommand, SourceKind};
 use crate::input_log::{LogInput, LogStop};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
@@ -461,12 +462,34 @@ fn a_two_second_stall_is_waited_for_and_does_not_stop_the_log() {
 }
 
 // Derivation: the channel holds 1,024 items and each console line is two (its record and its
+// evidence line). The write is held, so the 513th line finds the channel full: the log is stopped
+// at once, no line waits at all, and the lines after it are applied and not logged.
+// REQ: OA-REG-115
+#[test]
+fn a_full_queue_behind_a_hung_write_stops_the_log_at_once_and_no_line_waits() {
+    let mut run = Run::start("queue-full", Some(LIMIT), &[("input-log-write", HANG)]);
+    let mut longest = Duration::ZERO;
+    for n in 0..700 {
+        longest = longest.max(run.apply(&LogInput::Console(format!("ZZ {n}"))));
+    }
+    eprintln!("a full queue: the longest line waited {longest:?}");
+    assert!(longest < LIMIT / 2, "{longest:?}");
+    assert_gave_up(run.stopped(), "a full queue");
+    let _ = run.finish();
+}
+
+// Derivation: the channel holds 1,024 items and each console line is two (its record and its
 // evidence line). The write is held, so the 513th line finds the channel full and waits for room;
 // the limit ends that wait, and the lines after it are not handed over at all.
 // REQ: OA-REG-115
 #[test]
-fn a_full_queue_behind_a_hung_write_ends_at_the_limit() {
-    let mut run = Run::start("queue-full", Some(LIMIT), &[("input-log-write", HANG)]);
+fn an_unpaced_full_queue_behind_a_hung_write_ends_at_the_limit() {
+    let mut run = Run::start(
+        "queue-full-unpaced",
+        Some(LIMIT),
+        &[("input-log-write", HANG)],
+    );
+    run.log.set_pacing(Pacing::Unpaced);
     let mut longest = Duration::ZERO;
     for n in 0..700 {
         longest = longest.max(run.apply(&LogInput::Console(format!("ZZ {n}"))));

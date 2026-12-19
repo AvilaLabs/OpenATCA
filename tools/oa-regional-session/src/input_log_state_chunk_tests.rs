@@ -68,3 +68,28 @@ fn the_digest_and_the_count_do_not_depend_on_where_the_writes_were_cut() {
     again.put(&data);
     assert_eq!(again.finish(), plain.finalize());
 }
+
+// Derivation: an invalid operation makes a NaN whose sign and payload the machine chooses (x86-64
+// makes 0xffc0_0000, arm64 0x7fc0_0000), so the bits of a NaN are not state. The two machines'
+// NaNs and one with a payload all digest as the canonical 0x7fc0_0000, while the sign of zero and
+// an ordinary value keep their bits.
+// REQ: OA-REG-078
+#[test]
+fn a_nan_is_digested_as_the_one_canonical_nan_whatever_its_bits() {
+    let digest = |value: f32| {
+        let mut writer = DigestWriter::new();
+        writer.f32(value);
+        writer.finish()
+    };
+    let canonical = digest(f32::from_bits(0x7fc0_0000));
+    for bits in [0xffc0_0000u32, 0x7fc0_0001, 0xffff_ffff, 0x7f80_0001] {
+        assert!(f32::from_bits(bits).is_nan());
+        assert_eq!(digest(f32::from_bits(bits)), canonical, "{bits:#x}");
+    }
+    let mut raw = DigestWriter::new();
+    raw.u32(0x7fc0_0000);
+    assert_eq!(raw.finish(), canonical);
+    assert_ne!(digest(0.0), digest(-0.0));
+    assert_ne!(digest(1.5), digest(-1.5));
+    assert_ne!(digest(f32::INFINITY), canonical);
+}

@@ -303,7 +303,10 @@ impl Commands {
                 cap_bytes: 40 << 30,
             },
         )?;
-        if !config.group_commit {
+        if config.group_commit {
+            // The load goes as fast as the machine does: the wait for room is its back pressure.
+            log.set_pacing(oa_regional_session::durable_sync::Pacing::Unpaced);
+        } else {
             log.sync_beside_step();
         }
         log.side_mut().entry_audit_path = Some(config.dir.join(crate::scale_response::AUDIT_FILE));

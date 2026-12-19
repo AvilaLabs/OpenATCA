@@ -560,13 +560,15 @@ fn append_chain(
         let one = encode_v2(record).map_err(|error| io::Error::other(format!("{error:?}")))?;
         bytes.extend_from_slice(&one);
     }
-    write_rolling_back(&mut file, want, &mut |file| {
+    write_rolling_back(&mut file, want, &poison_key, &mut |file| {
         #[cfg(test)]
         if tests::WRITE_FAILS.with(std::cell::Cell::get) {
             file.write_all(bytes.get(..10).unwrap_or(&[]))?;
             return Err(io::Error::other("write refused by the test"));
         }
         file.write_all(&bytes)?;
+        #[cfg(feature = "test-hooks")]
+        test_hooks::reach(&poison_key, test_hooks::Point::AfterWrite)?;
         if DEFER_SYNCS.with(std::cell::Cell::get) {
             // A file that cannot be kept is synced now, as an append does without deferral.
             return keep_for_sync(file).or_else(|_| file.sync_all());
@@ -596,13 +598,17 @@ struct WriteFailure {
 fn write_rolling_back(
     file: &mut File,
     want: u64,
+    key: &Path,
     write: &mut dyn FnMut(&mut File) -> io::Result<()>,
 ) -> Result<(), WriteFailure> {
+    let _ = key;
     write_rolling_back_with(file, want, write, &mut |file, want| {
         #[cfg(test)]
         if tests::CUT_FAILS.with(std::cell::Cell::get) {
             return Err(io::Error::other("cut refused by the test"));
         }
+        #[cfg(feature = "test-hooks")]
+        test_hooks::reach(key, test_hooks::Point::Cut)?;
         file.set_len(want).and_then(|()| file.sync_all())
     })
 }
@@ -619,6 +625,78 @@ fn write_rolling_back_with(
             error,
             cut_failed: cut(file, want).is_err(),
         }),
+    }
+}
+
+/// Hooks a test of the layer above sets on the file calls of an append, by the log's key: the
+/// point between the write and the sync (where a call that hangs holds the file's lock with the
+/// record not known to be durable) and the cut that rolls a failed append back. A hook that returns
+/// an error makes that call fail; one that waits makes it hang. Compiled in only with the feature
+/// `test-hooks`, which no product build enables.
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// The file call a hook is reached at.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Point {
+        /// After the record is written and before it is synced.
+        AfterWrite,
+        /// Before the cut that rolls a failed append back.
+        Cut,
+    }
+
+    /// What a hook does at a point.
+    pub type Hook = Arc<dyn Fn(Point) -> io::Result<()> + Send + Sync>;
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    fn key_of(path: &Path) -> PathBuf {
+        let parent = path
+            .parent()
+            .filter(|candidate| !candidate.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        super::poison_key_of(path, parent)
+    }
+
+    /// Sets the hook for the log at `path`, replacing the one it had.
+    pub fn set(path: &Path, hook: Hook) {
+        let key = key_of(path);
+        let mut hooks = HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hooks.retain(|(known, _)| *known != key);
+        hooks.push((key, hook));
+        ARMED.store(true, Ordering::Release);
+    }
+
+    /// Removes the hook of the log at `path`.
+    pub fn clear(path: &Path) {
+        let key = key_of(path);
+        HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(known, _)| *known != key);
+    }
+
+    pub(super) fn reach(key: &Path, point: Point) -> io::Result<()> {
+        if !ARMED.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let hook = HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(known, _)| known == key)
+            .map(|(_, hook)| Arc::clone(hook));
+        match hook {
+            Some(hook) => hook(point),
+            None => Ok(()),
+        }
     }
 }
 
@@ -691,6 +769,22 @@ impl Gap {
         }
         self.lost = self.lost.saturating_add(1);
         self.last_ns = time_ns;
+    }
+
+    /// Counts `count` entries that were never handed to the log, the first at `first_ns` and the
+    /// last at `last_ns`: a caller that had no room to hold them says so here, and the next entry
+    /// the log takes is preceded by the marker, as for entries the log itself failed to write. A
+    /// replay that skips an entry the live log lost counts it the same way, so both write the
+    /// same marker.
+    pub fn account_lost(&mut self, count: u64, first_ns: u64, last_ns: u64) {
+        if count == 0 {
+            return;
+        }
+        if self.lost == 0 {
+            self.first_ns = first_ns;
+        }
+        self.lost = self.lost.saturating_add(count);
+        self.last_ns = last_ns;
     }
 
     /// The length the log was left at by the last append through this account, once there is one.
@@ -1817,7 +1911,7 @@ mod tests {
         let before = std::fs::read(&file).unwrap();
         let mut handle = OpenOptions::new().append(true).open(&file).unwrap();
         let want = before.len() as u64;
-        let result = write_rolling_back(&mut handle, want, &mut |file| {
+        let result = write_rolling_back(&mut handle, want, Path::new("."), &mut |file| {
             file.write_all(&[7u8; 1_000])?;
             Err(io::Error::other("disk full"))
         });

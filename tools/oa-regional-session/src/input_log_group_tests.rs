@@ -8,7 +8,7 @@
     clippy::panic
 )]
 
-use crate::durable_sync::{SyncJob, CHANNEL_CUTOFFS};
+use crate::durable_sync::{Pacing, SyncJob, CHANNEL_CUTOFFS};
 use crate::input_log::{replay_log, Durable, Evidence, LogInput, SessionLog};
 use crate::runtime::{regional_adaptation_sha256, regional_log_behind, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
@@ -173,15 +173,48 @@ fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_
 }
 
 // Derivation: the first sync is held in the writer and CHANNEL_CUTOFFS more fit in the channel, so
+// step CHANNEL_CUTOFFS + 2 finds the disk ten cutoffs behind. The step does not wait: it returns at
+// once, the log is stopped where it stands with the disk not answering, and the picture goes on.
+// REQ: OA-REG-078
+#[test]
+fn a_full_channel_stops_the_log_at_once_and_the_step_goes_on() {
+    let mut runtime = runtime();
+    let mut gate = gated(&runtime);
+    let all = steps(CHANNEL_CUTOFFS as u32 + 2);
+    let (last, first) = all.split_last().unwrap();
+    for input in first {
+        gate.session.apply_live(&mut runtime, input);
+    }
+    assert!(gate.session.stop().is_none());
+    let began = Instant::now();
+    let applied = gate.session.apply_live(&mut runtime, last);
+    assert!(
+        began.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(applied.frame.is_some(), "the picture is published");
+    let stop = gate.session.stop().cloned().expect("the log stopped");
+    assert!(stop.reason.contains("did not answer"), "{}", stop.reason);
+    for _ in 0..all.len() {
+        let _ = gate.release.send(Ok(()));
+    }
+    let drained = gate.session.drain_writer().unwrap();
+    assert!(drained.abandoned);
+    assert_eq!(drained.behind.full_waits, 1);
+}
+
+// Derivation: the first sync is held in the writer and CHANNEL_CUTOFFS more fit in the channel, so
 // step CHANNEL_CUTOFFS + 2 finds no room. It waits (does not return) while the gate is closed,
 // and when the gate opens it goes on: every record reaches the disk, and the wait is counted once.
 // With the writer held the steps from the fourth on each find a longer lag than the one before, so
 // each is preceded by a "log behind" record: the log holds the twelve steps and nine of those.
 // REQ: OA-REG-078
 #[test]
-fn a_full_channel_holds_the_step_and_counts_it_and_no_record_is_lost() {
+fn an_unpaced_full_channel_holds_the_step_and_counts_it_and_no_record_is_lost() {
     let mut runtime = runtime();
     let mut gate = gated(&runtime);
+    gate.session.set_pacing(Pacing::Unpaced);
     let all = steps(CHANNEL_CUTOFFS as u32 + 2);
     let (last, first) = all.split_last().unwrap();
     for input in first {
@@ -379,7 +412,7 @@ fn a_log_behind_line_shown_live_is_a_record_and_a_replay_gives_the_same_evidence
             });
         }
         let applied = gate.session.apply_live(&mut runtime, input);
-        if let Some(notice) = gate.session.take_notice_evidence() {
+        for notice in gate.session.take_notice_evidence() {
             live.push(notice.line());
         }
         live.push(applied.evidence.line());

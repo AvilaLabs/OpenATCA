@@ -1,0 +1,299 @@
+//! The operated session's loop with the entries deferred (OA-REG-116): through the real
+//! `SessionRunner` with a real input log, a command entered on the console is accepted when its
+//! record is on the chain and its flush is durable, the loop waits on the writers' ring and the
+//! nearest deadline and never sleeps, and the log replays. The device read of the live loop is
+//! stood in for by [`SessionRunner::wait_pass`], which is the loop's pass without the device.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use super::log_limit_tests::run_line;
+use super::*;
+use crate::runtime::regional_pending_entries;
+use std::time::Duration;
+
+impl SessionRunner {
+    /// The loop's pass without the input device: what it does at the top of a pass, the wait on
+    /// the writers' ring bounded as the device read is, and what it does when woken.
+    fn wait_pass(&mut self) -> Result<(), String> {
+        self.service()?;
+        let wait = self.wait_ms(IDLE_PASS_WAIT_MS);
+        if let Some(wake) = self.wake() {
+            wake.wait(Duration::from_millis(u64::from(wait)));
+        }
+        self.service()
+    }
+}
+
+/// The synthetic session's first two seconds, then a position report for each aircraft every
+/// second up to `seconds`, so the console has frames to go through.
+fn long_recording(seconds: u64) -> String {
+    let source = String::from_utf8(
+        oa_sealed::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut text: String = source
+        .lines()
+        .filter(|line| !line.contains("\tCOMMAND\t"))
+        .filter(|line| {
+            line.split('\t')
+                .nth(1)
+                .and_then(|ns| ns.parse::<u64>().ok())
+                .is_none_or(|ns| ns <= 2_000_000_000)
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    for t in 3..=seconds {
+        let ns = t * 1_000_000_000;
+        let a = -870_000_000 + 12_000 * (i64::try_from(t).unwrap() - 1);
+        let b = -869_900_000 - 12_000 * (i64::try_from(t).unwrap() - 1);
+        let seq = 100 + 2 * t;
+        text.push_str(&format!(
+            "v1\t{ns}\t{ns}\t{seq}\tSURVEILLANCE\t00000000000000000000000000000001\tABC101\tZAU1\tPOS\t410000000\t{a}\t10000\t100000\t0\t0\tCALLSIGN\tABC101\n"
+        ));
+        text.push_str(&format!(
+            "v1\t{ns}\t{ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000002\tABC102\tZAU1\tPOS\t410000000\t{b}\t10000\t-100000\t0\t0\n",
+            seq + 1
+        ));
+    }
+    text
+}
+
+/// A runner on a real log with the writer thread, advanced to the first frame, entries deferred
+/// when `defer`. The setting is a logged input, as the engine's own will be.
+fn runner_with(name: &str, log: &Path, seconds: u64, defer: bool) -> (SessionRunner, PathBuf) {
+    let output = std::env::temp_dir().join(format!("oa-loop-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let _ = fs::remove_file(log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(log));
+    let batches = parse_recording(long_recording(seconds).as_bytes()).unwrap();
+    let (mut runner, _, _) = init_runner(
+        &output,
+        &crate::cli::ModelSource::Synthetic,
+        batches,
+        Some(log),
+    )
+    .unwrap();
+    runner
+        .log
+        .as_mut()
+        .unwrap()
+        .set_pacing(crate::durable_sync::Pacing::Unpaced);
+    for line in ["NEXT", "NEXT"] {
+        run_line(&mut runner, line);
+    }
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "ACTOR 1");
+    if defer {
+        runner.input(&LogInput::DeferEntries).unwrap();
+    }
+    (runner, output)
+}
+
+/// The line of the entry made at step `i`: a pointout request and its cancellation in turn, both
+/// entries the audit records.
+fn entry_line(i: usize) -> &'static str {
+    if i % 2 == 0 {
+        "PO_REQUEST 2"
+    } else {
+        "PO_CANCEL 2"
+    }
+}
+
+/// Whether nothing waits for a record: no entry, no row shown as recording.
+fn nothing_waits(runner: &SessionRunner) -> bool {
+    runner.recording.is_empty()
+        && !runner
+            .log
+            .as_ref()
+            .unwrap()
+            .entries_waiting(&runner.runtime)
+}
+
+/// For `n` entries on one runner: the milliseconds the NEXT that carries an entry took (the
+/// step, with the entry admitted), the milliseconds after it until the entry is shown as accepted,
+/// and the two together; each sorted. With `entry` false the NEXT carries none: the step alone.
+fn entry_times(name: &str, defer: bool, entry: bool, n: usize) -> [Vec<f64>; 3] {
+    let log = std::env::temp_dir().join(format!("oa-loop-{name}-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with(name, &log, 8 + 2 * n as u64, defer);
+    let (mut steps, mut waits, mut totals) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..n {
+        if entry {
+            run_line(&mut runner, "SELECT ABC101");
+            run_line(&mut runner, entry_line(i));
+        }
+        let began = Instant::now();
+        run_line(&mut runner, "NEXT");
+        let stepped = Instant::now();
+        while !nothing_waits(&runner) && began.elapsed() < Duration::from_secs(5) {
+            runner.wait_pass().unwrap();
+        }
+        let ended = Instant::now();
+        steps.push(stepped.duration_since(began).as_secs_f64() * 1e3);
+        waits.push(ended.duration_since(stepped).as_secs_f64() * 1e3);
+        totals.push(ended.duration_since(began).as_secs_f64() * 1e3);
+    }
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+    let mut all = [totals, steps, waits];
+    for each in &mut all {
+        each.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
+    }
+    all
+}
+
+/// Milliseconds of `n` appends to a file in the temp directory, each followed by a sync: what the
+/// disk the runs above wrote to takes for one durable record.
+fn sync_times(n: usize) -> Vec<f64> {
+    use std::io::Write as _;
+    let path = std::env::temp_dir().join(format!("oa-loop-sync-{}", std::process::id()));
+    let mut file = fs::File::create(&path).unwrap();
+    let mut times = Vec::new();
+    for _ in 0..n {
+        let began = Instant::now();
+        file.write_all(&[7u8; 512]).unwrap();
+        file.sync_all().unwrap();
+        times.push(began.elapsed().as_secs_f64() * 1e3);
+    }
+    let _ = fs::remove_file(&path);
+    times.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
+    times
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let at = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len());
+    sorted[at - 1]
+}
+
+// Entries made on the console with the deferral on are admitted, recorded on the chain by the
+// writer, taken by a flush, and applied, by the loop's own passes and nothing else; every one is
+// accepted, the chain holds one record each, and the log replays to the evidence the run wrote.
+// REQ: OA-REG-116
+#[test]
+fn entries_made_on_the_console_are_accepted_by_the_loop_and_the_log_replays() {
+    let log = std::env::temp_dir().join(format!("oa-loop-run-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("run", &log, 20, true);
+    assert!(
+        regional_pending_entries(&runner.runtime).is_some(),
+        "the deferral is on"
+    );
+    let mut applied = 0;
+    for i in 0..6 {
+        run_line(&mut runner, "SELECT ABC101");
+        run_line(&mut runner, entry_line(i));
+        run_line(&mut runner, "NEXT");
+        let began = Instant::now();
+        while !nothing_waits(&runner) {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "entry {i} waited"
+            );
+            runner.wait_pass().unwrap();
+        }
+        applied += 1;
+    }
+    assert_eq!(applied, 6);
+    let chain = output.join(ENTRY_AUDIT_FILE);
+    let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+    let mut records = 0;
+    oa_audit_log::shell::read_records(&chain, checkpoint, &mut |_| records += 1).unwrap();
+    assert_eq!(records, 6, "one record for each entry");
+    runner.finish_log().unwrap();
+    let evidence = crate::input_log_file::evidence_path(&log);
+    let replayed = replay_input_log_with_files(
+        &log,
+        &crate::cli::ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        &ConsoleFiles::default(),
+    )
+    .unwrap();
+    assert!(
+        replayed.starts_with("replay matches live evidence"),
+        "{replayed}"
+    );
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(&evidence);
+    let _ = fs::remove_dir_all(output);
+}
+
+// Every ring is lost: the loop still gets there, by the bound its wait always has (the idle pass,
+// or the entry's deadline when that is nearer), and the entries are accepted.
+// REQ: OA-REG-116
+#[test]
+fn a_loop_whose_wake_is_never_rung_still_accepts_every_entry() {
+    let log = std::env::temp_dir().join(format!("oa-loop-mute-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("mute", &log, 20, true);
+    runner.log.as_ref().unwrap().wake().mute();
+    for i in 0..3 {
+        run_line(&mut runner, "SELECT ABC101");
+        run_line(&mut runner, entry_line(i));
+        run_line(&mut runner, "NEXT");
+        let began = Instant::now();
+        while !nothing_waits(&runner) {
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "entry {i} waited"
+            );
+            runner.wait_pass().unwrap();
+        }
+    }
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
+/// Run by hand: `cargo test --release -p oa-regional-session --lib -- --ignored --nocapture
+/// operator_loop_entry_times`. Prints, in the operated session's loop, the time from the NEXT that
+/// carries an entry to the entry shown as accepted, with the deferral off (today) and on, idle
+/// and with sixteen busy threads.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn operator_loop_entry_times() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for spinners in [0usize, 16] {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let threads: Vec<_> = (0..spinners)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        std::hint::black_box(x);
+                    }
+                })
+            })
+            .collect();
+        let syncs = sync_times(60);
+        eprintln!(
+            "{spinners:>2} spinners  one durable append: p50 {:.2} ms  p99 {:.2} ms",
+            percentile(&syncs, 0.50),
+            percentile(&syncs, 0.99)
+        );
+        for (name, defer, entry) in [
+            ("no entry", false, false),
+            ("today", false, true),
+            ("deferred", true, true),
+        ] {
+            let [total, step, wait] =
+                entry_times(&format!("m{spinners}{defer}{entry}"), defer, entry, 60);
+            for (what, times) in [("total", &total), ("step", &step), ("wait", &wait)] {
+                eprintln!(
+                    "{spinners:>2} spinners {name:>9} {what:>5}: p50 {:.2} ms  p99 {:.2} ms  worst {:.2} ms",
+                    percentile(times, 0.50),
+                    percentile(times, 0.99),
+                    times[times.len() - 1]
+                );
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}

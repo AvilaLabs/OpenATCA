@@ -4,8 +4,10 @@
 //! At each frame cutoff the session writes the record, hands the sync of it to this thread over a
 //! bounded channel and goes on with the step: it does not wait for the disk. The thread runs the
 //! syncs in the order they were handed over and, after each, publishes how many cutoffs and how
-//! many records are on disk (the durable watermark). Nothing is dropped: a full channel makes the
-//! caller wait, and a failed sync is kept for the caller to read, which closes the log where it
+//! many records are on disk (the durable watermark). A paced run never waits for room: a full
+//! channel, or ten cutoffs waiting behind the sync, stops the log at once where it stands (the disk
+//! is down, not slow). An unpaced run waits for room, bounded by the limit, as its back pressure
+//! (see [`Pacing`]). A failed sync is kept for the caller to read, which closes the log where it
 //! stands. See OA-REG-078 for what is durable when.
 //!
 //! The writes of the input log and its evidence go through the same channel (row w2-67), so the
@@ -29,6 +31,8 @@ use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::loop_wake::LoopWake;
+
 /// Cutoffs that may wait behind the one being synced: ten seconds at one cutoff a second. A crash
 /// loses at most these and the one being synced.
 pub const CHANNEL_CUTOFFS: usize = 10;
@@ -40,13 +44,13 @@ pub const CHANNEL_CUTOFFS: usize = 10;
 /// fourteen at the least.
 pub const WRITER_WAIT: Duration = Duration::from_secs(CHANNEL_CUTOFFS as u64);
 
+/// How often the close looks again for the writer to finish, which is short as an item that ends
+/// is not announced to it.
+const ROOM_POLL: Duration = Duration::from_millis(5);
+
 /// How often a wait looks again when nothing woke it. A bound on how late a wait sees the end of
 /// the writer or its own deadline.
 const POLL: Duration = Duration::from_millis(50);
-
-/// How often a hand-over to a full channel looks for room again. Short, as room is made by every
-/// item the writer finishes and is not announced.
-const ROOM_POLL: Duration = Duration::from_millis(5);
 
 /// Items the channel holds: the cutoffs, and between them the records, evidence lines and audit
 /// syncs. Past it the caller waits, as it does at [`CHANNEL_CUTOFFS`].
@@ -123,6 +127,10 @@ struct Shared {
     input_began: AtomicU64,
     /// Whether a caller gave the writer up (see [`Shared::abandon`]).
     abandoned: AtomicBool,
+    /// Set when the thread has ended, however it ended.
+    exited: AtomicBool,
+    /// Rung wherever `done` is: a cutoff became durable, or the log failed or was given up.
+    wake: Arc<LoopWake>,
 }
 
 impl Shared {
@@ -138,6 +146,7 @@ impl Shared {
         slot.get_or_insert(reason);
         drop(slot);
         self.done.notify_all();
+        self.wake.ring();
     }
 
     fn write_failure(&self) -> Option<(Lost, String)> {
@@ -184,6 +193,7 @@ impl Shared {
         let text = slot.get_or_insert(reason).clone();
         drop(slot);
         self.done.notify_all();
+        self.wake.ring();
         text
     }
 
@@ -261,6 +271,7 @@ impl Shared {
         drop(gate);
         if wake {
             self.done.notify_all();
+            self.wake.ring();
         }
     }
 
@@ -284,6 +295,18 @@ impl Written {
     }
 }
 
+/// How the run that owns the writer is driven, set by the caller and never inferred from timing.
+/// A paced run (a live session, one cutoff a second) never waits for the disk: a full queue, or ten
+/// cutoffs waiting behind the sync, means the disk is down and not slow, and the writer is given up
+/// at once. An unpaced run (a recording replayed as fast as the machine goes, a measurement) can
+/// fill the queue on a healthy disk, and its wait for room is its back pressure: it waits, for no
+/// longer than the one deadline of the input ([`WRITER_WAIT`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pacing {
+    Paced,
+    Unpaced,
+}
+
 /// How far behind the step the log was over the run, for the evidence.
 // A7.2: cold struct, size guard waived; one per log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -294,7 +317,8 @@ pub struct BehindSummary {
     pub max_lag: u64,
     /// Whether it was still raised when the log closed.
     pub open_at_end: bool,
-    /// Times a hand-over found the channel full and waited for room.
+    /// Times a hand-over found the channel full or the disk ten cutoffs behind: a paced run gave
+    /// the writer up at once, an unpaced run waited for room.
     pub full_waits: u64,
 }
 
@@ -314,6 +338,8 @@ pub struct Drained {
 
 /// The writer thread and the caller's side of it. A7.2: cold struct; one per log.
 pub struct SyncWriter {
+    /// Whether a full queue stops the log at once or is waited out (see [`Pacing`]).
+    pacing: Pacing,
     send: Option<SyncSender<Item>>,
     shared: Arc<Shared>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -328,6 +354,11 @@ pub struct SyncWriter {
 impl SyncWriter {
     /// Starts the thread. `Err` when the system gives no thread: the caller keeps its own sync.
     pub fn start() -> io::Result<Self> {
+        Self::start_with(Arc::new(LoopWake::new()))
+    }
+
+    /// As [`SyncWriter::start`], ringing `wake` whenever a cutoff becomes durable or the log fails.
+    pub fn start_with(wake: Arc<LoopWake>) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             durable_cutoffs: AtomicU64::new(0),
             durable_records: AtomicU64::new(0),
@@ -344,6 +375,8 @@ impl SyncWriter {
             running_since: AtomicU64::new(0),
             input_began: AtomicU64::new(0),
             abandoned: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
+            wake,
         });
         let (send, receive) = sync_channel::<Item>(QUEUE_ITEMS);
         let theirs = Arc::clone(&shared);
@@ -353,6 +386,7 @@ impl SyncWriter {
                 for item in receive {
                     theirs.run(item);
                 }
+                theirs.exited.store(true, Ordering::Release);
             })?;
         Ok(Self {
             send: Some(send),
@@ -363,16 +397,24 @@ impl SyncWriter {
             behind: BehindSummary::default(),
             raised: false,
             limit: WRITER_WAIT,
+            pacing: Pacing::Paced,
         })
     }
 
     /// Hands `job` over for the cutoff at which the log holds `records` records, and returns the
-    /// cutoff's number (counting from 1). With [`CHANNEL_CUTOFFS`] cutoffs waiting behind the one
-    /// being synced this waits for room, and is counted: nothing is dropped. `Err` when the writer
-    /// has stopped or the wait for room reached its limit.
+    /// cutoff's number (counting from 1). With [`CHANNEL_CUTOFFS`] cutoffs already waiting behind
+    /// the one being synced a paced run gives the writer up at once (the disk is ten seconds
+    /// behind: down, not slow); an unpaced run waits for room, counted, for no longer than the
+    /// limit. `Err` then, or when the writer has stopped.
     pub fn submit(&mut self, job: SyncJob, records: u64) -> Result<u64, String> {
+        if self.shared.abandoned.load(Ordering::Acquire) {
+            return Err(self.shared.failure().unwrap_or_default());
+        }
         let mut waited = false;
         if self.lag() > CHANNEL_CUTOFFS as u64 {
+            if self.pacing == Pacing::Paced {
+                return Err(self.stopped("ten cutoffs are waiting behind its sync"));
+            }
             waited = true;
             self.behind.full_waits = self.behind.full_waits.saturating_add(1);
             self.wait_for_room()?;
@@ -380,6 +422,40 @@ impl SyncWriter {
         self.hand(job, Work::Cutoff { records }, waited)?;
         self.requested = self.requested.saturating_add(1);
         Ok(self.requested)
+    }
+
+    /// Whether the writer was given up and its thread has not returned from the call it is on: a
+    /// thread the operating system has not given back (see `entry_chain_writer`).
+    pub fn hung(&self) -> bool {
+        self.shared.abandoned.load(Ordering::Acquire) && !self.exited()
+    }
+
+    /// How long a wait lasts and how long an item may run before the writer is given up.
+    pub fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// Whether the thread has ended.
+    pub fn exited(&self) -> bool {
+        self.shared.exited.load(Ordering::Acquire)
+    }
+
+    /// How long the item the thread is running has run, if it is running one.
+    pub fn item_running_for(&self) -> Option<Duration> {
+        self.shared.running_for()
+    }
+
+    /// Sets how the run is driven (see [`Pacing`]). Paced until set.
+    pub fn set_pacing(&mut self, pacing: Pacing) {
+        self.pacing = pacing;
+    }
+
+    /// The writer is given up now, without a wait: the queue is full or the disk is too far behind.
+    /// Counted, and the failure is the disk not answering.
+    fn stopped(&mut self, what: &str) -> String {
+        self.behind.full_waits = self.behind.full_waits.saturating_add(1);
+        self.shared
+            .abandon(format!("the disk did not answer: {what}"))
     }
 
     /// The wording of the failure a wait that reached its limit returns.
@@ -460,8 +536,9 @@ impl SyncWriter {
         }
     }
 
-    /// Sends one item. A full channel makes this wait for room, counted unless `waited` says this
-    /// hand-over is counted already, and for no longer than the limit.
+    /// Sends one item. A full queue gives a paced run's writer up at once, and counts it; an
+    /// unpaced run's hand-over waits for room, counted unless `waited` says this hand-over is
+    /// counted already, and for no longer than the limit.
     fn hand(&mut self, job: SyncJob, work: Work, waited: bool) -> Result<(), String> {
         if self.shared.abandoned.load(Ordering::Acquire) {
             return Err(self.shared.failure().unwrap_or_default());
@@ -480,6 +557,9 @@ impl SyncWriter {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Disconnected(_)) => return Err("the sync writer stopped".into()),
                 Err(TrySendError::Full(back)) => item = back,
+            }
+            if self.pacing == Pacing::Paced {
+                return Err(self.stopped("its queue is full"));
             }
             let by = match deadline {
                 Some(by) => by,
@@ -505,7 +585,7 @@ impl SyncWriter {
     /// Hands over the sync of the entry audit chain's file(s) for the records an input wrote, and
     /// returns its number among the audit syncs (counting from 1). It runs after every item handed
     /// over before it, so the input's own record is written first. It is not a cutoff: it does not
-    /// count toward the lag or the durable cutoffs. A full channel makes this wait for room.
+    /// count toward the lag or the durable cutoffs. A full channel gives the writer up at once.
     pub fn submit_audit(&mut self, job: SyncJob) -> Result<u64, String> {
         self.hand(job, Work::Audit, false)?;
         self.audit_requested = self.audit_requested.saturating_add(1);

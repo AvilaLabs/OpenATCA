@@ -36,6 +36,10 @@ mod display_report_tests;
 pub mod durable_sync;
 pub mod emergency_alerts;
 pub mod entry_audit;
+pub(crate) mod entry_chain_writer;
+pub mod entry_pending;
+#[cfg(test)]
+mod entry_pending_tests;
 pub mod entry_request;
 #[cfg(test)]
 mod entry_request_tests;
@@ -86,6 +90,7 @@ pub mod interference;
 pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;
+pub mod loop_wake;
 mod map;
 pub mod mci_session;
 #[cfg(test)]

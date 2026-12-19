@@ -746,6 +746,15 @@ impl FileLog {
         self.session.sync_beside_step();
     }
 
+    /// Sets how the run is driven: a log is paced until this says otherwise, and a paced log is
+    /// stopped at once when the disk is ten cutoffs behind or its queue is full. A run that goes
+    /// as fast as it can (a recording replayed, a measurement) calls this with
+    /// [`crate::durable_sync::Pacing::Unpaced`] before its first input, so that its wait for room
+    /// is back pressure and not a lost log. Called before the first input.
+    pub fn set_pacing(&mut self, pacing: crate::durable_sync::Pacing) {
+        self.session.set_pacing(pacing);
+    }
+
     /// The side state of the log's session.
     pub fn side_mut(&mut self) -> &mut InputSide {
         &mut self.session.side
@@ -766,6 +775,77 @@ impl FileLog {
     /// Whether the last `apply` left its digest to be taken at the next `settle`.
     pub fn last_deferred(&self) -> bool {
         self.last_deferred
+    }
+
+    /// Whether an input is due for the entries that wait for their records: their rows are
+    /// written, their effect is ready or their time is up. The caller then applies a step, which
+    /// settles them first and publishes the frame that shows what they came to (OA-REG-116).
+    pub fn entries_due(&mut self, runtime: &mut RegionalRuntime) -> bool {
+        self.session.entries_due(runtime)
+    }
+
+    /// The wake the writers ring when a row result is published or a cutoff has become durable
+    /// or failed, for a loop that waits on a descriptor of its own as well (see
+    /// [`SessionLog::wake`]).
+    pub fn wake(&self) -> Arc<crate::loop_wake::LoopWake> {
+        self.session.wake()
+    }
+
+    /// The nearest instant the entries need a look whatever the writers do; `None` when none waits.
+    pub fn entry_deadline(&self, runtime: &RegionalRuntime) -> Option<std::time::Instant> {
+        self.session.entry_deadline(runtime)
+    }
+
+    /// Waits for an input to be due for the entries, for at most `cap`: the writers' ring or the
+    /// nearest deadline of the entries ends the wait, never a sleep. Says whether one is due.
+    pub fn wait_for_entries(
+        &mut self,
+        runtime: &mut RegionalRuntime,
+        cap: std::time::Duration,
+    ) -> bool {
+        self.session.wait_for_entries(runtime, cap)
+    }
+
+    /// Applies, in order, every input the entries call for now (their records taken onto the chain,
+    /// the entries applied or refused) and writes the evidence of each, as an input of the session.
+    /// For a loop that has no input of its own to make when an entry is due. Says whether any entry
+    /// was applied or refused.
+    pub fn settle_due(&mut self, runtime: &mut RegionalRuntime) -> bool {
+        // The lines that wait come first, so the evidence stays in the order of the records.
+        self.settle(runtime);
+        let began = self.session.begin_input();
+        let mut record = self.session.log().records();
+        let resolved = self.session.settle_entries(runtime);
+        self.session.end_input(began);
+        for notice in self.session.take_notice_evidence() {
+            self.settle(runtime);
+            self.write_evidence(record, &notice);
+            record = record.saturating_add(1);
+        }
+        self.note_stop();
+        resolved
+    }
+
+    /// Waits for the entries that wait for their records to be applied or refused, and settles
+    /// each as it is due (see [`FileLog::settle_due`]); for the end of a run, so none is left
+    /// waiting. The wait is [`FileLog::wait_for_entries`] with the idle pass as its bound, and the
+    /// whole is bounded by [`ENTRY_DRAIN_LIMIT`]. Says whether none is left.
+    pub fn drain_entries(&mut self, runtime: &mut RegionalRuntime) -> bool {
+        let until = std::time::Instant::now() + ENTRY_DRAIN_LIMIT;
+        while self.entries_waiting(runtime) {
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            if self.wait_for_entries(runtime, ENTRY_DRAIN_LOOK) {
+                self.settle_due(runtime);
+            }
+        }
+        true
+    }
+
+    /// Whether any entry waits for its record or its effect.
+    pub fn entries_waiting(&self, runtime: &RegionalRuntime) -> bool {
+        self.session.entries_waiting(runtime)
     }
 
     /// From now on `settle` keeps the digests it takes for [`FileLog::take_settled`].
@@ -819,7 +899,7 @@ impl FileLog {
         let _ = regional_defer_digests(runtime, false);
         // A "log behind" record the cutoff was preceded by comes first, with its own line.
         let mut record = record;
-        if let Some(notice) = self.session.take_notice_evidence() {
+        for notice in self.session.take_notice_evidence() {
             self.settle(runtime);
             self.write_evidence(record, &notice);
             record = record.saturating_add(1);
@@ -1097,6 +1177,16 @@ pub enum RecordingStep {
     Wait,
 }
 
+/// How long [`FileLog::drain_entries`] waits for the entries at the end of a run: an entry is
+/// refused five seconds after its admission ([`crate::entry_pump`]) and a call on the chain is
+/// given up at five more, so thirty seconds is more than twice the longest an entry can wait, and
+/// the same bound the console puts on the recordings it waits for.
+pub const ENTRY_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most one wait of [`FileLog::drain_entries`] lasts when no deadline is nearer: a writer's
+/// ring ends it sooner, and this is the bound that is there if a ring is lost.
+const ENTRY_DRAIN_LOOK: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// The next step for a command shown as recording for `age`, given where its audit sync stands
 /// (see [`SessionLog::audit_ticket_state`]) and whether the late row has been shown.
 pub fn recording_step(
@@ -1312,6 +1402,10 @@ mod rolling_tests;
 #[cfg(test)]
 #[path = "input_log_file_step_io_tests.rs"]
 mod step_io_tests;
+
+#[cfg(test)]
+#[path = "entry_live_tests.rs"]
+mod entry_live_tests;
 
 #[cfg(test)]
 #[path = "input_log_file_wait_tests.rs"]

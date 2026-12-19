@@ -845,3 +845,115 @@ fn the_scope_frame_digest_is_the_pixel_hash_after_the_whole_cutoff_with_flights_
         );
     }
 }
+
+/// A live session that defers the record of each controller entry: the entry waits at its step
+/// and is committed by the input after it. Returns the evidence and the log bytes, and leaves the
+/// chain in `dir`.
+fn deferred_live_session(dir: &std::path::Path) -> (Vec<Evidence>, Vec<u8>) {
+    let mut session = LoggedSession::new(runtime(), Vec::new(), 10_000, 64 << 20).unwrap();
+    *session.side_mut() = InputSide::in_dir(dir);
+    let mut out = Vec::new();
+    let mut run = |session: &mut LoggedSession<Vec<u8>>, input: LogInput| {
+        let applied = session.apply(&input).expect("log accepts the input");
+        out.push(applied.evidence.clone());
+        applied
+    };
+    run(
+        &mut session,
+        LogInput::SetAudit {
+            registry: ENTRY_REGISTRY.to_vec(),
+        },
+    );
+    run(&mut session, LogInput::DeferEntries);
+    run(&mut session, start());
+    let frame = run(&mut session, confirm()).frame.expect("confirmed frame");
+    let view = *frame
+        .controller_views
+        .iter()
+        .find(|view| view.address == 0xabc101)
+        .unwrap();
+    run(
+        &mut session,
+        LogInput::Select {
+            address: 0xabc101,
+            generation: view.generation,
+            identity: Some(view.identity),
+        },
+    );
+    let waiting = run(
+        &mut session,
+        batch(
+            3 * SECOND,
+            vec![
+                pos(3 * SECOND, 5, 0xabc101, -869976000),
+                command(3 * SECOND, 10, view.generation, frame.sequence, 1),
+            ],
+        ),
+    )
+    .frame
+    .expect("entry frame");
+    let dispatch = waiting.controller_dispatches.last().expect("a dispatch");
+    assert_eq!(dispatch.pending_ticket, Some(1));
+    assert_eq!(dispatch.result, "RECORDING, NOT YET ACCEPTED");
+    let flushed = run(
+        &mut session,
+        LogInput::ChainFlush {
+            records: 1,
+            lost: 0,
+        },
+    );
+    assert!(
+        matches!(&flushed.evidence, Evidence::Done(text) if text.contains("chain flushed 1")),
+        "{:?}",
+        flushed.evidence
+    );
+    let committed = run(&mut session, LogInput::EntryApply { ticket: 1 });
+    assert!(
+        matches!(&committed.evidence, Evidence::Done(text) if text.contains("ACCEPTED")),
+        "{:?}",
+        committed.evidence
+    );
+    // A second entry from another actor, refused by the flight data, waits and is refused in turn.
+    let second = run(
+        &mut session,
+        batch(
+            4 * SECOND,
+            vec![
+                pos(4 * SECOND, 6, 0xabc101, -869964000),
+                command(4 * SECOND, 11, view.generation, waiting.sequence, 2),
+            ],
+        ),
+    )
+    .frame
+    .expect("second entry frame");
+    // Refused by the flight data, its refusal is a record of the engine's own: queued and flushed.
+    assert_eq!(
+        second.controller_dispatches.last().unwrap().pending_ticket,
+        None
+    );
+    run(
+        &mut session,
+        LogInput::ChainFlush {
+            records: 1,
+            lost: 0,
+        },
+    );
+    (out, session.into_log().into_inner())
+}
+
+// REQ: OA-REG-116
+#[test]
+fn a_deferred_entry_replays_from_its_log_to_the_same_evidence_and_chain() {
+    let live_dir = audit_dir("deferred-live");
+    let (live, bytes) = deferred_live_session(&live_dir);
+    let replay_dir = audit_dir("deferred-replay");
+    let mut side = InputSide::in_dir(&replay_dir);
+    let replayed = replay_log_with(&mut runtime(), &mut side, &bytes).expect("replay");
+    assert_eq!(replayed, live, "the evidence of every record");
+    let chain = |dir: &std::path::Path| std::fs::read(dir.join("entry.audit")).unwrap();
+    let live_chain = chain(&live_dir);
+    assert!(!live_chain.is_empty());
+    assert_eq!(chain(&replay_dir), live_chain, "the chain, byte for byte");
+    let _ = std::fs::remove_dir_all(live_dir);
+    let _ = std::fs::remove_dir_all(replay_dir);
+}

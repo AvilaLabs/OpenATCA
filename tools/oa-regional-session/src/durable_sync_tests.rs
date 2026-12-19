@@ -6,7 +6,7 @@
 )]
 
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -119,12 +119,47 @@ fn log_behind_is_raised_past_two_cutoffs_and_cleared_when_it_has_caught_up() {
 }
 
 // Derivation: the writer holds one cutoff and the channel holds CHANNEL_CUTOFFS more, so cutoff
-// CHANNEL_CUTOFFS + 2 finds no room and waits. It does not return while the gate is closed, is
-// counted once, and is handed over (not dropped) when the gate opens: all of them reach disk.
+// CHANNEL_CUTOFFS + 2 finds the disk ten cutoffs behind. The step does not wait for room: the
+// writer is given up at once, the failure says the disk did not answer, it is counted once, and
+// what the writer held when the gate opens changes nothing.
 // REQ: OA-REG-078
 #[test]
-fn a_full_channel_makes_the_step_wait_and_counts_it_and_drops_nothing() {
+fn a_full_channel_gives_the_writer_up_at_once_and_counts_it() {
     let mut writer = SyncWriter::start().unwrap();
+    let (job, open, started) = gated();
+    writer.submit(job, 1).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    let total = CHANNEL_CUTOFFS as u64 + 2;
+    for records in 2..total {
+        writer.submit(done(), records).unwrap();
+    }
+    let began = std::time::Instant::now();
+    let refused = writer.submit(done(), total).unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(refused.contains("did not answer"), "{refused}");
+    assert!(writer.abandoned());
+    // Nothing waits on it after, and what it finishes when released moves no counter.
+    assert!(writer.submit(done(), total + 1).is_err());
+    open.send(()).unwrap();
+    let drained = writer.finish();
+    assert!(drained.abandoned);
+    assert_eq!(drained.behind.full_waits, 1);
+}
+
+// Derivation: the writer holds one cutoff and the channel holds CHANNEL_CUTOFFS more, so cutoff
+// CHANNEL_CUTOFFS + 2 finds no room and waits. It does not return while the gate is closed, is
+// counted once, and is handed over (not dropped) when the gate opens: all of them reach disk.
+// An unpaced run (a recording replayed as fast as it goes) waits, as the step did before the paced
+// stop: the wait is its back pressure.
+// REQ: OA-REG-078
+#[test]
+fn an_unpaced_full_channel_makes_the_step_wait_and_counts_it_and_drops_nothing() {
+    let mut writer = SyncWriter::start().unwrap();
+    writer.set_pacing(Pacing::Unpaced);
     let (job, open, started) = gated();
     writer.submit(job, 1).unwrap();
     started.recv_timeout(WAIT).unwrap();
@@ -228,11 +263,46 @@ fn a_record_that_cannot_be_written_ends_the_log_and_the_evidence_goes_on() {
 }
 
 // Derivation: with the writer held on its first item, the channel takes QUEUE_ITEMS lines and the
+// next finds no room: the writer is given up at once and it is counted once.
+// REQ: OA-REG-097
+#[test]
+fn a_channel_full_of_lines_gives_the_writer_up_at_once_and_counts_it() {
+    let mut writer = SyncWriter::start().unwrap();
+    let (job, open, started) = gated();
+    writer.submit_line(job).unwrap();
+    started.recv_timeout(WAIT).unwrap();
+    let ran = Arc::new(AtomicU64::new(0));
+    let line = |ran: &Arc<AtomicU64>| -> SyncJob {
+        let ran = Arc::clone(ran);
+        Box::new(move || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    for _ in 0..QUEUE_ITEMS {
+        writer.submit_line(line(&ran)).unwrap();
+    }
+    let began = std::time::Instant::now();
+    let refused = writer.submit_line(line(&ran)).unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(refused.contains("did not answer"), "{refused}");
+    open.send(()).unwrap();
+    let drained = writer.finish();
+    assert!(drained.abandoned);
+    assert_eq!(drained.behind.full_waits, 1);
+}
+
+// Derivation: with the writer held on its first item, the channel takes QUEUE_ITEMS lines and the
 // next finds no room: it waits, is counted once, and runs with the others once the gate opens.
 // REQ: OA-REG-097
 #[test]
-fn a_channel_full_of_lines_makes_the_step_wait_and_counts_it() {
+fn an_unpaced_channel_full_of_lines_makes_the_step_wait_and_counts_it() {
     let mut writer = SyncWriter::start().unwrap();
+    writer.set_pacing(Pacing::Unpaced);
     let (job, open, started) = gated();
     writer.submit_line(job).unwrap();
     started.recv_timeout(WAIT).unwrap();
@@ -319,4 +389,22 @@ fn the_close_does_not_join_a_hung_writer_for_ever() {
         .failure
         .is_some_and(|reason| reason.contains("did not answer")));
     drop(open);
+}
+
+// Derivation: the writer is given a wake; a cutoff made durable rings it, and so does a sync that
+// fails, each within the wait's own limit (ten seconds), where a wake that no one rings would
+// leave the wait its whole time.
+// REQ: OA-REG-116
+#[test]
+fn a_cutoff_made_durable_and_a_sync_that_fails_each_ring_the_wake() {
+    let wake = Arc::new(LoopWake::new());
+    let mut writer = SyncWriter::start_with(Arc::clone(&wake)).unwrap();
+    writer.submit(done(), 4).unwrap();
+    assert!(wake.wait(WAIT), "the durable cutoff rang");
+    assert_eq!(writer.durable(), (1, 4));
+    let failing: SyncJob = Box::new(|| Err(io::Error::other("the disk said no")));
+    writer.submit(failing, 9).unwrap();
+    assert!(wake.wait(WAIT), "the failed sync rang");
+    assert!(writer.failure().is_some());
+    writer.finish();
 }

@@ -589,6 +589,9 @@ pub struct RegionalRuntime {
     entry_audit: Option<crate::alert_control::AlertControlAudit>,
     /// Clock readings the next cutoff's entry records carry; set by the outer edge, never read here.
     entry_stamp: crate::entry_audit::Stamp,
+    /// The entries admitted and waiting for their records on `entry_audit`; `None` when the run
+    /// does not defer them, and an entry is then recorded and applied in the step (OA-REG-116).
+    pending_entries: Option<commands::PendingEntries>,
     /// The table of holds; present only when the run gave both limits (OA-FLT-061).
     holds: Option<Box<crate::holds::HoldSession>>,
     /// The sectors and which position holds each; present only when the run gave a sector config
@@ -971,6 +974,7 @@ impl RegionalRuntime {
                 }
             }),
             entry_stamp: self.entry_stamp,
+            pending_entries: self.pending_entries.clone(),
             holds: self.holds.clone(),
             sectors: self.sectors.clone(),
             signin: self.signin.clone(),
@@ -4640,6 +4644,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         interaction: oa_display::interaction::interaction_new(),
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
+        pending_entries: None,
         holds: None,
         sectors: None,
         signin: None,
@@ -4862,6 +4867,7 @@ fn execute(
     commands::expire_pointouts(
         &mut runtime.flights,
         runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
         batch.receipt_ns,
         runtime.entry_stamp,
     );
@@ -4980,6 +4986,7 @@ fn execute(
                     &mut runtime.flights,
                     &mut runtime.interaction,
                     runtime.entry_audit.as_mut(),
+                    runtime.pending_entries.as_mut(),
                     commands::ControllerFrame {
                         views: &runtime.views,
                         observed: &runtime.observed,
@@ -5202,6 +5209,7 @@ fn execute(
     let stale = commands::end_stale_pointouts(
         &mut runtime.flights,
         runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
         batch.receipt_ns,
         runtime.entry_stamp,
     );
@@ -6490,6 +6498,150 @@ pub fn regional_set_entry_audit(
     audit: crate::alert_control::AlertControlAudit,
 ) {
     runtime.entry_audit = Some(audit);
+}
+
+/// From now on every record of the entry chain goes through the outbox (OA-REG-116): a controller
+/// entry is admitted when its record is queued, is recorded when the row is flushed
+/// ([`regional_flush_chain`]) and takes effect at its own input ([`regional_apply_entry`]), or is
+/// refused ([`regional_refuse_entry`]). The chain accepts no inline append from here on. `Err`
+/// when the run has no entry chain. A run that does not call this records and applies each entry
+/// in its step, as it always did.
+pub fn regional_defer_entries(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    let Some(audit) = runtime.entry_audit.as_ref() else {
+        return Err("no entry audit chain to defer".into());
+    };
+    if runtime.pending_entries.is_none() {
+        if !crate::entry_audit::defer_chain(&audit.audit_log) {
+            return Err("the entry chain cannot be deferred; REPORT TO TECHNICIAN".into());
+        }
+        runtime.pending_entries = Some(commands::PendingEntries::new());
+    }
+    Ok(())
+}
+
+/// The entries waiting and the records queued, if the run defers them.
+/// Tests: the table, to change it under a frame's evidence.
+#[cfg(test)]
+pub(crate) fn regional_pending_entries_mut(
+    runtime: &mut RegionalRuntime,
+) -> Option<&mut commands::PendingEntries> {
+    runtime.pending_entries.as_mut()
+}
+
+pub fn regional_pending_entries(runtime: &RegionalRuntime) -> Option<&commands::PendingEntries> {
+    runtime.pending_entries.as_ref()
+}
+
+/// The audit file of the entry chain and its registry-free position, for the writer.
+pub fn regional_entry_chain(
+    runtime: &RegionalRuntime,
+) -> Option<(std::path::PathBuf, oa_audit_core::Checkpoint)> {
+    runtime
+        .entry_audit
+        .as_ref()
+        .map(|audit| (audit.audit_log.clone(), audit.checkpoint))
+}
+
+/// The receipts the writer gave for the rows the next [`regional_flush_chain`] takes.
+pub fn regional_note_receipts(
+    runtime: &mut RegionalRuntime,
+    receipts: Vec<Option<oa_audit_core::Checkpoint>>,
+) {
+    if let Some(pending) = runtime.pending_entries.as_mut() {
+        pending.note_receipts(receipts);
+    }
+}
+
+/// The first `records` rows of the outbox are on the chain (or lost, by the bits of `lost`): the
+/// chain position moves to them, each entry whose record is among them is recorded, and one whose
+/// record was lost is refused. Returns what each came to.
+pub fn regional_flush_chain(
+    runtime: &mut RegionalRuntime,
+    records: usize,
+    lost: u64,
+) -> Result<Vec<commands::Dispatch>, String> {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return Err("the run does not defer entries".into());
+    };
+    if records > pending.outbox_len() {
+        return Err(format!(
+            "flush of {records} records, the outbox holds {}",
+            pending.outbox_len()
+        ));
+    }
+    Ok(commands::flush_records(
+        &mut runtime.interaction,
+        audit,
+        pending,
+        records,
+        lost,
+    ))
+}
+
+/// Lets the oldest waiting entry, which must be the one numbered `ticket` and recorded, take
+/// effect. `Err` when it is not, or the controller bridge failed.
+pub fn regional_apply_entry(
+    runtime: &mut RegionalRuntime,
+    ticket: u64,
+) -> Result<commands::Dispatch, String> {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return Err("the run does not defer entries".into());
+    };
+    let recorded = pending.oldest().is_some_and(|entry| {
+        entry.ticket == ticket && matches!(entry.state, commands::EntryState::Recorded { .. })
+    });
+    if !recorded {
+        return Err(format!("entry {ticket} is not the oldest, recorded"));
+    }
+    let Some(entry) = pending.remove_entry(ticket) else {
+        return Err(format!("entry {ticket} is not waiting"));
+    };
+    let dispatch = commands::apply_entry(
+        &mut runtime.flights,
+        &mut runtime.interaction,
+        audit,
+        pending,
+        entry,
+    );
+    if dispatch.terminal_failure {
+        return Err(format!(
+            "controller bridge invariant failure: {}",
+            dispatch.refusal
+        ));
+    }
+    Ok(dispatch)
+}
+
+/// Refuses the waiting entry numbered `ticket` with `reason`: its refusal is queued and nothing
+/// changes. A record of the entry that is on the chain or written later stays there as requested,
+/// with the refusal after it.
+pub fn regional_refuse_entry(
+    runtime: &mut RegionalRuntime,
+    ticket: u64,
+    reason: &str,
+) -> Result<commands::Dispatch, String> {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return Err("the run does not defer entries".into());
+    };
+    let Some(entry) = pending.remove_entry(ticket) else {
+        return Err(format!("entry {ticket} is not waiting"));
+    };
+    Ok(commands::refuse_entry(
+        &mut runtime.interaction,
+        audit,
+        pending,
+        entry,
+        reason,
+    ))
 }
 
 /// The point-outs open between positions at the end of the last cutoff (OA-FLT-068).

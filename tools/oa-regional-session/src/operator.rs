@@ -23,6 +23,7 @@ use oa_display_interface::EntryRequest;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Bytes reserved for the report of a frame: its fixed part and the items of a frame that holds
@@ -1554,21 +1555,70 @@ impl SessionRunner {
         })
     }
 
+    /// What the loop does on each pass for commands whose records are on their way: shows the
+    /// recordings whose records have landed, and applies what the entries wait for when an input
+    /// is due for them (their records taken onto the chain, each entry applied or refused). With
+    /// no entry waiting, which is every session that does not defer entries, this is the first.
+    fn service(&mut self) -> Result<(), String> {
+        self.poll_recordings()?;
+        if let Some(log) = self.log.as_mut() {
+            if log.entries_waiting(&self.runtime) && log.entries_due(&mut self.runtime) {
+                log.settle_due(&mut self.runtime);
+            }
+        }
+        Ok(())
+    }
+
+    /// The wake the writers ring, when the session has a log.
+    fn wake(&self) -> Option<Arc<crate::loop_wake::LoopWake>> {
+        self.log.as_ref().map(FileLog::wake)
+    }
+
+    /// How long the loop's next poll may wait: `base_ms`, or less when an entry's deadline comes
+    /// first. A writer's ring ends the wait earlier still; this is the bound when none comes.
+    fn wait_ms(&self, base_ms: u32) -> u32 {
+        let Some(at) = self
+            .log
+            .as_ref()
+            .and_then(|log| log.entry_deadline(&self.runtime))
+        else {
+            return base_ms;
+        };
+        let left = at.saturating_duration_since(Instant::now());
+        // Rounded up, so the poll does not return just before the deadline.
+        let ms = u32::try_from(left.as_millis().saturating_add(1)).unwrap_or(u32::MAX);
+        base_ms.min(ms)
+    }
+
     /// Waits for every command still shown as recording to be on disk and shows its result, so
-    /// the session does not end with a row that reads as not accepted for a record that is.
+    /// the session does not end with a row that reads as not accepted for a record that is. The
+    /// wait is on the writers' ring, with the idle pass as its bound.
     fn drain_recordings(&mut self) {
         let until = Instant::now() + std::time::Duration::from_secs(30);
+        let wake = self.wake();
         while !self.recording.is_empty() && Instant::now() < until {
-            if self.poll_recordings().is_err() {
+            // What was rung is taken before the state is read, so a ring after it is kept.
+            if let Some(wake) = wake.as_ref() {
+                wake.take();
+            }
+            if self.poll_recordings().is_err() || self.recording.is_empty() {
                 break;
             }
-            if !self.recording.is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            match wake.as_ref() {
+                Some(wake) => {
+                    wake.wait(std::time::Duration::from_millis(u64::from(
+                        IDLE_PASS_WAIT_MS,
+                    )));
+                }
+                None => break,
             }
         }
     }
 
     fn finish_log(&mut self) -> Result<(), String> {
+        if let Some(log) = self.log.as_mut() {
+            log.drain_entries(&mut self.runtime);
+        }
         self.drain_recordings();
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
@@ -4000,7 +4050,12 @@ fn init_runner_with_holds(
     loaded.enable(&mut runtime)?;
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
-        .map(|path| FileLog::create(path, model_sha))
+        .map(|path| {
+            let mut log = FileLog::create(path, model_sha)?;
+            // The operated session replays recorded cutoffs as fast as it is driven.
+            log.set_pacing(crate::durable_sync::Pacing::Unpaced);
+            Ok::<_, String>(log)
+        })
         .transpose()?;
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
     let mut runner = SessionRunner {
@@ -4938,8 +4993,26 @@ pub fn run_device_session_with_files(
                     runner.notice_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
                     continue;
                 }
-                let read_wait_ms = key_read_wait_ms(records_since_present);
-                let input_poll = evdev.read_record(read_wait_ms);
+                runner.service()?;
+                let read_wait_ms = runner.wait_ms(key_read_wait_ms(records_since_present));
+                // The writers' ring ends the wait as an input would: a record that landed is shown
+                // at once, not at the next idle pass.
+                let wake = runner.wake();
+                let mut input_poll = match wake.as_ref().and_then(|wake| wake.raw_fd()) {
+                    Some(fd) => evdev.read_record_or_wake(read_wait_ms, fd),
+                    None => evdev.read_record(read_wait_ms),
+                };
+                // A wake is a pass like a timeout that waited less: what was rung is taken before
+                // the state is read, the rows are shown, and the picture is presented below. It is
+                // not charged, as a record pass is not.
+                let woken = matches!(input_poll, Err(oa_display_present::InputDeviceError::Woken));
+                if woken {
+                    if let Some(wake) = wake.as_ref() {
+                        wake.take();
+                    }
+                    runner.service()?;
+                    input_poll = Err(oa_display_present::InputDeviceError::Timeout);
+                }
                 display
                     .service_vt(0)
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
@@ -4952,7 +5025,7 @@ pub fn run_device_session_with_files(
                     continue;
                 }
                 let timed_out = matches!(&input_poll, Err(error) if is_idle_input_timeout(error));
-                if poll_is_charged(timed_out, read_wait_ms) {
+                if poll_is_charged(timed_out && !woken, read_wait_ms) {
                     native_polls.charge(start.elapsed().as_millis() as u64);
                 }
                 if input_poll.is_ok() {
@@ -5516,6 +5589,10 @@ mod defer_tests;
 #[cfg(test)]
 #[path = "operator_entry_tests.rs"]
 mod entry_request_runner_tests;
+
+#[cfg(test)]
+#[path = "operator_loop_tests.rs"]
+mod loop_tests;
 
 #[cfg(test)]
 mod entry_console_tests {

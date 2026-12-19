@@ -25,39 +25,279 @@ pub fn local_unit_registry() -> Result<PrincipalRegistry, String> {
         .map_err(|error| format!("local unit registry: {error:?}"))
 }
 
-/// Appends one record to the chain at `path`. Every audit append in this crate goes through here.
-/// In a test run it also holds the read side of the spawn gate, so a test that starts a child
-/// process (see `probe_cycle::test_support`) never starts it while another test holds the log
-/// open: a child made by `fork` carries a copy of every open descriptor until it execs, and the
-/// copy keeps the log's lock held, so the next append would meet "audit log is locked".
+/// What an inline append is refused with while the chain is deferred (see [`defer_chain`]).
+pub(crate) const INLINE_WHILE_DEFERRED: &str =
+    "an inline append on a deferred entry chain; REPORT TO TECHNICIAN";
+
+/// The chains whose records go only through the outbox (OA-REG-116), by key. An append made inline
+/// to one of them is an error, so the one path cannot be bypassed.
+static DEFERRED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Paths that may be deferred at once, as many as the gap table holds.
+const MAX_DEFERRED: usize = 64;
+
+/// From now on the chain at `path` takes records only through [`append_queued`]. `false` when the
+/// path has no key or the table is full.
+pub(crate) fn defer_chain(path: &std::path::Path) -> bool {
+    let Some(key) = cached_key(path) else {
+        return false;
+    };
+    let mut deferred = DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if deferred.contains(&key) {
+        return true;
+    }
+    if deferred.len() >= MAX_DEFERRED {
+        return false;
+    }
+    deferred.push(key);
+    true
+}
+
+/// Whether the chain at `path` is deferred.
+pub(crate) fn is_deferred(path: &std::path::Path) -> bool {
+    let Some(key) = cached_key(path) else {
+        return false;
+    };
+    DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&key)
+}
+
+/// Appends one record to the chain at `path`. Every inline audit append in this crate goes through
+/// here; a deferred chain refuses it ([`INLINE_WHILE_DEFERRED`]). In a test run it also holds the
+/// read side of the spawn gate (see [`append_queued`]).
 pub(crate) fn append_receipt(
     path: &std::path::Path,
     expected: oa_audit_core::Checkpoint,
     event: Event,
 ) -> Result<(oa_audit_core::Checkpoint, oa_audit_core::AuditReceipt), oa_audit_log::shell::LogError>
 {
-    #[cfg(test)]
-    let _no_spawn = crate::probe_cycle::test_support::SPAWN_GATE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(key) = cached_key(path) else {
-        UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Err(io::Error::other(KEY_REFUSED).into());
+    if is_deferred(path) {
+        return Err(io::Error::other(INLINE_WHILE_DEFERRED).into());
+    }
+    append_queued(path, expected, event)
+}
+
+/// The inline append, for a caller outside the crate and for the test that no one bypasses the
+/// outbox: `Err` with [`INLINE_WHILE_DEFERRED`] while the chain is deferred.
+pub fn append_inline_for_test(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    event: Event,
+) -> Result<oa_audit_core::Checkpoint, String> {
+    append_receipt(path, expected, event)
+        .map(|(checkpoint, _)| checkpoint)
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// The checkpoint after the record the chain at `path` holds next after `expected`, when that
+/// record is `event`: found by its sequence and its place in the hash chain (the walk verifies
+/// that it follows `expected`'s tail), and then by its content, so two equal entries are two
+/// entries. `None` when the chain holds nothing after `expected`, a torn record, another record,
+/// or when the length this session left the chain at is not known.
+pub(crate) fn landed_next(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    event: &Event,
+) -> Option<oa_audit_core::Checkpoint> {
+    let key = cached_key(path)?;
+    let length = GAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .and_then(|slot| slot.gap.length());
+    let (mut file, _) = oa_sealed::open_regular(path).ok()?;
+    let start = if expected.count == 0 {
+        oa_audit_log::shell::Verified::genesis()
+    } else {
+        oa_audit_log::shell::Verified {
+            checkpoint: expected,
+            bytes: length?,
+        }
     };
+    let mut found = None;
+    let reached = oa_audit_log::shell::verify_from(
+        &mut file,
+        start,
+        oa_audit_core::Checkpoint {
+            count: expected.count.saturating_add(1),
+            tail: [0; 32],
+        },
+        Some(1),
+        &mut |record| found = Some(record),
+    )
+    .ok()?;
+    let record = found?;
+    (record.sequence == expected.count.saturating_add(1)
+        && record.previous == expected.tail
+        && record.event == *event)
+        .then_some(reached.checkpoint)
+}
+
+/// Counts `count` entries, from `first_ns` to `last_ns`, that the outbox had no room for, in the
+/// gap of the chain at `path`: the next record appended is preceded by the marker. `false` when
+/// the path has no slot to count them in.
+pub(crate) fn note_lost(path: &std::path::Path, count: u64, first_ns: u64, last_ns: u64) -> bool {
+    let Some(key) = cached_key(path) else {
+        UNCOUNTED_LOSSES.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+        return false;
+    };
+    // A path another call is writing keeps its slot until that call puts it back: the losses are
+    // counted in the process's total and the caller is told.
+    let busy = BUSY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(held, _)| *held == key);
     let mut gaps = GAPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let identity = file_identity(path);
-    let new_file = expected.count == 0 && file_is_new(path);
-    let Some(slot) = gap_slot(&mut gaps, key, identity, new_file, MAX_GAP_PATHS) else {
-        UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Err(io::Error::other(GAP_TABLE_FULL).into());
+    let slot = gap_slot(&mut gaps, key, identity, false, MAX_GAP_PATHS).filter(|_| !busy);
+    let Some(slot) = slot else {
+        UNCOUNTED_LOSSES.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+        return false;
     };
+    slot.gap.account_lost(count, first_ns, last_ns);
+    slot.lost_total = slot.lost_total.saturating_add(count);
+    true
+}
+
+/// Appends one record of the outbox to the chain at `path`: the replay's append at the log
+/// position where the live writer's receipt was applied, and any other append that is not a row
+/// of the live outbox (a live row goes through [`append_row`]). In a test run it also holds the
+/// read side of the spawn gate, so a test that starts a child process (see
+/// `probe_cycle::test_support`) never starts it while another test holds the log open: a child
+/// made by `fork` carries a copy of every open descriptor until it execs, and the copy keeps the
+/// log's lock held, so the next append would meet "audit log is locked".
+pub(crate) fn append_queued(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    event: Event,
+) -> Result<(oa_audit_core::Checkpoint, oa_audit_core::AuditReceipt), oa_audit_log::shell::LogError>
+{
+    let Some(key) = cached_key(path) else {
+        UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Err(io::Error::other(KEY_REFUSED).into());
+    };
+    let new_file = expected.count == 0 && file_is_new(path);
+    let mut mine = match take_slot(&key, file_identity(path), new_file) {
+        Ok(slot) => slot,
+        Err(refused) => {
+            UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Err(io::Error::other(refused.text()).into());
+        }
+    };
+    let result = append_in_slot(path, &mut mine, expected, event);
+    put_slot(key, mine);
+    result
+}
+
+/// What a row of the live outbox needs to know once it holds its path, and how it is told what
+/// became of it: see [`append_row`].
+pub(crate) struct RowTurn<'a> {
+    /// Called with the path held: `None` when the row is not to be written (its thread was given up,
+    /// or it has a result already); otherwise the chain position it follows and the entries the
+    /// outbox lost ahead of it, if this is the first time they are counted.
+    pub claim: &'a mut dyn FnMut() -> Option<RowClaim>,
+    /// Called with the path still held: `Some` with the position after the record when the record is
+    /// on the chain and synced, `None` when it is not (the append was rolled back, or the chain is
+    /// stopped).
+    pub publish: &'a mut dyn FnMut(Option<oa_audit_core::Checkpoint>),
+}
+
+/// What [`RowTurn::claim`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowClaim {
+    pub expected: oa_audit_core::Checkpoint,
+    /// Entries lost ahead of the row: how many, and the times of the first and last.
+    pub lost: Option<(u64, u64, u64)>,
+}
+
+/// What a turn on a row came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowOutcome {
+    /// The row was written and its result published, or was not to be written and nothing changed.
+    Done,
+    /// Another call has held the path for [`BUSY_WAIT`]: the row has no result and is tried again.
+    Busy,
+}
+
+/// One row, one critical section. Takes the path's slot, and only then asks `turn.claim`, appends,
+/// calls `turn.publish`, and frees the slot. Every writer of a row of the live outbox (the input
+/// log's writer thread and a fresh one) goes through here, so a row of this process is either
+/// published or its call still holds the path: a record is never on the chain with no result for
+/// it, and no second call can read the chain's position between a write and its publication. A
+/// path held by a call that does not return keeps every other writer out for as long as the call
+/// does, as the file's own lock does; they wait [`BUSY_WAIT`] and are told [`RowOutcome::Busy`].
+pub(crate) fn append_row(
+    path: &std::path::Path,
+    event: Event,
+    turn: &mut RowTurn<'_>,
+) -> RowOutcome {
+    let Some(key) = cached_key(path) else {
+        // No path to hold: no other call can write it either.
+        if let Some(claim) = (turn.claim)() {
+            let _ = claim;
+            UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (turn.publish)(None);
+        }
+        return RowOutcome::Done;
+    };
+    let new_file = file_is_new(path);
+    let mut mine = match take_slot(&key, file_identity(path), new_file) {
+        Ok(slot) => slot,
+        Err(SlotRefused::Busy) => return RowOutcome::Busy,
+        Err(SlotRefused::Full) => {
+            if (turn.claim)().is_some() {
+                UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                (turn.publish)(None);
+            }
+            return RowOutcome::Done;
+        }
+    };
+    #[cfg(test)]
+    row_hook(path, "before-claim");
+    if let Some(claim) = (turn.claim)() {
+        if let Some((lost, first_ns, last_ns)) = claim.lost {
+            mine.gap.account_lost(lost, first_ns, last_ns);
+            mine.lost_total = mine.lost_total.saturating_add(lost);
+        }
+        #[cfg(test)]
+        row_hook(path, "held");
+        let result = append_in_slot(path, &mut mine, claim.expected, event);
+        (turn.publish)(result.ok().map(|(checkpoint, _)| checkpoint));
+        #[cfg(test)]
+        row_hook(path, "published");
+    }
+    put_slot(key, mine);
+    RowOutcome::Done
+}
+
+/// The append, with the slot of its path held by the caller.
+fn append_in_slot(
+    path: &std::path::Path,
+    slot: &mut GapSlot,
+    expected: oa_audit_core::Checkpoint,
+    event: Event,
+) -> Result<(oa_audit_core::Checkpoint, oa_audit_core::AuditReceipt), oa_audit_log::shell::LogError>
+{
     // A deliberately caused I/O failure (a full disk, a removed directory) can only inflate these
     // counts: a gap states what was lost, and nothing a caller can do makes the log say less.
     let before = slot.gap.lost();
     let appending = std::time::Instant::now();
+    // The path is held (busy) across a call that does not return, as the file's own lock is; the
+    // spawn gate of the tests is not, or a test that starts a process would wait for it for ever.
     crate::step_io::stall_point(path, "audit-write");
+    #[cfg(test)]
+    let _no_spawn = (!is_ungated(path)).then(|| {
+        crate::probe_cycle::test_support::SPAWN_GATE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
     crate::wait_split::note_audit(crate::wait_split::since_ns(appending));
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.
@@ -83,6 +323,219 @@ pub(crate) fn append_receipt(
         }
     }
     result
+}
+
+/// The paths whose chain a call is writing now, and since when. The global table of gaps is never
+/// held across a file call: a writer takes a copy of its path's slot and puts it back when the call
+/// returns, so a call that hangs holds that path only, and no step that reads the table waits
+/// behind it. A second writer on a path that is busy waits [`BUSY_WAIT`] for it, as two threads
+/// appending to a healthy chain wait for each other, and is refused after that, as one that meets
+/// the file's lock is.
+static BUSY: std::sync::Mutex<Vec<(std::path::PathBuf, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Woken when a path leaves [`BUSY`].
+static BUSY_FREE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// How long a write waits for another write to the same chain: a healthy append, with its sync,
+/// takes a few milliseconds and a loaded machine some tens; half a second is far past both and
+/// short of anything a person waits for. A call that is still running after it is hung.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What an append is refused with when another call is writing the same chain.
+const CHAIN_BUSY: &str = "audit log is busy; REPORT TO TECHNICIAN";
+
+/// Why a path's slot was not given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotRefused {
+    /// Another call has held the path for [`BUSY_WAIT`].
+    Busy,
+    /// The gap bookkeeping has no room for another path.
+    Full,
+}
+
+impl SlotRefused {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Busy => CHAIN_BUSY,
+            Self::Full => GAP_TABLE_FULL,
+        }
+    }
+}
+
+/// How long the call that holds the chain at `path` has held it, when one does: a call past the
+/// time a disk may take is one it has not answered.
+pub(crate) fn busy_for(path: &std::path::Path) -> Option<std::time::Duration> {
+    let key = cached_key(path)?;
+    BUSY.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(held, _)| *held == key)
+        .map(|(_, since)| since.elapsed())
+}
+
+/// Takes the slot of `key` for a write: a copy, with the path marked busy.
+fn take_slot(
+    key: &std::path::Path,
+    identity: Option<(u64, u64)>,
+    new_file: bool,
+) -> Result<GapSlot, SlotRefused> {
+    let by = std::time::Instant::now() + BUSY_WAIT;
+    let mut busy = BUSY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(test)]
+    let mut waiting = false;
+    while busy.iter().any(|(path, _)| path == key) {
+        let left = by.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            #[cfg(test)]
+            note_waiter(key, false, waiting);
+            return Err(SlotRefused::Busy);
+        }
+        #[cfg(test)]
+        {
+            note_waiter(key, true, waiting);
+            waiting = true;
+        }
+        busy = BUSY_FREE
+            .wait_timeout(busy, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+    #[cfg(test)]
+    note_waiter(key, false, waiting);
+    let mut gaps = GAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = gap_slot(
+        &mut gaps,
+        key.to_path_buf(),
+        identity,
+        new_file,
+        MAX_GAP_PATHS,
+    )
+    .map(|slot| *slot)
+    .ok_or(SlotRefused::Full)?;
+    busy.push((key.to_path_buf(), std::time::Instant::now()));
+    Ok(slot)
+}
+
+/// Puts the slot back after the write and frees the path.
+fn put_slot(key: std::path::PathBuf, slot: GapSlot) {
+    // Tests check here, whoever frees a path, that nothing is on the chain without its result.
+    #[cfg(test)]
+    row_hook(&key, "releasing");
+    {
+        let mut gaps = GAPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gaps.insert(key.clone(), slot);
+    }
+    BUSY.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(path, _)| *path != key);
+    BUSY_FREE.notify_all();
+}
+
+/// Tests: chains whose appends do not hold the read side of the spawn gate, because a test hangs a
+/// call inside them for good and a call that held the gate would keep every test that starts a
+/// process waiting with it.
+#[cfg(test)]
+static UNGATED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Tests: appends to the chain at `path` do not hold the spawn gate.
+#[cfg(test)]
+pub(crate) fn ungate(path: &std::path::Path) {
+    if let Some(key) = cached_key(path) {
+        UNGATED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(key);
+    }
+}
+
+#[cfg(test)]
+fn is_ungated(path: &std::path::Path) -> bool {
+    cached_key(path).is_some_and(|key| {
+        UNGATED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key)
+    })
+}
+
+/// Tests: the writers waiting for each path, so that a test can let a holder go on only when
+/// another writer is known to be waiting behind it.
+#[cfg(test)]
+static WAITERS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn note_waiter(key: &std::path::Path, waits: bool, was_waiting: bool) {
+    let mut waiters = WAITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if waits && !was_waiting {
+        waiters.push(key.to_path_buf());
+    } else if !waits && was_waiting {
+        if let Some(at) = waiters.iter().position(|path| path == key) {
+            waiters.remove(at);
+        }
+    }
+}
+
+/// Tests: how many writers wait for the chain at `path` now.
+#[cfg(test)]
+pub(crate) fn waiters_for(path: &std::path::Path) -> usize {
+    let Some(key) = cached_key(path) else {
+        return 0;
+    };
+    WAITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|waiting| **waiting == key)
+        .count()
+}
+
+/// Tests: a hook at the points of a row's turn ("before-claim", "held" and "published"), by path,
+/// for a test that lets two writers meet at an exact place without sleeping.
+#[cfg(test)]
+pub(crate) type RowHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+static ROW_HOOKS: std::sync::Mutex<Vec<(std::path::PathBuf, RowHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Tests: sets the hook of the chain at `path` (`None` removes it).
+#[cfg(test)]
+pub(crate) fn set_row_hook(path: &std::path::Path, hook: Option<RowHook>) {
+    let Some(key) = cached_key(path) else {
+        return;
+    };
+    let mut hooks = ROW_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    hooks.retain(|(known, _)| *known != key);
+    if let Some(hook) = hook {
+        hooks.push((key, hook));
+    }
+}
+
+#[cfg(test)]
+fn row_hook(path: &std::path::Path, point: &str) {
+    let Some(key) = cached_key(path) else {
+        return;
+    };
+    let hook = ROW_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map(|(_, hook)| std::sync::Arc::clone(hook));
+    if let Some(hook) = hook {
+        hook(point);
+    }
 }
 
 /// What the chain at one path has lost: the open gap, and every entry lost since the session began.
@@ -290,12 +743,10 @@ pub(crate) fn close_chain(
     let Some(key) = cached_key(path) else {
         return close;
     };
-    let mut gaps = GAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(slot) = gaps.get_mut(&key) else {
+    let Ok(mut mine) = take_slot(&key, None, false) else {
         return close;
     };
+    let slot = &mut mine;
     if let Some(event) = slot.last_event.filter(|_| slot.gap.alarm()) {
         if let Ok(end) =
             oa_audit_log::shell::append_gap_marker(path, expected, &event, &mut slot.gap)
@@ -305,6 +756,7 @@ pub(crate) fn close_chain(
     }
     close.gap = slot.gap;
     close.lost_total = slot.lost_total;
+    put_slot(key, mine);
     close
 }
 
@@ -451,6 +903,21 @@ fn event_for(record: &EntryRecord<'_>) -> Result<Event, String> {
     oa_audit_core::validate_event(&event)
         .map_err(|error| format!("entry audit event: {error:?}"))?;
     Ok(event)
+}
+
+/// The event of `record` for the outbox, once its principal is authorized: what the chain will
+/// hold, or why it will not hold it.
+pub(crate) fn queued_event(
+    audit: &AlertControlAudit,
+    record: &EntryRecord<'_>,
+) -> Result<Event, String> {
+    oa_audit_core::authorize_principal(
+        &audit.registry,
+        u64::from(record.actor_unit),
+        Action::ControllerEntry,
+    )
+    .map_err(|error| format!("entry principal refused: {error:?}"))?;
+    event_for(record)
 }
 
 /// Append one entry to the chain and return its sequence number. The caller applies the entry
@@ -869,6 +1336,83 @@ mod tests {
         }
         assert!(gap_slot(&mut gaps, "c".into(), None, false, 2).is_none());
         assert_eq!(gaps.len(), 2, "neither was dropped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Derivation: a second write to a chain waits for the first, and a first that returns in
+    // 100 ms is far inside BUSY_WAIT, so the second is not refused and sees the slot the first put
+    // back; a first that does not return for longer than BUSY_WAIT is a hung call, and the second
+    // is refused as busy at BUSY_WAIT, not before and not long after.
+    // REQ: OA-REG-116
+    #[test]
+    fn a_second_write_to_a_chain_waits_for_the_first_and_is_refused_only_past_the_wait() {
+        let dir = std::env::temp_dir().join(format!("oa-entry-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let key = cached_key(&dir.join("entry-audit.log")).unwrap();
+        for (hold_ms, refused) in [(100u64, false), (BUSY_WAIT.as_millis() as u64 + 400, true)] {
+            let first = take_slot(&key, None, false).unwrap();
+            let (key2, began) = (key.clone(), std::time::Instant::now());
+            let second = std::thread::spawn(move || {
+                let got = take_slot(&key2, None, false);
+                let waited = began.elapsed();
+                if let Ok(slot) = got {
+                    put_slot(key2, slot);
+                }
+                (got.is_err(), waited)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+            put_slot(key.clone(), first);
+            let (was_refused, waited) = second.join().unwrap();
+            assert_eq!(was_refused, refused, "held {hold_ms} ms");
+            if refused {
+                assert!(waited >= BUSY_WAIT && waited < BUSY_WAIT * 3, "{waited:?}");
+            } else {
+                assert!(waited >= std::time::Duration::from_millis(90), "{waited:?}");
+            }
+        }
+        // Two threads appending to one healthy chain, one record each time and the checkpoint
+        // carried between them: none is refused as busy.
+        let path = dir.join("entry-audit.log");
+        let at = std::sync::Mutex::new(oa_audit_core::genesis());
+        let refused_busy = std::sync::atomic::AtomicU64::new(0);
+        let other = std::sync::Mutex::new(Vec::<String>::new());
+        std::thread::scope(|scope| {
+            for n in 0..2u64 {
+                let (at, refused_busy, other, path) = (&at, &refused_busy, &other, &path);
+                scope.spawn(move || {
+                    for i in 0..20u64 {
+                        let mut at = at.lock().unwrap();
+                        let (target, target_len) = oa_audit_core::target(b"ENTRY busy").unwrap();
+                        let (details, details_len) = oa_audit_core::details(b"busy").unwrap();
+                        let event = Event {
+                            principal: 1,
+                            role: oa_audit_core::Role::Operate,
+                            action: oa_audit_core::Action::ControllerEntry,
+                            target,
+                            target_len,
+                            time_ns: n * 100 + i + 1,
+                            details,
+                            details_len,
+                        };
+                        match append_queued(path, *at, event) {
+                            Ok((next, _)) => *at = next,
+                            Err(error) if format!("{error:?}").contains(CHAIN_BUSY) => {
+                                refused_busy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Err(error) => other.lock().unwrap().push(format!("{error:?}")),
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(refused_busy.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(
+            other.lock().unwrap().is_empty(),
+            "{:?}",
+            other.lock().unwrap()
+        );
+        assert_eq!(at.lock().unwrap().count, 40);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -960,3 +960,98 @@ fn clearing_the_undo_context_spends_the_record() {
     clear_undo(&mut state);
     assert_eq!(undo_record(&state), None);
 }
+
+fn two_queued() -> (InteractionState, FlightIdentity) {
+    let key = identity(0x778899, 7);
+    let views = [view(key, 2)];
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, &views, 1, key.aircraft_address, 2, Some(key)),
+        InteractionResult::Applied
+    );
+    for (sequence, time, intent) in [
+        (7, 900, Intent::AcceptHandoff(31)),
+        (8, 901, Intent::CancelHandoff(31)),
+    ] {
+        assert_eq!(
+            enqueue_intent(&mut state, &views, 2, sequence, time, intent),
+            InteractionResult::Applied
+        );
+    }
+    (state, key)
+}
+
+// Derivation: an entry that waits for its audit record leaves the queue at admission and is
+// completed later. Detaching takes the oldest only, in order, and moves nothing the queue's
+// outcome fields hold: no completion is recorded until the record is written.
+// REQ: OA-UI-016
+#[test]
+fn detaching_the_oldest_takes_it_out_of_the_queue_and_records_no_outcome() {
+    let (mut state, _) = two_queued();
+    let completed = last_completed_sequence(&state);
+    assert_eq!(detach_oldest(&mut state, 7), InteractionResult::Applied);
+    assert_eq!(next_intent(&state).unwrap().input_sequence, 8);
+    assert_eq!(last_completed_sequence(&state), completed);
+    assert_eq!(undo_record(&state), None);
+    assert_eq!(detach_oldest(&mut state, 8), InteractionResult::Applied);
+    assert_eq!(next_intent(&state), None);
+}
+
+// Derivation: a wrong sequence, and an empty queue, are refused with their own reasons and change
+// nothing: the queue keeps both commands in order.
+// REQ: OA-UI-016
+#[test]
+fn detaching_a_command_that_is_not_the_head_or_from_an_empty_queue_is_refused_and_changes_nothing()
+{
+    let (mut state, _) = two_queued();
+    assert_eq!(
+        detach_oldest(&mut state, 8),
+        InteractionResult::Refused(Refusal::CommandSequenceMismatch)
+    );
+    assert_eq!(next_intent(&state).unwrap().input_sequence, 7);
+    let mut empty = interaction_new();
+    assert_eq!(
+        detach_oldest(&mut empty, 7),
+        InteractionResult::Refused(Refusal::NoPendingCommand)
+    );
+}
+
+// Derivation: completing a detached command gives its outcome as `complete_oldest` does for the
+// head. An accepted entry leaves the record that undoes it, from the command as it was; a refused
+// entry leaves the earlier one as it was; and no outcome that is not final is taken.
+// REQ: OA-UI-016
+#[test]
+fn completing_a_detached_command_gives_its_outcome_and_leaves_the_undo_record_only_when_accepted() {
+    let (mut state, key) = two_queued();
+    let head = next_intent(&state).unwrap();
+    assert_eq!(detach_oldest(&mut state, 7), InteractionResult::Applied);
+    assert_eq!(
+        complete_detached(&mut state, head, CommandOutcome::Pending),
+        InteractionResult::Refused(Refusal::NoPendingCommand)
+    );
+    assert_eq!(undo_record(&state), None);
+    assert_eq!(
+        complete_detached(&mut state, head, CommandOutcome::Accepted),
+        InteractionResult::Applied
+    );
+    assert_eq!(last_completed_sequence(&state), 7);
+    let undo = undo_record(&state).expect("an accepted entry can be undone");
+    assert_eq!(
+        (undo.identity, undo.intent, undo.input_sequence),
+        (key, Intent::AcceptHandoff(31), 7)
+    );
+    assert_eq!(next_intent(&state).unwrap().input_sequence, 8);
+
+    let second = next_intent(&state).unwrap();
+    assert_eq!(detach_oldest(&mut state, 8), InteractionResult::Applied);
+    assert_eq!(
+        complete_detached(&mut state, second, CommandOutcome::Refused),
+        InteractionResult::Applied
+    );
+    assert_eq!(last_completed_sequence(&state), 8);
+    assert_eq!(
+        undo_record(&state),
+        Some(undo),
+        "a refused entry leaves the earlier undo as it was"
+    );
+}

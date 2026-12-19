@@ -1935,3 +1935,41 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `without_a_stall_the_bytes_are_the_same_whatever_the_limit`), `durable_sync_tests.rs`
     (`a_wait_behind_a_hung_call_ends_at_the_limit_and_nothing_waits_after`,
     `the_close_does_not_join_a_hung_writer_for_ever`). Design: `docs/design/OS_FAULTS.md` section 6.
+
+- **OA-REG-116** A controller's entry is recorded on the audit chain after the step that meets it, and takes effect
+  only when its record is durable. The entry is admitted at its step and waits (`RECORDING`); the chain record is
+  queued in a fixed outbox (`MAX_PENDING_ENTRIES` entries, 64) and written by a writer thread, never by the step; the
+  chain's checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
+  `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows at
+  the same positions and reaches the same chain. An entry whose record is not on the chain within
+  `ENTRY_RECORD_LIMIT` (five seconds from admission) is refused (`EntryRefuse`) and changes nothing; a record that lands
+  after its entry was refused means "requested" and the refusal is written behind it. A second entry on a flight with
+  an unresolved one, and an entry that finds the outbox full, are refused at once. An engine record the outbox cannot
+  hold is counted as lost and marked as a gap in the chain; the lost mask is in the log and the replay writes the same
+  marker. The step makes no call on the chain, the log or the evidence: a call that does not return delays no frame.
+  Every row is one critical section on its chain: the writer takes the chain's path first, and only then checks that
+  its thread is still wanted and that the row has no result, reads the chain's position, adds the entries the outbox
+  lost ahead of the row, appends and syncs the record, and publishes the result, and frees the path last. Both
+  writers, the input log's thread and the fresh thread that takes the rows when the log's writer cannot (the log
+  stopped, or an item on it has run for its limit), go through that one function, so a row of the live session is
+  either published or still inside the call that holds the path, a result of "not written" always means the record is
+  not on the chain (the append was rolled back, or the chain is stopped by a rollback that failed), and no writer ever
+  asks the chain's file what became of a row. A call that does not return keeps the path, and every other writer
+  waits half a second for it and leaves its row without a result, to be tried again; a record whose sync has not
+  returned is not accepted, and an entry is refused at its time and, once the call has run for the call limit, at
+  once. When the call returns the record is on the chain once, as requested, with the refusal behind it. At most two
+  threads that have not returned are left behind, the log writer's among them; past that an entry is refused at once.
+  After a restart an entry left unresolved is refused after the chain's tail is read, and one whose record landed is
+  reported as recorded, not applied. A refusal because the disk did not answer says REPORT TO TECHNICIAN; one the
+  controller can act on keeps its own text. A session that does not defer its entries, and a log written before this
+  requirement, behave and replay as they did. The loops that serve a session wait on the writers' wake (a row result
+  published, a cutoff durable, the log failed) bounded by the nearest deadline of the entries, never on a sleep, and
+  a wake that is lost or early does no harm. Built and tested; not yet on in live sessions, which turn it on with
+  the logged `DeferEntries` input.
+  - **Tests.** `tests/entry_commit.rs`, `src/entry_pending_tests.rs`, `src/commands_pending_tests.rs`,
+    `src/entry_row_tests.rs` (two writers meeting at a row in either order, a sync that failed with a failed cut, a
+    loss tally met while the path is busy), `src/entry_live_tests.rs` (admission to accepted, the hang at every file
+    call, the sync that has not returned, the open gap and an append that lands late, the thread budget, the close),
+    `src/entry_audit.rs` (the busy path), `src/loop_wake.rs`, `src/operator_loop_tests.rs` (the console's loop with
+    the deferral on, with the wake muted, and the measurement), `tests/input_log.rs`. Design: `docs/design/OS_FAULTS.md` section 6.
+

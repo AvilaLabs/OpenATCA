@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-116",
+  "function": "session_input_log",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A controller's entry must not take effect without a durable audit record, and a disk that hangs must neither hold the picture nor leave an entry applied unrecorded: the record is written off the step, the entry takes effect only on a synced record, and an entry the disk cannot record is refused with the reason."
+}

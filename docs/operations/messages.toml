@@ -9359,3 +9359,154 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-704"
+text = "operator queue could not release the entry that waits for its record; REPORT TO TECHNICIAN"
+condition = "the command queue could not give up the entry that waits for its record on the chain (an internal fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/commands.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-705"
+text = "operator queue head changed before the entry was admitted; REPORT TO TECHNICIAN"
+condition = "the command queue changed between the check of an entry and its admission to the entries that wait for their record (an internal fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/commands.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-706"
+text = "an inline append on a deferred entry chain; REPORT TO TECHNICIAN"
+condition = "a record was appended to the entry chain from the step while the chain takes its records only through the outbox (an internal fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-707"
+text = "audit log is busy; REPORT TO TECHNICIAN"
+condition = "a second write to the entry chain began while one was in progress, as when the writer of an earlier record has not returned from a disk call; the second is refused and the record counted as lost"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_audit.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-708"
+text = "an earlier entry on this flight is still recording"
+condition = "an entry is made on a flight whose earlier entry has not yet been recorded"
+next_action = "none: the earlier entry finishes in seconds, and this one may be entered again then"
+source = "tools/oa-regional-session/src/entry_pending.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-709"
+text = "the entry could not be recorded; REPORT TO TECHNICIAN"
+condition = "the record of an entry was not written to the audit chain, and the entry is refused and changes nothing"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_pending.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-710"
+text = "the entry record queue is full; REPORT TO TECHNICIAN"
+condition = "the queue of records waiting for the audit chain is full when an entry is made; the entry is refused at once"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_pending.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-711"
+text = "too many entries are recording"
+condition = "as many entries wait for their record as the table holds when another is made; the entry is refused at once"
+next_action = "none: the entry changed nothing and may be entered again shortly"
+source = "tools/oa-regional-session/src/entry_pending.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-712"
+text = "the disk did not answer; the entry was not recorded; REPORT TO TECHNICIAN"
+condition = "the writer of the audit chain gave up, or the log stopped, before the entry was recorded; the entry is refused and changes nothing"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_pump.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-713"
+text = "the entry was not recorded in time; REPORT TO TECHNICIAN"
+condition = "the record of an entry was not on the chain within five seconds of its admission; the entry is refused and changes nothing"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_pump.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-714"
+text = "the session restarted before the entry was recorded"
+condition = "the engine restarted while an entry waited for its record; the entry is refused at the restart and changes nothing"
+next_action = "none: the entry changed nothing and may be entered again"
+source = "tools/oa-regional-session/src/entry_pump.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false

@@ -46,7 +46,8 @@
     "OA-AUDIT-013",
     "OA-SHA-005",
     "OA-REG-113",
-    "OA-REG-115"
+    "OA-REG-115",
+    "OA-REG-116"
   ],
   "source_refs": [
     {
@@ -100,6 +101,10 @@
     {
       "document": "docs/requirements/regional-session.md",
       "locator": "OA-REG-115"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-116"
     }
   ],
   "verification_refs": [
@@ -777,6 +782,131 @@
       "requirement_id": "OA-REG-115",
       "file": "tools/oa-regional-session/src/input_log_file_wait_tests.rs",
       "test_name": "a_two_second_stall_is_waited_for_and_does_not_stop_the_log"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_audit.rs",
+      "test_name": "a_second_write_to_a_chain_waits_for_the_first_and_is_refused_only_past_the_wait"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_live_entry_is_recorded_then_applied_and_its_log_replays_to_the_same_evidence_and_chain"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_hang_at_any_file_call_delays_no_frame_and_refuses_the_entry_it_holds"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_call_that_never_returns_at_any_file_call_delays_no_frame_for_as_long_as_it_is_watched"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "an_entry_shown_as_accepted_is_found_recorded_after_a_crash_and_none_is_lost"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_record_the_writer_could_not_append_replays_to_the_same_gap_marker_bytes"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_restart_reads_the_chains_tail_and_a_record_that_landed_is_recorded_and_not_applied"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "two_runs_that_differ_only_in_a_pending_entry_have_different_frame_digests"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_record_that_lands_after_its_entry_was_refused_is_on_the_chain_once_and_the_replay_agrees"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "past_two_hung_threads_no_thread_is_started_and_an_entry_is_refused_at_once"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_pending_tests.rs",
+      "test_name": "a_full_outbox_refuses_a_controllers_entry_at_once_and_queues_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_pending_tests.rs",
+      "test_name": "an_engine_record_a_full_outbox_cannot_hold_is_counted_as_lost_and_marked_before_the_next_row"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_pending_tests.rs",
+      "test_name": "a_refusal_with_a_disk_cause_says_report_to_technician_and_one_the_controller_can_act_on_does_not"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "a_deferred_entry_waits_for_its_record_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "a_second_entry_on_a_flight_that_is_recording_is_refused"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "an_entry_takes_effect_only_when_recorded_and_oldest"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "a_refused_entry_changes_nothing_and_leaves_requested_then_refused_on_the_chain"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "a_record_that_was_not_written_refuses_its_entry_and_marks_the_gap"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/input_log.rs",
+      "test_name": "a_deferred_entry_replays_from_its_log_to_the_same_evidence_and_chain"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/tests/entry_commit.rs",
+      "test_name": "a_point_out_stays_open_until_its_end_is_on_the_chain"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_row_tests.rs",
+      "test_name": "two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes_on"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_row_tests.rs",
+      "test_name": "a_loss_tally_met_while_the_path_is_busy_is_counted_once_and_the_chain_equals_the_replays"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_record_whose_sync_has_not_returned_is_not_accepted_and_lands_once_when_it_does"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_sync_that_fails_with_a_failed_cut_accepts_nothing_and_sends_the_controller_to_the_technician"
+    },
+    {
+      "requirement_id": "OA-REG-116",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "an_open_gap_and_an_append_that_lands_late_leave_the_marker_and_the_record_once_each"
     }
   ],
   "proof_refs": []

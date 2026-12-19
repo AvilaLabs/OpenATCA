@@ -601,6 +601,56 @@ pub fn complete_oldest(
     InteractionResult::Applied
 }
 
+/// Takes the oldest queued command out of the queue without an outcome: the entry it stood for
+/// waits for its audit record, and its outcome is given by [`complete_detached`] when the record
+/// is written. Nothing else changes; a wrong sequence changes nothing.
+pub fn detach_oldest(state: &mut InteractionState, input_sequence: u32) -> InteractionResult {
+    if state.queue_len == 0 {
+        return refuse(state, Refusal::NoPendingCommand);
+    }
+    if state.queue_input_sequence.first().copied() != Some(input_sequence) {
+        return refuse(state, Refusal::CommandSequenceMismatch);
+    }
+    let n = usize::from(state.queue_len);
+    state.queue_identity.copy_within(1..n, 0);
+    state.queue_view_sequence.copy_within(1..n, 0);
+    state.queue_input_sequence.copy_within(1..n, 0);
+    state.queue_generation.copy_within(1..n, 0);
+    state.queue_time_micros.copy_within(1..n, 0);
+    state.queue_intent.copy_within(1..n, 0);
+    state.queue_prior.copy_within(1..n, 0);
+    state.queue_len -= 1;
+    InteractionResult::Applied
+}
+
+/// Gives the outcome of a command that was taken out of the queue by [`detach_oldest`]: what
+/// [`complete_oldest`] does for the oldest, for a command that is no longer queued. An accepted
+/// entry that is not an undo leaves the record that undoes it, from the command as it was.
+pub fn complete_detached(
+    state: &mut InteractionState,
+    command: QueuedIntent,
+    outcome: CommandOutcome,
+) -> InteractionResult {
+    if outcome == CommandOutcome::None || outcome == CommandOutcome::Pending {
+        return refuse(state, Refusal::NoPendingCommand);
+    }
+    if outcome == CommandOutcome::Accepted {
+        state.undo = (command.intent != Intent::UndoLast).then_some(UndoRecord {
+            identity: command.identity,
+            intent: command.intent,
+            prior: command.prior,
+            actor_unit: 0,
+            input_sequence: command.input_sequence,
+            time_micros: command.source_time_micros,
+            evidence: 0,
+        });
+    }
+    state.last_completed_sequence = command.input_sequence;
+    state.last_outcome = outcome;
+    state.last_refusal = 0;
+    InteractionResult::Applied
+}
+
 /// Record the value the oldest pending entry replaces. The bridge captures it from the flight
 /// view just before applying the entry; a wrong sequence changes nothing.
 pub fn set_oldest_prior(

@@ -321,6 +321,9 @@ pub enum InputDeviceError {
     WaitLimit,
     RecordLimit,
     Timeout,
+    /// The wake descriptor of [`EvdevInput::read_record_or_wake`] became readable first. The
+    /// caller takes what woke it and reads again; nothing of the device was lost.
+    Woken,
     Decode(InputError),
     System(i32),
 }
@@ -366,6 +369,25 @@ impl EvdevInput {
     /// Read one complete input record within `timeout_ms` (capped at one second).
     /// SYN_DROPPED invalidates actions until `resynchronize` drains queued input and snapshots state.
     pub fn read_record(&mut self, timeout_ms: u32) -> Result<InputRecord, InputDeviceError> {
+        self.read_record_with(timeout_ms, None)
+    }
+
+    /// As [`EvdevInput::read_record`], and the wait also ends when `wake` becomes readable, with
+    /// [`InputDeviceError::Woken`]. A record that is ready is read first. The wake is only polled:
+    /// the caller drains it.
+    pub fn read_record_or_wake(
+        &mut self,
+        timeout_ms: u32,
+        wake: std::os::fd::RawFd,
+    ) -> Result<InputRecord, InputDeviceError> {
+        self.read_record_with(timeout_ms, Some(wake))
+    }
+
+    fn read_record_with(
+        &mut self,
+        timeout_ms: u32,
+        wake: Option<c_int>,
+    ) -> Result<InputRecord, InputDeviceError> {
         if timeout_ms > MAX_INPUT_WAIT_MS {
             return Err(InputDeviceError::WaitLimit);
         }
@@ -375,13 +397,21 @@ impl EvdevInput {
         while self.filled < self.record.len() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let millis = remaining.as_millis().min(i32::MAX as u128) as c_int;
-            let mut fds = PollFd {
-                fd: self.file.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            };
-            // SAFETY: fds points to one initialized pollfd for the duration of poll.
-            let ready = unsafe { poll(&mut fds, 1, millis) };
+            let mut fds = [
+                PollFd {
+                    fd: self.file.as_raw_fd(),
+                    events: POLLIN,
+                    revents: 0,
+                },
+                PollFd {
+                    fd: wake.unwrap_or(-1),
+                    events: POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: fds is a two-element initialized pollfd array valid for the duration of poll;
+            // a negative descriptor (no wake) is ignored by poll.
+            let ready = unsafe { poll(fds.as_mut_ptr(), 2, millis) };
             if ready == 0 {
                 return Err(InputDeviceError::Timeout);
             }
@@ -395,7 +425,11 @@ impl EvdevInput {
                 }
                 return Err(InputDeviceError::System(e.raw_os_error().unwrap_or(-1)));
             }
-            if fds.revents & POLLIN == 0 {
+            let [device, woke] = &fds;
+            if device.revents == 0 && wake.is_some() && woke.revents & POLLIN != 0 {
+                return Err(InputDeviceError::Woken);
+            }
+            if device.revents & POLLIN == 0 {
                 return Err(InputDeviceError::Disconnected);
             }
             let target = self

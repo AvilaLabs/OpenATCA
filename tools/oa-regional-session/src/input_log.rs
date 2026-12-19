@@ -11,6 +11,8 @@
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
 //! the 40 header bytes.
 
+use std::sync::Arc;
+
 use crate::alert_control::{
     AlertControlAudit, AlertControlCommand, AlertControlReceipt, AlertControlRefusal,
 };
@@ -36,7 +38,7 @@ use crate::input_log_more::{
     encode_nam_local, encode_nam_receive, EntryLog, NamHandoffReceive, NamLocalEvent, NamReceive,
     QuarantineAck,
 };
-use crate::input_log_state::{debug_sha256, state_digest};
+use crate::input_log_state::{debug_sha256, pending_state_digest, state_digest};
 use crate::liveview::{ViewCommand, ViewReceipt, ViewRefusal};
 use crate::msaw_bridge::load_msaw_manifest;
 use crate::msaw_provider::regional::RegionalData;
@@ -261,6 +263,26 @@ pub enum LogInput {
     DisplayReport {
         answers: u64,
         bytes: Vec<u8>,
+    },
+    /// From here on every record of the entry chain goes through the outbox, and a controller
+    /// entry waits for its record and takes effect at its own `EntryApply` (OA-REG-116). Logged
+    /// once, after `SetAudit`; a log without it replays as logs always did.
+    DeferEntries,
+    /// The first `records` rows of the outbox are on the chain: the step takes the chain position
+    /// they reach. Bit `i` of `lost` is set when row `i` was not written, which a replay skips.
+    ChainFlush {
+        records: u32,
+        lost: u64,
+    },
+    /// The waiting entry `ticket`, whose record is not on the chain yet, is refused with `reason`:
+    /// its refusal is queued and nothing changes.
+    EntryRefuse {
+        ticket: u64,
+        reason: String,
+    },
+    /// The oldest waiting entry, `ticket`, whose record is on the chain, takes effect.
+    EntryApply {
+        ticket: u64,
     },
 }
 
@@ -513,9 +535,38 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(bytes);
             41
         }
+        _ => return encode_entry_flow(enc, input),
+    })
+}
+
+/// The kinds that carry an entry's record through the outbox (OA-REG-116).
+fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
+    Ok(match input {
+        LogInput::DeferEntries => 45,
+        LogInput::ChainFlush { records, lost } => {
+            enc.u32(*records);
+            enc.u64(*lost);
+            46
+        }
+        LogInput::EntryRefuse { ticket, reason } => {
+            if reason.len() > MAX_ENTRY_REASON_BYTES {
+                return Err(CodecError::BadValue("entry refusal reason length"));
+            }
+            enc.u64(*ticket);
+            enc.raw(reason.as_bytes());
+            47
+        }
+        LogInput::EntryApply { ticket } => {
+            enc.u64(*ticket);
+            48
+        }
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
+
+/// The longest reason an entry refusal carries: the longest refusal text the controller bridge
+/// makes is under 200 bytes.
+const MAX_ENTRY_REASON_BYTES: usize = 256;
 
 pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
     let mut dec = Dec::new(body);
@@ -684,6 +735,22 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
                 answers,
                 bytes: dec.rest(len)?.to_vec(),
             }
+        }
+        45 => LogInput::DeferEntries,
+        46 => LogInput::ChainFlush {
+            records: dec.u32()?,
+            lost: dec.u64()?,
+        },
+        48 => LogInput::EntryApply { ticket: dec.u64()? },
+        47 => {
+            let ticket = dec.u64()?;
+            let len = dec.remaining();
+            if len > MAX_ENTRY_REASON_BYTES {
+                return Err(CodecError::BadValue("entry refusal reason length"));
+            }
+            let reason = String::from_utf8(dec.rest(len)?.to_vec())
+                .map_err(|_| CodecError::BadValue("entry refusal reason"))?;
+            LogInput::EntryRefuse { ticket, reason }
         }
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
@@ -1263,9 +1330,17 @@ pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> 
     }
 }
 
-fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
+pub(crate) fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
     let pixels = pixel_digest(runtime, frame);
     let mut state = state_digest(frame);
+    // The entries that wait for their record and the outbox behind them are state (OA-REG-116), in
+    // a session that defers its entries and in no other.
+    if let Some(pending) = crate::runtime::regional_pending_entries(runtime) {
+        let mut both = Vec::with_capacity(64);
+        both.extend_from_slice(&state);
+        both.extend_from_slice(&pending_state_digest(pending));
+        state = oa_sha256::sha256(&both);
+    }
     // The key changes of the frame (OA-REG-100) are part of what a replay must reproduce.
     if let Some(renames) = regional_key_rename_evidence(runtime) {
         let mut both = Vec::with_capacity(64);
@@ -1305,6 +1380,45 @@ fn control_evidence(result: Result<[u8; 32], String>) -> Applied {
         evidence,
         frame: None,
         outcome: Outcome::None,
+    }
+}
+
+/// The inputs that take an entry's record through the outbox and give it its end (OA-REG-116).
+fn apply_entry_flow(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    match input {
+        LogInput::DeferEntries => done_evidence(
+            crate::runtime::regional_defer_entries(runtime).map(|()| "entries deferred".into()),
+        ),
+        LogInput::ChainFlush { records, lost } => {
+            let records = usize::try_from(*records).unwrap_or(usize::MAX);
+            match crate::runtime::regional_flush_chain(runtime, records, *lost) {
+                Ok(refused) => {
+                    let at = regional_entry_checkpoint(runtime);
+                    done_evidence(Ok(format!(
+                        "chain flushed {records}, refused {}, at {}",
+                        refused.len(),
+                        at.map_or_else(
+                            || "-".into(),
+                            |at| format!("{} {}", at.count, oa_sha256::to_hex(&at.tail))
+                        )
+                    )))
+                }
+                Err(reason) => done_evidence(Err(reason)),
+            }
+        }
+        LogInput::EntryRefuse { ticket, reason } => {
+            match crate::runtime::regional_refuse_entry(runtime, *ticket, reason) {
+                Ok(dispatch) => done_evidence(Ok(format!("entry {ticket} {}", dispatch.result))),
+                Err(reason) => done_evidence(Err(reason)),
+            }
+        }
+        LogInput::EntryApply { ticket } => {
+            match crate::runtime::regional_apply_entry(runtime, *ticket) {
+                Ok(dispatch) => done_evidence(Ok(format!("entry {ticket} {}", dispatch.result))),
+                Err(reason) => done_evidence(Err(reason)),
+            }
+        }
+        _ => done_evidence(Err("not an entry input".into())),
     }
 }
 
@@ -1374,6 +1488,10 @@ pub fn apply_with(
         LogInput::AlertControl(command) => apply_alert_control(runtime, command),
         LogInput::CtlApply(command) => control_evidence(regional_ctl_apply(runtime, *command)),
         LogInput::SetAudit { registry } => set_audit(runtime, side, registry),
+        LogInput::DeferEntries
+        | LogInput::ChainFlush { .. }
+        | LogInput::EntryRefuse { .. }
+        | LogInput::EntryApply { .. } => apply_entry_flow(runtime, input),
         LogInput::RefuseRow { line, kind } => done_evidence(
             regional_refuse_row(runtime, *line, *kind).map(|()| "row set aside".into()),
         ),
@@ -1782,9 +1900,13 @@ fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i
 pub(crate) fn overlap_is_safe(runtime: &RegionalRuntime, input: &LogInput) -> bool {
     let batch = match input {
         LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } => batch,
+        // The flush that takes the writer's receipts touches no file.
+        LogInput::ChainFlush { .. } => return true,
         _ => return false,
     };
-    regional_entry_checkpoint(runtime).is_none()
+    // With the chain deferred the step makes no call on its file.
+    crate::runtime::regional_pending_entries(runtime).is_some()
+        || regional_entry_checkpoint(runtime).is_none()
         || !batch
             .events
             .iter()
@@ -1854,7 +1976,7 @@ impl Durable for Vec<u8> {
 fn closes_cutoff(input: &LogInput) -> bool {
     matches!(
         input,
-        LogInput::Step { .. } | LogInput::StepPerformance { .. }
+        LogInput::Step { .. } | LogInput::StepPerformance { .. } | LogInput::ChainFlush { .. }
     )
 }
 
@@ -1881,7 +2003,15 @@ pub struct SessionLog<W: Write> {
     behind_shown: Option<u32>,
     /// The evidence of the "log behind" record the last input was preceded by, for the caller that
     /// writes the evidence lines to take.
-    notice_applied: Option<Evidence>,
+    notice_applied: Vec<Evidence>,
+    /// The entries that wait for their records and the writer's progress on them
+    /// (OA-REG-116); none until the runtime defers entries.
+    pump: Option<entry_pump::EntryPump>,
+    /// Rung by the writers when a row result is published or a cutoff has become durable or
+    /// failed; the loop that serves the session waits on it (see [`SessionLog::wake`]).
+    wake: Arc<crate::loop_wake::LoopWake>,
+    /// The cutoff number the last record's sync was handed over as, when it was.
+    last_cutoff: Option<u64>,
     stop: Option<LogStop>,
     unlogged: u64,
 }
@@ -1918,7 +2048,10 @@ impl<W: Write> SessionLog<W> {
             drained: None,
             behind_shown: None,
             audit_ticket: None,
-            notice_applied: None,
+            notice_applied: Vec::new(),
+            pump: None,
+            wake: Arc::new(crate::loop_wake::LoopWake::new()),
+            last_cutoff: None,
             stop: None,
             unlogged: 0,
         })
@@ -2063,7 +2196,11 @@ impl<W: Write> SessionLog<W> {
         // Entry audit records written by the input are not synced here: their sync goes to the
         // writer, behind the input's own record, and the input is acknowledged once it has run.
         oa_audit_log::shell::defer_syncs(true);
+        // The entries whose records are on the chain are settled before this input, and what it
+        // queues goes to the writer after it; neither waits.
+        self.settle_entries(runtime);
         let applied = self.apply_live_grouped_inner(runtime, input);
+        self.pump_entries(runtime);
         oa_audit_log::shell::defer_syncs(false);
         self.hand_over_audit_sync(closes_cutoff(input));
         self.end_input(began);
@@ -2226,6 +2363,12 @@ impl<W: Write> SessionLog<W> {
             return apply_with(runtime, &mut self.side, input);
         };
         let submitted = writer.submit(job, records);
+        if let Ok(cutoff) = &submitted {
+            self.last_cutoff = Some(*cutoff);
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return apply_with(runtime, &mut self.side, input);
+        };
         let failed = match submitted {
             Ok(cutoff) if wait_for_it => {
                 let waited = std::time::Instant::now();
@@ -2270,7 +2413,8 @@ impl<W: Write> SessionLog<W> {
         if self.log.append(&notice).is_ok() {
             self.hand_over_record();
             self.behind_shown = shown;
-            self.notice_applied = Some(apply_with(runtime, &mut self.side, &notice).evidence);
+            let evidence = apply_with(runtime, &mut self.side, &notice).evidence;
+            self.notice_applied.push(evidence);
         }
     }
 
@@ -2291,9 +2435,10 @@ impl<W: Write> SessionLog<W> {
         release
     }
 
-    /// The evidence of the "log behind" record written before the last input, if there was one.
-    pub fn take_notice_evidence(&mut self) -> Option<Evidence> {
-        self.notice_applied.take()
+    /// The evidence of the records written before the last input, in order: the "log behind"
+    /// record and the inputs that settled entries.
+    pub fn take_notice_evidence(&mut self) -> Vec<Evidence> {
+        std::mem::take(&mut self.notice_applied)
     }
 
     /// Reads a sync or a write that failed on the writer thread.
@@ -2372,6 +2517,15 @@ impl<W: Write> SessionLog<W> {
         let _ = self.drain_writer();
         self.drained = None;
         self.prepare = None;
+    }
+
+    /// Sets how the run is driven (see [`crate::durable_sync::Pacing`]): a paced run, the default,
+    /// stops its log at once when the disk is too far behind; an unpaced one waits for room.
+    /// Called before the first input.
+    pub fn set_pacing(&mut self, pacing: crate::durable_sync::Pacing) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_pacing(pacing);
+        }
     }
 
     /// Cutoffs and records on disk as of now, for a log with a group commit that is running.
@@ -2495,7 +2649,8 @@ impl<W: Durable> SessionLog<W> {
         if self.durable.is_none() || self.writer.is_some() {
             return Ok(());
         }
-        let mut writer = SyncWriter::start().map_err(|error| format!("sync writer: {error}"))?;
+        let mut writer = SyncWriter::start_with(Arc::clone(&self.wake))
+            .map_err(|error| format!("sync writer: {error}"))?;
         writer.start_at(self.log.records(), self.log.tail());
         W::set_queued(self.log.sink_mut(), true);
         self.prepare = Some(W::prepare_sync);
@@ -2681,6 +2836,9 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::EnableRouteConform(_)
     )
 }
+
+#[path = "entry_pump.rs"]
+pub(crate) mod entry_pump;
 
 #[cfg(test)]
 #[path = "input_log_session_tests.rs"]

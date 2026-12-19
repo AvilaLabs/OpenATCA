@@ -22,7 +22,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const UNITS: [[u8; 8]; 2] = [*b"SECTOR1\0", *b"SECTOR2\0"];
 
 // A7.2: cold offline outcome; at most 256 requests per receipt batch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Dispatch {
     pub input_sequence: u64,
     pub request: OperatorCommand,
@@ -37,6 +37,30 @@ pub struct Dispatch {
     pub audit_sequence: Option<u64>,
     /// A queue invariant failure means the runtime cannot safely publish or continue this frame.
     pub terminal_failure: bool,
+    /// The ticket of an entry that was admitted and waits for its record: it has neither taken
+    /// effect nor been refused, and its result is given by the commit or the refusal that follows
+    /// (OA-REG-116).
+    pub pending_ticket: Option<u64>,
+}
+
+/// The text of a frame is digested by tests and tools: a dispatch reads as it always did, and
+/// shows its ticket only when it has one.
+impl std::fmt::Debug for Dispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Dispatch");
+        out.field("input_sequence", &self.input_sequence)
+            .field("request", &self.request)
+            .field("outcome", &self.outcome)
+            .field("refusal", &self.refusal)
+            .field("preview", &self.preview)
+            .field("result", &self.result)
+            .field("audit_sequence", &self.audit_sequence)
+            .field("terminal_failure", &self.terminal_failure);
+        if let Some(ticket) = self.pending_ticket {
+            out.field("pending_ticket", &ticket);
+        }
+        out.finish()
+    }
 }
 
 #[derive(Debug)]
@@ -311,6 +335,7 @@ struct Trace {
     new_value: Option<Prior>,
     audit_sequence: Option<u64>,
     stamp: Stamp,
+    pending_ticket: Option<u64>,
 }
 
 /// Whole milliseconds in a nanosecond receipt time: the cutoff the flight views are read at.
@@ -719,6 +744,7 @@ pub(crate) type Unrecorded = Vec<([u8; 8], [u8; 8])>;
 pub(crate) fn expire_pointouts(
     driver: &mut FlightDriver,
     mut audit: Option<&mut AlertControlAudit>,
+    mut pending: Option<&mut PendingEntries>,
     now_ns: i64,
     stamp: Stamp,
 ) {
@@ -731,12 +757,47 @@ pub(crate) fn expire_pointouts(
             break;
         };
         if let Some(audit) = audit.as_deref_mut() {
-            if append_entry(audit, &expiry_record(&done, now_ns, stamp)).is_err() {
+            if !end_recorded(
+                audit,
+                pending.as_deref_mut(),
+                &done,
+                &expiry_record(&done, now_ns, stamp),
+            ) {
                 kept.extend(left_open(book, &next));
                 continue;
             }
         }
         flight::flight_pointouts_set(driver, next);
+    }
+}
+
+/// The key of the end of the point-out `done` closes.
+fn end_key(done: &PoTransition) -> EndKey {
+    (done.subject.gufi, done.subject.address, done.from, done.to)
+}
+
+/// Whether the end of a point-out is on the chain, so that it may leave the book now. With the
+/// chain deferred an end is queued once and the point-out stays open until the row is flushed,
+/// then ends at the next sweep; one record is outstanding per point-out, so retries cannot fill
+/// the outbox. Without it the record is appended here. An end whose record cannot be had leaves the
+/// point-out open and the next cutoff tries again.
+fn end_recorded(
+    audit: &mut AlertControlAudit,
+    pending: Option<&mut PendingEntries>,
+    done: &PoTransition,
+    record: &EntryRecord<'_>,
+) -> bool {
+    let Some(pending) = pending else {
+        return append_entry(audit, record).is_ok();
+    };
+    let key = end_key(done);
+    match pending.end_state(key) {
+        EndState::Recorded => pending.take_recorded_end(key),
+        EndState::Queued => false,
+        EndState::None => {
+            let _ = record_entry(audit, Some(pending), record, None, Some(key), false);
+            false
+        }
     }
 }
 
@@ -756,6 +817,7 @@ fn left_open(book: &PointOutBook, next: &PointOutBook) -> Vec<oa_flight::PointOu
 pub(crate) fn end_stale_pointouts(
     driver: &mut FlightDriver,
     mut audit: Option<&mut AlertControlAudit>,
+    mut pending: Option<&mut PendingEntries>,
     now_ns: i64,
     stamp: Stamp,
 ) -> Unrecorded {
@@ -786,7 +848,7 @@ pub(crate) fn end_stale_pointouts(
         if let Some(audit) = audit.as_deref_mut() {
             let mut record = expiry_record(&done, now_ns, stamp);
             record.result = EntryResult::Ended(why.text());
-            if append_entry(audit, &record).is_err() {
+            if !end_recorded(audit, pending.as_deref_mut(), &done, &record) {
                 kept.extend(left_open(book, &next));
                 continue;
             }
@@ -951,15 +1013,26 @@ fn note_entry(
     }
 }
 
+/// The entry chain an entry is audited on: the audit, and the table of entries that wait for their
+/// record when the session defers them.
+struct EntryChain<'a> {
+    audit: Option<&'a mut AlertControlAudit>,
+    pending: Option<&'a mut PendingEntries>,
+}
+
 fn apply(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
-    mut audit: Option<&mut AlertControlAudit>,
+    chain: EntryChain<'_>,
     frame: ControllerFrame<'_>,
     event: &NormalizedEvent,
     request: OperatorCommand,
     trace: &mut Trace,
 ) -> Result<FlightApplyOutcome, DispatchError> {
+    let EntryChain {
+        mut audit,
+        mut pending,
+    } = chain;
     let ControllerFrame {
         views,
         observed,
@@ -1055,7 +1128,13 @@ fn apply(
     if is_pointout(request.intent) {
         // A point-out that has run out its time is ended, and recorded, before this entry reads
         // the book: at the limit itself it is gone.
-        expire_pointouts(driver, audit.as_deref_mut(), event.receipt_ns, trace.stamp);
+        expire_pointouts(
+            driver,
+            audit.as_deref_mut(),
+            pending.as_deref_mut(),
+            event.receipt_ns,
+            trace.stamp,
+        );
     }
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
     let result = flight::flight_views_for_address(
@@ -1143,6 +1222,23 @@ fn apply(
             "operator queued prior value was not stored; REPORT TO TECHNICIAN",
         ));
     }
+    // With the entry's record deferred, the entry waits for it: it is admitted here, and it takes
+    // effect when its record is written (`commit_entry`).
+    if let (Some(pending), Some(audit)) = (pending, audit.as_deref_mut()) {
+        return admit(
+            pending,
+            interaction,
+            audit,
+            Admission {
+                event: *event,
+                request,
+                key,
+                effective,
+                cutoff_ms,
+            },
+            trace,
+        );
+    }
     let entry_result = if request.intent == Intent::UndoLast {
         EntryResult::Undone
     } else {
@@ -1229,7 +1325,7 @@ pub fn dispatch(
     event: &NormalizedEvent,
     request: OperatorCommand,
 ) -> Dispatch {
-    dispatch_audited(driver, interaction, None, frame, event, request)
+    dispatch_audited(driver, interaction, None, None, frame, event, request)
 }
 
 /// One controller entry through the bridge. With an audit chain, every entry is recorded on it:
@@ -1239,6 +1335,7 @@ pub fn dispatch_audited(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
     mut audit: Option<&mut AlertControlAudit>,
+    mut pending: Option<&mut PendingEntries>,
     frame: ControllerFrame<'_>,
     event: &NormalizedEvent,
     request: OperatorCommand,
@@ -1252,6 +1349,7 @@ pub fn dispatch_audited(
         result: String::new(),
         audit_sequence: None,
         terminal_failure: false,
+        pending_ticket: None,
     };
     // The view and observed rows are per track, not per flight plan: bounded by the display's
     // own view limit, which the largest track capacity of any profile must not exceed.
@@ -1267,12 +1365,19 @@ pub fn dispatch_audited(
     match apply(
         driver,
         interaction,
-        audit.as_deref_mut(),
+        EntryChain {
+            audit: audit.as_deref_mut(),
+            pending: pending.as_deref_mut(),
+        },
         frame,
         event,
         request,
         &mut trace,
     ) {
+        Ok(_) if trace.pending_ticket.is_some() => {
+            record.pending_ticket = trace.pending_ticket;
+            record.result = RECORDING_RESULT.to_owned();
+        }
         Ok(outcome) => {
             record.result = if outcome_accepted(&outcome) {
                 match request.intent {
@@ -1294,9 +1399,401 @@ pub fn dispatch_audited(
                 (record.terminal_failure, trace.audit_sequence, audit)
             {
                 let result = EntryResult::Refused(&record.refusal);
-                if let Err(reason) =
-                    append_entry(audit, &entry_record(event, request, &trace, result))
-                {
+                if let Err(reason) = record_entry(
+                    audit,
+                    pending,
+                    &entry_record(event, request, &trace, result),
+                    None,
+                    None,
+                    false,
+                ) {
+                    record.refusal = format!(
+                        "{}; the refusal could not be audited: {reason}",
+                        record.refusal
+                    );
+                }
+            }
+        }
+    }
+    record.preview = trace.preview;
+    record.audit_sequence = trace.audit_sequence;
+    record
+}
+
+/// What the console row says of an entry that was admitted and waits for its record.
+pub const RECORDING_RESULT: &str = crate::input_log_file::RECORDING_MARK;
+
+pub use crate::entry_pending::{
+    EndKey, EndState, EntryState, Flushed, PendingEntries, PendingEntry, ENTRY_RECORD_LIMIT_NS,
+    MAX_OUTBOX, MAX_PENDING_ENTRIES,
+};
+use crate::entry_pending::{
+    Queued, EARLIER_RECORDING, NOT_RECORDED, OUTBOX_FULL, TOO_MANY_RECORDING,
+};
+
+/// Puts `record` on the chain now, or queues it when the chain is deferred: `pending` is `Some`.
+/// A controller's record that finds the outbox full is refused; one the engine makes by itself is
+/// counted as lost and marked as a gap. Returns the record's sequence, which for a queued one is
+/// the sequence it takes if every row before it is written.
+fn record_entry(
+    audit: &mut AlertControlAudit,
+    pending: Option<&mut PendingEntries>,
+    record: &EntryRecord<'_>,
+    ticket: Option<u64>,
+    end: Option<EndKey>,
+    controller: bool,
+) -> Result<u64, String> {
+    let Some(pending) = pending else {
+        return append_entry(audit, record);
+    };
+    let event = crate::entry_audit::queued_event(audit, record)?;
+    let row = Queued::from_event(&event, ticket, end)?;
+    let abs = if controller {
+        pending.queue_entry(row)?
+    } else {
+        pending
+            .queue_engine(row)
+            .ok_or_else(|| format!("{OUTBOX_FULL}; counted as lost"))?
+    };
+    Ok(audit
+        .checkpoint
+        .count
+        .saturating_add(abs.saturating_sub(pending.flushed()))
+        .saturating_add(1))
+}
+
+/// What `apply` knows of the entry as it reaches the point where its record would be written.
+struct Admission {
+    event: NormalizedEvent,
+    request: OperatorCommand,
+    key: FlightIdentity,
+    effective: Intent,
+    cutoff_ms: i64,
+}
+
+/// Admits an entry that has passed every check: its record is queued, it leaves the command queue
+/// without an outcome, takes a ticket and waits for its record. An entry on a flight that has one
+/// waiting is refused, and so is one that finds the table or the outbox full.
+fn admit(
+    pending: &mut PendingEntries,
+    interaction: &mut ui::InteractionState,
+    audit: &mut AlertControlAudit,
+    admission: Admission,
+    trace: &mut Trace,
+) -> Result<FlightApplyOutcome, DispatchError> {
+    let Admission {
+        event,
+        request,
+        key,
+        effective,
+        cutoff_ms,
+    } = admission;
+    let seq = u32::try_from(event.sequence)
+        .map_err(|_| refusal("operator input sequence exceeds UI bound"))?;
+    if pending.holds(key.aircraft_address) {
+        return refuse_queued(interaction, seq, EARLIER_RECORDING, false);
+    }
+    if pending.is_full() {
+        return refuse_queued(interaction, seq, TOO_MANY_RECORDING, false);
+    }
+    // The entry's record and the refusal that may follow it both need a row.
+    if !pending.has_room(2) {
+        return refuse_queued(interaction, seq, OUTBOX_FULL, false);
+    }
+    let Some(head) = ui::next_intent(interaction).filter(|head| head.input_sequence == seq) else {
+        return Err(terminal_failure(
+            "operator queue head changed before the entry was admitted; REPORT TO TECHNICIAN",
+        ));
+    };
+    let entry_result = if request.intent == Intent::UndoLast {
+        EntryResult::Undone
+    } else {
+        EntryResult::Accepted
+    };
+    let ticket = pending.next_ticket();
+    let record = entry_record(&event, request, trace, entry_result);
+    if let Err(reason) = record_entry(
+        audit,
+        Some(&mut *pending),
+        &record,
+        Some(ticket),
+        None,
+        true,
+    ) {
+        return refuse_queued(interaction, seq, reason, false);
+    }
+    if ui::detach_oldest(interaction, seq) != InteractionResult::Applied {
+        return Err(terminal_failure(
+            "operator queue could not release the entry that waits for its record; REPORT TO TECHNICIAN",
+        ));
+    }
+    let record_abs = pending.next_abs().saturating_sub(1);
+    let ticket = pending.take_ticket();
+    pending.rows.push(PendingEntry {
+        ticket,
+        state: EntryState::Admitted,
+        record_abs,
+        event,
+        request,
+        head,
+        stamp: trace.stamp,
+        preview: trace.preview.clone(),
+        new_value: trace.new_value,
+        effective,
+        cutoff_ms,
+    });
+    trace.pending_ticket = Some(ticket);
+    Ok(FlightApplyOutcome {
+        operation: None,
+        adapter_refusal: None,
+        ignored_non_flight_event: false,
+    })
+}
+
+/// The first `records` rows of the outbox are now on the chain (or lost, by the bits of `lost`).
+/// Each entry whose record is among them is recorded and waits to take effect; one whose record
+/// was not written is refused here, and its refusal is queued. Returns what each came to.
+pub(crate) fn flush_records(
+    interaction: &mut ui::InteractionState,
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    records: usize,
+    lost: u64,
+) -> Vec<Dispatch> {
+    let flushed = pending.flush(audit, records, lost);
+    let mut done = Vec::new();
+    for row in flushed {
+        let Some(ticket) = row.ticket else { continue };
+        let Some(entry) = pending.entry(ticket) else {
+            continue;
+        };
+        if entry.state != EntryState::Admitted {
+            continue;
+        }
+        match row.sequence {
+            Some(sequence) => {
+                if let Some(entry) = pending.rows.iter_mut().find(|e| e.ticket == ticket) {
+                    entry.state = EntryState::Recorded { sequence };
+                }
+            }
+            None => {
+                if let Some(entry) = pending.remove_entry(ticket) {
+                    done.push(refuse_entry(
+                        interaction,
+                        audit,
+                        pending,
+                        entry,
+                        NOT_RECORDED,
+                    ));
+                }
+            }
+        }
+    }
+    done
+}
+
+/// The entry is refused instead of taking effect: its refusal is queued and nothing changes. An
+/// entry refused while its own record is queued or written leaves that record on the chain as
+/// "requested": the chain does not say it was applied.
+pub(crate) fn refuse_entry(
+    interaction: &mut ui::InteractionState,
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    mut entry: PendingEntry,
+    reason: &str,
+) -> Dispatch {
+    // The refusal is recorded whether or not the entry's own record is on the chain.
+    entry.state = EntryState::Admitted;
+    let trace = Trace {
+        preview: entry.preview.clone(),
+        prior: Some(entry.head.prior),
+        new_value: entry.new_value,
+        audit_sequence: None,
+        stamp: entry.stamp,
+        pending_ticket: None,
+    };
+    let _ = ui::complete_detached(interaction, entry.head, ui::CommandOutcome::Refused);
+    finish_dispatch(
+        Some(audit),
+        Some(pending),
+        &entry,
+        trace,
+        Err(refusal(reason)),
+    )
+}
+
+/// The entry's record is on the chain: it takes effect. The flight is read again, because the
+/// frame it was checked against is gone: an entry whose flight changed in the meantime is refused
+/// after its record, as one refused by the flight data is.
+pub(crate) fn apply_entry(
+    driver: &mut FlightDriver,
+    interaction: &mut ui::InteractionState,
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    entry: PendingEntry,
+) -> Dispatch {
+    let sequence = match entry.state {
+        EntryState::Recorded { sequence } => Some(sequence),
+        EntryState::Admitted => None,
+    };
+    let mut trace = Trace {
+        preview: entry.preview.clone(),
+        prior: Some(entry.head.prior),
+        new_value: entry.new_value,
+        audit_sequence: sequence,
+        stamp: entry.stamp,
+        pending_ticket: None,
+    };
+    let outcome = apply_tail(driver, interaction, audit, pending, &entry, &mut trace);
+    finish_dispatch(Some(audit), Some(pending), &entry, trace, outcome)
+}
+
+fn apply_tail(
+    driver: &mut FlightDriver,
+    interaction: &mut ui::InteractionState,
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    entry: &PendingEntry,
+    trace: &mut Trace,
+) -> Result<FlightApplyOutcome, DispatchError> {
+    let (event, request) = (&entry.event, entry.request);
+    let key = request_key(event, request);
+    let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
+    let found = flight::flight_views_for_address(
+        driver,
+        key.aircraft_address,
+        event.centre,
+        entry.cutoff_ms,
+        &mut current,
+    );
+    let planned = match (found.status, current.first()) {
+        (FlightViewStatus::Found, Some(view)) if current.len() == 1 && identity(view) == key => {
+            let actor = unit(request.actor_unit).map_err(refusal);
+            actor.and_then(|actor| {
+                if is_pointout(entry.effective) {
+                    plan_pointout(
+                        flight::flight_pointouts(driver),
+                        entry.effective,
+                        request.actor_unit,
+                        actor,
+                        view,
+                        entry.cutoff_ms,
+                    )
+                    .map(|plan| Planned::PointOut(Box::new(plan)))
+                    .map_err(refusal)
+                } else {
+                    operation_for(entry.effective, request.actor_unit, actor, view)
+                        .map(Planned::Flight)
+                        .map_err(refusal)
+                }
+            })
+        }
+        _ => Err(refusal("the flight changed while the entry was recording")),
+    };
+    let late = |trace: &Trace, audit: &mut AlertControlAudit, pending: &mut PendingEntries| {
+        let late = EntryResult::Refused("FLIGHT DATA REFUSED AFTER RECORD");
+        let _ = record_entry(
+            audit,
+            Some(pending),
+            &entry_record(event, request, trace, late),
+            None,
+            None,
+            false,
+        );
+    };
+    let result = match planned {
+        Ok(Planned::Flight(operation)) => {
+            let mut authoritative = *event;
+            authoritative.kind = EventKind::Flight(operation);
+            flight::flight_apply_event(driver, &authoritative).map_err(|e| {
+                terminal_failure(format!("operator flight operation after record: {e:?}"))
+            })
+        }
+        Ok(Planned::PointOut(plan)) => {
+            flight::flight_pointouts_set(driver, plan.book);
+            Ok(FlightApplyOutcome {
+                operation: Some(oa_flight::Outcome::Applied),
+                adapter_refusal: None,
+                ignored_non_flight_event: false,
+            })
+        }
+        Err(error) => {
+            late(trace, audit, pending);
+            let _ = ui::complete_detached(interaction, entry.head, ui::CommandOutcome::Refused);
+            return Err(error);
+        }
+    };
+    let accepted = result.as_ref().is_ok_and(outcome_accepted);
+    if !accepted {
+        late(trace, audit, pending);
+    }
+    let _ = ui::complete_detached(
+        interaction,
+        entry.head,
+        if accepted {
+            ui::CommandOutcome::Accepted
+        } else {
+            ui::CommandOutcome::Refused
+        },
+    );
+    match (accepted, request.intent) {
+        (true, Intent::UndoLast) | (false, _) => {}
+        (true, _) => {
+            let seq = u32::try_from(event.sequence).unwrap_or(0);
+            note_entry(driver, interaction, event, request, seq, entry.cutoff_ms);
+        }
+    }
+    result
+}
+
+/// The `Dispatch` of an entry that took effect or was refused after waiting for its record, built
+/// as `dispatch_audited` builds one. A refusal not yet on the chain is queued.
+fn finish_dispatch(
+    audit: Option<&mut AlertControlAudit>,
+    pending: Option<&mut PendingEntries>,
+    entry: &PendingEntry,
+    trace: Trace,
+    outcome: Result<FlightApplyOutcome, DispatchError>,
+) -> Dispatch {
+    let (event, request) = (&entry.event, entry.request);
+    let mut record = Dispatch {
+        input_sequence: event.sequence,
+        request,
+        outcome: None,
+        refusal: String::new(),
+        preview: String::new(),
+        result: String::new(),
+        audit_sequence: None,
+        terminal_failure: false,
+        pending_ticket: None,
+    };
+    match outcome {
+        Ok(outcome) => {
+            record.result = if outcome_accepted(&outcome) {
+                match request.intent {
+                    Intent::UndoLast => ENTRY_MESSAGES.undone.to_owned(),
+                    _ => ENTRY_MESSAGES.accepted.to_owned(),
+                }
+            } else {
+                refusal_result("flight data refused")
+            };
+            record.outcome = Some(outcome);
+        }
+        Err(error) => {
+            record.result = refusal_result(&error.reason);
+            record.refusal = error.reason;
+            record.terminal_failure = error.terminal_failure;
+            let recorded = matches!(entry.state, EntryState::Recorded { .. });
+            if let (false, false, Some(audit)) = (record.terminal_failure, recorded, audit) {
+                let result = EntryResult::Refused(&record.refusal);
+                if let Err(reason) = record_entry(
+                    audit,
+                    pending,
+                    &entry_record(event, request, &trace, result),
+                    None,
+                    None,
+                    false,
+                ) {
                     record.refusal = format!(
                         "{}; the refusal could not be audited: {reason}",
                         record.refusal
@@ -1981,3 +2478,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "commands_pending_tests.rs"]
+mod pending_tests;

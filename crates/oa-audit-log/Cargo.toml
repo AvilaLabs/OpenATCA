@@ -20,6 +20,11 @@ oa-audit-core = { path = "../oa-audit-core" }
 # F1a: the verifier's optional watch mode uses the existing bounded Tech Ops alarm transition model.
 oa-techops = { path = "../oa-techops" }
 
+[features]
+# Test-only hooks between the write and the sync of an append and in its rollback, for the layer
+# above: never enabled outside a dev-dependency, and compiled out of every other build.
+test-hooks = []
+
 [package.metadata.openatca]
 class = "shell"
 role = "product"

@@ -136,6 +136,9 @@ name = "oa-regional-console"
 path = "src/bin/regional-console.rs"
 
 [dev-dependencies]
+# The hooks between a record's write and its sync and in its rollback, for the tests of a disk that
+# does not answer or whose sync fails (OA-REG-116); no product build enables them.
+oa-audit-log = { path = "../../crates/oa-audit-log", features = ["test-hooks"] }
 # The drawing's test helpers the session's own tests read.
 oa-reference-display = { path = "../../crates/oa-reference-display", features = ["test-support"] }
 # The recording fixtures the runtime tests here share with the input crate's own tests.

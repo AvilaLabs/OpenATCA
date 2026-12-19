@@ -93,9 +93,11 @@ impl DigestWriter {
         self.put(&value.to_le_bytes());
     }
 
-    /// A float as its raw bits: NaN payloads and the sign of zero are part of the state.
+    /// A float as its raw bits, the sign of zero included. Every NaN is the one canonical NaN
+    /// first: which NaN an invalid operation makes (its sign and payload) differs between
+    /// x86-64 and arm64, so it is not state and must not reach the hash.
     fn f32(&mut self, value: f32) {
-        self.u32(value.to_bits());
+        self.u32(oa_math::canon_nan_f32(value).to_bits());
     }
 
     /// The length that starts every list.
@@ -531,6 +533,15 @@ pub(crate) fn list_bytes(frame: &mut RegionalFrame) -> Vec<(&'static str, u64)> 
     ];
     lists.restore(frame);
     out
+}
+
+/// The digest of the table of entries that wait for their record and of the outbox behind it: state,
+/// as it decides what later inputs do. Mixed into a frame's state only in a session that defers its
+/// entries, so that no other session's digest moves.
+pub(crate) fn pending_state_digest(pending: &crate::entry_pending::PendingEntries) -> [u8; 32] {
+    let mut w = DigestWriter::new();
+    pending.write_state(&mut |bytes| w.put(bytes));
+    w.finish()
 }
 
 /// The state digest of one frame: the domain and version, the canonical lists in a fixed order,

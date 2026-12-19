@@ -315,8 +315,9 @@ ever.
     so a hang in that write holds the command that makes the record, and the step that runs it, for as long as
     the call lasts. Drilled to one stall (`a_stalled_audit_write_holds_the_audited_command_...`), not bounded.
   - An operator step still waits, for up to the limit, for its own record and the audit sync before its frame
-    is published. A picture held for ten seconds is still too long; the proposal for moving both off the step
-    thread is in the row's report.
+    is published. A picture held for ten seconds is still too long. The way off the step thread is built and
+    tested (below) and is not on in live sessions: a session turns it on with the logged `DeferEntries` input,
+    and the engine does not log one yet. Until it does, the two bullets above are the live behaviour.
   - After the stop, the audit sync of an audited input is not made (the writer is given up and the step does not
     sync on its own thread): its record is written and not synced, and the command was already shown as
     accepted or refused by the audit rule of the time.
@@ -324,6 +325,59 @@ ever.
     hang of the close and not bounded here.
   - A write that hangs in the kernel in uninterruptible sleep keeps its thread until the device answers; the
     thread's file stays open until then.
+
+### The entry record off the step thread (OA-REG-116): built, tested, not yet on in live sessions
+
+A session that has logged `DeferEntries` admits a controller's entry at its step and does not wait for the
+chain. The record goes to a fixed outbox (64 entries, 256 rows) and a writer thread appends it; the chain's
+checkpoint moves only through the logged `ChainFlush`, and the entry takes effect through the logged `EntryApply`
+once the flush that holds its record is synced, so the replay appends the same rows at the same log positions.
+The step makes no call on the chain, the log or the evidence file and makes no wait on the writer.
+
+- **One row, one critical section.** A writer takes the chain's path first; only then does it check that its
+  thread is still wanted and that the row has no result, read the chain's position, add the loss tally ahead
+  of the row, append and sync, and publish the result; the path is freed last. The input log's thread and the
+  fresh thread both go through `entry_audit::append_row`, so a row is either published or still inside the call
+  that holds the path, and "not written" always means the record is not on the chain. A call that does not
+  return holds the path; the other writer waits half a second, leaves its row without a result and tries
+  again, and the entry is refused at its time (five seconds from admission) or, once the call has run for the
+  call limit, at once. When the call returns the record is on the chain once, as requested, with the refusal
+  behind it.
+- **A fresh writer** takes the rows when the log's writer cannot (the log stopped, or an item on it has run
+  for its limit). At most two threads that have not returned are left behind (`MAX_HUNG_THREADS`), the log
+  writer's among them; past that an entry is refused at once and no thread is started.
+- **The loop waits on the writers, not on a clock.** The writers ring a wake (`loop_wake.rs`: a local socket
+  pair, one byte, coalesced, never blocking) when a row result is published, when a cutoff becomes durable and
+  when the log fails. The operated console's loop waits on the input device and the wake together
+  (`EvdevInput::read_record_or_wake`) for at most the idle pass (25 ms) or the nearest deadline of the
+  entries (`entry_deadline`: an entry's time limit, the end of the wait for a chain call, the end of an item's
+  time on the log's writer, the retry of rows left on a busy chain), and the runs of `cli.rs` and the console's
+  close wait the same way (`FileLog::drain_entries`, `drain_recordings`). No loop sleeps for this. A ring that is
+  lost or early costs one look at the state, which the loop always reads for itself; `a_loop_whose_wake_is_never_rung_...`
+  runs every entry through with the rings muted. The console's old ticket path (`recording`, `poll_recordings`,
+  `patch_settled`) still serves a session that does not defer, so it stays until the switch; with the deferral
+  on it has nothing to do for the records the outbox takes.
+- **Measured in the console's loop** (the real `SessionRunner` and input log, 60 entries on one runner, the
+  loop's pass without the display, in the test build; milliseconds from the NEXT that carries the entry to the entry shown as
+  accepted; one run, this laptop's disk, where one durable append took p50 3.9 ms, p99 8.5 ms at idle and
+  p50 4.0 ms, p99 9.8 ms with the spinners; a NEXT with no entry is the base):
+
+  | Load | NEXT, no entry | today: step (holds for the record) | deferred: step | deferred: wait after the step |
+  |---|---|---|---|---|
+  | idle | p50 27.2, p99 32.7 | p50 40.6, p99 49.1 | p50 33.6, p99 39.8 | p50 0.06, p99 3.6 |
+  | 16 spinners | p50 65.8, p99 134.1 | p50 78.7, p99 210.8 | p50 81.9, p99 180.0 | p50 0.0, p99 2.0 |
+
+  Today the step is held for the record: the NEXT takes the disk's time on top of its own. With the deferral the
+  step admits the entry (about 6 ms over a NEXT with none, at idle) and the disk's time is spent after it,
+  while the loop serves the display. The p99 of under 100 ms with sixteen spinners is not met, and the entry is
+  not why: a NEXT with no entry at all takes p99 134 ms there, the step starved of its processor. What the
+  deferral adds after the step is under 4 ms at p99 in both loads. The earlier test-loop figures (idle p50 14.1
+  against 11.8 ms, p99 17.1 against 13.5 ms) carried a 5 ms and a 1 ms polling sleep in that test's loop and an
+  extra whole step to carry the settle; the console settles with `FileLog::settle_due` and waits on the ring,
+  and the wait after the step is 0.06 ms at p50. Other runs of the same measurement moved the idle figures by
+  a few milliseconds and the spinners' p99 by tens, which is the machine's load and not the code's.
+- **Left.** Deferral is not on in live sessions: the families' own appends (alert control, holds, sectors, SUA,
+  sign-in, live view, track control) still record inline, and no live loop logs `DeferEntries`.
 
 ## 7. The engine goes silent
 
