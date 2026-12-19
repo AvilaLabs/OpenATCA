@@ -2754,3 +2754,91 @@ fn a_drop_waits_and_a_start_that_takes_effect_refuses_a_held_drop_suspend_or_fre
     assert_eq!(live.cancelled(), 0, "they were refused, not cancelled");
     assert_replays_exactly(live, "track-drop-again");
 }
+
+// ---- the second pass compares the record it rebuilds with the one admitted ----
+
+/// A command that waits for its record, whose admitted row is then changed (as a table that
+/// changed under the command would change it), must be refused with its refusal on the chain, take
+/// no effect, and leave the chain as accepted then refused.
+fn a_changed_row_is_refused(
+    name: &str,
+    enter: impl FnOnce(&mut Live) -> Applied,
+    took_effect: impl Fn(&Live) -> bool,
+) {
+    let mut live = Live::start_alerts(name, None, None, &[]);
+    let applied = enter(&mut live);
+    assert!(waiting(&applied, 1), "{name}: {:?}", applied.evidence);
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut live.rt).unwrap();
+        let entry = pending.rows.iter_mut().find(|e| e.ticket == 1).unwrap();
+        let crate::commands::Body::Held(held) = &mut entry.body else {
+            panic!("a held command");
+        };
+        let mut event = *held.plan.as_ref().unwrap().event();
+        event.time_ns += 1;
+        held.plan = Some(crate::entry_pending::Queued::from_event(&event, Some(1), None).unwrap());
+    }
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert!(
+        !took_effect(&live),
+        "{name}: it took effect on a changed row"
+    );
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{name}: {texts:#?}");
+    assert!(
+        texts[0].contains("result\taccepted"),
+        "{name}: {}",
+        texts[0]
+    );
+    assert!(texts[1].contains("result\trefused"), "{name}: {}", texts[1]);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: for each family, a command whose admitted row differs from the one its second pass
+// builds is refused and takes no effect (OA-REG-116: it takes effect only if it builds the record
+// that was admitted).
+// REQ: OA-REG-116
+#[test]
+fn every_family_refuses_a_command_whose_row_changed_while_it_was_recording() {
+    use crate::sua::SuaStatus::{Inactive, Unknown};
+    a_changed_row_is_refused(
+        "changed-alert",
+        |live| live.alert(area(60)),
+        |live| live.inhibits() > 0,
+    );
+    a_changed_row_is_refused(
+        "changed-hold",
+        |live| {
+            let enter = hold_enter(live);
+            live.hold(enter)
+        },
+        |live| live.hold_version() > 0,
+    );
+    a_changed_row_is_refused(
+        "changed-sector",
+        |live| live.sector(sector_move("POSB", 1)),
+        |live| crate::runtime::regional_sector_version(&live.rt) > 1,
+    );
+    a_changed_row_is_refused(
+        "changed-sua",
+        |live| live.sua(Inactive),
+        |live| live.sua_status() != Unknown,
+    );
+    a_changed_row_is_refused(
+        "changed-signin",
+        |live| live.signin(1, sign_in("ALPHA")),
+        |live| live.holder(1).is_some(),
+    );
+    a_changed_row_is_refused(
+        "changed-view",
+        |live| live.view(crate::liveview::ViewRequest::Range { nm: 90 }),
+        |live| live.range() != 180,
+    );
+    a_changed_row_is_refused(
+        "changed-track",
+        |live| live.track(crate::track_control::TrackOp::Suspend),
+        |live| live.track_marks() != (false, false),
+    );
+}
