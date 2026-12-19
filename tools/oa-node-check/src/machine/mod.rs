@@ -1166,6 +1166,9 @@ impl<E: Engine> Machine<E> {
     fn derive(&mut self, lane: LaneKind, body: CheckpointBody, cover: Cover) {
         let key = (lane, body.window.number);
         let version = self.own.get(&key).map_or(0, |o| o.version) + 1;
+        // The wait for a member whose claim has not come counts from the first time this version
+        // is sent: a revision starts it again, for the others revise too.
+        self.claim_sent.remove(&key);
         self.dirty.insert(key);
         self.own.insert(
             key,
@@ -2371,10 +2374,11 @@ impl<E: Engine> Machine<E> {
 
     /// Members whose claim could still join a group: those the node's own window counts, whose
     /// claim has not come, or came for a smaller or different set than its own (it may grow into
-    /// this group), and the node itself when its own claim is not in the group. A member that is
-    /// ahead (its set is the larger) cannot join, a member that is void for the window cannot
-    /// either, and a member left out of the node's window that has been silent for
-    /// `SILENT_TICKS` is taken to be gone.
+    /// this group) or a larger one (the node may grow into it), and the node itself when its own
+    /// claim is not in the group; each of these for `WITHHOLD_TICKS` after the node first sent
+    /// its own for the set it has now. A member that is void for the window cannot join, and a
+    /// member left out of the node's window that has been silent for `SILENT_TICKS` is taken to
+    /// be gone.
     fn unknown_for(
         &self,
         lane: LaneKind,
@@ -2417,10 +2421,11 @@ impl<E: Engine> Machine<E> {
                 match self.direct.get(&(*m, lane, window)) {
                     None => !timed_out,
                     Some(claim) => match own_cover.map(|own| claim.cover.relation(own)) {
-                        Some(Relation::Over) => false,
-                        // The same members and other inputs, or members neither of us holds the
-                        // other's: not a claim that is catching up, so not waited for either.
-                        Some(Relation::Equal | Relation::Cross) => !timed_out,
+                        // A claim that is ahead, with the same members and other inputs, or
+                        // with members neither of us holds of the other's: the node may be the
+                        // one that is behind and join it when it has revised, so it is waited
+                        // for, as long as a claim that has not come.
+                        Some(Relation::Over | Relation::Equal | Relation::Cross) => !timed_out,
                         _ => true,
                     },
                 }

@@ -291,6 +291,10 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
 
 fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
     for (time, node, notice) in &record.notices {
+        // What the machine of a liar concludes is not asked of it: the world bends what it says.
+        if f.liars.contains(node) {
+            continue;
+        }
         match notice {
             Notice::Compute { member, lane, window }
                 if !f.corrupt.contains(member) && !f.accusable.contains(member) =>

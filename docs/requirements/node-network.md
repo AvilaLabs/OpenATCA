@@ -155,7 +155,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   as if equal, keeping the first of two summaries of a member, taking a relayed summary or checkpoint on the
   relayer's word, asking only the members that listed a report for it, waiting for a member that gives no
   checkpoint, letting a revision follow another at once), is found by the checker within a stated number of seeds (4,
-  33, 115, 126 and 80 for the last five, from the plans of those seeds), and the same seeds pass without it. Tests: `tests/sim.rs`.
+  33, 115, 370 and 80 for the last five, from the plans of those seeds), and the same seeds pass without it.
+  Tests: `tests/sim.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
   members it compares without; its checkpoint carries a cover: for each window since the first, which members'
@@ -279,7 +280,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
 - **OA-NOD-030** A member that has given no claim for a window `WITHHOLD_TICKS` (30) ticks after the node published its
   own, or whose claim has the same members and other inputs or members neither side holds of the other, stops
   counting as a member whose claim could still join, so a naming is held back at most that long; a naming held back
-  is published as a disagreement meanwhile. A genuine split (two claims, two holders each) stays a split. Tests:
+  is published as a disagreement meanwhile. A member that is void for the window is not waited for either: its claim
+  is of a set that has it in and stays so (seed 510 held a naming back for ever for it). A genuine split (two claims,
+  two holders each) stays a split. Tests:
   `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-031** A cover is kept in memory, sent and logged as runs of windows that hold the same, each a count of 4
   bytes and the two masks of 8 bytes each (20 bytes), so a cover whose outages were all healed is one run: a day of
