@@ -1079,6 +1079,10 @@ fn apply_emergency(
 pub(crate) struct Listed<'a> {
     pub(crate) open: &'a [oa_ca::Alert],
     pub(crate) emergencies: &'a [(u32, u16)],
+    /// The facility's limits on what a command may create.
+    pub(crate) policy: &'a InhibitConfig,
+    /// The session clock: a command may not be dated before it.
+    pub(crate) clock_ns: Option<i64>,
 }
 
 fn apply(
@@ -1561,25 +1565,22 @@ fn audit_pair_end(
     .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
-/// Runs one command against the session's table. `listed` are the alerts it may name, `clock_ns`
-/// the session clock (a command may not be dated before it). The records go where `sink` says. In
-/// pass 1 ([`crate::entry_held::Mode::Hold`])
-/// the command is checked and applied to a trial copy, its record is queued and the real table is
+/// Runs one command against the session's table. `listed` are the alerts it may name, the policy
+/// and the session clock (a command may not be dated before it). The records go where `sink` says.
+/// In pass 1 ([`crate::entry_held::Mode::Hold`]) the command is checked and applied to a trial copy, its record is queued and the real table is
 /// left as it is; in pass 2 ([`crate::entry_held::Mode::Second`]) the same code runs again, builds
 /// the record again and takes effect only if it is the record that was admitted. The checks of
 /// the command's own time, principal and role were made in pass 1 and are not made again: the
 /// session has moved on and they would be made against a later clock.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     inhibits: &mut InhibitTable,
     ended: &mut EndedControls,
     listed: &Listed<'_>,
-    policy: &InhibitConfig,
-    clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &AlertControlCommand,
     sink: &mut Sink<'_>,
 ) -> Result<Ran, AlertControlRefusal> {
+    let (policy, clock_ns) = (listed.policy, listed.clock_ns);
     if cmd.principal == 0 || cmd.time_ns == 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",

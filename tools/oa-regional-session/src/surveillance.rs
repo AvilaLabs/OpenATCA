@@ -3496,9 +3496,9 @@ pub(crate) fn surveillance_alert_control_with(
         &crate::alert_control::Listed {
             open: &shown,
             emergencies: &s.controls_view.emergency_open,
+            policy: &s.alert_policy,
+            clock_ns: s.previous_ns,
         },
-        &s.alert_policy,
-        s.previous_ns,
         audit,
         command,
         sink,
