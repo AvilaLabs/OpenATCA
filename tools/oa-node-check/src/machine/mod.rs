@@ -1549,17 +1549,29 @@ impl<E: Engine> Machine<E> {
         if held.contains(claim) {
             return;
         }
-        let contradicts = held.iter().any(|e| match claim.cover.relation(&e.cover) {
+        let proof = held.iter().position(|e| match claim.cover.relation(&e.cover) {
             Relation::Equal => e.body != claim.body,
             Relation::Cross => true,
             Relation::Under | Relation::Over => false,
         });
-        if held.len() >= MAX_CLAIMS || (known && held.len() >= 2) {
-            self.refused_bounds += 1;
-            return;
+        let limit = if known { 2 } else { MAX_CLAIMS };
+        if held.len() >= limit {
+            // A full set still takes a claim that contradicts one of its own: the accusation is
+            // made, and the claim that proves it takes the place of one that is no part of the
+            // proof, so a liar cannot fill the set with growing claims and then lie unseen.
+            let spare = proof.and_then(|p| (0..held.len()).rev().find(|&i| i != p));
+            match spare {
+                Some(i) => {
+                    held.remove(i);
+                }
+                None => {
+                    self.refused_bounds += 1;
+                    return;
+                }
+            }
         }
         held.push(claim.clone());
-        if contradicts && self.equivocators.insert(member) {
+        if proof.is_some() && self.equivocators.insert(member) {
             self.out.push(Action::Publish(Notice::Equivocation {
                 member,
                 lane,

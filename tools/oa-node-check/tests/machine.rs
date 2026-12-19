@@ -1076,6 +1076,66 @@ fn a_checkpoint_with_a_wrong_tag_or_a_cover_of_the_wrong_shape_is_dropped_and_co
     assert_eq!(m.held().2, 1);
 }
 
+/// A signed checkpoint of one cell from member 1, naming `present` and `void` of the members.
+fn claim_of_member_1(body: &oa_record::CheckpointBody, present: u64, void: u64) -> Message<ToyItem> {
+    let cover = Cover::from_runs(vec![oa_node_check::machine::Run {
+        count: 1,
+        cell: Cell { present, void },
+    }]);
+    let tag = authority().sign(1, &claim_bytes(LaneKind::Compare, body, &cover));
+    Message::Checkpoint {
+        lane: LaneKind::Compare,
+        body: body.clone(),
+        cover,
+        tag,
+        reply: false,
+    }
+}
+
+fn equivocations(actions: &[Act]) -> usize {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::Publish(Notice::Equivocation { member: 1, .. })))
+        .count()
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_fills_the_claim_set_with_growing_claims_is_still_accused_when_it_contradicts() {
+    // Derivation: three members, so a member's value in a cell is 0 (absent), 1 (present) or 2
+    // (void) for each of three. Member 1 sends node 0 `MAX_CLAIMS` (4) claims of one window, each
+    // above the one before: 001 present, 011 present, 011 present with member 2 void, then member 0 present with members
+    // 1 and 2 void. They are
+    // one chain, so none contradicts another and nothing is published. The fifth names members 1
+    // and 2 present and member 0 absent (110): it is neither above nor below 001 or 011, so with
+    // either it proves that member 1 gave two checkpoints that cannot both be true. The set is
+    // full, yet the accusation is made, once, and the node still holds at most `MAX_CLAIMS`
+    // claims, among them the two that prove it. A sixth contradicting claim publishes nothing more.
+    let first = SCENARIO.first_window();
+    let wait = ABSENT_NS / (TICK_MS * 1_000_000);
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    for _ in 0..wait {
+        tick(&mut m, &mut disk);
+    }
+    let mut body = m.own_checkpoint(LaneKind::Compare, first).unwrap().clone();
+    body.origin = "n1".into();
+    let mut accused = 0;
+    for (present, void) in [(0b001, 0), (0b011, 0), (0b011, 0b100), (0b001, 0b110)] {
+        let actions = deliver(&mut m, &mut disk, 1, claim_of_member_1(&body, present, void));
+        accused += equivocations(&actions);
+    }
+    assert_eq!((accused, m.held().2), (0, MAX_CLAIMS));
+    let actions = deliver(&mut m, &mut disk, 1, claim_of_member_1(&body, 0b110, 0));
+    assert_eq!(equivocations(&actions), 1);
+    assert!(m.held().2 <= MAX_CLAIMS);
+    let again = deliver(&mut m, &mut disk, 1, claim_of_member_1(&body, 0b101, 0));
+    assert_eq!(equivocations(&again), 0);
+    assert!(m.held().2 <= MAX_CLAIMS);
+}
+
 // REQ: OA-NOD-030
 #[test]
 fn a_naming_held_back_for_a_member_that_gives_no_checkpoint_is_said_and_then_made() {
