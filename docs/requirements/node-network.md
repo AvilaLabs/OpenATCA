@@ -131,7 +131,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
 - **OA-NOD-020** For every seed the checker, which knows the plan, requires that (a) no node the plan did not corrupt is
   named for a compute fault, no member the plan did not make lie is accused of equivocation or made void, and no
   healthy node stops, (b) a node corrupted in compute is named by every healthy node it gave a wrong comparison
-  checkpoint, within a stated bound after the faults stop, and an even split is reported and decided by nobody,
+  checkpoint, within a stated bound after the faults stop, and an even split is reported and decided by nobody (a naming is judged by the claims published up to its
+  time: a node that begins to compute wrong later, and replays the window, can make it a split afterwards),
   (c) the live checkpoints of each node equal those of a run alone on the same feed, so peer data never reaches the
   live lane, (d) no node publishes two different checkpoints for one window or record size, (e) a node that sends
   different checkpoints to different peers is exposed once two healthy receivers can talk, (f) a restarted node is not
