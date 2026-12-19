@@ -120,7 +120,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   silent without touching the disk, and a torn last write is cut off and is not damage. A restarted node is not
   trusted before twelve matches in a row with the checkpoints its peers agree on. A frame carries a check of its own
   length before the length is believed, so a flipped length is a changed disk and a header cut short is a torn write,
-  shown by a flip at every bit of every byte of the last frame. Tests: `tests/machine.rs`.
+  shown by a flip at every bit of every byte of the last frame. A node is made with a verifier it signs and checks
+  with (OA-NOD-026) and refuses a network of more than 64 members (OA-NOD-028). Tests: `tests/machine.rs`.
 - **OA-NOD-018** The seeded simulator runs several nodes over a simulated network, disk and clock from one 64-bit seed,
   on one thread, with its own generator, no wall clock and no hash map iteration, so the same seed gives the same
   trace hash on every build; the seed fixes the whole fault plan. Tests: `tests/sim.rs`.
@@ -128,7 +129,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   reduced by dropping faults while it still fails, so a failure is reproduced from its seed alone. Tests:
   `tests/sim.rs`, `src/bin/oa-node-sim.rs`.
 - **OA-NOD-020** For every seed the checker, which knows the plan, requires that (a) no node the plan did not corrupt is
-  named for a compute fault, (b) a node corrupted in compute is named by every healthy node it gave a wrong comparison
+  named for a compute fault, no member the plan did not make lie is accused of equivocation or made void, and no
+  healthy node stops, (b) a node corrupted in compute is named by every healthy node it gave a wrong comparison
   checkpoint, within a stated bound after the faults stop, and an even split is reported and decided by nobody,
   (c) the live checkpoints of each node equal those of a run alone on the same feed, so peer data never reaches the
   live lane, (d) no node publishes two different checkpoints for one window or record size, (e) a node that sends
@@ -136,35 +138,99 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   trusted before twelve consecutive matches, (g) once faults stop all healthy nodes adopt every window within a stated
   bound, (h) with one member dead for the whole run, and in each side of a partition that holds at least two healthy
   members, comparison goes on within a stated lag past the window's readiness, and a compute fault in that side is
-  still named where the naming rule allows, and (i) once faults stop all healthy nodes hold the same member set and
-  the same comparison checkpoint for every window they still hold in memory. Checkpoints of different member sets are
-  never compared as one. Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of ten planted bugs in the machine, behind a switch used only by tests (publishing before the
+  still named where the naming rule allows, (i) once faults stop all healthy nodes hold the same member set and
+  the same comparison checkpoint for every window they still hold in memory, and (j) no healthy node ends with a log
+  of more than `LOG_CEILING` (1,000,000 bytes, about four times the largest log of seeds 0 to 799, 256,069 bytes). The plan may make
+  one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the healthy nodes, which
+  are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk node is still named
+  within the stated bound. Checkpoints of different member sets are never compared as one. Tests: `tests/sim.rs`.
+- **OA-NOD-021** Each of fourteen planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
-  as if equal), is found by the checker within a stated number of seeds, and the same seeds pass without it.
-  Tests: `tests/sim.rs`.
+  as if equal, keeping the first of two summaries of a member, taking a relayed summary or checkpoint on the
+  relayer's word, asking only the members that listed a report for it, waiting for a member that gives no
+  checkpoint), is found by the checker within a stated number of seeds (4, 33, 115 and 126 for the last four, from
+  the plans of those seeds), and the same seeds pass without it. Tests: `tests/sim.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
-  members it compares without; its checkpoint carries the set of members of every window it was built from (its
-  cover). A summary that comes later for an adopted window is added: the node goes back to the state before the first
-  window that changes, adopts the union, replays the windows after it and publishes revised checkpoints whose cover is
-  a strict superset of the one replaced, each written and synced before it is sent. Checkpoints with different covers
-  are never compared for a compute fault; a revision that is not a superset, or two bodies from one member for one
-  cover, is equivocation. The set of a window only grows, so nodes that can talk end at the same set in any order of
-  messages. Trust counts windows, not revisions, and a revision that disagrees resets it. Checkpoints are not signed
-  yet: the link vouches for the sender. Tests: `tests/machine.rs`, `tests/sim.rs`.
+  members it compares without; its checkpoint carries a cover: for each window since the first, which members'
+  summaries it was built from and which are void (OA-NOD-025), kept as runs of windows that hold the same
+  (OA-NOD-031). A summary that comes later for an adopted window is added: the node goes back to the state before the
+  first window that changes, adopts the union, replays the windows after it and publishes revised checkpoints
+  whose cover is above the one replaced in at least one window and below it in none, each written and synced before it
+  is sent. Checkpoints with different covers are never compared for a compute fault; a revision that is not above
+  what it replaces, or two bodies from one member for one cover, is equivocation. What a window holds of a member only
+  goes up (nothing, one summary, void), so nodes that can talk end at the same value for each member in any order of
+  messages. Trust counts windows, not revisions, and a revision that disagrees resets it. Tests:
+  `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-023** A node goes back at most once a tick. From memory it goes back at most `KEEP_WINDOWS` windows (snapshots
   of the comparison lane, in memory); further back, when a peer's claim shows members it lacks in a window older than
   that, it reads its own log once (at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN` ticks), keeps what the log holds
-  for `DEEP_TICKS` ticks, asks for the summaries and reports it lacks, goes back to the start of the lane and adopts
+  (summaries, proofs that a member is void, adopted sets) for `DEEP_TICKS` ticks, asks for the summaries and reports it
+  lacks and the proofs it lacks, goes back to the start of the lane and adopts
   every window again by the same rule, so both sides of a long partition end at the same union. A summary no one
   backs with reports holds no revision back after `ABSENT_NS`. A gap longer than the log is not bridged by this: that
   node is rebuilt from a peer's snapshot. Snapshots are in-memory copies and a restart replays the node's own log.
   Tests: `tests/machine.rs`, `tests/sim.rs`.
-- **OA-NOD-024** The growing member set is modelled in TLA+ (`docs/tla/NodeSets.tla`): no false alarm, a revision is a
-  strict superset of what it replaces, a node publishes at most one checkpoint for a set, and every node ends with
-  the same set once the summaries have arrived. Each weakened variant (comparing different sets, a shrinking
-  revision, publishing again for one set, never revising) fails, and the model is not vacuous. Run by
+- **OA-NOD-024** The growing member set is modelled in TLA+ (`docs/tla/NodeSets.tla`): no false alarm, a revision is
+  above what it replaces, a node publishes at most one checkpoint for a set, and every node ends with the same
+  value for every member once the summaries have arrived. Each weakened variant (comparing different sets, a
+  shrinking revision, publishing again for one set, never revising) fails, and the model is not vacuous. With a
+  member that may send two different summaries (the last, from some nodes one and from others another), what a node
+  holds for a member is none, one summary or void, a value that only goes up and joins in any order; the nodes that
+  follow the rules end with the same value for every member, nothing but that member is ever void
+  (`HonestNeverVoid`), a void member is reachable, and the variants without the void rule (the first summary wins)
+  and without the exchange of what nodes hold end with different values for ever (a deadlock of TLC). Run by
   `tools/check_node_model.sh`.
+- **OA-NOD-025** What a member contributes to a window is a value that only goes up: nothing, one summary, void. Two
+  different summaries signed by one member for one window, or a signed summary that lists a report proved to belong
+  to another window (OA-NOD-027), make that member void for that window: its reports are left out of the window, the
+  proof (both summaries, or the summary and the report) is logged, synced and passed on to every peer once, answered
+  to any peer that sends the member's summary of the window, and published as a notice naming the member. The join does
+  not depend on the order, and an honest node never signs two summaries (its summary is synced before it is sent).
+  Claims with equal covers and different inputs start an exchange of every summary of the windows up to theirs, for
+  40 s, so the contradiction is found. A cover carries a present mask and a void mask for each window, and
+  claims are ordered by that value, not by the number of members. Added to the simulator are six lies of one member,
+  for a stretch or for the whole run, in every seed's plan: two summaries, a forged summary and checkpoint in
+  another member's name, a report of another window, a report given to some peers only, a checkpoint withheld, and a
+  flood. What one lying member can do: take its own contribution out of the windows it lies about, delay naming
+  of a compute fault by `WITHHOLD_TICKS` (30 s), make a node wait `ABSENT_NS` (10 s) for it, make a node rewind (at
+  most twice for each member and window, and once a tick), and make a node write at most the bucket and refill of
+  OA-NOD-028. What it cannot do: make an honest member void or accused, put its words in another member's mouth
+  (OA-NOD-026), keep honest nodes apart for ever on the set of a window, stop comparison or naming, or make an honest
+  node stop. Two members that lie together are not covered (two claims with two holders each remain a split that nobody
+  decides, and it is reported). Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-026** Summaries and checkpoints carry a tag of the member they are of, and the machine is given an `Auth`
+  that signs for it and verifies (member, bytes, tag); a summary or checkpoint whose tag does not verify for the member
+  it names is dropped and counted, whoever sent it (relayed or direct). The tag of the simulator is made by an
+  authority that knows what each node really signed; it stands in for a signature, and no cryptography is written
+  here: the real key arrives with the signing of stage 2. Until then a tag proves a member said it only inside the
+  simulator. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-027** The engine decides whether a report belongs to a window (`Engine::verify` takes the window; the toy
+  refuses a report of another window as the regional lane does with `WrongWindow`), so a refusal by the lane is only
+  ever the node's own fault: a node lists only reports of the window, and a report of another window listed by a
+  member's signed summary is the proof that makes that member void. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-028** What a peer can make a node hold is bounded. A summary or claim for a window outside the first window
+  and two memories (`KEEP_WINDOWS`) past the one to adopt, a summary of more reports than a window can hold
+  (`Engine::MAX_ITEMS`, 1<<18 for the lane, 4,096 for the toy), a cover that does not have a cell for every window
+  up to its own naming members that exist, a claim of a member for a window that is not the member's, and more
+  than `MAX_CLAIMS` (4) different claims of one member for one checkpoint (two that contradict are the proof) are
+  dropped and counted. A member can make the node log checkpoints at most as fast as a bucket of 128 KB filled
+  2 KB each tick (`CLAIM_BUCKET_BYTES`, `CLAIM_REFILL_BYTES`); beyond it a larger checkpoint is compared from memory and
+  not logged or passed on. A network of more than 64 members is refused (`Machine::new`). Check (j) holds the log of
+  a healthy node under a fixed ceiling in every run. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-029** A node lacking a report that a summary lists asks, in turn, the members that listed it and every
+  peer whose own checkpoint for that window or a later one covers the member that listed it, so a member that gives a
+  report to some peers only does not leave the others behind. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-030** A member that has given no claim for a window `WITHHOLD_TICKS` (30) ticks after the node published its
+  own, or whose claim has the same members and other inputs or members neither side holds of the other, stops
+  counting as a member whose claim could still join, so a naming is held back at most that long; a naming held back
+  is published as a disagreement meanwhile. A genuine split (two claims, two holders each) stays a split. Tests:
+  `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-031** A cover is kept in memory, sent and logged as runs of windows that hold the same, each a count of 4
+  bytes and the two masks of 8 bytes each (20 bytes), so a cover whose outages were all healed is one run: a day of
+  17,280 windows is 20 bytes, with a hundred outages open at once at most 201 runs (4,020 bytes) against 138,240
+  bytes of a mask a window. The worst case is a cell that differs from its neighbours in every window: 20 bytes a
+  window, 345,600 bytes for a day, which only a member that is in and out on every window can make. The relation of two
+  covers and the growth rank are computed over runs, equal to the window-by-window result. Tests: `tests/sim.rs`.

@@ -163,6 +163,63 @@ pub enum Fault {
     Compute { node: usize, from: u64 },
     /// The node stops at `at` and never comes back: the rest go on without it.
     Dead { node: usize, at: u64 },
+    /// The node sends some peers one summary of its own and the others another, for each window.
+    TwoSummaries { node: usize, from: u64, to: u64 },
+    /// The node sends peers a summary and a relayed checkpoint it says are another member's.
+    ForgedRelay { node: usize, from: u64, to: u64 },
+    /// The node lists a report whose measurement time is in another window.
+    WrongWindowReport { node: usize, from: u64, to: u64 },
+    /// The node lists a report it gives to one peer only.
+    PartialReports { node: usize, from: u64, to: u64 },
+    /// The node sends no comparison checkpoint, and goes on sending everything else.
+    WithholdClaim { node: usize, from: u64, to: u64 },
+    /// The node sends every second many messages that no honest node sends: far windows, too many
+    /// leaves, many different checkpoints.
+    Flood { node: usize, from: u64, to: u64 },
+}
+
+/// The end of a lie that goes on to the end of the run.
+pub const WHOLE_RUN: u64 = u64::MAX;
+
+fn until(to: u64) -> String {
+    if to == WHOLE_RUN {
+        "for the whole run".to_string()
+    } else {
+        format!("to {to} ms")
+    }
+}
+
+impl Fault {
+    /// The node of a lie, and nothing for any other fault.
+    pub fn liar(&self) -> Option<usize> {
+        match self {
+            Self::TwoSummaries { node, .. }
+            | Self::ForgedRelay { node, .. }
+            | Self::WrongWindowReport { node, .. }
+            | Self::PartialReports { node, .. }
+            | Self::WithholdClaim { node, .. }
+            | Self::Flood { node, .. } => Some(*node),
+            _ => None,
+        }
+    }
+}
+
+impl Fault {
+    /// The line of a lie of a member.
+    fn fmt_lie(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (what, node, from, to) = match *self {
+            Self::TwoSummaries { node, from, to } => ("two summaries", node, from, to),
+            Self::ForgedRelay { node, from, to } => ("forged relay", node, from, to),
+            Self::WrongWindowReport { node, from, to } => {
+                ("report of another window", node, from, to)
+            }
+            Self::PartialReports { node, from, to } => ("partial reports", node, from, to),
+            Self::WithholdClaim { node, from, to } => ("withheld checkpoints", node, from, to),
+            Self::Flood { node, from, to } => ("flood", node, from, to),
+            _ => return Ok(()),
+        };
+        write!(f, "{what} n{node} from {from} ms {}", until(to))
+    }
 }
 
 impl fmt::Display for Fault {
@@ -309,6 +366,12 @@ impl fmt::Display for Fault {
             }
             Self::Compute { node, from } => write!(f, "compute fault n{node} from {from} ms"),
             Self::Dead { node, at } => write!(f, "dead n{node} from {at} ms for the whole run"),
+            Self::TwoSummaries { .. }
+            | Self::ForgedRelay { .. }
+            | Self::WrongWindowReport { .. }
+            | Self::PartialReports { .. }
+            | Self::WithholdClaim { .. }
+            | Self::Flood { .. } => self.fmt_lie(f),
         }
     }
 }
@@ -392,6 +455,44 @@ impl Plan {
                 plan.faults = with;
             }
         }
+        // One member that lies, for the whole run or for a stretch of it, in one way or several.
+        if rng.chance(250) {
+            let taken: Vec<usize> = plan
+                .compute_nodes()
+                .into_iter()
+                .chain(plan.state_flip_nodes())
+                .chain(plan.equivocators())
+                .chain(plan.disk_flip_nodes())
+                .chain(plan.dead_nodes().into_iter().map(|(n, _)| n))
+                .collect();
+            let free: Vec<usize> = (0..members).filter(|n| !taken.contains(n)).collect();
+            let pick = usize::try_from(rng.below((free.len() as u64).max(1))).unwrap_or(0);
+            if let Some(node) = free.get(pick).copied() {
+                let from = rng.range(0, 30_000);
+                let to = if rng.chance(600) {
+                    WHOLE_RUN
+                } else {
+                    from + rng.range(20_000, 90_000)
+                };
+                let first = rng.below(6);
+                let mut with = plan.faults.clone();
+                for kind in 0..6u64 {
+                    if kind == first || rng.chance(250) {
+                        with.push(match kind {
+                            0 => Fault::TwoSummaries { node, from, to },
+                            1 => Fault::ForgedRelay { node, from, to },
+                            2 => Fault::WrongWindowReport { node, from, to },
+                            3 => Fault::PartialReports { node, from, to },
+                            4 => Fault::WithholdClaim { node, from, to },
+                            _ => Fault::Flood { node, from, to },
+                        });
+                    }
+                }
+                if admissible(members, &with) {
+                    plan.faults = with;
+                }
+            }
+        }
         plan
     }
 
@@ -433,6 +534,21 @@ impl Plan {
     pub fn equivocators(&self) -> Vec<usize> {
         self.nodes(|f| match f {
             Fault::Equivocate { node, .. } => Some(*node),
+            _ => None,
+        })
+    }
+
+    /// The nodes that lie about what they hold or say (not those that only equivocate on a
+    /// checkpoint, see `equivocators`).
+    pub fn liars(&self) -> Vec<usize> {
+        self.nodes(|f| f.liar())
+    }
+
+    /// The nodes whose lies can void them: two summaries of a window, or a report of another.
+    pub fn summary_liars(&self) -> Vec<usize> {
+        self.nodes(|f| match f {
+            Fault::TwoSummaries { node, .. } | Fault::WrongWindowReport { node, .. } => Some(*node),
+            Fault::Flood { node, .. } => Some(*node),
             _ => None,
         })
     }
@@ -616,7 +732,7 @@ fn random_fault(rng: &mut Rng, members: usize) -> Fault {
 }
 
 /// Whether a plan keeps enough nodes honest for the checks to mean something: at least two
-/// nodes the plan does not corrupt, at most one equivocator, one memory flip of the state, one
+/// nodes the plan does not corrupt, at most one member that lies (an equivocator is one), one memory flip of the state, one
 /// damaging crash and two compute faults, and no two crashes of a node that overlap.
 fn admissible(members: usize, faults: &[Fault]) -> bool {
     let plan = Plan {
@@ -630,11 +746,16 @@ fn admissible(members: usize, faults: &[Fault]) -> bool {
         plan.equivocators(),
         plan.disk_flip_nodes(),
     );
+    let liars = plan.liars();
+    let mut lying: Vec<usize> = [liars.clone(), equivocators.clone()].concat();
+    lying.sort_unstable();
+    lying.dedup();
     let mut bad: Vec<usize> = [
         compute.clone(),
         flips.clone(),
         equivocators.clone(),
         disk.clone(),
+        liars.clone(),
     ]
     .concat();
     bad.sort_unstable();
@@ -679,6 +800,10 @@ fn admissible(members: usize, faults: &[Fault]) -> bool {
     (compute.len() < 2 || !cut_off)
         && members - gone.len().min(members) >= 2
         && dead.len() <= 1
+        && lying.len() <= 1
+        && !liars.iter().any(|l| {
+            compute.contains(l) || flips.contains(l) || disk.contains(l) || dead.contains(l)
+        })
         && !touched_dead
         && compute.len() <= 2
         && count(|f| matches!(f, Fault::Equivocate { .. })) <= 1

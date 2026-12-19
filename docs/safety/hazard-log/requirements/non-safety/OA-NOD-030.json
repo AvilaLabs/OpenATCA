@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-030",
+  "function": "node_withheld_claim",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A member that gives no checkpoint for a window stops holding a naming back after a stated time, and a held-back naming is published as a disagreement."
+}

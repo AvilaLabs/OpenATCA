@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-028",
+  "function": "node_peer_bounds",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "What a peer can make a node hold or write is bounded by fixed ceilings, and a network of more than 64 members is refused."
+}

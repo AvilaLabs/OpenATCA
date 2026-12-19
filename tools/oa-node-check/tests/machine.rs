@@ -7,14 +7,18 @@
     clippy::panic
 )]
 
+use oa_node_check::lane::Summary;
 use oa_node_check::machine::store::{frame, frames, Tail};
+use oa_node_check::machine::{claim_bytes, summary_bytes, summary_of, Engine, WITHHOLD_TICKS};
 use oa_node_check::machine::{
-    Action, Bug, Bugs, Config, Cover, Event, File, LaneKind, Machine, Message, Notice, Phase,
-    ABSENT_NS, KEEP_WINDOWS, TICK_MS,
+    Action, Auth, Bug, Bugs, Cell, Config, Cover, Event, File, LaneKind, Machine, Message, Notice,
+    Phase, Proof, ABSENT_NS, CLAIM_BUCKET_BYTES, KEEP_WINDOWS, MAX_CLAIMS, MAX_MEMBERS, TICK_MS,
 };
+use oa_node_check::sim::auth::SimAuth;
 use oa_node_check::sim::toy::{ToyEngine, ToyItem, ToyScenario, EPOCH_MS};
 use oa_node_check::sim::world::Scenario;
 use oa_record::SHADOW_MATCHES;
+use std::sync::{Arc, OnceLock};
 
 type M = Machine<ToyEngine>;
 type Act = Action<ToyItem>;
@@ -22,15 +26,25 @@ type Act = Action<ToyItem>;
 const SCENARIO: ToyScenario = ToyScenario { seed: 7 };
 
 fn machine_of(id: usize, keep_windows: u64, bugs: Bugs) -> M {
+    machine_in(id, 3, keep_windows, bugs)
+}
+
+fn machine_in(id: usize, members: usize, keep_windows: u64, bugs: Bugs) -> M {
     let cfg = Config {
         id,
-        members: 3,
+        members,
         first_window: SCENARIO.first_window(),
         shadow_required: SHADOW_MATCHES,
         keep_windows,
         bugs,
     };
-    Machine::new(cfg, SCENARIO.engine(id).unwrap())
+    Machine::new(cfg, SCENARIO.engine(id).unwrap(), authority()).unwrap()
+}
+
+/// The one authority of the tests: what a node signs here verifies at every other.
+fn authority() -> Arc<dyn Auth> {
+    static AUTH: OnceLock<Arc<SimAuth>> = OnceLock::new();
+    AUTH.get_or_init(|| Arc::new(SimAuth::new(7))).clone()
 }
 
 fn machine(bugs: Bugs) -> M {
@@ -370,7 +384,7 @@ fn a_node_waits_the_stated_time_for_a_member_and_then_adopts_without_it() {
         }
     }
     assert!(m.next_window() > first, "adopted at the tenth tick");
-    assert_eq!(m.masks().first(), Some(&1u64));
+    assert_eq!(m.cover().get(0), Some(Cell::of(1)));
     assert!(notices.contains(&Notice::Without {
         window: first,
         members: vec![1, 2]
@@ -404,7 +418,7 @@ fn a_summary_that_comes_after_the_window_is_added_and_a_larger_checkpoint_is_pub
         for _ in 0..10 {
             tick(&mut m0, &mut d0);
         }
-        assert_eq!(m0.masks().first(), Some(&1u64));
+        assert_eq!(m0.cover().get(0), Some(Cell::of(1)));
         let summary = summary_to(&from_1, 0, 1).expect("node 1 sent its summary");
         let before = d0.log.len();
         let mut raws: Vec<Vec<Act>> = Vec::new();
@@ -460,11 +474,11 @@ fn a_summary_that_comes_after_the_window_is_added_and_a_larger_checkpoint_is_pub
         after.extend(tick(&mut m0, &mut d0));
         if bug.is_some() {
             assert_eq!(m0.revisions(), 0, "a node that never revises");
-            assert_eq!(m0.masks().first(), Some(&1u64));
+            assert_eq!(m0.cover().get(0), Some(Cell::of(1)));
             continue;
         }
         assert_eq!(m0.revisions(), 1);
-        assert_eq!(m0.masks().first(), Some(&3u64));
+        assert_eq!(m0.cover().get(0), Some(Cell::of(3)));
         let revised_in_log = frames(&d0.log[before..])
             .0
             .iter()
@@ -578,4 +592,598 @@ fn a_node_asked_about_windows_older_than_its_memory_reads_its_log_and_goes_back_
         )),
         "{asked:?}"
     );
+}
+
+fn signed_summary(who: usize, summary: Summary) -> Message<ToyItem> {
+    let tag = authority().sign(who, &summary_bytes(&summary));
+    Message::Summary {
+        member: who,
+        summary,
+        tag,
+        reply: false,
+    }
+}
+
+fn deliver(m: &mut M, disk: &mut Disk, from: usize, message: Message<ToyItem>) -> Vec<Act> {
+    let actions = m.handle(Event::Message { from, message });
+    settle(m, disk, actions)
+}
+
+fn voided(actions: &[Act]) -> Vec<(usize, u64)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Publish(Notice::Voided { member, window }) => Some((*member, *window)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn void_to(actions: &[Act], to: usize) -> Option<Message<ToyItem>> {
+    actions.iter().find_map(|a| match a {
+        Action::Send {
+            to: t,
+            message: m @ Message::Void { .. },
+        } if *t == to => Some(m.clone()),
+        _ => None,
+    })
+}
+
+/// Two different summaries of the first window that member 1 signed, as messages.
+fn two_summaries() -> (Message<ToyItem>, Message<ToyItem>) {
+    let first = SCENARIO.first_window();
+    let leaf = |k| SCENARIO.fabricated(first, k, false).unwrap().leaf;
+    let x = summary_of(first, vec![leaf(1)]);
+    let y = summary_of(first, vec![leaf(1), leaf(2)]);
+    (signed_summary(1, x), signed_summary(1, y))
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn two_different_summaries_of_one_member_make_it_void_for_the_window_and_the_proof_travels() {
+    // Derivation: member 1 signs two different summaries of the first window (one leaf, and the
+    // same leaf with a second). The node holds the first and, at the second, has both with the
+    // member's tag on each, which is the proof: it publishes `Voided`, logs the proof and, once
+    // the log is synced, sends it to both peers. It then adopts the window after the stated wait
+    // with member 1 void (its reports left out) and the cover cell says so: present is the node
+    // itself (bit 0) and void is member 1 (bit 1). A node that never saw either summary takes the
+    // proof from the message and is void for the member too, and a proof with one tag altered is
+    // not taken. With the planted bug (first summary wins) nobody is void.
+    let first = SCENARIO.first_window();
+    let (x, y) = two_summaries();
+    for bug in [None, Some(Bug::FirstSummaryWins)] {
+        let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
+        let mut m = machine_of(0, KEEP_WINDOWS, bugs);
+        let mut disk = Disk::default();
+        start(&mut m, true, &[], &[]);
+        until_frozen(&mut m, &mut disk);
+        let a = deliver(&mut m, &mut disk, 1, x.clone());
+        assert!(voided(&a).is_empty());
+        let b = deliver(&mut m, &mut disk, 1, y.clone());
+        if bug.is_some() {
+            assert!(voided(&b).is_empty() && !m.is_void(1, first));
+            continue;
+        }
+        assert_eq!(voided(&b), vec![(1, first)]);
+        assert!(m.is_void(1, first));
+        let proof = void_to(&b, 2).expect("the proof is sent once it is synced");
+        assert!(void_to(&b, 1).is_some());
+        let logged = frames(&disk.log).0.iter().any(|p| p.first() == Some(&7));
+        assert!(logged, "the proof is in the log");
+        for _ in 0..10 {
+            tick(&mut m, &mut disk);
+        }
+        assert_eq!(
+            m.cover().get(0),
+            Some(Cell {
+                present: 1,
+                void: 2
+            })
+        );
+        // A node that saw neither summary takes the proof, and not an altered one.
+        let mut other = machine_of(2, KEEP_WINDOWS, Bugs::none());
+        let mut other_disk = Disk::default();
+        start(&mut other, true, &[], &[]);
+        let Message::Void {
+            member,
+            window,
+            proof: Proof::Two { a, b },
+        } = proof.clone()
+        else {
+            panic!("the proof of two summaries");
+        };
+        let mut altered = b.clone();
+        altered.tag = [0; 8];
+        let bad = Message::Void {
+            member,
+            window,
+            proof: Proof::Two {
+                a: a.clone(),
+                b: altered,
+            },
+        };
+        deliver(&mut other, &mut other_disk, 0, bad);
+        assert!(!other.is_void(1, first));
+        deliver(&mut other, &mut other_disk, 0, proof);
+        assert!(other.is_void(1, first));
+    }
+}
+
+// REQ: OA-NOD-026
+#[test]
+fn a_summary_that_is_not_signed_by_the_member_it_names_is_dropped_and_counted() {
+    // Derivation: a summary in member 1's name arrives from node 2 with a tag that is not
+    // member 1's (here all zeros, as any tag a peer makes up is). It is dropped and counted, and
+    // the node does not hold it. The same message sent by member 1 itself with that tag is
+    // dropped too (the planted bug trusts only what a peer passes on, so it takes the relayed
+    // one and still drops the sender's own). A summary with member 1's real tag is kept whoever
+    // passes it on.
+    let first = SCENARIO.first_window();
+    let (real, _) = two_summaries();
+    let Message::Summary { summary, .. } = real.clone() else {
+        panic!("a summary");
+    };
+    let forged = Message::Summary {
+        member: 1,
+        summary,
+        tag: [0; 8],
+        reply: false,
+    };
+    for bug in [None, Some(Bug::TrustRelay)] {
+        let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
+        let mut m = machine_of(0, KEEP_WINDOWS, bugs);
+        let mut disk = Disk::default();
+        start(&mut m, true, &[], &[]);
+        deliver(&mut m, &mut disk, 1, forged.clone());
+        assert_eq!(m.refused_unsigned(), 1, "sent by the member itself");
+        assert!(!m.holds_summary(1, first));
+        deliver(&mut m, &mut disk, 2, forged.clone());
+        assert_eq!(m.holds_summary(1, first), bug.is_some());
+        assert_eq!(m.refused_unsigned(), if bug.is_some() { 1 } else { 2 });
+    }
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    deliver(&mut m, &mut disk, 2, real);
+    assert!(m.holds_summary(1, first));
+    assert_eq!(m.refused_unsigned(), 0);
+}
+
+// REQ: OA-NOD-027
+#[test]
+fn a_summary_that_lists_a_report_of_another_window_is_void_and_the_lane_refuses_such_a_set() {
+    // Derivation: a report made for the window after the first (3 windows on) is listed in
+    // member 1's signed summary of the first window. The engine says it hashes to its leaf and
+    // that it is not in the window, and refuses a set that holds it (as the regional lane does
+    // with `WrongWindow`). When the report arrives, the node has the signed summary and the
+    // report, which is the proof: member 1 is void for the window, and the node holds nothing
+    // out of its window.
+    let first = SCENARIO.first_window();
+    let stray = SCENARIO.fabricated(first, 0, true).unwrap();
+    assert!(ToyEngine::intact(&stray));
+    assert!(!ToyEngine::in_window(&stray, first));
+    assert!(!ToyEngine::verify(&stray, first));
+    let mut engine = SCENARIO.engine(0).unwrap();
+    assert!(engine.adopt(first, &[stray]).is_err());
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        signed_summary(1, summary_of(first, vec![stray.leaf])),
+    );
+    assert!(!m.is_void(1, first));
+    let got = deliver(
+        &mut m,
+        &mut disk,
+        2,
+        Message::Report {
+            window: first,
+            items: vec![stray],
+        },
+    );
+    assert_eq!(voided(&got), vec![(1, first)]);
+    assert!(m.is_void(1, first));
+    for _ in 0..10 {
+        tick(&mut m, &mut disk);
+    }
+    assert_eq!(m.phase(), Phase::Trusted);
+    assert_eq!(
+        m.cover().get(0),
+        Some(Cell {
+            present: 1,
+            void: 2
+        })
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn what_a_peer_can_make_a_node_hold_has_fixed_ceilings() {
+    // Derivation: node 0 is flooded by member 1 (3 members). (1) 3,000 summaries of windows far
+    // beyond the ceiling, and one of 4,097 leaves (the engine's `MAX_ITEMS` is 4,096) for the
+    // first window: each is dropped and counted, none is held. (2) A chain of about a hundred
+    // strictly larger checkpoints of a window a hundred on, each of a hundred runs (a member's
+    // value only goes up, so each is above the one before and each would be logged): the node
+    // logs them until the member's bucket of `CLAIM_BUCKET_BYTES` (128 KB) is empty and no
+    // further, compares the rest from memory, and counts them as throttled. (3) 2,000 distinct
+    // bodies of one cover: none is above the one held, so none is logged, and the node keeps
+    // `MAX_CLAIMS` or fewer of them. The log after all of it is within a fixed number of bytes of
+    // what it was.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    let before = disk.log.len();
+    for k in 0..3_000u64 {
+        let far = summary_of(first + 1_000_000 + k, Vec::new());
+        deliver(&mut m, &mut disk, 1, signed_summary(1, far));
+    }
+    let leaves: Vec<_> = (0..=<ToyEngine as Engine>::MAX_ITEMS as u64)
+        .map(|k| SCENARIO.fabricated(first, 10 + k, false).unwrap().leaf)
+        .collect();
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        signed_summary(1, summary_of(first, leaves)),
+    );
+    assert_eq!(m.refused_bounds(), 3_001);
+    assert!(!m.holds_summary(1, first));
+    let body = {
+        for _ in 0..10 {
+            tick(&mut m, &mut disk);
+        }
+        m.own_checkpoint(LaneKind::Compare, first).unwrap().clone()
+    };
+    let mut body1 = body.clone();
+    body1.origin = "n1".into();
+    let claim = |body: &oa_record::CheckpointBody, cell: Cell| {
+        let cover = Cover::from_runs(vec![oa_node_check::machine::Run { count: 1, cell }]);
+        let tag = authority().sign(1, &claim_bytes(LaneKind::Compare, body, &cover));
+        Message::Checkpoint {
+            lane: LaneKind::Compare,
+            body: body.clone(),
+            cover,
+            tag,
+            reply: false,
+        }
+    };
+    // A chain of strictly larger covers of a window a hundred on: each has a hundred and one
+    // cells that alternate, so each is a hundred runs of 20 bytes, and each is above the one
+    // before. About 100 of them cost the node twice the bucket if it logged them all.
+    let far = first + 100;
+    let mut body_far = body1.clone();
+    body_far.window.number = far;
+    let chain_cover = |upto: usize, void: bool| {
+        let mut cover = Cover::default();
+        for i in 0..=100usize {
+            cover.push(match (i % 2 == 0, void, i <= upto) {
+                (false, _, _) => Cell::of(0b001),
+                (true, false, true) => Cell::of(0b011),
+                (true, false, false) => Cell::of(0b001),
+                (true, true, true) => Cell {
+                    present: 0b001,
+                    void: 0b010,
+                },
+                (true, true, false) => Cell::of(0b011),
+            });
+        }
+        cover
+    };
+    let claim_far = |cover: Cover| {
+        let tag = authority().sign(1, &claim_bytes(LaneKind::Compare, &body_far, &cover));
+        Message::Checkpoint {
+            lane: LaneKind::Compare,
+            body: body_far.clone(),
+            cover,
+            tag,
+            reply: false,
+        }
+    };
+    let log_before_claims = disk.log.len();
+    for void in [false, true] {
+        for upto in (0..=100usize).step_by(2) {
+            deliver(&mut m, &mut disk, 1, claim_far(chain_cover(upto, void)));
+        }
+    }
+    let grown = disk.log.len() - log_before_claims;
+    assert!(
+        grown <= CLAIM_BUCKET_BYTES,
+        "{grown} bytes of claims logged"
+    );
+    assert!(m.throttled() > 0, "the bucket ran out");
+    let log_after_chain = disk.log.len();
+    for k in 0..2_000u64 {
+        let mut other = body1.clone();
+        other.state = [u8::try_from(k % 251).unwrap() + 1; 32];
+        deliver(
+            &mut m,
+            &mut disk,
+            1,
+            claim(
+                &other,
+                Cell {
+                    present: 7,
+                    void: 0,
+                },
+            ),
+        );
+    }
+    assert!(disk.log.len() - log_after_chain <= 4_096);
+    let (summaries, voids, claims, _) = m.held();
+    assert!(claims <= MAX_CLAIMS * 3, "{claims} claims held");
+    assert!(summaries <= 64 && voids == 0);
+    assert!(
+        disk.log.len() - before < 200_000,
+        "{} bytes",
+        disk.log.len() - before
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_network_of_more_than_sixty_four_members_is_refused() {
+    // Derivation: a set of members is a `u64` and a window's cell is two of them, so 65 members
+    // cannot be written in one; 64 can, and 0 members or an id outside them cannot be a node.
+    let cfg = |id, members| Config {
+        id,
+        members,
+        first_window: SCENARIO.first_window(),
+        shadow_required: SHADOW_MATCHES,
+        keep_windows: KEEP_WINDOWS,
+        bugs: Bugs::none(),
+    };
+    assert_eq!(MAX_MEMBERS, 64);
+    let make =
+        |id, members| Machine::new(cfg(id, members), SCENARIO.engine(0).unwrap(), authority());
+    assert!(make(0, 64).is_ok());
+    assert!(make(63, 64).is_ok());
+    assert!(make(0, 65).is_err());
+    assert!(make(0, 0).is_err());
+    assert!(make(3, 3).is_err());
+}
+
+// REQ: OA-NOD-029
+#[test]
+fn a_report_is_also_asked_of_a_peer_whose_checkpoint_covers_the_member_that_listed_it() {
+    // Derivation: node 0 adopted the first window without member 1; member 1's summary then
+    // comes, listing a report node 0 lacks. Node 2's checkpoint for that window covers member 1
+    // (it holds the report). The node asks for the report in turns, from the lister and from
+    // each peer whose checkpoint covers the lister: over eight ticks it asks both 1 and 2. With
+    // the planted bug (only the lister is asked) it never asks node 2.
+    let first = SCENARIO.first_window();
+    let wait = ABSENT_NS / (TICK_MS * 1_000_000);
+    let item = SCENARIO.fabricated(first, 0, false).unwrap();
+    for bug in [None, Some(Bug::AskListersOnly)] {
+        let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
+        let mut m = machine_of(0, KEEP_WINDOWS, bugs);
+        let mut disk = Disk::default();
+        start(&mut m, true, &[], &[]);
+        until_frozen(&mut m, &mut disk);
+        for _ in 0..wait {
+            tick(&mut m, &mut disk);
+        }
+        assert!(m.next_window() > first);
+        let mut body = m.own_checkpoint(LaneKind::Compare, first).unwrap().clone();
+        body.origin = "n2".into();
+        let cover = Cover::of_masks(&[0b111]);
+        let tag = authority().sign(2, &claim_bytes(LaneKind::Compare, &body, &cover));
+        deliver(
+            &mut m,
+            &mut disk,
+            2,
+            Message::Checkpoint {
+                lane: LaneKind::Compare,
+                body,
+                cover,
+                tag,
+                reply: false,
+            },
+        );
+        deliver(
+            &mut m,
+            &mut disk,
+            1,
+            signed_summary(1, summary_of(first, vec![item.leaf])),
+        );
+        let mut asked = std::collections::BTreeSet::new();
+        for _ in 0..8 {
+            for a in tick(&mut m, &mut disk) {
+                if let Action::Send {
+                    to,
+                    message: Message::Request { window, .. },
+                } = a
+                {
+                    assert_eq!(window, first);
+                    asked.insert(to);
+                }
+            }
+        }
+        let want: Vec<usize> = if bug.is_some() { vec![1] } else { vec![1, 2] };
+        assert_eq!(asked.into_iter().collect::<Vec<_>>(), want);
+    }
+}
+
+// REQ: OA-NOD-026
+#[test]
+fn a_checkpoint_with_a_wrong_tag_or_a_cover_of_the_wrong_shape_is_dropped_and_counted() {
+    // Derivation: node 0 holds its own comparison checkpoint of the first window (its cover has
+    // one cell). From member 1, a checkpoint of that window (1) with a tag that is not member 1's
+    // is dropped as unsigned; (2) with a cover of two cells (a window too many) is dropped out
+    // of bounds; (3) with a cover that names member 5 of three, is dropped out of bounds; (4) with
+    // a member both present and void in one cell, is dropped out of bounds; and (5) a good one,
+    // signed, one cell, members that exist, is kept (a peer's checkpoint of a window the node holds
+    // is what the comparison needs). Each drop is counted once and nothing but the good one is held.
+    let first = SCENARIO.first_window();
+    let wait = ABSENT_NS / (TICK_MS * 1_000_000);
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    for _ in 0..wait {
+        tick(&mut m, &mut disk);
+    }
+    let mut body = m.own_checkpoint(LaneKind::Compare, first).unwrap().clone();
+    body.origin = "n1".into();
+    let send = |m: &mut M, disk: &mut Disk, cover: Cover, signed: bool| {
+        let tag = if signed {
+            authority().sign(1, &claim_bytes(LaneKind::Compare, &body, &cover))
+        } else {
+            [0; 8]
+        };
+        deliver(
+            m,
+            disk,
+            1,
+            Message::Checkpoint {
+                lane: LaneKind::Compare,
+                body: body.clone(),
+                cover,
+                tag,
+                reply: false,
+            },
+        );
+    };
+    let good = Cover::of_masks(&[0b011]);
+    send(&mut m, &mut disk, good.clone(), false);
+    assert_eq!((m.refused_unsigned(), m.refused_bounds()), (1, 0));
+    send(&mut m, &mut disk, Cover::of_masks(&[0b011, 0b011]), true);
+    assert_eq!((m.refused_unsigned(), m.refused_bounds()), (1, 1));
+    send(&mut m, &mut disk, Cover::of_masks(&[0b10_0011]), true);
+    assert_eq!((m.refused_unsigned(), m.refused_bounds()), (1, 2));
+    let both = Cell {
+        present: 0b011,
+        void: 0b010,
+    };
+    send(
+        &mut m,
+        &mut disk,
+        Cover::from_runs(vec![oa_node_check::machine::Run {
+            count: 1,
+            cell: both,
+        }]),
+        true,
+    );
+    assert_eq!((m.refused_unsigned(), m.refused_bounds()), (1, 3));
+    assert_eq!(m.held().2, 0);
+    send(&mut m, &mut disk, good, true);
+    assert_eq!((m.refused_unsigned(), m.refused_bounds()), (1, 3));
+    assert_eq!(m.held().2, 1);
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_naming_held_back_for_a_member_that_gives_no_checkpoint_is_said_and_then_made() {
+    // Derivation: four members. Node 0 holds its own checkpoint of the first window, member 1's
+    // claim that agrees with it and member 2's that does not (the same inputs, another state), and
+    // nothing from member 3. Two claims agree, one differs, one member may still speak: the rival
+    // claim (1) and the member to come (1) could make two, so the naming is held back and the
+    // node says so (`Disagree`), naming nobody. Member 3 gives nothing for `WITHHOLD_TICKS` (30)
+    // ticks after the node sent its own checkpoint, and the node then names member 2, no sooner.
+    // With the planted bug (wait for the withholder) it says nothing and names nobody in twice
+    // the time.
+    let first = SCENARIO.first_window();
+    let wait = ABSENT_NS / (TICK_MS * 1_000_000);
+    assert_eq!(WITHHOLD_TICKS, 30);
+    for bug in [None, Some(Bug::WaitForWithholder)] {
+        let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
+        let mut m = machine_in(0, 4, KEEP_WINDOWS, bugs);
+        let mut disk = Disk::default();
+        start(&mut m, true, &[], &[]);
+        until_frozen(&mut m, &mut disk);
+        let mut notices: Vec<(u64, Notice)> = Vec::new();
+        let mut at = 0u64;
+        // Member 3 says something every tick (a request nobody can serve), so it is not silent and
+        // not taken to be gone: it gives only no checkpoint.
+        let talk = |m: &mut M, disk: &mut Disk| {
+            deliver(
+                m,
+                disk,
+                3,
+                Message::Request {
+                    window: first,
+                    leaves: Vec::new(),
+                },
+            );
+        };
+        let run = |m: &mut M, disk: &mut Disk, notices: &mut Vec<(u64, Notice)>, at: u64| {
+            talk(m, disk);
+            for a in tick(m, disk) {
+                if let Action::Publish(n) = a {
+                    notices.push((at, n));
+                }
+            }
+        };
+        for _ in 0..wait {
+            at += 1;
+            run(&mut m, &mut disk, &mut notices, at);
+        }
+        let own = m.own_checkpoint(LaneKind::Compare, first).unwrap().clone();
+        let sent_at = at;
+        let cover = Cover::of_masks(&[0b0001]);
+        for (member, flip) in [(1usize, false), (2, true)] {
+            let mut body = own.clone();
+            body.origin = format!("n{member}");
+            if flip {
+                body.state[0] ^= 1;
+            }
+            let tag = authority().sign(member, &claim_bytes(LaneKind::Compare, &body, &cover));
+            let actions = deliver(
+                &mut m,
+                &mut disk,
+                member,
+                Message::Checkpoint {
+                    lane: LaneKind::Compare,
+                    body,
+                    cover: cover.clone(),
+                    tag,
+                    reply: false,
+                },
+            );
+            notices.extend(actions.into_iter().filter_map(|a| match a {
+                Action::Publish(n) => Some((at, n)),
+                _ => None,
+            }));
+        }
+        let named = |notices: &[(u64, Notice)]| {
+            notices
+                .iter()
+                .find(|(_, n)| matches!(n, Notice::Compute { member: 2, .. }))
+                .map(|(t, _)| *t)
+        };
+        let said = |notices: &[(u64, Notice)]| {
+            notices
+                .iter()
+                .any(|(_, n)| matches!(n, Notice::Disagree { window, .. } if *window == first))
+        };
+        // Two ticks on, nothing is named; the disagreement is said unless the bug is on.
+        for _ in 0..2 {
+            at += 1;
+            run(&mut m, &mut disk, &mut notices, at);
+        }
+        assert!(named(&notices).is_none());
+        assert_eq!(said(&notices), bug.is_none());
+        for _ in 0..(2 * WITHHOLD_TICKS) {
+            at += 1;
+            run(&mut m, &mut disk, &mut notices, at);
+        }
+        if bug.is_some() {
+            assert!(named(&notices).is_none(), "{notices:?}");
+        } else {
+            let when = named(&notices).expect("member 2 is named after the timeout");
+            assert!(
+                when >= sent_at + WITHHOLD_TICKS - 1,
+                "{when} from {sent_at}"
+            );
+            assert!(
+                when <= sent_at + WITHHOLD_TICKS + 8,
+                "{when} from {sent_at}"
+            );
+        }
+    }
 }

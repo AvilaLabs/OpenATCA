@@ -1,0 +1,323 @@
+//! The lies of one member (shell): what the world does to the messages of a node the plan makes
+//! a liar, and what it makes it send besides. The machine of the liar is an honest one; the
+//! world bends what leaves it and answers for it, so that the honest nodes meet what a hostile
+//! member could do with a key of its own and nothing else.
+
+use super::*;
+use crate::machine::{claim_bytes, summary_bytes, summary_of};
+
+/// How often a liar that floods or forges does it, and how much (per peer, per period).
+pub(super) const LIE_PERIOD_MS: u64 = 1_000;
+const FLOOD_CLAIMS: u64 = 8;
+const FLOOD_LEAVES: u64 = 5_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per question about a plan
+pub(super) enum Lie {
+    Two,
+    Forged,
+    Wrong,
+    Partial,
+    Withhold,
+    Flood,
+}
+
+impl<S: Scenario> World<'_, S> {
+    /// Whether `node` is lying in this way now.
+    pub(super) fn lying(&self, node: usize, lie: Lie) -> bool {
+        let now = self.now;
+        self.plan.faults.iter().any(|f| match (*f, lie) {
+            (Fault::TwoSummaries { node: n, from, to }, Lie::Two)
+            | (Fault::ForgedRelay { node: n, from, to }, Lie::Forged)
+            | (Fault::WrongWindowReport { node: n, from, to }, Lie::Wrong)
+            | (Fault::PartialReports { node: n, from, to }, Lie::Partial)
+            | (Fault::WithholdClaim { node: n, from, to }, Lie::Withhold)
+            | (Fault::Flood { node: n, from, to }, Lie::Flood) => {
+                n == node && active(now, from, to)
+            }
+            _ => false,
+        })
+    }
+
+    /// The lies a window is told with, as bits (1 two summaries, 2 partial reports, 4 another
+    /// window), fixed when the window is first sent.
+    fn lie_kinds(&mut self, liar: usize, window: u64) -> u8 {
+        if let Some(kinds) = self.lie_windows.get(&window) {
+            return *kinds;
+        }
+        let kinds = u8::from(self.lying(liar, Lie::Two))
+            | u8::from(self.lying(liar, Lie::Partial)) << 1
+            | u8::from(self.lying(liar, Lie::Wrong)) << 2;
+        self.lie_windows.insert(window, kinds);
+        kinds
+    }
+
+    /// The honest node a forger speaks for, and the one a partial liar favours: the lowest
+    /// node that is not the liar.
+    fn other_than(&self, liar: usize) -> usize {
+        usize::from(liar == 0)
+    }
+
+    fn fabricated_leaf(&self, window: u64, k: u64, stray: bool) -> Option<Hash> {
+        self.scenario
+            .fabricated(window, k, stray)
+            .map(|item| <S::E as Engine>::leaf(&item))
+    }
+
+    /// What the world sends in place of a message the liar's machine made, or nothing.
+    pub(super) fn bend(
+        &mut self,
+        from: usize,
+        to: usize,
+        message: Message<It<S>>,
+    ) -> Option<Message<It<S>>> {
+        if self.liar != Some(from) || self.in_lie {
+            return Some(message);
+        }
+        match message {
+            Message::Summary {
+                member,
+                summary,
+                tag,
+                reply,
+            } if member == from => {
+                let window = summary.window;
+                let mut leaves = summary.leaves.clone();
+                // A window is lied about the same way each time it is sent: the way the liar
+                // lied when it first sent it (what changes mid-window is the plan's, not a
+                // second summary of an honest one).
+                let kinds = self.lie_kinds(from, window);
+                if kinds & 1 != 0 && to % 2 == 1 {
+                    leaves.extend(self.fabricated_leaf(window, 2, false));
+                }
+                if kinds & 2 != 0 {
+                    leaves.extend(self.fabricated_leaf(window, 0, false));
+                }
+                if kinds & 4 != 0 {
+                    leaves.extend(self.fabricated_leaf(window, 0, true));
+                }
+                if leaves.len() == summary.leaves.len() {
+                    return Some(Message::Summary {
+                        member,
+                        summary,
+                        tag,
+                        reply,
+                    });
+                }
+                // The liar signs what it sends: the tag is its own, over the summary it made up.
+                let summary = summary_of(window, leaves);
+                let tag = self.auth.sign(from, &summary_bytes(&summary));
+                Some(Message::Summary {
+                    member,
+                    summary,
+                    tag,
+                    reply,
+                })
+            }
+            Message::Checkpoint {
+                lane: LaneKind::Compare,
+                ..
+            }
+            | Message::Relay {
+                lane: LaneKind::Compare,
+                ..
+            } if self.lying(from, Lie::Withhold) => None,
+            other => Some(other),
+        }
+    }
+
+    /// A request to the liar for the reports only it lists, answered in its name: those a
+    /// two-faced liar made up for odd peers, those of another window for every peer, and those a
+    /// partial liar keeps to the lowest peer that is not itself.
+    pub(super) fn answer_for_liar(&mut self, liar: usize, from: usize, message: &Message<It<S>>) {
+        let Message::Request { window, leaves } = message else {
+            return;
+        };
+        let favoured = from == self.other_than(liar);
+        let kinds = self.lie_kinds(liar, *window);
+        let serves = [
+            (0, false, kinds & 2 != 0 && favoured),
+            (2, false, kinds & 1 != 0 && from % 2 == 1),
+            (0, true, kinds & 4 != 0),
+        ];
+        let mut items = Vec::new();
+        for (k, stray, yes) in serves {
+            if !yes {
+                continue;
+            }
+            if let Some(item) = self.scenario.fabricated(*window, k, stray) {
+                if leaves.contains(&<S::E as Engine>::leaf(&item)) {
+                    items.push(item);
+                }
+            }
+        }
+        if !items.is_empty() {
+            self.in_lie = true;
+            self.send(
+                liar,
+                from,
+                Message::Report {
+                    window: *window,
+                    items,
+                },
+            );
+            self.in_lie = false;
+        }
+    }
+
+    /// Once a period: what a forger and a flooder send.
+    pub(super) fn lie_tick(&mut self, node: usize) {
+        let forged = self.lying(node, Lie::Forged);
+        let flood = self.lying(node, Lie::Flood);
+        if (forged || flood) && self.nodes.get(node).is_some_and(|n| n.machine.is_some()) {
+            self.in_lie = true;
+            if forged {
+                self.forge(node);
+            }
+            if flood {
+                self.flood(node);
+            }
+            self.in_lie = false;
+        }
+        if self.now + LIE_PERIOD_MS < END_MS {
+            self.schedule(self.now + LIE_PERIOD_MS, Ev::Lie { node });
+        }
+    }
+
+    fn latest_published(&self, member: usize) -> Option<(u64, Pub)> {
+        self.record
+            .published
+            .range((member, LaneKind::Compare, 0)..=(member, LaneKind::Compare, u64::MAX))
+            .next_back()
+            .and_then(|((_, _, w), v)| v.first().map(|p| (*w, p.clone())))
+    }
+
+    /// A summary and a relayed checkpoint that say they are another member's.
+    fn forge(&mut self, liar: usize) {
+        let victim = self.other_than(liar);
+        let first = self.scenario.first_window();
+        let window = self
+            .nodes
+            .get(liar)
+            .and_then(|n| n.machine.as_ref())
+            .map_or(first, |m| m.next_window().saturating_sub(1).max(first));
+        let leaves: Vec<Hash> = self.fabricated_leaf(window, 1, false).into_iter().collect();
+        let relay = self.latest_published(victim);
+        for to in 0..self.plan.members {
+            if to == liar {
+                continue;
+            }
+            // A summary in the victim's name, tagged by the liar: not the victim's tag.
+            let summary = summary_of(window, leaves.clone());
+            let tag = self.auth.sign(liar, &summary_bytes(&summary));
+            self.send(
+                liar,
+                to,
+                Message::Summary {
+                    member: victim,
+                    summary,
+                    tag,
+                    reply: false,
+                },
+            );
+            if let Some((_, p)) = &relay {
+                // The victim's own checkpoint with its state changed, under the victim's tag for
+                // the one it really published.
+                let real = claim_bytes(LaneKind::Compare, &p.body, &p.cover);
+                let tag = self.auth.sign(victim, &real);
+                let mut body = p.body.clone();
+                if let Some(byte) = body.state.get_mut(1) {
+                    *byte ^= 0x40;
+                }
+                self.send(
+                    liar,
+                    to,
+                    Message::Relay {
+                        lane: LaneKind::Compare,
+                        body,
+                        cover: p.cover.clone(),
+                        tag,
+                        reply: false,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Far windows, summaries with too many leaves, many different checkpoints.
+    fn flood(&mut self, liar: usize) {
+        let first = self.scenario.first_window();
+        let seed = self.plan.seed;
+        let near = self
+            .nodes
+            .get(liar)
+            .and_then(|n| n.machine.as_ref())
+            .map_or(first, |m| m.next_window().max(first));
+        let own = self.latest_published(liar);
+        for to in 0..self.plan.members {
+            if to == liar {
+                continue;
+            }
+            let t = self.now;
+            let far: Vec<Hash> = (0..20).map(|k| mix_hash(&[seed, t, k])).collect();
+            let summary = summary_of(first + 1_000_000_000_000 + t, far);
+            let tag = self.auth.sign(liar, &summary_bytes(&summary));
+            self.send(
+                liar,
+                to,
+                Message::Summary {
+                    member: liar,
+                    summary,
+                    tag,
+                    reply: false,
+                },
+            );
+            let many: Vec<Hash> = (0..FLOOD_LEAVES)
+                .map(|k| mix_hash(&[seed, t, k, 1]))
+                .collect();
+            let summary = summary_of(near + 1, many);
+            let tag = self.auth.sign(liar, &summary_bytes(&summary));
+            self.send(
+                liar,
+                to,
+                Message::Summary {
+                    member: liar,
+                    summary,
+                    tag,
+                    reply: false,
+                },
+            );
+            if let Some((_, p)) = &own {
+                for k in 0..FLOOD_CLAIMS {
+                    let mut body = p.body.clone();
+                    body.state = mix_hash(&[seed, t, k, 2]);
+                    let tag = self
+                        .auth
+                        .sign(liar, &claim_bytes(LaneKind::Compare, &body, &p.cover));
+                    self.send(
+                        liar,
+                        to,
+                        Message::Checkpoint {
+                            lane: LaneKind::Compare,
+                            body,
+                            cover: p.cover.clone(),
+                            tag,
+                            reply: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A hash made of numbers, for what a liar makes up.
+fn mix_hash(parts: &[u64]) -> Hash {
+    let mut out = [0u8; 32];
+    for (i, chunk) in out.chunks_mut(8).enumerate() {
+        chunk.copy_from_slice(
+            &mix_all(&[parts.iter().fold(i as u64, |a, b| mix(a ^ b)), 9]).to_le_bytes(),
+        );
+    }
+    out
+}

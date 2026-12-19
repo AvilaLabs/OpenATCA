@@ -14,7 +14,7 @@ use super::*;
 // A7.2: cold struct, size guard waived: one per window replayed in a revision
 struct Target<T> {
     window: u64,
-    mask: u64,
+    cell: Cell,
     changed: bool,
     set: Vec<T>,
     union: BTreeSet<Hash>,
@@ -34,8 +34,8 @@ impl<E: Engine> Machine<E> {
         self.stale.retain(|w| *w >= horizon && *w < next);
         let mut late: Vec<u64> = Vec::new();
         for w in &self.stale {
-            let have = self.masks.get(self.index_of(*w)).copied().unwrap_or(0);
-            if self.held_mask(*w) & !have != 0 {
+            let have = self.have(*w);
+            if self.held_mask(*w) & !have.present != 0 || self.void_mask(*w) & !have.void != 0 {
                 late.push(*w);
             }
         }
@@ -102,14 +102,13 @@ impl<E: Engine> Machine<E> {
         }
         for target in &targets {
             let idx = self.index_of(target.window);
-            if let Some(slot) = self.masks.get_mut(idx) {
-                *slot = target.mask;
-            }
+            self.cells.set(idx, target.cell);
             if target.changed {
                 let mut w = Writer::default();
                 w.u8(TAG_REVISE)
                     .u64(target.window)
-                    .u64(target.mask)
+                    .u64(target.cell.present)
+                    .u64(target.cell.void)
                     .u32(u32::try_from(target.set.len()).unwrap_or(u32::MAX));
                 target.set.iter().for_each(|item| {
                     w.bytes(&E::encode_item(item));
@@ -154,8 +153,11 @@ impl<E: Engine> Machine<E> {
         let mut targets = Vec::new();
         let mut waiting = false;
         for window in first..self.next {
-            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
-            let mut mask = self.held_mask(window) | have;
+            let have_cell = self.have(window);
+            let have = have_cell.present;
+            let void = self.void_mask(window) | have_cell.void;
+            // A member void for the window leaves it, and its reports with it.
+            let mut mask = (self.held_mask(window) | have) & !void;
             if self.cfg.bugs.has(Bug::ShrinkRevision) && mask != have && window == first {
                 // The planted bug: a member the window had is dropped in the place of the one added.
                 let dropped = have & !(1 << self.cfg.id);
@@ -178,13 +180,19 @@ impl<E: Engine> Machine<E> {
                 found = self.set_of(window, mask);
             }
             match found {
-                Some((set, union)) => targets.push(Target {
-                    window,
-                    mask,
-                    changed: mask != have,
-                    set,
-                    union,
-                }),
+                Some((set, union)) => {
+                    let cell = Cell {
+                        present: mask,
+                        void,
+                    };
+                    targets.push(Target {
+                        window,
+                        cell,
+                        changed: cell != have_cell,
+                        set,
+                        union,
+                    });
+                }
                 None => waiting = true,
             }
         }

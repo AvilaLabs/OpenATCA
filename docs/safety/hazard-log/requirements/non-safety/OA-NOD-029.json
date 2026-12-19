@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-029",
+  "function": "node_ask_backers",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A report a node lacks is asked of the members that listed it and of the peers whose checkpoints cover them."
+}

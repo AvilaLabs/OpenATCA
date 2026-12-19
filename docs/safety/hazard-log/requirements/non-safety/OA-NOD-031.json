@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-031",
+  "function": "node_cover_runs",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A cover is kept, sent and logged as runs of windows that hold the same, so one whose outages were healed is one run."
+}

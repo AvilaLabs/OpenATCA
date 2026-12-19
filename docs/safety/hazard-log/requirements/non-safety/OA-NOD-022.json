@@ -2,5 +2,5 @@
   "id": "OA-NOD-022",
   "function": "node_growing_member_set",
   "rationale": "This is a rule of the offline test node: it keeps comparing when a member is silent, and shows a controller nothing.",
-  "register_clause": "A node that is dead or cut off does not stop comparison: the node adopts without it after a stated wait and revises when its summary comes."
+  "register_clause": "A node that is dead or cut off does not stop comparison: the node adopts without it after a stated wait and revises when its summary comes; what a window holds of a member only goes up (nothing, one summary, void)."
 }

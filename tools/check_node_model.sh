@@ -67,6 +67,14 @@ for reach in NeverRevised NeverAlarms; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSets.cfg" > "$work/sets-$reach.cfg"
   run "sets-reach-$reach" "$work/sets-$reach.cfg" "$reach" NodeSets
 done
+# A member that signs two different summaries: its value only goes up to VOID, the nodes end with
+# the same value for it whatever the order, nothing but the liar is ever VOID; without the VOID
+# rule, or without the exchange of what nodes hold, they end with different values for ever.
+run NodeSets_Liar "$spec/NodeSets_Liar.cfg" pass NodeSets
+run NodeSets_LiarNoVoid "$spec/NodeSets_LiarNoVoid.cfg" deadlock NodeSets
+run NodeSets_LiarNoExchange "$spec/NodeSets_LiarNoExchange.cfg" deadlock NodeSets
+sed "s/^INVARIANTS.*/INVARIANTS NeverVoid/" "$spec/NodeSets_Liar.cfg" > "$work/liar-NeverVoid.cfg"
+run liar-reach-NeverVoid "$work/liar-NeverVoid.cfg" NeverVoid NodeSets
 # TLC writes counterexample traces next to the spec; they are not kept.
 rm -f "$spec"/*_TTrace_*
 [ $fail = 0 ] && echo "NODE-MODEL-OK"

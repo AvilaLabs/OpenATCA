@@ -2,5 +2,5 @@
   "id": "OA-NOD-024",
   "function": "node_set_model",
   "rationale": "This is a model of a rule of the offline test node; it changes no behaviour of the engine.",
-  "register_clause": "The growing member set is modelled in TLA+ with weakened variants that fail."
+  "register_clause": "The growing member set, with a member that may send two different summaries, is modelled in TLA+ with weakened variants that fail."
 }

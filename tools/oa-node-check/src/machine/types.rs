@@ -35,40 +35,203 @@ impl LaneKind {
     }
 }
 
-/// The members each adopted window of the comparison lane is built from, from the first window to
-/// the window of the checkpoint it travels with: a bit per member, in window order. A checkpoint
-/// of the live lane has none. The set of a window only grows, so two covers of one member are
-/// ordered, or the member contradicted itself.
+/// What one window of the comparison lane holds of the members: whose summary it was built from
+/// (`present`) and whose is void (`void`), a bit each. A member's part of a window only goes up:
+/// nothing, then one summary, then void (two different summaries of its own, or a summary that
+/// lists a report of another window). Two nodes that can talk end with the same value for each
+/// member, in whatever order they hear of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per window of a cover
+pub struct Cell {
+    pub present: u64,
+    pub void: u64,
+}
+
+impl Cell {
+    pub const fn of(present: u64) -> Self {
+        Self { present, void: 0 }
+    }
+
+    /// The members this cell has a higher value for than `other`, and the members `other` has a
+    /// higher value for.
+    fn against(self, other: Self) -> (u64, u64) {
+        let above =
+            |a: Self, b: Self| (a.void & !b.void) | (!a.void & !b.void & a.present & !b.present);
+        (above(self, other), above(other, self))
+    }
+
+    /// The members that count in this cell, void ones twice: the value of the cell.
+    pub fn weight(self) -> u64 {
+        u64::from(self.present.count_ones()) + 2 * u64::from(self.void.count_ones())
+    }
+}
+
+/// `count` windows in a row that hold the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per run of a cover
+pub struct Run {
+    pub count: u32,
+    pub cell: Cell,
+}
+
+/// What each adopted window of the comparison lane holds, from the first window to the window of
+/// the checkpoint it travels with, as runs of windows that hold the same: after a revision fills
+/// a hole in, a day of running is one run. A checkpoint of the live lane has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per checkpoint sent
-pub struct Cover(pub Vec<u64>);
+pub struct Cover {
+    runs: Vec<Run>,
+}
 
 /// How two covers stand to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // A7.2: cold enum, size guard waived: one per comparison of two claims
 pub enum Relation {
     Equal,
-    /// The first is inside the second, in every window, and smaller in at least one.
+    /// The first is below the second in every window, and below it in at least one.
     Under,
-    /// The second is inside the first, in every window, and smaller in at least one.
+    /// The second is below the first in every window, and below it in at least one.
     Over,
     /// Neither holds: one of them is not a revision of the other.
     Cross,
 }
 
 impl Cover {
+    /// A cover of windows that hold these members and no void ones.
+    pub fn of_masks(masks: &[u64]) -> Self {
+        let mut cover = Self::default();
+        masks.iter().for_each(|m| cover.push(Cell::of(*m)));
+        cover
+    }
+
+    pub fn from_runs(runs: Vec<Run>) -> Self {
+        let mut cover = Self::default();
+        for run in runs {
+            cover.push_run(run);
+        }
+        cover
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
+    /// Windows covered.
+    pub fn len(&self) -> u64 {
+        self.runs.iter().map(|r| u64::from(r.count)).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// The window at `at` (0 is the first window), if covered.
+    pub fn get(&self, at: u64) -> Option<Cell> {
+        let mut left = at;
+        for run in &self.runs {
+            if left < u64::from(run.count) {
+                return Some(run.cell);
+            }
+            left -= u64::from(run.count);
+        }
+        None
+    }
+
+    pub fn last(&self) -> Option<Cell> {
+        self.runs.last().map(|r| r.cell)
+    }
+
+    fn push_run(&mut self, run: Run) {
+        if run.count == 0 {
+            return;
+        }
+        match self.runs.last_mut() {
+            Some(last) if last.cell == run.cell && last.count.checked_add(run.count).is_some() => {
+                last.count += run.count;
+            }
+            _ => self.runs.push(run),
+        }
+    }
+
+    /// Adds a window at the end.
+    pub fn push(&mut self, cell: Cell) {
+        self.push_run(Run { count: 1, cell });
+    }
+
+    /// Puts `cell` in the window at `at`, if covered.
+    pub fn set(&mut self, at: u64, cell: Cell) {
+        if self.get(at).is_none_or(|old| old == cell) {
+            return;
+        }
+        let old = std::mem::take(&mut self.runs);
+        let mut seen = 0u64;
+        for run in old {
+            let (start, end) = (seen, seen + u64::from(run.count));
+            seen = end;
+            if at < start || at >= end {
+                self.push_run(run);
+                continue;
+            }
+            let before = u32::try_from(at - start).unwrap_or(0);
+            let after = u32::try_from(end - at - 1).unwrap_or(0);
+            self.push_run(Run {
+                count: before,
+                cell: run.cell,
+            });
+            self.push_run(Run { count: 1, cell });
+            self.push_run(Run {
+                count: after,
+                cell: run.cell,
+            });
+        }
+    }
+
+    /// The first `n` windows.
+    pub fn prefix(&self, n: u64) -> Self {
+        let mut out = Self::default();
+        let mut left = n;
+        for run in &self.runs {
+            if left == 0 {
+                break;
+            }
+            let take = u32::try_from(left.min(u64::from(run.count))).unwrap_or(run.count);
+            out.push_run(Run {
+                count: take,
+                cell: run.cell,
+            });
+            left -= u64::from(take);
+        }
+        out
+    }
+
     pub fn relation(&self, other: &Self) -> Relation {
-        if self.0.len() != other.0.len() {
+        if self.len() != other.len() {
             return Relation::Cross;
         }
         let (mut under, mut over) = (false, false);
-        for (a, b) in self.0.iter().zip(&other.0) {
-            if a & !b != 0 {
-                over = true;
-            }
-            if b & !a != 0 {
-                under = true;
-            }
+        let (mut a, mut b) = (self.runs.iter(), other.runs.iter());
+        let (mut x, mut y) = (a.next().copied(), b.next().copied());
+        while let (Some(rx), Some(ry)) = (x, y) {
+            let (over_mask, under_mask) = rx.cell.against(ry.cell);
+            over |= over_mask != 0;
+            under |= under_mask != 0;
+            let step = rx.count.min(ry.count);
+            x = if rx.count == step {
+                a.next().copied()
+            } else {
+                Some(Run {
+                    count: rx.count - step,
+                    cell: rx.cell,
+                })
+            };
+            y = if ry.count == step {
+                b.next().copied()
+            } else {
+                Some(Run {
+                    count: ry.count - step,
+                    cell: ry.cell,
+                })
+            };
         }
         match (under, over) {
             (false, false) => Relation::Equal,
@@ -78,9 +241,49 @@ impl Cover {
         }
     }
 
-    /// Member-windows inside the cover: it grows with every revision.
+    /// The windows, as runs `(first window, count, members)`, where this cover has a higher value
+    /// than `other` for those members. Windows `other` does not reach count as holding nothing.
+    pub fn above(&self, other: &Self) -> Vec<(u64, u32, u64)> {
+        let mut out = Vec::new();
+        let mut theirs = other.runs.iter().copied();
+        let mut y = theirs.next();
+        let mut at = 0u64;
+        for run in &self.runs {
+            let mut left = run.count;
+            while left > 0 {
+                let (cell, room) = match y {
+                    Some(ry) => (ry.cell, ry.count),
+                    None => (Cell::default(), left),
+                };
+                let step = left.min(room);
+                let (over, _) = run.cell.against(cell);
+                if over != 0 {
+                    out.push((at, step, over));
+                }
+                at += u64::from(step);
+                left -= step;
+                if let Some(ry) = y {
+                    y = if ry.count == step {
+                        theirs.next()
+                    } else {
+                        Some(Run {
+                            count: ry.count - step,
+                            cell: ry.cell,
+                        })
+                    };
+                }
+            }
+        }
+        out
+    }
+
+    /// The value of the cover: the sum over windows of the value of each, so a revision, which
+    /// only raises a member's part of a window, always raises it.
     pub fn weight(&self) -> u64 {
-        self.0.iter().map(|m| u64::from(m.count_ones())).sum()
+        self.runs
+            .iter()
+            .map(|r| u64::from(r.count) * r.cell.weight())
+            .sum()
     }
 }
 
@@ -151,13 +354,43 @@ pub enum Notice {
         from: u64,
         to: u64,
     },
+    /// `member` is void for `window`: two different summaries of its own for it, or a summary that
+    /// lists a report of another window. Its reports are left out of the window.
+    Voided {
+        member: usize,
+        window: u64,
+    },
     /// The node read its log to go back further than it holds in memory.
     Deep {
         from: u64,
     },
 }
 
-/// Peer-to-peer messages. The link vouches for the sender: checkpoints are not signed yet.
+/// What a member signs a summary or a checkpoint with: eight bytes, checked by the `Auth` the
+/// machine is given. In the simulator it stands in for a signature; the real key arrives with the
+/// signing of stage 2.
+pub type Tag = [u8; 8];
+
+/// A summary with the tag of the member it is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per summary held
+pub struct Signed {
+    pub summary: Summary,
+    pub tag: Tag,
+}
+
+/// Why a member is void for a window, as two nodes can check it without trusting each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per void member and window
+pub enum Proof<T> {
+    /// Two different summaries of one window, both tagged by the member.
+    Two { a: Signed, b: Signed },
+    /// A tagged summary that lists a report of another window, and the report.
+    Wrong { summary: Signed, item: T },
+}
+
+/// Peer-to-peer messages. Summaries and checkpoints carry the tag of the member they are of, and
+/// whoever sends one on, a node checks the tag against the member before it keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold enum, size guard waived: one per message
 pub enum Message<T> {
@@ -166,6 +399,7 @@ pub enum Message<T> {
         lane: LaneKind,
         body: CheckpointBody,
         cover: Cover,
+        tag: Tag,
         reply: bool,
     },
     /// A checkpoint the sender holds from the member named by its origin, passed on so two
@@ -174,6 +408,7 @@ pub enum Message<T> {
         lane: LaneKind,
         body: CheckpointBody,
         cover: Cover,
+        tag: Tag,
         reply: bool,
     },
     /// The frozen summary of `member` for a window: its input hash and leaf hashes. `reply` asks
@@ -181,7 +416,14 @@ pub enum Message<T> {
     Summary {
         member: usize,
         summary: Summary,
+        tag: Tag,
         reply: bool,
+    },
+    /// The proof that `member` is void for `window`.
+    Void {
+        member: usize,
+        window: u64,
+        proof: Proof<T>,
     },
     /// A request for the reports with these leaf hashes.
     Request { window: u64, leaves: Vec<Hash> },

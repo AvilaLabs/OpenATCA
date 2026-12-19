@@ -3,14 +3,18 @@
 //! number) and the faults of a plan. Single threaded, no wall clock, no hash map: the same seed
 //! and plan give the same run.
 
+use super::auth::SimAuth;
 use super::plan::{Fault, Flip, Plan, Target};
 use super::rng::{mix, mix_all};
 use crate::machine::{
-    Action, Bugs, Config, Cover, Engine, Event, File, LaneKind, Machine, Message, Notice, Phase,
-    KEEP_WINDOWS,
+    Action, Auth, Bugs, Config, Cover, Engine, Event, File, LaneKind, Machine, Message, Notice,
+    Phase, KEEP_WINDOWS,
 };
-use oa_record::{CheckpointBody, SHADOW_MATCHES};
+use oa_record::{CheckpointBody, Hash, SHADOW_MATCHES};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+
+mod liar;
 
 /// The run ends here (virtual milliseconds).
 pub const END_MS: u64 = 250_000;
@@ -33,6 +37,9 @@ pub trait Scenario {
     /// The feed batch of a cutoff that a node received at `receipt_ns` by its clock, holding the
     /// reports of `keep`.
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> <Self::E as Engine>::Input;
+    /// A report no honest node holds, for a lying member to list: with a measurement time inside
+    /// the window, or (`stray`) outside it.
+    fn fabricated(&self, window: u64, k: u64, stray: bool) -> Option<<Self::E as Engine>::Item>;
     /// Windows of snapshots, reports and summaries a node keeps behind the one it adopts.
     fn keep_windows(&self) -> u64 {
         KEEP_WINDOWS
@@ -233,6 +240,9 @@ enum Ev<S: Scenario> {
     Die {
         node: usize,
     },
+    Lie {
+        node: usize,
+    },
 }
 
 /// A run in progress.
@@ -249,6 +259,12 @@ pub struct World<'a, S: Scenario> {
     revoked: Vec<(usize, u64)>,
     delivered_summary: BTreeMap<usize, u64>,
     hash: Fnv,
+    /// The member the plan makes lie, and whether the world is sending what it made up.
+    liar: Option<usize>,
+    in_lie: bool,
+    /// How each window was lied about when the liar first sent it.
+    lie_windows: BTreeMap<u64, u8>,
+    auth: Arc<SimAuth>,
 }
 
 fn active(now: u64, from: u64, to: u64) -> bool {
@@ -283,6 +299,10 @@ impl<'a, S: Scenario> World<'a, S> {
             revoked: Vec::new(),
             delivered_summary: BTreeMap::new(),
             hash: Fnv(0xcbf2_9ce4_8422_2325),
+            liar: plan.liars().first().copied(),
+            in_lie: false,
+            lie_windows: BTreeMap::new(),
+            auth: Arc::new(SimAuth::new(plan.seed)),
         }
     }
 
@@ -311,14 +331,23 @@ impl<'a, S: Scenario> World<'a, S> {
             self.schedule(0, Ev::Start { node });
             self.schedule_feed(node);
         }
+        let mut lie_nodes: Vec<usize> = Vec::new();
         for (i, fault) in self.plan.faults.iter().enumerate() {
             match *fault {
                 Fault::Crash { at, .. } => self.schedule(at, Ev::Crash { fault: i }),
                 Fault::MemoryFlip { at, .. } => self.schedule(at, Ev::Flip { fault: i }),
                 Fault::Compute { node, from } => self.schedule(from, Ev::ComputeOn { node }),
                 Fault::Dead { node, at } => self.schedule(at, Ev::Die { node }),
+                Fault::ForgedRelay { node, .. } | Fault::Flood { node, .. } => {
+                    lie_nodes.push(node);
+                }
                 _ => {}
             }
+        }
+        lie_nodes.sort_unstable();
+        lie_nodes.dedup();
+        for node in lie_nodes {
+            self.schedule(liar::LIE_PERIOD_MS, Ev::Lie { node });
         }
     }
 
@@ -474,6 +503,11 @@ impl<'a, S: Scenario> World<'a, S> {
                 }
                 Ok(())
             }
+            Ev::Lie { node } => {
+                self.hash.num(90 + node as u64);
+                self.lie_tick(node);
+                Ok(())
+            }
             Ev::Crash { fault } => {
                 self.crash(fault);
                 Ok(())
@@ -518,7 +552,9 @@ impl<'a, S: Scenario> World<'a, S> {
         let Some(rt) = self.nodes.get_mut(node) else {
             return Ok(());
         };
-        let mut machine = Machine::new(cfg, engine);
+        let auth: Arc<dyn Auth> = self.auth.clone();
+        let mut machine =
+            Machine::new(cfg, engine, auth).map_err(|e| format!("node {node}: {e}"))?;
         if rt.compute_on {
             machine.engine_mut().corrupt_compute();
         }
@@ -613,10 +649,15 @@ impl<'a, S: Scenario> World<'a, S> {
             Message::Summary {
                 member, summary, ..
             } => {
-                let max = self.delivered_summary.entry(*member).or_insert(0);
-                *max = (*max).max(summary.window);
+                if *member == from {
+                    let max = self.delivered_summary.entry(*member).or_insert(0);
+                    *max = (*max).max(summary.window);
+                }
             }
             _ => {}
+        }
+        if self.liar == Some(to) {
+            self.answer_for_liar(to, from, &message);
         }
         self.dispatch(to, Event::Message { from, message });
     }
@@ -752,12 +793,15 @@ impl<'a, S: Scenario> World<'a, S> {
 
     fn send(&mut self, from: usize, to: usize, message: Message<It<S>>) {
         self.record.messages += 1;
-        self.msg_seq += 1;
-        let (now, seq, seed) = (self.now, self.msg_seq, self.plan.seed);
-        let mut message = message;
-        if let Message::Checkpoint {
-            lane, body, cover, ..
-        } = &message
+        let now = self.now;
+        // What the node meant to publish is what the record keeps, whatever a liar's world then
+        // does to it; what the world makes up is not the node's.
+        if let (
+            false,
+            Message::Checkpoint {
+                lane, body, cover, ..
+            },
+        ) = (self.in_lie, &message)
         {
             let seen = self
                 .record
@@ -772,13 +816,26 @@ impl<'a, S: Scenario> World<'a, S> {
                 });
             }
         }
+        let Some(message) = self.bend(from, to, message) else {
+            return;
+        };
+        self.msg_seq += 1;
+        let (seq, seed) = (self.msg_seq, self.plan.seed);
+        let mut message = message;
         if let Message::Summary {
             member, summary, ..
         } = &message
         {
             self.hash.num(*member as u64 + summary.window);
         }
-        if let Message::Checkpoint { body, .. } = &mut message {
+        if let Message::Checkpoint {
+            lane,
+            body,
+            cover,
+            tag,
+            ..
+        } = &mut message
+        {
             let equivocating = self.plan.faults.iter().any(|f| {
                 matches!(f, Fault::Equivocate { node, from: a, to: b }
                     if *node == from && active(now, *a, *b))
@@ -788,6 +845,10 @@ impl<'a, S: Scenario> World<'a, S> {
                 if let Some(byte) = body.state.get_mut(at) {
                     *byte ^= 1 << (to % 8);
                 }
+                // The equivocator signs what it sends each peer: both are its own.
+                *tag = self
+                    .auth
+                    .sign(from, &crate::machine::claim_bytes(*lane, body, cover));
             }
         }
         self.hash.num(from as u64 * 8 + to as u64);
@@ -801,6 +862,7 @@ impl<'a, S: Scenario> World<'a, S> {
             Message::Summary { summary, .. } => summary.window ^ 2,
             Message::Request { window, .. } => window ^ 3,
             Message::Report { window, .. } => window ^ 4,
+            Message::Void { window, .. } => window ^ 5,
         });
         let mut delay = 5 + mix_all(&[seed, from as u64, to as u64, seq]) % 15;
         let mut copies = 1u32;

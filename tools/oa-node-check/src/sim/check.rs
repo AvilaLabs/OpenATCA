@@ -21,6 +21,8 @@
 //!   named where the naming rule allows.
 //! - (i) After the faults stop, all healthy nodes hold the same member set and the same
 //!   checkpoint for every window.
+//! - (j) What a lying member can make a healthy node write is bounded: its log stays below a
+//!   fixed ceiling.
 
 use super::plan::{Fault, Plan, STOP_MS};
 use super::world::{Pub, Record, Scenario, FEED_END_MS};
@@ -39,6 +41,9 @@ pub const NAME_BOUND_MS: u64 = 60_000;
 /// How long past the time a window is ready a node in a cut-off side, or with a member gone, may
 /// take to adopt it: the wait for the absent member and a margin, in virtual milliseconds.
 pub const CUT_OFF_LAG_MS: u64 = ABSENT_NS / 1_000_000 + 20_000;
+/// The most a healthy node's log holds at the end of a run, whatever one member does (bytes): about
+/// four times the largest log of seeds 0 to 799 (256,069 bytes).
+pub const LOG_CEILING: usize = 1_000_000;
 /// Windows of the feed the checks expect every healthy node to have adopted: those ready well
 /// before the feed's last cutoff, whatever the clocks' skew.
 pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000)) - 4;
@@ -47,7 +52,7 @@ pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000))
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per failure
 pub struct Failure {
-    /// The check, `'a'` to `'i'`.
+    /// The check, `'a'` to `'j'`.
     pub check: char,
     pub text: String,
 }
@@ -78,6 +83,8 @@ pub struct Stats {
     /// The longest a healthy node took to adopt a window in a cut-off side or with a member gone,
     /// past the time it was ready, in virtual ms.
     pub cut_off_lag_ms: u64,
+    /// The largest log a healthy node ended with, in bytes.
+    pub log_bytes: usize,
 }
 
 fn fail(out: &mut Vec<Failure>, check: char, text: String) {
@@ -148,6 +155,12 @@ struct Facts {
     compute: Vec<usize>,
     corrupt: Vec<usize>,
     equivocators: Vec<usize>,
+    /// Nodes that may be accused of equivocation: those that equivocate on a checkpoint and
+    /// those that flood with different ones.
+    accusable: Vec<usize>,
+    /// Nodes that may be voided.
+    voidable: Vec<usize>,
+    liars: Vec<usize>,
     damaged: Vec<usize>,
     healthy: Vec<usize>,
 }
@@ -171,17 +184,29 @@ fn facts(plan: &Plan, record: &Record) -> Facts {
     damaged.sort_unstable();
     damaged.dedup();
     let dead = plan.dead_nodes();
+    let liars = plan.liars();
     let healthy = (0..plan.members)
         .filter(|m| {
-            !corrupt.contains(m) && !damaged.contains(m) && !dead.iter().any(|(d, _)| d == m)
+            !corrupt.contains(m)
+                && !damaged.contains(m)
+                && !liars.contains(m)
+                && !dead.iter().any(|(d, _)| d == m)
         })
         .collect();
+    let mut accusable = plan.equivocators();
+    accusable.extend(plan.faults.iter().filter_map(|f| match f {
+        Fault::Flood { node, .. } => Some(*node),
+        _ => None,
+    }));
     Facts {
         members: plan.members,
         dead,
         compute,
         corrupt,
         equivocators: plan.equivocators(),
+        accusable,
+        voidable: plan.summary_liars(),
+        liars,
         damaged,
         healthy,
     }
@@ -222,6 +247,7 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         &mut out,
         &mut stats,
     );
+    check_j(&f, record, &mut out, &mut stats);
     check_i(
         scenario.first_window(),
         scenario.keep_windows(),
@@ -235,18 +261,27 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
 fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
     for (time, node, notice) in &record.notices {
         match notice {
-            Notice::Compute { member, lane, window } if !f.corrupt.contains(member) => fail(
+            Notice::Compute { member, lane, window }
+                if !f.corrupt.contains(member) && !f.accusable.contains(member) =>
+            {
+                fail(
                 out,
                 'a',
                 format!("n{node} named n{member} for a compute fault in {} window {window} at {time} ms; the plan did not corrupt it", lane.name()),
-            ),
-            Notice::Equivocation { member, .. } if !f.equivocators.contains(member) => fail(
+            )
+            }
+            Notice::Equivocation { member, .. } if !f.accusable.contains(member) => fail(
                 out,
                 'a',
                 format!("n{node} accused n{member} of equivocation at {time} ms; the plan made it send one checkpoint"),
             ),
+            Notice::Voided { member, window } if !f.voidable.contains(member) => fail(
+                out,
+                'a',
+                format!("n{node} voided n{member} for window {window} at {time} ms; the plan made it send one summary of reports of the window"),
+            ),
             Notice::Split { lane, window } | Notice::Disagree { lane, window }
-                if f.corrupt.is_empty() =>
+                if f.corrupt.is_empty() && f.liars.is_empty() =>
             {
                 fail(
                     out,
@@ -297,7 +332,11 @@ fn check_b(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats
             member,
         } = notice
         {
-            if *lane == LaneKind::Compare && splits.contains(window) && f.equivocators.is_empty() {
+            if *lane == LaneKind::Compare
+                && splits.contains(window)
+                && f.equivocators.is_empty()
+                && !f.liars.contains(node)
+            {
                 fail(
                     out,
                     'b',
@@ -351,13 +390,15 @@ fn check_b(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats
         // only windows counting every member that is not dead, each of which published, count here.
         let counted = honest
             .iter()
-            .map(|(_, p)| p.cover.0.last().copied().unwrap_or(0))
+            .map(|(_, p)| p.cover.last().map_or(0, |c| c.present | c.void))
             .fold(0u64, |a, m| a | m);
+        // A member that lies is not waited for, in either way: it may be void, and it may never
+        // give a checkpoint.
         let complete = (0..f.members)
-            .filter(|m| counted >> m & 1 == 1)
+            .filter(|m| counted >> m & 1 == 1 && !f.liars.contains(m))
             .all(|m| record.published.contains_key(&(m, LaneKind::Compare, w)))
             && (0..f.members)
-                .filter(|m| !f.dead.iter().any(|(d, _)| d == m))
+                .filter(|m| !f.dead.iter().any(|(d, _)| d == m) && !f.liars.contains(m))
                 .all(|m| counted >> m & 1 == 1);
         if !complete {
             continue;
@@ -558,6 +599,7 @@ fn check_f(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
         });
         let Some((trusted_at, _, _)) = trusted else {
             if f.corrupt.is_empty()
+                && f.liars.is_empty()
                 && f.damaged.is_empty()
                 && f.dead.is_empty()
                 && *restarted + 80_000 < FEED_END_MS
@@ -788,6 +830,24 @@ fn check_h(
                     }
                 }
             }
+        }
+    }
+}
+
+/// (j): what a member can make a healthy node write is bounded: its log, at the end of the run,
+/// is below `LOG_CEILING` bytes however a liar floods it.
+fn check_j(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    for n in &f.healthy {
+        let len = record.disks.get(*n).map_or(0, |(log, _)| log.len());
+        stats.log_bytes = stats.log_bytes.max(len);
+        if len > LOG_CEILING {
+            fail(
+                out,
+                'j',
+                format!(
+                    "healthy n{n} wrote {len} bytes to its log, above the ceiling of {LOG_CEILING}"
+                ),
+            );
         }
     }
 }

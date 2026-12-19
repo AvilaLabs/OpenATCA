@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-027",
+  "function": "node_window_of_report",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "The engine decides whether a report belongs to a window, and a listed report of another window makes the member that listed it void."
+}

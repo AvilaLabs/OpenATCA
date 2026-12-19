@@ -27,8 +27,17 @@ pub trait Engine {
     fn local(&self, window: u64) -> Vec<Self::Item>;
     /// The leaf an item says it has.
     fn leaf(item: &Self::Item) -> Hash;
+    /// The most reports a window holds: a summary that lists more is refused.
+    const MAX_ITEMS: usize;
     /// Whether the item hashes to the leaf it says it has.
-    fn verify(item: &Self::Item) -> bool;
+    fn intact(item: &Self::Item) -> bool;
+    /// Whether the item's measurement time is inside the window.
+    fn in_window(item: &Self::Item, window: u64) -> bool;
+    /// Whether the item may be part of the window's set: it hashes to its leaf and belongs to the
+    /// window. A set with an item that does not is refused by the lane whole.
+    fn verify(item: &Self::Item, window: u64) -> bool {
+        Self::intact(item) && Self::in_window(item, window)
+    }
     /// Steps the comparison lane once over `set` (every item already verified) and returns its
     /// checkpoint. Windows come in order; a window comes again only after `restore`.
     fn adopt(&mut self, window: u64, set: &[Self::Item]) -> Result<CheckpointBody, String>;

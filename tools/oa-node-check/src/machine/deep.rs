@@ -15,27 +15,35 @@
 use super::*;
 
 impl<E: Engine> Machine<E> {
-    /// The members each window older than memory holds is missing, by what the claims of peers
-    /// cover that the node's own windows do not.
-    pub(super) fn deep_wants(&self) -> BTreeMap<u64, u64> {
-        let floor = self.normal_horizon();
+    /// The members each window is missing that the claims of peers show: those whose summaries
+    /// the peers' checkpoints cover and the node's own windows do not, and those they say are
+    /// void and the node's do not.
+    pub(super) fn cover_wants(&self) -> BTreeMap<u64, u64> {
         let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
         for ((member, lane, _), claim) in &self.direct {
             if *lane != LaneKind::Compare || *member == self.cfg.id {
                 continue;
             }
-            for (i, theirs) in claim.cover.0.iter().enumerate() {
-                let window = self.cfg.first_window.saturating_add(i as u64);
-                if window >= floor {
-                    break;
-                }
-                let mine = self.masks.get(i).copied().unwrap_or(0);
-                let extra = theirs & !mine & self.needed_mask(window);
-                if extra != 0 {
-                    *wants.entry(window).or_insert(0) |= extra;
+            let mine = &self.cells;
+            for (start, count, members) in claim.cover.above(mine) {
+                let end = start.saturating_add(u64::from(count)).min(self.cells.len());
+                for i in start..end {
+                    let window = self.cfg.first_window.saturating_add(i);
+                    let extra = members & self.needed_mask(window);
+                    if extra != 0 {
+                        *wants.entry(window).or_insert(0) |= extra;
+                    }
                 }
             }
         }
+        wants
+    }
+
+    /// The same, for the windows older than memory holds.
+    pub(super) fn deep_wants(&self) -> BTreeMap<u64, u64> {
+        let floor = self.normal_horizon();
+        let mut wants = self.cover_wants();
+        wants.retain(|window, _| *window < floor);
         wants
     }
 
@@ -69,42 +77,36 @@ impl<E: Engine> Machine<E> {
             let mut r = Reader::new(payload);
             match r.u8() {
                 Some(TAG_SUMMARY) => {
-                    let read = (|| {
-                        let window = r.u64()?;
-                        let count = r.u32()? as usize;
-                        let mut leaves = Vec::new();
-                        for _ in 0..count {
-                            leaves.push(r.hash()?);
-                        }
-                        Some(summary_of(window, leaves))
-                    })();
-                    if let Some(summary) = read {
+                    if let Some(summary) = get_summary(&mut r) {
+                        let tag = self.auth.sign(me, &summary_bytes(&summary));
                         self.summaries
                             .entry((summary.window, me))
-                            .or_insert(summary);
+                            .or_insert(Signed { summary, tag });
                     }
                 }
                 Some(TAG_PEER_SUMMARY) => {
                     let read = (|| {
                         let member = usize::from(r.u8()?);
-                        let window = r.u64()?;
-                        let count = r.u32()? as usize;
-                        let mut leaves = Vec::new();
-                        for _ in 0..count {
-                            leaves.push(r.hash()?);
-                        }
-                        Some((member, summary_of(window, leaves)))
+                        Some((member, get_signed(&mut r)?))
                     })();
-                    if let Some((member, summary)) = read {
+                    if let Some((member, signed)) = read {
                         self.summaries
-                            .entry((summary.window, member))
-                            .or_insert(summary);
+                            .entry((signed.summary.window, member))
+                            .or_insert(signed);
+                    }
+                }
+                Some(TAG_VOID) => {
+                    if let Some((member, window, proof)) = get_proof::<E>(&mut r) {
+                        if self.proof_holds(member, window, &proof) {
+                            self.voids.entry((window, member)).or_insert(proof);
+                        }
                     }
                 }
                 Some(TAG_ADOPT | TAG_REVISE) => {
                     let read = (|| {
                         let window = r.u64()?;
-                        let _mask = r.u64()?;
+                        let _present = r.u64()?;
+                        let _void = r.u64()?;
                         let count = r.u32()? as usize;
                         let mut set = Vec::new();
                         for _ in 0..count {
@@ -131,8 +133,10 @@ impl<E: Engine> Machine<E> {
             from: self.cfg.first_window,
         }));
         for window in self.cfg.first_window..self.next {
-            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
-            if self.held_mask(window) & !have != 0 {
+            let have = self.have(window);
+            if self.held_mask(window) & !have.present != 0
+                || self.void_mask(window) & !have.void != 0
+            {
                 self.stale.insert(window);
                 self.stale_since.entry(window).or_insert(self.ticks);
             }

@@ -222,16 +222,27 @@ impl Engine for ToyEngine {
         item.leaf
     }
 
-    fn verify(item: &ToyItem) -> bool {
+    const MAX_ITEMS: usize = MAX_PER_WINDOW;
+
+    fn intact(item: &ToyItem) -> bool {
         leaf_of_report(&item.report) == item.leaf
+    }
+
+    fn in_window(item: &ToyItem, window: u64) -> bool {
+        window_number(item.report.source_ns) == Some(window)
     }
 
     fn adopt(&mut self, window: u64, set: &[ToyItem]) -> Result<CheckpointBody, String> {
         if self.reconciled.is_some_and(|done| window <= done) {
             return Err("window already reconciled".into());
         }
-        if set.iter().any(|item| !Self::verify(item)) {
+        if set.iter().any(|item| !Self::intact(item)) {
             return Err("a report does not hash to its leaf".into());
+        }
+        // As the regional lane does: a report whose measurement time is outside the window is
+        // refused, and with it the whole set.
+        if set.iter().any(|item| !Self::in_window(item, window)) {
+            return Err("a report of another window".into());
         }
         let mut set = set.to_vec();
         set.sort_by_key(|item| (item.report.source_ns, item.report.id, item.leaf));
@@ -385,6 +396,19 @@ impl ToyScenario {
 
 impl super::world::Scenario for ToyScenario {
     type E = ToyEngine;
+
+    fn fabricated(&self, window: u64, k: u64, stray: bool) -> Option<ToyItem> {
+        // A report no honest node holds: inside the window, or (stray) a few windows later.
+        let at = if stray { window + 3 } else { window };
+        let offset = super::rng::mix_all(&[self.seed, window, k, 7]) % 4_000;
+        let source_ns = i64::try_from(at).ok()?.checked_mul(WINDOW_NS)?
+            + i64::try_from(offset).ok()? * 1_000_000;
+        Some(item_of(Report {
+            source_ns,
+            id: (1 << 40) + window * 16 + k,
+            payload: super::rng::mix_all(&[self.seed, window, k, 8]),
+        }))
+    }
 
     fn engine(&self, id: usize) -> Result<ToyEngine, String> {
         ToyEngine::new(&crate::machine::origin_of(id))

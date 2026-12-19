@@ -6,6 +6,7 @@
 //! record of the run what the design promises. A failure is replayed from its seed, and the plan
 //! is reduced by dropping faults while it still fails ([`run::shrink`]).
 
+pub mod auth;
 pub mod check;
 pub mod plan;
 pub mod rng;

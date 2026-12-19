@@ -32,18 +32,32 @@
 //! - **A restarted node is not trusted** until its comparison checkpoints have matched the
 //!   peers' `SHADOW_MATCHES` times in a row.
 //!
-//! Checkpoints are not signed yet: the link vouches for the sender, and a relayed checkpoint is
-//! what the relaying peer says it was given. A snapshot of an engine is an in-memory copy, so a
-//! restart replays the node's own log.
+//! - **Who said it.** A summary and a checkpoint carry a tag of the member they are of, made and
+//!   checked through an [`Auth`] the node is given (`auth.rs`); what does not verify is dropped and
+//!   counted, whoever passed it on. The simulator's tag stands in for a signature; no cryptography
+//!   is written here.
+//! - **A member's part of a window only goes up**: nothing, one summary, void. Two different
+//!   summaries signed by one member for a window, or one that lists a report of another window, make
+//!   it void for that window; the proof is logged, synced, passed on and published, and the
+//!   member's reports are left out of the window (`on_summary`, `on_report`, `make_void`).
+//! - **What a peer can make a node hold is bounded**: windows within a fixed range, leaves up to
+//!   `Engine::MAX_ITEMS`, a few claims per checkpoint, a bucket for what it logs, and 64 members.
+//!
+//! A snapshot of an engine is an in-memory copy, so a restart replays the node's own log.
 
+pub mod auth;
 mod deep;
 pub mod engine;
 mod revise;
 pub mod store;
 pub mod types;
 
+pub use auth::Auth;
 pub use engine::Engine;
-pub use types::{Action, Cover, Event, File, LaneKind, Message, Notice, Phase, Relation};
+pub use types::{
+    Action, Cell, Cover, Event, File, LaneKind, Message, Notice, Phase, Proof, Relation, Run,
+    Signed, Tag,
+};
 
 use crate::lane::Summary;
 use oa_record::{
@@ -51,6 +65,7 @@ use oa_record::{
     Shadow, Verdict, Window,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use store::{frame, frames, Reader, Tail, Writer};
 
 /// The timer period of a node: 1 s, one feed cutoff.
@@ -71,6 +86,21 @@ pub const SILENT_TICKS: u64 = 30;
 /// How long past the readiness of a window a node waits for the summary of each member before it
 /// adopts the window without it: 10 s of the node's own time.
 pub const ABSENT_NS: u64 = 10_000_000_000;
+/// Ticks after the node published its own checkpoint of a window that a member from whom it has
+/// none for the window stops counting as one that may still give it (30 s).
+pub const WITHHOLD_TICKS: u64 = 30;
+/// The most distinct claims one member can make a node keep for one checkpoint: two that
+/// contradict are the proof, and the rest are revisions that came in turn.
+pub const MAX_CLAIMS: usize = 4;
+/// Ticks a node goes on asking for the summaries of the windows up to one whose checkpoints it
+/// holds with the same members and other inputs (40 s): what it finds, it finds in a few.
+pub const MISMATCH_TICKS: u64 = 40;
+/// What one member can make a node write to its log with the checkpoints it sends: a bucket of
+/// 128 KB that fills 2 KB each tick (an honest member sends about 0.05 KB a second).
+pub const CLAIM_BUCKET_BYTES: usize = 128 * 1024;
+pub const CLAIM_REFILL_BYTES: usize = 2 * 1024;
+/// The most members a network has: a set of members is a `u64`.
+pub const MAX_MEMBERS: usize = 64;
 /// Messages of one kind a node sends in a tick to ask for what it lacks.
 pub const PULL_BATCH: usize = 8;
 /// Leaf hashes in one request.
@@ -83,6 +113,7 @@ const TAG_ADOPT: u8 = 3;
 const TAG_PEER_SUMMARY: u8 = 4;
 const TAG_CLAIM: u8 = 5;
 const TAG_REVISE: u8 = 6;
+const TAG_VOID: u8 = 7;
 
 /// A bug planted to show the checks can fail. Each is consulted at one place only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,6 +139,14 @@ pub enum Bug {
     ShrinkRevision,
     /// Checkpoints of different sets are compared as if they were of one.
     SetsIgnored,
+    /// The first summary of a member for a window is kept and a different one is ignored.
+    FirstSummaryWins,
+    /// A summary or a checkpoint of a member that a peer passes on is taken on the peer's word.
+    TrustRelay,
+    /// Only the members that listed a report are asked for it.
+    AskListersOnly,
+    /// A member that gives no checkpoint for a window is waited for as long as it is not silent.
+    WaitForWithholder,
 }
 
 /// A set of planted bugs.
@@ -228,27 +267,126 @@ fn get_body(r: &mut Reader) -> Option<CheckpointBody> {
 }
 
 fn put_cover(w: &mut Writer, cover: &Cover) {
-    w.u32(u32::try_from(cover.0.len()).unwrap_or(u32::MAX));
-    cover.0.iter().for_each(|mask| {
-        w.u64(*mask);
+    w.u32(u32::try_from(cover.runs().len()).unwrap_or(u32::MAX));
+    cover.runs().iter().for_each(|run| {
+        w.u32(run.count).u64(run.cell.present).u64(run.cell.void);
     });
 }
 
 fn get_cover(r: &mut Reader) -> Option<Cover> {
     let count = r.u32()? as usize;
-    let mut masks = Vec::new();
+    let mut runs = Vec::new();
     for _ in 0..count {
-        masks.push(r.u64()?);
+        runs.push(Run {
+            count: r.u32()?,
+            cell: Cell {
+                present: r.u64()?,
+                void: r.u64()?,
+            },
+        });
     }
-    Some(Cover(masks))
+    Some(Cover::from_runs(runs))
 }
 
-/// A checkpoint with the members it was built from.
+/// The bytes a member signs for a summary of a window.
+pub fn summary_bytes(summary: &Summary) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.bytes(b"openatca.node.summary\0")
+        .u64(summary.window)
+        .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
+    summary.leaves.iter().for_each(|leaf| {
+        w.hash(leaf);
+    });
+    w.0
+}
+
+/// The bytes a member signs for a checkpoint it publishes.
+pub fn claim_bytes(lane: LaneKind, body: &CheckpointBody, cover: &Cover) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.bytes(b"openatca.node.claim\0").u8(lane.tag());
+    put_body(&mut w, body);
+    put_cover(&mut w, cover);
+    w.0
+}
+
+fn put_summary(w: &mut Writer, summary: &Summary) {
+    w.u64(summary.window)
+        .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
+    summary.leaves.iter().for_each(|leaf| {
+        w.hash(leaf);
+    });
+}
+
+fn get_summary(r: &mut Reader) -> Option<Summary> {
+    let window = r.u64()?;
+    let count = r.u32()? as usize;
+    let mut leaves = Vec::new();
+    for _ in 0..count {
+        leaves.push(r.hash()?);
+    }
+    Some(summary_of(window, leaves))
+}
+
+fn put_tag(w: &mut Writer, tag: &Tag) {
+    w.bytes(tag);
+}
+
+fn get_tag(r: &mut Reader) -> Option<Tag> {
+    r.bytes()?.try_into().ok()
+}
+
+fn put_signed(w: &mut Writer, signed: &Signed) {
+    put_summary(w, &signed.summary);
+    put_tag(w, &signed.tag);
+}
+
+fn get_signed(r: &mut Reader) -> Option<Signed> {
+    Some(Signed {
+        summary: get_summary(r)?,
+        tag: get_tag(r)?,
+    })
+}
+
+fn put_proof<E: Engine>(w: &mut Writer, member: usize, window: u64, proof: &Proof<E::Item>) {
+    w.u8(u8::try_from(member).unwrap_or(u8::MAX)).u64(window);
+    match proof {
+        Proof::Two { a, b } => {
+            w.u8(0);
+            put_signed(w, a);
+            put_signed(w, b);
+        }
+        Proof::Wrong { summary, item } => {
+            w.u8(1);
+            put_signed(w, summary);
+            w.bytes(&E::encode_item(item));
+        }
+    }
+}
+
+fn get_proof<E: Engine>(r: &mut Reader) -> Option<(usize, u64, Proof<E::Item>)> {
+    let member = usize::from(r.u8()?);
+    let window = r.u64()?;
+    let proof = match r.u8()? {
+        0 => Proof::Two {
+            a: get_signed(r)?,
+            b: get_signed(r)?,
+        },
+        1 => Proof::Wrong {
+            summary: get_signed(r)?,
+            item: E::decode_item(r.bytes()?)?,
+        },
+        _ => return None,
+    };
+    Some((member, window, proof))
+}
+
+/// A checkpoint with the members it was built from, and the tag of the member it is of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per claim held
 pub struct Claim {
     pub body: CheckpointBody,
     pub cover: Cover,
+    pub tag: Tag,
 }
 
 /// What a checkpoint is worth against an older one of the same window: the record size of the
@@ -284,6 +422,8 @@ enum Pending {
     Summary(u64),
     /// A checkpoint a peer gave, now on disk: it may be passed on.
     Claim(usize, LaneKind, u64),
+    /// A proof that a member is void, now on disk: it may be passed on.
+    Void(usize, u64),
     /// Something received that the node keeps, with nothing to send after.
     Kept,
 }
@@ -311,7 +451,11 @@ pub struct Machine<E: Engine> {
     claims: BTreeMap<(usize, LaneKind, u64), Vec<Claim>>,
     /// Relays owed: (peer, member, lane, window) the peer has not yet answered.
     relay_todo: BTreeSet<(usize, usize, LaneKind, u64)>,
-    summaries: BTreeMap<(u64, usize), Summary>,
+    /// The summaries held, each with the tag of its member; one for a member and window, and when
+    /// a member signed two, the first it was heard to sign (the proof is in `voids`).
+    summaries: BTreeMap<(u64, usize), Signed>,
+    /// The windows a member is void for, each with the proof.
+    voids: BTreeMap<(u64, usize), Proof<E::Item>>,
     items: BTreeMap<(u64, Hash), E::Item>,
     revoked: BTreeMap<usize, u64>,
     dirty: BTreeSet<(LaneKind, u64)>,
@@ -320,8 +464,9 @@ pub struct Machine<E: Engine> {
     equivocators: BTreeSet<usize>,
     ticks: u64,
     rejected: u64,
-    /// The members each adopted window was built from, from the first window.
-    masks: Vec<u64>,
+    /// What each adopted window was built from (whose summaries, and who is void), from the first
+    /// window, as runs.
+    cells: Cover,
     /// The leaves each adopted window holds, for the windows still held.
     unions: BTreeMap<u64, BTreeSet<Hash>>,
     /// The comparison lane before each window still held, and before the first.
@@ -347,10 +492,40 @@ pub struct Machine<E: Engine> {
     deep_wanted: bool,
     deep_ready: u64,
     deep_sessions: u64,
+    auth: Arc<dyn Auth>,
+    /// The tick the node first sent its own checkpoint for a lane and window.
+    claim_sent: BTreeMap<(LaneKind, u64), u64>,
+    /// Bytes of checkpoints each member may still make the node write to its log: a bucket that
+    /// [`CLAIM_REFILL_BYTES`] fills each tick up to [`CLAIM_BUCKET_BYTES`].
+    claim_budget: Vec<usize>,
+    /// Larger checkpoints of a member that were held in memory and not logged (nor passed on)
+    /// because its bucket was empty.
+    throttled: u64,
+    /// What the node dropped without keeping: not signed by the member it is of, and out of the
+    /// bounds a peer may make it hold.
+    refused_unsigned: u64,
+    refused_bounds: u64,
+    /// Windows whose summaries the node still has to ask for, because claims show equal covers
+    /// and different inputs.
+    /// and the tick each was first seen, for [`MISMATCH_TICKS`].
+    mismatched: BTreeMap<u64, u64>,
 }
 
 impl<E: Engine> Machine<E> {
-    pub fn new(cfg: Config, engine: E) -> Self {
+    /// A node. Refused: no members, more than [`MAX_MEMBERS`], or an id that is not one of them.
+    pub fn new(cfg: Config, engine: E, auth: Arc<dyn Auth>) -> Result<Self, String> {
+        if cfg.members == 0 || cfg.members > MAX_MEMBERS {
+            return Err(format!(
+                "a network has 1 to {MAX_MEMBERS} members, not {}",
+                cfg.members
+            ));
+        }
+        if cfg.id >= cfg.members {
+            return Err(format!(
+                "node {} is not one of {} members",
+                cfg.id, cfg.members
+            ));
+        }
         let required = if cfg.bugs.has(Bug::TrustAfterOneMatch) {
             1
         } else {
@@ -359,7 +534,7 @@ impl<E: Engine> Machine<E> {
         let next = cfg.first_window;
         let genesis = engine.snapshot();
         let members = cfg.members;
-        Self {
+        Ok(Self {
             cfg,
             engine,
             phase: Phase::Starting,
@@ -377,6 +552,7 @@ impl<E: Engine> Machine<E> {
             claims: BTreeMap::new(),
             relay_todo: BTreeSet::new(),
             summaries: BTreeMap::new(),
+            voids: BTreeMap::new(),
             items: BTreeMap::new(),
             revoked: BTreeMap::new(),
             dirty: BTreeSet::new(),
@@ -385,7 +561,7 @@ impl<E: Engine> Machine<E> {
             equivocators: BTreeSet::new(),
             ticks: 0,
             rejected: 0,
-            masks: Vec::new(),
+            cells: Cover::default(),
             unions: BTreeMap::new(),
             snaps: BTreeMap::new(),
             genesis,
@@ -403,7 +579,14 @@ impl<E: Engine> Machine<E> {
             deep_wanted: false,
             deep_ready: 0,
             deep_sessions: 0,
-        }
+            auth,
+            claim_sent: BTreeMap::new(),
+            claim_budget: vec![CLAIM_BUCKET_BYTES; members],
+            throttled: 0,
+            refused_unsigned: 0,
+            refused_bounds: 0,
+            mismatched: BTreeMap::new(),
+        })
     }
 
     pub fn id(&self) -> usize {
@@ -443,9 +626,40 @@ impl<E: Engine> Machine<E> {
         self.own.get(&(lane, window)).map(|o| &o.body)
     }
 
-    /// The members each adopted window was built from, from the first window.
-    pub fn masks(&self) -> &[u64] {
-        &self.masks
+    /// What each adopted window was built from, from the first window.
+    pub fn cover(&self) -> &Cover {
+        &self.cells
+    }
+
+    /// Messages dropped because the tag did not verify for the member they were of.
+    pub fn refused_unsigned(&self) -> u64 {
+        self.refused_unsigned
+    }
+
+    /// Larger checkpoints of a member that were not logged because its bucket was empty.
+    pub fn throttled(&self) -> u64 {
+        self.throttled
+    }
+
+    /// Messages dropped because they were outside the bounds a peer may make a node hold.
+    pub fn refused_bounds(&self) -> u64 {
+        self.refused_bounds
+    }
+
+    /// The summaries, voids, claims and reports the node holds, and the claims it logged: what a
+    /// peer's messages can make it keep. For the bounds the tests state.
+    pub fn held(&self) -> (usize, usize, usize, usize) {
+        (
+            self.summaries.len(),
+            self.voids.len(),
+            self.claims.values().map(Vec::len).sum(),
+            self.items.len(),
+        )
+    }
+
+    /// Whether `member` is void for `window` here.
+    pub fn is_void(&self, member: usize, window: u64) -> bool {
+        self.voids.contains_key(&(window, member))
     }
 
     /// Times the node went back and adopted windows again with summaries that came late.
@@ -493,25 +707,39 @@ impl<E: Engine> Machine<E> {
             .fold(0u64, |mask, m| mask | (1 << m))
     }
 
-    /// The members whose summary of the window the node holds (and the window needs).
+    /// The members void for the window, as a bit each.
+    fn void_mask(&self, window: u64) -> u64 {
+        self.voids
+            .range((window, 0)..=(window, usize::MAX))
+            .fold(0u64, |mask, ((_, m), _)| mask | (1 << m))
+    }
+
+    /// The members whose summary of the window the node holds (and the window needs, and that are
+    /// not void for it).
     fn held_mask(&self, window: u64) -> u64 {
+        let void = self.void_mask(window);
         (0..self.cfg.members)
             .filter(|m| self.needs(*m, window) && self.summaries.contains_key(&(window, *m)))
             .fold(0u64, |mask, m| mask | (1 << m))
+            & !void
     }
 
-    /// The place of a window among the masks adopted so far.
-    fn index_of(&self, window: u64) -> usize {
-        usize::try_from(window.saturating_sub(self.cfg.first_window)).unwrap_or(usize::MAX)
+    /// The place of a window among the windows adopted so far.
+    fn index_of(&self, window: u64) -> u64 {
+        window.saturating_sub(self.cfg.first_window)
     }
 
-    /// The cover of the comparison checkpoint of a window: the masks up to and including it.
+    /// What the window was adopted with (nothing, if it was not).
+    fn have(&self, window: u64) -> Cell {
+        if window < self.cfg.first_window {
+            return Cell::default();
+        }
+        self.cells.get(self.index_of(window)).unwrap_or_default()
+    }
+
+    /// The cover of the comparison checkpoint of a window: the cells up to and including it.
     fn cover_through(&self, window: u64) -> Cover {
-        let end = self
-            .index_of(window)
-            .saturating_add(1)
-            .min(self.masks.len());
-        Cover(self.masks.get(..end).unwrap_or(&[]).to_vec())
+        self.cells.prefix(self.index_of(window).saturating_add(1))
     }
 
     /// The oldest window a revision can still go back to from memory.
@@ -604,7 +832,7 @@ impl<E: Engine> Machine<E> {
         let mut applied = 0usize;
         // The comparison lane is built after the whole log is read: the last record of a window
         // (its adoption or its latest revision) is the set it holds, in the order of the windows.
-        let mut finals: BTreeMap<u64, (u64, Vec<E::Item>)> = BTreeMap::new();
+        let mut finals: BTreeMap<u64, (Cell, Vec<E::Item>)> = BTreeMap::new();
         for payload in log_frames {
             if !self.replay(payload, &mut finals) {
                 break;
@@ -614,8 +842,8 @@ impl<E: Engine> Machine<E> {
         let applied = applied.min(log_len);
         let mut rebuilt = true;
         let mut window = self.cfg.first_window;
-        while let Some((mask, set)) = finals.remove(&window) {
-            if !self.replay_adopt(window, mask, set) {
+        while let Some((cell, set)) = finals.remove(&window) {
+            if !self.replay_adopt(window, cell, set) {
                 rebuilt = false;
                 break;
             }
@@ -676,8 +904,10 @@ impl<E: Engine> Machine<E> {
         }
         // Summaries kept in the log for windows the adoption did not use are late too.
         for window in self.horizon()..self.next {
-            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
-            if self.held_mask(window) & !have != 0 {
+            let have = self.have(window);
+            if self.held_mask(window) & !have.present != 0
+                || self.void_mask(window) & !have.void != 0
+            {
                 self.stale.insert(window);
             }
         }
@@ -691,7 +921,7 @@ impl<E: Engine> Machine<E> {
 
     /// Applies one record of the log, as it was applied the first time. False if the record does
     /// not read (the log ends there). Adoptions and revisions are collected, not applied.
-    fn replay(&mut self, payload: &[u8], finals: &mut BTreeMap<u64, (u64, Vec<E::Item>)>) -> bool {
+    fn replay(&mut self, payload: &[u8], finals: &mut BTreeMap<u64, (Cell, Vec<E::Item>)>) -> bool {
         let mut r = Reader::new(payload);
         match r.u8() {
             Some(TAG_BATCH) => {
@@ -702,56 +932,46 @@ impl<E: Engine> Machine<E> {
                 true
             }
             Some(TAG_SUMMARY) => {
-                let read = (|| {
-                    let window = r.u64()?;
-                    let count = r.u32()? as usize;
-                    let mut leaves = Vec::new();
-                    for _ in 0..count {
-                        leaves.push(r.hash()?);
-                    }
-                    Some(summary_of(window, leaves))
-                })();
-                let Some(summary) = read else { return false };
+                let Some(summary) = get_summary(&mut r) else {
+                    return false;
+                };
+                let tag = self.auth.sign(self.cfg.id, &summary_bytes(&summary));
                 self.summaries
-                    .insert((summary.window, self.cfg.id), summary);
+                    .insert((summary.window, self.cfg.id), Signed { summary, tag });
                 true
             }
             Some(tag @ (TAG_ADOPT | TAG_REVISE)) => {
                 let read = (|| {
                     let window = r.u64()?;
-                    let mask = r.u64()?;
+                    let present = r.u64()?;
+                    let void = r.u64()?;
                     let count = r.u32()? as usize;
                     let mut set = Vec::new();
                     for _ in 0..count {
                         set.push(E::decode_item(r.bytes()?)?);
                     }
-                    Some((window, mask, set))
+                    Some((window, Cell { present, void }, set))
                 })();
-                let Some((window, mask, set)) = read else {
+                let Some((window, cell, set)) = read else {
                     return false;
                 };
                 // A revision follows the adoption it revises; an adoption cannot follow one.
                 if tag == TAG_ADOPT && finals.contains_key(&window) {
                     return false;
                 }
-                finals.insert(window, (mask, set));
+                finals.insert(window, (cell, set));
                 true
             }
             Some(TAG_PEER_SUMMARY) => {
                 let read = (|| {
                     let member = usize::from(r.u8()?);
-                    let window = r.u64()?;
-                    let count = r.u32()? as usize;
-                    let mut leaves = Vec::new();
-                    for _ in 0..count {
-                        leaves.push(r.hash()?);
-                    }
-                    Some((member, summary_of(window, leaves)))
+                    Some((member, get_signed(&mut r)?))
                 })();
-                let Some((member, summary)) = read else {
+                let Some((member, signed)) = read else {
                     return false;
                 };
-                self.summaries.insert((summary.window, member), summary);
+                self.summaries
+                    .insert((signed.summary.window, member), signed);
                 true
             }
             Some(TAG_CLAIM) => {
@@ -759,12 +979,14 @@ impl<E: Engine> Machine<E> {
                     let member = usize::from(r.u8()?);
                     let lane = LaneKind::from_tag(r.u8()?)?;
                     let body = get_body(&mut r)?;
+                    let cover = get_cover(&mut r)?;
                     Some((
                         member,
                         lane,
                         Claim {
                             body,
-                            cover: get_cover(&mut r)?,
+                            cover,
+                            tag: get_tag(&mut r)?,
                         },
                     ))
                 })();
@@ -774,12 +996,22 @@ impl<E: Engine> Machine<E> {
                 self.keep_claim(member, lane, claim);
                 true
             }
+            Some(TAG_VOID) => {
+                let mut r = Reader::new(payload.get(1..).unwrap_or(&[]));
+                let Some((member, window, proof)) = get_proof::<E>(&mut r) else {
+                    return false;
+                };
+                if self.proof_holds(member, window, &proof) {
+                    self.voids.insert((window, member), proof);
+                }
+                true
+            }
             _ => false,
         }
     }
 
     /// Adopts a window of the log in the comparison lane. False if the lane refuses it.
-    fn replay_adopt(&mut self, window: u64, mask: u64, set: Vec<E::Item>) -> bool {
+    fn replay_adopt(&mut self, window: u64, cell: Cell, set: Vec<E::Item>) -> bool {
         let snap = self.engine.snapshot();
         match self.engine.adopt(window, &set) {
             Ok(body) => {
@@ -789,7 +1021,7 @@ impl<E: Engine> Machine<E> {
                 for item in set {
                     self.items.insert((window, E::leaf(&item)), item);
                 }
-                self.masks.push(mask);
+                self.cells.push(cell);
                 let cover = self.cover_through(window);
                 self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
@@ -879,6 +1111,8 @@ impl<E: Engine> Machine<E> {
         else {
             return;
         };
+        let tag = self.sign_claim(key.0, &body, &cover);
+        self.claim_sent.entry(key).or_insert(self.ticks);
         for to in self.peers() {
             self.send(
                 to,
@@ -886,10 +1120,15 @@ impl<E: Engine> Machine<E> {
                     lane: key.0,
                     body: body.clone(),
                     cover: cover.clone(),
+                    tag,
                     reply: false,
                 },
             );
         }
+    }
+
+    fn sign_claim(&self, lane: LaneKind, body: &CheckpointBody, cover: &Cover) -> Tag {
+        self.auth.sign(self.cfg.id, &claim_bytes(lane, body, cover))
     }
 
     fn issue_sync(&mut self) {
@@ -924,6 +1163,7 @@ impl<E: Engine> Machine<E> {
                     }
                 }
                 Pending::Summary(window) => self.broadcast_summary(window),
+                Pending::Void(member, window) => self.broadcast_void(member, window),
                 Pending::Claim(member, lane, window) => {
                     if !self.cfg.bugs.has(Bug::NoRelay) {
                         for q in self.peers() {
@@ -939,7 +1179,7 @@ impl<E: Engine> Machine<E> {
     }
 
     fn broadcast_summary(&mut self, window: u64) {
-        let Some(summary) = self.summaries.get(&(window, self.cfg.id)).cloned() else {
+        let Some(signed) = self.summaries.get(&(window, self.cfg.id)).cloned() else {
             return;
         };
         for to in self.peers() {
@@ -947,8 +1187,25 @@ impl<E: Engine> Machine<E> {
                 to,
                 Message::Summary {
                     member: self.cfg.id,
-                    summary: summary.clone(),
+                    summary: signed.summary.clone(),
+                    tag: signed.tag,
                     reply: false,
+                },
+            );
+        }
+    }
+
+    fn broadcast_void(&mut self, member: usize, window: u64) {
+        let Some(proof) = self.voids.get(&(window, member)).cloned() else {
+            return;
+        };
+        for to in self.peers() {
+            self.send(
+                to,
+                Message::Void {
+                    member,
+                    window,
+                    proof: proof.clone(),
                 },
             );
         }
@@ -990,21 +1247,18 @@ impl<E: Engine> Machine<E> {
                 .engine
                 .local(window)
                 .into_iter()
-                .filter(|item| E::verify(item))
+                .filter(|item| E::verify(item, window))
                 .collect();
             let summary = summary_of(window, local.iter().map(E::leaf).collect());
             let mut w = Writer::default();
-            w.u8(TAG_SUMMARY)
-                .u64(window)
-                .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
-            summary.leaves.iter().for_each(|leaf| {
-                w.hash(leaf);
-            });
+            w.u8(TAG_SUMMARY);
+            put_summary(&mut w, &summary);
             self.write(File::Log, &w.0);
             for item in local {
                 self.items.entry((window, E::leaf(&item))).or_insert(item);
             }
-            self.summaries.insert((window, me), summary);
+            let tag = self.auth.sign(me, &summary_bytes(&summary));
+            self.summaries.insert((window, me), Signed { summary, tag });
             self.frozen_at.insert(window, self.ticks);
             self.unsynced.push(Pending::Summary(window));
             froze = true;
@@ -1019,8 +1273,8 @@ impl<E: Engine> Machine<E> {
         let mut union: BTreeSet<Hash> = BTreeSet::new();
         for m in 0..self.cfg.members {
             if mask >> m & 1 == 1 {
-                if let Some(summary) = self.summaries.get(&(window, m)) {
-                    union.extend(summary.leaves.iter().copied());
+                if let Some(signed) = self.summaries.get(&(window, m)) {
+                    union.extend(signed.summary.leaves.iter().copied());
                 }
             }
         }
@@ -1030,7 +1284,7 @@ impl<E: Engine> Machine<E> {
         if window >= self.next {
             for item in self.engine.local(window) {
                 let leaf = E::leaf(&item);
-                if union.contains(&leaf) && (!check || E::verify(&item)) {
+                if union.contains(&leaf) && (!check || E::verify(&item, window)) {
                     self.items.entry((window, leaf)).or_insert(item);
                 }
             }
@@ -1039,7 +1293,7 @@ impl<E: Engine> Machine<E> {
         let mut missing = false;
         for leaf in &union {
             match self.items.get(&(window, *leaf)) {
-                Some(item) if !check || E::verify(item) => set.push(item.clone()),
+                Some(item) if !check || E::verify(item, window) => set.push(item.clone()),
                 Some(_) => {
                     self.items.remove(&(window, *leaf));
                     missing = true;
@@ -1058,7 +1312,8 @@ impl<E: Engine> Machine<E> {
         let Some(frozen) = self.frozen_at.get(&window).copied() else {
             return false;
         };
-        let needed = self.needed_mask(window);
+        let void = self.void_mask(window);
+        let needed = self.needed_mask(window) & !void;
         let held = self.held_mask(window);
         let waited = self.ticks.saturating_sub(frozen) >= self.absent_ticks();
         if needed & !held != 0 && !waited {
@@ -1077,10 +1332,15 @@ impl<E: Engine> Machine<E> {
         let Some((set, union)) = self.set_of(window, mask) else {
             return false;
         };
+        let cell = Cell {
+            present: mask,
+            void,
+        };
         let mut w = Writer::default();
         w.u8(TAG_ADOPT)
             .u64(window)
-            .u64(mask)
+            .u64(cell.present)
+            .u64(cell.void)
             .u32(u32::try_from(set.len()).unwrap_or(u32::MAX));
         set.iter().for_each(|item| {
             w.bytes(&E::encode_item(item));
@@ -1091,7 +1351,7 @@ impl<E: Engine> Machine<E> {
                 self.write(File::Log, &w.0);
                 self.snaps.insert(window, snap);
                 self.unions.insert(window, union);
-                self.masks.push(mask);
+                self.cells.push(cell);
                 let cover = self.cover_through(window);
                 self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
@@ -1112,8 +1372,8 @@ impl<E: Engine> Machine<E> {
 
     /// Tells what the latest adopted window lacks, when that changes.
     fn note_absent(&mut self, window: u64) {
-        let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
-        let absent = self.needed_mask(window) & !have;
+        let have = self.have(window);
+        let absent = self.needed_mask(window) & !have.present & !have.void;
         if absent != self.last_absent {
             self.last_absent = absent;
             let members = (0..self.cfg.members)
@@ -1124,25 +1384,46 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// The leaf hashes of the set of `window` the node lacks a report for, each with a member
-    /// that listed it. The member changes from tick to tick, so one that does not answer does not
-    /// hold the node up.
+    /// Whether a peer's own checkpoint, for this window or a later one, covers `member`'s summary
+    /// of the window: the peer adopted its reports, so it holds them.
+    fn backs(&self, peer: usize, member: usize, window: u64) -> bool {
+        self.direct
+            .range((peer, LaneKind::Compare, window)..=(peer, LaneKind::Compare, u64::MAX))
+            .next_back()
+            .and_then(|(_, claim)| claim.cover.get(self.index_of(window)))
+            .is_some_and(|cell| cell.present >> member & 1 == 1)
+    }
+
+    /// The leaf hashes of the set of `window` the node lacks a report for, each with a peer to ask:
+    /// a member that listed it, or a peer whose checkpoint covers a member that listed it. The
+    /// peer changes from tick to tick, so one that does not answer does not hold the node up.
     fn lacking(&self, window: u64) -> Vec<(usize, Hash)> {
         let mut holders: BTreeMap<Hash, Vec<usize>> = BTreeMap::new();
+        let void = self.void_mask(window);
         for m in 0..self.cfg.members {
-            if m == self.cfg.id || !self.needs(m, window) {
+            if m == self.cfg.id || !self.needs(m, window) || void >> m & 1 == 1 {
                 continue;
             }
-            let Some(summary) = self.summaries.get(&(window, m)) else {
+            let Some(signed) = self.summaries.get(&(window, m)) else {
                 continue;
             };
-            for leaf in &summary.leaves {
+            let backers: Vec<usize> = if self.cfg.bugs.has(Bug::AskListersOnly) {
+                Vec::new()
+            } else {
+                self.peers()
+                    .into_iter()
+                    .filter(|q| *q != m && self.backs(*q, m, window))
+                    .collect()
+            };
+            for leaf in &signed.summary.leaves {
                 let have = self
                     .items
                     .get(&(window, *leaf))
-                    .is_some_and(|item| E::verify(item));
+                    .is_some_and(|item| E::verify(item, window));
                 if !have {
-                    holders.entry(*leaf).or_default().push(m);
+                    let list = holders.entry(*leaf).or_default();
+                    list.push(m);
+                    list.extend(backers.iter().copied());
                 }
             }
         }
@@ -1171,30 +1452,99 @@ impl<E: Engine> Machine<E> {
                 lane,
                 body,
                 cover,
+                tag,
                 reply,
-            } => self.on_checkpoint(from, lane, Claim { body, cover }, reply),
+            } => self.on_checkpoint(from, lane, Claim { body, cover, tag }, reply),
             Message::Relay {
                 lane,
                 body,
                 cover,
+                tag,
                 reply,
-            } => self.on_relay(from, lane, Claim { body, cover }, reply),
+            } => self.on_relay(from, lane, Claim { body, cover, tag }, reply),
             Message::Summary {
                 member,
                 summary,
+                tag,
                 reply,
-            } => self.on_summary(from, member, summary, reply),
+            } => self.on_summary(from, member, Signed { summary, tag }, reply),
+            Message::Void {
+                member,
+                window,
+                proof,
+            } => self.on_void(member, window, proof),
             Message::Request { window, leaves } => self.on_request(from, window, &leaves),
             Message::Report { window, items } => self.on_report(window, items),
         }
     }
 
+    /// The latest window a peer may make the node hold something for: what it is about to adopt
+    /// and the windows it freezes ahead, twice over.
+    fn window_ceiling(&self) -> u64 {
+        self.next
+            .saturating_add(self.cfg.keep_windows.saturating_mul(2))
+            .saturating_add(DEEP_MARGIN)
+    }
+
+    /// Whether a window is one a peer's message may be about.
+    fn window_in_bounds(&self, window: u64) -> bool {
+        window >= self.cfg.first_window && window <= self.window_ceiling()
+    }
+
+    /// The members that exist, as a mask.
+    fn member_bits(&self) -> u64 {
+        if self.cfg.members >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.cfg.members) - 1
+        }
+    }
+
+    /// Whether a claim of `member` is one the node keeps: the tag is the member's over what it
+    /// says, the window is in bounds, and the cover has the shape of the window's (one cell for
+    /// each window from the first, naming members that exist and no one both present and void).
+    /// `relayed` is whether a peer passed it on. Counts what it drops.
+    fn claim_ok(&mut self, member: usize, lane: LaneKind, claim: &Claim, relayed: bool) -> bool {
+        let window = claim.body.window.number;
+        let shape = self.window_in_bounds(window)
+            && window >= self.horizon()
+            && match lane {
+                LaneKind::Live => claim.cover.is_empty(),
+                LaneKind::Compare => {
+                    let bits = self.member_bits();
+                    claim.cover.len() == self.index_of(window).saturating_add(1)
+                        && claim.cover.runs().iter().all(|r| {
+                            (r.cell.present | r.cell.void) & !bits == 0
+                                && r.cell.present & r.cell.void == 0
+                        })
+                }
+            };
+        if !shape {
+            self.refused_bounds += 1;
+            return false;
+        }
+        let trust = relayed && self.cfg.bugs.has(Bug::TrustRelay);
+        if !trust
+            && !self.auth.verify(
+                member,
+                &claim_bytes(lane, &claim.body, &claim.cover),
+                &claim.tag,
+            )
+        {
+            self.refused_unsigned += 1;
+            return false;
+        }
+        true
+    }
+
     /// Notes a claim about a member's checkpoint. Two claims of one member for one window are
     /// each other's revision (one cover inside the other) or the same claim; with the same cover
     /// and a different body, or covers neither of which is inside the other, the member has
-    /// contradicted itself.
+    /// contradicted itself. Two that contradict are the proof, and a node keeps no more than
+    /// [`MAX_CLAIMS`] of a member's, and no more than two once it has the proof.
     fn note_claim(&mut self, member: usize, lane: LaneKind, claim: &Claim) {
         let window = claim.body.window.number;
+        let known = self.equivocators.contains(&member);
         let held = self.claims.entry((member, lane, window)).or_default();
         if held.contains(claim) {
             return;
@@ -1204,6 +1554,10 @@ impl<E: Engine> Machine<E> {
             Relation::Cross => true,
             Relation::Under | Relation::Over => false,
         });
+        if held.len() >= MAX_CLAIMS || (known && held.len() >= 2) {
+            self.refused_bounds += 1;
+            return;
+        }
         held.push(claim.clone());
         if contradicts && self.equivocators.insert(member) {
             self.out.push(Action::Publish(Notice::Equivocation {
@@ -1231,7 +1585,7 @@ impl<E: Engine> Machine<E> {
     }
 
     fn on_checkpoint(&mut self, from: usize, lane: LaneKind, claim: Claim, reply: bool) {
-        if claim.body.origin != origin_of(from) {
+        if claim.body.origin != origin_of(from) || !self.claim_ok(from, lane, &claim, false) {
             return;
         }
         let window = claim.body.window.number;
@@ -1241,15 +1595,25 @@ impl<E: Engine> Machine<E> {
             .is_none_or(|d| claim.cover.relation(&d.cover) == Relation::Over);
         if larger {
             // What a peer says is kept on disk before it is passed on, so evidence that a member
-            // told two peers different things does not die with a restart.
+            // told two peers different things does not die with a restart. How much one member
+            // can make the node write is bounded: when its bucket is empty the claim is compared
+            // from memory and not logged or passed on.
             let mut w = Writer::default();
             w.u8(TAG_CLAIM)
                 .u8(u8::try_from(from).unwrap_or(u8::MAX))
                 .u8(lane.tag());
             put_body(&mut w, &claim.body);
             put_cover(&mut w, &claim.cover);
-            self.write(File::Log, &w.0);
-            self.unsynced.push(Pending::Claim(from, lane, window));
+            put_tag(&mut w, &claim.tag);
+            let cost = w.0.len() + store::FRAME_OVERHEAD;
+            match self.claim_budget.get_mut(from) {
+                Some(budget) if *budget >= cost => {
+                    *budget -= cost;
+                    self.write(File::Log, &w.0);
+                    self.unsynced.push(Pending::Claim(from, lane, window));
+                }
+                _ => self.throttled += 1,
+            }
             self.keep_claim(from, lane, claim);
         } else {
             self.note_claim(from, lane, &claim);
@@ -1261,12 +1625,14 @@ impl<E: Engine> Machine<E> {
                 .filter(|o| o.sendable)
                 .map(|o| (o.body.clone(), o.cover.clone()));
             if let Some((body, cover)) = mine {
+                let tag = self.sign_claim(lane, &body, &cover);
                 self.send(
                     from,
                     Message::Checkpoint {
                         lane,
                         body,
                         cover,
+                        tag,
                         reply: false,
                     },
                 );
@@ -1282,6 +1648,9 @@ impl<E: Engine> Machine<E> {
         if member >= self.cfg.members || member == self.cfg.id {
             return;
         }
+        if !self.claim_ok(member, lane, &claim, true) {
+            return;
+        }
         self.note_claim(member, lane, &claim);
         self.relay_todo.remove(&(from, member, lane, window));
         if reply {
@@ -1292,6 +1661,7 @@ impl<E: Engine> Machine<E> {
                         lane,
                         body: mine.body,
                         cover: mine.cover,
+                        tag: mine.tag,
                         reply: false,
                     },
                 );
@@ -1299,33 +1669,118 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    fn on_summary(&mut self, from: usize, member: usize, summary: Summary, reply: bool) {
-        if member >= self.cfg.members || member == self.cfg.id || !summary_ok(&summary) {
+    /// Whether `proof` shows that `member` signed what makes it void for `window`, to anyone:
+    /// two different summaries of the window with its tag on both, or one that lists a report
+    /// of another window, with the report.
+    fn proof_holds(&self, member: usize, window: u64, proof: &Proof<E::Item>) -> bool {
+        let signed = |s: &Signed| {
+            s.summary.window == window
+                && summary_ok(&s.summary)
+                && self.auth.verify(member, &summary_bytes(&s.summary), &s.tag)
+        };
+        match proof {
+            Proof::Two { a, b } => a.summary != b.summary && signed(a) && signed(b),
+            Proof::Wrong { summary, item } => {
+                signed(summary)
+                    && summary.summary.leaves.binary_search(&E::leaf(item)).is_ok()
+                    && E::intact(item)
+                    && !E::in_window(item, window)
+            }
+        }
+    }
+
+    /// Makes `member` void for `window`: its reports are left out of the window, the proof is
+    /// logged and, once synced, passed on. A node that has the proof checks it first.
+    fn make_void(&mut self, member: usize, window: u64, proof: Proof<E::Item>) {
+        if member == self.cfg.id
+            || member >= self.cfg.members
+            || self.voids.contains_key(&(window, member))
+            || !self.proof_holds(member, window, &proof)
+        {
             return;
         }
-        let window = summary.window;
+        let mut w = Writer::default();
+        w.u8(TAG_VOID);
+        put_proof::<E>(&mut w, member, window, &proof);
+        self.write(File::Log, &w.0);
+        self.unsynced.push(Pending::Void(member, window));
+        self.voids.insert((window, member), proof);
+        self.out
+            .push(Action::Publish(Notice::Voided { member, window }));
+        self.last_idle_tick = 0;
+        if window < self.next {
+            self.stale.insert(window);
+            self.stale_since.entry(window).or_insert(self.ticks);
+        }
+        self.dirty.insert((LaneKind::Compare, window));
+    }
+
+    fn on_void(&mut self, member: usize, window: u64, proof: Proof<E::Item>) {
+        if !self.window_in_bounds(window) {
+            self.refused_bounds += 1;
+            return;
+        }
         if window < self.horizon() {
-            // Older than memory by more than the windows two nodes may differ by: the log is read,
-            // and the question asked again after.
-            if window >= self.cfg.first_window
-                && window.saturating_add(DEEP_MARGIN) < self.horizon()
-            {
+            if window.saturating_add(DEEP_MARGIN) < self.horizon() {
                 self.deep_wanted = true;
             }
             return;
         }
-        if !self.summaries.contains_key(&(window, member)) {
+        self.make_void(member, window, proof);
+    }
+
+    fn on_summary(&mut self, from: usize, member: usize, signed: Signed, reply: bool) {
+        let window = signed.summary.window;
+        if member >= self.cfg.members || member == self.cfg.id || !summary_ok(&signed.summary) {
+            return;
+        }
+        if !self.window_in_bounds(window) || signed.summary.leaves.len() > E::MAX_ITEMS {
+            self.refused_bounds += 1;
+            return;
+        }
+        // Who said it: a summary a peer passes on is the member's own if its tag says so.
+        let trust = member != from && self.cfg.bugs.has(Bug::TrustRelay);
+        if !trust
+            && !self
+                .auth
+                .verify(member, &summary_bytes(&signed.summary), &signed.tag)
+        {
+            self.refused_unsigned += 1;
+            return;
+        }
+        if window < self.horizon() {
+            // Older than memory by more than the windows two nodes may differ by: the log is read,
+            // and the question asked again after.
+            if window.saturating_add(DEEP_MARGIN) < self.horizon() {
+                self.deep_wanted = true;
+            }
+            return;
+        }
+        if let Some(proof) = self.voids.get(&(window, member)).cloned() {
+            // The member is void here: the sender is told why.
+            if reply || member != from {
+                self.send(
+                    from,
+                    Message::Void {
+                        member,
+                        window,
+                        proof,
+                    },
+                );
+            }
+        } else if let Some(held) = self.summaries.get(&(window, member)).cloned() {
+            if held.summary != signed.summary && !self.cfg.bugs.has(Bug::FirstSummaryWins) {
+                // Two different summaries of one window with the member's tag on both.
+                self.make_void(member, window, Proof::Two { a: held, b: signed });
+            }
+        } else {
             let mut w = Writer::default();
             w.u8(TAG_PEER_SUMMARY)
-                .u8(u8::try_from(member).unwrap_or(u8::MAX))
-                .u64(window)
-                .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
-            summary.leaves.iter().for_each(|leaf| {
-                w.hash(leaf);
-            });
+                .u8(u8::try_from(member).unwrap_or(u8::MAX));
+            put_signed(&mut w, &signed);
             self.write(File::Log, &w.0);
             self.unsynced.push(Pending::Kept);
-            self.summaries.insert((window, member), summary);
+            self.summaries.insert((window, member), signed);
             self.last_idle_tick = 0;
             if window < self.next {
                 self.stale.insert(window);
@@ -1333,21 +1788,32 @@ impl<E: Engine> Machine<E> {
             }
         }
         if reply {
-            let held: Vec<(usize, Summary)> = self
+            let held: Vec<(usize, Signed)> = self
                 .summaries
                 .range((window, 0)..=(window, usize::MAX))
                 .filter(|((_, m), _)| *m != from)
                 .map(|((_, m), s)| (*m, s.clone()))
                 .collect();
-            for (member, summary) in held {
-                self.send(
-                    from,
-                    Message::Summary {
-                        member,
-                        summary,
-                        reply: false,
-                    },
-                );
+            for (member, signed) in held {
+                match self.voids.get(&(window, member)).cloned() {
+                    Some(proof) => self.send(
+                        from,
+                        Message::Void {
+                            member,
+                            window,
+                            proof,
+                        },
+                    ),
+                    None => self.send(
+                        from,
+                        Message::Summary {
+                            member,
+                            summary: signed.summary,
+                            tag: signed.tag,
+                            reply: false,
+                        },
+                    ),
+                }
             }
         }
     }
@@ -1371,20 +1837,33 @@ impl<E: Engine> Machine<E> {
     }
 
     fn on_report(&mut self, window: u64, items: Vec<E::Item>) {
-        if window < self.horizon() {
+        if window < self.horizon() || window > self.window_ceiling() {
             return;
         }
         let check = !self.cfg.bugs.has(Bug::SkipFetchedHashCheck);
-        for item in items {
+        for item in items.into_iter().take(REQUEST_LEAVES) {
             let leaf = E::leaf(&item);
-            if check && !E::verify(&item) {
+            if check && !E::intact(&item) {
                 continue;
             }
-            let wanted = self
+            let listing: Vec<(usize, Signed)> = self
                 .summaries
                 .range((window, 0)..=(window, usize::MAX))
-                .any(|(_, s)| s.leaves.binary_search(&leaf).is_ok());
-            if !wanted {
+                .filter(|(_, s)| s.summary.leaves.binary_search(&leaf).is_ok())
+                .map(|((_, m), s)| (*m, s.clone()))
+                .collect();
+            if listing.is_empty() {
+                continue;
+            }
+            if check && !E::in_window(&item, window) {
+                // A summary that lists a report of another window is void, by its own signature.
+                for (member, summary) in listing {
+                    let proof = Proof::Wrong {
+                        summary,
+                        item: item.clone(),
+                    };
+                    self.make_void(member, window, proof);
+                }
                 continue;
             }
             if self.cfg.bugs.has(Bug::PeerDataInLiveLane) {
@@ -1394,7 +1873,7 @@ impl<E: Engine> Machine<E> {
                 .items
                 .entry((window, leaf))
                 .or_insert_with(|| item.clone());
-            if check && !E::verify(slot) {
+            if check && !E::verify(slot, window) {
                 *slot = item;
             }
             if window < self.next {
@@ -1408,6 +1887,9 @@ impl<E: Engine> Machine<E> {
 
     fn tick(&mut self) {
         self.ticks += 1;
+        for budget in &mut self.claim_budget {
+            *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
+        }
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         self.deep_step();
         if self.ticks % 4 == 0 {
@@ -1434,7 +1916,8 @@ impl<E: Engine> Machine<E> {
             if !self.summaries.contains_key(&(window, me)) {
                 break;
             }
-            if self.needed_mask(window) & !self.held_mask(window) != 0 {
+            let void = self.void_mask(window);
+            if self.needed_mask(window) & !self.held_mask(window) & !void != 0 {
                 windows.push(window);
             }
         }
@@ -1442,7 +1925,7 @@ impl<E: Engine> Machine<E> {
         // Adopted windows that lack a member whose summary may exist. Those lacking a member that
         // is not gone are asked about a few each tick, in turn, so that windows lacking a member
         // that never had a summary for them do not hold the others back; the rest now and then.
-        let wants = self.deep_wants();
+        let wants = self.cover_wants();
         let normal = self.normal_horizon();
         let mut live: Vec<u64> = Vec::new();
         let mut quiet: Vec<u64> = Vec::new();
@@ -1453,8 +1936,10 @@ impl<E: Engine> Machine<E> {
             if window < normal && !wants.contains_key(&window) {
                 continue;
             }
-            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
-            let lacking = self.needed_mask(window) & !have;
+            let have = self.have(window);
+            let void = self.void_mask(window);
+            let lacking = (self.needed_mask(window) & !have.present & !have.void & !void)
+                | wants.get(&window).copied().unwrap_or(0);
             if lacking == 0 {
                 continue;
             }
@@ -1466,6 +1951,19 @@ impl<E: Engine> Machine<E> {
         }
         windows.extend(rotate(&live, self.ticks, PULL_BATCH));
         windows.extend(rotate(&quiet, self.ticks / 8, 2));
+        // Checkpoints that cover the same members and hold other inputs: some member signed two
+        // summaries, and the summaries of every window up to there are exchanged to find which.
+        let mismatched: Vec<u64> = self
+            .mismatched
+            .iter()
+            .filter(|(_, seen)| self.ticks.saturating_sub(**seen) < MISMATCH_TICKS)
+            .flat_map(|(w, _)| self.horizon().max(self.cfg.first_window)..=*w)
+            .collect::<BTreeSet<u64>>()
+            .into_iter()
+            .collect();
+        windows.extend(rotate(&mismatched, self.ticks, PULL_BATCH));
+        windows.sort_unstable();
+        windows.dedup();
         for window in windows {
             let Some(mine) = self.summaries.get(&(window, me)).cloned() else {
                 continue;
@@ -1475,7 +1973,8 @@ impl<E: Engine> Machine<E> {
                     to,
                     Message::Summary {
                         member: me,
-                        summary: mine.clone(),
+                        summary: mine.summary.clone(),
+                        tag: mine.tag,
                         reply: true,
                     },
                 );
@@ -1536,12 +2035,14 @@ impl<E: Engine> Machine<E> {
             else {
                 continue;
             };
+            let tag = self.sign_claim(key.0, &body, &cover);
             self.send(
                 peer,
                 Message::Checkpoint {
                     lane: key.0,
                     body,
                     cover,
+                    tag,
                     reply: true,
                 },
             );
@@ -1570,6 +2071,7 @@ impl<E: Engine> Machine<E> {
                     lane,
                     body: claim.body,
                     cover: claim.cover,
+                    tag: claim.tag,
                     reply: true,
                 },
             );
@@ -1579,6 +2081,9 @@ impl<E: Engine> Machine<E> {
     fn prune(&mut self) {
         let floor = self.horizon();
         self.summaries.retain(|(w, _), _| *w >= floor);
+        self.voids.retain(|(w, _), _| *w >= floor);
+        self.claim_sent.retain(|(_, w), _| *w >= floor);
+        self.mismatched.retain(|w, _| *w >= floor);
         self.items.retain(|(w, _), _| *w >= floor);
         self.own.retain(|(_, w), _| *w >= floor);
         self.direct.retain(|(_, _, w), _| *w >= floor);
@@ -1623,20 +2128,32 @@ impl<E: Engine> Machine<E> {
     fn evaluate_window(&mut self, lane: LaneKind, window: u64) {
         let me = self.cfg.id;
         let mut set: Vec<(usize, CheckpointBody)> = Vec::new();
-        let own_cover = self
+        let own = self
             .own
             .get(&(lane, window))
             .filter(|o| !o.diverged)
-            .map(|o| {
-                set.push((me, o.body.clone()));
-                o.cover.clone()
-            });
+            .map(|o| (o.body.clone(), o.cover.clone()));
+        if let Some((body, _)) = &own {
+            set.push((me, body.clone()));
+        }
+        let own_cover = own.as_ref().map(|(_, cover)| cover.clone());
+        let mut mismatch = false;
         for m in 0..self.cfg.members {
             if m != me && self.needs(m, window) {
                 if let Some(claim) = self.direct.get(&(m, lane, window)) {
                     set.push((m, claim.body.clone()));
+                    mismatch |= lane == LaneKind::Compare
+                        && own.as_ref().is_some_and(|(body, cover)| {
+                            claim.cover.relation(cover) == Relation::Equal
+                                && !self.same_inputs(&claim.body, body)
+                        });
                 }
             }
+        }
+        if mismatch {
+            self.mismatched.entry(window).or_insert(self.ticks);
+        } else {
+            self.mismatched.remove(&window);
         }
         // Only checkpoints of the same inputs are compared for a compute fault; a difference in
         // the inputs is a difference of sets, which the nodes settle by adding what is missing,
@@ -1680,12 +2197,20 @@ impl<E: Engine> Machine<E> {
     ) -> usize {
         let in_window = match lane {
             LaneKind::Live => self.needed_mask(window),
-            LaneKind::Compare => self
-                .masks
-                .get(self.index_of(window))
-                .copied()
-                .unwrap_or_else(|| self.needed_mask(window)),
+            LaneKind::Compare if window < self.next => {
+                let have = self.have(window);
+                have.present | have.void
+            }
+            LaneKind::Compare => self.needed_mask(window),
         };
+        // A member that has given no claim for the window this long after the node gave its own
+        // is not waited for: it talks and holds its checkpoint back, and a naming that waited
+        // for it would wait for ever.
+        let timed_out = !self.cfg.bugs.has(Bug::WaitForWithholder)
+            && self
+                .claim_sent
+                .get(&(lane, window))
+                .is_some_and(|sent| self.ticks.saturating_sub(*sent) >= WITHHOLD_TICKS);
         (0..self.cfg.members)
             .filter(|m| self.needs(*m, window))
             .filter(|m| !group.iter().any(|(g, _)| g == m))
@@ -1697,10 +2222,14 @@ impl<E: Engine> Machine<E> {
                     return false;
                 }
                 match self.direct.get(&(*m, lane, window)) {
-                    None => true,
-                    Some(claim) => {
-                        own_cover.is_none_or(|own| claim.cover.relation(own) != Relation::Over)
-                    }
+                    None => !timed_out,
+                    Some(claim) => match own_cover.map(|own| claim.cover.relation(own)) {
+                        Some(Relation::Over) => false,
+                        // The same members and other inputs, or members neither of us holds the
+                        // other's: not a claim that is catching up, so not waited for either.
+                        Some(Relation::Equal | Relation::Cross) => !timed_out,
+                        _ => true,
+                    },
                 }
             })
             .count()
@@ -1761,6 +2290,14 @@ impl<E: Engine> Machine<E> {
             .unwrap_or(0);
         if rival + unknown >= oa_record::AGREEING_PEERS && !self.cfg.bugs.has(Bug::PickSideInSplit)
         {
+            // Held back, and said: the checkpoints differ, and who is at fault is not decided yet.
+            if rival > 0
+                && !self.cfg.bugs.has(Bug::WaitForWithholder)
+                && self.reported.insert((1, lane, window))
+            {
+                self.out
+                    .push(Action::Publish(Notice::Disagree { lane, window }));
+            }
             return;
         }
         for body in set {
