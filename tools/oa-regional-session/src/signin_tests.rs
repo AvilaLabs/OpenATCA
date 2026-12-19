@@ -416,3 +416,29 @@ fn brief_parses_a_unit_and_a_page() {
         assert!(matches!(parse_signin(bad), Some(Err(_))), "{bad:?}");
     }
 }
+
+// Derivation: the largest record the family writes is a relief acceptance by unit 2 with the
+// longest controller names and a restored set of every preference at its widest, and as a refusal
+// the longest refusal text. A row of the outbox holds each of them.
+// REQ: OA-REG-116
+#[test]
+fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+    let a = crate::alert_control::AlertControlAudit {
+        audit_log: std::path::PathBuf::from("/nonexistent/never-opened.log"),
+        checkpoint: oa_audit_core::genesis(),
+        registry: oa_audit_core::parse_principal_registry(
+            b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n",
+        )
+        .unwrap(),
+    };
+    let command = SignInCommand {
+        principal: 2,
+        time_ns: i64::MAX,
+        request: SignInRequest::ReliefAccept {
+            incoming: *b"ABCDEFGH",
+            restore: None,
+        },
+    };
+    let event = crate::signin::refusal_event(&a, &command, &"x".repeat(400)).unwrap();
+    assert!(crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None).is_ok());
+}

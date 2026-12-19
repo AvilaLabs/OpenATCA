@@ -47,9 +47,116 @@ fn position(receipt: i64, sequence: u64) -> NormalizedEvent {
         .expect("valid position")
 }
 
+/// A preset with the whole globe as its default volume and area inhibits up to 120 s, starting
+/// now: test values, not facility minima.
+const PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+
 fn runtime() -> RegionalRuntime {
-    let model = synthetic_model().expect("synthetic model");
+    runtime_with(false)
+}
+
+/// The test runtime, with the conflict-alert preset when `preset` is set (alert controls need one).
+fn runtime_with(preset: bool) -> RegionalRuntime {
+    let mut runtime = runtime_without_limits(preset);
+    crate::runtime::regional_enable_holds(&mut runtime, HOLD_LIMITS).expect("hold limits");
+    let sectors = crate::sectors::parse_config(SECTOR_CONFIG.as_bytes()).expect("sector config");
+    crate::runtime::regional_enable_sectors(&mut runtime, &sectors).expect("sectors");
+    crate::runtime::regional_enable_signin(
+        &mut runtime,
+        &crate::signin::parse_registry(b"controller ALPHA\ncontroller BRAVO\n").unwrap(),
+    )
+    .expect("controllers");
+    crate::runtime::regional_enable_sua(
+        &mut runtime,
+        &crate::sua::parse_file(b"ALL\nEXPIRE 1\n").unwrap(),
+    )
+    .expect("special use areas");
+    runtime
+}
+
+/// The sectors of these tests: the flight's owner holds one, at the first of two positions.
+const SECTOR_CONFIG: &str = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
+
+/// The limits the hold table is given in these tests (the console's own are the run's).
+const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
+    efc_warn_ns: 600 * SECOND,
+    max_efc_ahead_ns: 7200 * SECOND,
+};
+
+/// The synthetic model with one restricted area, R-100, of one part-time volume over the square
+/// south-east of the flight, so a special use area command has an area to name.
+fn model_with_area() -> oa_airspace::core::model::Model {
+    use oa_airspace::core::model as md;
+    let mut model = synthetic_model().expect("synthetic model");
+    let add_text = |model: &mut md::Model, text: &str| {
+        let ix = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+        model.strings.text.push_str(text);
+        model
+            .strings
+            .offsets
+            .push(u32::try_from(model.strings.text.len()).unwrap());
+        ix
+    };
+    let name = add_text(&mut model, "100");
+    let volume_name = add_text(&mut model, "VOLUME 0");
+    let square = [
+        (409_000_000, -865_000_000),
+        (409_000_000, -863_000_000),
+        (411_000_000, -863_000_000),
+        (411_000_000, -865_000_000),
+    ];
+    let first = u32::try_from(model.segments.via.len()).unwrap();
+    for (lat, lon) in square {
+        model.segments.via.push(md::via::GEODESIC);
+        model.segments.lat.push(lat);
+        model.segments.lon.push(lon);
+        model.segments.arc_lat.push(md::POS_NONE);
+        model.segments.arc_lon.push(md::POS_NONE);
+        model.segments.radius_m.push(0);
+        model.segments.bearing_cdeg.push(md::NONE_U16);
+    }
+    let b = &mut model.boundaries;
+    b.source.push(md::boundary_source::CIFP_UR);
+    b.stratum.push(md::stratum::SUA_RESTRICTED);
+    b.edge_interp.push(0);
+    b.multiple.push(0);
+    b.facility.push(name);
+    b.name.push(volume_name);
+    b.floor_ft.push(9_000);
+    b.ceiling_ft.push(11_000);
+    b.vertices.push(md::Span {
+        start: md::VertexIx::new(0),
+        len: 0,
+    });
+    b.segs.push(md::Span {
+        start: md::SegIx::new(first),
+        len: 4,
+    });
+    md::bit_push(&mut b.floor_agl, false);
+    md::bit_push(&mut b.ceiling_agl, false);
+    b.time_code.push(md::time_code::PART_TIME);
+    b.level.push(md::level::LOW);
+    md::bit_push(&mut b.incomplete, false);
+    model
+}
+
+fn runtime_without_limits(preset: bool) -> RegionalRuntime {
+    let model = model_with_area();
     let bytes = oa_airspace::core::snapshot::encode(&model).expect("snapshot bytes");
+    if preset {
+        return crate::runtime::regional_new_with_ca_preset_for_test(
+            model,
+            oa_sha256::sha256(&bytes),
+            *b"ZAU1",
+            SurveillanceConfig {
+                centre_lat_e7: 410000000,
+                centre_lon_e7: -870000000,
+                range_nm: 180.0,
+            },
+            PRESET.as_bytes(),
+        )
+        .expect("runtime with a preset");
+    }
     regional_new(
         model,
         oa_sha256::sha256(&bytes),
@@ -131,11 +238,32 @@ impl Live {
         entry_limit: Option<Duration>,
         stalls: &[(&'static str, Duration)],
     ) -> Self {
+        Self::start_full(name, defer, false, limit, entry_limit, stalls)
+    }
+
+    /// As `start`, on a runtime with the conflict-alert preset, so alert controls can be made.
+    fn start_alerts(
+        name: &str,
+        limit: Option<Duration>,
+        entry_limit: Option<Duration>,
+        stalls: &[(&'static str, Duration)],
+    ) -> Self {
+        Self::start_full(name, true, true, limit, entry_limit, stalls)
+    }
+
+    fn start_full(
+        name: &str,
+        defer: bool,
+        preset: bool,
+        limit: Option<Duration>,
+        entry_limit: Option<Duration>,
+        stalls: &[(&'static str, Duration)],
+    ) -> Self {
         let alone = ONE_AT_A_TIME
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = scratch(name);
-        let mut rt = runtime();
+        let mut rt = runtime_with(preset);
         let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
         let mut log = FileLog::create(&dir.join("run.log"), adaptation).unwrap();
         log.side_mut().entry_audit_path = Some(dir.join("entry-audit.log"));
@@ -270,6 +398,32 @@ impl Live {
         (summary, dir)
     }
 
+    /// An alert-control command by principal 1 at the time of the last step.
+    fn alert(&mut self, request: crate::alert_control::AlertControlRequest) -> Applied {
+        let command = crate::alert_control::AlertControlCommand {
+            principal: 1,
+            time_ns: u64::try_from(self.now_ns).unwrap(),
+            reason: "SECTOR COORDINATION".to_owned(),
+            role: None,
+            request,
+        };
+        self.log
+            .apply(&mut self.rt, &LogInput::AlertControl(command))
+    }
+
+    /// Area inhibits in force, as the strip of the last frame says.
+    fn inhibits(&self) -> usize {
+        crate::runtime::regional_alert_strip_for_test(&self.rt)
+            .iter()
+            .filter_map(|text| {
+                text.split_whitespace()
+                    .skip_while(|word| *word != "INHIBITS")
+                    .nth(1)
+                    .and_then(|n| n.parse::<usize>().ok())
+            })
+            .sum()
+    }
+
     fn open_pointouts(&self) -> usize {
         oa_flight::po_open(regional_pointouts(&self.rt)).count()
     }
@@ -387,6 +541,9 @@ fn hang_at_every_file_call(hang: Duration) {
         // the record is not known to be durable and the path is held, so no other writer can write
         // or ask. A hang in the input log leaves the fresh writer one, and the entry takes effect.
         let chain_label = label.starts_with("audit");
+        // Taken before the first call can hang, so the hang is not over while less than `hang` has
+        // passed since.
+        let started = Instant::now();
         let mut live = Live::start(label, Some(LIMIT), Some(LIMIT), &[(label, hang)]);
         let mut slowest = Duration::ZERO;
         let (applied, took) = live.enter(SECOND);
@@ -471,7 +628,12 @@ fn hang_at_every_file_call(hang: Duration) {
             regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
             "{label}: the late entry is refused"
         );
-        assert_eq!(live.open_pointouts(), usize::from(!chain_label), "{label}");
+        // On a loaded machine the steps above can outlast a hang that ends: the chain then answers
+        // again and the late entry is recorded and takes effect, as it should.
+        let open = live.open_pointouts();
+        if !chain_label || started.elapsed() < hang {
+            assert_eq!(open, usize::from(!chain_label), "{label}");
+        }
         let stop = live.log.session.stop().cloned();
         let (_, dir) = live.finish();
         let _ = std::fs::remove_dir_all(dir);
@@ -884,7 +1046,16 @@ fn a_record_whose_sync_has_not_returned_is_not_accepted_and_lands_once_when_it_d
         "the entry is refused at its time"
     );
     assert!(live.chain_texts().is_empty(), "nothing is on the chain yet");
-    run_loop(&mut live, Duration::from_millis(2500));
+    // The call returns and both records land. The wait is for that and not for a time, so that a
+    // loaded machine is waited for and a record that never lands still fails. Only inputs that are
+    // due are stepped: ten plain cutoffs behind the call would stop the input log, as they should.
+    let began = Instant::now();
+    while live.chain_texts().len() < 2 && began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
     assert_eq!(
         live.open_pointouts(),
         0,
@@ -1112,4 +1283,1640 @@ fn past_two_hung_threads_no_thread_is_started_and_an_entry_is_refused_at_once() 
     );
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Watches a live session for `watch`, serving it as the loops do (a step when an input is due,
+/// otherwise the wait on the wake bounded by the nearest deadline), and returns the longest time
+/// the entries' deadline stood in the past with no input due: a state the loop would poll through
+/// without end.
+fn longest_past_deadline_with_nothing_due(live: &mut Live, watch: Duration) -> Duration {
+    let began = Instant::now();
+    let (mut since, mut longest) = (None::<Instant>, Duration::ZERO);
+    while began.elapsed() < watch {
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+            since = None;
+            continue;
+        }
+        let past = live
+            .log
+            .entry_deadline(&live.rt)
+            .is_some_and(|at| at <= Instant::now());
+        match (past, since) {
+            (true, None) => since = Some(Instant::now()),
+            (true, Some(at)) => longest = longest.max(at.elapsed()),
+            (false, _) => since = None,
+        }
+        live.log
+            .wait_for_entries(&mut live.rt, Duration::from_millis(25));
+    }
+    longest
+}
+
+// The loops wait for the nearest deadline and a wake. A deadline that is in the past with nothing
+// due would end that wait at once, every time (the floor of a millisecond keeps it from spinning,
+// and it is polling all the same). No state a disk can put the session in leaves one standing for
+// longer than a retry of the rows the fresh writer left: a hung log writer, a hung fresh writer,
+// and both threads given up (the budget of threads that have not returned).
+// REQ: OA-REG-116
+#[test]
+fn no_state_leaves_a_deadline_in_the_past_with_nothing_due_for_longer_than_a_retry() {
+    let forever = Duration::from_secs(24 * 3600);
+    let slack = crate::input_log::entry_pump::CHAIN_RETRY + Duration::from_millis(150);
+    // A hung log writer: the rows go to the fresh writer, which takes them.
+    let mut live = Live::start(
+        "past-log",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("input-log-sync", forever)],
+    );
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "hung log writer: {longest:?}");
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    // A hung fresh writer: the only writer is the fresh thread and it is in a call that does not
+    // return.
+    let mut live = Live::start(
+        "past-fresh",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("audit-write", forever)],
+    );
+    live.log.session.serve_from_fresh_writer(&mut live.rt);
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "hung fresh writer: {longest:?}");
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    // Both given up: the log writer's thread and the fresh thread have not returned.
+    let mut live = Live::start(
+        "past-both",
+        Some(LIMIT),
+        Some(Duration::from_secs(30)),
+        &[("input-log-write", forever), ("audit-write", forever)],
+    );
+    live.enter(SECOND);
+    let longest = longest_past_deadline_with_nothing_due(&mut live, Duration::from_millis(2500));
+    assert!(longest < slack, "both threads given up: {longest:?}");
+    assert_eq!(live.log.session.chain_threads_started(), 1);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An area inhibit over the test airspace for `seconds`.
+fn area(seconds: i64) -> crate::alert_control::AlertControlRequest {
+    crate::alert_control::AlertControlRequest::AreaInhibit {
+        vertices: vec![
+            (405_000_000, -875_000_000),
+            (415_000_000, -875_000_000),
+            (415_000_000, -867_000_000),
+            (405_000_000, -867_000_000),
+        ],
+        alt_low_ft: 0,
+        alt_high_ft: 40_000,
+        duration_ns: seconds * SECOND,
+    }
+}
+
+fn remove_area(id: u32) -> crate::alert_control::AlertControlRequest {
+    crate::alert_control::AlertControlRequest::Remove {
+        kind: crate::alert_control::AlertControlKind::Area,
+        id,
+    }
+}
+
+// Derivation: alert controls in a live session. A suppression that waits for its record takes
+// effect at its own input after the flush is on disk; two entered in the same step take effect one
+// behind the other (the second is checked after the first); a removal takes effect at once and its
+// record follows. The log of the session replays to the same evidence, line for line, and the same
+// chain, byte for byte.
+// REQ: OA-REG-116
+#[test]
+fn alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("alert-replay", None, None, &[]);
+    let first = live.alert(area(60));
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.inhibits(), 0, "nothing in force while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 1, "it took effect after its record");
+    // Two in one step: the second is held unchecked behind the first.
+    let second = live.alert(area(45));
+    let third = live.alert(area(30));
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    assert!(matches!(third.outcome, Outcome::EntryWaiting(3)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 3);
+    // A removal does not wait.
+    let removed = live.alert(remove_area(1));
+    let Outcome::AlertControl(result) = removed.outcome else {
+        panic!("a removal is answered at once: {:?}", removed.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.inhibits(),
+        2,
+        "the warning is back at the removal's own input"
+    );
+    live.settle(Duration::from_secs(5));
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    assert!(texts[3].contains("op\tremove"), "{}", texts[3]);
+
+    let live_chain = bytes_of(&live.dir.join("entry-audit.log"));
+    let log_path = live.dir.join("run.log");
+    let (summary, dir) = live.finish();
+    assert_eq!(summary.stop, None);
+    let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&log_path)))
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1.to_owned())
+        .collect();
+    let replay_dir = scratch("alert-replay-again");
+    let mut side = InputSide::in_dir(&replay_dir);
+    side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+    let replayed =
+        replay_log_with(&mut runtime_with(true), &mut side, &bytes_of(&log_path)).expect("replay");
+    let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+    assert_eq!(replayed, evidence, "evidence, record for record");
+    assert_eq!(
+        bytes_of(&replay_dir.join("entry-audit.log")),
+        live_chain,
+        "the chain, byte for byte"
+    );
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: with the chain's write hung for good, no step waits for it. A suppression made
+// meanwhile waits for a record that cannot come and is refused when its time is up, changing
+// nothing; a removal made meanwhile takes effect at its own input at once, in under a step's
+// slack, and the warning is back on whatever the disk is doing. Every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warning_back() {
+    use crate::input_log::Outcome;
+    for hang in [HANG, Duration::from_secs(24 * 3600)] {
+        let mut live = Live::start_alerts("alert-hung", Some(LIMIT), Some(LIMIT), &[]);
+        live.alert(area(60));
+        live.settle(Duration::from_secs(5));
+        live.step(SECOND, Vec::new());
+        assert_eq!(live.inhibits(), 1);
+        arm_stall(&live.dir, "audit-write", hang);
+        // The removal does not wait for the chain.
+        let began = Instant::now();
+        let removed = live.alert(remove_area(1));
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(removed.outcome, Outcome::AlertControl(_)),
+            "{:?}",
+            removed.evidence
+        );
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert_eq!(live.inhibits(), 0, "the warning is back on");
+        // A suppression waits for a record the disk cannot write.
+        let began = Instant::now();
+        let waiting = live.alert(area(60));
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(waiting.outcome, Outcome::EntryWaiting(_)),
+            "{:?}",
+            waiting.evidence
+        );
+        for _ in 0..14 {
+            let (applied, took) = live.step(SECOND, Vec::new());
+            assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        }
+        assert_eq!(
+            live.inhibits(),
+            0,
+            "a suppression that is not recorded is not applied"
+        );
+        // Its time is up: it is refused, whatever the disk is doing.
+        let waited = Instant::now();
+        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+            std::thread::sleep(Duration::from_millis(5));
+            if live.log.entries_due(&mut live.rt) {
+                live.step(SECOND, Vec::new());
+            }
+        }
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert!(
+            regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+            "the suppression is refused"
+        );
+        assert_eq!(live.inhibits(), 0);
+        let (_, dir) = live.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// What a live session left, replayed: its evidence line for line and its chain byte for byte.
+fn assert_replays_exactly(live: Live, name: &str) {
+    let live_chain = bytes_of(&live.dir.join("entry-audit.log"));
+    let log_path = live.dir.join("run.log");
+    let (summary, dir) = live.finish();
+    assert_eq!(summary.stop, None);
+    let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&log_path)))
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1.to_owned())
+        .collect();
+    let replay_dir = scratch(name);
+    let mut side = InputSide::in_dir(&replay_dir);
+    side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+    let replayed =
+        replay_log_with(&mut runtime_with(true), &mut side, &bytes_of(&log_path)).expect("replay");
+    let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+    assert_eq!(replayed, evidence, "evidence, record for record");
+    assert_eq!(
+        bytes_of(&replay_dir.join("entry-audit.log")),
+        live_chain,
+        "the chain, byte for byte"
+    );
+    let _ = std::fs::remove_dir_all(replay_dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: a removal takes effect at once and refuses every command entered before it that is
+// still held, one with its record queued and one held unchecked, in its own logged input: neither
+// takes effect after the controller turned the warning back on, whatever the disk does. The
+// session's log replays to the same evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn a_removal_that_refuses_earlier_held_commands_replays_to_the_same_evidence_and_chain() {
+    let mut live = Live::start_alerts("alert-later", None, None, &[]);
+    live.alert(area(60));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 1);
+    live.alert(area(45));
+    live.alert(area(30));
+    let removed = live.alert(remove_area(1));
+    assert!(matches!(
+        removed.outcome,
+        crate::input_log::Outcome::AlertControl(_)
+    ));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 0, "the warning is back on");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.inhibits(), 0, "and stays on");
+    let told: Vec<String> = live
+        .log
+        .take_resolutions()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        told.iter()
+            .filter(|t| t.as_str() == "REFUSED: A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN")
+            .count(),
+        2,
+        "{told:?}"
+    );
+    assert_replays_exactly(live, "alert-later-again");
+}
+
+/// The log of `kept` followed by the inputs of `again`, as one log.
+fn combined(kept: &[u8], again: &[u8]) -> Vec<u8> {
+    use crate::input_log::{InputLogWriter, LogReader};
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut writer = InputLogWriter::new(Vec::new(), adaptation, 100_000, 64 << 20).unwrap();
+    for bytes in [kept, again] {
+        let mut reader = LogReader::new(bytes, &adaptation).unwrap();
+        while let Some((_, input)) = reader.next_record().unwrap() {
+            writer.append(&input).unwrap();
+        }
+    }
+    writer.into_inner()
+}
+
+// Derivation: a restart finds one command with its record queued and two held unchecked behind it.
+// Each is refused; the held ones are refused first, so refusing the planned one plans nothing and
+// no record is queued for a command that is only being refused. Every row the restart queues is a
+// refusal, the console is told three times, and the log of the restart, after the log it
+// continues, replays to the same evidence. Both cases: the first record landed on the chain or did
+// not.
+// REQ: OA-REG-116
+#[test]
+fn a_restart_with_one_planned_and_two_held_commands_refuses_all_three_and_queues_no_record() {
+    let mut live = Live::start_alerts("alert-restart", None, None, &[]);
+    live.alert(area(60));
+    live.alert(area(45));
+    live.alert(area(30));
+    live.settle(Duration::from_secs(5));
+    let chain = live.dir.join("entry-audit.log");
+    let landed = bytes_of(&chain);
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let kept = prefix(&bytes, records_before_the_flush(&bytes));
+    for (name, chain_bytes) in [("landed", Some(&landed)), ("not-landed", None)] {
+        let restart_dir = scratch(&format!("alert-restart-{name}"));
+        let mut side = InputSide::in_dir(&restart_dir);
+        side.entry_audit_path = Some(restart_dir.join("entry-audit.log"));
+        let mut rt = runtime_with(true);
+        replay_log_with(&mut rt, &mut side, &kept).expect("replay of the prefix");
+        assert!(
+            regional_pending_entries(&rt).is_some_and(|p| p.len() == 3),
+            "{name}"
+        );
+        if let Some(chain_bytes) = chain_bytes {
+            std::fs::write(restart_dir.join("entry-audit.log"), chain_bytes).unwrap();
+        }
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let again_path = restart_dir.join("again.log");
+        let mut restart = FileLog::create(&again_path, adaptation).unwrap();
+        restart.side_mut().entry_audit_path = Some(restart_dir.join("entry-audit.log"));
+        let next = 4 * SECOND;
+        let applied = restart.apply(&mut rt, &batch(next, vec![position(next, 900)]));
+        assert!(applied.frame.is_some(), "{name}: {:?}", applied.evidence);
+        let pending = regional_pending_entries(&rt).unwrap();
+        assert!(pending.is_empty(), "{name}: every command is refused");
+        let rows: Vec<String> = pending
+            .rows_from(pending.flushed())
+            .map(|(_, row)| {
+                String::from_utf8_lossy(
+                    &row.event().details[..usize::from(row.event().details_len)],
+                )
+                .into_owned()
+            })
+            .collect();
+        assert_eq!(rows.len(), 3, "{name}: {rows:#?}");
+        assert!(
+            rows.iter().all(|row| row.contains("result\trefused")),
+            "{name}: no record is queued for a command that is only refused: {rows:#?}"
+        );
+        let told = restart.take_resolutions();
+        assert_eq!(told.len(), 3, "{name}: {told:?}");
+        assert!(
+            told.iter()
+                .all(|(_, text)| text.starts_with("REFUSED: THE SESSION RESTARTED")),
+            "{name}: {told:?}"
+        );
+        let _ = restart.finish();
+        // The restart's own log, after the log it continues, replays to the same evidence.
+        let all = combined(&kept, &bytes_of(&again_path));
+        let evidence: Vec<String> = String::from_utf8(bytes_of(&evidence_path(&again_path)))
+            .unwrap()
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1.to_owned())
+            .collect();
+        let replay_dir = scratch(&format!("alert-restart-replay-{name}"));
+        let mut side = InputSide::in_dir(&replay_dir);
+        side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+        let replayed = replay_log_with(&mut runtime_with(true), &mut side, &all).expect("replay");
+        let replayed: Vec<String> = replayed.iter().map(|e| e.line()).collect();
+        assert_eq!(
+            replayed[replayed.len() - evidence.len()..],
+            evidence[..],
+            "{name}: the restart's evidence"
+        );
+        let _ = std::fs::remove_dir_all(replay_dir);
+        let _ = std::fs::remove_dir_all(restart_dir);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the hold family ----
+
+/// A hold command by principal 1 at the time of the last step, on the flight the session holds.
+fn hold_cmd(request: crate::holds::HoldRequest) -> crate::holds::HoldCommand {
+    crate::holds::HoldCommand {
+        principal: 1,
+        time_ns: 0,
+        request,
+    }
+}
+
+fn hold_fields(efc_ns: i64) -> crate::holds::HoldFields {
+    crate::holds::HoldFields {
+        fix: *b"KUBBS\0\0\0",
+        course_deg: 270,
+        turn: oa_hold::Turn::Right,
+        leg: oa_hold::Leg::TimeS(60),
+        altitude_ft: Some(5000),
+        efc: oa_hold::Efc::At(efc_ns),
+    }
+}
+
+impl Live {
+    /// A hold command at the time of the last step.
+    fn hold(&mut self, request: crate::holds::HoldRequest) -> Applied {
+        let mut command = hold_cmd(request);
+        command.time_ns = self.now_ns;
+        self.log.apply(&mut self.rt, &LogInput::Hold(command))
+    }
+
+    /// The version of the flight's hold.
+    fn hold_version(&self) -> u64 {
+        crate::runtime::regional_hold_version(&self.rt, &oa_flight::key_gufi(FLIGHT))
+    }
+}
+
+fn hold_enter(live: &Live) -> crate::holds::HoldRequest {
+    crate::holds::HoldRequest::Enter {
+        flight: oa_flight::key_gufi(FLIGHT),
+        fields: hold_fields(live.now_ns + 1800 * SECOND),
+    }
+}
+
+// Derivation: a hold entry waits for its record: nothing is held while it waits, it takes effect at
+// its own input after the flush, and a second command entered in the same step as the next is held
+// unchecked behind the first and checked after it. Here a revision of the EFC (to version 1) and a
+// withdrawal of it (still naming version 1) are entered together: the first makes version 2, the
+// second finds the version stale and is refused with its refusal on the chain. The session's log
+// replays to the same evidence, line for line, and the same chain, byte for byte.
+// REQ: OA-REG-116, OA-FLT-061
+#[test]
+fn hold_entries_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("hold-replay", None, None, &[]);
+    let enter = hold_enter(&live);
+    let first = live.hold(enter);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.hold_version(), 0, "nothing is held while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.hold_version(), 1, "it took effect after its record");
+    let key = oa_flight::key_gufi(FLIGHT);
+    let revise = crate::holds::HoldRequest::ReviseEfc {
+        flight: key,
+        version: 1,
+        efc_ns: live.now_ns + 3000 * SECOND,
+    };
+    let withdraw = crate::holds::HoldRequest::WithdrawEfc {
+        flight: key,
+        version: 1,
+    };
+    assert!(matches!(
+        live.hold(revise).outcome,
+        Outcome::EntryWaiting(2)
+    ));
+    assert!(matches!(
+        live.hold(withdraw).outcome,
+        Outcome::EntryWaiting(3)
+    ));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.hold_version(),
+        2,
+        "the stale withdrawal changed nothing"
+    );
+    live.settle(Duration::from_secs(5));
+    let texts = live.chain_texts();
+    // The stale withdrawal was refused by its check, so its refusal is the only record of it.
+    assert_eq!(texts.len(), 3, "{texts:#?}");
+    assert!(texts[1].contains("op\trevise-efc") && texts[1].contains("result\taccepted"));
+    assert!(texts[2].contains("op\twithdraw-efc") && texts[2].contains("result\trefused"));
+    assert_replays_exactly(live, "hold-replay-again");
+}
+
+// Derivation: with the chain's write hung for good, no step waits for it. A hold entered meanwhile
+// waits for a record that cannot come and is refused when its time is up, changing nothing, and
+// every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_hold_it_holds() {
+    use crate::input_log::Outcome;
+    for hang in [HANG, Duration::from_secs(24 * 3600)] {
+        let mut live = Live::start_alerts("hold-hung", Some(LIMIT), Some(LIMIT), &[]);
+        arm_stall(&live.dir, "audit-write", hang);
+        let began = Instant::now();
+        let enter = hold_enter(&live);
+        let waiting = live.hold(enter);
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(waiting.outcome, Outcome::EntryWaiting(_)),
+            "{:?}",
+            waiting.evidence
+        );
+        for _ in 0..14 {
+            let (applied, took) = live.step(SECOND, Vec::new());
+            assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        }
+        assert_eq!(
+            live.hold_version(),
+            0,
+            "a hold that is not recorded is not applied"
+        );
+        let waited = Instant::now();
+        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+            std::thread::sleep(Duration::from_millis(5));
+            if live.log.entries_due(&mut live.rt) {
+                live.step(SECOND, Vec::new());
+            }
+        }
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert!(
+            regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+            "the hold is refused"
+        );
+        assert_eq!(live.hold_version(), 0);
+        let (_, dir) = live.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// ---- the sector family ----
+
+impl Live {
+    /// A sector command at the time of the last step.
+    fn sector(&mut self, request: crate::sectors::SectorRequest) -> Applied {
+        let command = crate::sectors::SectorCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sector(command))
+    }
+}
+
+fn sector_move(to: &str, version: u64) -> crate::sectors::SectorRequest {
+    crate::sectors::SectorRequest::Move {
+        sectors: vec![crate::sectors::parse_name("SECTOR1").unwrap()],
+        to: crate::sectors::parse_name(to).unwrap(),
+        version,
+    }
+}
+
+// Derivation: a sector move waits for its record: the plan is as it was while it waits, and the
+// move takes effect at its own input after the flush. A second move entered in the same step names
+// the version the controller saw (1) and is held unchecked behind the first: checked after it, it is
+// found stale and refused with its refusal on the chain. The log replays to the same evidence and
+// chain.
+// REQ: OA-REG-116, OA-FLT-063
+#[test]
+fn sector_moves_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("sector-replay", None, None, &[]);
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let first = live.sector(sector_move("POSB", 1));
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let second = live.sector(sector_move("POSA", 1));
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        crate::runtime::regional_sector_version(&live.rt),
+        2,
+        "the first took effect and the stale second did not"
+    );
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"), "{}", texts[0]);
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
+    assert_replays_exactly(live, "sector-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it; a move entered meanwhile
+// waits for a record that cannot come and is refused when its time is up, changing nothing, and
+// every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_sector_move_it_holds() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("sector-hung", Some(LIMIT), Some(LIMIT), &[]);
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.sector(sector_move("POSB", 1));
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the special use area family ----
+
+fn sua_request(status: crate::sua::SuaStatus) -> crate::sua::SuaRequest {
+    crate::sua::SuaRequest {
+        id: crate::sua::parse_id("R-100").unwrap(),
+        status,
+    }
+}
+
+impl Live {
+    /// A special use area command by unit 1 at the time of the last step.
+    fn sua(&mut self, status: crate::sua::SuaStatus) -> Applied {
+        let command = crate::sua::SuaCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request: sua_request(status),
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sua(command))
+    }
+
+    /// The status the session holds for the area.
+    fn sua_status(&self) -> crate::sua::SuaStatus {
+        crate::runtime::regional_sua_status_for_test(
+            &self.rt,
+            &sua_request(crate::sua::SuaStatus::Unknown).id,
+        )
+        .expect("the area")
+    }
+}
+
+// Derivation: an area made INACTIVE hides, so it waits for its record: the status is as it was
+// while it waits and the area is inactive at its own input after the flush. An area made ACTIVE
+// draws at once, whatever the disk does, and its record follows with no ticket, so it is the
+// answer at its own input; it also refuses an INACTIVE for the same area that still waits. The log
+// replays to the same evidence and chain.
+// REQ: OA-REG-116, OA-DSP-136
+#[test]
+fn special_use_areas_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain(
+) {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-replay", None, None, &[]);
+    assert_eq!(live.sua_status(), Unknown);
+    let first = live.sua(Inactive);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.sua_status(), Unknown, "nothing changes while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.sua_status(),
+        Inactive,
+        "it took effect after its record"
+    );
+    // An INACTIVE that waits, then an ACTIVE for the same area: the ACTIVE takes effect at once
+    // and the INACTIVE is refused.
+    let waiting = live.sua(Inactive);
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(2)));
+    let active = live.sua(Active);
+    let Outcome::Sua(result) = active.outcome else {
+        panic!("an ACTIVE is answered at once: {:?}", active.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(live.sua_status(), Active, "drawn at its own input");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.sua_status(),
+        Active,
+        "the INACTIVE that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    // The INACTIVE that waited had its record queued before the ACTIVE took effect: that record
+    // says accepted, and the refusal follows it.
+    assert_eq!(texts.len(), 4, "{texts:#?}");
+    assert!(texts[0].contains("request\tINACTIVE") && texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("request\tINACTIVE") && texts[1].contains("result\taccepted"));
+    assert!(texts[2].contains("request\tACTIVE") && texts[2].contains("result\taccepted"));
+    assert!(texts[3].contains("request\tINACTIVE") && texts[3].contains("result\trefused"));
+    assert_replays_exactly(live, "sua-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. An ACTIVE made meanwhile
+// takes effect at its own input in under a step's slack and the area is drawn whatever the disk is
+// doing; an INACTIVE waits for a record that cannot come and is refused when its time is up,
+// changing nothing.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_draws_an_active_area_and_refuses_the_inactive_one_it_holds() {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-hung", Some(LIMIT), Some(LIMIT), &[]);
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.sua(Inactive);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.sua_status(), Unknown, "not recorded, not applied");
+    let began = Instant::now();
+    let active = live.sua(Active);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(active.outcome, Outcome::Sua(_)),
+        "{:?}",
+        active.evidence
+    );
+    assert_eq!(
+        live.sua_status(),
+        Active,
+        "drawn whatever the disk is doing"
+    );
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(
+        regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+        "the INACTIVE was refused by the ACTIVE"
+    );
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: an INACTIVE expires a minute after it was set (the file says EXPIRE 1), found by the
+// frame's sweep. The expiry has already happened, so its record is queued like an end record and no
+// file call is made in the step, even with the chain hung for good: every frame is published, the
+// area is back to the state its schedule gives, and the record reaches the chain once the disk
+// does. The log of the session replays to the same evidence and chain.
+// REQ: OA-REG-116, OA-DSP-136
+#[test]
+fn an_expiry_is_queued_like_an_end_record_and_the_frame_waits_for_no_disk() {
+    use crate::sua::SuaStatus::{Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-expiry", None, None, &[]);
+    live.sua(Inactive);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.sua_status(), Inactive);
+    // The chain stops answering; the minute passes in frames of 30 s.
+    arm_stall(&live.dir, "audit-write", HANG);
+    for _ in 0..3 {
+        let (applied, took) = live.step(30 * SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(
+        live.sua_status(),
+        Unknown,
+        "expired at its frame, the disk notwithstanding"
+    );
+    assert!(
+        regional_pending_entries(&live.rt).is_some_and(|pending| pending.outbox_len() >= 1),
+        "the expiry's record is queued"
+    );
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+
+    let mut live = Live::start_alerts("sua-expiry-replay", None, None, &[]);
+    live.sua(Inactive);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    for _ in 0..3 {
+        live.step(30 * SECOND, Vec::new());
+    }
+    assert_eq!(live.sua_status(), Unknown);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[1].contains("request\tEXPIRE"), "{}", texts[1]);
+    assert_replays_exactly(live, "sua-expiry-again");
+}
+
+// ---- the sign-in family ----
+
+impl Live {
+    /// A sign-in command by position `unit` at the time of the last step.
+    fn signin(&mut self, unit: u64, request: crate::signin::SignInRequest) -> Applied {
+        let command = crate::signin::SignInCommand {
+            principal: unit,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::SignIn(command))
+    }
+
+    fn holder(&self, unit: u32) -> Option<String> {
+        crate::runtime::regional_signin_holder(&self.rt, unit)
+            .map(|name| crate::sectors::name_text(&name))
+    }
+}
+
+fn name(text: &str) -> crate::signin::ControllerName {
+    crate::sectors::parse_name(text).unwrap()
+}
+
+fn sign_in(controller: &str) -> crate::signin::SignInRequest {
+    crate::signin::SignInRequest::SignIn {
+        controller: name(controller),
+        restore: None,
+    }
+}
+
+// Derivation: a sign-in waits for its record: nobody holds the position while it waits and the
+// controller signs in at its own input after the flush. A relief offer and its acceptance wait the
+// same way, the acceptance behind the offer, so the outgoing controller stays responsible until
+// the acceptance takes effect. A sign-out takes authority away, so it takes effect at once, and it
+// refuses a relief acceptance for the same position that still waits: the position is empty, not
+// handed to the incoming controller after its holder left. The log replays to the same evidence
+// and chain.
+// REQ: OA-REG-116, OA-FLT-066
+#[test]
+fn sign_ins_wait_a_sign_out_does_not_and_refuses_what_waits_for_its_position_and_the_log_replays() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-replay", None, None, &[]);
+    let first = live.signin(1, sign_in("ALPHA"));
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.holder(1), None, "nobody holds it while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    let offer = SignInRequest::ReliefOffer {
+        incoming: name("BRAVO"),
+        brief_sha256: [7; 32],
+    };
+    let offered = live.signin(1, offer);
+    assert!(
+        matches!(offered.outcome, Outcome::EntryWaiting(_)),
+        "{:?}",
+        offered.evidence
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let accept = SignInRequest::ReliefAccept {
+        incoming: name("BRAVO"),
+        restore: None,
+    };
+    assert!(matches!(
+        live.signin(1, accept).outcome,
+        Outcome::EntryWaiting(_)
+    ));
+    assert_eq!(
+        live.holder(1).as_deref(),
+        Some("ALPHA"),
+        "ALPHA stays responsible"
+    );
+    let out = live.signin(1, SignInRequest::SignOut);
+    let Outcome::SignIn(result) = out.outcome else {
+        panic!("a sign-out is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        live.holder(1),
+        None,
+        "the position is empty at the sign-out's own input"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.holder(1),
+        None,
+        "the relief that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    assert!(
+        texts.last().is_some_and(|t| t.contains("result\trefused")),
+        "{texts:#?}"
+    );
+    assert_replays_exactly(live, "signin-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. A sign-in entered
+// meanwhile waits for a record that cannot come and is refused when its time is up, nobody holding
+// the position; a sign-out of a position held before the hang takes effect at its own input in
+// under a step's slack.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_refuses_the_sign_in_it_holds_and_never_holds_a_sign_out_back() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-hung", Some(LIMIT), Some(LIMIT), &[]);
+    live.signin(1, sign_in("ALPHA"));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let out = live.signin(1, SignInRequest::SignOut);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(out.outcome, Outcome::SignIn(_)),
+        "{:?}",
+        out.evidence
+    );
+    assert_eq!(live.holder(1), None);
+    let began = Instant::now();
+    let waiting = live.signin(2, sign_in("BRAVO"));
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.holder(2), None, "not recorded, not applied");
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.holder(2), None);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the view family ----
+
+impl Live {
+    /// A view command by unit 1 at the time of the last step.
+    fn view(&mut self, request: crate::liveview::ViewRequest) -> Applied {
+        let command = crate::liveview::ViewCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::View(command))
+    }
+
+    /// The range the scope shows, in nautical miles.
+    fn range(&self) -> i64 {
+        crate::runtime::regional_view_range_for_test(&self.rt)
+    }
+}
+
+// Derivation: a range change waits for its record: the scope keeps its range while it waits and
+// takes the new one at its own input after the flush. A second range change entered in the same
+// step is held unchecked behind the first and applied after it. The log replays to the same
+// evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn view_changes_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    use crate::liveview::ViewRequest;
+    let mut live = Live::start_alerts("view-replay", None, None, &[]);
+    let before = live.range();
+    let first = live.view(ViewRequest::Range { nm: 90 });
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.range(), before, "unchanged while it waits");
+    let second = live.view(ViewRequest::Range { nm: 60 });
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.range(), 60);
+    assert_eq!(live.chain_texts().len(), 2);
+    assert_replays_exactly(live, "view-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it; a range change entered
+// meanwhile waits for a record that cannot come and is refused when its time is up, the scope
+// keeping its range, and every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_view_change_it_holds() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("view-hung", Some(LIMIT), Some(LIMIT), &[]);
+    let before = live.range();
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.view(crate::liveview::ViewRequest::Range { nm: 90 });
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.range(), before);
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.range(), before);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the track-control family ----
+
+impl Live {
+    /// A track entry by unit 1 on the session's flight at the time of the last step.
+    fn track(&mut self, op: crate::track_control::TrackOp) -> Applied {
+        let command = crate::track_control::TrackCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            op,
+            address: ADDRESS,
+            gufi: FLIGHT,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Track(command))
+    }
+
+    /// Whether the track is suspended, and whether it is freed.
+    fn track_marks(&self) -> (bool, bool) {
+        crate::runtime::regional_track_marks_for_test(&self.rt, ADDRESS)
+    }
+}
+
+// Derivation: a suspend hides a data block, so it waits for its record: the track is not suspended
+// while it waits and is at its own input after the flush. A free entered behind it is held unchecked
+// and checked after it. A start (it lifts the hold that kept the block off the scope) takes effect
+// at once and refuses the free that still waits: the track is shown again and stays so. The log
+// replays to the same evidence and chain.
+// REQ: OA-REG-116
+#[test]
+fn track_entries_wait_unless_they_restore_and_the_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("track-replay", None, None, &[]);
+    let first = live.track(TrackOp::Suspend);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "not suspended while it waits"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (true, false),
+        "suspended at its own input"
+    );
+    let waiting = live.track(TrackOp::Free);
+    assert!(
+        matches!(waiting.outcome, Outcome::EntryWaiting(2)),
+        "{:?}",
+        waiting.evidence
+    );
+    let start = live.track(TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "shown again at its own input"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "the free that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    assert!(
+        texts.last().is_some_and(|t| t.contains("result\trefused")),
+        "{texts:#?}"
+    );
+    assert_replays_exactly(live, "track-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. A start made meanwhile
+// takes effect at its own input in under a step's slack whatever the disk does; a suspend waits for a
+// record that cannot come and is refused when its time is up, the track staying shown.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_never_holds_a_start_back_and_refuses_the_suspend_it_holds() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("track-hung", Some(LIMIT), Some(LIMIT), &[]);
+    live.track(TrackOp::Suspend);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.track_marks(), (true, false));
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let start = live.track(TrackOp::Start);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(start.outcome, Outcome::Track(_)),
+        "{:?}",
+        start.evidence
+    );
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "shown again whatever the disk is doing"
+    );
+    let waiting = live.track(TrackOp::Suspend);
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "not recorded, not applied"
+    );
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.track_marks(), (false, false));
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the safety alert, whatever the disks are doing ----
+
+/// A second aircraft at the first one's place: the two are in conflict.
+fn other_aircraft(receipt: i64, sequence: u64) -> NormalizedEvent {
+    parse_event_line(&format!("v1\t{receipt}\t{receipt}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000000000\t{:06X}\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tZZZ999", ADDRESS + 1))
+        .expect("valid position")
+}
+
+/// What a frame shows of the alerts: the open conflict alerts, the sounds (kind and phase) and the
+/// area suppressions in force.
+type Shown = (usize, Vec<(u8, u8)>, usize);
+
+fn shown(live: &Live) -> Shown {
+    let mut sounds: Vec<(u8, u8)> = live
+        .rt
+        .presentation_frame()
+        .map(|frame| frame.aural.iter().map(|e| (e.kind, e.phase)).collect())
+        .unwrap_or_default();
+    sounds.sort_unstable();
+    (
+        live.frame.surveillance.ca_open.len(),
+        sounds,
+        live.inhibits(),
+    )
+}
+
+/// How long the files stall in the frames below: far longer than the twelve frames, which take
+/// well under a tenth of a second, and short enough for the close to wait out.
+const ALERT_HANG: Duration = Duration::from_secs(2);
+
+/// Twelve frames of two aircraft that come into conflict at the second, with the files in `hung`
+/// stalled from before the first. With `suppressed` an area suppression is recorded first
+/// and ends during the frames. Each frame is published inside a step's slack. What each shows is
+/// returned.
+fn alert_timeline(name: &str, hung: &[&'static str], suppressed: bool) -> Vec<Shown> {
+    let mut live = Live::start_alerts(name, Some(LIMIT), Some(LIMIT), &[]);
+    if suppressed {
+        live.alert(area(6));
+        live.settle(Duration::from_secs(5));
+    }
+    for label in hung {
+        arm_stall(&live.dir, label, ALERT_HANG);
+    }
+    let mut frames = Vec::new();
+    for k in 0..12 {
+        let extra = if k >= 1 {
+            vec![other_aircraft(live.now_ns + SECOND, live.sequence + 500)]
+        } else {
+            Vec::new()
+        };
+        let (applied, took) = live.step(SECOND, extra);
+        assert!(
+            applied.frame.is_some() && took < PERIOD_SLACK,
+            "{name} frame {k}: {took:?}"
+        );
+        frames.push(shown(&live));
+    }
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    frames
+}
+
+// Derivation: the warning a controller depends on is on no disk's path. Two aircraft come into
+// conflict, and an area suppression on them ends, once with nothing hung and then with the entry
+// chain, the input log and the evidence file each hung (past the end of the frames) in turn and all three together.
+// Every frame is published inside a step's slack, and what each frame shows (the open alerts, the
+// sounds and the suppressions in force) is the same, frame for frame, as with nothing hung: the
+// alert starts, is drawn and sounds in the frame it does with no disk stalled, and the end of the
+// suppression brings it back in the frame it does then. So none is later than one normal frame, or
+// later at all.
+// REQ: OA-REG-116
+// REQ: OA-CA-083
+#[test]
+fn a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_with_any_disk_hung() {
+    use oa_display_interface as dif;
+    for suppressed in [false, true] {
+        let name = if suppressed {
+            "safety-suppressed"
+        } else {
+            "safety-new"
+        };
+        let normal = alert_timeline(name, &[], suppressed);
+        let starts: Vec<usize> = normal
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, sounds, _))| {
+                sounds.contains(&(dif::AURAL_CONFLICT_ALERT, dif::AURAL_START))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        assert!(!starts.is_empty(), "the alert sounds: {normal:?}");
+        if suppressed {
+            assert!(
+                normal.iter().any(|(_, _, inhibits)| *inhibits > 0),
+                "the suppression is in force at first: {normal:?}"
+            );
+            assert!(
+                normal.last().is_some_and(|(_, _, inhibits)| *inhibits == 0),
+                "and ends: {normal:?}"
+            );
+        }
+        for hung in [
+            &["audit-write"][..],
+            &["input-log-write"],
+            &["evidence-write"],
+            &["audit-write", "input-log-write", "evidence-write"],
+        ] {
+            let frames = alert_timeline(name, hung, suppressed);
+            assert_eq!(frames, normal, "{hung:?}");
+        }
+    }
+}
+
+// ---- an at-once command that is refused ----
+
+impl Live {
+    /// An alert-control command by `principal` at the time of the last step.
+    fn alert_by(
+        &mut self,
+        principal: u64,
+        request: crate::alert_control::AlertControlRequest,
+    ) -> Applied {
+        let command = crate::alert_control::AlertControlCommand {
+            principal,
+            time_ns: u64::try_from(self.now_ns).unwrap(),
+            reason: "SECTOR COORDINATION".to_owned(),
+            role: None,
+            request,
+        };
+        self.log
+            .apply(&mut self.rt, &LogInput::AlertControl(command))
+    }
+
+    /// A track entry by `principal` at the time of the last step.
+    fn track_by(&mut self, principal: u64, op: crate::track_control::TrackOp) -> Applied {
+        let command = crate::track_control::TrackCommand {
+            principal,
+            time_ns: self.now_ns,
+            op,
+            address: ADDRESS,
+            gufi: FLIGHT,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Track(command))
+    }
+
+    /// A special use area command by unit 1 dated `ago` before the last step.
+    fn sua_dated(&mut self, status: crate::sua::SuaStatus, ago: i64) -> Applied {
+        let command = crate::sua::SuaCommand {
+            principal: 1,
+            time_ns: self.now_ns - ago,
+            request: sua_request(status),
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sua(command))
+    }
+
+    /// How many refusal records on the chain say a later entry cancelled the command.
+    fn cancelled(&self) -> usize {
+        self.chain_texts()
+            .iter()
+            .filter(|text| text.to_lowercase().contains("a later entry cancelled it"))
+            .count()
+    }
+}
+
+fn waiting(applied: &Applied, ticket: u64) -> bool {
+    matches!(applied.outcome, crate::input_log::Outcome::EntryWaiting(t) if t == ticket)
+}
+
+// Derivation: a suspend that waits for its record, a free held behind it, and a start entered
+// after them that the table refuses (there is nothing to start). The start did not take effect,
+// but it says the controller wanted the data block shown, so the suspend and the free are refused
+// in the start's own logged input and the block stays on. The log replays to the same evidence and
+// the same chain.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_start_cancels_the_positions_held_suspend_and_free_and_the_log_replays() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("cancel-track", None, None, &[]);
+    let ours = live.track_by(1, TrackOp::Suspend);
+    assert!(waiting(&ours, 1), "{:?}", ours.evidence);
+    let behind = live.track_by(1, TrackOp::Free);
+    assert!(waiting(&behind, 2), "{:?}", behind.evidence);
+    let start = live.track_by(1, TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_err(), "there is nothing to start: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 2, "{:#?}", live.chain_texts());
+    assert_eq!(live.track_marks(), (false, false), "both were cancelled");
+    assert_replays_exactly(live, "cancel-track-again");
+}
+
+// Derivation: a sign-in that waits at an empty position, and a sign-out entered after it that the
+// table refuses (nobody is signed in): the sign-in is refused in the sign-out's own input, so the
+// controller who signed out is not left signed in. A sign-in at the other position, entered
+// before, stays and lands.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_sign_out_cancels_the_held_sign_in_of_its_position_and_not_the_others() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("cancel-signin", None, None, &[]);
+    let theirs = live.signin(2, sign_in("BRAVO"));
+    assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
+    let ours = live.signin(1, sign_in("ALPHA"));
+    assert!(waiting(&ours, 2), "{:?}", ours.evidence);
+    let out = live.signin(1, SignInRequest::SignOut);
+    let Outcome::SignIn(result) = out.outcome else {
+        panic!("a sign-out is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_err(), "nobody is signed in: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.holder(1), None, "the sign-in was cancelled");
+    assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
+    assert_replays_exactly(live, "cancel-signin-again");
+}
+
+// Derivation: an inhibit of position 2 that waits, an inhibit of position 1 held behind it, and
+// a removal by position 1 of one that is not there, refused: position 1's inhibit is cancelled in
+// the removal's input and never takes effect; position 2's stays and takes effect.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_removal_cancels_the_same_positions_held_suppression_and_not_the_others() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("cancel-alert", None, None, &[]);
+    let theirs = live.alert_by(2, area(60));
+    assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
+    let ours = live.alert_by(1, area(45));
+    assert!(waiting(&ours, 2), "{:?}", ours.evidence);
+    let out = live.alert_by(1, remove_area(99));
+    let Outcome::AlertControl(result) = out.outcome else {
+        panic!("a removal is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_err(), "there is no such inhibit: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.inhibits(), 1, "theirs took effect, ours was cancelled");
+    assert_replays_exactly(live, "cancel-alert-again");
+}
+
+// Derivation: an INACTIVE that waits and an ACTIVE for the same area dated before the session
+// clock, so it is refused: the INACTIVE is refused in the ACTIVE's input and the area keeps the
+// status it had.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_active_cancels_the_held_inactive_of_the_area() {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("cancel-sua", None, None, &[]);
+    let held = live.sua(Inactive);
+    assert!(waiting(&held, 1), "{:?}", held.evidence);
+    let active = live.sua_dated(Active, 10 * SECOND);
+    let Outcome::Sua(result) = active.outcome else {
+        panic!("an ACTIVE is answered at once: {:?}", active.evidence);
+    };
+    assert!(result.is_err(), "dated before the clock: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.sua_status(), Unknown);
+    assert_replays_exactly(live, "cancel-sua-again");
+}
+
+// Derivation: a drop ends the flight's association and takes the data off the target, so it hides
+// and waits for its record like a suspend; it is not applied while it waits. With a suspend in
+// force, a drop and a free held behind it, a start takes effect at once and refuses both: the
+// block is shown again and stays shown whatever lands behind it.
+// REQ: OA-REG-116
+#[test]
+fn a_drop_waits_and_a_start_that_takes_effect_refuses_a_held_drop_suspend_or_free_alike() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    assert!(!crate::track_control::takes_effect_at_once(&TrackOp::Drop));
+    assert!(crate::track_control::takes_effect_at_once(&TrackOp::Start));
+    let mut live = Live::start_alerts("track-drop", None, None, &[]);
+    let suspend = live.track(TrackOp::Suspend);
+    assert!(waiting(&suspend, 1), "{:?}", suspend.evidence);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.track_marks(), (true, false));
+    let drop = live.track(TrackOp::Drop);
+    assert!(waiting(&drop, 2), "a drop waits: {:?}", drop.evidence);
+    let free = live.track(TrackOp::Free);
+    assert!(waiting(&free, 3), "{:?}", free.evidence);
+    let start = live.track(TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(live.track_marks(), (false, false), "shown again");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "nothing landed behind it"
+    );
+    assert_eq!(live.cancelled(), 0, "they were refused, not cancelled");
+    assert_replays_exactly(live, "track-drop-again");
+}
+
+// ---- the second pass compares the record it rebuilds with the one admitted ----
+
+/// A command that waits for its record, whose admitted row is then changed (as a table that
+/// changed under the command would change it), must be refused with its refusal on the chain, take
+/// no effect, and leave the chain as accepted then refused.
+fn a_changed_row_is_refused(
+    name: &str,
+    enter: impl FnOnce(&mut Live) -> Applied,
+    took_effect: impl Fn(&Live) -> bool,
+) {
+    let mut live = Live::start_alerts(name, None, None, &[]);
+    let applied = enter(&mut live);
+    assert!(waiting(&applied, 1), "{name}: {:?}", applied.evidence);
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut live.rt).unwrap();
+        let entry = pending.rows.iter_mut().find(|e| e.ticket == 1).unwrap();
+        let crate::commands::Body::Held(held) = &mut entry.body else {
+            panic!("a held command");
+        };
+        let mut event = *held.plan.as_ref().unwrap().event();
+        event.time_ns += 1;
+        held.plan = Some(crate::entry_pending::Queued::from_event(&event, Some(1), None).unwrap());
+    }
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert!(
+        !took_effect(&live),
+        "{name}: it took effect on a changed row"
+    );
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{name}: {texts:#?}");
+    assert!(
+        texts[0].contains("result\taccepted"),
+        "{name}: {}",
+        texts[0]
+    );
+    assert!(texts[1].contains("result\trefused"), "{name}: {}", texts[1]);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: for each family, a command whose admitted row differs from the one its second pass
+// builds is refused and takes no effect (OA-REG-116: it takes effect only if it builds the record
+// that was admitted). One test for each family, so a family that stops comparing fails by name.
+// REQ: OA-REG-116
+#[test]
+fn alert_control_refuses_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-alert",
+        |live| live.alert(area(60)),
+        |live| live.inhibits() > 0,
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn holds_refuse_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-hold",
+        |live| {
+            let enter = hold_enter(live);
+            live.hold(enter)
+        },
+        |live| live.hold_version() > 0,
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn sectors_refuse_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-sector",
+        |live| live.sector(sector_move("POSB", 1)),
+        |live| crate::runtime::regional_sector_version(&live.rt) > 1,
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn special_use_areas_refuse_a_command_whose_row_changed_while_it_was_recording() {
+    use crate::sua::SuaStatus::{Inactive, Unknown};
+    a_changed_row_is_refused(
+        "changed-sua",
+        |live| live.sua(Inactive),
+        |live| live.sua_status() != Unknown,
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn sign_in_refuses_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-signin",
+        |live| live.signin(1, sign_in("ALPHA")),
+        |live| live.holder(1).is_some(),
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn live_view_refuses_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-view",
+        |live| live.view(crate::liveview::ViewRequest::Range { nm: 90 }),
+        |live| live.range() != 180,
+    );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn track_control_refuses_a_command_whose_row_changed_while_it_was_recording() {
+    a_changed_row_is_refused(
+        "changed-track",
+        |live| live.track(crate::track_control::TrackOp::Suspend),
+        |live| live.track_marks() != (false, false),
+    );
+}
+
+// Derivation: ALPHA holds unit 1; BRAVO's sign-in at unit 2 waits for its record, and BRAVO's
+// sign-in at unit 1, entered behind it, is held unchecked (it would be refused now: ALPHA holds
+// the position). ALPHA signs out, which takes effect at once and refuses that sign-in in its own
+// input: checked after the sign-out it would have succeeded, which the controller never asked for.
+// The position stays empty and BRAVO signs in.
+// REQ: OA-REG-116
+#[test]
+fn a_sign_out_refuses_the_sign_in_held_unchecked_for_its_position() {
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-stale", None, None, &[]);
+    live.signin(1, sign_in("ALPHA"));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    let first = live.signin(2, sign_in("BRAVO"));
+    assert!(waiting(&first, 2), "{:?}", first.evidence);
+    let stale = live.signin(1, sign_in("ALPHA"));
+    assert!(waiting(&stale, 3), "{:?}", stale.evidence);
+    let out = live.signin(1, SignInRequest::SignOut);
+    assert!(
+        matches!(out.outcome, crate::input_log::Outcome::SignIn(_)),
+        "{:?}",
+        out.evidence
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1), None, "the stale sign-in was refused");
+    assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
+    assert_replays_exactly(live, "signin-stale-again");
 }

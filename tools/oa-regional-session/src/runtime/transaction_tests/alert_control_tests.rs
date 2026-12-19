@@ -1,7 +1,7 @@
 //! Operator conflict-alert controls through the regional runtime: pair and group suppression and
 //! area inhibits, created, expired and removed on the session's own table, with the audit records,
 //! the facility preset policy and the strip text.
-#![allow(clippy::indexing_slicing)]
+#![allow(clippy::indexing_slicing, clippy::panic)]
 
 use super::*;
 use crate::alert_control::{
@@ -2760,4 +2760,519 @@ fn a_display_entry_acknowledges_an_emergency_alert_and_the_sound_stops() {
         2,
         "the refusal and the acknowledgment"
     );
+}
+
+// ---- the entry records off the step thread (OA-REG-116): the alert-control family ----
+
+/// A chained fixture whose runtime defers its entry records, warmed to the second frame.
+fn deferred() -> Fixture {
+    let mut f = chained();
+    warm(&mut f.runtime);
+    crate::runtime::regional_defer_entries(&mut f.runtime).expect("defer");
+    f
+}
+
+/// The ticket of a command that waits for its record.
+fn waits(taken: crate::runtime::CaTaken) -> u64 {
+    match taken {
+        crate::runtime::CaTaken::Waiting(ticket) => ticket,
+        crate::runtime::CaTaken::Done(result) => panic!("the command did not wait: {result:?}"),
+    }
+}
+
+fn admit(f: &mut Fixture, request: AlertControlRequest) -> u64 {
+    admit_at(f, 5, request)
+}
+
+fn admit_at(f: &mut Fixture, second: i64, request: AlertControlRequest) -> u64 {
+    waits(crate::runtime::regional_ca_control_deferred(
+        &mut f.runtime,
+        &command(51, second, request),
+    ))
+}
+
+/// The chain's records, none when the file does not exist yet.
+fn on_chain(f: &Fixture) -> Vec<oa_audit_core::Record> {
+    if f.audit.audit_log.exists() {
+        chain_records(f)
+    } else {
+        Vec::new()
+    }
+}
+
+fn queued(f: &Fixture) -> (usize, usize) {
+    let pending = crate::runtime::regional_pending_entries(&f.runtime).expect("deferred");
+    (pending.len(), pending.outbox_len())
+}
+
+fn flush(f: &mut Fixture, rows: usize, lost: u64) {
+    crate::runtime::regional_flush_chain(&mut f.runtime, rows, lost).expect("flush");
+}
+
+fn inhibits_in_force(f: &Fixture) -> usize {
+    strip_texts(&f.runtime)
+        .iter()
+        .map(|text| {
+            text.split_whitespace()
+                .skip_while(|word| *word != "INHIBITS")
+                .nth(1)
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+// Derivation: an inhibit that waits for its record is checked and its record queued at its input,
+// and nothing is in force and nothing is on the chain until the flush and its own input after it.
+// Frames pass meanwhile. What it leaves is what the same command leaves when its record is
+// appended in its step: the same record (principal, role, action, time, target, details) and the
+// same inhibit in force.
+// REQ: OA-REG-116, OA-CA-060, OA-AUDIT-001
+#[test]
+fn a_deferred_inhibit_waits_for_its_record_and_leaves_what_an_inline_one_leaves() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, area_request(60));
+    assert_eq!(ticket, 1);
+    assert_eq!(queued(&f), (1, 1), "one entry, one row");
+    assert_eq!(inhibits_in_force(&f), 0, "nothing in force while it waits");
+    assert!(on_chain(&f).is_empty(), "nothing on the chain");
+    step(&mut f.runtime, 6);
+    assert_eq!(inhibits_in_force(&f), 0, "a frame does not apply it");
+    flush(&mut f, 1, 0);
+    assert_eq!(inhibits_in_force(&f), 0, "recorded is not yet applied");
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).expect("apply");
+    assert_eq!(text, "ACCEPTED 1 AUDIT 1");
+    step(&mut f.runtime, 7);
+    assert_eq!(inhibits_in_force(&f), 1);
+    assert_eq!(queued(&f), (0, 0));
+
+    let mut inline = chained();
+    warm(&mut inline.runtime);
+    let receipt = regional_ca_control(&mut inline.runtime, &command(51, 5, area_request(60)))
+        .expect("inline");
+    assert_eq!(receipt.audit_sequence, 1);
+    let (a, b) = (chain_records(&f), chain_records(&inline));
+    assert_eq!((a.len(), b.len()), (1, 1));
+    let (a, b) = (&a[0].event, &b[0].event);
+    assert_eq!(
+        (a.principal, a.role, a.action, a.time_ns),
+        (b.principal, b.role, b.action, b.time_ns)
+    );
+    assert_eq!(
+        (
+            &a.target[..usize::from(a.target_len)],
+            &a.details[..usize::from(a.details_len)]
+        ),
+        (
+            &b.target[..usize::from(b.target_len)],
+            &b.details[..usize::from(b.details_len)]
+        ),
+        "the same record, byte for byte"
+    );
+}
+
+// Derivation: pass 1 works on a trial copy, so a second command on the table would be checked
+// against a table the first has not changed. It is held as entered, unchecked, with no row queued,
+// and is checked inside the input that applies the first: the outbox holds one row until then.
+// Both then take effect, in order, and the table holds both.
+// REQ: OA-REG-116
+#[test]
+fn a_second_command_on_the_alert_table_is_held_unchecked_until_the_first_is_applied() {
+    let mut f = deferred();
+    let (first, second) = (
+        admit(&mut f, area_request(60)),
+        admit(&mut f, area_request(30)),
+    );
+    assert_eq!((first, second), (1, 2));
+    assert_eq!(
+        queued(&f),
+        (2, 1),
+        "two entries, one row: the second is unchecked"
+    );
+    {
+        let pending = crate::runtime::regional_pending_entries(&f.runtime).unwrap();
+        assert!(matches!(
+            &pending.rows[1].body,
+            crate::commands::Body::Held(held) if held.plan.is_none()
+        ));
+    }
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, first).unwrap();
+    assert_eq!(text, "ACCEPTED 1 AUDIT 1");
+    assert_eq!(
+        queued(&f),
+        (1, 1),
+        "the second is checked and queued in that input"
+    );
+    step(&mut f.runtime, 6);
+    assert_eq!(inhibits_in_force(&f), 1);
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, second).unwrap();
+    assert_eq!(text, "ACCEPTED 2 AUDIT 2");
+    step(&mut f.runtime, 7);
+    assert_eq!(inhibits_in_force(&f), 2);
+    assert_eq!(chain_records(&f).len(), 2);
+}
+
+// Derivation: the second command's time limit counts from its own admission, and it can run out
+// while still unchecked. It is then refused with nothing applied and only its refusal queued, and
+// the first goes on to take effect alone.
+// REQ: OA-REG-116
+#[test]
+fn a_second_command_that_runs_out_of_time_unchecked_is_refused_and_the_first_is_unharmed() {
+    let mut f = deferred();
+    let (first, second) = (
+        admit(&mut f, area_request(60)),
+        admit(&mut f, area_request(30)),
+    );
+    let text = crate::runtime::regional_refuse_entry_result(
+        &mut f.runtime,
+        second,
+        "the entry was not recorded in time; REPORT TO TECHNICIAN",
+    )
+    .expect("refuse");
+    assert!(
+        text.starts_with("REFUSED: THE ENTRY WAS NOT RECORDED IN TIME"),
+        "{text}"
+    );
+    assert_eq!(
+        queued(&f),
+        (1, 2),
+        "the first's record and the second's refusal"
+    );
+    flush(&mut f, 2, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, first).unwrap();
+    assert_eq!(text, "ACCEPTED 1 AUDIT 1");
+    step(&mut f.runtime, 6);
+    assert_eq!(inhibits_in_force(&f), 1, "only the first took effect");
+    let records = chain_records(&f);
+    assert_eq!(records.len(), 2);
+    assert!(details(&records[0]).contains("result\taccepted"));
+    assert!(details(&records[1]).contains("result\trefused"));
+}
+
+// Derivation: a command whose record is lost at the flush is refused, and the one held behind it
+// is checked and queued in the same input, so a replay does the same. The controller is told of
+// the first through the display list.
+// REQ: OA-REG-116
+#[test]
+fn a_command_held_behind_one_whose_record_was_lost_is_checked_in_the_input_that_refuses_it() {
+    let mut f = deferred();
+    let (first, second) = (
+        admit(&mut f, area_request(60)),
+        admit(&mut f, area_request(30)),
+    );
+    flush(&mut f, 1, 1);
+    step(&mut f.runtime, 6);
+    assert_eq!(inhibits_in_force(&f), 0, "the lost one changed nothing");
+    assert_eq!(queued(&f), (1, 2), "its refusal and the second's record");
+    let told = crate::runtime::regional_take_display(&mut f.runtime);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, first);
+    assert!(
+        told[0]
+            .1
+            .starts_with("REFUSED: THE ENTRY COULD NOT BE RECORDED"),
+        "{told:?}"
+    );
+    flush(&mut f, 2, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, second).unwrap();
+    assert!(text.starts_with("ACCEPTED 1 AUDIT"), "{text}");
+    step(&mut f.runtime, 7);
+    assert_eq!(inhibits_in_force(&f), 1);
+}
+
+// Derivation: a removal brings a warning back, so it never waits for the disk: it takes effect at
+// its own input with its row queued and no ticket, and a full outbox does not stop it. A row that
+// is lost at the flush is told to the controller in words that say the warning is back on and the
+// removal is not recorded; one that never fitted says so in its receipt.
+// REQ: OA-REG-116
+#[test]
+fn a_removal_takes_effect_at_its_own_input_whatever_the_disk_and_a_lost_record_is_told() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, area_request(60));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    step(&mut f.runtime, 6);
+    assert_eq!(inhibits_in_force(&f), 1);
+    let remove = |id, second| {
+        command(
+            51,
+            second,
+            AlertControlRequest::Remove {
+                kind: AlertControlKind::Area,
+                id,
+            },
+        )
+    };
+    let taken = crate::runtime::regional_ca_control_deferred(&mut f.runtime, &remove(1, 6));
+    let receipt = took(taken);
+    assert!(receipt.removed);
+    assert_eq!(receipt.audit_sequence, crate::alert_control::AUDIT_QUEUED);
+    step(&mut f.runtime, 7);
+    assert_eq!(inhibits_in_force(&f), 0, "the warning is back at once");
+    assert_eq!(queued(&f), (0, 1), "no entry waits; its row is queued");
+    flush(&mut f, 1, 1);
+    let told = crate::runtime::regional_take_display(&mut f.runtime);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].1,
+        "CA-REMOVE area id=1 TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN"
+    );
+    assert_eq!(on_chain(&f).len(), 1, "the removal is not on the chain");
+
+    // A full outbox does not stop it either: the row is counted lost.
+    let ticket = admit_at(&mut f, 7, area_request(60));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut f.runtime).unwrap();
+        let event = audit_filler();
+        for _ in 0..crate::entry_pending::MAX_OUTBOX {
+            let row = crate::entry_pending::Queued::from_event(&event, None, None).unwrap();
+            pending.queue_engine(row);
+        }
+    }
+    let taken = crate::runtime::regional_ca_control_deferred(&mut f.runtime, &remove(2, 8));
+    let receipt = took(taken);
+    assert_eq!(
+        receipt.audit_sequence,
+        crate::alert_control::AUDIT_NOT_RECORDED
+    );
+    step(&mut f.runtime, 8);
+    assert_eq!(inhibits_in_force(&f), 0);
+    let pending = crate::runtime::regional_pending_entries(&f.runtime).unwrap();
+    assert!(
+        pending.tally().is_some(),
+        "the loss is counted for the gap marker"
+    );
+}
+
+/// The receipt of a command that took effect at its own input.
+fn took(taken: crate::runtime::CaTaken) -> crate::alert_control::AlertControlReceipt {
+    match taken {
+        crate::runtime::CaTaken::Done(Ok(receipt)) => receipt,
+        crate::runtime::CaTaken::Done(Err(refusal)) => panic!("refused: {refusal:?}"),
+        crate::runtime::CaTaken::Waiting(ticket) => panic!("waiting under ticket {ticket}"),
+    }
+}
+
+fn audit_filler() -> oa_audit_core::Event {
+    let (target, target_len) = oa_audit_core::target(b"FILLER").unwrap();
+    let (details, details_len) = oa_audit_core::details(b"filler").unwrap();
+    oa_audit_core::Event {
+        principal: 51,
+        role: oa_audit_core::Role::Operate,
+        action: oa_audit_core::Action::AlertAcknowledge,
+        target,
+        target_len,
+        time_ns: 5,
+        details,
+        details_len,
+    }
+}
+
+// Derivation: the end of a pair suppression brings the alert back, so its record is queued by the
+// frame and never appended on the step thread, and the strip does not call it unwritten while it
+// is queued. A queued record that is lost at the flush is counted on the strip from the next frame,
+// so "ALERT END NOT AUDITED" means what it did.
+// REQ: OA-REG-116, OA-CA-060
+#[test]
+fn an_end_record_is_queued_by_the_frame_and_one_lost_at_the_flush_is_counted_on_the_strip() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, pair_request(0, 3));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    for second in 6..=9 {
+        step(&mut f.runtime, second);
+    }
+    assert_eq!(queued(&f), (0, 1), "the end record is queued by the frame");
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 0);
+    flush(&mut f, 1, 1);
+    assert!(
+        crate::runtime::regional_take_display(&mut f.runtime).is_empty(),
+        "the strip says it"
+    );
+    step(&mut f.runtime, 10);
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 1);
+}
+
+// ---- fixes to the pattern ----
+
+/// The number after `word` in the strip text of the alert controls.
+fn strip_count(f: &Fixture, word: &str) -> usize {
+    strip_texts(&f.runtime)
+        .iter()
+        .map(|text| {
+            text.split_whitespace()
+                .skip_while(|w| *w != word)
+                .nth(1)
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+const LATER_FIRST: &str = "REFUSED: A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN";
+
+// Derivation: a controller turns a warning back on with a removal, which takes effect at once. An
+// earlier command that was held, planned or not, was checked against a table that still had the
+// suppression; had it taken effect after the removal it would turn the warning off again, which the
+// controller did not enter after the removal. So a command that takes effect at once refuses every
+// earlier held command on its subject (for alert control, the whole table: a group or an area can
+// cover the pair), inside its own logged input, and the record of one that had its record queued is
+// followed by its refusal. The pair stays free and nothing waits.
+// REQ: OA-REG-116, OA-CA-060
+#[test]
+fn a_removal_refuses_every_earlier_held_command_planned_or_not_and_the_warning_stays_on() {
+    let mut f = deferred();
+    let first = admit(&mut f, pair_request(0, 60));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, first).unwrap();
+    step(&mut f.runtime, 6);
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 1);
+    // One planned (its record queued) and one held unchecked behind it.
+    let planned = admit_at(&mut f, 6, area_request(60));
+    let unplanned = admit_at(&mut f, 6, pair_request(0, 30));
+    assert_eq!(queued(&f), (2, 1));
+    let removal = command(
+        51,
+        6,
+        AlertControlRequest::Remove {
+            kind: AlertControlKind::Pair,
+            id: 1,
+        },
+    );
+    let receipt = took(crate::runtime::regional_ca_control_deferred(
+        &mut f.runtime,
+        &removal,
+    ));
+    assert!(receipt.removed);
+    assert_eq!(queued(&f).0, 0, "no entry waits after the removal");
+    let told = crate::runtime::regional_take_display(&mut f.runtime);
+    let mut tickets: Vec<u64> = told.iter().map(|(t, _)| *t).collect();
+    tickets.sort_unstable();
+    assert_eq!(tickets, [planned, unplanned], "{told:?}");
+    assert!(told.iter().all(|(_, text)| text == LATER_FIRST), "{told:?}");
+    // Whatever the disk does now, neither takes effect.
+    let rows = queued(&f).1;
+    flush(&mut f, rows, 0);
+    step(&mut f.runtime, 7);
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 0, "the warning stays on");
+    assert_eq!(strip_count(&f, "INHIBITS"), 0);
+    // The planned one's record is on the chain, accepted, and its refusal follows it.
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    let accepted = texts
+        .iter()
+        .filter(|t| t.contains("result\taccepted"))
+        .count();
+    let refused = texts
+        .iter()
+        .filter(|t| t.contains("result\trefused"))
+        .count();
+    assert_eq!((accepted, refused), (3, 2), "{texts:#?}");
+}
+
+// Derivation: an end record that finds the outbox full is kept and tried again at the next frame, so
+// it is not a loss: nothing is counted for it, and the tally of the chain's gap marker is left
+// alone however many frames pass. Once there is room the record is queued.
+// REQ: OA-REG-116
+#[test]
+fn an_end_record_that_waits_for_room_adds_nothing_to_the_loss_tally() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, pair_request(0, 3));
+    flush(&mut f, 1, 0);
+    crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut f.runtime).unwrap();
+        let event = audit_filler();
+        for _ in 0..crate::entry_pending::MAX_OUTBOX {
+            let row = crate::entry_pending::Queued::from_event(&event, None, None).unwrap();
+            assert!(pending.queue_engine(row).is_some());
+        }
+    }
+    for second in 6..=12 {
+        step(&mut f.runtime, second);
+    }
+    let pending = crate::runtime::regional_pending_entries(&f.runtime).unwrap();
+    assert_eq!(pending.tally(), None, "waiting is not losing");
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 1);
+    flush(&mut f, crate::entry_pending::MAX_OUTBOX, 0);
+    step(&mut f.runtime, 13);
+    assert_eq!(queued(&f), (0, 1), "queued once there is room");
+    assert_eq!(f.runtime.surveillance.ended_controls().audit_unwritten(), 0);
+}
+
+// Derivation: a suppression is entered for the alert between two aircraft; while it waits for its
+// record the alert ends and a new one opens, so the record the command builds again names another
+// alert instance. The chain has the first record, which says "result accepted", and nothing took
+// effect; the rule is that every accepted record that did not take effect is followed by a refusal
+// record, so the chain does not leave the controller's entry standing as applied.
+// REQ: OA-REG-116, OA-CA-060
+#[test]
+fn a_command_whose_alert_changed_while_it_waited_is_refused_after_its_record() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, pair_request(0, 60));
+    // The alert ends and a new one opens while the record is written.
+    for second in 6..=140 {
+        step_moved(&mut f, second, &[1]);
+    }
+    let frame = (142..=150).fold(step_moved(&mut f, 141, &[]), |_, second| {
+        step_moved(&mut f, second, &[])
+    });
+    assert!(has_pair(&frame, 0), "the alert is open again");
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    // The table's own check refuses the old command against the new alert before the record
+    // is compared; either way the chain says accepted and a refusal follows.
+    assert!(text.starts_with("REFUSED"), "{text}");
+    assert_eq!(strip_count(&f, "SUPPRESSIONS"), 0);
+    let rows = queued(&f).1;
+    flush(&mut f, rows, 0);
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
+}
+
+// Derivation: the second pass builds the record again and takes effect only if it is the record
+// that was admitted. Here the admitted record is changed after the first pass (as a table that
+// changed under the command would change it, in a way the table's own checks accept): the command is
+// refused with the text of the changed table, nothing takes effect, and the refusal is queued
+// behind the accepted record, so the chain does not stand as applied.
+// REQ: OA-REG-116
+#[test]
+fn a_record_that_is_not_the_one_admitted_is_followed_by_its_refusal() {
+    let mut f = deferred();
+    let ticket = admit(&mut f, area_request(60));
+    {
+        let pending = crate::runtime::regional_pending_entries_mut(&mut f.runtime).unwrap();
+        let entry = pending
+            .rows
+            .iter_mut()
+            .find(|e| e.ticket == ticket)
+            .unwrap();
+        let crate::commands::Body::Held(held) = &mut entry.body else {
+            panic!("a held command");
+        };
+        let mut event = *held.plan.as_ref().unwrap().event();
+        event.time_ns += 1;
+        held.plan =
+            Some(crate::entry_pending::Queued::from_event(&event, Some(ticket), None).unwrap());
+    }
+    flush(&mut f, 1, 0);
+    let text = crate::runtime::regional_apply_entry_result(&mut f.runtime, ticket).unwrap();
+    assert_eq!(
+        text,
+        "REFUSED: THE TABLE CHANGED WHILE THE COMMAND WAS RECORDING; ENTER IT AGAIN"
+    );
+    step(&mut f.runtime, 6);
+    assert_eq!(strip_count(&f, "INHIBITS"), 0);
+    let rows = queued(&f).1;
+    assert_eq!(rows, 1, "its refusal is queued");
+    flush(&mut f, rows, 0);
+    let texts: Vec<String> = chain_records(&f).iter().map(details).collect();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
 }

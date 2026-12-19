@@ -32,7 +32,8 @@
 //! * An area's status is the controller's record of it, not a fact the system checks: nothing
 //!   here tells a pilot or another system that an area is active, and no safety net reads it.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
+use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use oa_airspace::core::model::{boundary_source, str_or_empty, stratum, time_code, Model};
 use oa_audit_core::{Action, Event};
@@ -727,12 +728,16 @@ fn refuse(reason: impl Into<String>) -> SuaRefusal {
 
 /// What the console says of a taken command.
 pub fn receipt_line(unit: u32, receipt: &SuaReceipt) -> String {
+    let audit = match receipt.audit_sequence {
+        AUDIT_QUEUED => "RECORDING".to_owned(),
+        AUDIT_NOT_RECORDED => "NOT RECORDED; REPORT TO TECHNICIAN".to_owned(),
+        sequence => format!("AUDIT {sequence}"),
+    };
     let mut line = format!(
-        "SUA UNIT {unit} {} {} (WAS {}) AUDIT {}",
+        "SUA UNIT {unit} {} {} (WAS {}) {audit}",
         id_text(&receipt.id),
         receipt.after.word(),
         receipt.before.word(),
-        receipt.audit_sequence
     );
     if receipt.volumes_left_out > 0 {
         let _ = write!(
@@ -811,6 +816,16 @@ pub(crate) fn record_expiry(
     audit: &mut AlertControlAudit,
     expiry: &SuaExpiry,
 ) -> Result<u64, String> {
+    record_expiry_with(audit, expiry, &mut Sink::direct())
+}
+
+/// [`record_expiry`] with the record going where `sink` says. An expiry has already happened, so a
+/// session that defers its records queues it like an end record and the sequence is not known.
+pub(crate) fn record_expiry_with(
+    audit: &mut AlertControlAudit,
+    expiry: &SuaExpiry,
+    sink: &mut Sink<'_>,
+) -> Result<u64, String> {
     let role = oa_audit_core::authorize_principal(
         &audit.registry,
         expiry.principal,
@@ -841,11 +856,13 @@ pub(crate) fn record_expiry(
         details_len,
     };
     oa_audit_core::validate_event(&event).map_err(|error| format!("SUA audit event: {error:?}"))?;
-    let (checkpoint, receipt) =
-        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-            .map_err(|error| format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN"))?;
-    audit.checkpoint = checkpoint;
-    Ok(receipt.sequence())
+    match sink.append(audit, event, Record::Command) {
+        Append::Recorded { sequence } => Ok(sequence),
+        Append::Queued => Ok(AUDIT_QUEUED),
+        // The expiry has happened and cannot be undone: the loss is counted, and told.
+        Append::Failed(_) if sink.never_refused() => Ok(AUDIT_NOT_RECORDED),
+        Append::Failed(error) => Err(format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN")),
+    }
 }
 
 /// Takes one command on the entry chain. `outcome` is the area's status now, or the reason the
@@ -860,6 +877,30 @@ pub(crate) fn run(
     audit: &mut AlertControlAudit,
     cmd: &SuaCommand,
 ) -> Result<SuaReceipt, SuaRefusal> {
+    match run_with(
+        outcome,
+        clock_ns,
+        audit,
+        cmd,
+        &mut crate::entry_held::Sink::direct(),
+    ) {
+        Ok(Pass::Done(receipt)) => Ok(receipt),
+        Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// [`run`] with the command's records going where `sink` says: on the chain now, queued with the
+/// command waiting (pass 1), compared with the record admitted (pass 2), or queued with the
+/// command taking effect at once (an area made ACTIVE draws at its own input whatever the disk
+/// does).
+pub(crate) fn run_with(
+    outcome: Result<SuaStatus, String>,
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    cmd: &SuaCommand,
+    sink: &mut Sink<'_>,
+) -> Result<Pass<SuaReceipt>, SuaRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -883,7 +924,7 @@ pub(crate) fn run(
         ));
     }
     let outcome = match outcome {
-        Ok(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+        Ok(_) if !sink.skips_clock() && clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         other => other,
@@ -895,34 +936,94 @@ pub(crate) fn run(
         outcome.as_ref().map_err(String::as_str).copied(),
     )
     .map_err(refuse)?;
-    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-        Ok((checkpoint, receipt)) => {
-            audit.checkpoint = checkpoint;
-            match outcome {
-                Ok(before) => Ok(SuaReceipt {
-                    audit_sequence: receipt.sequence(),
-                    id: cmd.request.id,
-                    before,
-                    after: cmd.request.status,
-                    volumes_probed: 0,
-                    volumes_left_out: 0,
-                    volumes_without_area: 0,
-                    overrides_source: false,
-                }),
-                Err(reason) => Err(SuaRefusal {
-                    reason,
-                    audited: true,
-                }),
-            }
+    let landing = match &outcome {
+        Ok(_) => sink.land(audit, event, |reason| {
+            audit_event(cmd, time_ns, role, Err(reason)).ok()
+        }),
+        Err(_) => match sink.append(audit, event, Record::Refusal) {
+            Append::Recorded { .. } | Append::Queued => Landing::Queued,
+            Append::Failed(error) => Landing::Failed(error),
+        },
+    };
+    let audit_sequence = match landing {
+        Landing::Recorded(sequence) => sequence,
+        Landing::Waiting => return Ok(Pass::Queued),
+        Landing::Queued => AUDIT_QUEUED,
+        Landing::Lost => AUDIT_NOT_RECORDED,
+        Landing::Refused { reason, audited } => return Err(SuaRefusal { reason, audited }),
+        Landing::Failed(error) => {
+            return Err(match outcome {
+                // The record is not on the chain, so the command does not take effect.
+                Ok(_) => refuse(format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN")),
+                Err(reason) => refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+                )),
+            });
         }
-        Err(error) => Err(match outcome {
-            // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN")),
-            Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
-            )),
+    };
+    match outcome {
+        Ok(before) => Ok(Pass::Done(SuaReceipt {
+            audit_sequence,
+            id: cmd.request.id,
+            before,
+            after: cmd.request.status,
+            volumes_probed: 0,
+            volumes_left_out: 0,
+            volumes_without_area: 0,
+            overrides_source: false,
+        })),
+        Err(reason) => Err(SuaRefusal {
+            reason,
+            audited: true,
         }),
     }
+}
+
+/// The refusal record of a held command that is refused before or after it took effect, from the
+/// command alone.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    cmd: &SuaCommand,
+    reason: &str,
+) -> Option<Event> {
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
+            .ok()?;
+    let time_ns = u64::try_from(cmd.time_ns).ok()?;
+    audit_event(cmd, time_ns, role, Err(reason)).ok()
+}
+
+/// What a command that waited for its record says when it took effect: the words after its label.
+pub fn done_text(receipt: &SuaReceipt) -> String {
+    let mut text = format!(
+        "ACCEPTED {} (WAS {}) AUDIT {}",
+        receipt.after.word(),
+        receipt.before.word(),
+        receipt.audit_sequence
+    );
+    if receipt.volumes_left_out > 0 {
+        let _ = write!(
+            text,
+            " NO OUTLINE {} PROBED {}",
+            receipt.volumes_left_out, receipt.volumes_probed
+        );
+    }
+    if receipt.volumes_without_area > 0 {
+        let _ = write!(text, " NO AREA {}", receipt.volumes_without_area);
+    }
+    if receipt.overrides_source {
+        text.push_str(" (OVERRIDES SOURCE)");
+    }
+    text
+}
+
+/// The key a command's area has among the held commands: nonzero, the same for the same name.
+pub(crate) fn subject_key(id: &SuaId) -> u64 {
+    // FNV-1a over the name's bytes; a zero hash (never seen) is kept off the whole-table key.
+    let hash = id.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash.max(1)
 }
 
 /// A console SUA action.

@@ -376,8 +376,95 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   extra whole step to carry the settle; the console settles with `FileLog::settle_due` and waits on the ring,
   and the wait after the step is 0.06 ms at p50. Other runs of the same measurement moved the idle figures by
   a few milliseconds and the spinners' p99 by tens, which is the machine's load and not the code's.
-- **Left.** Deferral is not on in live sessions: the families' own appends (alert control, holds, sectors, SUA,
-  sign-in, live view, track control) still record inline, and no live loop logs `DeferEntries`.
+- **What the console shows, and when.** An entry shown as "RECORDING, NOT YET ACCEPTED" is shown as accepted or
+  refused when the loop settles it (`SessionRunner::show_resolved`): the row is a redraw of the present state
+  with no frame stepped and no cutoff added, so the recording has no extra step in it. A display on the interface
+  learns of the final state at the next frame, because console entries are published with frames
+  (`presentation.rs`); changing that would be a change to the interface.
+- **Where the extra 6 ms of a step with an entry goes.** Measured in the same loop (`where_the_step_with_an_entry_spends_its_time`,
+  ignored, one run, idle): a NEXT is p50 29.3 ms with no entry, 34.6 ms with a deferred entry and 42.7 ms with
+  today's entry. The stages that differ are the controls redraw's digest (2.99 ms with no entry, 7.53 deferred,
+  7.34 today), its raster (0.40, 1.03, 1.09) and the apply of events (0.02, 0.06, 0.34). The ~5 ms is the redraw
+  an entry makes of the controls, which any entry causes; the deferral itself adds about nothing to the step.
+- **The families.** A family's own record is queued, not appended, in a session that defers
+  (`entry_held.rs`). The append says what it came to: `Recorded { sequence }`, `Queued` or `Failed`, so each site
+  states what it does when its row is queued. A command that hides or changes something is applied in two
+  passes that run the family's own code: pass 1, at its logged input, checks it on a trial copy and queues its
+  record; pass 2, at the logged input after the record is on the chain, runs the same code with the sequence the
+  chain gave and takes effect only if it builds the record that was admitted (otherwise the command is
+  refused). The rule for the chain: every record that says "result accepted" and whose command did not
+  take effect (the time ran out, the session restarted, a later command took effect first, the table
+  changed) is followed by a refusal record of that command; the accepted record stays as it was written. Two commands on one table are taken one at a time, because pass 1
+  works on a copy: the second is held as entered, unchecked, with no row, and is checked and queued inside the
+  input that applies or refuses the first, so a replay does the same; its time limit counts from its own
+  admission. A command that takes effect at once refuses every earlier command on its subject that is still held,
+  planned or not, inside its own logged input ("A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN"): one held
+  behind it was checked against a table it has since changed and could undo it (for alert control the subject
+  is the whole table, since a group or an area can cover a pair). A restart refuses the held commands that were
+  never checked first, so it queues no record for a command it only refuses. A record is at most 2,048 bytes
+  of details (the largest record of a family's command is an area inhibit of 32 vertices, about 1,030 bytes);
+  an end record that finds no room is kept and tried at the next frame and counts nothing lost.
+  A command that brings a warning back never waits and is never refused for the disk: the three end
+  records (a terrain aircraft inhibit, an emergency acknowledgment and a pair suppression that ended) and a
+  controller's removal of a suppression, inhibit or acknowledgment take effect at their own logged input and
+  their rows go to the outbox. A row lost at the flush is counted in the gap marker, and says so to the
+  controller ("... TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN") or, for an end record, on the strip
+  ("ALERT END NOT AUDITED", which keeps its meaning). Sizes (test build): a row 976 B, an entry 1,104 B, so the
+  table and the outbox are 332,800 B in all (256 rows, 64 entries, 256 end keys), under 1 MiB; the bounds
+  of 64 entries and 256 rows are unchanged, a held command takes an entry and no row until it is checked, and
+  the notices (at most 64) and the display list (at most 128) are bounded.
+- **Which commands wait and which do not.** The rule: anything that restores or adds a warning, or takes
+  authority away, takes effect at its own input and is never refused for the disk; anything that hides, or
+  gives authority, waits for its record; everything else waits too. By family:
+
+  | Family | At once (record queued behind it) | Waits for its record |
+  |---|---|---|
+  | Alert control | removal of a suppression, inhibit or acknowledgment; the three end records | a suppression, inhibit or acknowledgment |
+  | Holds | none | every hold, change and withdrawal |
+  | Sectors | none | every sector move |
+  | Special use areas | a status ACTIVE (it restores the restriction; it also refuses an INACTIVE held for the same area); an expiry (queued like an end record) | a status INACTIVE |
+  | Sign-in | a sign-out (it takes authority away; it refuses a sign-in held for the position) | a sign-in, a relief offer and acceptance (the outgoing controller stays responsible until it takes effect) |
+  | Live view | none | every range, centre and profile change |
+  | Track control | start, start at a point, withdraw, hold for release, void time, an auto-acquisition area on | drop, suspend, free, coast, tag, release, release time, an area off |
+
+  A drop ends the flight's association and takes its data off the target, so it hides and waits like a suspend
+  or a free; no other position gains or loses anything by its being early. A start that takes effect refuses a
+  held drop, suspend or free alike.
+
+  The subject a command takes effect on, for the refusal of what is held before it, is the whole table for alert
+  control, holds, sectors, live view and track control, the area for a special use area and the position for a
+  sign-in. A command that takes effect at once refuses what is held on its subject before it. One that is
+  refused cancels what the same position holds on its subject, and no other position's, in its own logged
+  input ("A LATER ENTRY CANCELLED IT; ENTER IT AGAIN IF STILL WANTED"): it is checked against a table the held
+  command has not changed yet, so a refused start would otherwise let a held suspend land after the controller
+  asked for the block back, and a refused sign-out would let a held sign-in leave signed in someone who had
+  signed out. A record that is longer than a row (the chain takes details up to 20,480 bytes, a sector move of 128
+  sectors is the largest) is held whole in a box allocated at the defer, at most 16 boxes, each long record in the
+  outbox counting twice for its plan; a command that does not fit is refused as it would be today, none is
+  refused that the family accepts today (a test per family builds its largest command). A sign-in receipt that
+  the console needs after the record is on the chain goes to it on a side channel of the table (`done`, not part
+  of the state, bounded by the display list) and is shown with the row. A sector move that waits shows no
+  summary lines of its own until it takes effect.
+- **The refusal record** (OA-REG-082, an entry refused at a limit) is a chain of its own in its own file, not a
+  logged input and not in the outbox. It goes to the disk on a thread of its own (`refusal_writer.rs`) with a
+  queue of 64; the console row is drawn at once. A record the queue cannot take is lost, counted, and said on
+  that refusal's row ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"). A record the disk refuses is counted on
+  the thread and the loop shows one console line for it, at the first and at each doubling of the count
+  ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN (n SO FAR)"), not one per record. The close waits for the writer for at
+  most the entry drain limit (30 s), counts what is then still not written as lost, and tells the technician
+  on the terminal and as `refusal_audit_lost` in the manifest. The file's check that it holds no record at the
+  start is made on that thread, so the step makes no call on the disk for it.
+- **The alert is on no disk's path.** `a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_with_any_disk_hung`
+  runs two aircraft into conflict and an area suppression to its end with nothing hung, then with the entry
+  chain, the input log and the evidence file each hung in turn and all three together: every frame is
+  published inside a step's slack and shows the same alerts, sounds and suppressions as with nothing hung, so
+  the start, the drawing, the sound and the end of a suppression are in the frame they are in anyway.
+- **No inline append.** `entry_inline_tests.rs` walks the module tree and lists every call of the inline append
+  that is not in a test, with why each is allowed (a session that does not defer, a deferred chain refusing it
+  at the file, the quarantine release, an expired take, the refusal record's own thread); a new caller fails it.
+- **Left.** Deferral is not on in live sessions: no live loop logs `DeferEntries`. The switch is a separate
+  commit. A close with the evidence file's write hung for good does not return (measured while building the
+  safety-alert test; a stall of a few seconds is waited out).
 
 ## 7. The engine goes silent
 

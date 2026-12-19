@@ -33,8 +33,13 @@ pub(crate) const INLINE_WHILE_DEFERRED: &str =
 /// to one of them is an error, so the one path cannot be bypassed.
 static DEFERRED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Paths that may be deferred at once, as many as the gap table holds.
+/// Paths that may be deferred at once, as many as the gap table holds. A session defers one chain
+/// and a process runs one session; a test run holds a session for each test that defers, none
+/// released, so a test build keeps room for them all.
+#[cfg(not(test))]
 const MAX_DEFERRED: usize = 64;
+#[cfg(test)]
+const MAX_DEFERRED: usize = 4096;
 
 /// From now on the chain at `path` takes records only through [`append_queued`]. `false` when the
 /// path has no key or the table is full.
@@ -926,17 +931,25 @@ pub fn append_entry(
     audit: &mut AlertControlAudit,
     record: &EntryRecord<'_>,
 ) -> Result<u64, String> {
-    oa_audit_core::authorize_principal(
-        &audit.registry,
-        u64::from(record.actor_unit),
-        Action::ControllerEntry,
-    )
-    .map_err(|error| format!("entry principal refused: {error:?}"))?;
-    let event = event_for(record)?;
+    let event = event_of(&audit.registry, record)?;
     let (checkpoint, receipt) = append_receipt(&audit.audit_log, audit.checkpoint, event)
         .map_err(|error| format!("entry audit append: {error:?}"))?;
     audit.checkpoint = checkpoint;
     Ok(receipt.sequence())
+}
+
+/// The audit event of `record`, made by a principal the registry names; no chain is touched.
+pub(crate) fn event_of(
+    registry: &oa_audit_core::PrincipalRegistry,
+    record: &EntryRecord<'_>,
+) -> Result<Event, String> {
+    oa_audit_core::authorize_principal(
+        registry,
+        u64::from(record.actor_unit),
+        Action::ControllerEntry,
+    )
+    .map_err(|error| format!("entry principal refused: {error:?}"))?;
+    event_for(record)
 }
 
 #[cfg(test)]

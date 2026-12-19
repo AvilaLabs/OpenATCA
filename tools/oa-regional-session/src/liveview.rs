@@ -19,7 +19,8 @@
 //! * The next frame is drawn whole at the new view. The lists (alerts, coast, status) keep their
 //!   screen places, and an alert stays in them whether or not its aircraft is still on the map.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_QUEUED};
+use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use crate::sectors::{name_text, parse_name};
 use oa_audit_core::{Action, Event};
@@ -190,7 +191,12 @@ fn parse_scaled(text: &str, places: u32) -> Option<i64> {
 
 /// What the console says of a taken command.
 pub fn receipt_line(unit: u32, kind: &str, receipt: &ViewReceipt) -> String {
-    let mut line = format!("{kind} UNIT {unit}");
+    format!("{kind} UNIT {unit}{}", receipt_tail(receipt))
+}
+
+/// The words of [`receipt_line`] after the label: what the view became, and the audit number.
+fn receipt_tail(receipt: &ViewReceipt) -> String {
+    let mut line = String::new();
     if let Some(nm) = receipt.resolved.range_nm {
         let _ = write!(line, " {nm} NM");
     }
@@ -293,6 +299,28 @@ pub(crate) fn run(
     audit: &mut AlertControlAudit,
     cmd: &ViewCommand,
 ) -> Result<ViewReceipt, ViewRefusal> {
+    match run_with(
+        outcome,
+        clock_ns,
+        audit,
+        cmd,
+        &mut crate::entry_held::Sink::direct(),
+    ) {
+        Ok(Pass::Done(receipt)) => Ok(receipt),
+        Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// [`run`] with the command's records going where `sink` says: on the chain now, queued with the
+/// command waiting (pass 1), or compared with the record admitted (pass 2).
+pub(crate) fn run_with(
+    outcome: Result<Resolved, String>,
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    cmd: &ViewCommand,
+    sink: &mut Sink<'_>,
+) -> Result<Pass<ViewReceipt>, ViewRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -316,37 +344,70 @@ pub(crate) fn run(
         ));
     }
     let outcome = match outcome {
-        Ok(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+        Ok(_) if !sink.skips_clock() && clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         other => other,
     };
     let event = audit_event(cmd, time_ns, role, outcome.as_ref().map_err(String::as_str))
         .map_err(refuse)?;
-    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-        Ok((checkpoint, receipt)) => {
-            audit.checkpoint = checkpoint;
-            match outcome {
-                Ok(resolved) => Ok(ViewReceipt {
-                    audit_sequence: receipt.sequence(),
-                    resolved,
-                }),
-                Err(reason) => Err(ViewRefusal {
-                    reason,
-                    audited: true,
-                }),
-            }
+    let landing = match &outcome {
+        Ok(_) => sink.land(audit, event, |reason| {
+            audit_event(cmd, time_ns, role, Err(reason)).ok()
+        }),
+        Err(_) => match sink.append(audit, event, Record::Refusal) {
+            Append::Recorded { .. } | Append::Queued => Landing::Queued,
+            Append::Failed(error) => Landing::Failed(error),
+        },
+    };
+    let audit_sequence = match landing {
+        Landing::Recorded(sequence) => sequence,
+        Landing::Waiting => return Ok(Pass::Queued),
+        // Only a refusal is queued or lost here: a view change waits for its record.
+        Landing::Queued | Landing::Lost => AUDIT_QUEUED,
+        Landing::Refused { reason, audited } => return Err(ViewRefusal { reason, audited }),
+        Landing::Failed(error) => {
+            return Err(match outcome {
+                // The record is not on the chain, so the command does not take effect.
+                Ok(_) => refuse(format!(
+                    "view audit append: {error:?}; REPORT TO TECHNICIAN"
+                )),
+                Err(reason) => refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+                )),
+            });
         }
-        Err(error) => Err(match outcome {
-            // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!(
-                "view audit append: {error:?}; REPORT TO TECHNICIAN"
-            )),
-            Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
-            )),
+    };
+    match outcome {
+        Ok(resolved) => Ok(Pass::Done(ViewReceipt {
+            audit_sequence,
+            resolved,
+        })),
+        Err(reason) => Err(ViewRefusal {
+            reason,
+            audited: true,
         }),
     }
+}
+
+/// The refusal record of a held command that is refused before or after it took effect, from the
+/// command alone.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    cmd: &ViewCommand,
+    reason: &str,
+) -> Option<Event> {
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
+            .ok()?;
+    let time_ns = u64::try_from(cmd.time_ns).ok()?;
+    audit_event(cmd, time_ns, role, Err(reason)).ok()
+}
+
+/// What a command that waited for its record says when it took effect: the words after its label
+/// (`kind UNIT n`), as the row of the same command taken at its step reads.
+pub fn done_text(receipt: &ViewReceipt) -> String {
+    receipt_tail(receipt).trim_start().to_owned()
 }
 
 /// A console view action.

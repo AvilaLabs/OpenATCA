@@ -163,6 +163,51 @@ fn sync_times(n: usize) -> Vec<f64> {
     times
 }
 
+/// The median, over `n` NEXT steps on one runner, of the time each stage of the step took
+/// (milliseconds) and of the whole NEXT, with an entry in each when `entry`.
+fn stage_medians(
+    name: &str,
+    defer: bool,
+    entry: bool,
+    n: usize,
+) -> ([f64; crate::stage_clock::STAGE_COUNT], f64) {
+    let log = std::env::temp_dir().join(format!("oa-loop-{name}-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with(name, &log, 8 + 2 * n as u64, defer);
+    crate::stage_clock::set_enabled(true);
+    let mut per_stage = vec![Vec::new(); crate::stage_clock::STAGE_COUNT];
+    let mut totals = Vec::new();
+    for i in 0..n {
+        if entry {
+            run_line(&mut runner, "SELECT ABC101");
+            run_line(&mut runner, entry_line(i));
+        }
+        crate::stage_clock::begin_step();
+        let began = Instant::now();
+        run_line(&mut runner, "NEXT");
+        totals.push(began.elapsed().as_secs_f64() * 1e3);
+        for (at, ns) in crate::stage_clock::take().iter().enumerate() {
+            per_stage[at].push(*ns as f64 / 1e6);
+        }
+        while !nothing_waits(&runner) {
+            runner.wait_pass().unwrap();
+        }
+    }
+    crate::stage_clock::set_enabled(false);
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
+        v[v.len() / 2]
+    };
+    let mut out = [0.0; crate::stage_clock::STAGE_COUNT];
+    for (slot, v) in out.iter_mut().zip(per_stage.iter_mut()) {
+        *slot = median(v);
+    }
+    (out, median(&mut totals))
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let at = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len());
     sorted[at - 1]
@@ -247,6 +292,111 @@ fn a_loop_whose_wake_is_never_rung_still_accepts_every_entry() {
     let _ = fs::remove_dir_all(output);
 }
 
+/// The console rows the journal holds, oldest first.
+fn console_rows(runner: &SessionRunner) -> Vec<String> {
+    String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
+        .lines()
+        .filter(|row| row.starts_with("CONSOLE\t"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The scope's pixels as the console would present them now.
+fn pixels_now(runner: &SessionRunner) -> Vec<u8> {
+    crate::runtime::regional_pixels(&runner.runtime)
+        .unwrap()
+        .to_vec()
+}
+
+/// The console entries the last frame published to the interface: state and text.
+fn published_states(runner: &SessionRunner) -> Vec<(u8, String)> {
+    runner
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|e| e.channel == oa_display_interface::ENTRY_CHANNEL_CONSOLE)
+        .map(|e| (e.state, e.text.as_str().to_owned()))
+        .collect()
+}
+
+/// Runs the loop's passes until nothing waits and every entry's row is shown, with no key and no
+/// step of the recording.
+fn settle_by_the_loop(runner: &mut SessionRunner) {
+    let steps = runner.next_batch;
+    let began = Instant::now();
+    while !nothing_waits(runner) || !runner.waiting_entries.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(10), "an entry waited");
+        runner.wait_pass().unwrap();
+    }
+    assert_eq!(
+        runner.next_batch, steps,
+        "no step of the recording was made"
+    );
+}
+
+// The controller presses nothing after the entry: the loop's own passes settle it and the console
+// row, which the scope presents, changes from "recording" to the row the entry came to, with no
+// step of the recording. An accepted entry reads as accepted and one refused at its time (its
+// record did not land in it) as refused. A display on the interface is told at the next frame
+// (the entries of the console are published with a frame), which the last step of this test makes.
+// REQ: OA-REG-116
+#[test]
+fn an_entry_settled_by_the_loop_alone_is_shown_as_accepted_or_refused_without_a_key() {
+    let log = std::env::temp_dir().join(format!("oa-loop-shown-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("shown", &log, 20, true);
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "PO_REQUEST 2");
+    run_line(&mut runner, "NEXT");
+    let recording = pixels_now(&runner);
+    settle_by_the_loop(&mut runner);
+    let rows = console_rows(&runner);
+    let last = rows.last().unwrap();
+    assert!(
+        last.contains("PO -> SECTOR2 ACCEPTED") && !last.contains("RECORDING"),
+        "{last}"
+    );
+    assert_ne!(
+        pixels_now(&runner),
+        recording,
+        "the scope shows the new row"
+    );
+    // Refused: the entry's time is up before its record lands.
+    runner
+        .log
+        .as_mut()
+        .unwrap()
+        .set_entry_limit_for_test(Duration::ZERO);
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "PO_CANCEL 2");
+    run_line(&mut runner, "NEXT");
+    // That frame published the accepted one.
+    assert!(
+        published_states(&runner).iter().any(|(state, text)| *state
+            == oa_display_interface::ENTRY_ACCEPTED
+            && text.contains("PO -> SECTOR2 ACCEPTED")),
+        "{:?}",
+        published_states(&runner)
+    );
+    settle_by_the_loop(&mut runner);
+    let rows = console_rows(&runner);
+    let last = rows.last().unwrap();
+    assert!(
+        last.contains("REFUSED") && !last.contains("RECORDING"),
+        "{last}"
+    );
+    // The next frame publishes the refused one to a display on the interface.
+    run_line(&mut runner, "NEXT");
+    assert!(published_states(&runner)
+        .iter()
+        .any(|(state, _)| *state == oa_display_interface::ENTRY_REFUSED));
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
 /// Run by hand: `cargo test --release -p oa-regional-session --lib -- --ignored --nocapture
 /// operator_loop_entry_times`. Prints, in the operated session's loop, the time from the NEXT that
 /// carries an entry to the entry shown as accepted, with the deferral off (today) and on, idle
@@ -296,4 +446,219 @@ fn operator_loop_entry_times() {
             let _ = thread.join();
         }
     }
+}
+
+/// Run by hand: `cargo test -p oa-regional-session --lib -- --ignored --nocapture
+/// where_the_step_with_an_entry_spends_its_time`. Prints, at idle, the stages of a NEXT that
+/// carries an entry (the deferral on) against one that carries none: where the extra goes.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn where_the_step_with_an_entry_spends_its_time() {
+    let (none, none_total) = stage_medians("w-none", false, false, 40);
+    let (deferred, deferred_total) = stage_medians("w-defer", true, true, 40);
+    let (today, today_total) = stage_medians("w-today", false, true, 40);
+    eprintln!(
+        "NEXT total p50: no entry {none_total:.2} ms, deferred entry {deferred_total:.2} ms, today's entry {today_total:.2} ms"
+    );
+    for (at, name) in crate::stage_clock::STAGE_NAMES.iter().enumerate() {
+        let (a, b, c) = (none[at], deferred[at], today[at]);
+        if (b - a).abs() > 0.2 || (c - a).abs() > 0.2 {
+            eprintln!("  {name:>28}: none {a:.2}  deferred {b:.2}  today {c:.2}");
+        }
+    }
+}
+
+// ---- sign-in at the console with the entries deferred ----
+
+/// A runner on a real log with the writer thread, the controllers ALPHA, BRAVO and CHARLIE, the
+/// two units as positions of their own sectors, and the preferences file at `prefs`; two frames
+/// stepped and the entries deferred.
+fn signin_runner(name: &str, prefs: &Path) -> (SessionRunner, PathBuf, PathBuf) {
+    let log = std::env::temp_dir().join(format!("oa-loop-{name}-{}.oalog", std::process::id()));
+    let output = std::env::temp_dir().join(format!("oa-loop-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let registry = std::env::temp_dir().join(format!("oa-loop-{name}-reg-{}", std::process::id()));
+    fs::write(
+        &registry,
+        "controller ALPHA\ncontroller BRAVO\ncontroller CHARLIE\n",
+    )
+    .unwrap();
+    let setup = load_signin(&ConsoleFiles {
+        controllers: Some(&registry),
+        preferences: Some(prefs),
+        ..ConsoleFiles::default()
+    })
+    .unwrap()
+    .unwrap();
+    let sectors = crate::sectors::parse_config(
+        b"sector SECTOR1\nsector SECTOR2\nposition SECTOR1\nposition SECTOR2\n\
+          assign SECTOR1 SECTOR1\nassign SECTOR2 SECTOR2\n",
+    )
+    .unwrap();
+    let batches = parse_recording(long_recording(40).as_bytes()).unwrap();
+    let (mut runner, _, _) = init_runner_with_holds(
+        &output,
+        &crate::cli::ModelSource::Synthetic,
+        batches,
+        Some(&log),
+        None,
+        Loaded {
+            signin: Some(&setup),
+            sectors: Some(&sectors),
+            ..Loaded::default()
+        },
+    )
+    .unwrap();
+    let _ = fs::remove_file(&registry);
+    for line in ["NEXT", "NEXT"] {
+        run_line(&mut runner, line);
+    }
+    runner.input(&LogInput::DeferEntries).unwrap();
+    (runner, output, log)
+}
+
+/// Runs the loop's pass until no entry and no row waits for its record.
+fn settled(runner: &mut SessionRunner) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while (!nothing_waits(runner) || !runner.waiting_controls.is_empty()) && Instant::now() < until
+    {
+        runner.wait_pass().unwrap();
+    }
+    assert!(nothing_waits(runner) && runner.waiting_controls.is_empty());
+}
+
+/// The rows of the console's journal that start with `kind`.
+fn journal_rows(runner: &SessionRunner, kind: &str) -> Vec<String> {
+    String::from_utf8_lossy(operator_journal_bytes(&runner.journal))
+        .lines()
+        .filter(|line| line.starts_with(&format!("{kind}\t")))
+        .map(|line| line.split('\t').nth(4).unwrap_or("").to_owned())
+        .collect()
+}
+
+/// Which file the path names now: the inode, which changes at each rewrite (the file is written
+/// beside and renamed over).
+fn inode_of(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    let (file, _) = oa_sealed::open_regular(path).unwrap();
+    file.metadata().unwrap().ino()
+}
+
+// Derivation: with the entries deferred a sign-in, a relief offer and its acceptance each wait for
+// their record and show as waiting; none changes the position or the preferences file until it
+// takes effect. ALPHA at unit 1 is relieved by BRAVO: the offer carries a briefing and takes
+// effect (the file is not touched), the acceptance waits (ALPHA is still responsible, the file as
+// it was) and when it takes effect the row says so and ALPHA's preferences are saved, once. A
+// sign-out of BRAVO then takes effect at once and saves BRAVO's.
+// REQ: OA-REG-116, OA-FLT-066
+#[test]
+fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_the_accept() {
+    let prefs = std::env::temp_dir().join(format!("oa-loop-relief-prefs-{}", std::process::id()));
+    let _ = fs::remove_file(&prefs);
+    fs::write(&prefs, "controller ALPHA\nbrightness 80\n").unwrap();
+    let before = oa_sealed::read_to_string(&prefs).unwrap();
+    let (mut runner, output, log) = signin_runner("console-relief", &prefs);
+    run_line(&mut runner, "SIGNIN 1 ALPHA");
+    assert_eq!(
+        journal_rows(&runner, "SIGNIN").len(),
+        0,
+        "shown as waiting, not yet taken"
+    );
+    settled(&mut runner);
+    assert!(journal_rows(&runner, "SIGNIN")[0].starts_with("SIGNIN UNIT 1"));
+    assert_eq!(
+        crate::runtime::regional_signin_holder(&runner.runtime, 1)
+            .map(|n| crate::sectors::name_text(&n))
+            .as_deref(),
+        Some("ALPHA")
+    );
+    run_line(&mut runner, "RELIEF 1 BRAVO");
+    settled(&mut runner);
+    let rows = journal_rows(&runner, "SIGNIN");
+    assert!(rows.iter().any(|r| r.contains("OFFERED")), "{rows:#?}");
+    assert_eq!(
+        oa_sealed::read_to_string(&prefs).unwrap(),
+        before,
+        "an offer saves nothing"
+    );
+    let inode = inode_of(&prefs);
+    run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
+    assert_eq!(
+        oa_sealed::read_to_string(&prefs).unwrap(),
+        before,
+        "the accept has not taken effect, so nothing is saved"
+    );
+    assert_eq!(inode_of(&prefs), inode);
+    settled(&mut runner);
+    let rows = journal_rows(&runner, "SIGNIN");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("ACCEPT RELIEF UNIT 1 ALPHA TO BRAVO")),
+        "{rows:#?}"
+    );
+    let saved = oa_sealed::read_to_string(&prefs).unwrap();
+    assert!(
+        saved.contains("controller ALPHA\nbrightness 80\nrange "),
+        "{saved}"
+    );
+    let written = inode_of(&prefs);
+    assert_ne!(written, inode, "saved after the accept took effect");
+    // More passes of the loop write nothing again.
+    for _ in 0..3 {
+        runner.wait_pass().unwrap();
+    }
+    assert_eq!(inode_of(&prefs), written, "saved once");
+    run_line(&mut runner, "SIGNOUT 1");
+    assert!(oa_sealed::read_to_string(&prefs)
+        .unwrap()
+        .contains("controller BRAVO\n"));
+    settled(&mut runner);
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&prefs);
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: a relief acceptance that waits and a sign-out of the same position entered before
+// it takes effect: the sign-out takes effect at once and saves ALPHA's preferences; the
+// acceptance is refused in the sign-out's own input, so when its row is settled it says
+// REFUSED and saves nothing: the file was written once, by the sign-out.
+// REQ: OA-REG-116, OA-FLT-066
+#[test]
+fn a_refused_console_relief_saves_nothing() {
+    let prefs = std::env::temp_dir().join(format!("oa-loop-refused-prefs-{}", std::process::id()));
+    let _ = fs::remove_file(&prefs);
+    fs::write(&prefs, "controller ALPHA\nbrightness 80\n").unwrap();
+    let (mut runner, output, log) = signin_runner("console-refused", &prefs);
+    run_line(&mut runner, "SIGNIN 1 ALPHA");
+    settled(&mut runner);
+    run_line(&mut runner, "RELIEF 1 BRAVO");
+    settled(&mut runner);
+    run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
+    run_line(&mut runner, "SIGNOUT 1");
+    let after_signout = inode_of(&prefs);
+    settled(&mut runner);
+    let rows = journal_rows(&runner, "SIGNIN");
+    assert!(
+        rows.iter().any(|r| r.starts_with("ACCEPT RELIEF REFUSED")),
+        "{rows:#?}"
+    );
+    assert_eq!(
+        inode_of(&prefs),
+        after_signout,
+        "the refused acceptance saved nothing"
+    );
+    assert_eq!(
+        crate::runtime::regional_signin_holder(&runner.runtime, 1),
+        None,
+        "nobody holds the position"
+    );
+    runner.finish_log().unwrap();
+    let _ = fs::remove_file(&prefs);
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+    let _ = fs::remove_dir_all(output);
 }

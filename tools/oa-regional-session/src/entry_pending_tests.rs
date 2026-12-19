@@ -107,6 +107,40 @@ fn every_part_of_the_table_that_decides_what_later_inputs_do_is_in_its_digest() 
     let full = state_of(&lost);
     lost.queue_engine(row(9));
     assert_ne!(state_of(&lost), full, "a loss tally");
+    let mut other_role = base.clone();
+    let mut event = *row(1).event();
+    event.role = Role::Configure;
+    event.action = Action::AlertAcknowledge;
+    other_role
+        .queue_entry(Queued::from_event(&event, None, None).unwrap())
+        .unwrap();
+    assert_ne!(
+        state_of(&other_role),
+        state_of(&row_queued),
+        "the role and action a record is under"
+    );
+    let mut notice = row_queued.clone();
+    notice.queue_fact(row(3), Some(("TAKEN EFFECT, NOT RECORDED", false)));
+    let mut notice_other = row_queued.clone();
+    notice_other.queue_fact(row(3), Some(("TAKEN EFFECT, NOT RECORDED.", false)));
+    assert_ne!(
+        state_of(&notice),
+        state_of(&notice_other),
+        "a notice's text"
+    );
+    let mut no_notice = row_queued.clone();
+    no_notice.queue_fact(row(3), None);
+    assert_ne!(state_of(&notice), state_of(&no_notice), "a notice");
+    let mut ends = base.clone();
+    ends.note_end_lost();
+    assert_ne!(state_of(&ends), first, "an end record lost at a flush");
+    let mut shown = row_queued.clone();
+    shown.note_display(1, "REFUSED".into());
+    assert_eq!(
+        state_of(&shown),
+        state_of(&row_queued),
+        "what is waiting to be shown is not state"
+    );
     let mut told = row_queued.clone();
     told.note_receipts(vec![None]);
     assert_eq!(
@@ -149,4 +183,68 @@ fn a_refusal_with_a_disk_cause_says_report_to_technician_and_one_the_controller_
     for own in [EARLIER_RECORDING, TOO_MANY_RECORDING, RESTARTED] {
         assert!(!own.contains("TECHNICIAN"), "{own}");
     }
+}
+
+// Derivation: the first record queued for a command that is not a controller's entry keeps its
+// role and its action, so the chain records it under the role the principal holds and the
+// action of the family; a row cannot be made under another role by accident.
+// REQ: OA-REG-116
+#[test]
+fn a_row_keeps_the_role_and_action_it_was_made_under() {
+    let mut event = *row(1).event();
+    event.role = Role::Configure;
+    event.action = Action::AlertAcknowledge;
+    let queued = Queued::from_event(&event, None, None).unwrap();
+    assert_eq!(*queued.event(), event);
+    assert_ne!(*row(1).event(), event);
+}
+
+fn long_event(len: usize) -> oa_audit_core::Event {
+    let text = vec![b'x'; len];
+    let (details, details_len) = oa_audit_core::details(&text).unwrap();
+    let (target, target_len) = oa_audit_core::target(b"T").unwrap();
+    oa_audit_core::Event {
+        principal: 1,
+        role: oa_audit_core::Role::Operate,
+        action: oa_audit_core::Action::ControllerEntry,
+        target,
+        target_len,
+        time_ns: 5,
+        details,
+        details_len,
+    }
+}
+
+// Derivation: a record longer than a row's own storage (a sector move naming all 128 sectors is
+// about 5,500 bytes, the chain takes 20,480) is held whole in a box and comes back as the event it
+// was made from, byte for byte, with the digest of the table reading it as it reads any row. At
+// most MAX_LONG_BOXES / 2 such records wait at once (each in the outbox and in its command's plan);
+// one more is refused as an outbox with no room is, and rows in their own storage are never
+// refused for it.
+// REQ: OA-REG-116
+#[test]
+fn a_record_longer_than_a_row_is_held_whole_and_the_boxes_for_them_are_bounded() {
+    use crate::entry_pending::{MAX_LONG_BOXES, ROW_DETAILS_MAX};
+    let event = long_event(oa_audit_core::DETAILS_CAPACITY);
+    let row = Queued::from_event(&event, None, None).unwrap();
+    assert_eq!(*row.event(), event, "whole, to the chain's own limit");
+    let inline = Queued::from_event(&long_event(ROW_DETAILS_MAX), None, None).unwrap();
+    assert_eq!(*inline.event(), long_event(ROW_DETAILS_MAX));
+    let mut pending = PendingEntries::new();
+    for _ in 0..MAX_LONG_BOXES / 2 {
+        assert!(pending.queue_entry(row.clone()).is_ok());
+    }
+    assert_eq!(
+        pending.queue_entry(row.clone()),
+        Err(OUTBOX_FULL.to_owned())
+    );
+    assert!(
+        pending.queue_entry(inline).is_ok(),
+        "a row of its own size is never refused for it"
+    );
+    assert!(
+        pending.queue_engine(row).is_none(),
+        "counted lost, as with a full outbox"
+    );
+    assert_eq!(pending.tally().map(|t| t.lost), Some(1));
 }

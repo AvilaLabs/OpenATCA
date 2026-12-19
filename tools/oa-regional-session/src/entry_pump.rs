@@ -36,11 +36,16 @@ pub(crate) const WRITER_GIVEN_UP: &str =
 pub(crate) const RESTARTED: &str = "the session restarted before the entry was recorded";
 
 /// How long the fresh writer waits before it is handed rows it left because the chain was busy.
-const CHAIN_RETRY: Duration = Duration::from_millis(200);
+pub(crate) const CHAIN_RETRY: Duration = Duration::from_millis(200);
 
 /// The shortest wait for the entries: a deadline already past when no input is due is looked at
 /// again after this, so a loop never spins on it.
 const MIN_ENTRY_WAIT: Duration = Duration::from_millis(1);
+
+/// Results kept for the loop to show: twice the entries that can wait, since one pass of the loop
+/// may find every waiting entry resolved and the same pass admit as many again. A loop that takes
+/// them each pass never reaches it; a session no loop serves drops the oldest.
+const MAX_RESOLUTIONS: usize = MAX_PENDING_ENTRIES * 2;
 
 /// Rows one flush takes: the width of its lost mask.
 const FLUSH_MAX: usize = 64;
@@ -85,6 +90,13 @@ pub(super) struct EntryPump {
     call_limit: Duration,
     /// Whether an entry was applied or refused since the last [`SessionLog::take_resolved`].
     resolved: bool,
+    /// What each entry applied or refused since the last [`SessionLog::take_resolutions`] came to,
+    /// oldest first: its ticket and the text of its result. Display only: nothing reads it for a
+    /// decision, and it is bounded by [`MAX_RESOLUTIONS`] (the oldest is dropped past it).
+    resolutions: Vec<(u64, String)>,
+    /// The receipts of the sign-ins that took effect after waiting, with the ticket each had, for
+    /// the console that saves the outgoing controller's preferences. Bounded as `resolutions`.
+    done: Vec<(u64, Box<crate::signin::SignInReceipt>)>,
     /// Set when the rows were taken from the input log's writer: the item it holds does nothing more.
     primary_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// The fresh writer thread, once the input log's cannot take the rows.
@@ -130,6 +142,8 @@ impl EntryPump {
                 u64::try_from(ENTRY_RECORD_LIMIT_NS).unwrap_or(u64::MAX),
             ),
             resolved: false,
+            resolutions: Vec::with_capacity(MAX_RESOLUTIONS),
+            done: Vec::with_capacity(MAX_RESOLUTIONS),
             primary_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fresh: None,
             retired: Vec::with_capacity(crate::entry_chain_writer::MAX_HUNG_THREADS),
@@ -178,12 +192,27 @@ impl Progress {
         }
     }
 
-    /// Whether the row has a result.
+    /// Whether the row has a result. A row before `base` had one, which a flush has taken: a job
+    /// handed over before that flush may still hold the row, and writing it then would put it on
+    /// the chain a second time and leave every row after it refused.
     fn is_set(&self, abs: u64) -> bool {
-        abs.checked_sub(self.base)
-            .and_then(|at| usize::try_from(at).ok())
+        let Some(at) = abs.checked_sub(self.base) else {
+            return true;
+        };
+        usize::try_from(at)
+            .ok()
             .and_then(|at| self.results.get(at))
             .is_some_and(Option::is_some)
+    }
+
+    /// Forgets the results of the rows before `flushed`, which a flush has taken.
+    fn forget_before(&mut self, flushed: u64) {
+        let drop = flushed.saturating_sub(self.base);
+        let drop = usize::try_from(drop)
+            .unwrap_or(usize::MAX)
+            .min(self.results.len());
+        self.results.drain(..drop);
+        self.base = flushed;
     }
 
     /// The absolute number of the first row with no result.
@@ -318,12 +347,22 @@ impl<W: Write> SessionLog<W> {
     /// record is that row (by its sequence and its hash chain, not its content alone), and as
     /// lost when it is not, so a record that landed is "recorded, not applied".
     fn inherit(&mut self, runtime: &mut RegionalRuntime, next: u64) {
+        // A held command that was never checked is refused first: refusing the one ahead of it
+        // would check it and queue a record for it, which a restart only refuses.
         let tickets: Vec<u64> = crate::runtime::regional_pending_entries(runtime)
             .map(|pending| {
-                pending
-                    .rows
-                    .iter()
-                    .filter(|row| row.state == EntryState::Admitted)
+                let admitted = || {
+                    pending
+                        .rows
+                        .iter()
+                        .filter(|row| row.state == EntryState::Admitted)
+                };
+                let unchecked = |row: &&crate::entry_pending::PendingEntry| {
+                    matches!(&row.body, crate::entry_pending::Body::Held(held) if held.plan.is_none())
+                };
+                admitted()
+                    .filter(unchecked)
+                    .chain(admitted().filter(|row| !unchecked(row)))
                     .map(|row| row.ticket)
                     .collect()
             })
@@ -415,13 +454,56 @@ impl<W: Write> SessionLog<W> {
         } else {
             self.apply_live_sequential(runtime, input)
         };
+        let resolution = match (input, &applied.evidence) {
+            (
+                LogInput::EntryApply { ticket } | LogInput::EntryRefuse { ticket, .. },
+                Evidence::Done(text),
+            ) => text
+                .strip_prefix(&format!("entry {ticket} "))
+                .map(|result| (*ticket, result.to_owned())),
+            _ => None,
+        };
         self.notice_applied.push(applied.evidence);
-        if let Some(pump) = self.pump.as_mut() {
-            pump.resolved |= matches!(
-                input,
-                LogInput::EntryApply { .. } | LogInput::EntryRefuse { .. }
-            );
+        if let (Some(resolution), Some(pump)) = (resolution, self.pump.as_mut()) {
+            if pump.resolutions.len() >= MAX_RESOLUTIONS {
+                pump.resolutions.remove(0);
+            }
+            pump.resolutions.push(resolution);
         }
+        // What the input resolved without saying so in its evidence: a record lost at a flush, a
+        // held command refused by its check, a command taken whose record was lost.
+        let any = self.collect_resolved(runtime);
+        if let Some(pump) = self.pump.as_mut() {
+            pump.resolved |= any
+                || matches!(
+                    input,
+                    LogInput::EntryApply { .. } | LogInput::EntryRefuse { .. }
+                );
+        }
+    }
+
+    /// Takes what the input just applied resolved without saying so in its evidence (a held
+    /// command refused because a command took effect after it, a record lost, a sign-in's receipt)
+    /// into the pump's lists for the loop that shows the controller. Says whether there was any.
+    fn collect_resolved(&mut self, runtime: &mut RegionalRuntime) -> bool {
+        let extra = crate::runtime::regional_take_display(runtime);
+        let done = crate::runtime::regional_take_done(runtime);
+        let any = !extra.is_empty() || !done.is_empty();
+        if let Some(pump) = self.pump.as_mut() {
+            for resolution in extra {
+                if pump.resolutions.len() >= MAX_RESOLUTIONS {
+                    pump.resolutions.remove(0);
+                }
+                pump.resolutions.push(resolution);
+            }
+            for receipt in done {
+                if pump.done.len() >= MAX_RESOLUTIONS {
+                    pump.done.remove(0);
+                }
+                pump.done.push(receipt);
+            }
+        }
+        any
     }
 
     /// Hands the rows the last input queued to the writer, as one item behind the input's own
@@ -431,6 +513,9 @@ impl<W: Write> SessionLog<W> {
     /// leaves the entries to be refused. The step makes no call on a file and no wait.
     pub(super) fn pump_entries(&mut self, runtime: &mut RegionalRuntime) {
         self.ensure_pump(runtime);
+        // What the input just applied resolved without a settling input: a held command refused
+        // because a command took effect after it.
+        self.collect_resolved(runtime);
         let log_hung = self.writer.as_ref().is_some_and(SyncWriter::hung)
             || self
                 .drained
@@ -633,6 +718,25 @@ impl<W: Write> SessionLog<W> {
             return;
         };
         pump.drain_flushed(pending, cutoff, records);
+    }
+
+    /// What each entry applied or refused since this was last called came to: its ticket and the
+    /// text of its result (accepted, refused with the reason), oldest first. For the loop that
+    /// shows the controller the row the entry's own record was waited for.
+    pub fn take_resolutions(&mut self) -> Vec<(u64, String)> {
+        self.pump
+            .as_mut()
+            .map(|pump| std::mem::take(&mut pump.resolutions))
+            .unwrap_or_default()
+    }
+
+    /// The receipts of the sign-ins that took effect after waiting since this was last called,
+    /// by ticket, oldest first.
+    pub fn take_done(&mut self) -> Vec<(u64, Box<crate::signin::SignInReceipt>)> {
+        self.pump
+            .as_mut()
+            .map(|pump| std::mem::take(&mut pump.done))
+            .unwrap_or_default()
     }
 
     /// Whether an entry was applied or refused since this was last asked.
@@ -867,12 +971,7 @@ impl EntryPump {
         // The pump's own copy of the base follows the table's: rows before `flushed` are gone.
         let flushed = pending.flushed();
         let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let drop = flushed.saturating_sub(progress.base);
-        let drop = usize::try_from(drop)
-            .unwrap_or(usize::MAX)
-            .min(progress.results.len());
-        progress.results.drain(..drop);
-        progress.base = flushed;
+        progress.forget_before(flushed);
         drop_in(&mut self.awaiting, pending);
         for row in &pending.rows {
             if matches!(row.state, EntryState::Recorded { .. })

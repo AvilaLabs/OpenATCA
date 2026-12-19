@@ -15,6 +15,7 @@
 //! * Every control has a finite window starting at the command time and ends by itself; each can
 //!   be removed earlier by id, which is audited the same way.
 
+use crate::entry_held::{Append, Record, Sink};
 use crate::surveillance::SECOND_NS;
 use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
 use oa_safety::geom::Vertex;
@@ -71,7 +72,7 @@ pub enum AlertControlKind {
 }
 
 impl AlertControlKind {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Pair => "pair",
             Self::Group => "group",
@@ -148,6 +149,14 @@ pub struct AlertControlAudit {
     pub registry: PrincipalRegistry,
 }
 
+/// The `audit_sequence` of a receipt whose record is queued for the chain, not yet on it. Records
+/// are numbered from 1, so 0 is no record's number.
+pub const AUDIT_QUEUED: u64 = 0;
+
+/// The `audit_sequence` of a receipt whose record could not be queued: the command took effect
+/// (it brings a warning back, and never waits for the disk) and the record is counted lost.
+pub const AUDIT_NOT_RECORDED: u64 = u64::MAX;
+
 /// An accepted command.
 // A7.2: cold struct, size guard waived; one per command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,9 +169,18 @@ pub struct AlertControlReceipt {
     pub start_ns: i64,
     /// The end of a created control; the removal instant for a removal.
     pub end_ns: i64,
-    /// Sequence of the audit record appended before the command took effect.
+    /// Sequence of the audit record appended before the command took effect, or
+    /// [`AUDIT_QUEUED`] or [`AUDIT_NOT_RECORDED`] for a command that took effect without waiting
+    /// for its record.
     pub audit_sequence: u64,
 }
+
+/// Why a command dated before the session clock is refused.
+pub(crate) const BEFORE_CLOCK: &str =
+    "the command is dated before the session clock; REPORT TO TECHNICIAN";
+
+/// What a command came to when its record may be queued instead of appended.
+pub(crate) type Ran = crate::entry_held::Pass<AlertControlReceipt>;
 
 /// A refused command and why.
 // A7.2: cold struct, size guard waived; one per refusal.
@@ -446,6 +464,11 @@ impl EndedControls {
                 false
             }
         }
+    }
+
+    /// Counts `n` end records that were queued and lost at the flush as unwritten, for the strip.
+    pub(crate) fn add_lost(&mut self, n: u32) {
+        self.audit_lost = self.audit_lost.saturating_add(n);
     }
 
     /// Gives up the pending records when no audit chain is held: there is nothing to write them to.
@@ -1048,6 +1071,10 @@ fn apply_emergency(
 pub(crate) struct Listed<'a> {
     pub(crate) open: &'a [oa_ca::Alert],
     pub(crate) emergencies: &'a [(u32, u16)],
+    /// The facility's limits on what a command may create.
+    pub(crate) policy: &'a InhibitConfig,
+    /// The session clock: a command may not be dated before it.
+    pub(crate) clock_ns: Option<i64>,
 }
 
 fn apply(
@@ -1344,15 +1371,20 @@ fn audit_event(
 /// the checkpoint as it was, so a later item either writes at the right place or fails the same
 /// way. A record already written is cleared and never written twice. Returns the first error; it
 /// is for the caller to show, never to fail the session over.
+///
+/// The records go where `sink` says: in a session that defers its entry records they are queued, and a record that is queued is cleared as one written is. The three
+/// kinds of end bring a warning back, so none of them waits for the disk. A queued record that is
+/// lost at the flush is counted on the strip by the runtime ([`EndedControls::add_lost`]).
 pub(crate) fn audit_ended(
     ended: &mut EndedControls,
     audit: &mut AlertControlAudit,
+    sink: &mut Sink<'_>,
 ) -> Result<(), String> {
     let mut first_error = None;
     let mut failed = 0u16;
     for control in ended.items.iter_mut().take(usize::from(ended.len)) {
         let Some(end) = control.audit else { continue };
-        match audit_one(control.id, control.end_ns, &end, audit) {
+        match audit_one(control.id, control.end_ns, &end, audit, sink) {
             Ok(()) => control.audit = None,
             Err(error) => {
                 failed = failed.saturating_add(1);
@@ -1370,11 +1402,12 @@ fn audit_one(
     end_ns: i64,
     end: &EndAudit,
     audit: &mut AlertControlAudit,
+    sink: &mut Sink<'_>,
 ) -> Result<(), String> {
     match end {
-        EndAudit::Pair(end) => audit_pair_end(id, end_ns, end, audit),
-        EndAudit::Aircraft(end) => audit_aircraft_end(id, end_ns, end, audit),
-        EndAudit::Emergency(end) => audit_emergency_end(id, end_ns, end, audit),
+        EndAudit::Pair(end) => audit_pair_end(id, end_ns, end, audit, sink),
+        EndAudit::Aircraft(end) => audit_aircraft_end(id, end_ns, end, audit, sink),
+        EndAudit::Emergency(end) => audit_emergency_end(id, end_ns, end, audit, sink),
     }
 }
 
@@ -1385,6 +1418,7 @@ fn audit_aircraft_end(
     end_ns: i64,
     end: &TrackEnded,
     audit: &mut AlertControlAudit,
+    sink: &mut Sink<'_>,
 ) -> Result<(), String> {
     let principal = author_principal(&end.author);
     let role =
@@ -1422,11 +1456,11 @@ fn audit_aircraft_end(
         end_ns,
     };
     let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
-    let (checkpoint, _) =
-        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
-    audit.checkpoint = checkpoint;
-    Ok(())
+    match sink.append(audit, event, Record::End) {
+        Append::Failed(error) => Err(error),
+        Append::Recorded { .. } | Append::Queued => Ok(()),
+    }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
 /// The record of an emergency acknowledgment that ended because its alert is gone, under the
@@ -1436,6 +1470,7 @@ fn audit_emergency_end(
     end_ns: i64,
     end: &EmergencyAckEnded,
     audit: &mut AlertControlAudit,
+    sink: &mut Sink<'_>,
 ) -> Result<(), String> {
     let principal = author_principal(&end.author);
     let role =
@@ -1467,11 +1502,11 @@ fn audit_emergency_end(
         end_ns,
     };
     let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
-    let (checkpoint, _) =
-        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
-    audit.checkpoint = checkpoint;
-    Ok(())
+    match sink.append(audit, event, Record::End) {
+        Append::Failed(error) => Err(error),
+        Append::Recorded { .. } | Append::Queued => Ok(()),
+    }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
 /// One pair end's record on the chain.
@@ -1480,6 +1515,7 @@ fn audit_pair_end(
     end_ns: i64,
     end: &PairEnd,
     audit: &mut AlertControlAudit,
+    sink: &mut Sink<'_>,
 ) -> Result<(), String> {
     let role = oa_audit_core::authorize_principal(
         &audit.registry,
@@ -1514,24 +1550,29 @@ fn audit_pair_end(
         end_ns,
     };
     let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
-    let (checkpoint, _) =
-        crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-            .map_err(|error| format!("alert control end audit append: {error:?}"))?;
-    audit.checkpoint = checkpoint;
-    Ok(())
+    match sink.append(audit, event, Record::End) {
+        Append::Failed(error) => Err(error),
+        Append::Recorded { .. } | Append::Queued => Ok(()),
+    }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
-/// Runs one command against the session's table. `listed` are the alerts it may name, `clock_ns`
-/// the session clock (a command may not be dated before it).
+/// Runs one command against the session's table. `listed` are the alerts it may name, the policy
+/// and the session clock (a command may not be dated before it). The records go where `sink` says.
+/// In pass 1 ([`crate::entry_held::Mode::Hold`]) the command is checked and applied to a trial copy, its record is queued and the real table is
+/// left as it is; in pass 2 ([`crate::entry_held::Mode::Second`]) the same code runs again, builds
+/// the record again and takes effect only if it is the record that was admitted. The checks of
+/// the command's own time, principal and role were made in pass 1 and are not made again: the
+/// session has moved on and they would be made against a later clock.
 pub(crate) fn run(
     inhibits: &mut InhibitTable,
     ended: &mut EndedControls,
     listed: &Listed<'_>,
-    policy: &InhibitConfig,
-    clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &AlertControlCommand,
-) -> Result<AlertControlReceipt, AlertControlRefusal> {
+    sink: &mut Sink<'_>,
+) -> Result<Ran, AlertControlRefusal> {
+    let (policy, clock_ns) = (listed.policy, listed.clock_ns);
     if cmd.principal == 0 || cmd.time_ns == 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -1568,8 +1609,8 @@ pub(crate) fn run(
         Err(format!(
             "only the facility manager (configure role) may inhibit all terrain warning; role is {role:?}"
         ))
-    } else if clock_ns.is_some_and(|clock| now_ns < clock) {
-        Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
+    } else if !sink.skips_clock() && clock_ns.is_some_and(|clock| now_ns < clock) {
+        Err(BEFORE_CLOCK.to_owned())
     } else {
         // Note what ended before the command's own expiry pass would drop it unseen.
         housekeeping(inhibits, ended, now_ns);
@@ -1587,42 +1628,84 @@ pub(crate) fn run(
         Ok((applied, trial)) => {
             let event =
                 audit_event(cmd.principal, role, &planned, cmd, Ok(&applied)).map_err(refuse)?;
-            let (checkpoint, receipt) =
-                crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event)
-                    .map_err(|error| {
-                        refuse(format!(
-                            "alert control audit append: {error:?}; REPORT TO TECHNICIAN"
-                        ))
-                    })?;
-            audit.checkpoint = checkpoint;
+            let audit_sequence = match sink.append(audit, event, Record::Command) {
+                Append::Recorded { sequence } => sequence,
+                Append::Queued if !sink.takes_effect() => return Ok(Ran::Queued),
+                Append::Queued => AUDIT_QUEUED,
+                // A command that brings a warning back is never refused for the disk: the row
+                // is counted lost and the receipt says so.
+                Append::Failed(_) if sink.never_refused() => AUDIT_NOT_RECORDED,
+                // The record on the chain says accepted and the command did not take effect: its
+                // refusal is queued behind it.
+                Append::Failed(reason) if sink.is_second() => {
+                    let reason = reason.0;
+                    let refused = audit_event(cmd.principal, role, &planned, cmd, Err(&reason))
+                        .map_err(refuse)?;
+                    let audited = matches!(
+                        sink.append(audit, refused, Record::Refusal),
+                        Append::Recorded { .. } | Append::Queued
+                    );
+                    return Err(AlertControlRefusal { reason, audited });
+                }
+                Append::Failed(error) => {
+                    return Err(refuse(format!(
+                        "alert control audit append: {error:?}; REPORT TO TECHNICIAN"
+                    )))
+                }
+            };
             *inhibits = *trial;
             housekeeping_quiet(inhibits, ended, now_ns);
-            Ok(AlertControlReceipt {
+            Ok(Ran::Done(AlertControlReceipt {
                 kind: planned.kind,
                 id: applied.id,
                 removed: applied.removed,
                 start_ns: applied.start_ns,
                 end_ns: applied.end_ns,
-                audit_sequence: receipt.sequence(),
-            })
+                audit_sequence,
+            }))
         }
         Err(reason) => {
             let event =
                 audit_event(cmd.principal, role, &planned, cmd, Err(&reason)).map_err(refuse)?;
-            match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-                Ok((checkpoint, _)) => {
-                    audit.checkpoint = checkpoint;
-                    Err(AlertControlRefusal {
-                        reason,
-                        audited: true,
-                    })
-                }
-                Err(error) => Err(refuse(format!(
+            match sink.append(audit, event, Record::Refusal) {
+                Append::Recorded { .. } | Append::Queued => Err(AlertControlRefusal {
+                    reason,
+                    audited: true,
+                }),
+                Append::Failed(error) => Err(refuse(format!(
                     "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
                 ))),
             }
         }
     }
+}
+
+/// Queues the refusal of a held command that was not applied, and gives the text its row shows:
+/// the command is refused for `reason` and nothing changed. It is built as the refusal of a
+/// command that failed its checks, and is not waited for.
+pub(crate) fn queue_refusal(
+    audit: &mut AlertControlAudit,
+    pending: &mut crate::entry_pending::PendingEntries,
+    cmd: &AlertControlCommand,
+    reason: &str,
+) -> String {
+    let text = format!("REFUSED: {}", reason.to_ascii_uppercase());
+    let Ok(role) = oa_audit_core::authorize_principal(
+        &audit.registry,
+        cmd.principal,
+        Action::AlertAcknowledge,
+    ) else {
+        return text;
+    };
+    let Ok(now_ns) = i64::try_from(cmd.time_ns) else {
+        return text;
+    };
+    let planned = plan(cmd, &[], now_ns);
+    if let Ok(event) = audit_event(cmd.principal, role, &planned, cmd, Err(reason)) {
+        let mut sink = Sink::new(pending, crate::entry_held::Mode::End);
+        let _ = sink.append(audit, event, Record::Refusal);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -2389,6 +2472,66 @@ mod tests {
             let id = pair_suppressions(&table)[0].id;
             let lost = end_pairs_without_alert(&mut table, &[other], |_| true, 3 * S);
             assert_eq!(lost, [(id, EndReason::AlertClosed)]);
+        }
+    }
+
+    // Derivation: the largest record the family writes is a command with the most text: an area
+    // inhibit of 32 vertices (the library's most) at the widest coordinates, a group of 64
+    // addresses (its most), a principal of 20 digits, the longest reason and a claimed role, and as a
+    // refusal the longest refusal text. A row of the outbox holds every one of them, so a command
+    // that is accepted today is not refused for its length once records are queued.
+    // REQ: OA-REG-116
+    #[test]
+    fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+        let vertices: Vec<Vertex> = (0..32)
+            .map(|i| (-899_999_999 + i, -1_799_999_999 + i))
+            .collect();
+        let requests = [
+            AlertControlRequest::AreaInhibit {
+                vertices,
+                alt_low_ft: -2000,
+                alt_high_ft: 60_000,
+                duration_ns: i64::MAX,
+            },
+            AlertControlRequest::GroupSuppress {
+                members: (0..64).map(|i| 0x00FF_FFFF - i).collect(),
+                purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+                duration_ns: i64::MAX,
+            },
+        ];
+        for request in requests {
+            let cmd = AlertControlCommand {
+                principal: u64::MAX,
+                time_ns: u64::MAX >> 1,
+                reason: "R".repeat(200),
+                role: Some(oa_audit_core::Role::Configure),
+                request,
+            };
+            let planned = plan(&cmd, &[], i64::MAX);
+            let applied = Applied {
+                id: u32::MAX,
+                removed: false,
+                start_ns: i64::MAX,
+                end_ns: i64::MAX,
+            };
+            let refusal = "x".repeat(400);
+            for outcome in [Ok(&applied), Err(refusal.as_str())] {
+                let event = audit_event(
+                    cmd.principal,
+                    oa_audit_core::Role::Configure,
+                    &planned,
+                    &cmd,
+                    outcome,
+                )
+                .unwrap();
+                let row = crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None);
+                assert!(
+                    row.is_ok(),
+                    "{} bytes against {}",
+                    event.details_len,
+                    crate::entry_pending::ROW_DETAILS_MAX
+                );
+            }
         }
     }
 }

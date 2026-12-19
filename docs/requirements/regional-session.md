@@ -1937,39 +1937,74 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `the_close_does_not_join_a_hung_writer_for_ever`). Design: `docs/design/OS_FAULTS.md` section 6.
 
 - **OA-REG-116** A controller's entry is recorded on the audit chain after the step that meets it, and takes effect
-  only when its record is durable. The entry is admitted at its step and waits (`RECORDING`); the chain record is
-  queued in a fixed outbox (`MAX_PENDING_ENTRIES` entries, 64) and written by a writer thread, never by the step; the
-  chain's checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
-  `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows at
-  the same positions and reaches the same chain. An entry whose record is not on the chain within
-  `ENTRY_RECORD_LIMIT` (five seconds from admission) is refused (`EntryRefuse`) and changes nothing; a record that lands
-  after its entry was refused means "requested" and the refusal is written behind it. A second entry on a flight with
-  an unresolved one, and an entry that finds the outbox full, are refused at once. An engine record the outbox cannot
-  hold is counted as lost and marked as a gap in the chain; the lost mask is in the log and the replay writes the same
-  marker. The step makes no call on the chain, the log or the evidence: a call that does not return delays no frame.
-  Every row is one critical section on its chain: the writer takes the chain's path first, and only then checks that
-  its thread is still wanted and that the row has no result, reads the chain's position, adds the entries the outbox
-  lost ahead of the row, appends and syncs the record, and publishes the result, and frees the path last. Both
-  writers, the input log's thread and the fresh thread that takes the rows when the log's writer cannot (the log
-  stopped, or an item on it has run for its limit), go through that one function, so a row of the live session is
-  either published or still inside the call that holds the path, a result of "not written" always means the record is
-  not on the chain (the append was rolled back, or the chain is stopped by a rollback that failed), and no writer ever
-  asks the chain's file what became of a row. A call that does not return keeps the path, and every other writer
-  waits half a second for it and leaves its row without a result, to be tried again; a record whose sync has not
-  returned is not accepted, and an entry is refused at its time and, once the call has run for the call limit, at
-  once. When the call returns the record is on the chain once, as requested, with the refusal behind it. At most two
-  threads that have not returned are left behind, the log writer's among them; past that an entry is refused at once.
-  After a restart an entry left unresolved is refused after the chain's tail is read, and one whose record landed is
-  reported as recorded, not applied. A refusal because the disk did not answer says REPORT TO TECHNICIAN; one the
-  controller can act on keeps its own text. A session that does not defer its entries, and a log written before this
-  requirement, behave and replay as they did. The loops that serve a session wait on the writers' wake (a row result
-  published, a cutoff durable, the log failed) bounded by the nearest deadline of the entries, never on a sleep, and
-  a wake that is lost or early does no harm. Built and tested; not yet on in live sessions, which turn it on with
-  the logged `DeferEntries` input.
+  only when its record is durable. The step makes no call on the chain, the log or the evidence, so a call that does
+  not return delays no frame. What restores or adds a warning, or takes authority away, is never held back by the
+  disk. Built and tested; not yet on in live sessions, which turn it on with the logged `DeferEntries` input. A
+  session that does not defer its entries, and a log written before this requirement, behave and replay as they did.
+  - **Admission.** The entry is admitted at its step and waits (`RECORDING`). Its chain record is queued in a fixed
+    outbox (`MAX_PENDING_ENTRIES` entries, 64) and written by a writer thread, never by the step. The chain's
+    checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
+    `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows
+    at the same positions and reaches the same chain.
+  - **Refusal.** An entry whose record is not on the chain within `ENTRY_RECORD_LIMIT` (five seconds from admission)
+    is refused (`EntryRefuse`) and changes nothing. A record that lands after its entry was refused means "requested"
+    and the refusal is written behind it. A second entry on a flight with an unresolved one, and an entry that finds
+    the outbox full, are refused at once. A refusal because the disk did not answer says REPORT TO TECHNICIAN; one the
+    controller can act on keeps its own text.
+  - **Loss.** An engine record the outbox cannot hold is counted as lost and marked as a gap in the chain; the lost
+    mask is in the log and the replay writes the same marker.
+  - **Writers.** Every row is one critical section on its chain: the writer takes the chain's path first, and only
+    then checks that its thread is still wanted and that the row has no result, reads the chain's position, adds the
+    entries the outbox lost ahead of the row, appends and syncs the record, publishes the result, and frees the path
+    last. The input log's thread and the fresh thread that takes the rows when the log's writer cannot (the log
+    stopped, or an item on it has run for its limit) go through that one function, so a row of the live session is
+    either published or still inside the call that holds the path. A result of "not written" always means the record
+    is not on the chain (the append was rolled back, or the chain is stopped by a rollback that failed), and no
+    writer ever asks the chain's file what became of a row.
+  - **A call that does not return** keeps the path. Every other writer waits half a second for it and leaves its row
+    without a result, to be tried again. A record whose sync has not returned is not accepted, and an entry is
+    refused at its time and, once the call has run for the call limit, at once. When the call returns the record is on
+    the chain once, as requested, with the refusal behind it. At most two threads that have not returned are left
+    behind, the log writer's among them; past that an entry is refused at once.
+  - **Restart.** After a restart an entry left unresolved is refused after the chain's tail is read, and one whose
+    record landed is reported as recorded, not applied. A held command that was never checked is refused before one
+    that was, so no record is queued for a command that is only refused.
+  - **Loops.** The loops that serve a session wait on the writers' wake (a row result published, a cutoff durable,
+    the log failed) bounded by the nearest deadline of the entries, never on a sleep, and a wake that is lost or
+    early does no harm.
+  - **Families.** The records of every family's own commands go the same way (alert control, holds, sectors, special
+    use areas, sign-in, live view and track control). A command that hides or changes something is checked at its
+    logged input with its record queued, and takes effect at the input after its record is on the chain, if it builds
+    the same record again. A second command on the same table is held unchecked behind the first and is checked inside
+    the input that applies or refuses the first.
+  - **At once.** A command that restores or adds a warning, or takes authority away, never waits and is never refused
+    for the disk: the end of a terrain aircraft inhibit, of an emergency acknowledgment or of a pair suppression; a
+    controller's removal of a suppression, inhibit or acknowledgment; a special use area made active, and its expiry;
+    a sign-out; a track start, start at a point, withdrawal of a release, hold for release, void time, or
+    auto-acquisition area turned on. A record of it that is lost is counted in the chain's gap marker and told to the
+    controller. A track drop, suspend and free wait, as every hold, sector move, live view change, sign-in, relief and
+    other track entry does.
+  - **What is held behind.** A command that takes effect at once refuses every earlier command on its subject that is
+    still held, planned or not, inside its own logged input ("A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN"). One
+    that is refused cancels the held commands of the same position on its subject, and no other position's, in its
+    own logged input ("A LATER ENTRY CANCELLED IT; ENTER IT AGAIN IF STILL WANTED"). Every accepted record whose
+    command did not take effect is followed by a refusal record of that command.
+  - **Long records.** A record longer than a row is held whole in a bounded box, so no command a family accepts today
+    is refused for its length.
+  - **The refusal record.** The refusal record of an entry refused at a limit (OA-REG-082) is written on a thread of
+    its own with a queue of 64, never by the step. A refusal lost to it is counted and told on its row, one console
+    line says so when the disk refuses a write, and the close says so in the manifest.
+  - **No inline append.** Every call of the inline append in the live path is named in a test.
   - **Tests.** `tests/entry_commit.rs`, `src/entry_pending_tests.rs`, `src/commands_pending_tests.rs`,
     `src/entry_row_tests.rs` (two writers meeting at a row in either order, a sync that failed with a failed cut, a
     loss tally met while the path is busy), `src/entry_live_tests.rs` (admission to accepted, the hang at every file
     call, the sync that has not returned, the open gap and an append that lands late, the thread budget, the close),
     `src/entry_audit.rs` (the busy path), `src/loop_wake.rs`, `src/operator_loop_tests.rs` (the console's loop with
-    the deferral on, with the wake muted, and the measurement), `tests/input_log.rs`. Design: `docs/design/OS_FAULTS.md` section 6.
+    the deferral on, with the wake muted, the row shown as accepted or refused with no key, and the measurement),
+    `src/entry_held.rs` (the second pass and the first pass), `src/runtime/transaction_tests/alert_control_tests.rs`
+    (the alert-control family deferred), `src/entry_inline_tests.rs` (every inline append is named),
+    `tests/input_log.rs`. The families' two passes, the at-once and cancelled commands, the changed row and the alert
+    with any disk hung are in `src/entry_live_tests.rs`; the refusal record's writer is in `src/operator.rs`'s tests;
+    the console's sign-in row with the deferral on is in `src/operator_loop_tests.rs`. Design:
+    `docs/design/OS_FAULTS.md` section 6.
 

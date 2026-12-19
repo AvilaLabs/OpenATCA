@@ -785,8 +785,8 @@
     },
     {
       "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_audit.rs",
-      "test_name": "a_second_write_to_a_chain_waits_for_the_first_and_is_refused_only_past_the_wait"
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain"
     },
     {
       "requirement_id": "OA-REG-116",
@@ -835,8 +835,8 @@
     },
     {
       "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_pending_tests.rs",
-      "test_name": "a_full_outbox_refuses_a_controllers_entry_at_once_and_queues_nothing"
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warning_back"
     },
     {
       "requirement_id": "OA-REG-116",
@@ -845,8 +845,8 @@
     },
     {
       "requirement_id": "OA-REG-116",
-      "file": "tools/oa-regional-session/src/entry_pending_tests.rs",
-      "test_name": "a_refusal_with_a_disk_cause_says_report_to_technician_and_one_the_controller_can_act_on_does_not"
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_removal_takes_effect_at_its_own_input_whatever_the_disk_and_a_lost_record_is_told"
     },
     {
       "requirement_id": "OA-REG-116",

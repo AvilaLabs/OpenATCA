@@ -609,3 +609,71 @@ fn a_gone_flight_a_refused_list_and_an_empty_table_give_their_notices() {
     let empty = HoldSession::new(config()).unwrap();
     assert_eq!(empty.cutoff_notice(0, &present.lookup()), None);
 }
+
+// Derivation: the largest record the family writes is a command with the longest fields: a flight
+// with the longest names, an amendment with every field set, the widest time and version, and as a
+// refusal the longest refusal text. A row of the outbox holds every one of them, so a command that
+// is accepted today is not refused for its length once records are queued.
+// REQ: OA-REG-116
+#[test]
+fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+    let key = FlightKey {
+        gufi: u128::MAX,
+        callsign: [b'Z'; 8],
+        dep: [b'Z'; 12],
+        arr: [b'Z'; 12],
+        kind: u8::MAX,
+    };
+    let mut worst = fields(Efc::At(i64::MAX));
+    worst.altitude_ft = Some(-99_999);
+    let requests = [
+        HoldRequest::Enter {
+            flight: key,
+            fields: worst,
+        },
+        HoldRequest::Amend {
+            flight: key,
+            version: u64::MAX,
+            fields: worst,
+        },
+        HoldRequest::ReviseEfc {
+            flight: key,
+            version: u64::MAX,
+            efc_ns: i64::MIN,
+        },
+        HoldRequest::WithdrawEfc {
+            flight: key,
+            version: u64::MAX,
+        },
+        HoldRequest::Cancel {
+            flight: key,
+            version: u64::MAX,
+        },
+    ];
+    let a = audit("worst");
+    for request in requests {
+        let command = HoldCommand {
+            principal: u64::MAX,
+            time_ns: i64::MAX,
+            request,
+        };
+        let long = "x".repeat(400);
+        for reason in [None, Some(long.as_str())] {
+            let event =
+                crate::holds::refusal_event(&a, &command, reason.unwrap_or("")).or_else(|| {
+                    // The principal is not in the registry: build the event as a registered one.
+                    let mut command = command;
+                    command.principal = 1;
+                    crate::holds::refusal_event(&a, &command, reason.unwrap_or(""))
+                });
+            let event = event.expect("the refusal record builds");
+            let row = crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None);
+            assert!(
+                row.is_ok(),
+                "{} bytes against {}",
+                event.details_len,
+                crate::entry_pending::ROW_DETAILS_MAX
+            );
+        }
+    }
+}

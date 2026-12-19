@@ -245,3 +245,41 @@ fn the_log_record_round_trips_and_refuses_what_it_did_not_write() {
     bad[16] = 9;
     assert!(decode_view_command(&mut Dec::new(&bad)).is_err());
 }
+
+// Derivation: the largest record the family writes is a view command by unit 2 with the widest
+// coordinates (a centre at the extreme of both) and the longest refusal text. A row of the outbox
+// holds it.
+// REQ: OA-REG-116
+#[test]
+fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+    let a = crate::alert_control::AlertControlAudit {
+        audit_log: std::path::PathBuf::from("/nonexistent/never-opened.log"),
+        checkpoint: oa_audit_core::genesis(),
+        registry: oa_audit_core::parse_principal_registry(
+            b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n",
+        )
+        .unwrap(),
+    };
+    for request in [
+        ViewRequest::Centre {
+            lat_e7: i32::MIN,
+            lon_e7: i32::MIN,
+        },
+        ViewRequest::CentreBy {
+            north_cnm: i32::MIN,
+            east_cnm: i32::MIN,
+        },
+        ViewRequest::Profile {
+            pitch_um: u16::MAX,
+            distance_mm: u16::MAX,
+        },
+    ] {
+        let command = ViewCommand {
+            principal: 2,
+            time_ns: i64::MAX,
+            request,
+        };
+        let event = crate::liveview::refusal_event(&a, &command, &"x".repeat(400)).unwrap();
+        assert!(crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None).is_ok());
+    }
+}

@@ -66,6 +66,11 @@ pub(crate) struct ChainThread {
 impl ChainThread {
     /// Starts the thread. `Err` when the system gives no thread.
     pub(crate) fn start() -> io::Result<Self> {
+        Self::start_with(QUEUE_JOBS)
+    }
+
+    /// Starts a thread that holds `queue` jobs at once.
+    pub(crate) fn start_with(queue: usize) -> io::Result<Self> {
         let shared = Arc::new(ChainShared {
             alive: AtomicBool::new(true),
             abandoned: AtomicBool::new(false),
@@ -73,7 +78,7 @@ impl ChainThread {
             jobs: AtomicU64::new(0),
             epoch: Instant::now(),
         });
-        let (send, receive) = sync_channel::<ChainJob>(QUEUE_JOBS);
+        let (send, receive) = sync_channel::<ChainJob>(queue);
         let theirs = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("entry-chain".into())
@@ -122,6 +127,11 @@ impl ChainThread {
     /// Whether the thread has no job running or waiting.
     pub(crate) fn idle(&self) -> bool {
         self.shared.jobs.load(Ordering::Acquire) == 0
+    }
+
+    /// Jobs handed over and not yet finished, the one running among them.
+    pub(crate) fn pending(&self) -> u64 {
+        self.shared.jobs.load(Ordering::Acquire)
     }
 
     /// How long the job now running has run; `None` when it runs none.

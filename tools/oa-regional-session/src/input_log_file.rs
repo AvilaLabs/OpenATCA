@@ -826,6 +826,25 @@ impl FileLog {
         resolved
     }
 
+    /// Tests: a shorter limit than [`crate::runtime::ENTRY_RECORD_LIMIT_NS`] on how long an entry
+    /// waits for its record.
+    #[cfg(test)]
+    pub(crate) fn set_entry_limit_for_test(&mut self, limit: std::time::Duration) {
+        self.session.set_entry_limit(limit);
+    }
+
+    /// What each entry applied or refused since this was last called came to (see
+    /// [`SessionLog::take_resolutions`]).
+    pub fn take_resolutions(&mut self) -> Vec<(u64, String)> {
+        self.session.take_resolutions()
+    }
+
+    /// The receipts of the sign-ins that took effect after waiting since this was last called (see
+    /// [`SessionLog::take_done`]).
+    pub fn take_done(&mut self) -> Vec<(u64, Box<crate::signin::SignInReceipt>)> {
+        self.session.take_done()
+    }
+
     /// Waits for the entries that wait for their records to be applied or refused, and settles
     /// each as it is due (see [`FileLog::settle_due`]); for the end of a run, so none is left
     /// waiting. The wait is [`FileLog::wait_for_entries`] with the idle pass as its bound, and the

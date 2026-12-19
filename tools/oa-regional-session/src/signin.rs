@@ -24,7 +24,8 @@
 //! * The state, the plans and the words are in `oa-relief`, read by the web demo too; this module
 //!   keeps the files and the audit record that is on the chain before a plan takes effect.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
+use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use crate::sectors::{name_text, parse_name};
 use oa_audit_core::{Action, Event};
@@ -341,6 +342,31 @@ pub(crate) fn run(
     audit: &mut AlertControlAudit,
     cmd: &SignInCommand,
 ) -> Result<Taken, SignInRefusal> {
+    match run_with(
+        session,
+        scope,
+        clock_ns,
+        audit,
+        cmd,
+        &mut crate::entry_held::Sink::direct(),
+    ) {
+        Ok(Pass::Done(taken)) => Ok(taken),
+        Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// [`run`] with the command's records going where `sink` says: on the chain now, queued with the
+/// command waiting (pass 1), compared with the record admitted (pass 2), or queued with the command
+/// taking effect at once (a sign-out takes authority away, whatever the disk does).
+pub(crate) fn run_with(
+    session: &mut Option<Box<SignInSession>>,
+    scope: (&Preferences, ViewNow, bool),
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    cmd: &SignInCommand,
+    sink: &mut Sink<'_>,
+) -> Result<Pass<Taken>, SignInRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -368,43 +394,95 @@ pub(crate) fn run(
     }
     let outcome = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
-        Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+        Some(_) if !sink.skips_clock() && clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => plan(live, scope.0, scope.1, scope.2, cmd),
     };
     let event = audit_event(cmd, time_ns, role, outcome.as_ref().map_err(String::as_str))
         .map_err(refuse)?;
-    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-        Ok((checkpoint, receipt)) => {
-            audit.checkpoint = checkpoint;
-            match outcome {
-                Ok(plan) => {
-                    if let Some(live) = session.as_deref_mut() {
-                        live.take(&plan);
-                    }
-                    Ok(Taken {
-                        brightness_pct: plan.brightness_pct,
-                        view: plan.view,
-                        receipt: plan.receipt(receipt.sequence()),
-                    })
-                }
-                Err(reason) => Err(SignInRefusal {
-                    reason,
-                    audited: true,
-                }),
-            }
+    let landing = match &outcome {
+        Ok(_) => sink.land(audit, event, |reason| {
+            audit_event(cmd, time_ns, role, Err(reason)).ok()
+        }),
+        Err(_) => match sink.append(audit, event, Record::Refusal) {
+            Append::Recorded { .. } | Append::Queued => Landing::Queued,
+            Append::Failed(error) => Landing::Failed(error),
+        },
+    };
+    let audit_sequence = match landing {
+        Landing::Recorded(sequence) => sequence,
+        Landing::Waiting => return Ok(Pass::Queued),
+        Landing::Queued => AUDIT_QUEUED,
+        Landing::Lost => AUDIT_NOT_RECORDED,
+        Landing::Refused { reason, audited } => return Err(SignInRefusal { reason, audited }),
+        Landing::Failed(error) => {
+            return Err(match outcome {
+                // The record is not on the chain, so the command does not take effect.
+                Ok(_) => refuse(format!(
+                    "sign-in audit append: {error:?}; REPORT TO TECHNICIAN"
+                )),
+                Err(reason) => refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+                )),
+            });
         }
-        Err(error) => Err(match outcome {
-            // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!(
-                "sign-in audit append: {error:?}; REPORT TO TECHNICIAN"
-            )),
-            Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
-            )),
+    };
+    match outcome {
+        Ok(plan) => {
+            if let Some(live) = session.as_deref_mut() {
+                live.take(&plan);
+            }
+            Ok(Pass::Done(Taken {
+                brightness_pct: plan.brightness_pct,
+                view: plan.view,
+                receipt: plan.receipt(audit_sequence),
+            }))
+        }
+        Err(reason) => Err(SignInRefusal {
+            reason,
+            audited: true,
         }),
     }
+}
+
+/// The refusal record of a held command that is refused before or after it took effect, from the
+/// command alone.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    cmd: &SignInCommand,
+    reason: &str,
+) -> Option<Event> {
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
+            .ok()?;
+    let time_ns = u64::try_from(cmd.time_ns).ok()?;
+    audit_event(cmd, time_ns, role, Err(reason)).ok()
+}
+
+/// The console's word for a command, which its row begins with.
+pub fn kind_word(request: &SignInRequest) -> &'static str {
+    match request {
+        SignInRequest::Config { .. } => "CONFIG",
+        SignInRequest::SignIn { .. } => "SIGNIN",
+        SignInRequest::SignOut => "SIGNOUT",
+        SignInRequest::ReliefOffer { .. } => "RELIEF",
+        SignInRequest::ReliefAccept { .. } => "ACCEPT RELIEF",
+        SignInRequest::ReliefCancel => "CANCEL RELIEF",
+    }
+}
+
+/// What a command that waited for its record says when it took effect: the words after its label
+/// (`kind UNIT n`), as the row of the same command taken at its step reads.
+pub fn done_text(cmd: &SignInCommand, receipt: &SignInReceipt) -> String {
+    let kind = kind_word(&cmd.request);
+    let unit = u32::try_from(cmd.principal).unwrap_or(0);
+    let line = match &cmd.request {
+        SignInRequest::ReliefCancel => cancel_row(unit, receipt, AUDIT_WORD),
+        _ => receipt_line(unit, kind, receipt),
+    };
+    let label = format!("{kind} UNIT {unit} ");
+    line.strip_prefix(&label).unwrap_or(&line).to_owned()
 }
 
 /// The view the test hooks plan against.

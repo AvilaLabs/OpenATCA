@@ -216,6 +216,73 @@ fn two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes
     }
 }
 
+// Derivation: the disk comes back after a stall. The fresh writer was handed rows 0 and 1 while
+// the input log's writer was still inside row 0, and waits for the path. Row 0 is published, and
+// the step takes its result in a flush and forgets it before the fresh writer has the path. The
+// fresh writer must still know that row 0 is done: the chain holds each row once, row 1 has its
+// result, and a third row follows. Without that, row 0 was written twice and every later row of
+// the session was refused, because the chain was one record longer than its position said.
+// REQ: OA-REG-116
+#[test]
+fn a_row_whose_result_a_flush_has_taken_is_not_written_again_by_a_job_that_still_holds_it() {
+    let dir = dir("flushed");
+    let path = dir.join("entry-audit.log");
+    let progress = progress();
+    let held = Arc::new(AtomicBool::new(false));
+    let flushed = Arc::new(AtomicBool::new(false));
+    let hook: RowHook = {
+        let (path, progress) = (path.clone(), Arc::clone(&progress));
+        let (held, flushed) = (Arc::clone(&held), Arc::clone(&flushed));
+        Arc::new(move |point| {
+            if point == "held" && !held.swap(true, Ordering::AcqRel) {
+                until("the fresh writer to wait", || waiters_for(&path) >= 1);
+            }
+            // Row 0 has its result and the path is not free yet: the flush takes the result here.
+            if point == "published" && !flushed.swap(true, Ordering::AcqRel) {
+                progress.lock().unwrap().forget_before(1);
+            }
+        })
+    };
+    set_row_hook(&path, Some(hook));
+    std::thread::scope(|scope| {
+        let primary = scope.spawn(|| run_rows(&progress, &path, rows(0, 1), &|| false));
+        until("the first writer to hold the path", || {
+            held.load(Ordering::Acquire)
+        });
+        let fresh = scope.spawn(|| run_rows(&progress, &path, rows(0, 2), &|| false));
+        assert!(!primary.join().unwrap());
+        assert!(!fresh.join().unwrap());
+    });
+    set_row_hook(&path, None);
+    assert_eq!(records(&path).len(), 2, "each row once");
+    let progress = progress.lock().unwrap();
+    assert_eq!(progress.base, 1);
+    assert!(
+        matches!(progress.results.as_slice(), [Some(Some(_))]),
+        "row 1 is recorded, not lost"
+    );
+    let after = append_queued(&path, progress.expected, event(300))
+        .unwrap()
+        .0;
+    assert_eq!(after.count, 3, "the chain goes on");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the same for a row a flush has taken as lost: its entry was refused, so a job that
+// still holds the row must not put it on the chain afterwards.
+// REQ: OA-REG-116
+#[test]
+fn a_row_a_flush_has_taken_as_lost_is_not_written_later() {
+    let dir = dir("flushed-lost");
+    let path = dir.join("entry-audit.log");
+    let progress = progress();
+    publish(&progress, 0, None);
+    progress.lock().unwrap().forget_before(1);
+    assert!(!run_rows(&progress, &path, rows(0, 1), &|| false));
+    assert!(!path.exists(), "nothing is written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Derivation: the writer that was given up before it took the path does nothing, whatever it was
 // handed; the cancel is read with the path held, so the other writer's row cannot be written twice
 // by it. The row is written by the one that holds it.

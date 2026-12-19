@@ -31,7 +31,8 @@
 //!   appended changes nothing. The command is replayed from the input log and reaches the same
 //!   table. Every number here is our own choice; no FAA value is claimed.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
+use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use oa_audit_core::{Action, Event};
 use oa_safety::geom::{polygon_contains, polygon_new, Polygon, Vertex};
@@ -1696,6 +1697,29 @@ pub(crate) fn run(
     audit: &mut AlertControlAudit,
     command: &TrackCommand,
 ) -> Result<TrackReceipt, TrackRefusal> {
+    match run_with(
+        outcome,
+        clock_ns,
+        audit,
+        command,
+        &mut crate::entry_held::Sink::direct(),
+    ) {
+        Ok(Pass::Done(receipt)) => Ok(receipt),
+        Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// [`run`] with the command's records going where `sink` says: on the chain now, queued with the
+/// command waiting (pass 1), compared with the record admitted (pass 2), or queued with the command
+/// taking effect at once (see [`takes_effect_at_once`]).
+pub(crate) fn run_with(
+    outcome: Result<(), &'static str>,
+    clock_ns: Option<i64>,
+    audit: &mut AlertControlAudit,
+    command: &TrackCommand,
+    sink: &mut Sink<'_>,
+) -> Result<Pass<TrackReceipt>, TrackRefusal> {
     if command.principal == 0 || command.time_ns <= 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -1722,37 +1746,112 @@ pub(crate) fn run(
         ));
     }
     let outcome = match outcome {
-        Ok(()) if clock_ns.is_some_and(|clock| command.time_ns < clock) => {
+        Ok(()) if !sink.skips_clock() && clock_ns.is_some_and(|clock| command.time_ns < clock) => {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN")
         }
         other => other,
     };
     let event = audit_event(command, time_ns, role, outcome).map_err(refuse)?;
-    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-        Ok((checkpoint, receipt)) => {
-            audit.checkpoint = checkpoint;
-            match outcome {
-                Ok(()) => Ok(TrackReceipt {
-                    audit_sequence: receipt.sequence(),
-                    op: command.op,
-                    address: command.address,
-                }),
-                Err(reason) => Err(TrackRefusal {
-                    reason: reason.to_owned(),
-                    audited: true,
-                }),
-            }
+    let landing = match outcome {
+        Ok(()) => sink.land(audit, event, |reason| {
+            audit_event(command, time_ns, role, Err(reason)).ok()
+        }),
+        Err(_) => match sink.append(audit, event, Record::Refusal) {
+            Append::Recorded { .. } | Append::Queued => Landing::Queued,
+            Append::Failed(error) => Landing::Failed(error),
+        },
+    };
+    let audit_sequence = match landing {
+        Landing::Recorded(sequence) => sequence,
+        Landing::Waiting => return Ok(Pass::Queued),
+        Landing::Queued => AUDIT_QUEUED,
+        Landing::Lost => AUDIT_NOT_RECORDED,
+        Landing::Refused { reason, audited } => return Err(TrackRefusal { reason, audited }),
+        Landing::Failed(error) => {
+            return Err(match outcome {
+                // The record is not on the chain, so the command does not take effect.
+                Ok(()) => refuse(format!(
+                    "track audit append: {error:?}; REPORT TO TECHNICIAN"
+                )),
+                Err(reason) => refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+                )),
+            });
         }
-        Err(error) => Err(match outcome {
-            // The record is not on the chain, so the command does not take effect.
-            Ok(()) => refuse(format!(
-                "track audit append: {error:?}; REPORT TO TECHNICIAN"
-            )),
-            Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
-            )),
+    };
+    match outcome {
+        Ok(()) => Ok(Pass::Done(TrackReceipt {
+            audit_sequence,
+            op: command.op,
+            address: command.address,
+        })),
+        Err(reason) => Err(TrackRefusal {
+            reason: reason.to_owned(),
+            audited: true,
         }),
     }
+}
+
+/// Whether a track entry takes effect at once, whatever the disk does, and its record is queued
+/// behind it. The rule: what restores a display or a restriction, or takes authority away, never
+/// waits for a disk; what hides, or gives authority, waits for its record.
+///
+/// * At once: a start (it lifts the hold that kept the data block off the scope), a start at a
+///   point, a withdrawn release, a hold for release and a clearance void time (each takes a
+///   departure's authority away, and no other position gains or loses anything by its being
+///   early), and an auto-acquisition area turned on (it restores the tagging the area stands for).
+/// * Waits: a drop (it ends the flight's association and takes its data off the target, so it
+///   hides), a suspend or free (hide the data block), a coast, a tag, a release and a release time
+///   (give authority), and an area turned off.
+///
+/// A start that takes effect refuses a held drop, suspend or free alike, and one that is refused
+/// cancels those the same position holds.
+pub fn takes_effect_at_once(op: &TrackOp) -> bool {
+    matches!(
+        op,
+        TrackOp::Start
+            | TrackOp::StartAt { .. }
+            | TrackOp::Withdraw
+            | TrackOp::Hold { .. }
+            | TrackOp::Void { .. }
+            | TrackOp::Area { on: true, .. }
+    )
+}
+
+/// The refusal record of a held command that is refused before or after it took effect, from the
+/// command alone.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    command: &TrackCommand,
+    reason: &str,
+) -> Option<Event> {
+    let role = oa_audit_core::authorize_principal(
+        &audit.registry,
+        command.principal,
+        Action::ControllerEntry,
+    )
+    .ok()?;
+    let time_ns = u64::try_from(command.time_ns).ok()?;
+    audit_event(command, time_ns, role, Err(reason)).ok()
+}
+
+/// The words a track row begins with, before what the command came to.
+pub fn row_label(unit: u32, command: &TrackCommand) -> String {
+    match command.op {
+        TrackOp::Drop => format!("TRACK DROPPED BY POSITION {unit}"),
+        op => format!("TRACK UNIT {unit} {}", op.word()),
+    }
+}
+
+/// What a command that waited for its record says when it took effect: the words after its label,
+/// as the row of the same command taken at its step reads.
+pub fn done_text(unit: u32, command: &TrackCommand, receipt: &TrackReceipt) -> String {
+    let line = receipt_line(unit, receipt);
+    let label = row_label(unit, command);
+    line.strip_prefix(&label)
+        .unwrap_or(&line)
+        .trim_start()
+        .to_owned()
 }
 
 #[cfg(test)]

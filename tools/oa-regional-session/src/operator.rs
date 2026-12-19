@@ -1276,7 +1276,10 @@ struct SessionRunner {
     host: crate::host_faults::HostWatch,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
-    refusal_audit: Option<crate::alert_control::AlertControlAudit>,
+    refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
+    /// The count of refusal records the disk refused at which the technician is next told: at the
+    /// first, then at each doubling, so the lines are bounded by the count's width.
+    refusal_next_told: u64,
     /// Every state-changing call goes through here: to the input log first, when there is one.
     log: Option<FileLog>,
     side: InputSide,
@@ -1294,6 +1297,61 @@ struct SessionRunner {
     recording: Vec<Recording>,
     /// Set while a recording is being shown, so showing it does not poll again.
     polling: bool,
+    /// The entries admitted and waiting for their records, by their ticket, for the row each is
+    /// shown as when it is applied or refused (see [`SessionRunner::show_resolved`]). At most
+    /// [`crate::entry_pending::MAX_PENDING_ENTRIES`], the most that can wait.
+    waiting_entries: Vec<WaitingEntry>,
+    /// Conflict-alert controls shown as recording, until their records are on the chain and they
+    /// take effect or are refused. At most [`crate::entry_pending::MAX_PENDING_ENTRIES`].
+    waiting_controls: Vec<WaitingControl>,
+}
+
+/// A command of a family that waits for its record, shown as recording until it is applied or
+/// refused.
+struct WaitingControl {
+    ticket: u64,
+    ordinal: u64,
+    /// The journal's tag for the row.
+    tag: &'static str,
+    /// The command's label, which its row begins with.
+    label: String,
+    /// What the console does with a sign-in's result once it is known (see
+    /// [`SessionRunner::finish_signin`]).
+    signin: Option<Box<SigninContext>>,
+}
+
+/// The words of a row that name the audit number, said as what they are when the command took
+/// effect at once and its record is not on the chain: still being recorded, or lost.
+fn sequence_words(line: String, sequence: u64) -> String {
+    let word = format!("AUDIT {sequence}");
+    match sequence {
+        crate::alert_control::AUDIT_QUEUED => line.replace(&word, "RECORDING"),
+        crate::alert_control::AUDIT_NOT_RECORDED => {
+            line.replace(&word, "NOT RECORDED; REPORT TO TECHNICIAN")
+        }
+        _ => line,
+    }
+}
+
+/// What the console needs of a sign-in command to show its result as the command taken at its step
+/// is shown, kept while the command waits for its record.
+struct SigninContext {
+    kind: &'static str,
+    unit: u32,
+    /// The briefing of a relief offer the console built, shown with the offer.
+    offered: Option<crate::relief_brief::ReliefBrief>,
+    /// Why the preference file could not be read, if it could not.
+    unreadable: Option<String>,
+    /// Why no briefing was built for an offer, if it was not.
+    not_built: Option<String>,
+}
+
+/// An entry shown as recording until its own record is on the chain and it is applied or refused.
+struct WaitingEntry {
+    ticket: u64,
+    command: PendingCommand,
+    /// What the engine said of the entry before its result.
+    preview: String,
 }
 
 /// An audited command shown as recording until its audit record is durable (OA-REG-098).
@@ -1356,6 +1414,7 @@ impl SessionRunner {
     /// with the same function, so the two cannot differ. A failing log never stops the session.
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
         self.poll_recordings()?;
+        self.show_resolved()?;
         let applied = match self.log.as_mut() {
             Some(log) => log.apply_at_once(&mut self.runtime, input),
             None => apply_with(&mut self.runtime, &mut self.side, input),
@@ -1566,7 +1625,136 @@ impl SessionRunner {
                 log.settle_due(&mut self.runtime);
             }
         }
+        self.tell_refusal_failures()?;
+        self.show_resolved()
+    }
+
+    /// Draws one console line when the disk has refused the refusal record's writes: at the first,
+    /// and each time the count doubles, not at every record. The writer counts them on its thread.
+    fn tell_refusal_failures(&mut self) -> Result<(), String> {
+        let Some(failed) = self
+            .refusal_writer
+            .as_ref()
+            .map(crate::refusal_writer::RefusalWriter::failed)
+        else {
+            return Ok(());
+        };
+        if failed < self.refusal_next_told {
+            return Ok(());
+        }
+        self.refusal_next_told = failed.saturating_mul(2);
+        let row = format!("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN ({failed} SO FAR)");
+        self.journal_event(format!("REFUSAL\t{}\t{row}\n", self.next_action))?;
+        self.refusal_row_noted(&row, self.next_action)
+    }
+
+    /// Shows each entry that was applied or refused since the last call as the row it came to, in
+    /// place of "recording", as a command whose record landed is. The row is a console redraw of
+    /// the present state: no frame is stepped and no cutoff is added. An accepted entry is the
+    /// one `UNDO` reverses, as an entry accepted at its step is.
+    fn show_resolved(&mut self) -> Result<(), String> {
+        let (resolved, mut done) = match self.log.as_mut() {
+            Some(log) => (log.take_resolutions(), log.take_done()),
+            None => return Ok(()),
+        };
+        for (ticket, result) in resolved {
+            let Some(at) = self.waiting_entries.iter().position(|w| w.ticket == ticket) else {
+                let receipt = done
+                    .iter()
+                    .position(|(t, _)| *t == ticket)
+                    .map(|at| done.remove(at).1);
+                self.show_resolved_control(ticket, &result, receipt)?;
+                continue;
+            };
+            let waiting = self.waiting_entries.remove(at);
+            let text = if waiting.preview.is_empty() {
+                result.clone()
+            } else {
+                format!("{} {result}", waiting.preview)
+            };
+            let state = if result == ENTRY_MESSAGES.accepted || result == ENTRY_MESSAGES.undone {
+                oa_display_interface::ENTRY_ACCEPTED
+            } else {
+                oa_display_interface::ENTRY_REFUSED
+            };
+            if result == ENTRY_MESSAGES.undone {
+                self.last_entry = None;
+            } else if result == ENTRY_MESSAGES.accepted {
+                self.last_entry = Some(waiting.command);
+            }
+            let ordinal = waiting.command.ordinal;
+            self.runtime.note_console_entry(ordinal, state, &text);
+            let stamp = clock_stamp(self.wall_start)?;
+            self.show_overlay(&text, ordinal, stamp)?;
+        }
         Ok(())
+    }
+
+    /// Shows a command that waits for its record, under `ticket`, as recording until the loop
+    /// settles it, and gives the row.
+    fn waiting_row(&mut self, ticket: u64, ordinal: u64, tag: &'static str, text: &str) -> String {
+        if self.waiting_controls.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
+            self.waiting_controls.push(WaitingControl {
+                ticket,
+                ordinal,
+                tag,
+                label: text.to_owned(),
+                signin: None,
+            });
+        }
+        format!("{text} {}", crate::commands::RECORDING_RESULT)
+    }
+
+    /// What a command of a family that waits for its record came to, or the notice that a
+    /// command that took effect at once was not recorded: the row is shown in place of
+    /// "recording" and journalled as the control's own result is.
+    fn show_resolved_control(
+        &mut self,
+        ticket: u64,
+        result: &str,
+        receipt: Option<Box<crate::signin::SignInReceipt>>,
+    ) -> Result<(), String> {
+        let (tag, ordinal, line) = match self
+            .waiting_controls
+            .iter()
+            .position(|w| w.ticket == ticket)
+        {
+            Some(at) => {
+                let waiting = self.waiting_controls.remove(at);
+                // A sign-in is shown as the same command taken at its step is, with the
+                // receipt, so what it does beside the row (saving the outgoing controller's
+                // preferences) is done now.
+                if let Some(context) = waiting.signin {
+                    let outcome = match receipt {
+                        Some(receipt) => Ok(*receipt),
+                        None => Err(crate::signin::SignInRefusal {
+                            reason: result
+                                .strip_prefix("REFUSED: ")
+                                .unwrap_or(result)
+                                .to_owned(),
+                            audited: true,
+                        }),
+                    };
+                    let stamp = clock_stamp(self.wall_start)?;
+                    return self.finish_signin(*context, outcome, waiting.ordinal, stamp);
+                }
+                (
+                    waiting.tag,
+                    waiting.ordinal,
+                    format!("{} {result}", waiting.label),
+                )
+            }
+            None => ("CA_CONTROL", self.next_action, result.to_owned()),
+        };
+        let stamp = clock_stamp(self.wall_start)?;
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "{tag}\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
     }
 
     /// The wake the writers ring, when the session has a log.
@@ -1615,11 +1803,31 @@ impl SessionRunner {
         }
     }
 
+    /// Waits for the refusal record's writer, for at most the entry chain's drain limit, and says
+    /// on the terminal how many refusals are not on the record.
+    fn drain_refusals(&mut self) {
+        let Some(writer) = self.refusal_writer.as_mut() else {
+            return;
+        };
+        writer.drain(crate::refusal_writer::REFUSAL_DRAIN_LIMIT);
+        let lost = writer.lost();
+        if lost > 0 {
+            eprintln!(
+                "{} refusal record(s) were not written; REPORT TO TECHNICIAN",
+                lost
+            );
+        }
+    }
+
     fn finish_log(&mut self) -> Result<(), String> {
         if let Some(log) = self.log.as_mut() {
             log.drain_entries(&mut self.runtime);
         }
+        // A row that fails to show here (the presentation window is full at the close) is not an
+        // error of the close: the entry is on the log and the chain either way.
+        let _ = self.show_resolved();
         self.drain_recordings();
+        self.drain_refusals();
         if let Some(line) = self.fill.closing_line() {
             eprintln!("{line}");
         }
@@ -1708,8 +1916,16 @@ impl SessionRunner {
         let ordinal = self.next_action;
         let row = limit.row(refused);
         self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
-        self.record_limit_refusal(&row)?;
-        if refused.is_power_of_two() {
+        // The record goes to the disk on a thread of its own, so the row is drawn at once. A record
+        // the queue cannot take is lost: the row says so, whether or not it is one of the rows the
+        // count of refusals draws.
+        let queued = self.record_limit_refusal(&row)?;
+        if refused.is_power_of_two() || !queued {
+            let row = if queued {
+                row
+            } else {
+                format!("{row}; REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
+            };
             self.refusal_row_noted(&row, ordinal)?;
         }
         Ok(())
@@ -1722,9 +1938,9 @@ impl SessionRunner {
     /// (same principals, same text rules as the entry chain) and not the entry chain: a refusal is
     /// not an input, so it is not in the input log, and a replay carries neither it nor a chain
     /// position it would have moved (OA-REG-082).
-    fn record_limit_refusal(&mut self, row: &str) -> Result<(), String> {
+    fn record_limit_refusal(&mut self, row: &str) -> Result<bool, String> {
         let Some(unit) = self.actor else {
-            return Ok(());
+            return Ok(true);
         };
         let controller = crate::runtime::regional_signin_holder(&self.runtime, unit);
         let clocks = clock_stamp(self.wall_start)?;
@@ -1750,25 +1966,20 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
-        if self.refusal_audit.is_none() {
+        if self.refusal_writer.is_none() {
             let path = std::path::absolute(self.output.join(REFUSAL_AUDIT_FILE))
                 .map_err(|e| format!("refusal record path: {e}"))?;
-            // Started at genesis, so the file must hold no records, as for the entry chain.
-            match oa_audit_log::shell::is_empty_chain(&path) {
-                Ok(true) => {}
-                Err(oa_audit_log::shell::LogError::Io(error))
-                    if error.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.to_owned()),
-            }
-            self.refusal_audit = Some(crate::alert_control::AlertControlAudit {
-                audit_log: path,
-                checkpoint: oa_audit_core::genesis(),
-                registry: crate::entry_audit::local_unit_registry()?,
-            });
+            self.refusal_writer = Some(crate::refusal_writer::RefusalWriter::new(
+                path,
+                crate::entry_audit::local_unit_registry()?,
+            ));
         }
-        match self.refusal_audit.as_mut() {
-            Some(audit) => crate::entry_audit::append_entry(audit, &record).map(|_| ()),
-            None => Ok(()),
+        match self.refusal_writer.as_mut() {
+            Some(writer) => {
+                let event = crate::entry_audit::event_of(writer.registry(), &record)?;
+                Ok(writer.submit(event))
+            }
+            None => Ok(true),
         }
     }
 
@@ -2315,18 +2526,28 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<(), String> {
         let applied = self.input(&LogInput::AlertControl(command))?;
-        let Outcome::AlertControl(outcome) = applied.outcome else {
-            return Err(format!(
-                "unexpected evidence {}; REPORT TO TECHNICIAN",
-                applied.evidence.line()
-            ));
-        };
-        let line = match *outcome {
-            Ok(receipt) => format!(
-                "{text} ACCEPTED {} AUDIT {}",
-                receipt.id, receipt.audit_sequence
-            ),
-            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::AlertControl(outcome) => match *outcome {
+                Ok(receipt) => match receipt.audit_sequence {
+                    crate::alert_control::AUDIT_QUEUED => {
+                        format!("{text} ACCEPTED {} RECORDING", receipt.id)
+                    }
+                    crate::alert_control::AUDIT_NOT_RECORDED => format!(
+                        "{text} ACCEPTED {} NOT RECORDED; REPORT TO TECHNICIAN",
+                        receipt.id
+                    ),
+                    sequence => format!("{text} ACCEPTED {} AUDIT {sequence}", receipt.id),
+                },
+                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "CA_CONTROL", text),
+            _ => {
+                return Err(format!(
+                    "unexpected evidence {}; REPORT TO TECHNICIAN",
+                    applied.evidence.line()
+                ));
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -2402,18 +2623,21 @@ impl SessionRunner {
         };
         let text = hold_label(&command.request);
         let applied = self.input(&LogInput::Hold(command))?;
-        let Outcome::Hold(outcome) = applied.outcome else {
-            return Err(format!(
-                "unexpected evidence {}; REPORT TO TECHNICIAN",
-                applied.evidence.line()
-            ));
-        };
-        let line = match *outcome {
-            Ok(receipt) => format!(
-                "{text} ACCEPTED V{} AUDIT {}",
-                receipt.version, receipt.audit_sequence
-            ),
-            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::Hold(outcome) => match *outcome {
+                Ok(receipt) => format!(
+                    "{text} ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                ),
+                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+            },
+            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "HOLD", &text),
+            _ => {
+                return Err(format!(
+                    "unexpected evidence {}; REPORT TO TECHNICIAN",
+                    applied.evidence.line()
+                ));
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -2641,20 +2865,64 @@ impl SessionRunner {
             request,
         };
         let applied = self.input(&LogInput::SignIn(command))?;
-        let Outcome::SignIn(outcome) = applied.outcome else {
-            let line = format!("{kind} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
+        let context = SigninContext {
+            kind,
+            unit,
+            offered,
+            unreadable,
+            not_built,
         };
-        if let (Ok(receipt), Some(brief)) = (&*outcome, offered) {
+        let outcome = match applied.outcome {
+            Outcome::SignIn(outcome) => *outcome,
+            // The command waits for its record: the row says so until the loop settles it, and
+            // the console does the rest when the result is known.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!("{kind} UNIT {unit}");
+                let line = self.waiting_row(ticket, ordinal, "SIGNIN", &label);
+                if let Some(waiting) = self.waiting_controls.last_mut() {
+                    if waiting.ticket == ticket {
+                        waiting.signin = Some(Box::new(context));
+                    }
+                }
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => {
+                let line = format!("{kind} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+        };
+        self.finish_signin(context, outcome, ordinal, stamp)
+    }
+
+    /// Shows what a sign-in, sign-out or relief came to and does what the console does beside the
+    /// row: clears the actor of a sign-out, saves the outgoing controller's preferences, says when
+    /// the incoming controller's could not be restored, and keeps the briefing of an offer.
+    fn finish_signin(
+        &mut self,
+        context: SigninContext,
+        outcome: Result<crate::signin::SignInReceipt, crate::signin::SignInRefusal>,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let SigninContext {
+            kind,
+            unit,
+            offered,
+            unreadable,
+            not_built,
+        } = context;
+        if let (Ok(receipt), Some(brief)) = (&outcome, offered) {
             return self.show_relief_offer(unit, receipt, brief, ordinal, stamp);
         }
-        let line = match *outcome {
+        let line = match outcome {
             Ok(receipt) => {
                 let mut line = if kind == "CANCEL RELIEF" {
                     crate::signin::cancel_row(unit, &receipt, crate::signin::AUDIT_WORD)
                 } else {
                     crate::signin::receipt_line(unit, kind, &receipt)
                 };
+                // A sign-out takes effect at once and its record may not be on the chain yet.
+                line = sequence_words(line, receipt.audit_sequence);
                 if kind == "SIGNOUT" && self.actor == Some(unit) {
                     self.actor = None;
                 }
@@ -2815,13 +3083,20 @@ impl SessionRunner {
             request: action.request,
         };
         let applied = self.input(&LogInput::View(command))?;
-        let Outcome::View(outcome) = applied.outcome else {
-            let line = format!("{kind} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
-        };
-        let line = match *outcome {
-            Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
-            Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::View(outcome) => match *outcome {
+                Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
+                Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!("{kind} UNIT {unit}");
+                self.waiting_row(ticket, ordinal, "VIEW", &label)
+            }
+            _ => {
+                let line = format!("{kind} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -2856,13 +3131,24 @@ impl SessionRunner {
             request: action.request,
         };
         let applied = self.input(&LogInput::Sua(command))?;
-        let Outcome::Sua(outcome) = applied.outcome else {
-            let line = "SUA REFUSED: unexpected evidence".to_owned();
-            return self.update_overlay(&line, ordinal, stamp);
-        };
-        let line = match *outcome {
-            Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
-            Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::Sua(outcome) => match *outcome {
+                Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
+                Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!(
+                    "SUA UNIT {unit} {} {}",
+                    crate::sua::id_text(&command.request.id),
+                    command.request.status.word()
+                );
+                self.waiting_row(ticket, ordinal, "SUA", &label)
+            }
+            _ => {
+                let line = "SUA REFUSED: unexpected evidence".to_owned();
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         operator_journal_push(
             &mut self.journal,
@@ -2930,11 +3216,21 @@ impl SessionRunner {
             gufi,
         };
         let applied = self.input(&LogInput::Track(command))?;
-        let Outcome::Track(outcome) = applied.outcome else {
-            return self.refusal(ordinal, "TRACK REFUSED: unexpected evidence");
+        let outcome = match applied.outcome {
+            Outcome::Track(outcome) => outcome,
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = crate::track_control::row_label(unit, &command);
+                let line = self.waiting_row(ticket, ordinal, "TRACK", &label);
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => return self.refusal(ordinal, "TRACK REFUSED: unexpected evidence"),
         };
         let line = match *outcome {
-            Ok(receipt) => crate::track_control::receipt_line(unit, &receipt),
+            Ok(receipt) => {
+                let line = crate::track_control::receipt_line(unit, &receipt);
+                sequence_words(line, receipt.audit_sequence)
+            }
             Err(refusal) => return self.refusal(ordinal, &refusal.reason),
         };
         operator_journal_push(
@@ -3124,9 +3420,17 @@ impl SessionRunner {
             request,
         };
         let applied = self.input(&LogInput::Sector(command))?;
-        let Outcome::Sector(outcome) = applied.outcome else {
-            let line = format!("{text} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
+        let outcome = match applied.outcome {
+            Outcome::Sector(outcome) => outcome,
+            // The move waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let line = self.waiting_row(ticket, ordinal, "SECTORS", text);
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => {
+                let line = format!("{text} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         match *outcome {
             Ok(receipt) => {
@@ -3518,6 +3822,17 @@ impl SessionRunner {
             } else {
                 format!("{} {}", dispatch.preview, dispatch.result)
             };
+            // An entry admitted to wait for its record is shown as recording; the row it comes to
+            // is shown when it is applied or refused.
+            if let Some(ticket) = dispatch.pending_ticket {
+                if self.waiting_entries.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
+                    self.waiting_entries.push(WaitingEntry {
+                        ticket,
+                        command: *command,
+                        preview: dispatch.preview.clone(),
+                    });
+                }
+            }
             operator_journal_push(
                 &mut self.journal,
                 format!(
@@ -4089,10 +4404,13 @@ fn init_runner_with_holds(
         wall_start: start,
         host: crate::host_faults::HostWatch::new(),
         input_loss_unresolved: false,
-        refusal_audit: None,
+        refusal_writer: None,
+        refusal_next_told: 1,
         log,
         row_ticket: None,
         recording: Vec::new(),
+        waiting_entries: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
+        waiting_controls: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -4184,6 +4502,14 @@ fn close_output(
             "entry_audit\t{ENTRY_AUDIT_FILE}\t{}\n",
             oa_sha256::to_hex(&audit_hash)
         ));
+    }
+    // Refusals that never reached the refusal record: told, not hidden.
+    let refusals_lost = runner
+        .refusal_writer
+        .as_ref()
+        .map_or(0, crate::refusal_writer::RefusalWriter::lost);
+    if refusals_lost > 0 {
+        manifest.push_str(&format!("refusal_audit_lost\t{refusals_lost}\n"));
     }
     // The refusal record, when a refusal was made with a position set; not part of any replay.
     let refusal_path = runner.output.join(REFUSAL_AUDIT_FILE);
@@ -7487,7 +7813,9 @@ mod entry_console_tests {
         // The refusal record verifies as a chain and holds both, in order.
         let path = output2.join(REFUSAL_AUDIT_FILE);
         let mut rows = Vec::new();
-        let checkpoint = runner.refusal_audit.as_ref().unwrap().checkpoint;
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        assert!(writer.drain(std::time::Duration::from_secs(5)));
+        let checkpoint = writer.checkpoint().unwrap();
         assert_eq!(checkpoint.count, 2);
         oa_audit_log::shell::read_records(&path, checkpoint, &mut |record| {
             rows.push(
@@ -7503,6 +7831,86 @@ mod entry_console_tests {
         assert!(rows[1].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 2 REFUSED"));
         let _ = fs::remove_dir_all(output2);
         let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a refusal record the disk refuses (here the file's own path is a directory, so
+    // nothing can be written) is counted on the writer's thread and told to the technician on one
+    // console line at the first and at each doubling of the count, not at every record: four
+    // refused records make three lines (at 1, 2 and 4). The line says to report to the technician.
+    // REQ: OA-REG-082
+    // REQ: OA-REG-116
+    #[test]
+    fn a_refusal_record_the_disk_refuses_is_told_on_a_console_line_at_each_doubling() {
+        let (mut runner, output) = ready("limit-audit-unwritable");
+        run(&mut runner, 0, "ACTOR 1");
+        fs::create_dir(output.join(REFUSAL_AUDIT_FILE)).unwrap();
+        let redraws = runner.console_redraws.used();
+        for n in 1..=4u64 {
+            runner
+                .record_limit_refusal(&format!("JOURNAL FULL; {n} REFUSED"))
+                .unwrap();
+            let writer = runner.refusal_writer.as_mut().unwrap();
+            assert!(writer.drain(std::time::Duration::from_secs(5)));
+            assert_eq!(writer.failed(), n);
+            runner.service().unwrap();
+        }
+        assert_eq!(runner.console_redraws.used(), redraws + 3);
+        let journal = String::from_utf8_lossy(operator_journal_bytes(&runner.journal)).into_owned();
+        let told: Vec<&str> = journal
+            .lines()
+            .filter(|line| {
+                line.starts_with("CONSOLE\t")
+                    && line.contains("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
+            })
+            .collect();
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told[2].contains("(4 SO FAR)"), "{told:?}");
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: the refusal record is written on a thread of its own and no step waits for it.
+    // With the write on the disk stalled, a refused entry returns at once and its row is drawn;
+    // the queue holds REFUSAL_QUEUE records, and the refusals past it (and the one the thread is
+    // on, which is not on its queue) are lost, counted, and said on their own row to be not
+    // recorded. At the close the wait for the writer is bounded and what is still queued is counted
+    // lost as well.
+    // REQ: OA-REG-082
+    // REQ: OA-REG-116
+    #[test]
+    fn a_hung_refusal_record_delays_no_entry_and_a_lost_refusal_is_counted_and_told() {
+        use crate::refusal_writer::REFUSAL_QUEUE;
+        let (mut runner, output) = ready("limit-audit-hung");
+        run(&mut runner, 0, "ACTOR 1");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        let stall = std::time::Duration::from_millis(1500);
+        crate::step_io::arm_stall(&output, "audit-write", stall);
+        let total = REFUSAL_QUEUE + 6;
+        let began = std::time::Instant::now();
+        for _ in 0..total {
+            run(&mut runner, 0, "ACTOR 2");
+        }
+        assert!(
+            began.elapsed() < stall / 2,
+            "{total} refusals took {:?} with the disk stalled",
+            began.elapsed()
+        );
+        let counted = u64::try_from(total).unwrap();
+        assert_eq!(runner.limits.refused(), [0, counted]);
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        // One record is in the call that stalls, the queue holds REFUSAL_QUEUE more; the thread may
+        // not yet have taken the first when the last of them is queued.
+        let room = u64::try_from(REFUSAL_QUEUE).unwrap();
+        assert!(
+            (counted - room - 1..=counted - room).contains(&writer.lost()),
+            "{}",
+            writer.lost()
+        );
+        let lost_by_queue = writer.lost();
+        // The close does not wait longer than it was given, and counts what it did not wait for.
+        assert!(!writer.drain(std::time::Duration::from_millis(100)));
+        assert!(writer.lost() > lost_by_queue);
+        let _ = fs::remove_dir_all(output);
+        std::thread::sleep(stall + std::time::Duration::from_millis(200));
     }
 
     // Derivation: a session that logs its input, signs on at a position, takes an entry and is
@@ -7540,10 +7948,9 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.limits.refused(), [0, 2]);
-        assert_eq!(
-            runner.refusal_audit.as_ref().map(|a| a.checkpoint.count),
-            Some(2)
-        );
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        assert!(writer.drain(std::time::Duration::from_secs(5)));
+        assert_eq!(writer.checkpoint().map(|c| c.count), Some(2));
         let summary = runner.log.take().unwrap().finish();
         assert_eq!(summary.stop, None);
         let evidence = crate::input_log_file::evidence_path(&log);
