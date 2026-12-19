@@ -2887,8 +2887,9 @@ fn with_chain<T>(
 /// What one pass of a held command's family code came to, in the words the console shows.
 // A7.2: cold enum, size guard waived; one per command.
 pub(crate) enum HeldPass {
-    /// The command took effect: the text after the row's label.
-    Done(String),
+    /// The command took effect: the text after the row's label, and the receipt of a sign-in for
+    /// the console that saves what the outgoing controller had set.
+    Done(String, Option<crate::signin::SignInReceipt>),
     /// Pass 1 queued the command's record; nothing took effect.
     Queued,
     /// The command was refused: "REFUSED: " and the reason.
@@ -2907,53 +2908,82 @@ pub(crate) fn run_held(
     command: &commands::HeldCommand,
     mode: crate::entry_held::Mode,
 ) -> (HeldPass, Option<crate::entry_pending::Queued>) {
-    use crate::entry_held::Pass;
     match command {
         commands::HeldCommand::Alert(command) => {
             let (result, row) = regional_alert_with(runtime, command, mode);
-            let pass = match result {
-                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
-                    "ACCEPTED {} AUDIT {}",
-                    receipt.id, receipt.audit_sequence
-                )),
-                Ok(Pass::Queued) => HeldPass::Queued,
-                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
-            };
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| {
+                    let text = format!("ACCEPTED {} AUDIT {}", receipt.id, receipt.audit_sequence);
+                    HeldPass::Done(text, None)
+                },
+            );
             (pass, row)
         }
         commands::HeldCommand::Hold(command) => {
             let (result, row) = regional_hold_with(runtime, command, mode);
-            let pass = match result {
-                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
-                    "ACCEPTED V{} AUDIT {}",
-                    receipt.version, receipt.audit_sequence
-                )),
-                Ok(Pass::Queued) => HeldPass::Queued,
-                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
-            };
-            (pass, row)
-        }
-        commands::HeldCommand::Sua(command) => {
-            let (result, row) = regional_sua_with(runtime, command, mode);
-            let pass = match result {
-                Ok(Pass::Done(receipt)) => HeldPass::Done(crate::sua::done_text(&receipt)),
-                Ok(Pass::Queued) => HeldPass::Queued,
-                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
-            };
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| {
+                    let text = format!(
+                        "ACCEPTED V{} AUDIT {}",
+                        receipt.version, receipt.audit_sequence
+                    );
+                    HeldPass::Done(text, None)
+                },
+            );
             (pass, row)
         }
         commands::HeldCommand::Sector(command) => {
             let (result, row) = regional_sector_with(runtime, command, mode);
-            let pass = match result {
-                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
-                    "ACCEPTED V{} AUDIT {}",
-                    receipt.version, receipt.audit_sequence
-                )),
-                Ok(Pass::Queued) => HeldPass::Queued,
-                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
-            };
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| {
+                    let text = format!(
+                        "ACCEPTED V{} AUDIT {}",
+                        receipt.version, receipt.audit_sequence
+                    );
+                    HeldPass::Done(text, None)
+                },
+            );
             (pass, row)
         }
+        commands::HeldCommand::Sua(command) => {
+            let (result, row) = regional_sua_with(runtime, command, mode);
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| HeldPass::Done(crate::sua::done_text(&receipt), None),
+            );
+            (pass, row)
+        }
+        commands::HeldCommand::SignIn(command) => {
+            let (result, row) = regional_signin_with(runtime, command, mode);
+            let pass = held_pass(
+                result,
+                |refusal| &refusal.reason,
+                |receipt| {
+                    HeldPass::Done(crate::signin::done_text(command, &receipt), Some(receipt))
+                },
+            );
+            (pass, row)
+        }
+    }
+}
+
+/// What a family's pass came to, in the words the console shows.
+fn held_pass<R, F>(
+    result: Result<crate::entry_held::Pass<R>, F>,
+    reason: fn(&F) -> &str,
+    done: impl FnOnce(R) -> HeldPass,
+) -> HeldPass {
+    match result {
+        Ok(crate::entry_held::Pass::Done(receipt)) => done(receipt),
+        Ok(crate::entry_held::Pass::Queued) => HeldPass::Queued,
+        Err(refusal) => HeldPass::Refused(refused_text(reason(&refusal))),
     }
 }
 
@@ -3138,6 +3168,82 @@ fn apply_sua_receipt(
     receipt.volumes_without_area = without_area;
     receipt.overrides_source = receipt.after == crate::sua::SuaStatus::Inactive && continuous;
     Ok(crate::entry_held::Pass::Done(receipt))
+}
+
+/// The sign-in family's pass for a sign-in, sign-out or relief (see [`run_held`]): the record goes
+/// where `mode` says, and a command that takes effect gives the scope the brightness, range, centre
+/// and profile it calls for.
+fn regional_signin_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::signin::SignInCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::signin::SignInReceipt, crate::signin::SignInRefusal> {
+    use crate::entry_held::Pass;
+    use crate::signin::SignInRefusal;
+    let refused = |reason: &str| SignInRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    let current = regional_current_preferences(runtime);
+    let now = surveillance_view_now(&runtime.surveillance);
+    let profile_live = surveillance::surveillance_profile_live();
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let Some((result, row)) = with_chain(runtime, |runtime, audit, pending| {
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::signin::run_with(
+            &mut runtime.signin,
+            (&current, now, profile_live),
+            clock,
+            audit,
+            command,
+            &mut sink,
+        );
+        (result, sink.take_queued())
+    }) else {
+        return (Err(refused("no audit chain for this session")), None);
+    };
+    let result = match result {
+        Ok(Pass::Done(taken)) => apply_signin_taken(runtime, taken, now, &current).map(Pass::Done),
+        Ok(Pass::Queued) => Ok(Pass::Queued),
+        Err(refusal) => Err(refusal),
+    };
+    (result, row)
+}
+
+/// The record of a sign-in is on the chain (or queued, for a sign-out that takes effect at once):
+/// the brightness follows it, then the range, centre and profile, each only when it is not already
+/// so. A value the display would refuse cannot reach here: the file's parser and the position's own
+/// run all passed its check.
+fn apply_signin_taken(
+    runtime: &mut RegionalRuntime,
+    taken: crate::signin::Taken,
+    now: crate::signin::ViewNow,
+    current: &crate::signin::Preferences,
+) -> Result<crate::signin::SignInReceipt, crate::signin::SignInRefusal> {
+    use crate::signin::SignInRefusal;
+    if let Err(reason) =
+        surveillance::surveillance_set_brightness(&mut runtime.surveillance, taken.brightness_pct)
+    {
+        return Err(SignInRefusal {
+            reason: format!("brightness refused after the record: {reason}"),
+            audited: true,
+        });
+    }
+    runtime.profile.surveillance.brightness_pct = taken.brightness_pct;
+    let goal = taken.view;
+    let resolved = crate::liveview::Resolved {
+        range_nm: (goal.view.range_nm != now.range_nm).then_some(goal.view.range_nm),
+        centre: ((goal.view.lat_e7, goal.view.lon_e7) != (now.lat_e7, now.lon_e7))
+            .then_some((goal.view.lat_e7, goal.view.lon_e7)),
+        profile: goal.profile.filter(|p| Some(*p) != current.profile),
+    };
+    if let Err(reason) = apply_view(runtime, &resolved) {
+        return Err(SignInRefusal {
+            reason: format!("view refused after the record: {reason}"),
+            audited: true,
+        });
+    }
+    Ok(taken.receipt)
 }
 
 /// What a command of a family that defers its records came to at admission.
@@ -3382,6 +3488,54 @@ pub(crate) fn regional_sua_status_for_test(
         .map(|area| area.status)
 }
 
+/// [`regional_signin`] for a session that defers its entry records (OA-REG-116). A sign-out takes
+/// authority away, so it takes effect at once whatever the disk does, its record queued with no
+/// ticket, and it refuses a sign-in for the same position that still waits. A sign-in and a relief
+/// give authority, so they wait for their records, and the controller who holds the position stays
+/// responsible until they take effect. A registry digest is not an entry and is checked at once.
+/// See [`admit_deferred`].
+pub(crate) fn regional_signin_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::signin::SignInCommand,
+) -> Admitted<crate::signin::SignInReceipt, crate::signin::SignInRefusal> {
+    use crate::signin::{SignInRefusal, SignInRequest};
+    if let SignInRequest::Config { .. } = &command.request {
+        return Admitted::Done(regional_signin(runtime, command));
+    }
+    let at_once = matches!(command.request, SignInRequest::SignOut).then(|| {
+        format!(
+            "SIGNOUT UNIT {} TAKEN EFFECT, {}",
+            command.principal,
+            crate::entry_held::NOT_RECORDED_TAKEN
+        )
+    });
+    let refuse = |reason: &str| SignInRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a sign-in",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::SignIn(command.clone()),
+        at_once,
+        &words,
+        &|runtime, mode| regional_signin_with(runtime, command, mode),
+    )
+}
+
+/// The receipts of the sign-ins that took effect after waiting, since this was last called.
+pub fn regional_take_done(
+    runtime: &mut RegionalRuntime,
+) -> Vec<(u64, Box<crate::signin::SignInReceipt>)> {
+    runtime
+        .pending_entries
+        .as_mut()
+        .map_or_else(Vec::new, commands::PendingEntries::take_done)
+}
+
 /// Tests: the strip text of the alert controls in force and ended, as of the last frame.
 #[cfg(test)]
 pub(crate) fn regional_alert_strip_for_test(runtime: &RegionalRuntime) -> Vec<String> {
@@ -3587,33 +3741,7 @@ pub fn regional_signin(
         command,
     );
     runtime.entry_audit = Some(audit);
-    let taken = result?;
-    // The record is on the chain; the brightness follows it. A value the display would refuse
-    // cannot reach here: the file's parser and the position's own run all passed its check.
-    if let Err(reason) =
-        surveillance::surveillance_set_brightness(&mut runtime.surveillance, taken.brightness_pct)
-    {
-        return Err(SignInRefusal {
-            reason: format!("brightness refused after the record: {reason}"),
-            audited: true,
-        });
-    }
-    runtime.profile.surveillance.brightness_pct = taken.brightness_pct;
-    // The range, centre and profile follow the brightness, each only when it is not already so.
-    let goal = taken.view;
-    let resolved = crate::liveview::Resolved {
-        range_nm: (goal.view.range_nm != now.range_nm).then_some(goal.view.range_nm),
-        centre: ((goal.view.lat_e7, goal.view.lon_e7) != (now.lat_e7, now.lon_e7))
-            .then_some((goal.view.lat_e7, goal.view.lon_e7)),
-        profile: goal.profile.filter(|p| Some(*p) != current.profile),
-    };
-    if let Err(reason) = apply_view(runtime, &resolved) {
-        return Err(SignInRefusal {
-            reason: format!("view refused after the record: {reason}"),
-            audited: true,
-        });
-    }
-    Ok(taken.receipt)
+    apply_signin_taken(runtime, result?, now, &current)
 }
 
 /// The scope's view now, as sign-in keeps it.
@@ -7302,7 +7430,13 @@ pub fn regional_apply_entry_result(
         },
     );
     let text = match pass {
-        HeldPass::Done(text) | HeldPass::Refused(text) => text,
+        HeldPass::Done(text, receipt) => {
+            if let (Some(receipt), Some(pending)) = (receipt, runtime.pending_entries.as_mut()) {
+                pending.note_done(ticket, receipt);
+            }
+            text
+        }
+        HeldPass::Refused(text) => text,
         HeldPass::Queued => {
             return Err("a second pass queued a command; REPORT TO TECHNICIAN".into())
         }
@@ -7376,7 +7510,7 @@ fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
                 crate::entry_held::Mode::Hold { ticket, late: true },
             ) {
                 (HeldPass::Queued, row) => Ok(row),
-                (HeldPass::Done(_), _) => {
+                (HeldPass::Done(..), _) => {
                     Err("a first pass took effect; REPORT TO TECHNICIAN".to_owned())
                 }
                 (HeldPass::Refused(text), _) => Err(text),

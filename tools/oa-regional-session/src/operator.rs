@@ -1312,6 +1312,22 @@ struct WaitingControl {
     tag: &'static str,
     /// The command's label, which its row begins with.
     label: String,
+    /// What the console does with a sign-in's result once it is known (see
+    /// [`SessionRunner::finish_signin`]).
+    signin: Option<Box<SigninContext>>,
+}
+
+/// What the console needs of a sign-in command to show its result as the command taken at its step
+/// is shown, kept while the command waits for its record.
+struct SigninContext {
+    kind: &'static str,
+    unit: u32,
+    /// The briefing of a relief offer the console built, shown with the offer.
+    offered: Option<crate::relief_brief::ReliefBrief>,
+    /// Why the preference file could not be read, if it could not.
+    unreadable: Option<String>,
+    /// Why no briefing was built for an offer, if it was not.
+    not_built: Option<String>,
 }
 
 /// An entry shown as recording until its own record is on the chain and it is applied or refused.
@@ -1601,13 +1617,17 @@ impl SessionRunner {
     /// the present state: no frame is stepped and no cutoff is added. An accepted entry is the
     /// one `UNDO` reverses, as an entry accepted at its step is.
     fn show_resolved(&mut self) -> Result<(), String> {
-        let resolved = match self.log.as_mut() {
-            Some(log) => log.take_resolutions(),
+        let (resolved, mut done) = match self.log.as_mut() {
+            Some(log) => (log.take_resolutions(), log.take_done()),
             None => return Ok(()),
         };
         for (ticket, result) in resolved {
             let Some(at) = self.waiting_entries.iter().position(|w| w.ticket == ticket) else {
-                self.show_resolved_control(ticket, &result)?;
+                let receipt = done
+                    .iter()
+                    .position(|(t, _)| *t == ticket)
+                    .map(|at| done.remove(at).1);
+                self.show_resolved_control(ticket, &result, receipt)?;
                 continue;
             };
             let waiting = self.waiting_entries.remove(at);
@@ -1643,6 +1663,7 @@ impl SessionRunner {
                 ordinal,
                 tag,
                 label: text.to_owned(),
+                signin: None,
             });
         }
         format!("{text} {}", crate::commands::RECORDING_RESULT)
@@ -1651,7 +1672,12 @@ impl SessionRunner {
     /// What a command of a family that waits for its record came to, or the notice that a
     /// command that took effect at once was not recorded: the row is shown in place of
     /// "recording" and journalled as the control's own result is.
-    fn show_resolved_control(&mut self, ticket: u64, result: &str) -> Result<(), String> {
+    fn show_resolved_control(
+        &mut self,
+        ticket: u64,
+        result: &str,
+        receipt: Option<Box<crate::signin::SignInReceipt>>,
+    ) -> Result<(), String> {
         let (tag, ordinal, line) = match self
             .waiting_controls
             .iter()
@@ -1659,6 +1685,23 @@ impl SessionRunner {
         {
             Some(at) => {
                 let waiting = self.waiting_controls.remove(at);
+                // A sign-in is shown as the same command taken at its step is, with the
+                // receipt, so what it does beside the row (saving the outgoing controller's
+                // preferences) is done now.
+                if let Some(context) = waiting.signin {
+                    let outcome = match receipt {
+                        Some(receipt) => Ok(*receipt),
+                        None => Err(crate::signin::SignInRefusal {
+                            reason: result
+                                .strip_prefix("REFUSED: ")
+                                .unwrap_or(result)
+                                .to_owned(),
+                            audited: true,
+                        }),
+                    };
+                    let stamp = clock_stamp(self.wall_start)?;
+                    return self.finish_signin(*context, outcome, waiting.ordinal, stamp);
+                }
                 (
                     waiting.tag,
                     waiting.ordinal,
@@ -2766,20 +2809,73 @@ impl SessionRunner {
             request,
         };
         let applied = self.input(&LogInput::SignIn(command))?;
-        let Outcome::SignIn(outcome) = applied.outcome else {
-            let line = format!("{kind} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
+        let context = SigninContext {
+            kind,
+            unit,
+            offered,
+            unreadable,
+            not_built,
         };
-        if let (Ok(receipt), Some(brief)) = (&*outcome, offered) {
+        let outcome = match applied.outcome {
+            Outcome::SignIn(outcome) => *outcome,
+            // The command waits for its record: the row says so until the loop settles it, and
+            // the console does the rest when the result is known.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!("{kind} UNIT {unit}");
+                let line = self.waiting_row(ticket, ordinal, "SIGNIN", &label);
+                if let Some(waiting) = self.waiting_controls.last_mut() {
+                    if waiting.ticket == ticket {
+                        waiting.signin = Some(Box::new(context));
+                    }
+                }
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => {
+                let line = format!("{kind} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+        };
+        self.finish_signin(context, outcome, ordinal, stamp)
+    }
+
+    /// Shows what a sign-in, sign-out or relief came to and does what the console does beside the
+    /// row: clears the actor of a sign-out, saves the outgoing controller's preferences, says when
+    /// the incoming controller's could not be restored, and keeps the briefing of an offer.
+    fn finish_signin(
+        &mut self,
+        context: SigninContext,
+        outcome: Result<crate::signin::SignInReceipt, crate::signin::SignInRefusal>,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let SigninContext {
+            kind,
+            unit,
+            offered,
+            unreadable,
+            not_built,
+        } = context;
+        if let (Ok(receipt), Some(brief)) = (&outcome, offered) {
             return self.show_relief_offer(unit, receipt, brief, ordinal, stamp);
         }
-        let line = match *outcome {
+        let line = match outcome {
             Ok(receipt) => {
                 let mut line = if kind == "CANCEL RELIEF" {
                     crate::signin::cancel_row(unit, &receipt, crate::signin::AUDIT_WORD)
                 } else {
                     crate::signin::receipt_line(unit, kind, &receipt)
                 };
+                // A sign-out takes effect at once and its record may not be on the chain yet.
+                let word = format!("{} {}", crate::signin::AUDIT_WORD, receipt.audit_sequence);
+                match receipt.audit_sequence {
+                    crate::alert_control::AUDIT_QUEUED => {
+                        line = line.replace(&word, "RECORDING");
+                    }
+                    crate::alert_control::AUDIT_NOT_RECORDED => {
+                        line = line.replace(&word, "NOT RECORDED; REPORT TO TECHNICIAN");
+                    }
+                    _ => {}
+                }
                 if kind == "SIGNOUT" && self.actor == Some(unit) {
                     self.actor = None;
                 }

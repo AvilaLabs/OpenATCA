@@ -104,6 +104,8 @@ pub enum HeldCommand {
     Sector(crate::sectors::SectorCommand),
     /// A special use area made ACTIVE or INACTIVE.
     Sua(crate::sua::SuaCommand),
+    /// A sign-in, sign-out or relief at a position.
+    SignIn(crate::signin::SignInCommand),
 }
 
 /// The table a held command is applied to: two commands on one table are taken one at a time,
@@ -114,6 +116,7 @@ pub enum HeldTable {
     Holds,
     Sectors,
     Sua,
+    SignIn,
 }
 
 /// What a command is about: the table and a key within it (0 for the whole table). A command that
@@ -144,6 +147,7 @@ impl HeldCommand {
             Self::Hold(_) => HeldTable::Holds,
             Self::Sector(_) => HeldTable::Sectors,
             Self::Sua(_) => HeldTable::Sua,
+            Self::SignIn(_) => HeldTable::SignIn,
         }
     }
 
@@ -154,6 +158,7 @@ impl HeldCommand {
             Self::Hold(command) => Some(command.time_ns),
             Self::Sector(command) => Some(command.time_ns),
             Self::Sua(command) => Some(command.time_ns),
+            Self::SignIn(command) => Some(command.time_ns),
         };
         clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
@@ -168,6 +173,11 @@ impl HeldCommand {
             Self::Hold(_) => Subject::whole(HeldTable::Holds),
             Self::Sector(_) => Subject::whole(HeldTable::Sectors),
             // An ACTIVE takes effect at once and refuses what is held for the same area.
+            // A sign-out takes effect at once and refuses what is held for the same position.
+            Self::SignIn(command) => Subject {
+                table: HeldTable::SignIn,
+                key: command.principal.max(1),
+            },
             Self::Sua(command) => Subject {
                 table: HeldTable::Sua,
                 key: crate::sua::subject_key(&command.request.id),
@@ -393,6 +403,10 @@ pub struct PendingEntries {
     /// the text. Display only: no input reads it, it is not in the digest, and a live session
     /// takes it while a replay does not, so two tables are equal whatever it holds.
     display: Display,
+    /// The receipt of each sign-in that took effect after waiting, for the console that saves the
+    /// outgoing controller's preferences and shows the row as the direct path does. Display only,
+    /// as `display` is.
+    done: Done,
 }
 
 /// The record of a command that took effect without waiting for it, and what to tell the
@@ -420,6 +434,18 @@ impl PartialEq for Display {
     }
 }
 impl Eq for Display {}
+
+/// What a command that waited came to, beyond its text, for a console that must do more than show
+/// the text: the receipt of a sign-in, relief or sign-out. At most [`MAX_DISPLAY`].
+#[derive(Clone, Debug, Default)]
+pub struct Done(Vec<(u64, Box<crate::signin::SignInReceipt>)>);
+
+impl PartialEq for Done {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Done {}
 
 /// Results held for the loop to show: twice the entries that can wait, since one pass may find
 /// every waiting entry resolved and admit as many again. A loop that takes them each pass never
@@ -455,6 +481,11 @@ impl Clone for PendingEntries {
                 kept.extend(self.display.0.iter().cloned());
                 Display(kept)
             },
+            done: {
+                let mut kept = Vec::with_capacity(MAX_DISPLAY);
+                kept.extend(self.done.0.iter().cloned());
+                Done(kept)
+            },
         }
     }
 }
@@ -479,6 +510,7 @@ impl PendingEntries {
             notices: Vec::with_capacity(MAX_PENDING_ENTRIES),
             ends_lost: 0,
             display: Display(Vec::with_capacity(MAX_DISPLAY)),
+            done: Done(Vec::with_capacity(MAX_DISPLAY)),
         }
     }
 
@@ -843,6 +875,19 @@ impl PendingEntries {
             self.display.0.remove(0);
         }
         self.display.0.push((ticket, text));
+    }
+
+    /// Keeps the receipt of the sign-in that took effect under `ticket`.
+    pub(crate) fn note_done(&mut self, ticket: u64, receipt: crate::signin::SignInReceipt) {
+        if self.done.0.len() >= MAX_DISPLAY {
+            self.done.0.remove(0);
+        }
+        self.done.0.push((ticket, Box::new(receipt)));
+    }
+
+    /// The receipts of the sign-ins that took effect since this was last called, oldest first.
+    pub fn take_done(&mut self) -> Vec<(u64, Box<crate::signin::SignInReceipt>)> {
+        self.done.0.drain(..).collect()
     }
 
     /// What each entry and notice came to since this was last called, oldest first.

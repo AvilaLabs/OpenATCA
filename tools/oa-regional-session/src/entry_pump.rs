@@ -94,6 +94,9 @@ pub(super) struct EntryPump {
     /// oldest first: its ticket and the text of its result. Display only: nothing reads it for a
     /// decision, and it is bounded by [`MAX_RESOLUTIONS`] (the oldest is dropped past it).
     resolutions: Vec<(u64, String)>,
+    /// The receipts of the sign-ins that took effect after waiting, with the ticket each had, for
+    /// the console that saves the outgoing controller's preferences. Bounded as `resolutions`.
+    done: Vec<(u64, Box<crate::signin::SignInReceipt>)>,
     /// Set when the rows were taken from the input log's writer: the item it holds does nothing more.
     primary_cancel: Arc<std::sync::atomic::AtomicBool>,
     /// The fresh writer thread, once the input log's cannot take the rows.
@@ -140,6 +143,7 @@ impl EntryPump {
             ),
             resolved: false,
             resolutions: Vec::with_capacity(MAX_RESOLUTIONS),
+            done: Vec::with_capacity(MAX_RESOLUTIONS),
             primary_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fresh: None,
             retired: Vec::with_capacity(crate::entry_chain_writer::MAX_HUNG_THREADS),
@@ -453,19 +457,38 @@ impl<W: Write> SessionLog<W> {
         }
         // What the input resolved without saying so in its evidence: a record lost at a flush, a
         // held command refused by its check, a command taken whose record was lost.
-        let extra = crate::runtime::regional_take_display(runtime);
+        let any = self.collect_resolved(runtime);
         if let Some(pump) = self.pump.as_mut() {
-            pump.resolved |= matches!(
-                input,
-                LogInput::EntryApply { .. } | LogInput::EntryRefuse { .. }
-            ) || !extra.is_empty();
+            pump.resolved |= any
+                || matches!(
+                    input,
+                    LogInput::EntryApply { .. } | LogInput::EntryRefuse { .. }
+                );
+        }
+    }
+
+    /// Takes what the input just applied resolved without saying so in its evidence (a held
+    /// command refused because a command took effect after it, a record lost, a sign-in's receipt)
+    /// into the pump's lists for the loop that shows the controller. Says whether there was any.
+    fn collect_resolved(&mut self, runtime: &mut RegionalRuntime) -> bool {
+        let extra = crate::runtime::regional_take_display(runtime);
+        let done = crate::runtime::regional_take_done(runtime);
+        let any = !extra.is_empty() || !done.is_empty();
+        if let Some(pump) = self.pump.as_mut() {
             for resolution in extra {
                 if pump.resolutions.len() >= MAX_RESOLUTIONS {
                     pump.resolutions.remove(0);
                 }
                 pump.resolutions.push(resolution);
             }
+            for receipt in done {
+                if pump.done.len() >= MAX_RESOLUTIONS {
+                    pump.done.remove(0);
+                }
+                pump.done.push(receipt);
+            }
         }
+        any
     }
 
     /// Hands the rows the last input queued to the writer, as one item behind the input's own
@@ -477,15 +500,7 @@ impl<W: Write> SessionLog<W> {
         self.ensure_pump(runtime);
         // What the input just applied resolved without a settling input: a held command refused
         // because a command took effect after it.
-        let extra = crate::runtime::regional_take_display(runtime);
-        if let Some(pump) = self.pump.as_mut() {
-            for resolution in extra {
-                if pump.resolutions.len() >= MAX_RESOLUTIONS {
-                    pump.resolutions.remove(0);
-                }
-                pump.resolutions.push(resolution);
-            }
-        }
+        self.collect_resolved(runtime);
         let log_hung = self.writer.as_ref().is_some_and(SyncWriter::hung)
             || self
                 .drained
@@ -697,6 +712,15 @@ impl<W: Write> SessionLog<W> {
         self.pump
             .as_mut()
             .map(|pump| std::mem::take(&mut pump.resolutions))
+            .unwrap_or_default()
+    }
+
+    /// The receipts of the sign-ins that took effect after waiting since this was last called,
+    /// by ticket, oldest first.
+    pub fn take_done(&mut self) -> Vec<(u64, Box<crate::signin::SignInReceipt>)> {
+        self.pump
+            .as_mut()
+            .map(|pump| std::mem::take(&mut pump.done))
             .unwrap_or_default()
     }
 

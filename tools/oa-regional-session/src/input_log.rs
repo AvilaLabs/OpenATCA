@@ -1773,7 +1773,16 @@ fn apply_sector(runtime: &mut RegionalRuntime, command: &SectorCommand) -> Appli
 /// A sign-in entry: the runtime's own entry chain audits it, and the evidence carries the chain
 /// position, as for a sector entry.
 fn apply_signin(runtime: &mut RegionalRuntime, command: &SignInCommand) -> Applied {
-    let result = crate::runtime::regional_signin(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_signin_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "sign-in", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_signin(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {

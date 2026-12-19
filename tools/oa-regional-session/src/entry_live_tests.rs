@@ -61,6 +61,11 @@ fn runtime_with(preset: bool) -> RegionalRuntime {
     crate::runtime::regional_enable_holds(&mut runtime, HOLD_LIMITS).expect("hold limits");
     let sectors = crate::sectors::parse_config(SECTOR_CONFIG.as_bytes()).expect("sector config");
     crate::runtime::regional_enable_sectors(&mut runtime, &sectors).expect("sectors");
+    crate::runtime::regional_enable_signin(
+        &mut runtime,
+        &crate::signin::parse_registry(b"controller ALPHA\ncontroller BRAVO\n").unwrap(),
+    )
+    .expect("controllers");
     crate::runtime::regional_enable_sua(
         &mut runtime,
         &crate::sua::parse_file(b"ALL\nEXPIRE 1\n").unwrap(),
@@ -83,7 +88,7 @@ const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
 fn model_with_area() -> oa_airspace::core::model::Model {
     use oa_airspace::core::model as md;
     let mut model = synthetic_model().expect("synthetic model");
-    let mut add_text = |model: &mut md::Model, text: &str| {
+    let add_text = |model: &mut md::Model, text: &str| {
         let ix = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
         model.strings.text.push_str(text);
         model
@@ -2076,4 +2081,155 @@ fn an_expiry_is_queued_like_an_end_record_and_the_frame_waits_for_no_disk() {
     assert_eq!(texts.len(), 2, "{texts:#?}");
     assert!(texts[1].contains("request\tEXPIRE"), "{}", texts[1]);
     assert_replays_exactly(live, "sua-expiry-again");
+}
+
+// ---- the sign-in family ----
+
+impl Live {
+    /// A sign-in command by position `unit` at the time of the last step.
+    fn signin(&mut self, unit: u64, request: crate::signin::SignInRequest) -> Applied {
+        let command = crate::signin::SignInCommand {
+            principal: unit,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::SignIn(command))
+    }
+
+    fn holder(&self, unit: u32) -> Option<String> {
+        crate::runtime::regional_signin_holder(&self.rt, unit)
+            .map(|name| crate::sectors::name_text(&name))
+    }
+}
+
+fn name(text: &str) -> crate::signin::ControllerName {
+    crate::sectors::parse_name(text).unwrap()
+}
+
+fn sign_in(controller: &str) -> crate::signin::SignInRequest {
+    crate::signin::SignInRequest::SignIn {
+        controller: name(controller),
+        restore: None,
+    }
+}
+
+// Derivation: a sign-in waits for its record: nobody holds the position while it waits and the
+// controller signs in at its own input after the flush. A relief offer and its acceptance wait the
+// same way, the acceptance behind the offer, so the outgoing controller stays responsible until
+// the acceptance takes effect. A sign-out takes authority away, so it takes effect at once, and it
+// refuses a relief acceptance for the same position that still waits: the position is empty, not
+// handed to the incoming controller after its holder left. The log replays to the same evidence
+// and chain.
+// REQ: OA-REG-116, OA-FLT-066
+#[test]
+fn sign_ins_wait_a_sign_out_does_not_and_refuses_what_waits_for_its_position_and_the_log_replays() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-replay", None, None, &[]);
+    let first = live.signin(1, sign_in("ALPHA"));
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.holder(1), None, "nobody holds it while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    let offer = SignInRequest::ReliefOffer {
+        incoming: name("BRAVO"),
+        brief_sha256: [7; 32],
+    };
+    let offered = live.signin(1, offer);
+    assert!(
+        matches!(offered.outcome, Outcome::EntryWaiting(_)),
+        "{:?}",
+        offered.evidence
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let accept = SignInRequest::ReliefAccept {
+        incoming: name("BRAVO"),
+        restore: None,
+    };
+    assert!(matches!(
+        live.signin(1, accept).outcome,
+        Outcome::EntryWaiting(_)
+    ));
+    assert_eq!(
+        live.holder(1).as_deref(),
+        Some("ALPHA"),
+        "ALPHA stays responsible"
+    );
+    let out = live.signin(1, SignInRequest::SignOut);
+    let Outcome::SignIn(result) = out.outcome else {
+        panic!("a sign-out is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        live.holder(1),
+        None,
+        "the position is empty at the sign-out's own input"
+    );
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.holder(1),
+        None,
+        "the relief that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    assert!(
+        texts.last().is_some_and(|t| t.contains("result\trefused")),
+        "{texts:#?}"
+    );
+    assert_replays_exactly(live, "signin-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. A sign-in entered
+// meanwhile waits for a record that cannot come and is refused when its time is up, nobody holding
+// the position; a sign-out of a position held before the hang takes effect at its own input in
+// under a step's slack.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_refuses_the_sign_in_it_holds_and_never_holds_a_sign_out_back() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("signin-hung", Some(LIMIT), Some(LIMIT), &[]);
+    live.signin(1, sign_in("ALPHA"));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let out = live.signin(1, SignInRequest::SignOut);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(out.outcome, Outcome::SignIn(_)),
+        "{:?}",
+        out.evidence
+    );
+    assert_eq!(live.holder(1), None);
+    let began = Instant::now();
+    let waiting = live.signin(2, sign_in("BRAVO"));
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.holder(2), None, "not recorded, not applied");
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(live.holder(2), None);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
 }
