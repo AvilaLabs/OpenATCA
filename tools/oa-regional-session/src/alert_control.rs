@@ -1461,9 +1461,10 @@ fn audit_aircraft_end(
     };
     let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
     match sink.append(audit, event, Record::End) {
-        Append::Failed(error) => Err(format!("alert control end audit append: {error}")),
+        Append::Failed(error) => Err(error),
         Append::Recorded { .. } | Append::Queued => Ok(()),
     }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
 /// The record of an emergency acknowledgment that ended because its alert is gone, under the
@@ -1506,9 +1507,10 @@ fn audit_emergency_end(
     };
     let event = audit_event(principal, role, &planned, &cmd, Ok(&applied))?;
     match sink.append(audit, event, Record::End) {
-        Append::Failed(error) => Err(format!("alert control end audit append: {error}")),
+        Append::Failed(error) => Err(error),
         Append::Recorded { .. } | Append::Queued => Ok(()),
     }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
 /// One pair end's record on the chain.
@@ -1553,9 +1555,10 @@ fn audit_pair_end(
     };
     let event = audit_event(end.principal, role, &planned, &cmd, Ok(&applied))?;
     match sink.append(audit, event, Record::End) {
-        Append::Failed(error) => Err(format!("alert control end audit append: {error}")),
+        Append::Failed(error) => Err(error),
         Append::Recorded { .. } | Append::Queued => Ok(()),
     }
+    .map_err(|error| format!("alert control end audit append: {error:?}"))
 }
 
 /// Runs one command against the session's table. `listed` are the alerts it may name, `clock_ns`
@@ -1639,10 +1642,10 @@ pub(crate) fn run(
                 // A command that brings a warning back is never refused for the disk: the row
                 // is counted lost and the receipt says so.
                 Append::Failed(_) if sink.never_refused() => AUDIT_NOT_RECORDED,
-                Append::Failed(reason) if sink.is_second() => return Err(refuse(reason)),
+                Append::Failed(reason) if sink.is_second() => return Err(refuse(reason.0)),
                 Append::Failed(error) => {
                     return Err(refuse(format!(
-                        "alert control audit append: {error}; REPORT TO TECHNICIAN"
+                        "alert control audit append: {error:?}; REPORT TO TECHNICIAN"
                     )))
                 }
             };
@@ -1666,7 +1669,7 @@ pub(crate) fn run(
                     audited: true,
                 }),
                 Append::Failed(error) => Err(refuse(format!(
-                    "{reason}; the refusal could not be audited: {error}; REPORT TO TECHNICIAN"
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
                 ))),
             }
         }

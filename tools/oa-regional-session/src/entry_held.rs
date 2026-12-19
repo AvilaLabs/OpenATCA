@@ -36,7 +36,29 @@ pub(crate) enum Append {
     /// The record is queued for the chain: it has no sequence yet.
     Queued,
     /// The record was not written or queued; the reason.
-    Failed(String),
+    Failed(Reason),
+}
+
+/// Why an append failed: text that reads as it is, so a failure says what the chain said.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Reason(pub(crate) String);
+
+impl std::fmt::Debug for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for Reason {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for Reason {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
 }
 
 /// Which record an append is, so a sink can say what a failure means for it.
@@ -144,7 +166,7 @@ impl<'a> Sink<'a> {
                         sequence: receipt.sequence(),
                     }
                 }
-                Err(error) => Append::Failed(format!("{error:?}")),
+                Err(error) => Append::Failed(format!("{error:?}").into()),
             };
         };
         let fact = |pending: &mut PendingEntries, row: Queued, notice: Option<(&str, bool)>| {
@@ -160,7 +182,7 @@ impl<'a> Sink<'a> {
         match (&self.mode, record) {
             (_, Record::Refusal) => match built(None) {
                 Ok(row) => fact(pending, row, None),
-                Err(error) => Append::Failed(error),
+                Err(error) => Append::Failed(error.into()),
             },
             (Mode::Direct, _) => Append::Failed("no outbox for a direct append".into()),
             (Mode::Hold { ticket, .. }, Record::Command) => match built(Some(*ticket)) {
@@ -169,24 +191,24 @@ impl<'a> Sink<'a> {
                         self.queued = Some(row);
                         Append::Queued
                     }
-                    Err(reason) => Append::Failed(reason),
+                    Err(reason) => Append::Failed(reason.into()),
                 },
-                Err(error) => Append::Failed(error),
+                Err(error) => Append::Failed(error.into()),
             },
             (Mode::Taken { notice }, Record::Command) => match built(None) {
                 Ok(row) => fact(pending, row, Some((notice.as_str(), false))),
-                Err(error) => Append::Failed(error),
+                Err(error) => Append::Failed(error.into()),
             },
             (Mode::End, Record::End) => match built(None) {
                 Ok(row) => fact(pending, row, Some(("", true))),
-                Err(error) => Append::Failed(error),
+                Err(error) => Append::Failed(error.into()),
             },
             (Mode::Second { row, sequence }, Record::Command) => match built(row.ticket) {
                 Ok(again) if again == **row => Append::Recorded {
                     sequence: *sequence,
                 },
                 Ok(_) => Append::Failed(CHANGED_WHILE_RECORDING.into()),
-                Err(error) => Append::Failed(error),
+                Err(error) => Append::Failed(error.into()),
             },
             (_, _) => Append::Failed("record not allowed in this mode".into()),
         }
