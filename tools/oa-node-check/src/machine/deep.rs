@@ -15,13 +15,13 @@
 use super::*;
 
 impl<E: Engine> Machine<E> {
-    /// The members each window is missing that the claims of peers show: those whose summaries
-    /// the peers' checkpoints cover and the node's own windows do not, and those they say are
+    /// The members each window is missing that the claims of one member show: those whose
+    /// summaries its checkpoint covers and the node's own windows do not, and those it says are
     /// void and the node's do not.
-    pub(super) fn cover_wants(&self) -> BTreeMap<u64, u64> {
+    fn cover_wants_of(&self, claimant: usize) -> BTreeMap<u64, u64> {
         let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
         for ((member, lane, _), claim) in &self.direct {
-            if *lane != LaneKind::Compare || *member == self.cfg.id {
+            if *lane != LaneKind::Compare || *member != claimant || *member == self.cfg.id {
                 continue;
             }
             let mine = &self.cells;
@@ -39,12 +39,23 @@ impl<E: Engine> Machine<E> {
         wants
     }
 
-    /// The same, for the windows older than memory holds.
-    pub(super) fn deep_wants(&self) -> BTreeMap<u64, u64> {
-        let floor = self.normal_horizon();
-        let mut wants = self.cover_wants();
-        wants.retain(|window, _| *window < floor);
+    /// The same for every member's claims together.
+    pub(super) fn cover_wants(&self) -> BTreeMap<u64, u64> {
+        let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
+        for claimant in 0..self.cfg.members {
+            for (window, members) in self.cover_wants_of(claimant) {
+                *wants.entry(window).or_insert(0) |= members;
+            }
+        }
         wants
+    }
+
+    /// The same, for the windows older than memory holds, as the members whose claims want them.
+    pub(super) fn deep_askers(&self) -> u64 {
+        let floor = self.normal_horizon();
+        (0..self.cfg.members)
+            .filter(|c| self.cover_wants_of(*c).keys().any(|w| *w < floor))
+            .fold(0, |mask, c| mask | 1 << c)
     }
 
     /// Reads the log when it is wanted and drops it again when its time is up.
@@ -57,8 +68,13 @@ impl<E: Engine> Machine<E> {
         if self.deep.is_some() || self.deep_reading || self.ticks < self.deep_ready {
             return;
         }
-        if self.deep_wanted || !self.deep_wants().is_empty() {
-            self.deep_wanted = false;
+        let asked_by = self
+            .deep_wanted_by
+            .iter()
+            .fold(self.deep_askers(), |mask, p| mask | 1 << p);
+        if asked_by != 0 {
+            self.deep_wanted_by.clear();
+            self.deep_blame = asked_by;
             self.deep_reading = true;
             self.out.push(Action::ReadLog);
         }
@@ -131,6 +147,7 @@ impl<E: Engine> Machine<E> {
         self.deep_sessions += 1;
         self.out.push(Action::Publish(Notice::Deep {
             from: self.cfg.first_window,
+            asked_by: self.deep_blame,
         }));
         for window in self.cfg.first_window..self.next {
             let have = self.have(window);

@@ -62,7 +62,7 @@ pub use types::{
 use crate::lane::Summary;
 use oa_record::{
     agreed_checkpoint, compare, leaf_hash_parts, Agreement, CheckpointBody, Hash, InputHasher,
-    Shadow, Verdict, Window,
+    Shadow, Verdict, Window, WINDOW_NS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -99,6 +99,28 @@ pub const MISMATCH_TICKS: u64 = 40;
 /// 128 KB that fills 2 KB each tick (an honest member sends about 0.05 KB a second).
 pub const CLAIM_BUCKET_BYTES: usize = 128 * 1024;
 pub const CLAIM_REFILL_BYTES: usize = 2 * 1024;
+/// Ticks in a window period (5 s of 1 s).
+pub const WINDOW_TICKS: u64 = WINDOW_NS as u64 / 1_000_000 / TICK_MS;
+/// Largest honest summaries a member's byte budget for summaries and proofs holds at once. A
+/// member that was cut off for a quarter of the windows a node keeps (16 of 64) and had its
+/// largest windows then still gets all of them in one go; a longer cut-off is caught up at one
+/// summary of the largest size per window period, or faster when the windows are smaller.
+pub const BUDGET_BURST_SUMMARIES: usize = 16;
+/// The bytes of a summary of `items` reports as the log holds it: a leaf is 32 bytes, the rest
+/// (window, input hash, count, member, tag, frame) 80.
+pub const fn summary_bytes_of(items: usize) -> usize {
+    items * 32 + 80
+}
+/// What one member may make a node keep of summaries and proofs against it, for an engine: the
+/// bucket's size and the bytes it fills each tick. One summary of the largest honest window
+/// each window period fills it, and the bucket holds [`BUDGET_BURST_SUMMARIES`] of them.
+pub const fn summary_budget(largest_honest_items: usize) -> (usize, usize) {
+    let one = summary_bytes_of(largest_honest_items);
+    (
+        one * BUDGET_BURST_SUMMARIES,
+        one.div_ceil(WINDOW_TICKS as usize),
+    )
+}
 /// The most members a network has: a set of members is a `u64`.
 pub const MAX_MEMBERS: usize = 64;
 /// Messages of one kind a node sends in a tick to ask for what it lacks.
@@ -147,6 +169,8 @@ pub enum Bug {
     AskListersOnly,
     /// A member that gives no checkpoint for a window is waited for as long as it is not silent.
     WaitForWithholder,
+    /// A revision may follow another at once, however many windows the first replayed.
+    NoReplayBudget,
 }
 
 /// A set of planted bugs.
@@ -489,7 +513,10 @@ pub struct Machine<E: Engine> {
     /// The tick the whole log in memory is dropped again, while a deep revision is going on.
     deep: Option<u64>,
     deep_reading: bool,
-    deep_wanted: bool,
+    /// The peers whose messages about windows older than memory ask for the log.
+    deep_wanted_by: BTreeSet<usize>,
+    /// The members the read now going on is for, one bit each.
+    deep_blame: u64,
     deep_ready: u64,
     deep_sessions: u64,
     auth: Arc<dyn Auth>,
@@ -576,7 +603,8 @@ impl<E: Engine> Machine<E> {
             stale_since: BTreeMap::new(),
             deep: None,
             deep_reading: false,
-            deep_wanted: false,
+            deep_wanted_by: BTreeSet::new(),
+            deep_blame: 0,
             deep_ready: 0,
             deep_sessions: 0,
             auth,
@@ -655,6 +683,32 @@ impl<E: Engine> Machine<E> {
             self.claims.values().map(Vec::len).sum(),
             self.items.len(),
         )
+    }
+
+    /// The bytes the node holds in memory that `member` made it keep: its summaries and the
+    /// proofs against it.
+    pub fn held_bytes(&self, member: usize) -> usize {
+        let summaries: usize = self
+            .summaries
+            .iter()
+            .filter(|((_, m), _)| *m == member)
+            .map(|(_, s)| {
+                let mut w = Writer::default();
+                put_signed(&mut w, s);
+                w.0.len()
+            })
+            .sum();
+        let voids: usize = self
+            .voids
+            .iter()
+            .filter(|((_, m), _)| *m == member)
+            .map(|((window, m), proof)| {
+                let mut w = Writer::default();
+                put_proof::<E>(&mut w, *m, *window, proof);
+                w.0.len()
+            })
+            .sum();
+        summaries + voids
     }
 
     /// Whether `member` is void for `window` here.
@@ -1472,7 +1526,7 @@ impl<E: Engine> Machine<E> {
                 member,
                 window,
                 proof,
-            } => self.on_void(member, window, proof),
+            } => self.on_void(from, member, window, proof),
             Message::Request { window, leaves } => self.on_request(from, window, &leaves),
             Message::Report { window, items } => self.on_report(window, items),
         }
@@ -1727,14 +1781,14 @@ impl<E: Engine> Machine<E> {
         self.dirty.insert((LaneKind::Compare, window));
     }
 
-    fn on_void(&mut self, member: usize, window: u64, proof: Proof<E::Item>) {
+    fn on_void(&mut self, from: usize, member: usize, window: u64, proof: Proof<E::Item>) {
         if !self.window_in_bounds(window) {
             self.refused_bounds += 1;
             return;
         }
         if window < self.horizon() {
             if window.saturating_add(DEEP_MARGIN) < self.horizon() {
-                self.deep_wanted = true;
+                self.deep_wanted_by.insert(from);
             }
             return;
         }
@@ -1764,7 +1818,7 @@ impl<E: Engine> Machine<E> {
             // Older than memory by more than the windows two nodes may differ by: the log is read,
             // and the question asked again after.
             if window.saturating_add(DEEP_MARGIN) < self.horizon() {
-                self.deep_wanted = true;
+                self.deep_wanted_by.insert(from);
             }
             return;
         }
@@ -1841,7 +1895,7 @@ impl<E: Engine> Machine<E> {
             if window >= self.cfg.first_window
                 && window.saturating_add(DEEP_MARGIN) < self.horizon()
             {
-                self.deep_wanted = true;
+                self.deep_wanted_by.insert(from);
             }
         } else {
             self.send(from, Message::Report { window, items });

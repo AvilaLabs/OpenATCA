@@ -29,6 +29,12 @@ pub trait Engine {
     fn leaf(item: &Self::Item) -> Hash;
     /// The most reports a window holds: a summary that lists more is refused.
     const MAX_ITEMS: usize;
+    /// Reports in the largest window an honest node has. A member's byte budget for summaries
+    /// carries one summary of this size per window period (the cap above is larger).
+    const LARGEST_HONEST_ITEMS: usize;
+    /// Windows the comparison lane can adopt again in one tick without holding up the live lane:
+    /// after a revision that replayed `k` windows the next waits `k` over this many ticks.
+    const REPLAY_WINDOWS_PER_TICK: u64;
     /// Whether the item hashes to the leaf it says it has.
     fn intact(item: &Self::Item) -> bool;
     /// Whether the item's measurement time is inside the window.

@@ -223,6 +223,11 @@ impl Engine for ToyEngine {
     }
 
     const MAX_ITEMS: usize = MAX_PER_WINDOW;
+    // A toy window holds at most 15 reports (3 in each of 5 cutoffs); 64 is four times that.
+    const LARGEST_HONEST_ITEMS: usize = 64;
+    // The toy replays windows for nothing, so its rate is set so that its short memory of
+    // `TOY_KEEP_WINDOWS` windows is a rewind that costs more than a tick.
+    const REPLAY_WINDOWS_PER_TICK: u64 = 2;
 
     fn intact(item: &ToyItem) -> bool {
         leaf_of_report(&item.report) == item.leaf

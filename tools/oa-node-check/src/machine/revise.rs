@@ -118,6 +118,7 @@ impl<E: Engine> Machine<E> {
             self.unions.insert(target.window, target.union.clone());
         }
         let last = targets.last().map_or(first, |t| t.window);
+        let replayed = u64::try_from(bodies.len()).unwrap_or(u64::MAX);
         let publish_from = self.normal_horizon();
         for target in targets {
             if target.window < publish_from {
@@ -139,6 +140,7 @@ impl<E: Engine> Machine<E> {
         self.out.push(Action::Publish(Notice::Revised {
             from: first,
             to: last,
+            replayed,
         }));
         self.note_absent(last);
         true

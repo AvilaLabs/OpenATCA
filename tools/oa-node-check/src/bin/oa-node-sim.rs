@@ -4,6 +4,7 @@
 //! Usage:
 //!   `oa-node-sim run <first_seed> <count> [--bug <name>]...`
 //!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>]`
+//!   `oa-node-sim plan <seed>`
 //!
 //! `run` prints one line for each seed that fails: the seed, the command that replays it, the
 //! plan reduced by dropping faults while it still fails, and what failed; then a summary line.
@@ -44,7 +45,7 @@ fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='j' {
+    for check in 'a'..='l' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -70,6 +71,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         (Vec::new(), 0, 0, 0, 0, 0u64);
     let (mut lag, mut cut_off, mut revisions, mut deep) = (0u64, 0u64, 0u64, 0u64);
     let mut log_bytes = 0usize;
+    let (mut held, mut replayed, mut reads) = (0usize, 0u64, 0u64);
     for seed in first..first.saturating_add(count) {
         let outcome = run_seed(seed, bugs)?;
         named.extend(outcome.stats.named_after_ms.iter().copied());
@@ -82,6 +84,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         cut_off = cut_off.max(outcome.stats.cut_off_lag_ms);
         revisions += outcome.stats.revisions;
         log_bytes = log_bytes.max(outcome.stats.log_bytes);
+        held = held.max(outcome.stats.held_bytes);
+        replayed = replayed.max(outcome.stats.replayed);
+        reads = reads.max(outcome.stats.log_reads);
         deep += outcome.stats.deep_sessions;
         let Some(first_failure) = outcome.failures.first() else {
             continue;
@@ -95,7 +100,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     named.sort_unstable();
     println!(
-        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, messages {messages}",
+        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows replayed in a minute beyond the largest revision {replayed}, most log reads by one node {reads}, messages {messages}",
         named.len(),
         named.get(named.len() / 2).copied().unwrap_or(0),
         named.last().copied().unwrap_or(0),
@@ -125,6 +130,18 @@ fn replay(args: &[String]) -> Result<ExitCode, String> {
     print!("{plan}");
     let outcome = run_plan(&plan, bugs)?;
     println!("trace {:016x}", outcome.record.trace);
+    println!("{:?}", outcome.stats);
+    if std::env::var_os("OA_NODE_SIM_NOTICES").is_some() {
+        use oa_node_check::machine::Notice;
+        for (time, node, notice) in &outcome.record.notices {
+            if matches!(
+                notice,
+                Notice::Revised { .. } | Notice::Deep { .. } | Notice::Budget { .. }
+            ) {
+                println!("  {time} ms n{node} {notice:?}");
+            }
+        }
+    }
     print_failures(&outcome);
     println!("{} failures", outcome.failures.len());
     Ok(if outcome.failures.is_empty() {
@@ -134,12 +151,22 @@ fn replay(args: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+/// Prints the plan a seed makes, without running it.
+fn plan(args: &[String]) -> Result<ExitCode, String> {
+    let [seed] = args else {
+        return Err("usage: oa-node-sim plan <seed>".into());
+    };
+    print!("{}", Plan::generate(number(seed, "seed")?));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((command, rest)) if command == "run" => run(rest),
         Some((command, rest)) if command == "replay" => replay(rest),
-        _ => Err("usage: oa-node-sim run|replay ...".into()),
+        Some((command, rest)) if command == "plan" => plan(rest),
+        _ => Err("usage: oa-node-sim run|replay|plan ...".into()),
     };
     result.unwrap_or_else(|e| {
         eprintln!("oa-node-sim: {e}");

@@ -176,7 +176,18 @@ pub enum Fault {
     /// The node sends every second many messages that no honest node sends: far windows, too many
     /// leaves, many different checkpoints.
     Flood { node: usize, from: u64, to: u64 },
+    /// The node signs checkpoints whose cover says a member is void for the first window, which
+    /// no node has a proof of.
+    InflatedCover { node: usize, from: u64, to: u64 },
+    /// The node gives each window a report of its own, and a second summary of it that it keeps
+    /// from `from` to `to` and then releases, one a second to each peer, the oldest the peer
+    /// still accepts first: each makes it void for a window, and the peers adopt it again.
+    DripSummaries { node: usize, from: u64, to: u64 },
 }
+
+/// Windows a node keeps when the plan has a node that drips summaries: enough that one summary
+/// released late makes the others replay far more windows than the replay budget gives a minute.
+pub const DRIP_KEEP_WINDOWS: u64 = 40;
 
 /// The end of a lie that goes on to the end of the run.
 pub const WHOLE_RUN: u64 = u64::MAX;
@@ -198,7 +209,9 @@ impl Fault {
             | Self::WrongWindowReport { node, .. }
             | Self::PartialReports { node, .. }
             | Self::WithholdClaim { node, .. }
-            | Self::Flood { node, .. } => Some(*node),
+            | Self::Flood { node, .. }
+            | Self::InflatedCover { node, .. }
+            | Self::DripSummaries { node, .. } => Some(*node),
             _ => None,
         }
     }
@@ -216,6 +229,8 @@ impl Fault {
             Self::PartialReports { node, from, to } => ("partial reports", node, from, to),
             Self::WithholdClaim { node, from, to } => ("withheld checkpoints", node, from, to),
             Self::Flood { node, from, to } => ("flood", node, from, to),
+            Self::InflatedCover { node, from, to } => ("inflated cover", node, from, to),
+            Self::DripSummaries { node, from, to } => ("dripped summaries", node, from, to),
             _ => return Ok(()),
         };
         write!(f, "{what} n{node} from {from} ms {}", until(to))
@@ -371,7 +386,9 @@ impl fmt::Display for Fault {
             | Self::WrongWindowReport { .. }
             | Self::PartialReports { .. }
             | Self::WithholdClaim { .. }
-            | Self::Flood { .. } => self.fmt_lie(f),
+            | Self::Flood { .. }
+            | Self::InflatedCover { .. }
+            | Self::DripSummaries { .. } => self.fmt_lie(f),
         }
     }
 }
@@ -493,7 +510,60 @@ impl Plan {
                 }
             }
         }
+        // A member that makes the others read their log for nothing, or replay their windows
+        // again and again: the lie of a member that lies already, or of a free one.
+        if rng.chance(120) {
+            let liar = plan.liars().first().copied();
+            let taken: Vec<usize> = plan
+                .compute_nodes()
+                .into_iter()
+                .chain(plan.state_flip_nodes())
+                .chain(plan.equivocators())
+                .chain(plan.disk_flip_nodes())
+                .chain(plan.dead_nodes().into_iter().map(|(n, _)| n))
+                .collect();
+            let free: Vec<usize> = (0..members).filter(|n| !taken.contains(n)).collect();
+            let pick = usize::try_from(rng.below((free.len() as u64).max(1))).unwrap_or(0);
+            let node = liar.or_else(|| free.get(pick).copied());
+            let drip = rng.chance(500);
+            let from = rng.range(0, 30_000);
+            let (from_drip, to_drip) = (rng.range(0, 15_000), rng.range(100_000, STOP_MS));
+            let to = if rng.chance(600) {
+                WHOLE_RUN
+            } else {
+                from + rng.range(20_000, 90_000)
+            };
+            if let Some(node) = node {
+                let mut with = plan.faults.clone();
+                with.push(if drip {
+                    Fault::DripSummaries {
+                        node,
+                        from: from_drip,
+                        to: to_drip,
+                    }
+                } else {
+                    Fault::InflatedCover { node, from, to }
+                });
+                if admissible(members, &with) {
+                    plan.faults = with;
+                }
+            }
+        }
         plan
+    }
+
+    /// Windows of snapshots, reports and summaries a node keeps in this run: the scenario's, and
+    /// more when a member drips summaries.
+    pub fn keep_windows(&self, scenario: u64) -> u64 {
+        if self
+            .faults
+            .iter()
+            .any(|f| matches!(f, Fault::DripSummaries { .. }))
+        {
+            scenario.max(DRIP_KEEP_WINDOWS)
+        } else {
+            scenario
+        }
     }
 
     /// The plan without the faults at these places.
@@ -547,7 +617,9 @@ impl Plan {
     /// The nodes whose lies can void them: two summaries of a window, or a report of another.
     pub fn summary_liars(&self) -> Vec<usize> {
         self.nodes(|f| match f {
-            Fault::TwoSummaries { node, .. } | Fault::WrongWindowReport { node, .. } => Some(*node),
+            Fault::TwoSummaries { node, .. }
+            | Fault::WrongWindowReport { node, .. }
+            | Fault::DripSummaries { node, .. } => Some(*node),
             Fault::Flood { node, .. } => Some(*node),
             _ => None,
         })

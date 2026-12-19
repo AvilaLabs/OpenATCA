@@ -21,13 +21,21 @@
 //!   named where the naming rule allows.
 //! - (i) After the faults stop, all healthy nodes hold the same member set and the same
 //!   checkpoint for every window.
-//! - (j) What a lying member can make a healthy node write is bounded: its log stays below a
-//!   fixed ceiling.
+//! - (j) What a lying member can make a healthy node write or hold is bounded: its log stays
+//!   below a fixed ceiling, and what it holds in memory of one member stays within that member's
+//!   byte budget.
+//! - (k) However a member times its summaries, a node does not replay more windows in a minute
+//!   than the replay budget gives it, plus the one revision that began the stretch.
+//! - (l) However a member asks, a node does not read its log again within a stated time of a read
+//!   that brought it nothing, for the same member.
 
 use super::plan::{Fault, Plan, STOP_MS};
 use super::world::{Pub, Record, Scenario, FEED_END_MS};
 use crate::machine::store::frames;
-use crate::machine::{Cover, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS, TAG_BATCH};
+use crate::machine::{
+    summary_budget, Cover, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS, TAG_BATCH,
+    WINDOW_TICKS,
+};
 use oa_record::{
     agreed_checkpoint, compare, Agreement, CheckpointBody, Verdict, SHADOW_MATCHES, WINDOW_NS,
 };
@@ -44,6 +52,13 @@ pub const CUT_OFF_LAG_MS: u64 = ABSENT_NS / 1_000_000 + 20_000;
 /// The most a healthy node's log holds at the end of a run, whatever one member does (bytes): about
 /// four times the largest log of seeds 0 to 799 (256,069 bytes).
 pub const LOG_CEILING: usize = 1_000_000;
+/// How long a node may go without a second read of its log for the same member after a read that
+/// brought nothing: the read's own time (60 s) and the wait (80 s) the first fruitless one costs.
+pub const REREAD_MS: u64 = 140_000;
+/// How long after a read of the log a revision still counts as what it brought, in virtual ms.
+pub const REREAD_FRUIT_MS: u64 = 80_000;
+/// The span in which a node's replay is counted, in virtual ms.
+pub const REPLAY_SPAN_MS: u64 = 60_000;
 /// Windows of the feed the checks expect every healthy node to have adopted: those ready well
 /// before the feed's last cutoff, whatever the clocks' skew.
 pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000)) - 4;
@@ -52,7 +67,7 @@ pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000))
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per failure
 pub struct Failure {
-    /// The check, `'a'` to `'j'`.
+    /// The check, `'a'` to `'l'`.
     pub check: char,
     pub text: String,
 }
@@ -85,6 +100,12 @@ pub struct Stats {
     pub cut_off_lag_ms: u64,
     /// The largest log a healthy node ended with, in bytes.
     pub log_bytes: usize,
+    /// The most bytes a healthy node held of what one member made it keep.
+    pub held_bytes: usize,
+    /// The most windows a node replayed in one minute beyond its largest revision there.
+    pub replayed: u64,
+    /// The most times a healthy node read its log in a run.
+    pub log_reads: u64,
 }
 
 fn fail(out: &mut Vec<Failure>, check: char, text: String) {
@@ -247,10 +268,18 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         &mut out,
         &mut stats,
     );
-    check_j(&f, record, &mut out, &mut stats);
+    check_j::<S::E>(
+        &f,
+        plan.keep_windows(scenario.keep_windows()),
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_k::<S::E>(&f, record, &mut out, &mut stats);
+    check_l(&f, record, &mut out, &mut stats);
     check_i(
         scenario.first_window(),
-        scenario.keep_windows(),
+        plan.keep_windows(scenario.keep_windows()),
         &f,
         record,
         &mut out,
@@ -289,6 +318,11 @@ fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
                     format!("n{node} reported a split or disagreement in {} window {window} at {time} ms; nothing was corrupted", lane.name()),
                 );
             }
+            Notice::Budget { member } if !f.liars.contains(member) => fail(
+                out,
+                'a',
+                format!("n{node} said n{member} ran out of its byte budget at {time} ms; the plan made it send nothing beyond what an honest member sends"),
+            ),
             Notice::Stuck(why) if f.healthy.contains(node) => fail(
                 out,
                 'a',
@@ -834,9 +868,20 @@ fn check_h(
     }
 }
 
-/// (j): what a member can make a healthy node write is bounded: its log, at the end of the run,
-/// is below `LOG_CEILING` bytes however a liar floods it.
-fn check_j(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+/// (j): what a member can make a healthy node write or hold is bounded: its log, at the end of
+/// the run, is below `LOG_CEILING` bytes however a liar floods it, and the bytes it holds of what
+/// one member made it keep are within what that member's budget lets in over the windows held:
+/// the bucket and a refill for each tick the held windows span.
+fn check_j<E: Engine>(
+    f: &Facts,
+    keep: u64,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let (burst, refill) = summary_budget(E::LARGEST_HONEST_ITEMS);
+    let span = (keep * 3 + 2) * WINDOW_TICKS;
+    let ceiling = burst + refill * usize::try_from(span).unwrap_or(usize::MAX);
     for n in &f.healthy {
         let len = record.disks.get(*n).map_or(0, |(log, _)| log.len());
         stats.log_bytes = stats.log_bytes.max(len);
@@ -848,6 +893,108 @@ fn check_j(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats
                     "healthy n{n} wrote {len} bytes to its log, above the ceiling of {LOG_CEILING}"
                 ),
             );
+        }
+        for (m, held) in record.held.get(*n).into_iter().flatten().enumerate() {
+            stats.held_bytes = stats.held_bytes.max(*held);
+            if *held > ceiling {
+                fail(
+                    out,
+                    'j',
+                    format!("healthy n{n} holds {held} bytes of what n{m} made it keep, above the budget's {ceiling}"),
+                );
+            }
+        }
+    }
+}
+
+/// The revisions of a node, as (time, windows replayed, restarts of the node before it).
+fn revisions_of(record: &Record, node: usize) -> Vec<(u64, u64, usize)> {
+    record
+        .notices
+        .iter()
+        .filter_map(|(time, n, notice)| match notice {
+            Notice::Revised { replayed, .. } if *n == node => {
+                let lives = record
+                    .restarts
+                    .iter()
+                    .filter(|(r, at)| *r == node && at <= time)
+                    .count();
+                Some((*time, *replayed, lives))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// (k): in any minute, the windows a node replayed, less the largest of its revisions in it, are
+/// at most what the replay budget of the engine gives a minute (and a tenth more for the clocks'
+/// drift). A revision that began the minute is paid for by the wait after it, which may end in
+/// the next.
+fn check_k<E: Engine>(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    let bound = REPLAY_SPAN_MS / 1_000 * E::REPLAY_WINDOWS_PER_TICK * 11 / 10;
+    for node in 0..f.members {
+        let revs = revisions_of(record, node);
+        for (i, (start, _, life)) in revs.iter().enumerate() {
+            let group: Vec<&(u64, u64, usize)> = revs
+                .iter()
+                .skip(i)
+                .take_while(|(t, _, l)| l == life && *t < start + REPLAY_SPAN_MS)
+                .collect();
+            let total: u64 = group.iter().map(|(_, k, _)| *k).sum();
+            let largest = group.iter().map(|(_, k, _)| *k).max().unwrap_or(0);
+            stats.replayed = stats.replayed.max(total - largest);
+            if total - largest > bound {
+                fail(
+                    out,
+                    'k',
+                    format!("n{node} replayed {total} windows in {} revisions within {} ms of {start} ms; the replay budget allows {bound} beside the largest of them ({largest})", group.len(), REPLAY_SPAN_MS),
+                );
+            }
+        }
+    }
+}
+
+/// (l): a healthy node does not read its log a second time, for the same member, within
+/// `REREAD_MS` of a read that brought nothing: no revision followed it within `REREAD_FRUIT_MS`.
+fn check_l(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    for node in &f.healthy {
+        let reads: Vec<(u64, u64, usize)> = record
+            .notices
+            .iter()
+            .filter_map(|(time, n, notice)| match notice {
+                Notice::Deep { asked_by, .. } if n == node => {
+                    let lives = record
+                        .restarts
+                        .iter()
+                        .filter(|(r, at)| r == node && at <= time)
+                        .count();
+                    Some((*time, *asked_by, lives))
+                }
+                _ => None,
+            })
+            .collect();
+        stats.log_reads = stats.log_reads.max(reads.len() as u64);
+        let revised: Vec<u64> = revisions_of(record, *node)
+            .iter()
+            .map(|(t, _, _)| *t)
+            .collect();
+        for (i, (t1, asked, life)) in reads.iter().enumerate() {
+            let fruitless = !revised
+                .iter()
+                .any(|r| *r >= *t1 && *r <= t1 + REREAD_FRUIT_MS);
+            if !fruitless {
+                continue;
+            }
+            for (t2, asked2, life2) in reads.iter().skip(i + 1) {
+                let both = asked & asked2;
+                if both != 0 && life == life2 && *t2 < t1 + REREAD_MS {
+                    fail(
+                        out,
+                        'l',
+                        format!("n{node} read its log at {t1} ms and again at {t2} ms for the same member (mask {both:#b}); the first brought nothing"),
+                    );
+                }
+            }
         }
     }
 }

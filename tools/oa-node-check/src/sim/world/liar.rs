@@ -4,12 +4,16 @@
 //! member could do with a key of its own and nothing else.
 
 use super::*;
-use crate::machine::{claim_bytes, summary_bytes, summary_of};
+use crate::machine::{claim_bytes, summary_bytes, summary_of, Cell};
 
 /// How often a liar that floods or forges does it, and how much (per peer, per period).
 pub(super) const LIE_PERIOD_MS: u64 = 1_000;
 const FLOOD_CLAIMS: u64 = 8;
 const FLOOD_LEAVES: u64 = 5_000;
+/// Windows inside the bounds a flooder sends a large summary of each period, and the leaves of
+/// each: below the engine's cap, far above any honest window.
+const FLOOD_WINDOWS: u64 = 8;
+const FLOOD_BIG_LEAVES: u64 = 2_500;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 // A7.2: cold enum, size guard waived: one per question about a plan
@@ -20,6 +24,8 @@ pub(super) enum Lie {
     Partial,
     Withhold,
     Flood,
+    Inflate,
+    Drip,
 }
 
 impl<S: Scenario> World<'_, S> {
@@ -32,7 +38,9 @@ impl<S: Scenario> World<'_, S> {
             | (Fault::WrongWindowReport { node: n, from, to }, Lie::Wrong)
             | (Fault::PartialReports { node: n, from, to }, Lie::Partial)
             | (Fault::WithholdClaim { node: n, from, to }, Lie::Withhold)
-            | (Fault::Flood { node: n, from, to }, Lie::Flood) => {
+            | (Fault::Flood { node: n, from, to }, Lie::Flood)
+            | (Fault::InflatedCover { node: n, from, to }, Lie::Inflate)
+            | (Fault::DripSummaries { node: n, from, to }, Lie::Drip) => {
                 n == node && active(now, from, to)
             }
             _ => false,
@@ -40,14 +48,15 @@ impl<S: Scenario> World<'_, S> {
     }
 
     /// The lies a window is told with, as bits (1 two summaries, 2 partial reports, 4 another
-    /// window), fixed when the window is first sent.
+    /// window, 8 a report of its own that is dripped), fixed when the window is first sent.
     fn lie_kinds(&mut self, liar: usize, window: u64) -> u8 {
         if let Some(kinds) = self.lie_windows.get(&window) {
             return *kinds;
         }
         let kinds = u8::from(self.lying(liar, Lie::Two))
             | u8::from(self.lying(liar, Lie::Partial)) << 1
-            | u8::from(self.lying(liar, Lie::Wrong)) << 2;
+            | u8::from(self.lying(liar, Lie::Wrong)) << 2
+            | u8::from(self.lying(liar, Lie::Drip)) << 3;
         self.lie_windows.insert(window, kinds);
         kinds
     }
@@ -96,23 +105,43 @@ impl<S: Scenario> World<'_, S> {
                 if kinds & 4 != 0 {
                     leaves.extend(self.fabricated_leaf(window, 0, true));
                 }
-                if leaves.len() == summary.leaves.len() {
-                    return Some(Message::Summary {
-                        member,
-                        summary,
-                        tag,
-                        reply,
-                    });
+                if kinds & 8 != 0 {
+                    // A report only the liar has, so that each summary it releases changes
+                    // the window for whoever takes it.
+                    leaves.extend(self.fabricated_leaf(window, 4, false));
                 }
-                // The liar signs what it sends: the tag is its own, over the summary it made up.
-                let summary = summary_of(window, leaves);
-                let tag = self.auth.sign(from, &summary_bytes(&summary));
-                Some(Message::Summary {
+                let (summary, tag) = if leaves.len() == summary.leaves.len() {
+                    (summary, tag)
+                } else {
+                    // The liar signs what it sends: the tag is its own, over the summary it made up.
+                    let summary = summary_of(window, leaves);
+                    let tag = self.auth.sign(from, &summary_bytes(&summary));
+                    (summary, tag)
+                };
+                let message = Message::Summary {
                     member,
                     summary,
                     tag,
                     reply,
-                })
+                };
+                if kinds & 8 != 0 && self.lying(from, Lie::Drip) {
+                    // A second summary of the window, kept back and not given however it is
+                    // asked for: released one a second after the lie ends, it makes the liar
+                    // void for the window, and the window is then adopted again without it.
+                    if let Message::Summary { summary, .. } = &message {
+                        let mut more = summary.leaves.clone();
+                        more.extend(self.fabricated_leaf(window, 5, false));
+                        let second = summary_of(window, more);
+                        let tag = self.auth.sign(from, &summary_bytes(&second));
+                        self.dripped.entry((to, window)).or_insert(Message::Summary {
+                            member,
+                            summary: second,
+                            tag,
+                            reply: false,
+                        });
+                    }
+                }
+                Some(message)
             }
             Message::Checkpoint {
                 lane: LaneKind::Compare,
@@ -122,6 +151,48 @@ impl<S: Scenario> World<'_, S> {
                 lane: LaneKind::Compare,
                 ..
             } if self.lying(from, Lie::Withhold) => None,
+            Message::Checkpoint {
+                lane: LaneKind::Compare,
+                body,
+                cover,
+                tag,
+                reply,
+            } if self.lying(from, Lie::Inflate) => {
+                // A member is void for the first window, says the liar, and nobody can show it:
+                // the same member to every peer, so that the claims agree.
+                let victim = Some(self.other_than(from));
+                let cell = cover.get(0);
+                match (victim, cell) {
+                    (Some(victim), Some(cell)) => {
+                        let bit = 1u64 << victim;
+                        let mut cover = cover;
+                        cover.set(
+                            0,
+                            Cell {
+                                present: cell.present & !bit,
+                                void: cell.void | bit,
+                            },
+                        );
+                        let tag = self
+                            .auth
+                            .sign(from, &claim_bytes(LaneKind::Compare, &body, &cover));
+                        Some(Message::Checkpoint {
+                            lane: LaneKind::Compare,
+                            body,
+                            cover,
+                            tag,
+                            reply,
+                        })
+                    }
+                    _ => Some(Message::Checkpoint {
+                        lane: LaneKind::Compare,
+                        body,
+                        cover,
+                        tag,
+                        reply,
+                    }),
+                }
+            }
             other => Some(other),
         }
     }
@@ -139,6 +210,7 @@ impl<S: Scenario> World<'_, S> {
             (0, false, kinds & 2 != 0 && favoured),
             (2, false, kinds & 1 != 0 && from % 2 == 1),
             (0, true, kinds & 4 != 0),
+            (4, false, kinds & 8 != 0),
         ];
         let mut items = Vec::new();
         for (k, stray, yes) in serves {
@@ -169,6 +241,9 @@ impl<S: Scenario> World<'_, S> {
     pub(super) fn lie_tick(&mut self, node: usize) {
         let forged = self.lying(node, Lie::Forged);
         let flood = self.lying(node, Lie::Flood);
+        if !self.lying(node, Lie::Drip) {
+            self.release_dripped(node);
+        }
         if (forged || flood) && self.nodes.get(node).is_some_and(|n| n.machine.is_some()) {
             self.in_lie = true;
             if forged {
@@ -182,6 +257,32 @@ impl<S: Scenario> World<'_, S> {
         if self.now + LIE_PERIOD_MS < END_MS {
             self.schedule(self.now + LIE_PERIOD_MS, Ev::Lie { node });
         }
+    }
+
+    /// One kept-back summary to each peer: the oldest the peer still accepts, the ones older
+    /// than that dropped (the peer would drop them too).
+    fn release_dripped(&mut self, liar: usize) {
+        let keep = self.plan.keep_windows(self.scenario.keep_windows());
+        self.in_lie = true;
+        for to in 0..self.plan.members {
+            let oldest = self
+                .nodes
+                .get(to)
+                .and_then(|n| n.machine.as_ref())
+                .map_or(0, |m| m.next_window().saturating_sub(keep));
+            self.dripped.retain(|(peer, window), _| *peer != to || *window >= oldest);
+            let next = self
+                .dripped
+                .range((to, 0)..=(to, u64::MAX))
+                .next()
+                .map(|(k, _)| *k);
+            if let Some(key) = next {
+                if let Some(message) = self.dripped.remove(&key) {
+                    self.send(liar, to, message);
+                }
+            }
+        }
+        self.in_lie = false;
     }
 
     fn latest_published(&self, member: usize) -> Option<(u64, Pub)> {
@@ -254,6 +355,32 @@ impl<S: Scenario> World<'_, S> {
             .and_then(|n| n.machine.as_ref())
             .map_or(first, |m| m.next_window().max(first));
         let own = self.latest_published(liar);
+        // Large summaries of many different windows, all inside the bounds: each looks like a
+        // member that has more to say than any honest one.
+        let keep = self.plan.keep_windows(self.scenario.keep_windows());
+        let low = near.saturating_sub(keep).max(first);
+        let span = keep * 3 + 1;
+        let turn = self.now / LIE_PERIOD_MS;
+        for i in 0..FLOOD_WINDOWS {
+            let window = low + (turn * FLOOD_WINDOWS + i) % span;
+            let big: Vec<Hash> = (0..FLOOD_BIG_LEAVES)
+                .map(|k| mix_hash(&[seed, self.now, k, window]))
+                .collect();
+            let summary = summary_of(window, big);
+            let tag = self.auth.sign(liar, &summary_bytes(&summary));
+            for to in (0..self.plan.members).filter(|to| *to != liar) {
+                self.send(
+                    liar,
+                    to,
+                    Message::Summary {
+                        member: liar,
+                        summary: summary.clone(),
+                        tag,
+                        reply: false,
+                    },
+                );
+            }
+        }
         for to in 0..self.plan.members {
             if to == liar {
                 continue;

@@ -96,6 +96,8 @@ pub struct Record {
     pub up: Vec<bool>,
     pub next: Vec<u64>,
     pub phases: Vec<Phase>,
+    /// The bytes each running node holds of what each member made it keep, at the end.
+    pub held: Vec<Vec<usize>>,
     pub messages: u64,
     pub events: u64,
     /// A hash of the whole run: every event and what the nodes did with it.
@@ -264,6 +266,8 @@ pub struct World<'a, S: Scenario> {
     in_lie: bool,
     /// How each window was lied about when the liar first sent it.
     lie_windows: BTreeMap<u64, u8>,
+    /// The summaries a liar that drips keeps back, by peer and window.
+    dripped: BTreeMap<(usize, u64), Message<It<S>>>,
     auth: Arc<SimAuth>,
 }
 
@@ -302,6 +306,7 @@ impl<'a, S: Scenario> World<'a, S> {
             liar: plan.liars().first().copied(),
             in_lie: false,
             lie_windows: BTreeMap::new(),
+            dripped: BTreeMap::new(),
             auth: Arc::new(SimAuth::new(plan.seed)),
         }
     }
@@ -338,7 +343,9 @@ impl<'a, S: Scenario> World<'a, S> {
                 Fault::MemoryFlip { at, .. } => self.schedule(at, Ev::Flip { fault: i }),
                 Fault::Compute { node, from } => self.schedule(from, Ev::ComputeOn { node }),
                 Fault::Dead { node, at } => self.schedule(at, Ev::Die { node }),
-                Fault::ForgedRelay { node, .. } | Fault::Flood { node, .. } => {
+                Fault::ForgedRelay { node, .. }
+                | Fault::Flood { node, .. }
+                | Fault::DripSummaries { node, .. } => {
                     lie_nodes.push(node);
                 }
                 _ => {}
@@ -450,6 +457,9 @@ impl<'a, S: Scenario> World<'a, S> {
                     .as_ref()
                     .map_or(Phase::Starting, Machine::phase),
             );
+            record.held.push(node.machine.as_ref().map_or_else(Vec::new, |m| {
+                (0..self.plan.members).map(|x| m.held_bytes(x)).collect()
+            }));
             self.hash.bytes(&node.log.durable);
             self.hash.bytes(&node.marks.durable);
         }
@@ -544,7 +554,7 @@ impl<'a, S: Scenario> World<'a, S> {
             members: self.plan.members,
             first_window: self.scenario.first_window(),
             shadow_required: SHADOW_MATCHES,
-            keep_windows: self.scenario.keep_windows(),
+            keep_windows: self.plan.keep_windows(self.scenario.keep_windows()),
             bugs: self.bugs,
         };
         let now = self.now;

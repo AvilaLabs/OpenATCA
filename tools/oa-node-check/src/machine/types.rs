@@ -353,6 +353,8 @@ pub enum Notice {
     Revised {
         from: u64,
         to: u64,
+        /// Windows the lane adopted again: from the first whose set changed to `to`.
+        replayed: u64,
     },
     /// `member` is void for `window`: two different summaries of its own for it, or a summary that
     /// lists a report of another window. Its reports are left out of the window.
@@ -363,6 +365,13 @@ pub enum Notice {
     /// The node read its log to go back further than it holds in memory.
     Deep {
         from: u64,
+        /// The members whose checkpoints or questions made the node read, one bit each.
+        asked_by: u64,
+    },
+    /// What `member` sent that the node keeps ran past the member's byte budget: it is not kept
+    /// now and is asked for again later. Said once each time the budget runs out.
+    Budget {
+        member: usize,
     },
 }
 
