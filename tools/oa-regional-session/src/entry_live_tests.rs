@@ -2798,16 +2798,20 @@ fn a_changed_row_is_refused(
 
 // Derivation: for each family, a command whose admitted row differs from the one its second pass
 // builds is refused and takes no effect (OA-REG-116: it takes effect only if it builds the record
-// that was admitted).
+// that was admitted). One test for each family, so a family that stops comparing fails by name.
 // REQ: OA-REG-116
 #[test]
-fn every_family_refuses_a_command_whose_row_changed_while_it_was_recording() {
-    use crate::sua::SuaStatus::{Inactive, Unknown};
+fn alert_control_refuses_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-alert",
         |live| live.alert(area(60)),
         |live| live.inhibits() > 0,
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn holds_refuse_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-hold",
         |live| {
@@ -2816,26 +2820,52 @@ fn every_family_refuses_a_command_whose_row_changed_while_it_was_recording() {
         },
         |live| live.hold_version() > 0,
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn sectors_refuse_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-sector",
         |live| live.sector(sector_move("POSB", 1)),
         |live| crate::runtime::regional_sector_version(&live.rt) > 1,
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn special_use_areas_refuse_a_command_whose_row_changed_while_it_was_recording() {
+    use crate::sua::SuaStatus::{Inactive, Unknown};
     a_changed_row_is_refused(
         "changed-sua",
         |live| live.sua(Inactive),
         |live| live.sua_status() != Unknown,
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn sign_in_refuses_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-signin",
         |live| live.signin(1, sign_in("ALPHA")),
         |live| live.holder(1).is_some(),
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn live_view_refuses_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-view",
         |live| live.view(crate::liveview::ViewRequest::Range { nm: 90 }),
         |live| live.range() != 180,
     );
+}
+
+// REQ: OA-REG-116
+#[test]
+fn track_control_refuses_a_command_whose_row_changed_while_it_was_recording() {
     a_changed_row_is_refused(
         "changed-track",
         |live| live.track(crate::track_control::TrackOp::Suspend),
