@@ -61,6 +61,11 @@ fn runtime_with(preset: bool) -> RegionalRuntime {
     crate::runtime::regional_enable_holds(&mut runtime, HOLD_LIMITS).expect("hold limits");
     let sectors = crate::sectors::parse_config(SECTOR_CONFIG.as_bytes()).expect("sector config");
     crate::runtime::regional_enable_sectors(&mut runtime, &sectors).expect("sectors");
+    crate::runtime::regional_enable_sua(
+        &mut runtime,
+        &crate::sua::parse_file(b"ALL\nEXPIRE 1\n").unwrap(),
+    )
+    .expect("special use areas");
     runtime
 }
 
@@ -73,8 +78,65 @@ const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
     max_efc_ahead_ns: 7200 * SECOND,
 };
 
+/// The synthetic model with one restricted area, R-100, of one part-time volume over the square
+/// south-east of the flight, so a special use area command has an area to name.
+fn model_with_area() -> oa_airspace::core::model::Model {
+    use oa_airspace::core::model as md;
+    let mut model = synthetic_model().expect("synthetic model");
+    let mut add_text = |model: &mut md::Model, text: &str| {
+        let ix = md::StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+        model.strings.text.push_str(text);
+        model
+            .strings
+            .offsets
+            .push(u32::try_from(model.strings.text.len()).unwrap());
+        ix
+    };
+    let name = add_text(&mut model, "100");
+    let volume_name = add_text(&mut model, "VOLUME 0");
+    let square = [
+        (409_000_000, -865_000_000),
+        (409_000_000, -863_000_000),
+        (411_000_000, -863_000_000),
+        (411_000_000, -865_000_000),
+    ];
+    let first = u32::try_from(model.segments.via.len()).unwrap();
+    for (lat, lon) in square {
+        model.segments.via.push(md::via::GEODESIC);
+        model.segments.lat.push(lat);
+        model.segments.lon.push(lon);
+        model.segments.arc_lat.push(md::POS_NONE);
+        model.segments.arc_lon.push(md::POS_NONE);
+        model.segments.radius_m.push(0);
+        model.segments.bearing_cdeg.push(md::NONE_U16);
+    }
+    let b = &mut model.boundaries;
+    b.source.push(md::boundary_source::CIFP_UR);
+    b.stratum.push(md::stratum::SUA_RESTRICTED);
+    b.edge_interp.push(0);
+    b.multiple.push(0);
+    b.facility.push(name);
+    b.name.push(volume_name);
+    b.floor_ft.push(9_000);
+    b.ceiling_ft.push(11_000);
+    b.vertices.push(md::Span {
+        start: md::VertexIx::new(0),
+        len: 0,
+    });
+    b.segs.push(md::Span {
+        start: md::SegIx::new(first),
+        len: 4,
+    });
+    md::bit_push(&mut b.floor_agl, false);
+    md::bit_push(&mut b.ceiling_agl, false);
+    b.time_code.push(md::time_code::PART_TIME);
+    b.level.push(md::level::LOW);
+    md::bit_push(&mut b.incomplete, false);
+    model
+}
+
 fn runtime_without_limits(preset: bool) -> RegionalRuntime {
-    let model = synthetic_model().expect("synthetic model");
+    let model = model_with_area();
     let bytes = oa_airspace::core::snapshot::encode(&model).expect("snapshot bytes");
     if preset {
         return crate::runtime::regional_new_with_ca_preset_for_test(
@@ -1838,4 +1900,180 @@ fn a_hung_chain_delays_no_frame_and_refuses_the_sector_move_it_holds() {
     assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the special use area family ----
+
+fn sua_request(status: crate::sua::SuaStatus) -> crate::sua::SuaRequest {
+    crate::sua::SuaRequest {
+        id: crate::sua::parse_id("R-100").unwrap(),
+        status,
+    }
+}
+
+impl Live {
+    /// A special use area command by unit 1 at the time of the last step.
+    fn sua(&mut self, status: crate::sua::SuaStatus) -> Applied {
+        let command = crate::sua::SuaCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request: sua_request(status),
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sua(command))
+    }
+
+    /// The status the session holds for the area.
+    fn sua_status(&self) -> crate::sua::SuaStatus {
+        crate::runtime::regional_sua_status_for_test(
+            &self.rt,
+            &sua_request(crate::sua::SuaStatus::Unknown).id,
+        )
+        .expect("the area")
+    }
+}
+
+// Derivation: an area made INACTIVE hides, so it waits for its record: the status is as it was
+// while it waits and the area is inactive at its own input after the flush. An area made ACTIVE
+// draws at once, whatever the disk does, and its record follows with no ticket, so it is the
+// answer at its own input; it also refuses an INACTIVE for the same area that still waits. The log
+// replays to the same evidence and chain.
+// REQ: OA-REG-116, OA-DSP-136
+#[test]
+fn special_use_areas_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain(
+) {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-replay", None, None, &[]);
+    assert_eq!(live.sua_status(), Unknown);
+    let first = live.sua(Inactive);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.sua_status(), Unknown, "nothing changes while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.sua_status(),
+        Inactive,
+        "it took effect after its record"
+    );
+    // An INACTIVE that waits, then an ACTIVE for the same area: the ACTIVE takes effect at once
+    // and the INACTIVE is refused.
+    let waiting = live.sua(Inactive);
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(2)));
+    let active = live.sua(Active);
+    let Outcome::Sua(result) = active.outcome else {
+        panic!("an ACTIVE is answered at once: {:?}", active.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(live.sua_status(), Active, "drawn at its own input");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.sua_status(),
+        Active,
+        "the INACTIVE that waited did not take effect"
+    );
+    let texts = live.chain_texts();
+    // The INACTIVE that waited had its record queued before the ACTIVE took effect: that record
+    // says accepted, and the refusal follows it.
+    assert_eq!(texts.len(), 4, "{texts:#?}");
+    assert!(texts[0].contains("request\tINACTIVE") && texts[0].contains("result\taccepted"));
+    assert!(texts[1].contains("request\tINACTIVE") && texts[1].contains("result\taccepted"));
+    assert!(texts[2].contains("request\tACTIVE") && texts[2].contains("result\taccepted"));
+    assert!(texts[3].contains("request\tINACTIVE") && texts[3].contains("result\trefused"));
+    assert_replays_exactly(live, "sua-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it. An ACTIVE made meanwhile
+// takes effect at its own input in under a step's slack and the area is drawn whatever the disk is
+// doing; an INACTIVE waits for a record that cannot come and is refused when its time is up,
+// changing nothing.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_draws_an_active_area_and_refuses_the_inactive_one_it_holds() {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-hung", Some(LIMIT), Some(LIMIT), &[]);
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.sua(Inactive);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(live.sua_status(), Unknown, "not recorded, not applied");
+    let began = Instant::now();
+    let active = live.sua(Active);
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(
+        matches!(active.outcome, Outcome::Sua(_)),
+        "{:?}",
+        active.evidence
+    );
+    assert_eq!(
+        live.sua_status(),
+        Active,
+        "drawn whatever the disk is doing"
+    );
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(
+        regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+        "the INACTIVE was refused by the ACTIVE"
+    );
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: an INACTIVE expires a minute after it was set (the file says EXPIRE 1), found by the
+// frame's sweep. The expiry has already happened, so its record is queued like an end record and no
+// file call is made in the step, even with the chain hung for good: every frame is published, the
+// area is back to the state its schedule gives, and the record reaches the chain once the disk
+// does. The log of the session replays to the same evidence and chain.
+// REQ: OA-REG-116, OA-DSP-136
+#[test]
+fn an_expiry_is_queued_like_an_end_record_and_the_frame_waits_for_no_disk() {
+    use crate::sua::SuaStatus::{Inactive, Unknown};
+    let mut live = Live::start_alerts("sua-expiry", None, None, &[]);
+    live.sua(Inactive);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.sua_status(), Inactive);
+    // The chain stops answering; the minute passes in frames of 30 s.
+    arm_stall(&live.dir, "audit-write", HANG);
+    for _ in 0..3 {
+        let (applied, took) = live.step(30 * SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(
+        live.sua_status(),
+        Unknown,
+        "expired at its frame, the disk notwithstanding"
+    );
+    assert!(
+        regional_pending_entries(&live.rt).is_some_and(|pending| pending.outbox_len() >= 1),
+        "the expiry's record is queued"
+    );
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+
+    let mut live = Live::start_alerts("sua-expiry-replay", None, None, &[]);
+    live.sua(Inactive);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    for _ in 0..3 {
+        live.step(30 * SECOND, Vec::new());
+    }
+    assert_eq!(live.sua_status(), Unknown);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[1].contains("request\tEXPIRE"), "{}", texts[1]);
+    assert_replays_exactly(live, "sua-expiry-again");
 }

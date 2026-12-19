@@ -2981,13 +2981,24 @@ impl SessionRunner {
             request: action.request,
         };
         let applied = self.input(&LogInput::Sua(command))?;
-        let Outcome::Sua(outcome) = applied.outcome else {
-            let line = "SUA REFUSED: unexpected evidence".to_owned();
-            return self.update_overlay(&line, ordinal, stamp);
-        };
-        let line = match *outcome {
-            Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
-            Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::Sua(outcome) => match *outcome {
+                Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
+                Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+            },
+            // The command waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let label = format!(
+                    "SUA UNIT {unit} {} {}",
+                    crate::sua::id_text(&command.request.id),
+                    command.request.status.word()
+                );
+                self.waiting_row(ticket, ordinal, "SUA", &label)
+            }
+            _ => {
+                let line = "SUA REFUSED: unexpected evidence".to_owned();
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         operator_journal_push(
             &mut self.journal,

@@ -383,3 +383,29 @@ fn without_a_schedule_expire_returns_to_unknown_and_without_either_nothing_expir
     assert_eq!((expired.len(), expired[0].after), (1, SuaStatus::Unknown));
     assert_eq!(set.find(&id).unwrap().status, SuaStatus::Unknown);
 }
+
+// Derivation: the largest record the family writes is a command on an area with the longest name
+// (MAX_ID, 16 bytes) by unit 2, and as a refusal the longest refusal text, or an expiry. A row of
+// the outbox holds every one of them.
+// REQ: OA-REG-116
+#[test]
+fn the_largest_command_the_family_accepts_fits_a_row_of_the_outbox() {
+    let a = crate::alert_control::AlertControlAudit {
+        audit_log: std::path::PathBuf::from("/nonexistent/never-opened.log"),
+        checkpoint: oa_audit_core::genesis(),
+        registry: oa_audit_core::parse_principal_registry(
+            b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n",
+        )
+        .unwrap(),
+    };
+    let command = SuaCommand {
+        principal: 2,
+        time_ns: i64::MAX,
+        request: SuaRequest {
+            id: parse_id("R-123456789012-4").unwrap(),
+            status: SuaStatus::Inactive,
+        },
+    };
+    let event = crate::sua::refusal_event(&a, &command, &"x".repeat(400)).unwrap();
+    assert!(crate::entry_pending::Queued::from_event(&event, Some(u64::MAX), None).is_ok());
+}

@@ -102,6 +102,8 @@ pub enum HeldCommand {
     Hold(crate::holds::HoldCommand),
     /// A sector move or undo.
     Sector(crate::sectors::SectorCommand),
+    /// A special use area made ACTIVE or INACTIVE.
+    Sua(crate::sua::SuaCommand),
 }
 
 /// The table a held command is applied to: two commands on one table are taken one at a time,
@@ -111,6 +113,7 @@ pub enum HeldTable {
     Alerts,
     Holds,
     Sectors,
+    Sua,
 }
 
 /// What a command is about: the table and a key within it (0 for the whole table). A command that
@@ -140,6 +143,7 @@ impl HeldCommand {
             Self::Alert(_) => HeldTable::Alerts,
             Self::Hold(_) => HeldTable::Holds,
             Self::Sector(_) => HeldTable::Sectors,
+            Self::Sua(_) => HeldTable::Sua,
         }
     }
 
@@ -149,6 +153,7 @@ impl HeldCommand {
             Self::Alert(command) => i64::try_from(command.time_ns).ok(),
             Self::Hold(command) => Some(command.time_ns),
             Self::Sector(command) => Some(command.time_ns),
+            Self::Sua(command) => Some(command.time_ns),
         };
         clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
@@ -162,6 +167,11 @@ impl HeldCommand {
             // whole table is the safe answer.
             Self::Hold(_) => Subject::whole(HeldTable::Holds),
             Self::Sector(_) => Subject::whole(HeldTable::Sectors),
+            // An ACTIVE takes effect at once and refuses what is held for the same area.
+            Self::Sua(command) => Subject {
+                table: HeldTable::Sua,
+                key: crate::sua::subject_key(&command.request.id),
+            },
         }
     }
 }

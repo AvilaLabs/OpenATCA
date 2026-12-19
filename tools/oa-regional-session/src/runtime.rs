@@ -2933,6 +2933,15 @@ pub(crate) fn run_held(
             };
             (pass, row)
         }
+        commands::HeldCommand::Sua(command) => {
+            let (result, row) = regional_sua_with(runtime, command, mode);
+            let pass = match result {
+                Ok(Pass::Done(receipt)) => HeldPass::Done(crate::sua::done_text(&receipt)),
+                Ok(Pass::Queued) => HeldPass::Queued,
+                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
+            };
+            (pass, row)
+        }
         commands::HeldCommand::Sector(command) => {
             let (result, row) = regional_sector_with(runtime, command, mode);
             let pass = match result {
@@ -3029,6 +3038,106 @@ fn regional_sector_with(
         (result, sink.take_queued())
     })
     .unwrap_or_else(|| (Err(refused("no audit chain for this session")), None))
+}
+
+/// The special use area family's pass (see [`run_held`]): the record goes where `mode` says, and a
+/// command that takes effect sets the area's status and the probe's statuses after it.
+fn regional_sua_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sua::SuaCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::sua::SuaReceipt, crate::sua::SuaRefusal> {
+    use crate::entry_held::Pass;
+    use crate::sua::SuaRefusal;
+    let refused = |reason: &str| SuaRefusal {
+        reason: reason.to_owned(),
+        audited: false,
+    };
+    if runtime.failed {
+        return (
+            Err(refused(
+                "session failed; reconstruct before a special use area change",
+            )),
+            None,
+        );
+    }
+    let mut area_rows = 0u32;
+    let outcome = match surveillance::surveillance_sua(&runtime.surveillance) {
+        None => Err("this run was given no special use area file".to_owned()),
+        Some(set) => set
+            .find(&command.request.id)
+            .map(|area| {
+                area_rows = u32::try_from(area.rings.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(area.volumes_left_out);
+                area.status
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} is not an area this run carries",
+                    crate::sua::id_text(&command.request.id)
+                )
+            }),
+    };
+    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+    let Some((result, row)) = with_chain(runtime, |_, audit, pending| {
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::sua::run_with(outcome, clock, audit, command, &mut sink);
+        (result, sink.take_queued())
+    }) else {
+        return (Err(refused("no audit chain for this session")), None);
+    };
+    let Ok(Pass::Done(receipt)) = result else {
+        return (result, row);
+    };
+    (apply_sua_receipt(runtime, command, receipt, area_rows), row)
+}
+
+/// The record of a special use area command is on the chain (or queued, for a command that takes
+/// effect at once): the status follows it, and the probe follows from the next cycle.
+fn apply_sua_receipt(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sua::SuaCommand,
+    mut receipt: crate::sua::SuaReceipt,
+    area_rows: u32,
+) -> Result<crate::entry_held::Pass<crate::sua::SuaReceipt>, crate::sua::SuaRefusal> {
+    use crate::sua::SuaRefusal;
+    let set = surveillance::surveillance_sua_mut(&mut runtime.surveillance).ok_or_else(|| {
+        SuaRefusal {
+            reason: "special use areas lost after the record".to_owned(),
+            audited: true,
+        }
+    })?;
+    set.set_held(
+        &receipt.id,
+        receipt.after,
+        command.time_ns,
+        command.principal,
+    )
+    .map_err(|reason| SuaRefusal {
+        reason: format!("{reason} after the record"),
+        audited: true,
+    })?;
+    // The conflict probe follows the controller's record from the next cycle. What it left out is
+    // what the probe really holds against the area's rows in the model, so a volume dropped for
+    // want of room is counted with those without an outline.
+    apply_sua_statuses(runtime);
+    let (mut probed, mut without_area, mut continuous) = (0u32, 0u32, false);
+    for volume in &runtime.sua_volumes {
+        match volume.sua_id {
+            None => without_area = without_area.saturating_add(1),
+            Some(id) if id == receipt.id => {
+                probed = probed.saturating_add(1);
+                continuous |= volume.schedule == probe_cycle::SuaSchedule::Continuous;
+            }
+            Some(_) => {}
+        }
+    }
+    receipt.volumes_probed = probed;
+    receipt.volumes_left_out = area_rows.saturating_sub(probed);
+    receipt.volumes_without_area = without_area;
+    receipt.overrides_source = receipt.after == crate::sua::SuaStatus::Inactive && continuous;
+    Ok(crate::entry_held::Pass::Done(receipt))
 }
 
 /// What a command of a family that defers its records came to at admission.
@@ -3228,6 +3337,49 @@ pub(crate) fn regional_sector_deferred(
         &words,
         &|runtime, mode| regional_sector_with(runtime, command, mode),
     )
+}
+
+/// [`regional_sua`] for a session that defers its entry records (OA-REG-116). An area made ACTIVE
+/// draws at once whatever the disk does (it restores a warning), and its record is queued with no
+/// ticket; one made INACTIVE hides, so it waits for its record. An ACTIVE refuses an INACTIVE for
+/// the same area that still waits. See [`admit_deferred`].
+pub(crate) fn regional_sua_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sua::SuaCommand,
+) -> Admitted<crate::sua::SuaReceipt, crate::sua::SuaRefusal> {
+    let at_once = (command.request.status == crate::sua::SuaStatus::Active).then(|| {
+        format!(
+            "SUA {} ACTIVE TAKEN EFFECT, {}",
+            crate::sua::id_text(&command.request.id),
+            crate::entry_held::NOT_RECORDED_TAKEN
+        )
+    });
+    let refuse = |reason: &str| crate::sua::SuaRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a special use area change",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::Sua(*command),
+        at_once,
+        &words,
+        &|runtime, mode| regional_sua_with(runtime, command, mode),
+    )
+}
+
+/// Tests: the status the session holds for the area `id`.
+#[cfg(test)]
+pub(crate) fn regional_sua_status_for_test(
+    runtime: &RegionalRuntime,
+    id: &crate::sua::SuaId,
+) -> Option<crate::sua::SuaStatus> {
+    surveillance::surveillance_sua(&runtime.surveillance)?
+        .find(id)
+        .map(|area| area.status)
 }
 
 /// Tests: the strip text of the alert controls in force and ended, as of the last frame.
@@ -4264,7 +4416,25 @@ fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Result<Vec<String
     let mut lines = Vec::new();
     for expiry in &expired {
         if let Some(audit) = runtime.entry_audit.as_mut() {
-            crate::sua::record_expiry(audit, expiry)?;
+            match runtime.pending_entries.as_mut() {
+                // The expiry has happened: its record is queued like an end record, and told if
+                // it is lost, and the step waits for no disk.
+                Some(pending) => {
+                    let notice = format!(
+                        "SUA {} EXPIRY TAKEN EFFECT, {}",
+                        crate::sua::id_text(&expiry.id),
+                        crate::entry_held::NOT_RECORDED_TAKEN
+                    );
+                    let mut sink = crate::entry_held::Sink::new(
+                        pending,
+                        crate::entry_held::Mode::Taken { notice },
+                    );
+                    crate::sua::record_expiry_with(audit, expiry, &mut sink)?;
+                }
+                None => {
+                    crate::sua::record_expiry(audit, expiry)?;
+                }
+            }
         }
         lines.push(crate::sua::expiry_line(expiry));
     }

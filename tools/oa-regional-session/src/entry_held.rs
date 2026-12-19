@@ -346,6 +346,10 @@ pub(crate) fn refuse_held(
             let event = crate::sectors::refusal_event(audit, command, reason);
             queue_refusal_event(audit, pending, event, reason)
         }
+        crate::entry_pending::HeldCommand::Sua(command) => {
+            let event = crate::sua::refusal_event(audit, command, reason);
+            queue_refusal_event(audit, pending, event, reason)
+        }
     }
 }
 

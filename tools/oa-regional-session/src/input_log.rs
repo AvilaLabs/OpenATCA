@@ -1831,7 +1831,16 @@ fn apply_view(runtime: &mut RegionalRuntime, command: &ViewCommand) -> Applied {
 /// A special use area command: the runtime's own entry chain audits it, and the evidence carries
 /// the chain position and the status the area was given.
 fn apply_sua(runtime: &mut RegionalRuntime, command: &SuaCommand) -> Applied {
-    let result = crate::runtime::regional_sua(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_sua_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "special use area command", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_sua(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {
