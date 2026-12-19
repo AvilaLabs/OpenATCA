@@ -44,7 +44,7 @@ fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='g' {
+    for check in 'a'..='i' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -68,7 +68,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut failed = 0u64;
     let (mut named, mut splits, mut exposed, mut restarts, mut damaged, mut messages) =
         (Vec::new(), 0, 0, 0, 0, 0u64);
-    let mut lag = 0u64;
+    let (mut lag, mut cut_off, mut revisions, mut deep) = (0u64, 0u64, 0u64, 0u64);
     for seed in first..first.saturating_add(count) {
         let outcome = run_seed(seed, bugs)?;
         named.extend(outcome.stats.named_after_ms.iter().copied());
@@ -78,6 +78,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         damaged += outcome.stats.damaged;
         messages += outcome.stats.messages;
         lag = lag.max(outcome.stats.adopt_lag_ms);
+        cut_off = cut_off.max(outcome.stats.cut_off_lag_ms);
+        revisions += outcome.stats.revisions;
+        deep += outcome.stats.deep_sessions;
         let Some(first_failure) = outcome.failures.first() else {
             continue;
         };
@@ -90,7 +93,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     named.sort_unstable();
     println!(
-        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, messages {messages}",
+        "seeds {count} from {first}: {failed} failed; corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed}, restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, messages {messages}",
         named.len(),
         named.get(named.len() / 2).copied().unwrap_or(0),
         named.last().copied().unwrap_or(0),

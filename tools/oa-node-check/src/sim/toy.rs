@@ -81,6 +81,15 @@ fn window_end_ns(window: u64) -> i64 {
         .saturating_mul(WINDOW_NS)
 }
 
+/// The toy's comparison lane at a window boundary.
+#[derive(Clone)]
+// A7.2: cold struct, size guard waived: one per window held back
+pub struct ToySnap {
+    lane_tree: MerkleTree,
+    lane_state: Hash,
+    reconciled: Option<u64>,
+}
+
 /// What the toy computes with. A fault of the engine is a deterministic change of its state.
 // A7.2: cold struct, size guard waived: one per node of a test run
 pub struct ToyEngine {
@@ -175,6 +184,7 @@ impl ToyEngine {
 impl Engine for ToyEngine {
     type Input = ToyBatch;
     type Item = ToyItem;
+    type Snap = ToySnap;
 
     fn consume(&mut self, input: &ToyBatch) -> Result<Option<CheckpointBody>, String> {
         let number = window_number(input.receipt_ns).ok_or("receipt before the epoch")?;
@@ -252,6 +262,20 @@ impl Engine for ToyEngine {
             inputs,
             state: self.lane_state,
         })
+    }
+
+    fn snapshot(&self) -> ToySnap {
+        ToySnap {
+            lane_tree: self.lane_tree.clone(),
+            lane_state: self.lane_state,
+            reconciled: self.reconciled,
+        }
+    }
+
+    fn restore(&mut self, snap: &ToySnap) {
+        self.lane_tree = snap.lane_tree.clone();
+        self.lane_state = snap.lane_state;
+        self.reconciled = snap.reconciled;
     }
 
     fn encode_input(input: &ToyBatch) -> Vec<u8> {
@@ -343,6 +367,10 @@ pub struct ToyScenario {
 /// Milliseconds at virtual time zero: a multiple of the window, so windows line up.
 pub const EPOCH_MS: u64 = 1_794_690_000_000;
 
+/// Windows of memory a simulated node keeps: few, so that a partition of half a minute already
+/// takes a node past what it holds and it goes back from its log.
+pub const TOY_KEEP_WINDOWS: u64 = 6;
+
 impl ToyScenario {
     fn report(&self, cutoff: u64, j: u64) -> Report {
         let offset = super::rng::mix_all(&[self.seed, cutoff, j, 1]) % 900;
@@ -368,6 +396,10 @@ impl super::world::Scenario for ToyScenario {
 
     fn epoch_ms(&self) -> u64 {
         EPOCH_MS
+    }
+
+    fn keep_windows(&self) -> u64 {
+        TOY_KEEP_WINDOWS
     }
 
     fn reports(&self, cutoff: u64) -> usize {

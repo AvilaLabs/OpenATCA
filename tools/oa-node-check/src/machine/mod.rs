@@ -14,11 +14,17 @@
 //! - **Peer data never enters the live lane.** The live lane takes the node's own feed batches
 //!   only; what peers send goes to the comparison lane's set for a window, after its hash is
 //!   checked.
-//! - **One set for a window, the same at every node.** Each member freezes a summary of the
-//!   reports it holds once a window is ready, and the comparison lane adopts a window only
-//!   with the summaries of every member that window needs, in the order of the windows. The set
-//!   is the union of those frozen summaries, so every node that adopts a window adopts the same
-//!   set. A member that is gone stops that: the authority removes it from a window on
+//! - **The set of a window only grows.** Each member freezes a summary of the reports it holds
+//!   once a window is ready. A node waits [`ABSENT_NS`] for the summary of each member, then
+//!   adopts the window with the summaries it holds; the set of members it used is the window's
+//!   cover, and travels with the checkpoint. A summary that comes later is added: the node goes
+//!   back to its state before that window (a snapshot in memory for the last
+//!   [`KEEP_WINDOWS`] windows, its own log further back), adopts the union, replays the windows
+//!   after it and publishes revised checkpoints, each with a cover strictly larger than the one it
+//!   replaces. Nodes that can talk end at the same union in any order of messages. Checkpoints
+//!   are compared for a compute fault only when the window and its inputs are the same; a
+//!   different set is a difference of inputs and never an alarm. A member that is silent costs
+//!   nobody anything; the authority removes only a member that is wrong or damaged
 //!   (`Event::Revoke`).
 //! - **Peers are compared by what they published.** A node is named for a compute fault only
 //!   when two peers that agree hold another state for the same inputs; an even split is reported
@@ -30,12 +36,14 @@
 //! what the relaying peer says it was given. A snapshot of an engine is an in-memory copy, so a
 //! restart replays the node's own log.
 
+mod deep;
 pub mod engine;
+mod revise;
 pub mod store;
 pub mod types;
 
 pub use engine::Engine;
-pub use types::{Action, Event, File, LaneKind, Message, Notice, Phase};
+pub use types::{Action, Cover, Event, File, LaneKind, Message, Notice, Phase, Relation};
 
 use crate::lane::Summary;
 use oa_record::{
@@ -47,8 +55,22 @@ use store::{frame, frames, Reader, Tail, Writer};
 
 /// The timer period of a node: 1 s, one feed cutoff.
 pub const TICK_MS: u64 = 1_000;
-/// Windows of state a node keeps behind the one it is adopting (5 minutes at 5 s a window).
+/// Windows of state a node keeps behind the one it is adopting (5 minutes at 5 s a window): the
+/// depth a revision goes back to from memory.
 pub const KEEP_WINDOWS: u64 = 64;
+/// Ticks a node keeps its whole log in memory after it read it (60 s), and ticks it waits after
+/// that before it reads it again.
+pub const DEEP_TICKS: u64 = 60;
+pub const DEEP_COOLDOWN: u64 = 20;
+/// Windows by which two nodes may be apart without one asking the other for what it no longer
+/// holds: a question about a window this much older than its memory makes it read its log.
+pub const DEEP_MARGIN: u64 = 2;
+/// Ticks without a message from a member after which the node takes it to be gone: it no longer
+/// holds back the naming of a node for what that member might still say (30 s).
+pub const SILENT_TICKS: u64 = 30;
+/// How long past the readiness of a window a node waits for the summary of each member before it
+/// adopts the window without it: 10 s of the node's own time.
+pub const ABSENT_NS: u64 = 10_000_000_000;
 /// Messages of one kind a node sends in a tick to ask for what it lacks.
 pub const PULL_BATCH: usize = 8;
 /// Leaf hashes in one request.
@@ -60,13 +82,12 @@ const TAG_SUMMARY: u8 = 2;
 const TAG_ADOPT: u8 = 3;
 const TAG_PEER_SUMMARY: u8 = 4;
 const TAG_CLAIM: u8 = 5;
+const TAG_REVISE: u8 = 6;
 
 /// A bug planted to show the checks can fail. Each is consulted at one place only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 // A7.2: cold enum, size guard waived: configuration
 pub enum Bug {
-    /// A window is adopted before the peers' summaries are in.
-    CompareBeforeReconcile,
     /// A checkpoint is sent before its sync is done.
     PublishBeforeSync,
     /// A restarted node is trusted at its first match.
@@ -81,6 +102,12 @@ pub enum Bug {
     NoRelay,
     /// A compute fault is never named.
     NeverName,
+    /// A summary that comes after its window was adopted is not added to the window.
+    NeverRevise,
+    /// A revision drops a member the window had, in the place of one it adds.
+    ShrinkRevision,
+    /// Checkpoints of different sets are compared as if they were of one.
+    SetsIgnored,
 }
 
 /// A set of planted bugs.
@@ -113,7 +140,24 @@ pub struct Config {
     pub first_window: u64,
     /// Consecutive matches a restarted node needs before it is trusted.
     pub shadow_required: u32,
+    /// Windows of snapshots, reports and summaries kept behind the window being adopted.
+    pub keep_windows: u64,
     pub bugs: Bugs,
+}
+
+/// Up to `count` of the entries, starting at a place that moves on with `turn`, so that over
+/// the ticks every entry is taken.
+fn rotate(list: &[u64], turn: u64, count: usize) -> Vec<u64> {
+    if list.len() <= count {
+        return list.to_vec();
+    }
+    let start = usize::try_from(turn).unwrap_or(0).wrapping_mul(count) % list.len();
+    list.iter()
+        .cycle()
+        .skip(start)
+        .take(count)
+        .copied()
+        .collect()
 }
 
 /// The origin line of member `id`.
@@ -183,10 +227,47 @@ fn get_body(r: &mut Reader) -> Option<CheckpointBody> {
     })
 }
 
+fn put_cover(w: &mut Writer, cover: &Cover) {
+    w.u32(u32::try_from(cover.0.len()).unwrap_or(u32::MAX));
+    cover.0.iter().for_each(|mask| {
+        w.u64(*mask);
+    });
+}
+
+fn get_cover(r: &mut Reader) -> Option<Cover> {
+    let count = r.u32()? as usize;
+    let mut masks = Vec::new();
+    for _ in 0..count {
+        masks.push(r.u64()?);
+    }
+    Some(Cover(masks))
+}
+
+/// A checkpoint with the members it was built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per claim held
+pub struct Claim {
+    pub body: CheckpointBody,
+    pub cover: Cover,
+}
+
+/// What a checkpoint is worth against an older one of the same window: the record size of the
+/// live lane, and the member-windows of the comparison lane, which grow with every revision.
+fn rank(lane: LaneKind, body: &CheckpointBody, cover: &Cover) -> u64 {
+    match lane {
+        LaneKind::Live => body.size,
+        LaneKind::Compare => cover.weight(),
+    }
+}
+
 /// A checkpoint of its own that a node holds.
 // A7.2: cold struct, size guard waived: one per window and lane
 struct Own {
     body: CheckpointBody,
+    cover: Cover,
+    /// Counts the checkpoints derived for this window and lane: a sync that finishes for an older
+    /// one does not make a newer one sendable.
+    version: u64,
     /// On disk and may be sent. False for a checkpoint that differs from the one the marks say
     /// was published (it is never sent again) or that is not yet synced.
     sendable: bool,
@@ -199,7 +280,7 @@ struct Own {
 #[derive(Clone, Copy, Debug)]
 // A7.2: cold enum, size guard waived: one per write
 enum Pending {
-    Checkpoint(LaneKind, u64),
+    Checkpoint(LaneKind, u64, u64),
     Summary(u64),
     /// A checkpoint a peer gave, now on disk: it may be passed on.
     Claim(usize, LaneKind, u64),
@@ -222,11 +303,12 @@ pub struct Machine<E: Engine> {
     unsynced: Vec<Pending>,
     awaiting: BTreeMap<u64, Vec<Pending>>,
     own: BTreeMap<(LaneKind, u64), Own>,
+    /// The latest mark of each checkpoint: its rank and the hash of the body.
     marked: BTreeMap<(LaneKind, u64), (u64, Hash)>,
-    /// What each member gave directly, and every distinct claim about a member's checkpoint
-    /// (given directly or passed on).
-    direct: BTreeMap<(usize, LaneKind, u64), CheckpointBody>,
-    claims: BTreeMap<(usize, LaneKind, u64), Vec<CheckpointBody>>,
+    /// What each member gave directly (the claim with the largest cover), and every distinct claim
+    /// about a member's checkpoint (given directly or passed on).
+    direct: BTreeMap<(usize, LaneKind, u64), Claim>,
+    claims: BTreeMap<(usize, LaneKind, u64), Vec<Claim>>,
     /// Relays owed: (peer, member, lane, window) the peer has not yet answered.
     relay_todo: BTreeSet<(usize, usize, LaneKind, u64)>,
     summaries: BTreeMap<(u64, usize), Summary>,
@@ -238,6 +320,33 @@ pub struct Machine<E: Engine> {
     equivocators: BTreeSet<usize>,
     ticks: u64,
     rejected: u64,
+    /// The members each adopted window was built from, from the first window.
+    masks: Vec<u64>,
+    /// The leaves each adopted window holds, for the windows still held.
+    unions: BTreeMap<u64, BTreeSet<Hash>>,
+    /// The comparison lane before each window still held, and before the first.
+    snaps: BTreeMap<u64, E::Snap>,
+    genesis: E::Snap,
+    /// The tick at which each window's own summary was frozen.
+    frozen_at: BTreeMap<u64, u64>,
+    /// Adopted windows that may lack a member's summary the node now holds.
+    stale: BTreeSet<u64>,
+    last_revise_tick: u64,
+    last_idle_tick: u64,
+    last_absent: u64,
+    revisions: u64,
+    /// Windows already counted by a restarted node that were adopted again.
+    rechecks: BTreeSet<u64>,
+    /// The tick of the last message from each member.
+    last_heard: Vec<u64>,
+    /// The tick a late summary of a window came, for the windows adopted without it.
+    stale_since: BTreeMap<u64, u64>,
+    /// The tick the whole log in memory is dropped again, while a deep revision is going on.
+    deep: Option<u64>,
+    deep_reading: bool,
+    deep_wanted: bool,
+    deep_ready: u64,
+    deep_sessions: u64,
 }
 
 impl<E: Engine> Machine<E> {
@@ -248,6 +357,8 @@ impl<E: Engine> Machine<E> {
             cfg.shadow_required
         };
         let next = cfg.first_window;
+        let genesis = engine.snapshot();
+        let members = cfg.members;
         Self {
             cfg,
             engine,
@@ -274,7 +385,29 @@ impl<E: Engine> Machine<E> {
             equivocators: BTreeSet::new(),
             ticks: 0,
             rejected: 0,
+            masks: Vec::new(),
+            unions: BTreeMap::new(),
+            snaps: BTreeMap::new(),
+            genesis,
+            frozen_at: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            last_revise_tick: u64::MAX,
+            last_idle_tick: 0,
+            last_absent: 0,
+            revisions: 0,
+            rechecks: BTreeSet::new(),
+            last_heard: vec![0; members],
+            stale_since: BTreeMap::new(),
+            deep: None,
+            deep_reading: false,
+            deep_wanted: false,
+            deep_ready: 0,
+            deep_sessions: 0,
         }
+    }
+
+    pub fn id(&self) -> usize {
+        self.cfg.id
     }
 
     pub fn phase(&self) -> Phase {
@@ -310,6 +443,20 @@ impl<E: Engine> Machine<E> {
         self.own.get(&(lane, window)).map(|o| &o.body)
     }
 
+    /// The members each adopted window was built from, from the first window.
+    pub fn masks(&self) -> &[u64] {
+        &self.masks
+    }
+
+    /// Times the node went back and adopted windows again with summaries that came late.
+    pub fn deep_sessions(&self) -> u64 {
+        self.deep_sessions
+    }
+
+    pub fn revisions(&self) -> u64 {
+        self.revisions
+    }
+
     /// Whether the node holds the summary of `member` for `window`.
     pub fn holds_summary(&self, member: usize, window: u64) -> bool {
         self.summaries.contains_key(&(window, member))
@@ -337,6 +484,53 @@ impl<E: Engine> Machine<E> {
 
     fn needs(&self, member: usize, window: u64) -> bool {
         self.revoked.get(&member).is_none_or(|from| window < *from)
+    }
+
+    /// The members whose summary the window needs, as a bit each.
+    fn needed_mask(&self, window: u64) -> u64 {
+        (0..self.cfg.members)
+            .filter(|m| self.needs(*m, window))
+            .fold(0u64, |mask, m| mask | (1 << m))
+    }
+
+    /// The members whose summary of the window the node holds (and the window needs).
+    fn held_mask(&self, window: u64) -> u64 {
+        (0..self.cfg.members)
+            .filter(|m| self.needs(*m, window) && self.summaries.contains_key(&(window, *m)))
+            .fold(0u64, |mask, m| mask | (1 << m))
+    }
+
+    /// The place of a window among the masks adopted so far.
+    fn index_of(&self, window: u64) -> usize {
+        usize::try_from(window.saturating_sub(self.cfg.first_window)).unwrap_or(usize::MAX)
+    }
+
+    /// The cover of the comparison checkpoint of a window: the masks up to and including it.
+    fn cover_through(&self, window: u64) -> Cover {
+        let end = self
+            .index_of(window)
+            .saturating_add(1)
+            .min(self.masks.len());
+        Cover(self.masks.get(..end).unwrap_or(&[]).to_vec())
+    }
+
+    /// The oldest window a revision can still go back to from memory.
+    fn horizon(&self) -> u64 {
+        if self.deep.is_some() {
+            return self.cfg.first_window;
+        }
+        self.normal_horizon()
+    }
+
+    fn normal_horizon(&self) -> u64 {
+        self.next
+            .saturating_sub(self.cfg.keep_windows)
+            .max(self.cfg.first_window)
+    }
+
+    /// Ticks a node waits past the readiness of a window for each member's summary.
+    fn absent_ticks(&self) -> u64 {
+        ABSENT_NS / (TICK_MS * 1_000_000)
     }
 
     fn halted(&self) -> bool {
@@ -375,6 +569,7 @@ impl<E: Engine> Machine<E> {
             Event::Message { from, message } => self.message(from, message),
             Event::Tick => self.tick(),
             Event::DiskDone { token } => self.disk_done(token),
+            Event::LogRead { log } => self.load_log(&log),
             Event::Revoke {
                 member,
                 effective_window,
@@ -398,24 +593,36 @@ impl<E: Engine> Machine<E> {
             let entry = (|| {
                 let lane = LaneKind::from_tag(r.u8()?)?;
                 let window = r.u64()?;
-                let size = r.u64()?;
-                Some((lane, window, size, r.hash()?))
+                let rank = r.u64()?;
+                Some((lane, window, rank, r.hash()?))
             })();
-            if let Some((lane, window, size, hash)) = entry {
-                self.marked.insert((lane, window), (size, hash));
+            if let Some((lane, window, rank, hash)) = entry {
+                self.marked.insert((lane, window), (rank, hash));
             }
         }
         let (log_frames, log_len, log_tail) = frames(log);
         let mut applied = 0usize;
+        // The comparison lane is built after the whole log is read: the last record of a window
+        // (its adoption or its latest revision) is the set it holds, in the order of the windows.
+        let mut finals: BTreeMap<u64, (u64, Vec<E::Item>)> = BTreeMap::new();
         for payload in log_frames {
-            if !self.replay(payload) {
+            if !self.replay(payload, &mut finals) {
                 break;
             }
-            applied += payload.len() + 12;
+            applied += payload.len() + store::FRAME_OVERHEAD;
         }
         let applied = applied.min(log_len);
+        let mut rebuilt = true;
+        let mut window = self.cfg.first_window;
+        while let Some((mask, set)) = finals.remove(&window) {
+            if !self.replay_adopt(window, mask, set) {
+                rebuilt = false;
+                break;
+            }
+            window = window.saturating_add(1);
+        }
         // A damaged disk is left as it is, so that the next start finds it damaged too.
-        if self.damaged() || mark_tail == Tail::Corrupt || log_tail == Tail::Corrupt {
+        if !rebuilt || self.damaged() || mark_tail == Tail::Corrupt || log_tail == Tail::Corrupt {
             self.replayed_to = self.next;
             self.set_phase(Phase::Damaged);
             return;
@@ -444,8 +651,9 @@ impl<E: Engine> Machine<E> {
         }
         let keys: Vec<(LaneKind, u64)> = self.own.keys().copied().collect();
         for key in keys {
-            match self.marked.get(&key) {
-                Some((_, hash)) => {
+            let own_rank = self.own.get(&key).map(|o| rank(key.0, &o.body, &o.cover));
+            match (self.marked.get(&key), own_rank) {
+                (Some((marked, hash)), Some(r)) if r == *marked => {
                     let same = self
                         .own
                         .get(&key)
@@ -455,11 +663,24 @@ impl<E: Engine> Machine<E> {
                         o.diverged = !same;
                     }
                 }
-                None => self.queue_publish(key),
+                // The log is ahead of the marks (a revision that was not published): publish it.
+                _ => self.queue_publish(key),
             }
         }
         self.shadow_next = self.next;
         self.replayed_to = self.next;
+        for w in self.next..self.next.saturating_add(self.cfg.keep_windows) {
+            if self.summaries.contains_key(&(w, self.cfg.id)) {
+                self.frozen_at.entry(w).or_insert(0);
+            }
+        }
+        // Summaries kept in the log for windows the adoption did not use are late too.
+        for window in self.horizon()..self.next {
+            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
+            if self.held_mask(window) & !have != 0 {
+                self.stale.insert(window);
+            }
+        }
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         if fresh {
             self.set_phase(Phase::Trusted);
@@ -468,9 +689,9 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// Applies one record of the log to the engine, as it was applied the first time. False if
-    /// the record does not read (the log ends there).
-    fn replay(&mut self, payload: &[u8]) -> bool {
+    /// Applies one record of the log, as it was applied the first time. False if the record does
+    /// not read (the log ends there). Adoptions and revisions are collected, not applied.
+    fn replay(&mut self, payload: &[u8], finals: &mut BTreeMap<u64, (u64, Vec<E::Item>)>) -> bool {
         let mut r = Reader::new(payload);
         match r.u8() {
             Some(TAG_BATCH) => {
@@ -495,30 +716,26 @@ impl<E: Engine> Machine<E> {
                     .insert((summary.window, self.cfg.id), summary);
                 true
             }
-            Some(TAG_ADOPT) => {
+            Some(tag @ (TAG_ADOPT | TAG_REVISE)) => {
                 let read = (|| {
                     let window = r.u64()?;
+                    let mask = r.u64()?;
                     let count = r.u32()? as usize;
                     let mut set = Vec::new();
                     for _ in 0..count {
                         set.push(E::decode_item(r.bytes()?)?);
                     }
-                    Some((window, set))
+                    Some((window, mask, set))
                 })();
-                let Some((window, set)) = read else {
+                let Some((window, mask, set)) = read else {
                     return false;
                 };
-                match self.engine.adopt(window, &set) {
-                    Ok(body) => {
-                        for item in set {
-                            self.items.insert((window, E::leaf(&item)), item);
-                        }
-                        self.derive(LaneKind::Compare, body);
-                        self.next = window.saturating_add(1);
-                        true
-                    }
-                    Err(_) => false,
+                // A revision follows the adoption it revises; an adoption cannot follow one.
+                if tag == TAG_ADOPT && finals.contains_key(&window) {
+                    return false;
                 }
+                finals.insert(window, (mask, set));
+                true
             }
             Some(TAG_PEER_SUMMARY) => {
                 let read = (|| {
@@ -541,31 +758,62 @@ impl<E: Engine> Machine<E> {
                 let read = (|| {
                     let member = usize::from(r.u8()?);
                     let lane = LaneKind::from_tag(r.u8()?)?;
-                    Some((member, lane, get_body(&mut r)?))
+                    let body = get_body(&mut r)?;
+                    Some((
+                        member,
+                        lane,
+                        Claim {
+                            body,
+                            cover: get_cover(&mut r)?,
+                        },
+                    ))
                 })();
-                let Some((member, lane, body)) = read else {
+                let Some((member, lane, claim)) = read else {
                     return false;
                 };
-                self.keep_claim(member, lane, body);
+                self.keep_claim(member, lane, claim);
                 true
             }
             _ => false,
         }
     }
 
+    /// Adopts a window of the log in the comparison lane. False if the lane refuses it.
+    fn replay_adopt(&mut self, window: u64, mask: u64, set: Vec<E::Item>) -> bool {
+        let snap = self.engine.snapshot();
+        match self.engine.adopt(window, &set) {
+            Ok(body) => {
+                self.snaps.insert(window, snap);
+                self.unions
+                    .insert(window, set.iter().map(E::leaf).collect());
+                for item in set {
+                    self.items.insert((window, E::leaf(&item)), item);
+                }
+                self.masks.push(mask);
+                let cover = self.cover_through(window);
+                self.derive(LaneKind::Compare, body, cover);
+                self.next = window.saturating_add(1);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Whether the disk does not reach what was published: a marked checkpoint that replay did not
-    /// derive, or derived at another size.
+    /// derive, or derived with less than was marked.
     fn damaged(&self) -> bool {
-        self.marked
-            .iter()
-            .any(|(key, (size, _))| self.own.get(key).is_none_or(|own| own.body.size != *size))
+        self.marked.iter().any(|(key, (marked, _))| {
+            self.own
+                .get(key)
+                .is_none_or(|own| rank(key.0, &own.body, &own.cover) < *marked)
+        })
     }
 
     // ---- feed ----
 
     fn consume(&mut self, input: &E::Input) {
         match self.engine.consume(input) {
-            Ok(Some(body)) => self.derive(LaneKind::Live, body),
+            Ok(Some(body)) => self.derive(LaneKind::Live, body, Cover::default()),
             Ok(None) => {}
             Err(_) => self.rejected += 1,
         }
@@ -581,13 +829,16 @@ impl<E: Engine> Machine<E> {
 
     /// A checkpoint of the node's own has been derived; it is published once its mark is on
     /// disk.
-    fn derive(&mut self, lane: LaneKind, body: CheckpointBody) {
+    fn derive(&mut self, lane: LaneKind, body: CheckpointBody, cover: Cover) {
         let key = (lane, body.window.number);
+        let version = self.own.get(&key).map_or(0, |o| o.version) + 1;
         self.dirty.insert(key);
         self.own.insert(
             key,
             Own {
                 body,
+                cover,
+                version,
                 sendable: false,
                 diverged: false,
             },
@@ -602,10 +853,11 @@ impl<E: Engine> Machine<E> {
         let Some(own) = self.own.get(&key) else {
             return;
         };
+        let version = own.version;
         let mut w = Writer::default();
         w.u8(key.0.tag())
             .u64(key.1)
-            .u64(own.body.size)
+            .u64(rank(key.0, &own.body, &own.cover))
             .hash(&body_hash(&own.body));
         let payload = w.0;
         self.write(File::Marks, &payload);
@@ -615,11 +867,16 @@ impl<E: Engine> Machine<E> {
             }
             self.broadcast_checkpoint(key);
         }
-        self.unsynced.push(Pending::Checkpoint(key.0, key.1));
+        self.unsynced
+            .push(Pending::Checkpoint(key.0, key.1, version));
     }
 
     fn broadcast_checkpoint(&mut self, key: (LaneKind, u64)) {
-        let Some(body) = self.own.get(&key).map(|o| o.body.clone()) else {
+        let Some((body, cover)) = self
+            .own
+            .get(&key)
+            .map(|o| (o.body.clone(), o.cover.clone()))
+        else {
             return;
         };
         for to in self.peers() {
@@ -628,6 +885,7 @@ impl<E: Engine> Machine<E> {
                 Message::Checkpoint {
                     lane: key.0,
                     body: body.clone(),
+                    cover: cover.clone(),
                     reply: false,
                 },
             );
@@ -650,7 +908,14 @@ impl<E: Engine> Machine<E> {
         };
         for pending in list {
             match pending {
-                Pending::Checkpoint(lane, window) => {
+                Pending::Checkpoint(lane, window, version) => {
+                    let current = self
+                        .own
+                        .get(&(lane, window))
+                        .is_some_and(|o| o.version == version);
+                    if !current {
+                        continue;
+                    }
                     if let Some(o) = self.own.get_mut(&(lane, window)) {
                         o.sendable = true;
                     }
@@ -689,7 +954,7 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    // ---- the comparison lane: freeze, reconcile, adopt ----
+    // ---- the comparison lane: freeze, adopt, revise ----
 
     fn pump(&mut self) {
         loop {
@@ -699,71 +964,75 @@ impl<E: Engine> Machine<E> {
                 break;
             }
         }
+        self.revise();
         self.issue_sync();
         self.evaluate();
         self.shadow_step();
     }
 
-    /// Freezes the summary of the window to adopt once it is ready.
+    /// Freezes the summaries of the windows that are ready, from the one to adopt next, each as
+    /// soon as it is ready, so that waiting for a member that is gone costs one wait and not one
+    /// for every window.
     fn freeze(&mut self) -> bool {
-        let window = self.next;
         let me = self.cfg.id;
-        if self.summaries.contains_key(&(window, me)) || !self.engine.is_ready(window) {
-            return false;
+        let mut froze = false;
+        let mut window = self.next;
+        let end = self.next.saturating_add(self.cfg.keep_windows);
+        while window < end {
+            if self.summaries.contains_key(&(window, me)) {
+                window += 1;
+                continue;
+            }
+            if !self.engine.is_ready(window) {
+                break;
+            }
+            let local: Vec<E::Item> = self
+                .engine
+                .local(window)
+                .into_iter()
+                .filter(|item| E::verify(item))
+                .collect();
+            let summary = summary_of(window, local.iter().map(E::leaf).collect());
+            let mut w = Writer::default();
+            w.u8(TAG_SUMMARY)
+                .u64(window)
+                .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
+            summary.leaves.iter().for_each(|leaf| {
+                w.hash(leaf);
+            });
+            self.write(File::Log, &w.0);
+            for item in local {
+                self.items.entry((window, E::leaf(&item))).or_insert(item);
+            }
+            self.summaries.insert((window, me), summary);
+            self.frozen_at.insert(window, self.ticks);
+            self.unsynced.push(Pending::Summary(window));
+            froze = true;
+            window += 1;
         }
-        let local: Vec<E::Item> = self
-            .engine
-            .local(window)
-            .into_iter()
-            .filter(|item| E::verify(item))
-            .collect();
-        let summary = summary_of(window, local.iter().map(E::leaf).collect());
-        let mut w = Writer::default();
-        w.u8(TAG_SUMMARY)
-            .u64(window)
-            .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
-        summary.leaves.iter().for_each(|leaf| {
-            w.hash(leaf);
-        });
-        self.write(File::Log, &w.0);
-        for item in local {
-            self.items.entry((window, E::leaf(&item))).or_insert(item);
-        }
-        self.summaries.insert((window, me), summary);
-        self.unsynced.push(Pending::Summary(window));
-        true
+        froze
     }
 
-    /// Adopts the next window if the summaries it needs are in and every report of the union is held.
-    fn adopt(&mut self) -> bool {
-        let window = self.next;
-        let me = self.cfg.id;
-        if !self.summaries.contains_key(&(window, me)) {
-            return false;
-        }
-        let reconciling = !self.cfg.bugs.has(Bug::CompareBeforeReconcile);
-        let members: Vec<usize> = (0..self.cfg.members)
-            .filter(|m| self.needs(*m, window) && (reconciling || *m == me))
-            .collect();
-        if members
-            .iter()
-            .any(|m| !self.summaries.contains_key(&(window, *m)))
-        {
-            return false;
-        }
+    /// The reports of a window's set (the union of the summaries of the members in `mask`), each
+    /// verified; `None` if one is not held yet.
+    fn set_of(&mut self, window: u64, mask: u64) -> Option<(Vec<E::Item>, BTreeSet<Hash>)> {
         let mut union: BTreeSet<Hash> = BTreeSet::new();
-        for m in &members {
-            if let Some(summary) = self.summaries.get(&(window, *m)) {
-                union.extend(summary.leaves.iter().copied());
+        for m in 0..self.cfg.members {
+            if mask >> m & 1 == 1 {
+                if let Some(summary) = self.summaries.get(&(window, m)) {
+                    union.extend(summary.leaves.iter().copied());
+                }
             }
         }
         // Reports that reached the engine since the freeze, and any that were corrupted in the
         // meantime, are settled here: only a verified report of the union is used.
         let check = !self.cfg.bugs.has(Bug::SkipFetchedHashCheck);
-        for item in self.engine.local(window) {
-            let leaf = E::leaf(&item);
-            if union.contains(&leaf) && (!check || E::verify(&item)) {
-                self.items.entry((window, leaf)).or_insert(item);
+        if window >= self.next {
+            for item in self.engine.local(window) {
+                let leaf = E::leaf(&item);
+                if union.contains(&leaf) && (!check || E::verify(&item)) {
+                    self.items.entry((window, leaf)).or_insert(item);
+                }
             }
         }
         let mut set = Vec::with_capacity(union.len());
@@ -778,21 +1047,59 @@ impl<E: Engine> Machine<E> {
                 None => missing = true,
             }
         }
-        if missing {
+        (!missing).then_some((set, union))
+    }
+
+    /// Adopts the next window once its own summary is frozen and each member's summary is in or
+    /// has been waited for as long as `ABSENT_NS`; with the summaries it holds.
+    fn adopt(&mut self) -> bool {
+        let window = self.next;
+        let me = self.cfg.id;
+        let Some(frozen) = self.frozen_at.get(&window).copied() else {
+            return false;
+        };
+        let needed = self.needed_mask(window);
+        let held = self.held_mask(window);
+        let waited = self.ticks.saturating_sub(frozen) >= self.absent_ticks();
+        if needed & !held != 0 && !waited {
             return false;
         }
+        // A member whose summary is in but whose reports are not all in is waited for as long as
+        // a member whose summary is not, and left out after that.
+        let mut mask = held | (1 << me);
+        if waited {
+            for m in 0..self.cfg.members {
+                if m != me && mask >> m & 1 == 1 && self.set_of(window, 1 << m).is_none() {
+                    mask &= !(1 << m);
+                }
+            }
+        }
+        let Some((set, union)) = self.set_of(window, mask) else {
+            return false;
+        };
         let mut w = Writer::default();
         w.u8(TAG_ADOPT)
             .u64(window)
+            .u64(mask)
             .u32(u32::try_from(set.len()).unwrap_or(u32::MAX));
         set.iter().for_each(|item| {
             w.bytes(&E::encode_item(item));
         });
+        let snap = self.engine.snapshot();
         match self.engine.adopt(window, &set) {
             Ok(body) => {
                 self.write(File::Log, &w.0);
-                self.derive(LaneKind::Compare, body);
+                self.snaps.insert(window, snap);
+                self.unions.insert(window, union);
+                self.masks.push(mask);
+                let cover = self.cover_through(window);
+                self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
+                if mask != held | (1 << me) {
+                    // A member whose summary is in and whose reports were not: added when they come.
+                    self.stale.insert(window);
+                }
+                self.note_absent(window);
                 true
             }
             Err(error) => {
@@ -803,11 +1110,24 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// The leaf hashes of the union the node lacks a report for, each with a member that listed
-    /// it. The member changes from tick to tick, so one that does not answer does not hold the
-    /// node up.
-    fn lacking(&self) -> Vec<(usize, Hash)> {
-        let window = self.next;
+    /// Tells what the latest adopted window lacks, when that changes.
+    fn note_absent(&mut self, window: u64) {
+        let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
+        let absent = self.needed_mask(window) & !have;
+        if absent != self.last_absent {
+            self.last_absent = absent;
+            let members = (0..self.cfg.members)
+                .filter(|m| absent >> m & 1 == 1)
+                .collect();
+            self.out
+                .push(Action::Publish(Notice::Without { window, members }));
+        }
+    }
+
+    /// The leaf hashes of the set of `window` the node lacks a report for, each with a member
+    /// that listed it. The member changes from tick to tick, so one that does not answer does not
+    /// hold the node up.
+    fn lacking(&self, window: u64) -> Vec<(usize, Hash)> {
         let mut holders: BTreeMap<Hash, Vec<usize>> = BTreeMap::new();
         for m in 0..self.cfg.members {
             if m == self.cfg.id || !self.needs(m, window) {
@@ -843,11 +1163,22 @@ impl<E: Engine> Machine<E> {
         if from >= self.cfg.members || from == self.cfg.id {
             return;
         }
+        if let Some(heard) = self.last_heard.get_mut(from) {
+            *heard = self.ticks;
+        }
         match message {
-            Message::Checkpoint { lane, body, reply } => {
-                self.on_checkpoint(from, lane, body, reply)
-            }
-            Message::Relay { lane, body, reply } => self.on_relay(from, lane, body, reply),
+            Message::Checkpoint {
+                lane,
+                body,
+                cover,
+                reply,
+            } => self.on_checkpoint(from, lane, Claim { body, cover }, reply),
+            Message::Relay {
+                lane,
+                body,
+                cover,
+                reply,
+            } => self.on_relay(from, lane, Claim { body, cover }, reply),
             Message::Summary {
                 member,
                 summary,
@@ -858,60 +1189,84 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    fn note_claim(&mut self, member: usize, lane: LaneKind, body: &CheckpointBody) {
-        let key = (member, lane, body.window.number);
-        let claims = self.claims.entry(key).or_default();
-        if !claims.contains(body) {
-            claims.push(body.clone());
+    /// Notes a claim about a member's checkpoint. Two claims of one member for one window are
+    /// each other's revision (one cover inside the other) or the same claim; with the same cover
+    /// and a different body, or covers neither of which is inside the other, the member has
+    /// contradicted itself.
+    fn note_claim(&mut self, member: usize, lane: LaneKind, claim: &Claim) {
+        let window = claim.body.window.number;
+        let held = self.claims.entry((member, lane, window)).or_default();
+        if held.contains(claim) {
+            return;
         }
-        if claims.len() >= 2 && self.equivocators.insert(member) {
+        let contradicts = held.iter().any(|e| match claim.cover.relation(&e.cover) {
+            Relation::Equal => e.body != claim.body,
+            Relation::Cross => true,
+            Relation::Under | Relation::Over => false,
+        });
+        held.push(claim.clone());
+        if contradicts && self.equivocators.insert(member) {
             self.out.push(Action::Publish(Notice::Equivocation {
                 member,
                 lane,
-                window: body.window.number,
+                window,
             }));
         }
     }
 
-    /// Keeps a checkpoint a peer gave directly, with the claims about its member.
-    fn keep_claim(&mut self, member: usize, lane: LaneKind, body: CheckpointBody) {
-        let window = body.window.number;
-        self.note_claim(member, lane, &body);
-        self.direct.entry((member, lane, window)).or_insert(body);
+    /// Keeps a checkpoint a peer gave directly, with the claims about its member: the claim with
+    /// the largest cover is the one compared.
+    fn keep_claim(&mut self, member: usize, lane: LaneKind, claim: Claim) {
+        let window = claim.body.window.number;
+        self.note_claim(member, lane, &claim);
+        let key = (member, lane, window);
+        let larger = self
+            .direct
+            .get(&key)
+            .is_none_or(|d| claim.cover.relation(&d.cover) == Relation::Over);
+        if larger {
+            self.direct.insert(key, claim);
+        }
         self.dirty.insert((lane, window));
     }
 
-    fn on_checkpoint(&mut self, from: usize, lane: LaneKind, body: CheckpointBody, reply: bool) {
-        if body.origin != origin_of(from) {
+    fn on_checkpoint(&mut self, from: usize, lane: LaneKind, claim: Claim, reply: bool) {
+        if claim.body.origin != origin_of(from) {
             return;
         }
-        let window = body.window.number;
-        if self.direct.contains_key(&(from, lane, window)) {
-            self.note_claim(from, lane, &body);
-        } else {
+        let window = claim.body.window.number;
+        let larger = self
+            .direct
+            .get(&(from, lane, window))
+            .is_none_or(|d| claim.cover.relation(&d.cover) == Relation::Over);
+        if larger {
             // What a peer says is kept on disk before it is passed on, so evidence that a member
             // told two peers different things does not die with a restart.
             let mut w = Writer::default();
             w.u8(TAG_CLAIM)
                 .u8(u8::try_from(from).unwrap_or(u8::MAX))
                 .u8(lane.tag());
-            put_body(&mut w, &body);
+            put_body(&mut w, &claim.body);
+            put_cover(&mut w, &claim.cover);
             self.write(File::Log, &w.0);
             self.unsynced.push(Pending::Claim(from, lane, window));
-            self.keep_claim(from, lane, body);
+            self.keep_claim(from, lane, claim);
+        } else {
+            self.note_claim(from, lane, &claim);
         }
         if reply {
             let mine = self
                 .own
                 .get(&(lane, window))
                 .filter(|o| o.sendable)
-                .map(|o| o.body.clone());
-            if let Some(body) = mine {
+                .map(|o| (o.body.clone(), o.cover.clone()));
+            if let Some((body, cover)) = mine {
                 self.send(
                     from,
                     Message::Checkpoint {
                         lane,
                         body,
+                        cover,
                         reply: false,
                     },
                 );
@@ -919,15 +1274,15 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    fn on_relay(&mut self, from: usize, lane: LaneKind, body: CheckpointBody, reply: bool) {
-        let Some(member) = member_of(&body.origin) else {
+    fn on_relay(&mut self, from: usize, lane: LaneKind, claim: Claim, reply: bool) {
+        let Some(member) = member_of(&claim.body.origin) else {
             return;
         };
-        let window = body.window.number;
+        let window = claim.body.window.number;
         if member >= self.cfg.members || member == self.cfg.id {
             return;
         }
-        self.note_claim(member, lane, &body);
+        self.note_claim(member, lane, &claim);
         self.relay_todo.remove(&(from, member, lane, window));
         if reply {
             if let Some(mine) = self.direct.get(&(member, lane, window)).cloned() {
@@ -935,7 +1290,8 @@ impl<E: Engine> Machine<E> {
                     from,
                     Message::Relay {
                         lane,
-                        body: mine,
+                        body: mine.body,
+                        cover: mine.cover,
                         reply: false,
                     },
                 );
@@ -948,6 +1304,16 @@ impl<E: Engine> Machine<E> {
             return;
         }
         let window = summary.window;
+        if window < self.horizon() {
+            // Older than memory by more than the windows two nodes may differ by: the log is read,
+            // and the question asked again after.
+            if window >= self.cfg.first_window
+                && window.saturating_add(DEEP_MARGIN) < self.horizon()
+            {
+                self.deep_wanted = true;
+            }
+            return;
+        }
         if !self.summaries.contains_key(&(window, member)) {
             let mut w = Writer::default();
             w.u8(TAG_PEER_SUMMARY)
@@ -960,6 +1326,11 @@ impl<E: Engine> Machine<E> {
             self.write(File::Log, &w.0);
             self.unsynced.push(Pending::Kept);
             self.summaries.insert((window, member), summary);
+            self.last_idle_tick = 0;
+            if window < self.next {
+                self.stale.insert(window);
+                self.stale_since.entry(window).or_insert(self.ticks);
+            }
         }
         if reply {
             let held: Vec<(usize, Summary)> = self
@@ -988,13 +1359,19 @@ impl<E: Engine> Machine<E> {
                 items.push(item.clone());
             }
         }
-        if !items.is_empty() {
+        if items.is_empty() {
+            if window >= self.cfg.first_window
+                && window.saturating_add(DEEP_MARGIN) < self.horizon()
+            {
+                self.deep_wanted = true;
+            }
+        } else {
             self.send(from, Message::Report { window, items });
         }
     }
 
     fn on_report(&mut self, window: u64, items: Vec<E::Item>) {
-        if window < self.next {
+        if window < self.horizon() {
             return;
         }
         let check = !self.cfg.bugs.has(Bug::SkipFetchedHashCheck);
@@ -1020,6 +1397,10 @@ impl<E: Engine> Machine<E> {
             if check && !E::verify(slot) {
                 *slot = item;
             }
+            if window < self.next {
+                self.stale.insert(window);
+                self.last_idle_tick = 0;
+            }
         }
     }
 
@@ -1028,6 +1409,11 @@ impl<E: Engine> Machine<E> {
     fn tick(&mut self) {
         self.ticks += 1;
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
+        self.deep_step();
+        if self.ticks % 4 == 0 {
+            // A member that has gone silent no longer holds a naming back: look again.
+            self.dirty.extend(self.own.keys().copied());
+        }
         self.pull_summaries();
         self.pull_reports();
         self.pull_checkpoints();
@@ -1037,45 +1423,88 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// Asks every peer for the summaries of the windows that lack one: those frozen and not yet
+    /// adopted, and (a few of them each tick, so that a member that is gone is not asked about
+    /// all of them at once) those adopted without a member whose summary may exist.
     fn pull_summaries(&mut self) {
-        let window = self.next;
         let me = self.cfg.id;
-        let Some(mine) = self.summaries.get(&(window, me)).cloned() else {
-            return;
-        };
-        let lacks = (0..self.cfg.members)
-            .any(|m| self.needs(m, window) && !self.summaries.contains_key(&(window, m)));
-        if !lacks {
-            return;
+        let mut windows: Vec<u64> = Vec::new();
+        let end = self.next.saturating_add(self.cfg.keep_windows);
+        for window in self.next..end {
+            if !self.summaries.contains_key(&(window, me)) {
+                break;
+            }
+            if self.needed_mask(window) & !self.held_mask(window) != 0 {
+                windows.push(window);
+            }
         }
-        for to in self.peers() {
-            self.send(
-                to,
-                Message::Summary {
-                    member: me,
-                    summary: mine.clone(),
-                    reply: true,
-                },
-            );
+        windows.truncate(PULL_BATCH);
+        // Adopted windows that lack a member whose summary may exist. Those lacking a member that
+        // is not gone are asked about a few each tick, in turn, so that windows lacking a member
+        // that never had a summary for them do not hold the others back; the rest now and then.
+        let wants = self.deep_wants();
+        let normal = self.normal_horizon();
+        let mut live: Vec<u64> = Vec::new();
+        let mut quiet: Vec<u64> = Vec::new();
+        for window in self.horizon()..self.next {
+            if !self.summaries.contains_key(&(window, me)) {
+                continue;
+            }
+            if window < normal && !wants.contains_key(&window) {
+                continue;
+            }
+            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
+            let lacking = self.needed_mask(window) & !have;
+            if lacking == 0 {
+                continue;
+            }
+            if (0..self.cfg.members).any(|m| lacking >> m & 1 == 1 && !self.silent(m)) {
+                live.push(window);
+            } else {
+                quiet.push(window);
+            }
+        }
+        windows.extend(rotate(&live, self.ticks, PULL_BATCH));
+        windows.extend(rotate(&quiet, self.ticks / 8, 2));
+        for window in windows {
+            let Some(mine) = self.summaries.get(&(window, me)).cloned() else {
+                continue;
+            };
+            for to in self.peers() {
+                self.send(
+                    to,
+                    Message::Summary {
+                        member: me,
+                        summary: mine.clone(),
+                        reply: true,
+                    },
+                );
+            }
         }
     }
 
+    /// Asks for the reports of the windows it lacks: the one to adopt next and the adopted ones
+    /// that summaries came late for.
     fn pull_reports(&mut self) {
-        let window = self.next;
         let me = self.cfg.id;
-        if !self.summaries.contains_key(&(window, me)) {
-            return;
+        let mut windows: Vec<u64> = Vec::new();
+        if self.summaries.contains_key(&(self.next, me)) {
+            windows.push(self.next);
         }
-        let lacking = self.lacking();
-        for peer in self.peers() {
-            let leaves: Vec<Hash> = lacking
-                .iter()
-                .filter(|(m, _)| *m == peer)
-                .map(|(_, l)| *l)
-                .take(REQUEST_LEAVES)
-                .collect();
-            if !leaves.is_empty() {
-                self.send(peer, Message::Request { window, leaves });
+        let stale: Vec<u64> = self.stale.iter().copied().collect();
+        windows.extend(rotate(&stale, self.ticks, PULL_BATCH));
+        for window in windows {
+            let lacking = self.lacking(window);
+            for peer in self.peers() {
+                let leaves: Vec<Hash> = lacking
+                    .iter()
+                    .filter(|(m, _)| *m == peer)
+                    .map(|(_, l)| *l)
+                    .take(REQUEST_LEAVES)
+                    .collect();
+                if !leaves.is_empty() {
+                    self.send(peer, Message::Request { window, leaves });
+                }
             }
         }
     }
@@ -1089,17 +1518,22 @@ impl<E: Engine> Machine<E> {
             }
             for peer in self.peers() {
                 let count = asked.entry(peer).or_insert(0);
-                if *count < PULL_BATCH
-                    && self.needs(peer, key.1)
-                    && !self.direct.contains_key(&(peer, key.0, key.1))
-                {
+                let behind = self
+                    .direct
+                    .get(&(peer, key.0, key.1))
+                    .is_none_or(|d| d.cover.relation(&own.cover) == Relation::Under);
+                if *count < PULL_BATCH && self.needs(peer, key.1) && behind {
                     *count += 1;
                     asks.push((peer, *key));
                 }
             }
         }
         for (peer, key) in asks {
-            let Some(body) = self.own.get(&key).map(|o| o.body.clone()) else {
+            let Some((body, cover)) = self
+                .own
+                .get(&key)
+                .map(|o| (o.body.clone(), o.cover.clone()))
+            else {
                 continue;
             };
             self.send(
@@ -1107,6 +1541,7 @@ impl<E: Engine> Machine<E> {
                 Message::Checkpoint {
                     lane: key.0,
                     body,
+                    cover,
                     reply: true,
                 },
             );
@@ -1125,7 +1560,7 @@ impl<E: Engine> Machine<E> {
         }
         for (q, member, lane, window) in todo {
             let held = self.direct.get(&(member, lane, window)).cloned();
-            let Some(body) = held.filter(|_| self.needs(q, window)) else {
+            let Some(claim) = held.filter(|_| self.needs(q, window)) else {
                 self.relay_todo.remove(&(q, member, lane, window));
                 continue;
             };
@@ -1133,7 +1568,8 @@ impl<E: Engine> Machine<E> {
                 q,
                 Message::Relay {
                     lane,
-                    body,
+                    body: claim.body,
+                    cover: claim.cover,
                     reply: true,
                 },
             );
@@ -1141,13 +1577,16 @@ impl<E: Engine> Machine<E> {
     }
 
     fn prune(&mut self) {
-        let floor = self.next.saturating_sub(KEEP_WINDOWS);
+        let floor = self.horizon();
         self.summaries.retain(|(w, _), _| *w >= floor);
         self.items.retain(|(w, _), _| *w >= floor);
         self.own.retain(|(_, w), _| *w >= floor);
         self.direct.retain(|(_, _, w), _| *w >= floor);
         self.claims.retain(|(_, _, w), _| *w >= floor);
         self.relay_todo.retain(|(_, _, _, w)| *w >= floor);
+        self.snaps.retain(|w, _| *w >= floor);
+        self.unions.retain(|w, _| *w >= floor);
+        self.frozen_at.retain(|w, _| *w >= floor);
     }
 
     // ---- comparing what peers published ----
@@ -1159,43 +1598,112 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    fn evaluate_window(&mut self, lane: LaneKind, window: u64) {
-        let mut set: Vec<CheckpointBody> = Vec::new();
-        if let Some(own) = self.own.get(&(lane, window)).filter(|o| !o.diverged) {
-            set.push(own.body.clone());
+    /// The same inputs, in the sense of a comparison: the window, the record up to it and the
+    /// inputs of it. (A planted bug compares the windows alone.)
+    fn same_inputs(&self, a: &CheckpointBody, b: &CheckpointBody) -> bool {
+        if self.cfg.bugs.has(Bug::SetsIgnored) {
+            return a.window.number == b.window.number;
         }
+        a.inputs == b.inputs && a.size == b.size && a.root == b.root && a.window == b.window
+    }
+
+    /// How two checkpoints of one window stand: the planted bug takes any difference of state
+    /// for a compute fault, whatever the sets.
+    fn verdict(&self, a: &CheckpointBody, b: &CheckpointBody) -> Verdict {
+        if self.cfg.bugs.has(Bug::SetsIgnored) {
+            return if a.state == b.state {
+                Verdict::Agree
+            } else {
+                Verdict::Compute
+            };
+        }
+        compare(a, b)
+    }
+
+    fn evaluate_window(&mut self, lane: LaneKind, window: u64) {
+        let me = self.cfg.id;
+        let mut set: Vec<(usize, CheckpointBody)> = Vec::new();
+        let own_cover = self
+            .own
+            .get(&(lane, window))
+            .filter(|o| !o.diverged)
+            .map(|o| {
+                set.push((me, o.body.clone()));
+                o.cover.clone()
+            });
         for m in 0..self.cfg.members {
-            if m != self.cfg.id && self.needs(m, window) {
-                if let Some(body) = self.direct.get(&(m, lane, window)) {
-                    set.push(body.clone());
+            if m != me && self.needs(m, window) {
+                if let Some(claim) = self.direct.get(&(m, lane, window)) {
+                    set.push((m, claim.body.clone()));
                 }
             }
         }
         // Only checkpoints of the same inputs are compared for a compute fault; a difference in
-        // the inputs is a data-path difference, which the node settles by fetching, not by
-        // alarm.
-        let unknown = (0..self.cfg.members)
-            .filter(|m| self.needs(*m, window))
-            .count()
-            .saturating_sub(set.len());
-        let mut groups: Vec<Vec<CheckpointBody>> = Vec::new();
-        for body in set {
+        // the inputs is a difference of sets, which the nodes settle by adding what is missing,
+        // not by alarm.
+        let mut groups: Vec<Vec<(usize, CheckpointBody)>> = Vec::new();
+        for entry in set {
             let at = groups.iter().position(|g| {
-                g.first().is_some_and(|f| {
-                    f.inputs == body.inputs
-                        && f.size == body.size
-                        && f.root == body.root
-                        && f.window == body.window
-                })
+                g.first()
+                    .is_some_and(|(_, f)| self.same_inputs(f, &entry.1))
             });
             match at.and_then(|i| groups.get_mut(i)) {
-                Some(group) => group.push(body),
-                None => groups.push(vec![body]),
+                Some(group) => group.push(entry),
+                None => groups.push(vec![entry]),
             }
         }
         for group in groups.iter().filter(|g| g.len() >= 2) {
-            self.evaluate_group(group, unknown, lane, window);
+            let unknown = self.unknown_for(lane, window, own_cover.as_ref(), group);
+            let bodies: Vec<CheckpointBody> = group.iter().map(|(_, b)| b.clone()).collect();
+            self.evaluate_group(&bodies, unknown, lane, window);
         }
+    }
+
+    /// Whether the node has not heard from the member for `SILENT_TICKS`.
+    fn silent(&self, member: usize) -> bool {
+        self.ticks
+            .saturating_sub(self.last_heard.get(member).copied().unwrap_or(0))
+            >= SILENT_TICKS
+    }
+
+    /// Members whose claim could still join a group: those the node's own window counts, whose
+    /// claim has not come, or came for a smaller or different set than its own (it may grow into
+    /// this group), and the node itself when its own claim is not in the group. A member that is
+    /// ahead (its set is the larger) cannot join, and a member left out of the node's window that
+    /// has been silent for `SILENT_TICKS` is taken to be gone.
+    fn unknown_for(
+        &self,
+        lane: LaneKind,
+        window: u64,
+        own_cover: Option<&Cover>,
+        group: &[(usize, CheckpointBody)],
+    ) -> usize {
+        let in_window = match lane {
+            LaneKind::Live => self.needed_mask(window),
+            LaneKind::Compare => self
+                .masks
+                .get(self.index_of(window))
+                .copied()
+                .unwrap_or_else(|| self.needed_mask(window)),
+        };
+        (0..self.cfg.members)
+            .filter(|m| self.needs(*m, window))
+            .filter(|m| !group.iter().any(|(g, _)| g == m))
+            .filter(|m| {
+                if *m == self.cfg.id {
+                    return true;
+                }
+                if in_window >> *m & 1 == 0 && self.silent(*m) {
+                    return false;
+                }
+                match self.direct.get(&(*m, lane, window)) {
+                    None => true,
+                    Some(claim) => {
+                        own_cover.is_none_or(|own| claim.cover.relation(own) != Relation::Over)
+                    }
+                }
+            })
+            .count()
     }
 
     fn evaluate_group(
@@ -1219,7 +1727,7 @@ impl<E: Engine> Machine<E> {
                 let pair = set.iter().enumerate().any(|(i, a)| {
                     set.iter()
                         .skip(i + 1)
-                        .any(|b| compare(a, b) == Verdict::Compute)
+                        .any(|b| self.verdict(a, b) == Verdict::Compute)
                 });
                 if pair && self.reported.insert((1, lane, window)) {
                     self.out
@@ -1247,7 +1755,7 @@ impl<E: Engine> Machine<E> {
         // behind it is not named against: if they join it, the answer is a split.
         let rival = set
             .iter()
-            .filter(|b| compare(reference, b) != Verdict::Agree)
+            .filter(|b| self.verdict(reference, b) != Verdict::Agree)
             .map(|b| set.iter().filter(|o| o.state == b.state).count())
             .max()
             .unwrap_or(0);
@@ -1256,7 +1764,7 @@ impl<E: Engine> Machine<E> {
             return;
         }
         for body in set {
-            if compare(reference, body) != Verdict::Compute {
+            if self.verdict(reference, body) != Verdict::Compute {
                 continue;
             }
             let Some(member) = member_of(&body.origin) else {
@@ -1272,24 +1780,69 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// Counts a restarted node's matches with the peers, window by window, in order.
+    /// The checkpoints of the peers that hold the same inputs as the node's own for a window, and
+    /// the one of them that is agreed.
+    fn agreed_peer(&self, window: u64, own: &CheckpointBody) -> Option<CheckpointBody> {
+        let peers: Vec<CheckpointBody> = (0..self.cfg.members)
+            .filter(|m| *m != self.cfg.id && self.needs(*m, window))
+            .filter_map(|m| self.direct.get(&(m, LaneKind::Compare, window)))
+            .filter(|c| self.same_inputs(&c.body, own))
+            .map(|c| c.body.clone())
+            .collect();
+        match agreed_checkpoint(&peers) {
+            Agreement::Agreed(i) => peers.get(i).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Counts a restarted node's matches with the peers, window by window, in order. A window is
+    /// counted once, with the peers that hold the same set; a revision of a window already counted
+    /// that disagrees with them sets the count back to nothing.
     fn shadow_step(&mut self) {
+        let rechecks: Vec<u64> = std::mem::take(&mut self.rechecks).into_iter().collect();
+        for window in rechecks {
+            let Some(own) = self.own.get(&(LaneKind::Compare, window)) else {
+                continue;
+            };
+            if own.diverged {
+                continue;
+            }
+            let body = own.body.clone();
+            match self.agreed_peer(window, &body) {
+                Some(reference) if matches!(self.phase, Phase::Shadow { .. }) => {
+                    if compare(&reference, &body) == Verdict::Compute {
+                        self.shadow.observe(Verdict::Compute);
+                        self.set_phase(Phase::Shadow { matched: 0 });
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    self.rechecks.insert(window);
+                }
+            }
+        }
+        // Windows the node no longer holds cannot be compared: matching starts again after them.
+        let floor = self.normal_horizon();
+        if matches!(self.phase, Phase::Shadow { .. }) && self.shadow_next < floor {
+            self.shadow_next = floor;
+            let required = if self.cfg.bugs.has(Bug::TrustAfterOneMatch) {
+                1
+            } else {
+                self.cfg.shadow_required
+            };
+            self.shadow = Shadow::new(required);
+            self.set_phase(Phase::Shadow { matched: 0 });
+        }
         while matches!(self.phase, Phase::Shadow { .. }) {
             let window = self.shadow_next;
             let Some(own) = self.own.get(&(LaneKind::Compare, window)) else {
                 break;
             };
-            let peers: Vec<CheckpointBody> = (0..self.cfg.members)
-                .filter(|m| *m != self.cfg.id && self.needs(*m, window))
-                .filter_map(|m| self.direct.get(&(m, LaneKind::Compare, window)).cloned())
-                .collect();
-            let Agreement::Agreed(i) = agreed_checkpoint(&peers) else {
+            let body = own.body.clone();
+            let Some(reference) = self.agreed_peer(window, &body) else {
                 break;
             };
-            let Some(reference) = peers.get(i) else {
-                break;
-            };
-            let verdict = compare(reference, &own.body);
+            let verdict = compare(&reference, &body);
             self.shadow.observe(verdict);
             self.shadow_next = window.saturating_add(1);
             if self.shadow.trusted() {
@@ -1298,6 +1851,14 @@ impl<E: Engine> Machine<E> {
                 let matched = self.shadow.matched();
                 self.set_phase(Phase::Shadow { matched });
             }
+        }
+    }
+
+    /// A window the node adopted again: if the count of a restarted node already took it in, the
+    /// new checkpoint is held against the peers' once they have it.
+    fn recheck_shadow(&mut self, window: u64) {
+        if matches!(self.phase, Phase::Shadow { .. }) && window < self.shadow_next {
+            self.rechecks.insert(window);
         }
     }
 }

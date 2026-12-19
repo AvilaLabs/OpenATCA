@@ -13,6 +13,9 @@ pub trait Engine {
     type Input: Clone + std::fmt::Debug;
     /// One report, as nodes exchange it: the report and the leaf hash that names it.
     type Item: Clone + std::fmt::Debug;
+    /// The comparison lane's state at a window boundary, held in memory so that the lane can go
+    /// back to it. A snapshot is an in-memory copy: a restart replays the node's own log.
+    type Snap: Clone;
 
     /// Records and applies a feed batch in the live lane and takes its reports into the
     /// comparison lane. Returns the checkpoint of the live window the batch closed, if it
@@ -27,8 +30,13 @@ pub trait Engine {
     /// Whether the item hashes to the leaf it says it has.
     fn verify(item: &Self::Item) -> bool;
     /// Steps the comparison lane once over `set` (every item already verified) and returns its
-    /// checkpoint. Windows come in order, each once.
+    /// checkpoint. Windows come in order; a window comes again only after `restore`.
     fn adopt(&mut self, window: u64, set: &[Self::Item]) -> Result<CheckpointBody, String>;
+
+    /// The comparison lane as it is now.
+    fn snapshot(&self) -> Self::Snap;
+    /// Puts the comparison lane back to a snapshot (the live lane is left as it is).
+    fn restore(&mut self, snap: &Self::Snap);
 
     fn encode_input(input: &Self::Input) -> Vec<u8>;
     fn decode_input(bytes: &[u8]) -> Option<Self::Input>;

@@ -161,6 +161,8 @@ pub enum Fault {
     Equivocate { node: usize, from: u64, to: u64 },
     /// The node computes wrong on every cycle from `from` on, and after any restart.
     Compute { node: usize, from: u64 },
+    /// The node stops at `at` and never comes back: the rest go on without it.
+    Dead { node: usize, at: u64 },
 }
 
 impl fmt::Display for Fault {
@@ -306,6 +308,7 @@ impl fmt::Display for Fault {
                 write!(f, "equivocate n{node} {from}..{to} ms")
             }
             Self::Compute { node, from } => write!(f, "compute fault n{node} from {from} ms"),
+            Self::Dead { node, at } => write!(f, "dead n{node} from {at} ms for the whole run"),
         }
     }
 }
@@ -377,6 +380,18 @@ impl Plan {
                 plan.faults = with;
             }
         }
+        // One member that is gone for the whole run.
+        if rng.chance(120) {
+            let node = usize::try_from(rng.below(members as u64)).unwrap_or(0);
+            let mut with = plan.faults.clone();
+            with.push(Fault::Dead {
+                node,
+                at: rng.range(0, 30_000),
+            });
+            if admissible(members, &with) {
+                plan.faults = with;
+            }
+        }
         plan
     }
 
@@ -420,6 +435,17 @@ impl Plan {
             Fault::Equivocate { node, .. } => Some(*node),
             _ => None,
         })
+    }
+
+    /// The nodes that stop for good, with the time they stop.
+    pub fn dead_nodes(&self) -> Vec<(usize, u64)> {
+        self.faults
+            .iter()
+            .filter_map(|f| match f {
+                Fault::Dead { node, at } => Some((*node, *at)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The nodes with a crash that damages the disk.
@@ -633,7 +659,27 @@ fn admissible(members: usize, faults: &[Fault]) -> bool {
             _ => false,
         })
     });
-    members - bad.len().min(members) >= 2
+    let dead: Vec<usize> = plan.dead_nodes().iter().map(|(n, _)| *n).collect();
+    let touched_dead = faults.iter().any(|f| match f {
+        Fault::Crash { node, .. } | Fault::MemoryFlip { node, .. } => dead.contains(node),
+        _ => false,
+    });
+    let mut gone = bad.clone();
+    gone.extend(&dead);
+    gone.sort_unstable();
+    gone.dedup();
+    // Two nodes that compute wrong the same way and a third that sees only them cannot be told
+    // from the honest ones: with two compute faults, no member is cut off or down.
+    let cut_off = faults.iter().any(|f| {
+        matches!(
+            f,
+            Fault::Partition { .. } | Fault::Crash { .. } | Fault::Dead { .. }
+        )
+    });
+    (compute.len() < 2 || !cut_off)
+        && members - gone.len().min(members) >= 2
+        && dead.len() <= 1
+        && !touched_dead
         && compute.len() <= 2
         && count(|f| matches!(f, Fault::Equivocate { .. })) <= 1
         && count(|f| {

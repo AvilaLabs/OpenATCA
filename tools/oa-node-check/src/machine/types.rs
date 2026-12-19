@@ -35,6 +35,55 @@ impl LaneKind {
     }
 }
 
+/// The members each adopted window of the comparison lane is built from, from the first window to
+/// the window of the checkpoint it travels with: a bit per member, in window order. A checkpoint
+/// of the live lane has none. The set of a window only grows, so two covers of one member are
+/// ordered, or the member contradicted itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per checkpoint sent
+pub struct Cover(pub Vec<u64>);
+
+/// How two covers stand to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per comparison of two claims
+pub enum Relation {
+    Equal,
+    /// The first is inside the second, in every window, and smaller in at least one.
+    Under,
+    /// The second is inside the first, in every window, and smaller in at least one.
+    Over,
+    /// Neither holds: one of them is not a revision of the other.
+    Cross,
+}
+
+impl Cover {
+    pub fn relation(&self, other: &Self) -> Relation {
+        if self.0.len() != other.0.len() {
+            return Relation::Cross;
+        }
+        let (mut under, mut over) = (false, false);
+        for (a, b) in self.0.iter().zip(&other.0) {
+            if a & !b != 0 {
+                over = true;
+            }
+            if b & !a != 0 {
+                under = true;
+            }
+        }
+        match (under, over) {
+            (false, false) => Relation::Equal,
+            (true, false) => Relation::Under,
+            (false, true) => Relation::Over,
+            (true, true) => Relation::Cross,
+        }
+    }
+
+    /// Member-windows inside the cover: it grows with every revision.
+    pub fn weight(&self) -> u64 {
+        self.0.iter().map(|m| u64::from(m.count_ones())).sum()
+    }
+}
+
 /// The two files of a node: the log of what it consumed, froze and adopted, and the marks that
 /// say which checkpoints it has published.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,6 +139,22 @@ pub enum Notice {
     },
     /// The comparison engine refused a set of reports.
     Stuck(String),
+    /// The node adopted `window`, the latest, without the summaries of these members: it compares
+    /// without them until they come (the set of a window only grows).
+    Without {
+        window: u64,
+        members: Vec<usize>,
+    },
+    /// The node went back to `from` and adopted the windows up to `to` again, with summaries
+    /// that came after it first adopted them.
+    Revised {
+        from: u64,
+        to: u64,
+    },
+    /// The node read its log to go back further than it holds in memory.
+    Deep {
+        from: u64,
+    },
 }
 
 /// Peer-to-peer messages. The link vouches for the sender: checkpoints are not signed yet.
@@ -100,6 +165,7 @@ pub enum Message<T> {
     Checkpoint {
         lane: LaneKind,
         body: CheckpointBody,
+        cover: Cover,
         reply: bool,
     },
     /// A checkpoint the sender holds from the member named by its origin, passed on so two
@@ -107,6 +173,7 @@ pub enum Message<T> {
     Relay {
         lane: LaneKind,
         body: CheckpointBody,
+        cover: Cover,
         reply: bool,
     },
     /// The frozen summary of `member` for a window: its input hash and leaf hashes. `reply` asks
@@ -147,6 +214,10 @@ pub enum Event<I, T> {
     DiskDone {
         token: u64,
     },
+    /// The whole log as the disk holds it now, in answer to `Action::ReadLog`.
+    LogRead {
+        log: Vec<u8>,
+    },
     /// The authority removes `member` from the windows from `effective_window` on.
     Revoke {
         member: usize,
@@ -176,6 +247,9 @@ pub enum Action<T> {
     Sync {
         token: u64,
     },
+    /// Read the whole log and give it back as `LogRead`: a revision that goes back further than
+    /// the node holds in memory, or a peer asking for something older.
+    ReadLog,
     /// Wake the node with a `Tick` after this long by its own clock.
     SetTimer {
         after_ms: u64,

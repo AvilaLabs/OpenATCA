@@ -6,7 +6,8 @@
 use super::plan::{Fault, Flip, Plan, Target};
 use super::rng::{mix, mix_all};
 use crate::machine::{
-    Action, Bugs, Config, Engine, Event, File, LaneKind, Machine, Message, Notice, Phase,
+    Action, Bugs, Config, Cover, Engine, Event, File, LaneKind, Machine, Message, Notice, Phase,
+    KEEP_WINDOWS,
 };
 use oa_record::{CheckpointBody, SHADOW_MATCHES};
 use std::collections::{BTreeMap, VecDeque};
@@ -32,10 +33,27 @@ pub trait Scenario {
     /// The feed batch of a cutoff that a node received at `receipt_ns` by its clock, holding the
     /// reports of `keep`.
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> <Self::E as Engine>::Input;
+    /// Windows of snapshots, reports and summaries a node keeps behind the one it adopts.
+    fn keep_windows(&self) -> u64 {
+        KEEP_WINDOWS
+    }
 }
 
 type In<S> = <<S as Scenario>::E as Engine>::Input;
 type It<S> = <<S as Scenario>::E as Engine>::Item;
+
+/// A checkpoint a node published: when it was first sent, the checkpoint, and the members it was
+/// built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per checkpoint published in a test run
+pub struct Pub {
+    pub time: u64,
+    pub body: CheckpointBody,
+    pub cover: Cover,
+}
+
+/// A checkpoint a node received: who got it, the body and the cover.
+pub type Received = (usize, CheckpointBody, Cover);
 
 /// A checkpoint one node sent another.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,10 +72,10 @@ pub struct Sent {
 pub struct Record {
     /// Every distinct checkpoint each node intended to publish: (node, lane, window) to the
     /// bodies it sent, with the time of the first send.
-    pub published: BTreeMap<(usize, LaneKind, u64), Vec<(u64, CheckpointBody)>>,
+    pub published: BTreeMap<(usize, LaneKind, u64), Vec<Pub>>,
     /// What each node received of other nodes' checkpoints, after the faults: (from, lane,
     /// window) to (receiver, body).
-    pub received: BTreeMap<(usize, LaneKind, u64), Vec<(usize, CheckpointBody)>>,
+    pub received: BTreeMap<(usize, LaneKind, u64), Vec<Received>>,
     pub notices: Vec<(u64, usize, Notice)>,
     /// The time each node first adopted each window, and the last time it did (a restarted
     /// node adopts again the windows its disk did not keep). A replay of the log is not an adoption.
@@ -76,6 +94,9 @@ pub struct Record {
     /// A hash of the whole run: every event and what the nodes did with it.
     pub trace: u64,
 }
+
+/// Time a read of a whole log takes.
+const LOG_READ_MS: u64 = 20;
 
 /// A 64-bit FNV-1a, for the trace hash.
 #[derive(Clone, Copy)]
@@ -107,6 +128,15 @@ impl DiskFile {
     fn write(&mut self, bytes: Vec<u8>) {
         self.pending.push_back((self.written, bytes));
         self.written += 1;
+    }
+
+    /// What a read of the file finds: what is durable and what was written since.
+    fn view(&self) -> Vec<u8> {
+        let mut all = self.durable.clone();
+        for (_, bytes) in &self.pending {
+            all.extend_from_slice(bytes);
+        }
+        all
     }
 
     /// Makes the writes before the count durable.
@@ -181,6 +211,10 @@ enum Ev<S: Scenario> {
         life: u32,
         token: u64,
     },
+    LogRead {
+        node: usize,
+        life: u32,
+    },
     Crash {
         fault: usize,
     },
@@ -194,6 +228,9 @@ enum Ev<S: Scenario> {
         fault: usize,
     },
     Start {
+        node: usize,
+    },
+    Die {
         node: usize,
     },
 }
@@ -279,6 +316,7 @@ impl<'a, S: Scenario> World<'a, S> {
                 Fault::Crash { at, .. } => self.schedule(at, Ev::Crash { fault: i }),
                 Fault::MemoryFlip { at, .. } => self.schedule(at, Ev::Flip { fault: i }),
                 Fault::Compute { node, from } => self.schedule(from, Ev::ComputeOn { node }),
+                Fault::Dead { node, at } => self.schedule(at, Ev::Die { node }),
                 _ => {}
             }
         }
@@ -424,6 +462,18 @@ impl<'a, S: Scenario> World<'a, S> {
                 self.disk_done(node, life, token);
                 Ok(())
             }
+            Ev::LogRead { node, life } => {
+                let log = self
+                    .nodes
+                    .get(node)
+                    .filter(|n| n.life == life && n.machine.is_some())
+                    .map(|n| n.log.view());
+                if let Some(log) = log {
+                    self.hash.num(80 + node as u64);
+                    self.dispatch(node, Event::LogRead { log });
+                }
+                Ok(())
+            }
             Ev::Crash { fault } => {
                 self.crash(fault);
                 Ok(())
@@ -441,6 +491,15 @@ impl<'a, S: Scenario> World<'a, S> {
                 self.memory_flip(fault);
                 Ok(())
             }
+            Ev::Die { node } => {
+                self.hash.num(80 + node as u64);
+                if let Some(rt) = self.nodes.get_mut(node) {
+                    rt.machine = None;
+                    rt.life += 1;
+                    rt.syncs.clear();
+                }
+                Ok(())
+            }
         }
     }
 
@@ -451,6 +510,7 @@ impl<'a, S: Scenario> World<'a, S> {
             members: self.plan.members,
             first_window: self.scenario.first_window(),
             shadow_required: SHADOW_MATCHES,
+            keep_windows: self.scenario.keep_windows(),
             bugs: self.bugs,
         };
         let now = self.now;
@@ -538,11 +598,16 @@ impl<'a, S: Scenario> World<'a, S> {
             return;
         }
         match &message {
-            Message::Checkpoint { lane, body, .. } => {
+            Message::Checkpoint {
+                lane, body, cover, ..
+            } => {
                 let key = (from, *lane, body.window.number);
                 let seen = self.record.received.entry(key).or_default();
-                if !seen.iter().any(|(t, b)| *t == to && b == body) {
-                    seen.push((to, body.clone()));
+                if !seen
+                    .iter()
+                    .any(|(t, b, c)| *t == to && b == body && c == cover)
+                {
+                    seen.push((to, body.clone(), cover.clone()));
                 }
             }
             Message::Summary {
@@ -624,6 +689,10 @@ impl<'a, S: Scenario> World<'a, S> {
                 let life = self.nodes.get(node).map_or(0, |n| n.life);
                 self.schedule(at, Ev::Tick { node, life });
             }
+            Action::ReadLog => {
+                let life = self.nodes.get(node).map_or(0, |n| n.life);
+                self.schedule(self.now + LOG_READ_MS, Ev::LogRead { node, life });
+            }
             Action::Publish(notice) => self.publish(node, notice),
         }
     }
@@ -686,14 +755,21 @@ impl<'a, S: Scenario> World<'a, S> {
         self.msg_seq += 1;
         let (now, seq, seed) = (self.now, self.msg_seq, self.plan.seed);
         let mut message = message;
-        if let Message::Checkpoint { lane, body, .. } = &message {
+        if let Message::Checkpoint {
+            lane, body, cover, ..
+        } = &message
+        {
             let seen = self
                 .record
                 .published
                 .entry((from, *lane, body.window.number))
                 .or_default();
-            if !seen.iter().any(|(_, b)| b == body) {
-                seen.push((now, body.clone()));
+            if !seen.iter().any(|p| p.body == *body && p.cover == *cover) {
+                seen.push(Pub {
+                    time: now,
+                    body: body.clone(),
+                    cover: cover.clone(),
+                });
             }
         }
         if let Message::Summary {
@@ -716,8 +792,10 @@ impl<'a, S: Scenario> World<'a, S> {
         }
         self.hash.num(from as u64 * 8 + to as u64);
         self.hash.num(match &message {
-            Message::Checkpoint { body, .. } => {
-                body.window.number ^ u64::from(body.state.first().copied().unwrap_or(0))
+            Message::Checkpoint { body, cover, .. } => {
+                body.window.number
+                    ^ u64::from(body.state.first().copied().unwrap_or(0))
+                    ^ (cover.weight() << 20)
             }
             Message::Relay { body, .. } => body.window.number ^ 1,
             Message::Summary { summary, .. } => summary.window ^ 2,

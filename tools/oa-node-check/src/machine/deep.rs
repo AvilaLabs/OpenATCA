@@ -1,0 +1,141 @@
+//! Going back further than memory holds (shell): from the node's own log.
+//!
+//! Snapshots, summaries and reports are kept in memory for the last [`super::KEEP_WINDOWS`]
+//! windows. After a partition longer than that, both sides hold different sets for windows older
+//! than that, and a checkpoint of today covers all of them (it is a function of every window
+//! before it), so nobody compares until the old windows are the same too. The node then reads its
+//! whole log (`Action::ReadLog`), keeps what it holds for the old windows in memory for
+//! [`super::DEEP_TICKS`], asks its peers for the summaries and reports the claims they published
+//! show it lacks, and goes back to the start of the comparison lane (the snapshot taken before
+//! the first window) to adopt every window again, in the same way as a revision. A node reads its
+//! log at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks.
+//! A gap longer than the log is not bridged here: that node is rebuilt from a peer's snapshot,
+//! as a node is today.
+
+use super::*;
+
+impl<E: Engine> Machine<E> {
+    /// The members each window older than memory holds is missing, by what the claims of peers
+    /// cover that the node's own windows do not.
+    pub(super) fn deep_wants(&self) -> BTreeMap<u64, u64> {
+        let floor = self.normal_horizon();
+        let mut wants: BTreeMap<u64, u64> = BTreeMap::new();
+        for ((member, lane, _), claim) in &self.direct {
+            if *lane != LaneKind::Compare || *member == self.cfg.id {
+                continue;
+            }
+            for (i, theirs) in claim.cover.0.iter().enumerate() {
+                let window = self.cfg.first_window.saturating_add(i as u64);
+                if window >= floor {
+                    break;
+                }
+                let mine = self.masks.get(i).copied().unwrap_or(0);
+                let extra = theirs & !mine & self.needed_mask(window);
+                if extra != 0 {
+                    *wants.entry(window).or_insert(0) |= extra;
+                }
+            }
+        }
+        wants
+    }
+
+    /// Reads the log when it is wanted and drops it again when its time is up.
+    pub(super) fn deep_step(&mut self) {
+        if self.deep.is_some_and(|until| self.ticks >= until) {
+            self.deep = None;
+            self.deep_ready = self.ticks.saturating_add(DEEP_COOLDOWN);
+            self.prune();
+        }
+        if self.deep.is_some() || self.deep_reading || self.ticks < self.deep_ready {
+            return;
+        }
+        if self.deep_wanted || !self.deep_wants().is_empty() {
+            self.deep_wanted = false;
+            self.deep_reading = true;
+            self.out.push(Action::ReadLog);
+        }
+    }
+
+    /// Keeps what the log holds for the windows older than memory, for a while.
+    pub(super) fn load_log(&mut self, log: &[u8]) {
+        if !self.deep_reading {
+            return;
+        }
+        self.deep_reading = false;
+        let me = self.cfg.id;
+        let (log_frames, _, _) = frames(log);
+        let mut sets: BTreeMap<u64, BTreeSet<Hash>> = BTreeMap::new();
+        for payload in log_frames {
+            let mut r = Reader::new(payload);
+            match r.u8() {
+                Some(TAG_SUMMARY) => {
+                    let read = (|| {
+                        let window = r.u64()?;
+                        let count = r.u32()? as usize;
+                        let mut leaves = Vec::new();
+                        for _ in 0..count {
+                            leaves.push(r.hash()?);
+                        }
+                        Some(summary_of(window, leaves))
+                    })();
+                    if let Some(summary) = read {
+                        self.summaries
+                            .entry((summary.window, me))
+                            .or_insert(summary);
+                    }
+                }
+                Some(TAG_PEER_SUMMARY) => {
+                    let read = (|| {
+                        let member = usize::from(r.u8()?);
+                        let window = r.u64()?;
+                        let count = r.u32()? as usize;
+                        let mut leaves = Vec::new();
+                        for _ in 0..count {
+                            leaves.push(r.hash()?);
+                        }
+                        Some((member, summary_of(window, leaves)))
+                    })();
+                    if let Some((member, summary)) = read {
+                        self.summaries
+                            .entry((summary.window, member))
+                            .or_insert(summary);
+                    }
+                }
+                Some(TAG_ADOPT | TAG_REVISE) => {
+                    let read = (|| {
+                        let window = r.u64()?;
+                        let _mask = r.u64()?;
+                        let count = r.u32()? as usize;
+                        let mut set = Vec::new();
+                        for _ in 0..count {
+                            set.push(E::decode_item(r.bytes()?)?);
+                        }
+                        Some((window, set))
+                    })();
+                    if let Some((window, set)) = read {
+                        sets.insert(window, set.iter().map(E::leaf).collect());
+                        for item in set {
+                            self.items.entry((window, E::leaf(&item))).or_insert(item);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (window, leaves) in sets {
+            self.unions.entry(window).or_insert(leaves);
+        }
+        self.deep = Some(self.ticks.saturating_add(DEEP_TICKS));
+        self.deep_sessions += 1;
+        self.out.push(Action::Publish(Notice::Deep {
+            from: self.cfg.first_window,
+        }));
+        for window in self.cfg.first_window..self.next {
+            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
+            if self.held_mask(window) & !have != 0 {
+                self.stale.insert(window);
+                self.stale_since.entry(window).or_insert(self.ticks);
+            }
+        }
+    }
+}

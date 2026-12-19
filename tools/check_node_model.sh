@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs TLC on the node record model (docs/tla/NodeRecord.tla and NodeLanes.tla): the model must pass, each weakened
+# Runs TLC on the node record model (docs/tla/NodeRecord.tla, NodeLanes.tla and NodeSets.tla): the model must pass, each weakened
 # variant must fail with a counterexample, and each reachability check must be violated (the
 # model is not vacuous). Needs Java 21 and the TLA+ tools jar; set JAVA and TLA2TOOLS to override.
 # One TLC run at a time, in the foreground. Prints one line for each run and exits non-zero if any
@@ -26,6 +26,12 @@ run() { # name cfg expectation (pass, or the invariant that must be violated) [m
     else
       echo "FAIL $name: expected no error"; tail -5 "$log"; fail=1
     fi
+  elif [ "$expect" = deadlock ]; then
+    if grep -q "Deadlock reached." "$log"; then
+      echo "ok   $name: deadlock, as required ($states)"
+    else
+      echo "FAIL $name: expected a deadlock"; tail -5 "$log"; fail=1
+    fi
   else
     if grep -q "Invariant $expect is violated." "$log"; then
       echo "ok   $name: $expect violated, as required ($states)"
@@ -49,6 +55,17 @@ run NodeLanes_WeakCompare "$spec/NodeLanes_WeakCompare.cfg" NoFalseAlarm NodeLan
 for reach in NeverFetches NeverAlarms; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeLanes.cfg" > "$work/lanes-$reach.cfg"
   run "lanes-reach-$reach" "$work/lanes-$reach.cfg" "$reach" NodeLanes
+done
+# The growing set of a window: no false alarm, revisions grow, one body per set, and every
+# node ends with the same set once the summaries have arrived (a deadlock otherwise).
+run NodeSets "$spec/NodeSets.cfg" pass NodeSets
+run NodeSets_WeakCompare "$spec/NodeSets_WeakCompare.cfg" NoFalseAlarm NodeSets
+run NodeSets_WeakShrink "$spec/NodeSets_WeakShrink.cfg" RevisionsGrow NodeSets
+run NodeSets_WeakRepublish "$spec/NodeSets_WeakRepublish.cfg" OneBodyPerSet NodeSets
+run NodeSets_WeakNoRevise "$spec/NodeSets_WeakNoRevise.cfg" deadlock NodeSets
+for reach in NeverRevised NeverAlarms; do
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSets.cfg" > "$work/sets-$reach.cfg"
+  run "sets-reach-$reach" "$work/sets-$reach.cfg" "$reach" NodeSets
 done
 # TLC writes counterexample traces next to the spec; they are not kept.
 rm -f "$spec"/*_TTrace_*

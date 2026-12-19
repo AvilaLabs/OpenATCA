@@ -118,7 +118,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   that restarts never publishes a second, different checkpoint for a window it has sent. A node whose disk does not
   reproduce what its marks say it published, or whose files hold a whole frame that fails its check, says so and goes
   silent without touching the disk, and a torn last write is cut off and is not damage. A restarted node is not
-  trusted before twelve matches in a row with the checkpoints its peers agree on. Tests: `tests/machine.rs`.
+  trusted before twelve matches in a row with the checkpoints its peers agree on. A frame carries a check of its own
+  length before the length is believed, so a flipped length is a changed disk and a header cut short is a torn write,
+  shown by a flip at every bit of every byte of the last frame. Tests: `tests/machine.rs`.
 - **OA-NOD-018** The seeded simulator runs several nodes over a simulated network, disk and clock from one 64-bit seed,
   on one thread, with its own generator, no wall clock and no hash map iteration, so the same seed gives the same
   trace hash on every build; the seed fixes the whole fault plan. Tests: `tests/sim.rs`.
@@ -131,10 +133,38 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (c) the live checkpoints of each node equal those of a run alone on the same feed, so peer data never reaches the
   live lane, (d) no node publishes two different checkpoints for one window or record size, (e) a node that sends
   different checkpoints to different peers is exposed once two healthy receivers can talk, (f) a restarted node is not
-  trusted before twelve consecutive matches, and (g) once faults stop all healthy nodes adopt every window and hold the
-  same comparison checkpoints within a stated bound. Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of eight planted bugs in the machine, behind a switch used only by tests (comparing before
-  reconciling, publishing before the sync, trusting after one match, accepting a fetched report without checking its
-  hash, choosing a side in an even split, peer data reaching the live lane, not relaying a peer's checkpoint, never
-  naming a node), is found by the checker within a stated number of seeds, and the same seeds pass without it.
+  trusted before twelve consecutive matches, (g) once faults stop all healthy nodes adopt every window within a stated
+  bound, (h) with one member dead for the whole run, and in each side of a partition that holds at least two healthy
+  members, comparison goes on within a stated lag past the window's readiness, and a compute fault in that side is
+  still named where the naming rule allows, and (i) once faults stop all healthy nodes hold the same member set and
+  the same comparison checkpoint for every window they still hold in memory. Checkpoints of different member sets are
+  never compared as one. Tests: `tests/sim.rs`.
+- **OA-NOD-021** Each of ten planted bugs in the machine, behind a switch used only by tests (publishing before the
+  sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
+  split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
+  window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
+  as if equal), is found by the checker within a stated number of seeds, and the same seeds pass without it.
   Tests: `tests/sim.rs`.
+- **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
+  readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
+  members it compares without; its checkpoint carries the set of members of every window it was built from (its
+  cover). A summary that comes later for an adopted window is added: the node goes back to the state before the first
+  window that changes, adopts the union, replays the windows after it and publishes revised checkpoints whose cover is
+  a strict superset of the one replaced, each written and synced before it is sent. Checkpoints with different covers
+  are never compared for a compute fault; a revision that is not a superset, or two bodies from one member for one
+  cover, is equivocation. The set of a window only grows, so nodes that can talk end at the same set in any order of
+  messages. Trust counts windows, not revisions, and a revision that disagrees resets it. Checkpoints are not signed
+  yet: the link vouches for the sender. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-023** A node goes back at most once a tick. From memory it goes back at most `KEEP_WINDOWS` windows (snapshots
+  of the comparison lane, in memory); further back, when a peer's claim shows members it lacks in a window older than
+  that, it reads its own log once (at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN` ticks), keeps what the log holds
+  for `DEEP_TICKS` ticks, asks for the summaries and reports it lacks, goes back to the start of the lane and adopts
+  every window again by the same rule, so both sides of a long partition end at the same union. A summary no one
+  backs with reports holds no revision back after `ABSENT_NS`. A gap longer than the log is not bridged by this: that
+  node is rebuilt from a peer's snapshot. Snapshots are in-memory copies and a restart replays the node's own log.
+  Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-024** The growing member set is modelled in TLA+ (`docs/tla/NodeSets.tla`): no false alarm, a revision is a
+  strict superset of what it replaces, a node publishes at most one checkpoint for a set, and every node ends with
+  the same set once the summaries have arrived. Each weakened variant (comparing different sets, a shrinking
+  revision, publishing again for one set, never revising) fails, and the model is not vacuous. Run by
+  `tools/check_node_model.sh`.

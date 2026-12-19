@@ -1,0 +1,193 @@
+//! Going back and adopting again (shell): the set of a window only grows.
+//!
+//! A summary that comes for a window the node has already adopted is added to it. The node goes
+//! back to the state before the first window that changes (a snapshot held in memory), adopts
+//! the union and replays the windows after it, then publishes revised checkpoints, each with a
+//! cover strictly larger than the one it replaces. What bounds the work: a node goes back at most
+//! once a tick, at most [`super::KEEP_WINDOWS`] windows, and a summary of a member for a window
+//! changes that window once (the sets only grow), so a member that sends summaries late can cost
+//! a replay a tick and no more.
+
+use super::*;
+
+/// One window as it will be adopted again.
+// A7.2: cold struct, size guard waived: one per window replayed in a revision
+struct Target<T> {
+    window: u64,
+    mask: u64,
+    changed: bool,
+    set: Vec<T>,
+    union: BTreeSet<Hash>,
+}
+
+impl<E: Engine> Machine<E> {
+    /// Adds the summaries that came late to the windows already adopted. False if nothing was
+    /// done: nothing is late, the reports are not all in yet, or the node already went back once
+    /// this tick.
+    pub(super) fn revise(&mut self) -> bool {
+        if self.cfg.bugs.has(Bug::NeverRevise) {
+            self.stale.clear();
+            return false;
+        }
+        let horizon = self.horizon();
+        let next = self.next;
+        self.stale.retain(|w| *w >= horizon && *w < next);
+        let mut late: Vec<u64> = Vec::new();
+        for w in &self.stale {
+            let have = self.masks.get(self.index_of(*w)).copied().unwrap_or(0);
+            if self.held_mask(*w) & !have != 0 {
+                late.push(*w);
+            }
+        }
+        self.stale.retain(|w| late.contains(w));
+        self.stale_since.retain(|w, _| late.contains(w));
+        let Some(first) = late.first().copied() else {
+            return false;
+        };
+        if self.last_revise_tick == self.ticks {
+            return false;
+        }
+        if self.ticks.saturating_sub(self.last_idle_tick) < 4 {
+            return false;
+        }
+        for w in &late {
+            self.stale_since.entry(*w).or_insert(self.ticks);
+        }
+        // Older than the snapshots held: back to the start of the lane, every window again.
+        let oldest = self.snaps.keys().next().copied().unwrap_or(self.next);
+        let deep = first < oldest;
+        let start = if deep { self.cfg.first_window } else { first };
+        let Some(targets) = self.targets_from(start) else {
+            return false;
+        };
+        if !targets.iter().any(|t| t.changed) {
+            self.last_idle_tick = self.ticks;
+            return false;
+        }
+        let rewind = if deep {
+            Some(start)
+        } else {
+            targets
+                .iter()
+                .find(|t| t.union != self.unions.get(&t.window).cloned().unwrap_or_default())
+                .map(|t| t.window)
+        };
+        if let Some(from) = rewind {
+            if deep && from == self.cfg.first_window {
+                let genesis = self.genesis.clone();
+                self.engine.restore(&genesis);
+            } else {
+                let Some(snap) = self.snaps.get(&from).cloned() else {
+                    return false;
+                };
+                self.engine.restore(&snap);
+            }
+        }
+        let mut bodies: BTreeMap<u64, CheckpointBody> = BTreeMap::new();
+        for target in &targets {
+            if rewind.is_some_and(|from| target.window >= from) {
+                let snap = self.engine.snapshot();
+                match self.engine.adopt(target.window, &target.set) {
+                    Ok(body) => {
+                        self.snaps.insert(target.window, snap);
+                        bodies.insert(target.window, body);
+                    }
+                    Err(error) => {
+                        self.out.push(Action::Publish(Notice::Stuck(error)));
+                        self.set_phase(Phase::Stuck);
+                        return false;
+                    }
+                }
+            }
+        }
+        for target in &targets {
+            let idx = self.index_of(target.window);
+            if let Some(slot) = self.masks.get_mut(idx) {
+                *slot = target.mask;
+            }
+            if target.changed {
+                let mut w = Writer::default();
+                w.u8(TAG_REVISE)
+                    .u64(target.window)
+                    .u64(target.mask)
+                    .u32(u32::try_from(target.set.len()).unwrap_or(u32::MAX));
+                target.set.iter().for_each(|item| {
+                    w.bytes(&E::encode_item(item));
+                });
+                self.write(File::Log, &w.0);
+            }
+            self.unions.insert(target.window, target.union.clone());
+        }
+        let last = targets.last().map_or(first, |t| t.window);
+        let publish_from = self.normal_horizon();
+        for target in targets {
+            if target.window < publish_from {
+                continue;
+            }
+            let body = match bodies.remove(&target.window) {
+                Some(body) => body,
+                None => match self.own.get(&(LaneKind::Compare, target.window)) {
+                    Some(own) => own.body.clone(),
+                    None => continue,
+                },
+            };
+            let cover = self.cover_through(target.window);
+            self.derive(LaneKind::Compare, body, cover);
+            self.recheck_shadow(target.window);
+        }
+        self.last_revise_tick = self.ticks;
+        self.revisions += 1;
+        self.out.push(Action::Publish(Notice::Revised {
+            from: first,
+            to: last,
+        }));
+        self.note_absent(last);
+        true
+    }
+
+    /// The windows from `first` to the latest adopted as they will be adopted again: each with
+    /// the members it has and those whose summaries came late, and the reports of that set. `None`
+    /// if a report of a member the window has is not held yet (it is asked for). A late member
+    /// whose reports are not all in after `ABSENT_NS` is left out, so that a summary nobody backs
+    /// holds nobody up; it is added when its reports come.
+    fn targets_from(&mut self, first: u64) -> Option<Vec<Target<E::Item>>> {
+        let mut targets = Vec::new();
+        let mut waiting = false;
+        for window in first..self.next {
+            let have = self.masks.get(self.index_of(window)).copied().unwrap_or(0);
+            let mut mask = self.held_mask(window) | have;
+            if self.cfg.bugs.has(Bug::ShrinkRevision) && mask != have && window == first {
+                // The planted bug: a member the window had is dropped in the place of the one added.
+                let dropped = have & !(1 << self.cfg.id);
+                mask &= !(dropped & dropped.wrapping_neg());
+            }
+            let mut found = self.set_of(window, mask);
+            let waited = self
+                .stale_since
+                .get(&window)
+                .is_some_and(|since| self.ticks.saturating_sub(*since) >= self.absent_ticks());
+            if found.is_none() && waited {
+                let mut kept = have;
+                for m in 0..self.cfg.members {
+                    let bit = 1u64 << m;
+                    if mask & !have & bit != 0 && self.set_of(window, kept | bit).is_some() {
+                        kept |= bit;
+                    }
+                }
+                mask = kept;
+                found = self.set_of(window, mask);
+            }
+            match found {
+                Some((set, union)) => targets.push(Target {
+                    window,
+                    mask,
+                    changed: mask != have,
+                    set,
+                    union,
+                }),
+                None => waiting = true,
+            }
+        }
+        (!waiting).then_some(targets)
+    }
+}

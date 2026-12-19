@@ -2,5 +2,5 @@
   "id": "OA-NOD-021",
   "function": "simulation_planted_bugs",
   "rationale": "This is a test of the test harness for an offline test node; it changes no behaviour of the engine.",
-  "register_clause": "Each of eight planted bugs is found by the checker within a stated number of seeds."
+  "register_clause": "Each of ten planted bugs is found by the checker within a stated number of seeds."
 }
