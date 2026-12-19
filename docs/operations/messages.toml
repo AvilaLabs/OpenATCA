@@ -9542,3 +9542,70 @@ why = "the record is lost to a disk or an audit fault, and no facility procedure
 source = "tools/oa-regional-session/src/operator.rs"
 text = "SUA UNIT {unit} {} {}"
 why = "the start of the row of a SUA command that waits for its record; what it came to follows when it takes effect, and the reasons are the rows of sua.rs"
+
+[[message]]
+id = "MSG-717"
+text = "the table changed while the command was recording; enter it again"
+condition = "a command that waited for its record found the table changed when the record was on the chain; it is refused and changes nothing"
+next_action = "the text says to enter it again"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-718"
+text = "a later entry cancelled it; enter it again if still wanted"
+condition = "a command that waited for its record was refused because a later entry of the same position on the same subject, made to reverse it, was itself refused"
+next_action = "the text says to enter it again"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-719"
+text = "a direct command was queued; REPORT TO TECHNICIAN"
+condition = "a command made on the caller's own thread was reported as queued (an internal fault)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-720"
+text = "a later entry took effect first; enter it again"
+condition = "a command that waited for its record was refused because a later command on its subject took effect at once and changed what it was checked against"
+next_action = "the text says to enter it again"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-721"
+text = "NOT RECORDED; REPORT TO TECHNICIAN"
+condition = "a command that took effect at once and whose record was lost at the flush, said on its row"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"

@@ -1797,17 +1797,20 @@ pub(crate) fn run_with(
 /// waits for a disk; what hides, or gives authority, waits for its record.
 ///
 /// * At once: a start (it lifts the hold that kept the data block off the scope), a start at a
-///   point, a drop (the controller gives up the track), a withdrawn release, a hold for release and
-///   a clearance void time (each takes a departure's authority away), and an auto-acquisition area
-///   turned on (it restores the tagging the area stands for).
-/// * Waits: a suspend or free (hide the data block), a coast, a tag, a release and a release time
+///   point, a withdrawn release, a hold for release and a clearance void time (each takes a
+///   departure's authority away, and no other position gains or loses anything by its being
+///   early), and an auto-acquisition area turned on (it restores the tagging the area stands for).
+/// * Waits: a drop (it ends the flight's association and takes its data off the target, so it
+///   hides), a suspend or free (hide the data block), a coast, a tag, a release and a release time
 ///   (give authority), and an area turned off.
+///
+/// A start that takes effect refuses a held drop, suspend or free alike, and one that is refused
+/// cancels those the same position holds.
 pub fn takes_effect_at_once(op: &TrackOp) -> bool {
     matches!(
         op,
         TrackOp::Start
             | TrackOp::StartAt { .. }
-            | TrackOp::Drop
             | TrackOp::Withdraw
             | TrackOp::Hold { .. }
             | TrackOp::Void { .. }

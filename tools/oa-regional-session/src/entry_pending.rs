@@ -173,6 +173,19 @@ impl HeldCommand {
         clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
 
+    /// The position that entered the command.
+    pub fn principal(&self) -> u64 {
+        match self {
+            Self::Alert(command) => command.principal,
+            Self::Hold(command) => command.principal,
+            Self::Sector(command) => command.principal,
+            Self::Sua(command) => command.principal,
+            Self::SignIn(command) => command.principal,
+            Self::View(command) => command.principal,
+            Self::Track(command) => command.principal,
+        }
+    }
+
     /// What the command is about. For alert control it is the whole table: a group or an area can
     /// cover a pair, so a removal anywhere can undo a suppression held anywhere.
     pub fn subject(&self) -> Subject {
@@ -770,12 +783,16 @@ impl PendingEntries {
         self.has_room(1) && self.notices.len() < MAX_PENDING_ENTRIES
     }
 
-    /// The tickets of the held commands whose subject meets `subject`, oldest first.
-    pub(crate) fn held_on(&self, subject: Subject) -> Vec<u64> {
+    /// The tickets of the held commands whose subject meets `subject`, oldest first; with
+    /// `principal`, only those that position entered.
+    pub(crate) fn held_on(&self, subject: Subject, principal: Option<u64>) -> Vec<u64> {
         self.rows
             .iter()
             .filter(|row| match &row.body {
-                Body::Held(held) => held.command.subject().meets(subject),
+                Body::Held(held) => {
+                    held.command.subject().meets(subject)
+                        && principal.is_none_or(|unit| held.command.principal() == unit)
+                }
                 Body::Dispatch(_) => false,
             })
             .map(|row| row.ticket)

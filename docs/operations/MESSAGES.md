@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-682 texts, 620 of them failures or refusals: 185 already named a next action, 389 changed to name one (231 of them say REPORT TO TECHNICIAN), 45 need none, 1 are held (their text is not changed yet, see the why of each row).
+687 texts, 625 of them failures or refusals: 188 already named a next action, 391 changed to name one (233 of them say REPORT TO TECHNICIAN), 45 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -691,3 +691,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-714 | `the session restarted before the entry was recorded` | the engine restarted while an entry waited for its record; the entry is refused at the restart and changes nothing | none: the entry changed nothing and may be entered again | `tools/oa-regional-session/src/entry_pump.rs` |
 | MSG-715 | `ACCEPTED {} (WAS {}) AUDIT {}` | a SUA command that waited for its record has taken effect: the row that said it was waiting says what it came to | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
 | MSG-716 | `NOT RECORDED; REPORT TO TECHNICIAN` | a SUA command made ACTIVE took effect at once and its record could not be put on the chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
+| MSG-717 | `the table changed while the command was recording; enter it again` | a command that waited for its record found the table changed when the record was on the chain; it is refused and changes nothing | the text says to enter it again | `tools/oa-regional-session/src/entry_held.rs` |
+| MSG-718 | `a later entry cancelled it; enter it again if still wanted` | a command that waited for its record was refused because a later entry of the same position on the same subject, made to reverse it, was itself refused | the text says to enter it again | `tools/oa-regional-session/src/entry_held.rs` |
+| MSG-719 | `a direct command was queued; REPORT TO TECHNICIAN` | a command made on the caller's own thread was reported as queued (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_held.rs` |
+| MSG-720 | `a later entry took effect first; enter it again` | a command that waited for its record was refused because a later command on its subject took effect at once and changed what it was checked against | the text says to enter it again | `tools/oa-regional-session/src/entry_held.rs` |
+| MSG-721 | `NOT RECORDED; REPORT TO TECHNICIAN` | a command that took effect at once and whose record was lost at the flush, said on its row | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_held.rs` |

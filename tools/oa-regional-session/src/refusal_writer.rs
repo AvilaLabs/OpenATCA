@@ -8,7 +8,9 @@
 //!
 //! The thread holds [`REFUSAL_QUEUE`] records. A record the queue cannot take, or that the disk
 //! refused, is counted as lost and never retried: the count is told on the console row of the
-//! refusal that was lost and again at the close, in the manifest and on the terminal. At the close
+//! refusal that was lost; one console line says it when the disk refuses a write (at the first, and
+//! at each doubling of the count); and the close says it again, in the manifest and on the
+//! terminal. At the close
 //! the writer is waited for within the limit the entry chain's drain has, and what is still not
 //! written then is counted lost as well.
 //!
@@ -99,6 +101,12 @@ impl RefusalWriter {
     pub(crate) fn lost(&self) -> u64 {
         self.dropped
             .saturating_add(self.shared.failed.load(Ordering::Acquire))
+    }
+
+    /// Records the disk refused, or that the file could not be started for. The loop tells the
+    /// technician when this rises.
+    pub(crate) fn failed(&self) -> u64 {
+        self.shared.failed.load(Ordering::Acquire)
     }
 
     /// Whether no record waits to be written.

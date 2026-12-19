@@ -2560,3 +2560,197 @@ fn a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_wi
         }
     }
 }
+
+// ---- an at-once command that is refused ----
+
+impl Live {
+    /// An alert-control command by `principal` at the time of the last step.
+    fn alert_by(
+        &mut self,
+        principal: u64,
+        request: crate::alert_control::AlertControlRequest,
+    ) -> Applied {
+        let command = crate::alert_control::AlertControlCommand {
+            principal,
+            time_ns: u64::try_from(self.now_ns).unwrap(),
+            reason: "SECTOR COORDINATION".to_owned(),
+            role: None,
+            request,
+        };
+        self.log
+            .apply(&mut self.rt, &LogInput::AlertControl(command))
+    }
+
+    /// A track entry by `principal` at the time of the last step.
+    fn track_by(&mut self, principal: u64, op: crate::track_control::TrackOp) -> Applied {
+        let command = crate::track_control::TrackCommand {
+            principal,
+            time_ns: self.now_ns,
+            op,
+            address: ADDRESS,
+            gufi: FLIGHT,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Track(command))
+    }
+
+    /// A special use area command by unit 1 dated `ago` before the last step.
+    fn sua_dated(&mut self, status: crate::sua::SuaStatus, ago: i64) -> Applied {
+        let command = crate::sua::SuaCommand {
+            principal: 1,
+            time_ns: self.now_ns - ago,
+            request: sua_request(status),
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sua(command))
+    }
+
+    /// How many refusal records on the chain say a later entry cancelled the command.
+    fn cancelled(&self) -> usize {
+        self.chain_texts()
+            .iter()
+            .filter(|text| text.to_lowercase().contains("a later entry cancelled it"))
+            .count()
+    }
+}
+
+fn waiting(applied: &Applied, ticket: u64) -> bool {
+    matches!(applied.outcome, crate::input_log::Outcome::EntryWaiting(t) if t == ticket)
+}
+
+// Derivation: a suspend that waits for its record, a free held behind it, and a start entered
+// after them that the table refuses (there is nothing to start). The start did not take effect,
+// but it says the controller wanted the data block shown, so the suspend and the free are refused
+// in the start's own logged input and the block stays on. The log replays to the same evidence and
+// the same chain.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_start_cancels_the_positions_held_suspend_and_free_and_the_log_replays() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    let mut live = Live::start_alerts("cancel-track", None, None, &[]);
+    let ours = live.track_by(1, TrackOp::Suspend);
+    assert!(waiting(&ours, 1), "{:?}", ours.evidence);
+    let behind = live.track_by(1, TrackOp::Free);
+    assert!(waiting(&behind, 2), "{:?}", behind.evidence);
+    let start = live.track_by(1, TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_err(), "there is nothing to start: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 2, "{:#?}", live.chain_texts());
+    assert_eq!(live.track_marks(), (false, false), "both were cancelled");
+    assert_replays_exactly(live, "cancel-track-again");
+}
+
+// Derivation: a sign-in that waits at an empty position, and a sign-out entered after it that the
+// table refuses (nobody is signed in): the sign-in is refused in the sign-out's own input, so the
+// controller who signed out is not left signed in. A sign-in at the other position, entered
+// before, stays and lands.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_sign_out_cancels_the_held_sign_in_of_its_position_and_not_the_others() {
+    use crate::input_log::Outcome;
+    use crate::signin::SignInRequest;
+    let mut live = Live::start_alerts("cancel-signin", None, None, &[]);
+    let theirs = live.signin(2, sign_in("BRAVO"));
+    assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
+    let ours = live.signin(1, sign_in("ALPHA"));
+    assert!(waiting(&ours, 2), "{:?}", ours.evidence);
+    let out = live.signin(1, SignInRequest::SignOut);
+    let Outcome::SignIn(result) = out.outcome else {
+        panic!("a sign-out is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_err(), "nobody is signed in: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.holder(1), None, "the sign-in was cancelled");
+    assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
+    assert_replays_exactly(live, "cancel-signin-again");
+}
+
+// Derivation: an inhibit of position 2 that waits, an inhibit of position 1 held behind it, and
+// a removal by position 1 of one that is not there, refused: position 1's inhibit is cancelled in
+// the removal's input and never takes effect; position 2's stays and takes effect.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_removal_cancels_the_same_positions_held_suppression_and_not_the_others() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("cancel-alert", None, None, &[]);
+    let theirs = live.alert_by(2, area(60));
+    assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
+    let ours = live.alert_by(1, area(45));
+    assert!(waiting(&ours, 2), "{:?}", ours.evidence);
+    let out = live.alert_by(1, remove_area(99));
+    let Outcome::AlertControl(result) = out.outcome else {
+        panic!("a removal is answered at once: {:?}", out.evidence);
+    };
+    assert!(result.is_err(), "there is no such inhibit: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.inhibits(), 1, "theirs took effect, ours was cancelled");
+    assert_replays_exactly(live, "cancel-alert-again");
+}
+
+// Derivation: an INACTIVE that waits and an ACTIVE for the same area dated before the session
+// clock, so it is refused: the INACTIVE is refused in the ACTIVE's input and the area keeps the
+// status it had.
+// REQ: OA-REG-116
+#[test]
+fn a_refused_active_cancels_the_held_inactive_of_the_area() {
+    use crate::input_log::Outcome;
+    use crate::sua::SuaStatus::{Active, Inactive, Unknown};
+    let mut live = Live::start_alerts("cancel-sua", None, None, &[]);
+    let held = live.sua(Inactive);
+    assert!(waiting(&held, 1), "{:?}", held.evidence);
+    let active = live.sua_dated(Active, 10 * SECOND);
+    let Outcome::Sua(result) = active.outcome else {
+        panic!("an ACTIVE is answered at once: {:?}", active.evidence);
+    };
+    assert!(result.is_err(), "dated before the clock: {result:?}");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.cancelled(), 1, "{:#?}", live.chain_texts());
+    assert_eq!(live.sua_status(), Unknown);
+    assert_replays_exactly(live, "cancel-sua-again");
+}
+
+// Derivation: a drop ends the flight's association and takes the data off the target, so it hides
+// and waits for its record like a suspend; it is not applied while it waits. With a suspend in
+// force, a drop and a free held behind it, a start takes effect at once and refuses both: the
+// block is shown again and stays shown whatever lands behind it.
+// REQ: OA-REG-116
+#[test]
+fn a_drop_waits_and_a_start_that_takes_effect_refuses_a_held_drop_suspend_or_free_alike() {
+    use crate::input_log::Outcome;
+    use crate::track_control::TrackOp;
+    assert!(!crate::track_control::takes_effect_at_once(&TrackOp::Drop));
+    assert!(crate::track_control::takes_effect_at_once(&TrackOp::Start));
+    let mut live = Live::start_alerts("track-drop", None, None, &[]);
+    let suspend = live.track(TrackOp::Suspend);
+    assert!(waiting(&suspend, 1), "{:?}", suspend.evidence);
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.track_marks(), (true, false));
+    let drop = live.track(TrackOp::Drop);
+    assert!(waiting(&drop, 2), "a drop waits: {:?}", drop.evidence);
+    let free = live.track(TrackOp::Free);
+    assert!(waiting(&free, 3), "{:?}", free.evidence);
+    let start = live.track(TrackOp::Start);
+    let Outcome::Track(result) = start.outcome else {
+        panic!("a start is answered at once: {:?}", start.evidence);
+    };
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(live.track_marks(), (false, false), "shown again");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.track_marks(),
+        (false, false),
+        "nothing landed behind it"
+    );
+    assert_eq!(live.cancelled(), 0, "they were refused, not cancelled");
+    assert_replays_exactly(live, "track-drop-again");
+}

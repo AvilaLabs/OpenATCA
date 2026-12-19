@@ -3355,11 +3355,21 @@ pub(crate) fn admit_deferred<R, F>(
             Ok(Pass::Done(receipt)) => {
                 // It took effect: a command entered before it that still waits was checked
                 // against a table it has changed, and is refused.
-                supersede_held(runtime, command.subject());
+                supersede_held(runtime, command.subject(), AtOnce::TookEffect);
                 Admitted::Done(Ok(receipt))
             }
             Ok(Pass::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
-            Err(refusal) => Admitted::Done(Err(refusal)),
+            Err(refusal) => {
+                // The command was refused: it did not change the table, so what is held is not
+                // stale, but the controller who entered it wanted the opposite of what the same
+                // position still holds.
+                supersede_held(
+                    runtime,
+                    command.subject(),
+                    AtOnce::Refused(command.principal()),
+                );
+                Admitted::Done(Err(refusal))
+            }
         };
     }
     if pending.is_full() {
@@ -7751,26 +7761,37 @@ fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
     }
 }
 
-/// A command took effect at once: every held command entered before it on its subject, planned or
-/// not, is refused here, inside the same logged input, and the one held behind them is checked now.
-fn supersede_held(runtime: &mut RegionalRuntime, subject: commands::Subject) {
+/// What an at-once command came to, for the commands held before it on its subject.
+#[derive(Clone, Copy)]
+enum AtOnce {
+    /// It took effect: every command held before it on its subject was checked against a table it
+    /// has changed, and is refused.
+    TookEffect,
+    /// It was refused, and the controller who entered it said the opposite of what that position
+    /// still holds: those held commands, and no other position's, are refused.
+    Refused(u64),
+}
+
+/// An at-once command has been decided: the held commands entered before it on its subject,
+/// planned or not, are refused here, inside the same logged input, as `came_to` says, and the one
+/// held behind them is checked now.
+fn supersede_held(runtime: &mut RegionalRuntime, subject: commands::Subject, came_to: AtOnce) {
     let (Some(audit), Some(pending)) = (
         runtime.entry_audit.as_mut(),
         runtime.pending_entries.as_mut(),
     ) else {
         return;
     };
-    for ticket in pending.held_on(subject) {
+    let (principal, reason) = match came_to {
+        AtOnce::TookEffect => (None, crate::entry_held::LATER_ENTRY_FIRST),
+        AtOnce::Refused(unit) => (Some(unit), crate::entry_held::LATER_ENTRY_CANCELLED),
+    };
+    for ticket in pending.held_on(subject, principal) {
         let Some(entry) = pending.remove_entry(ticket) else {
             continue;
         };
         if let commands::Body::Held(held) = entry.body {
-            let text = crate::entry_held::refuse_held(
-                audit,
-                pending,
-                &held,
-                crate::entry_held::LATER_ENTRY_FIRST,
-            );
+            let text = crate::entry_held::refuse_held(audit, pending, &held, reason);
             pending.note_display(ticket, text);
         }
     }

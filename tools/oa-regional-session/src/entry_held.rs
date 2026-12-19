@@ -304,6 +304,12 @@ impl Sink<'_> {
 pub(crate) const CHANGED_WHILE_RECORDING: &str =
     "the table changed while the command was recording; enter it again";
 
+/// Why a held command is refused when a command of the same position on its subject, entered after
+/// it to reverse it, was itself refused: the controller has said the opposite of what is held, and
+/// the later entry did not take effect to show it.
+pub(crate) const LATER_ENTRY_CANCELLED: &str =
+    "a later entry cancelled it; enter it again if still wanted";
+
 /// What a family says when the direct sink, which has nothing to queue, reports a command as
 /// queued: an internal fault.
 pub(crate) const DIRECT_QUEUED: &str = "a direct command was queued; REPORT TO TECHNICIAN";

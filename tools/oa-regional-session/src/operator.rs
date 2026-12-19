@@ -1277,6 +1277,9 @@ struct SessionRunner {
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
     refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
+    /// The count of refusal records the disk refused at which the technician is next told: at the
+    /// first, then at each doubling, so the lines are bounded by the count's width.
+    refusal_next_told: u64,
     /// Every state-changing call goes through here: to the input log first, when there is one.
     log: Option<FileLog>,
     side: InputSide,
@@ -1622,7 +1625,27 @@ impl SessionRunner {
                 log.settle_due(&mut self.runtime);
             }
         }
+        self.tell_refusal_failures()?;
         self.show_resolved()
+    }
+
+    /// Draws one console line when the disk has refused the refusal record's writes: at the first,
+    /// and each time the count doubles, not at every record. The writer counts them on its thread.
+    fn tell_refusal_failures(&mut self) -> Result<(), String> {
+        let Some(failed) = self
+            .refusal_writer
+            .as_ref()
+            .map(crate::refusal_writer::RefusalWriter::failed)
+        else {
+            return Ok(());
+        };
+        if failed < self.refusal_next_told {
+            return Ok(());
+        }
+        self.refusal_next_told = failed.saturating_mul(2);
+        let row = format!("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN ({failed} SO FAR)");
+        self.journal_event(format!("REFUSAL\t{}\t{row}\n", self.next_action))?;
+        self.refusal_row_noted(&row, self.next_action)
     }
 
     /// Shows each entry that was applied or refused since the last call as the row it came to, in
@@ -4382,6 +4405,7 @@ fn init_runner_with_holds(
         host: crate::host_faults::HostWatch::new(),
         input_loss_unresolved: false,
         refusal_writer: None,
+        refusal_next_told: 1,
         log,
         row_ticket: None,
         recording: Vec::new(),
@@ -7806,6 +7830,41 @@ mod entry_console_tests {
         assert!(rows[0].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 1 REFUSED"));
         assert!(rows[1].contains("LIMIT REFUSED unit=1 controller=none: JOURNAL FULL; 2 REFUSED"));
         let _ = fs::remove_dir_all(output2);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: a refusal record the disk refuses (here the file's own path is a directory, so
+    // nothing can be written) is counted on the writer's thread and told to the technician on one
+    // console line at the first and at each doubling of the count, not at every record: four
+    // refused records make three lines (at 1, 2 and 4). The line says to report to the technician.
+    // REQ: OA-REG-082
+    // REQ: OA-REG-116
+    #[test]
+    fn a_refusal_record_the_disk_refuses_is_told_on_a_console_line_at_each_doubling() {
+        let (mut runner, output) = ready("limit-audit-unwritable");
+        run(&mut runner, 0, "ACTOR 1");
+        fs::create_dir(output.join(REFUSAL_AUDIT_FILE)).unwrap();
+        let redraws = runner.console_redraws.used();
+        for n in 1..=4u64 {
+            runner
+                .record_limit_refusal(&format!("JOURNAL FULL; {n} REFUSED"))
+                .unwrap();
+            let writer = runner.refusal_writer.as_mut().unwrap();
+            assert!(writer.drain(std::time::Duration::from_secs(5)));
+            assert_eq!(writer.failed(), n);
+            runner.service().unwrap();
+        }
+        assert_eq!(runner.console_redraws.used(), redraws + 3);
+        let journal = String::from_utf8_lossy(operator_journal_bytes(&runner.journal)).into_owned();
+        let told: Vec<&str> = journal
+            .lines()
+            .filter(|line| {
+                line.starts_with("CONSOLE\t")
+                    && line.contains("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
+            })
+            .collect();
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told[2].contains("(4 SO FAR)"), "{told:?}");
         let _ = fs::remove_dir_all(output);
     }
 
