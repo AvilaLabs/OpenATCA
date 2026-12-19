@@ -1368,10 +1368,10 @@ fn a_proof_of_two_summaries_holds_two_headers_and_is_refused_unless_both_are_the
 #[test]
 fn a_small_proof_is_kept_when_the_summary_bucket_of_the_member_is_empty() {
     // Derivation: member 1 sends node 0 summaries of 64 reports for 17 windows: the bucket of
-    // 16 is empty and the 17th is not kept. The proof that it signed two summaries of a window
-    // is two headers, about 130 bytes against a proof bucket of 34,048 that the summaries did
-    // not touch, so it is kept and the member is void for the window; the proof bucket is not
-    // needed for anything bigger.
+    // 16 is empty (160 bytes are left of 34,048) and the 17th is not kept; a summary of one
+    // report takes most of the 160. The proof that it signed two summaries of a window is two
+    // headers, about 140 bytes as the log holds it, against a proof bucket of 34,048 that the
+    // summaries did not touch, so it is kept and the member is void for the window.
     let first = SCENARIO.first_window();
     let mut m = machine(Bugs::none());
     let mut disk = Disk::default();
@@ -1381,6 +1381,10 @@ fn a_small_proof_is_kept_when_the_summary_bucket_of_the_member_is_empty() {
         deliver(&mut m, &mut disk, 1, summary_of_size(1, first + k, 64, 0));
     }
     assert_eq!(m.throttled_summaries(), 1);
+    // A summary of one report (112 bytes) takes most of what 16 of 64 left (160): the bucket
+    // cannot hold a proof of about 140 bytes, which is not the one that is charged.
+    deliver(&mut m, &mut disk, 1, summary_of_size(1, first + 17, 1, 0));
+    assert!(m.holds_summary(1, first + 17));
     let a = header_signed_by(1, first + 2, 64, 0);
     let b = header_signed_by(1, first + 2, 63, 1);
     let actions = deliver(&mut m, &mut disk, 2, void_message(a, b, first + 2));
