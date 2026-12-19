@@ -62,14 +62,14 @@ faults are found by comparing independently computed state.
 ## 2. What a node is
 
 A node is the OpenATCA engine fed a wider set of inputs. The core does not change. Running
-OpenATCA joins no network by default; joining is a separate, configured step, and credentials
-decide which network a node may join.
+OpenATCA joins nothing by default: a facility turns the node network on with its key. There is one
+network, and a node is never asked which (section 6a).
 
 | | Facility node | Observer node |
 |---|---|---|
-| Who | Authorised facilities, keys issued by the aviation authority | Anyone who opts in |
+| Who | Authorised facilities, keys issued by the aviation authority | Invited operators who opt in (section 10) |
 | Inputs | Surveillance and flight data from their sources, not another facility's output | Public ADS-B only |
-| Purpose | Resilience and cross-checking for live operation | Public verification and large-scale testing |
+| Purpose | Resilience and cross-checking for live operation | A possible later test |
 | Effect on any aircraft | Advice to the people in charge | None |
 
 Every node keeps its own record and publishes checkpoints. Nothing else is shared routinely.
@@ -258,10 +258,42 @@ software, as with any well-designed cryptographic system.
 - **Links are private and authenticated.** Facility nodes talk only over the operational network,
   never the internet, and every link is mutually authenticated and encrypted with facility keys.
   A machine without a listed key cannot open a connection, whatever software it runs.
-- **Observer nodes have no path in.** They run on a separate, public network on public ADS-B.
+- **Observer nodes have no path in.** Any that are run carry the test identifier, on public ADS-B.
   Nothing connects them to a facility node in either direction, so running the same software
   grants them nothing. Their checkpoints are public evidence, never an input to an operational
   node.
+
+### One network
+
+There is one node network, and the software is built for it. A node is never asked which network to
+join, and no setting names one. (Design; the node of section 6b has no links and one fixed group.)
+
+- **One identity, in the program.** The network's identifier is a constant that every message and
+  every signature carries, not a setting. A message with another identifier is dropped. Rehearsal
+  and test use a second constant, shown on screen as a test, whose messages the operational
+  network drops the same way.
+- **Turning it on is one step.** The facility installs its key and turns the node network on. The
+  node reads the membership list, finds the members that compute the airspace it computes, gets
+  the record it lacks from them, replays it, and is trusted after its matching checkpoints
+  (section 6). Nothing is sent before it is turned on, and a node that has it off says NODE NETWORK
+  OFF.
+- **The airspace decides who compares with whom.** A node compares with every member that computes
+  the same airspace, for each airspace it computes. Nobody sets up, names or picks a group, so
+  there is no smaller network to choose by mistake.
+- **One membership list, in parts.** Each aviation authority signs the part with its own
+  facilities, and every node holds all the parts. A facility near a border finds its neighbours on
+  the other side as it finds those on its own. How a new authority's part is first accepted is
+  open (section 14).
+- **One published format.** The messages are specified with test vectors, so a facility that runs
+  another system can take part in comparing inputs (which reports each received) from the document
+  alone. Such a member runs no engine, so it is never counted when a compute fault is named.
+- **An upgrade does not split it.** State is compared only between nodes on the same engine version
+  and the same adaptation of the airspace; inputs are compared whatever the version. During an
+  upgrade a node runs its comparison lane on the version its neighbours still compare on, until
+  they have moved. Without this, every upgrade would divide the network for as long as it lasts.
+
+The code is open, so someone can change the constant and run a network apart. That takes a changed
+program; it is not something a facility arrives at through a setting.
 
 ### What a node can send, and what a receiving node does with it
 
@@ -487,18 +519,21 @@ never moves the clock. Where trustworthy time comes from
 when GNSS is jammed or spoofed is open (docs/UNKNOWNS.md, UK-005); NTS does not stop delay
 attacks.
 
-## 10. Public observer network
+## 10. Observer nodes: a possible later test
 
-Anyone can run an observer node on public ADS-B data: from an aggregator such as adsb.lol or from
-their own receiver. Observer nodes on the same inputs publish checkpoints, and anyone can check
-that they agree, which is public evidence that the published software computes what it claims.
-Different hardware, operating systems and local traffic also make the observer network a large
-test bed.
+An observer node is the same node program fed public ADS-B only, from an aggregator such as
+adsb.lol or from its operator's own receiver. It is not a feature of the network and nothing is
+built for it now. Its use would be a test: several nodes in different places, on different
+hardware, with inputs that really differ and links that really fail. Whether to run one is decided
+once nodes talk over real links (section 11), and it would start with a few invited operators.
 
-Observer nodes never connect to operational systems, never carry authority feeds, apply the LADD
-block to anything they display or publish, and say on screen that they are not for navigation or
-air traffic control. Operators gain a tracked picture of their own area and health statistics
-for their own receiver; there is no token or payment.
+The public evidence that the software computes what it claims does not need it: the check of
+section 6b (one committed recording, the program, and the expected file) can be run by anyone.
+
+Where one is run, an observer node never connects to an operational system, never carries an
+authority's feeds, applies the LADD block to anything it displays or publishes, and says on screen
+that it is not for navigation or air traffic control. It joins or publishes nothing until its
+operator turns that on.
 
 ## 11. Testing plan
 
@@ -568,8 +603,8 @@ incident.
 |---|---|
 | Facility node | The retention period of national input; at about 10 GB a day, 45 days is under 0.5 TB |
 | Archive (one or two nationally, if the authority wants long-term history) | A few TB a year uncompressed |
-| Public observer, regional | A rolling day of its own area or less: a few GB |
-| Public observer, national | A rolling day: about 5 to 10 GB |
+| Observer, regional | A rolling day of its own area or less: a few GB |
+| Observer, national | A rolling day: about 5 to 10 GB |
 | Developer or researcher | The recordings they choose: one national day is about 5 to 8 GB |
 
 The national ADS-B figure is measured (1.32 GB for the four peak hours of 17 November 2026,
@@ -598,6 +633,8 @@ everything at every node.
 - Taking over airspace also needs radio frequencies, radar feeds routed to the new site, and
   controllers trained on that airspace. The node design removes the automation and adaptation
   part of that problem only.
+- How the first part of the membership list signed by a new authority is accepted by the members
+  that are already there, without one authority above the others (section 6a).
 - Whether checkpoints for non-public data may be published at all is a policy and export
   question; facility checkpoints stay within the operational network unless the authority says
   otherwise.
