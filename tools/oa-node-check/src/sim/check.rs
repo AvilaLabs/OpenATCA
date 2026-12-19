@@ -51,14 +51,19 @@ pub const NAME_BOUND_MS: u64 = 60_000;
 /// take to adopt it: the wait for the absent member and a margin, in virtual milliseconds.
 pub const CUT_OFF_LAG_MS: u64 = ABSENT_NS / 1_000_000 + 20_000;
 /// The most a healthy node's log holds at the end of a run, whatever one member does (bytes): about
-/// four times the largest log of seeds 0 to 799 (256,069 bytes).
+/// 2.3 times the largest log of seeds 0 to 6,399 (432,893 bytes, with a member that floods).
 pub const LOG_CEILING: usize = 1_000_000;
 /// How long a node may go without a second read of its log for the same member after a read that
 /// brought nothing: the read's own time (60 s) and the wait (80 s) the first fruitless one costs,
 /// less a tenth for the clocks' drift and skew.
 pub const REREAD_MS: u64 = 126_000;
 /// How long after a window is ready the healthy nodes may take to hold the same member set and
-/// checkpoint of it while a member floods, in virtual ms.
+/// checkpoint of it while a member floods, in virtual ms: the wait for a summary that has not
+/// come (`ABSENT_NS`, 10 s), the longest a claim is held back before a naming (`WITHHOLD_TICKS`,
+/// 30 s), and 20 s for the pulls, the revision and its replay wait (3 ticks in the toy) and the
+/// claim round, the margin `CUT_OFF_LAG_MS` has. The longest of seeds 0 to 6,399 is 57,109 ms
+/// (seed 3542: the flood with dripped summaries and withheld checkpoints of one member), shown in
+/// the summary the simulator prints (`floods ... ms`).
 pub const FLOOD_LAG_MS: u64 = 60_000;
 /// How long after a read of the log a revision still counts as what it brought, in virtual ms.
 pub const REREAD_FRUIT_MS: u64 = 80_000;

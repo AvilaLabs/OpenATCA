@@ -146,17 +146,19 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   still named where the naming rule allows;
   (i) once faults stop all healthy nodes hold the same member set and the same comparison checkpoint for every
   window they still hold in memory;
-  (j) no healthy node ends with a log of more than `LOG_CEILING` (1,000,000 bytes, about four times the largest log
-  of seeds 0 to 799, 256,069 bytes) or holds of one member more than its two buckets let in over the run, each
+  (j) no healthy node ends with a log of more than `LOG_CEILING` (1,000,000 bytes, about 2.3 times the largest log
+  of seeds 0 to 6,399, 432,893 bytes) or holds of one member more than its two buckets let in over the run, each
   its burst and a refill for every tick (OA-NOD-028);
   (k) no node replays more windows in a minute, beside its largest revision there, than the replay rate of its
   engine gives (OA-NOD-023);
   (l) no healthy node reads its log a second time for the same member within 126 s of a read that brought nothing
   (OA-NOD-023);
   (m) while a member floods, the healthy nodes hold the same member set and the same comparison checkpoint of each
-  window within `FLOOD_LAG_MS` of its being ready, for the windows ready 5 s or more after the flood began and in
-  a run with no loss, delay, partition, crash or slow disk around them, and a node that computes wrong is still
-  named where the naming rule allows (OA-NOD-025, OA-NOD-028).
+  window within `FLOOD_LAG_MS` of its being ready (60 s: the 10 s wait for a summary, the 30 s a claim may be held
+  back, and 20 s for the pulls, the revision and the claim round; the longest of seeds 0 to 6,399 is 57.1 s, seed
+  3542, a flood with dripped summaries and withheld checkpoints), for the windows ready 5 s or more after the flood
+  began and in a run with no loss, delay, partition, crash or slow disk around them, and a node that computes wrong
+  is still named where the naming rule allows (OA-NOD-025, OA-NOD-028).
 
   The plan may make one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
