@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 type M = Machine<ToyEngine>;
 type Act = Action<ToyItem>;
 
-const SCENARIO: ToyScenario = ToyScenario { seed: 7 };
+const SCENARIO: ToyScenario = ToyScenario { seed: 7, crowd: 0 };
 
 fn machine_of(id: usize, keep_windows: u64, bugs: Bugs) -> M {
     machine_in(id, 3, keep_windows, bugs)

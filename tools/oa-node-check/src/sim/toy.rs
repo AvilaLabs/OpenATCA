@@ -379,6 +379,9 @@ fn flip_bit(hash: &mut Hash, pick: u64) {
 #[derive(Clone, Copy, Debug)]
 pub struct ToyScenario {
     pub seed: u64,
+    /// Reports added to each cutoff beyond the three at most a generated seed has: none for the
+    /// seeds of the sweep, and a crowd for the test of a window larger than the cap.
+    pub crowd: u64,
 }
 
 /// Milliseconds at virtual time zero: a multiple of the window, so windows line up.
@@ -394,7 +397,11 @@ impl ToyScenario {
         let ms = EPOCH_MS + cutoff * 1_000 + offset;
         Report {
             source_ns: i64::try_from(ms * 1_000_000).unwrap_or(0),
-            id: cutoff * 4 + j,
+            id: if j < 4 {
+                cutoff * 4 + j
+            } else {
+                (1 << 32) + cutoff * 1_024 + j
+            },
             payload: super::rng::mix_all(&[self.seed, cutoff, j, 2]),
         }
     }
@@ -433,7 +440,8 @@ impl super::world::Scenario for ToyScenario {
     }
 
     fn reports(&self, cutoff: u64) -> usize {
-        usize::try_from(super::rng::mix_all(&[self.seed, cutoff, 0xc]) % 4).unwrap_or(0)
+        usize::try_from(super::rng::mix_all(&[self.seed, cutoff, 0xc]) % 4 + self.crowd)
+            .unwrap_or(0)
     }
 
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> ToyBatch {

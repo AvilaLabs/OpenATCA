@@ -45,7 +45,15 @@ pub fn bug_name(bug: Bug) -> &'static str {
 
 /// Runs a plan with the toy engine.
 pub fn run_plan(plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
-    let scenario = ToyScenario { seed: plan.seed };
+    run_crowded(plan, bugs, 0)
+}
+
+/// Runs a plan with the toy engine and `crowd` reports more in each cutoff.
+pub fn run_crowded(plan: &Plan, bugs: Bugs, crowd: u64) -> Result<Outcome, String> {
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd,
+    };
     let record = World::new(&scenario, plan, bugs).run()?;
     let (failures, stats) = check(&scenario, plan, &record);
     Ok(Outcome {

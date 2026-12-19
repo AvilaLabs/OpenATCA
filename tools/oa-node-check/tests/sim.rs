@@ -20,7 +20,7 @@ use oa_node_check::sim::check::{
 use oa_node_check::sim::plan::{Fault, Plan, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
 use oa_node_check::sim::run::{
-    bug_name, bug_named, replay_command, run_plan, run_seed, shrink, BUGS,
+    bug_name, bug_named, replay_command, run_crowded, run_plan, run_seed, shrink, BUGS,
 };
 use oa_node_check::sim::toy::{ToyEngine, ToyScenario};
 use oa_node_check::sim::world::Scenario;
@@ -63,9 +63,9 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // new values are then written here on purpose (the member sets, revisions and reads of the
     // log are part of what the hash folds in).
     let pinned: [(u64, u64); 3] = [
-        (0, 0xd88d_69fd_993e_d8de),
-        (1, 0x6d6e_f943_9efe_a36e),
-        (2, 0x79fd_cd18_fc08_88b7),
+        (0, 0xe06f_d15a_b2db_4698),
+        (1, 0x3094_9b5c_6a43_83e8),
+        (2, 0x08f7_0c37_5770_c425),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -92,7 +92,7 @@ fn without_faults_every_node_adopts_every_window_and_nothing_is_reported() {
             members,
             faults: Vec::new(),
         };
-        let first = ToyScenario { seed: 11 }.first_window();
+        let first = ToyScenario { seed: 11, crowd: 0 }.first_window();
         let outcome = run_plan(&plan, Bugs::none()).unwrap();
         assert!(
             outcome.failures.is_empty(),
@@ -143,7 +143,7 @@ fn the_landing_gate_seeds_pass_every_check() {
 const FOUND: [(&str, u64, char, u64); 15] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
-    ("skip-fetched-hash-check", 20, 'g', 40),
+    ("skip-fetched-hash-check", 2, 'g', 40),
     ("pick-side-in-split", 1, 'b', 20),
     ("peer-data-in-live-lane", 2, 'c', 20),
     ("no-relay", 3, 'e', 20),
@@ -154,7 +154,7 @@ const FOUND: [(&str, u64, char, u64); 15] = [
     ("first-summary-wins", 4, 'i', 20),
     ("trust-relay", 33, 'a', 40),
     ("ask-listers-only", 115, 'i', 400),
-    ("wait-for-withholder", 370, 'b', 400),
+    ("wait-for-withholder", 264, 'b', 400),
     ("no-replay-budget", 80, 'k', 400),
 ];
 
@@ -284,7 +284,7 @@ fn a_member_dead_for_the_whole_run_does_not_stop_comparison() {
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     assert!(outcome.stats.cut_off_lag_ms <= CUT_OFF_LAG_MS);
-    let first = ToyScenario { seed: 21 }.first_window();
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
     let quiet = run_plan(
         &Plan {
             faults: Vec::new(),
@@ -841,6 +841,103 @@ fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_n
         broken.failures
     );
     assert!(broken.stats.replayed > allowed * 11 / 10);
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_window_larger_than_the_cap_at_honest_nodes_names_voids_and_stops_nobody() {
+    // Derivation: each cutoff has 20 reports more than the three it has at most (about 110 in a
+    // window against the toy's cap of 64 reports a window). A node holds the first 64 that reach
+    // it and counts the rest, so nodes 1 and 2, which lose 30 and 20 in a hundred of the feed's
+    // reports, each hold another 64 of the window. The summary each lists is of at most 64
+    // reports, so none is refused as too large; each asks the others for what it lacks and
+    // adopts the union, which is above the cap, as the lane's `adopt` does (it takes the whole
+    // set it is given). Nobody is named for a compute fault, voided, or stopped, all four hold
+    // the same checkpoint, and a window of more than 64 reports was adopted.
+    let plan = Plan {
+        seed: 5,
+        members: 4,
+        faults: vec![
+            Fault::FeedLoss {
+                node: 1,
+                from: 0,
+                to: 220_000,
+                permille: 300,
+                salt: 1,
+            },
+            Fault::FeedLoss {
+                node: 2,
+                from: 0,
+                to: 220_000,
+                permille: 200,
+                salt: 2,
+            },
+        ],
+    };
+    let outcome = run_crowded(&plan, Bugs::none(), 20).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(!outcome.record.notices.iter().any(|(_, _, n)| matches!(
+        n,
+        Notice::Compute { .. } | Notice::Voided { .. } | Notice::Stuck(_)
+    )));
+    let largest = outcome
+        .record
+        .published
+        .iter()
+        .filter(|((_, lane, _), _)| *lane == LaneKind::Compare)
+        .flat_map(|(_, pubs)| pubs.iter())
+        .map(|p| p.body.window.end - p.body.window.first)
+        .max()
+        .unwrap();
+    assert!(
+        largest > <ToyEngine as Engine>::MAX_ITEMS as u64,
+        "{largest}"
+    );
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_restarted_node_gives_up_waiting_for_a_member_that_gives_no_claim_after_the_restart_wait() {
+    // Derivation: seed 4710 failed (b) once the flood of a member signed valid summaries. Of
+    // four members, 3 floods (its checkpoint is of a set no honest node has, so it is a member
+    // whose claim a naming is held back for), 0 computes wrong from 18.3 s and crashes at 21.2 s
+    // for 13.8 s, and 2 crashes at 25.1 s for 10 s. Node 2 had held the naming of node 0 back
+    // for 4 s when it crashed; the claims it sent before are not sent again after a restart, so
+    // the 30 ticks it waits for a member that gives no claim had no start, and it held the
+    // naming back for ever. They now start at the restart and last `RESTART_WAIT_TICKS` (10),
+    // short enough that the window, which the toy's memory of 6 windows (30 s) drops at 47 s, is
+    // still held when they end. Nodes 1 and 2 both name node 0.
+    let plan = Plan::generate(4710).without(&[0, 1, 2, 4, 7, 8, 9]);
+    let text = plan.to_string();
+    assert!(text.contains("crash n2 at 25121 ms"));
+    assert!(text.contains("compute fault n0 from 18287 ms"));
+    assert!(text.contains("flood n3 from 12147 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(
+        outcome.stats.named_after_ms.len(),
+        2,
+        "nodes 1 and 2 name node 0"
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_flood_of_valid_summaries_in_a_run_that_keeps_forty_windows_does_not_keep_nodes_apart() {
+    // Derivation: the plan of seed 188 less its other faults: member 2 floods from 20 s to the
+    // end and drips summaries from 4.5 s to 105 s, so the nodes keep 40 windows (the drip plan's
+    // memory) and the bounds allow a summary for each of 3 * 40 + 2 windows, far more than the
+    // 16 a bucket holds. Without a limit on how far ahead of its own window a node keeps a
+    // summary of a peer, each node kept the 16 that reached it first, the nodes held different
+    // member sets of the same windows (check (i): 24 and 25 member-windows) and compared no two
+    // of them. A summary for a window more than `SUMMARY_AHEAD_WINDOWS` (4) ahead is not kept and
+    // not charged, and is asked for when the node comes to the window; all pass.
+    let plan = Plan::generate(188).without(&[0, 1, 2, 3]);
+    let text = plan.to_string();
+    assert!(text.contains("flood n2 from 19965 ms"));
+    assert!(text.contains("dripped summaries n2 from 4484 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
 }
 
 // REQ: OA-NOD-030
