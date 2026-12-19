@@ -558,7 +558,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
     let prefs = std::env::temp_dir().join(format!("oa-loop-relief-prefs-{}", std::process::id()));
     let _ = fs::remove_file(&prefs);
     fs::write(&prefs, "controller ALPHA\nbrightness 80\n").unwrap();
-    let before = fs::read_to_string(&prefs).unwrap();
+    let before = oa_sealed::read_to_string(&prefs).unwrap();
     let (mut runner, output, log) = signin_runner("console-relief", &prefs);
     run_line(&mut runner, "SIGNIN 1 ALPHA");
     assert_eq!(
@@ -579,14 +579,14 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
     let rows = journal_rows(&runner, "SIGNIN");
     assert!(rows.iter().any(|r| r.contains("OFFERED")), "{rows:#?}");
     assert_eq!(
-        fs::read_to_string(&prefs).unwrap(),
+        oa_sealed::read_to_string(&prefs).unwrap(),
         before,
         "an offer saves nothing"
     );
     let inode = inode_of(&prefs);
     run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
     assert_eq!(
-        fs::read_to_string(&prefs).unwrap(),
+        oa_sealed::read_to_string(&prefs).unwrap(),
         before,
         "the accept has not taken effect, so nothing is saved"
     );
@@ -598,7 +598,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
             .any(|r| r.starts_with("ACCEPT RELIEF UNIT 1 ALPHA TO BRAVO")),
         "{rows:#?}"
     );
-    let saved = fs::read_to_string(&prefs).unwrap();
+    let saved = oa_sealed::read_to_string(&prefs).unwrap();
     assert!(
         saved.contains("controller ALPHA\nbrightness 80\nrange "),
         "{saved}"
@@ -611,7 +611,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
     }
     assert_eq!(inode_of(&prefs), written, "saved once");
     run_line(&mut runner, "SIGNOUT 1");
-    assert!(fs::read_to_string(&prefs)
+    assert!(oa_sealed::read_to_string(&prefs)
         .unwrap()
         .contains("controller BRAVO\n"));
     settled(&mut runner);
