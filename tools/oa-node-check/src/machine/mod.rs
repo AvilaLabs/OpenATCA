@@ -56,7 +56,7 @@ pub use auth::Auth;
 pub use engine::Engine;
 pub use types::{
     Action, Cell, Cover, Event, File, LaneKind, Message, Notice, Phase, Proof, Relation, Run,
-    Signed, Tag,
+    Signed, SignedHeader, SummaryHeader, Tag,
 };
 
 use crate::lane::Summary;
@@ -93,6 +93,8 @@ pub const ABSENT_NS: u64 = 10_000_000_000;
 /// Ticks after the node published its own checkpoint of a window that a member from whom it has
 /// none for the window stops counting as one that may still give it (30 s).
 pub const WITHHOLD_TICKS: u64 = 30;
+/// Ticks a restarted node holds a naming back for a member that gives no claim.
+pub const RESTART_WAIT_TICKS: u64 = 10;
 /// The most distinct claims one member can make a node keep for one checkpoint: two that
 /// contradict are the proof, and the rest are revisions that came in turn.
 pub const MAX_CLAIMS: usize = 4;
@@ -105,24 +107,34 @@ pub const CLAIM_BUCKET_BYTES: usize = 128 * 1024;
 pub const CLAIM_REFILL_BYTES: usize = 2 * 1024;
 /// Ticks in a window period (5 s of 1 s).
 pub const WINDOW_TICKS: u64 = WINDOW_NS as u64 / 1_000_000 / TICK_MS;
-/// Largest honest summaries a member's byte budget for summaries and proofs holds at once. A
-/// member that was cut off for a quarter of the windows a node keeps (16 of 64) and had its
-/// largest windows then still gets all of them in one go; a longer cut-off is caught up at one
-/// summary of the largest size per window period, or faster when the windows are smaller.
+/// Largest summaries a member's byte budget for summaries, and the one for proofs, holds at
+/// once. A member that was cut off for a quarter of the windows a node keeps (16 of 64) and had
+/// its largest windows then still gets all of them in one go; a longer cut-off is caught up at
+/// one summary of the largest size per window period, or faster when the windows are smaller.
 pub const BUDGET_BURST_SUMMARIES: usize = 16;
 /// Ticks a bucket takes to fill from empty, and so how long a member's budget counts as run out
 /// after the last thing of its that was not kept.
 pub const BUDGET_EPISODE_TICKS: u64 = BUDGET_BURST_SUMMARIES as u64 * WINDOW_TICKS;
+/// Windows ahead of the one a node is on that a summary of a peer is kept for. An honest member
+/// signs a window once it is ready, so its summary is for a window a node is on or a few ahead
+/// of, when its feed is a little late; a summary for one further ahead is not kept (and not
+/// charged), and is asked for again when the node comes to the window. Without this a member
+/// could sign valid summaries for every window the bounds allow, `3 * keep + 2` of them, and each
+/// peer would keep the 16 the bucket holds of whichever reached it first: peers holding
+/// different member sets for the same windows, and comparing no two of them.
+pub const SUMMARY_AHEAD_WINDOWS: u64 = 4;
 /// The bytes of a summary of `items` reports as the log holds it: a leaf is 32 bytes, the rest
 /// (window, input hash, count, member, tag, frame) 80.
 pub const fn summary_bytes_of(items: usize) -> usize {
     items * 32 + 80
 }
 /// What one member may make a node keep of summaries and proofs against it, for an engine: the
-/// bucket's size and the bytes it fills each tick. One summary of the largest honest window
-/// each window period fills it, and the bucket holds [`BUDGET_BURST_SUMMARIES`] of them.
-pub const fn summary_budget(largest_honest_items: usize) -> (usize, usize) {
-    let one = summary_bytes_of(largest_honest_items);
+/// bucket's size and the bytes it fills each tick. One summary of the most reports a window
+/// holds (`Engine::MAX_ITEMS`) each window period fills it, so the budget carries the most a
+/// member can validly sign for new windows, and the bucket holds [`BUDGET_BURST_SUMMARIES`] of
+/// them: it limits bursts only.
+pub const fn summary_budget(max_items: usize) -> (usize, usize) {
+    let one = summary_bytes_of(max_items);
     (
         one * BUDGET_BURST_SUMMARIES,
         one.div_ceil(WINDOW_TICKS as usize),
@@ -319,16 +331,33 @@ fn get_cover(r: &mut Reader) -> Option<Cover> {
     Some(Cover::from_runs(runs))
 }
 
+/// The header of a summary: what a member signs for it.
+pub fn header_of(summary: &Summary) -> SummaryHeader {
+    SummaryHeader {
+        window: summary.window,
+        count: u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX),
+        inputs: summary.inputs,
+    }
+}
+
+/// The bytes a member signs for a header: a domain string, the window, the number of leaves and
+/// the hash of them. `InputHasher` is SHA-256 over a domain string and the leaf hashes, 32 bytes
+/// each, in the order of the sorted list, so two lists of different content give different
+/// hashes unless SHA-256 collides; it is not a sum or an XOR of the leaves, and the order is part
+/// of it. A node that holds the leaves checks them against the hash (`summary_ok`), so the
+/// signature covers the leaf list as much as a signature over all of it would.
+pub fn header_bytes(header: &SummaryHeader) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.bytes(b"openatca.node.summary-header\0")
+        .u64(header.window)
+        .u32(header.count)
+        .hash(&header.inputs);
+    w.0
+}
+
 /// The bytes a member signs for a summary of a window.
 pub fn summary_bytes(summary: &Summary) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.bytes(b"openatca.node.summary\0")
-        .u64(summary.window)
-        .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
-    summary.leaves.iter().for_each(|leaf| {
-        w.hash(leaf);
-    });
-    w.0
+    header_bytes(&header_of(summary))
 }
 
 /// The bytes a member signs for a checkpoint it publishes.
@@ -378,13 +407,39 @@ fn get_signed(r: &mut Reader) -> Option<Signed> {
     })
 }
 
+fn put_header(w: &mut Writer, signed: &SignedHeader) {
+    w.u64(signed.header.window)
+        .u32(signed.header.count)
+        .hash(&signed.header.inputs);
+    put_tag(w, &signed.tag);
+}
+
+fn get_header(r: &mut Reader) -> Option<SignedHeader> {
+    Some(SignedHeader {
+        header: SummaryHeader {
+            window: r.u64()?,
+            count: r.u32()?,
+            inputs: r.hash()?,
+        },
+        tag: get_tag(r)?,
+    })
+}
+
+/// The header a member signed in a summary, with its tag.
+fn signed_header(signed: &Signed) -> SignedHeader {
+    SignedHeader {
+        header: header_of(&signed.summary),
+        tag: signed.tag,
+    }
+}
+
 fn put_proof<E: Engine>(w: &mut Writer, member: usize, window: u64, proof: &Proof<E::Item>) {
     w.u8(u8::try_from(member).unwrap_or(u8::MAX)).u64(window);
     match proof {
         Proof::Two { a, b } => {
             w.u8(0);
-            put_signed(w, a);
-            put_signed(w, b);
+            put_header(w, a);
+            put_header(w, b);
         }
         Proof::Wrong { summary, item } => {
             w.u8(1);
@@ -399,8 +454,8 @@ fn get_proof<E: Engine>(r: &mut Reader) -> Option<(usize, u64, Proof<E::Item>)> 
     let window = r.u64()?;
     let proof = match r.u8()? {
         0 => Proof::Two {
-            a: get_signed(r)?,
-            b: get_signed(r)?,
+            a: get_header(r)?,
+            b: get_header(r)?,
         },
         1 => Proof::Wrong {
             summary: get_signed(r)?,
@@ -539,8 +594,10 @@ pub struct Machine<E: Engine> {
     deep_ready: u64,
     deep_sessions: u64,
     auth: Arc<dyn Auth>,
-    /// The tick the node first sent its own checkpoint for a lane and window.
-    claim_sent: BTreeMap<(LaneKind, u64), u64>,
+    /// The tick a naming held back for a member that gives no claim stops waiting for it, for a
+    /// lane and window: `WITHHOLD_TICKS` from the first time the node sent its own checkpoint (a
+    /// revision starts it again), or `RESTART_WAIT_TICKS` from a restart.
+    hold_ends: BTreeMap<(LaneKind, u64), u64>,
     /// Bytes of checkpoints each member may still make the node write to its log: a bucket that
     /// [`CLAIM_REFILL_BYTES`] fills each tick up to [`CLAIM_BUCKET_BYTES`].
     claim_budget: Vec<usize>,
@@ -561,15 +618,42 @@ pub struct Machine<E: Engine> {
     /// bounds a peer may make it hold.
     refused_unsigned: u64,
     refused_bounds: u64,
+    refused_ahead: u64,
     /// Windows whose summaries the node still has to ask for, because claims show equal covers
     /// and different inputs (some member signed two summaries), each with the tick it was first
     /// seen, for [`MISMATCH_TICKS`].
     mismatched: BTreeMap<u64, u64>,
 }
 
+/// The most bytes a signed header takes in a proof: a window (8), a count (4), a hash (32), a
+/// tag (4 and 8) and slack.
+pub const SUMMARY_HEADER_BYTES: usize = 64;
+/// The most bytes a proof against a member takes: two signed headers, or one summary and the
+/// report that is of another window, and the words around them.
+pub const fn proof_bytes_max(max_items: usize, max_item_bytes: usize) -> usize {
+    let one = summary_bytes_of(max_items);
+    let two = 2 * SUMMARY_HEADER_BYTES + 16;
+    let wrong = one + max_item_bytes + 16;
+    if two > wrong {
+        two
+    } else {
+        wrong
+    }
+}
+
 impl<E: Engine> Machine<E> {
+    /// The largest summary and the largest proof each fit a bucket that is empty to full: if
+    /// they did not, a member's valid summary, or the proof that it signed two, could never be
+    /// kept. Checked for each engine, at compile time, when a machine is made.
+    const BUCKETS_FIT: () = {
+        let (burst, _) = summary_budget(E::MAX_ITEMS);
+        assert!(summary_bytes_of(E::MAX_ITEMS) <= burst);
+        assert!(proof_bytes_max(E::MAX_ITEMS, E::MAX_ITEM_BYTES) <= burst);
+    };
+
     /// A node. Refused: no members, more than [`MAX_MEMBERS`], or an id that is not one of them.
     pub fn new(cfg: Config, engine: E, auth: Arc<dyn Auth>) -> Result<Self, String> {
+        let () = Self::BUCKETS_FIT;
         if cfg.members == 0 || cfg.members > MAX_MEMBERS {
             return Err(format!(
                 "a network has 1 to {MAX_MEMBERS} members, not {}",
@@ -641,15 +725,16 @@ impl<E: Engine> Machine<E> {
             deep_ready: 0,
             deep_sessions: 0,
             auth,
-            claim_sent: BTreeMap::new(),
+            hold_ends: BTreeMap::new(),
             claim_budget: vec![CLAIM_BUCKET_BYTES; members],
             throttled: 0,
-            summary_budget: vec![summary_budget(E::LARGEST_HONEST_ITEMS).0; members],
-            proof_budget: vec![summary_budget(E::LARGEST_HONEST_ITEMS).0; members],
+            summary_budget: vec![summary_budget(E::MAX_ITEMS).0; members],
+            proof_budget: vec![summary_budget(E::MAX_ITEMS).0; members],
             budget_out: BTreeMap::new(),
             throttled_summaries: 0,
             refused_unsigned: 0,
             refused_bounds: 0,
+            refused_ahead: 0,
             mismatched: BTreeMap::new(),
         })
     }
@@ -716,6 +801,11 @@ impl<E: Engine> Machine<E> {
         self.refused_bounds
     }
 
+    /// Summaries of a peer not kept because their window is too far ahead.
+    pub fn refused_ahead(&self) -> u64 {
+        self.refused_ahead
+    }
+
     /// The summaries, voids, claims and reports the node holds, and the claims it logged: what a
     /// peer's messages can make it keep. For the bounds the tests state.
     pub fn held(&self) -> (usize, usize, usize, usize) {
@@ -725,6 +815,14 @@ impl<E: Engine> Machine<E> {
             self.claims.values().map(Vec::len).sum(),
             self.items.len(),
         )
+    }
+
+    /// The claims the node holds of one member for one window, in the order it took them.
+    pub fn held_claims(&self, member: usize, lane: LaneKind, window: u64) -> Vec<Claim> {
+        self.claims
+            .get(&(member, lane, window))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The bytes the node holds in memory that `member` made it keep: its summaries and the
@@ -976,6 +1074,15 @@ impl<E: Engine> Machine<E> {
         }
         let keys: Vec<(LaneKind, u64)> = self.own.keys().copied().collect();
         for key in keys {
+            // A naming held back for a member that gives no claim is held for `WITHHOLD_TICKS`
+            // from the first time the node sent its own. A restarted node sent its claims before
+            // and does not send them again until asked: it holds the question for `RESTART_WAIT`
+            // ticks, long enough for the claims it asks the peers for to come, and short enough
+            // that the window is still in memory (the toy keeps 6 windows, 30 ticks) when the
+            // wait ends.
+            self.hold_ends
+                .entry(key)
+                .or_insert(self.ticks + RESTART_WAIT_TICKS);
             let own_rank = self.own.get(&key).map(|o| rank(key.0, &o.body, &o.cover));
             match (self.marked.get(&key), own_rank) {
                 (Some((marked, hash, tag)), Some(r)) if r == *marked => {
@@ -1165,7 +1272,7 @@ impl<E: Engine> Machine<E> {
         let version = self.own.get(&key).map_or(0, |o| o.version) + 1;
         // The wait for a member whose claim has not come counts from the first time this version
         // is sent: a revision starts it again, for the others revise too.
-        self.claim_sent.remove(&key);
+        self.hold_ends.remove(&key);
         self.dirty.insert(key);
         self.own.insert(
             key,
@@ -1235,7 +1342,9 @@ impl<E: Engine> Machine<E> {
         let Some(tag) = self.own_tag(key) else {
             return;
         };
-        self.claim_sent.entry(key).or_insert(self.ticks);
+        self.hold_ends
+            .entry(key)
+            .or_insert(self.ticks + WITHHOLD_TICKS);
         for to in self.peers() {
             self.send(
                 to,
@@ -1674,15 +1783,25 @@ impl<E: Engine> Machine<E> {
         if held.contains(claim) {
             return;
         }
-        let proof = held
-            .iter()
-            .position(|e| match claim.cover.relation(&e.cover) {
-                Relation::Equal => e.body != claim.body,
-                Relation::Cross => true,
-                Relation::Under | Relation::Over => false,
-            });
+        let contradicts = |a: &Claim, b: &Claim| match a.cover.relation(&b.cover) {
+            Relation::Equal => a.body != b.body,
+            Relation::Cross => true,
+            Relation::Under | Relation::Over => false,
+        };
+        let proof = held.iter().position(|e| contradicts(claim, e));
         let limit = if known { 2 } else { MAX_CLAIMS };
         if held.len() >= limit {
+            // Once the set holds a pair that contradicts, nothing more is taken: the accusation
+            // is made and the proof is held, and a claim that came back from a peer would only
+            // swap one of the pair for another.
+            let proved = held
+                .iter()
+                .enumerate()
+                .any(|(i, a)| held.iter().skip(i + 1).any(|b| contradicts(a, b)));
+            if proved {
+                self.refused_bounds += 1;
+                return;
+            }
             // A full set still takes a claim that contradicts one of its own: the accusation is
             // made, and the claim that proves it takes the place of one that is no part of the
             // proof, so a liar cannot fill the set with growing claims and then lie unseen.
@@ -1816,8 +1935,13 @@ impl<E: Engine> Machine<E> {
                 && summary_ok(&s.summary)
                 && self.auth.verify(member, &summary_bytes(&s.summary), &s.tag)
         };
+        let header = |h: &SignedHeader| {
+            h.header.window == window && self.auth.verify(member, &header_bytes(&h.header), &h.tag)
+        };
         match proof {
-            Proof::Two { a, b } => a.summary != b.summary && signed(a) && signed(b),
+            // Two headers that differ in the count or in the hash of the leaves are two
+            // different summaries; the same header twice is one.
+            Proof::Two { a, b } => a.header != b.header && header(a) && header(b),
             Proof::Wrong { summary, item } => {
                 signed(summary)
                     && summary.summary.leaves.binary_search(&E::leaf(item)).is_ok()
@@ -1902,6 +2026,10 @@ impl<E: Engine> Machine<E> {
             self.refused_bounds += 1;
             return;
         }
+        if window > self.next.saturating_add(SUMMARY_AHEAD_WINDOWS) {
+            self.refused_ahead += 1;
+            return;
+        }
         // Who said it: a summary a peer passes on is the member's own if its tag says so.
         let trust = member != from && self.cfg.bugs.has(Bug::TrustRelay);
         if !trust
@@ -1935,7 +2063,14 @@ impl<E: Engine> Machine<E> {
         } else if let Some(held) = self.summaries.get(&(window, member)).cloned() {
             if held.summary != signed.summary && !self.cfg.bugs.has(Bug::FirstSummaryWins) {
                 // Two different summaries of one window with the member's tag on both.
-                self.make_void(member, window, Proof::Two { a: held, b: signed });
+                self.make_void(
+                    member,
+                    window,
+                    Proof::Two {
+                        a: signed_header(&held),
+                        b: signed_header(&signed),
+                    },
+                );
             }
         } else {
             let mut w = Writer::default();
@@ -2056,7 +2191,7 @@ impl<E: Engine> Machine<E> {
         for budget in &mut self.claim_budget {
             *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
         }
-        let (burst, refill) = summary_budget(E::LARGEST_HONEST_ITEMS);
+        let (burst, refill) = summary_budget(E::MAX_ITEMS);
         for bucket in self.summary_budget.iter_mut().chain(&mut self.proof_budget) {
             *bucket = (*bucket + refill).min(burst);
         }
@@ -2257,7 +2392,7 @@ impl<E: Engine> Machine<E> {
         let floor = self.horizon();
         self.summaries.retain(|(w, _), _| *w >= floor);
         self.voids.retain(|(w, _), _| *w >= floor);
-        self.claim_sent.retain(|(_, w), _| *w >= floor);
+        self.hold_ends.retain(|(_, w), _| *w >= floor);
         self.mismatched.retain(|w, _| *w >= floor);
         self.items.retain(|(w, _), _| *w >= floor);
         self.own.retain(|(_, w), _| *w >= floor);
@@ -2385,9 +2520,9 @@ impl<E: Engine> Machine<E> {
         // for it would wait for ever.
         let timed_out = !self.cfg.bugs.has(Bug::WaitForWithholder)
             && self
-                .claim_sent
+                .hold_ends
                 .get(&(lane, window))
-                .is_some_and(|sent| self.ticks.saturating_sub(*sent) >= WITHHOLD_TICKS);
+                .is_some_and(|ends| self.ticks >= *ends);
         // A member that is void for the window is not waited for: its checkpoint is of a set that
         // has it in, and it stays so for as long as it holds it there.
         let void = self.void_mask(window) | self.have(window).void;

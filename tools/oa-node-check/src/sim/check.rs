@@ -1068,7 +1068,7 @@ fn check_m(
 /// one member made it keep are within what that member's two buckets let in over the run: each
 /// its burst and a refill for each tick.
 fn check_j<E: Engine>(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
-    let (burst, refill) = summary_budget(E::LARGEST_HONEST_ITEMS);
+    let (burst, refill) = summary_budget(E::MAX_ITEMS);
     // A bucket lets in no more than its burst and a refill for each tick of the run, and there are
     // two: the summaries kept of the member and the proofs against it. The run a tenth longer for
     // the clocks' drift.

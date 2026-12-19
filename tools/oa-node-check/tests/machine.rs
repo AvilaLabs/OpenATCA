@@ -10,8 +10,8 @@
 use oa_node_check::lane::Summary;
 use oa_node_check::machine::store::{frame, frames, Tail};
 use oa_node_check::machine::{
-    claim_bytes, summary_budget, summary_bytes, summary_bytes_of, summary_of, Engine, Tag,
-    WITHHOLD_TICKS,
+    claim_bytes, header_bytes, header_of, summary_budget, summary_bytes, summary_bytes_of,
+    summary_of, Engine, SignedHeader, Tag, SUMMARY_HEADER_BYTES, WITHHOLD_TICKS,
 };
 use oa_node_check::machine::{
     Action, Auth, Bug, Bugs, Cell, Config, Cover, Event, File, LaneKind, Machine, Message, Notice,
@@ -344,6 +344,19 @@ fn until_frozen(m: &mut M, disk: &mut Disk) -> Vec<Act> {
         }
     }
     panic!("no summary frozen in thirty cutoffs");
+}
+
+/// Feeds cutoffs until the node is on `window` or past it.
+fn until_next(m: &mut M, disk: &mut Disk, window: u64) {
+    for cutoff in 0..200 {
+        let actions = feed(m, cutoff);
+        settle(m, disk, actions);
+        tick(m, disk);
+        if m.next_window() >= window {
+            return;
+        }
+    }
+    panic!("not on window {window} in 200 cutoffs");
 }
 
 fn summary_to(actions: &[Act], to: usize, member: usize) -> Option<Message<ToyItem>> {
@@ -1148,6 +1161,56 @@ fn a_member_that_fills_the_claim_set_with_growing_claims_is_still_accused_when_i
     assert!(m.held().2 <= MAX_CLAIMS);
 }
 
+// REQ: OA-NOD-025
+#[test]
+fn once_the_proof_is_held_a_stream_of_contradicting_claims_changes_nothing() {
+    // Derivation: as above, member 1 sends the chain 001, 011, 011 with member 2 void, and 001
+    // with members 1 and 2 void, which fills the set; a fifth, 110 present, contradicts and is
+    // taken in place of the last of the chain, so the set holds the pair that proves it (001 and
+    // 110, neither inside the other) and the accusation is made. After that every claim of the
+    // member that contradicts one held (the evicted one back from a peer, 101, 110 with the
+    // same cover and another body) is dropped and counted, and the set of claims is the same
+    // after each: before, each one swapped a claim for another and the member's evidence was
+    // whatever came last.
+    let first = SCENARIO.first_window();
+    let wait = ABSENT_NS / (TICK_MS * 1_000_000);
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    for _ in 0..wait {
+        tick(&mut m, &mut disk);
+    }
+    let mut body = m.own_checkpoint(LaneKind::Compare, first).unwrap().clone();
+    body.origin = "n1".into();
+    let chain = [(0b001, 0), (0b011, 0), (0b011, 0b100), (0b001, 0b110)];
+    for (present, void) in chain {
+        deliver(
+            &mut m,
+            &mut disk,
+            1,
+            claim_of_member_1(&body, present, void),
+        );
+    }
+    let actions = deliver(&mut m, &mut disk, 1, claim_of_member_1(&body, 0b110, 0));
+    assert_eq!(equivocations(&actions), 1);
+    let held = m.held_claims(1, LaneKind::Compare, first);
+    assert_eq!(held.len(), MAX_CLAIMS);
+    let mut other = body.clone();
+    other.state = [9; 32];
+    let stream = [
+        claim_of_member_1(&body, 0b001, 0b110),
+        claim_of_member_1(&body, 0b101, 0),
+        claim_of_member_1(&other, 0b110, 0),
+        claim_of_member_1(&body, 0b001, 0b110),
+        claim_of_member_1(&other, 0b001, 0),
+    ];
+    for message in stream {
+        deliver(&mut m, &mut disk, 1, message);
+        assert_eq!(m.held_claims(1, LaneKind::Compare, first), held);
+    }
+}
+
 /// A summary of `count` leaves of one window that member `who` signed, as a message.
 fn summary_of_size(who: usize, window: u64, count: u64, salt: u64) -> Message<ToyItem> {
     let leaves = (0..count)
@@ -1171,23 +1234,25 @@ fn budget_notices(actions: &[Act]) -> usize {
 // REQ: OA-NOD-028
 #[test]
 fn what_a_member_may_make_a_node_keep_of_summaries_is_a_bucket_that_fills_by_the_window() {
-    // Derivation: the toy's largest honest window is `LARGEST_HONEST_ITEMS` (64) reports. A
+    // Derivation: the node is on the window 13 past the first, so that 17 windows are in bounds and
+    // no more than 4 ahead. The most reports a toy window holds is `MAX_ITEMS` (64). A
     // summary of that many is 64 * 32 + 80 = 2,128 bytes by the engine's figure (it is 2,118 as
     // the log holds it), so the bucket of a member holds 16 of them, 34,048 bytes, and fills by
     // one such summary (ceiling of 2,128 over the 5 ticks of a window, 426 bytes) each tick.
     // Member 1 sends node 0 summaries of 64 reports for 17 different windows: 16 are kept, the
     // 17th is not, and the node says once that member 1 ran out (`Notice::Budget`), counts it
-    // as throttled, and does not hold it. A summary of 4,000 reports (128,080 bytes, below the
-    // engine's cap of 4,096) is never kept, and is not said again within the episode. Five ticks
-    // later the 17th fits, for it is the honest member's catch-up delayed, not refused for good.
-    // The lane's own figure, for its cap of 262,144 reports, is the same arithmetic.
+    // as throttled, and does not hold it. A summary of 65 reports, one above the cap, is
+    // refused as out of bounds whatever the bucket holds: it is not throttled and not said.
+    // Five ticks later the 17th fits, for it is the honest member's catch-up delayed, not
+    // refused for good. The lane's own figure, for its cap of 32,768 reports, is the same
+    // arithmetic.
     let first = SCENARIO.first_window();
-    let (burst, refill) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
+    let (burst, refill) = summary_budget(<ToyEngine as Engine>::MAX_ITEMS);
     assert_eq!((burst, refill), (34_048, 426));
     let mut m = machine(Bugs::none());
     let mut disk = Disk::default();
     start(&mut m, true, &[], &[]);
-    until_frozen(&mut m, &mut disk);
+    until_next(&mut m, &mut disk, first + 13);
     let mut said = 0;
     for k in 0..17u64 {
         let actions = deliver(&mut m, &mut disk, 1, summary_of_size(1, first + k, 64, 0));
@@ -1196,11 +1261,15 @@ fn what_a_member_may_make_a_node_keep_of_summaries_is_a_bucket_that_fills_by_the
     assert!(m.holds_summary(1, first + 15));
     assert!(!m.holds_summary(1, first + 16));
     assert_eq!((m.throttled_summaries(), said), (1, 1));
-    let big = summary_of_size(1, first + 17, 4_000, 1);
+    let big = summary_of_size(1, first + 17, 65, 1);
     let actions = deliver(&mut m, &mut disk, 1, big);
     assert_eq!(budget_notices(&actions), 0, "one notice for the episode");
     assert!(!m.holds_summary(1, first + 17));
-    assert_eq!(m.throttled_summaries(), 2);
+    assert_eq!(
+        m.throttled_summaries(),
+        1,
+        "refused by size, not by the bucket"
+    );
     let held = m.held_bytes(1);
     assert!(held <= burst, "{held} bytes held of member 1");
     for _ in 0..5 {
@@ -1208,19 +1277,21 @@ fn what_a_member_may_make_a_node_keep_of_summaries_is_a_bucket_that_fills_by_the
     }
     deliver(&mut m, &mut disk, 1, summary_of_size(1, first + 16, 64, 0));
     assert!(m.holds_summary(1, first + 16));
-    // The lane: one summary of its largest window (262,144 reports) a window period.
+    // The lane: one summary of its largest window (32,768 reports, 1,048,656 bytes) a window
+    // period: a burst of 16 of them is 16,778,496 bytes and a tick fills a fifth of one,
+    // 209,732 bytes (1,048,656 / 5 rounded up).
     let (lane_burst, lane_refill) = summary_budget(oa_node_check::MAX_EVENTS_PER_WINDOW);
     assert_eq!(
         summary_bytes_of(oa_node_check::MAX_EVENTS_PER_WINDOW),
-        8_388_688
+        1_048_656
     );
-    assert_eq!((lane_burst, lane_refill), (134_219_008, 1_677_738));
+    assert_eq!((lane_burst, lane_refill), (16_778_496, 209_732));
 }
 
 // REQ: OA-NOD-028
 #[test]
 fn a_proof_against_a_member_has_a_bucket_of_its_own_so_a_flood_of_summaries_cannot_stop_it() {
-    // Derivation: member 1 sends one summary of the first window, then enough of 64 reports for
+    // Derivation: member 1 sends one summary of the first window (64 reports), then enough of 64 for
     // other windows to empty its bucket for summaries (17 of them, the last refused). A second,
     // different summary of the first window then still voids it for that window: the proof is
     // charged to the member's bucket for proofs, which the summaries did not touch. A proof is
@@ -1229,16 +1300,92 @@ fn a_proof_against_a_member_has_a_bucket_of_its_own_so_a_flood_of_summaries_cann
     let mut m = machine(Bugs::none());
     let mut disk = Disk::default();
     start(&mut m, true, &[], &[]);
-    until_frozen(&mut m, &mut disk);
+    until_next(&mut m, &mut disk, first + 13);
     deliver(&mut m, &mut disk, 1, summary_of_size(1, first, 64, 0));
     for k in 1..18u64 {
         deliver(&mut m, &mut disk, 1, summary_of_size(1, first + k, 64, 0));
     }
     assert!(m.throttled_summaries() > 0);
     assert!(!m.is_void(1, first));
-    let actions = deliver(&mut m, &mut disk, 1, summary_of_size(1, first, 65, 0));
+    let actions = deliver(&mut m, &mut disk, 1, summary_of_size(1, first, 63, 0));
     assert_eq!(voided(&actions), vec![(1, first)]);
     assert!(m.is_void(1, first));
+}
+
+/// A header of `count` leaves of one window with the tag of member `who` over it.
+fn header_signed_by(who: usize, window: u64, count: u64, salt: u64) -> SignedHeader {
+    let Message::Summary { summary, .. } = summary_of_size(who, window, count, salt) else {
+        panic!("a summary");
+    };
+    let header = header_of(&summary);
+    let tag = authority().sign(who, &header_bytes(&header));
+    SignedHeader { header, tag }
+}
+
+fn void_message(a: SignedHeader, b: SignedHeader, window: u64) -> Message<ToyItem> {
+    Message::Void {
+        member: 1,
+        window,
+        proof: Proof::Two { a, b },
+    }
+}
+
+// REQ: OA-NOD-026
+#[test]
+fn a_proof_of_two_summaries_holds_two_headers_and_is_refused_unless_both_are_the_members() {
+    // Derivation: a member signs, for a summary, its window, the number of its leaves and the
+    // hash of them (`InputHasher`, SHA-256 over a domain string and the sorted 32-byte leaf
+    // hashes: not a sum or an XOR, so a different list gives a different hash unless SHA-256
+    // collides). Two headers of one window that differ are a proof that it signed two summaries,
+    // and the proof is 2 headers of about 60 bytes and a few words, whatever the summaries'
+    // sizes. Three proofs are refused, each leaving the member not void: one whose second header
+    // carries the tag of member 2, not member 1's (the member did not sign it); one that holds
+    // the same header twice (one summary, not two); one whose headers are of another window
+    // than the message says. The proof of two headers of member 1's own is taken.
+    let first = SCENARIO.first_window();
+    let a = header_signed_by(1, first, 64, 0);
+    let b = header_signed_by(1, first, 63, 0);
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_frozen(&mut m, &mut disk);
+    let other_hands = SignedHeader {
+        tag: authority().sign(2, &header_bytes(&b.header)),
+        ..b
+    };
+    deliver(&mut m, &mut disk, 2, void_message(a, other_hands, first));
+    assert!(!m.is_void(1, first), "a header the member did not sign");
+    deliver(&mut m, &mut disk, 2, void_message(a, a, first));
+    assert!(!m.is_void(1, first), "the same header twice");
+    deliver(&mut m, &mut disk, 2, void_message(a, b, first + 1));
+    assert!(!m.is_void(1, first + 1), "headers of another window");
+    let actions = deliver(&mut m, &mut disk, 2, void_message(a, b, first));
+    assert_eq!(voided(&actions), vec![(1, first)]);
+    assert!(m.is_void(1, first));
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_small_proof_is_kept_when_the_summary_bucket_of_the_member_is_empty() {
+    // Derivation: member 1 sends node 0 summaries of 64 reports for 17 windows: the bucket of
+    // 16 is empty and the 17th is not kept. The proof that it signed two summaries of a window
+    // is two headers, about 130 bytes against a proof bucket of 34,048 that the summaries did
+    // not touch, so it is kept and the member is void for the window; the proof bucket is not
+    // needed for anything bigger.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    until_next(&mut m, &mut disk, first + 13);
+    for k in 0..17u64 {
+        deliver(&mut m, &mut disk, 1, summary_of_size(1, first + k, 64, 0));
+    }
+    assert_eq!(m.throttled_summaries(), 1);
+    let a = header_signed_by(1, first + 2, 64, 0);
+    let b = header_signed_by(1, first + 2, 63, 1);
+    let actions = deliver(&mut m, &mut disk, 2, void_message(a, b, first + 2));
+    assert_eq!(voided(&actions), vec![(1, first + 2)]);
+    assert!(m.held_bytes(1) < 16 * 2_128 + 2 * SUMMARY_HEADER_BYTES + 32);
 }
 
 /// A claim of member 1 for the node's latest window whose cover says member 2 is void for the
@@ -1339,6 +1486,105 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
         Some(&[140u64, 220, 380][..]),
         "{at:?} ended {ended}"
     );
+}
+
+/// Runs the node `ticks` ticks, answering each read of its log at once with the log, and with
+/// member 1 saying `claim` every ten ticks when given. Returns the ticks at which it asked to
+/// read.
+fn read_log_ticks(
+    m: &mut M,
+    disk: &mut Disk,
+    ticks: u64,
+    claim: Option<&Message<ToyItem>>,
+) -> Vec<u64> {
+    let mut at = Vec::new();
+    for t in 0..ticks {
+        if let Some(claim) = claim.filter(|_| t % 10 == 0) {
+            m.handle(Event::Message {
+                from: 1,
+                message: claim.clone(),
+            });
+        }
+        let actions = tick(m, disk);
+        if actions.iter().any(|a| matches!(a, Action::ReadLog)) {
+            at.push(t);
+            m.handle(Event::LogRead {
+                log: disk.log.clone(),
+            });
+        }
+    }
+    at
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_down_for_a_stretch_seven_times_hours_apart_is_waited_for_at_the_first_speed_each_time()
+{
+    // Derivation: member 1 asks for a window older than the node's memory (the claim of the test
+    // above) for 300 ticks, and then no more: the 40 cutoffs fed after it (8 windows, the node
+    // keeps 2) make the claim older than memory and it is dropped. Each such stretch costs the
+    // node a read at once and a second after `60 + 80 = 140` ticks (the session and the wait
+    // the first read for nothing costs). The wait of a member is forgotten once
+    // `DEEP_BACKOFF_MAX` (3,600) ticks have passed since it ended, so seven stretches 7,300
+    // ticks apart each have that gap; if it were kept for the life of the node the wait would
+    // double with each (220 ticks in the second, 380 in the third) and, once the stretches had
+    // brought it to the cap, a second read that is needed would come an hour late.
+    let mut m = machine_of(0, 2, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut cutoff = 0;
+    let mut gaps = Vec::new();
+    for _ in 0..7 {
+        for c in cutoff..cutoff + 40 {
+            let x = feed(&mut m, c);
+            settle(&mut m, &mut disk, x);
+        }
+        cutoff += 40;
+        for _ in 0..50 {
+            tick(&mut m, &mut disk);
+        }
+        let claim = inflated_claim(&m);
+        let at = read_log_ticks(&mut m, &mut disk, 300, Some(&claim));
+        assert!(at.len() >= 2, "reads at {at:?}");
+        gaps.push(at[1] - at[0]);
+        assert_eq!(at[0], 0, "the first read is at once");
+        for c in cutoff..cutoff + 40 {
+            let x = feed(&mut m, c);
+            settle(&mut m, &mut disk, x);
+        }
+        cutoff += 40;
+        let quiet = read_log_ticks(&mut m, &mut disk, 7_300, None);
+        assert!(quiet.is_empty(), "no claim, no read: {quiet:?}");
+    }
+    assert_eq!(gaps, vec![140; 7]);
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_asks_whenever_it_is_allowed_gets_29_reads_of_a_node_in_a_day() {
+    // Derivation: member 1 says its claim every ten ticks for a day, 86,400 ticks. A read starts
+    // a session of 60 ticks and the next read comes `wait` after it: 80, 160, 320, 640, 1,280,
+    // 2,560, then 3,600 for ever. The reads are at 0, 140, 360, 740, 1,440, 2,780, 5,400 (gaps
+    // 60 + wait: 140, 220, 380, 700, 1,340, 2,620), and then 3,660 apart: 22 more by tick 86,400
+    // (5,400 + 22 * 3,660 = 85,920), 29 in all. A node that read every 80 ticks would read 1,080
+    // times.
+    let mut m = machine_of(0, 2, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..40 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+    }
+    for _ in 0..50 {
+        tick(&mut m, &mut disk);
+    }
+    let claim = inflated_claim(&m);
+    let at = read_log_ticks(&mut m, &mut disk, 86_400, Some(&claim));
+    assert_eq!(
+        at.get(..7),
+        Some(&[0u64, 140, 360, 740, 1_440, 2_780, 5_400][..])
+    );
+    assert_eq!(at.len(), 29, "{at:?}");
 }
 
 // REQ: OA-NOD-025

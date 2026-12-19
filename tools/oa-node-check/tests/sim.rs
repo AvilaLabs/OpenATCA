@@ -716,14 +716,15 @@ fn a_member_that_withholds_its_checkpoint_does_not_stop_a_compute_fault_being_na
 #[test]
 fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     // Derivation: member 2 of four sends every peer, every second, a summary of a window far
-    // ahead, a summary of 5,000 leaves (the toy holds 4,096 at most), eight different
-    // checkpoints for one window, and a summary of 2,500 reports for each of eight different
-    // windows inside the bounds, for the whole run. The first three are outside a bound or one
-    // claim too many; the last are within the bounds but a summary of 80,080 bytes against a
-    // member's bucket of 34,048 (the toy's largest honest window is 64 reports): none is kept.
-    // The healthy nodes drop them, so the largest log of a healthy node is within a tenth of
-    // the one it ends with in a run with no lie, under the ceiling of check (j), and what a node
-    // holds of member 2 is within its budget, which check (j) also states.
+    // ahead, a summary of 5,000 leaves (above the toy's 64), eight different checkpoints for one
+    // window, and a valid summary of 32 to 63 reports for each of eight windows inside the
+    // bounds, for the whole run. The first two are outside a bound, the third one claim too
+    // many; the last are kept as far as the member's buckets allow: 16 summaries at once and
+    // one a window period after, 34,048 bytes and 426 a tick of the toy. What a healthy node
+    // writes to its log of them is at most what its two buckets let in over the 250 s of the
+    // run, so its log is at most that above the log of a run with no lie, and below the ceiling
+    // of check (j); what it holds of member 2 is within the buckets, which check (j) also
+    // states.
     let plan = lying_plan(
         4,
         vec![Fault::Flood {
@@ -736,15 +737,17 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     let quiet = run_plan(&lying_plan(4, Vec::new()), Bugs::none()).unwrap();
     assert!(outcome.stats.log_bytes <= LOG_CEILING);
-    let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
+    let (burst, refill) = summary_budget(<ToyEngine as Engine>::MAX_ITEMS);
+    let run_ticks = 250;
+    let in_all = 2 * (burst + refill * run_ticks);
     assert!(
-        outcome.stats.held_bytes <= burst,
-        "{}",
+        outcome.stats.held_bytes <= in_all,
+        "{} held",
         outcome.stats.held_bytes
     );
     assert!(
-        outcome.stats.log_bytes * 10 <= quiet.stats.log_bytes * 11 + 20_000,
-        "{} against {}",
+        outcome.stats.log_bytes <= quiet.stats.log_bytes + in_all,
+        "{} against {} and {in_all}",
         outcome.stats.log_bytes,
         quiet.stats.log_bytes
     );
@@ -753,10 +756,10 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
 // REQ: OA-NOD-028
 #[test]
 fn a_member_that_floods_valid_summaries_does_not_keep_honest_nodes_apart() {
-    // Derivation: member 4 of five signs, for each window in the bounds, one valid summary of
-    // 500 to 900 reports it serves when asked (in half the windows a second one report longer,
-    // for the peers of odd number), eight windows a second to the peers in a different order
-    // for each window, from 5 s to the end of the run; member 0 computes wrong. The three
+    // Derivation: member 4 of five signs, for each window in the bounds, one valid summary of 32
+    // to 63 reports it serves when asked (in half the windows a second one report longer, for
+    // the peers of odd number), eight windows a second to the peers in a different order for
+    // each window, from 5 s to the end of the run; member 0 computes wrong. The three
     // healthy nodes each hold what the budget lets them keep of member 4, and which windows
     // those are depends on what reached each of them first. Check (m) requires that, for each
     // window ready 5 s after the flood began, the three hold the same member set and the same
@@ -838,38 +841,6 @@ fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_n
         broken.failures
     );
     assert!(broken.stats.replayed > allowed * 11 / 10);
-}
-
-// REQ: OA-NOD-028
-#[test]
-fn a_flood_of_large_summaries_inside_the_bounds_is_not_kept_and_the_member_is_named_once() {
-    // Derivation: member 2 of four sends every second a summary of 2,500 reports for each of
-    // eight windows inside the bounds, from 5 s to the end: 80,080 bytes each, more than the
-    // bucket of 34,048 that the toy's largest honest window gives a member, so none is kept.
-    // Each healthy node publishes one notice that member 2 ran out of budget (the episode lasts
-    // while it goes on) and holds no bytes of it beyond the bucket; its log is as long as in a
-    // run with no lie, within a tenth.
-    let plan = lying_plan(
-        4,
-        vec![Fault::Flood {
-            node: 2,
-            from: 5_000,
-            to: WHOLE_RUN,
-        }],
-    );
-    let outcome = run_plan(&plan, Bugs::none()).unwrap();
-    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    for node in [0usize, 1, 3] {
-        let said = outcome
-            .record
-            .notices
-            .iter()
-            .filter(|(_, n, notice)| *n == node && matches!(notice, Notice::Budget { member: 2 }))
-            .count();
-        assert_eq!(said, 1, "n{node}");
-    }
-    let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
-    assert!(outcome.stats.held_bytes <= burst);
 }
 
 // REQ: OA-NOD-030

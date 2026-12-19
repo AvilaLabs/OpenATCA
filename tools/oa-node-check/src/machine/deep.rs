@@ -76,6 +76,12 @@ impl<E: Engine> Machine<E> {
         if self.deep.is_some() || self.deep_reading || self.ticks < self.deep_ready {
             return;
         }
+        // A member's wait is forgotten once `DEEP_BACKOFF_MAX` ticks have passed since it ended:
+        // a member that was down for a stretch and needs this node's old windows is not held to
+        // the level of the outages before, for as long as the node runs.
+        let now = self.ticks;
+        self.deep_backoff
+            .retain(|_, (_, until)| now < until.saturating_add(DEEP_BACKOFF_MAX));
         // Whoever made the node read its log for nothing waits longer each time before it can
         // cause another read.
         let free = |p: usize| {

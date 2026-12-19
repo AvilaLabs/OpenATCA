@@ -27,11 +27,13 @@ pub trait Engine {
     fn local(&self, window: u64) -> Vec<Self::Item>;
     /// The leaf an item says it has.
     fn leaf(item: &Self::Item) -> Hash;
-    /// The most reports a window holds: a summary that lists more is refused.
+    /// The most reports a window holds: a summary that lists more is refused. A member's byte
+    /// budget for summaries carries one summary of this size per window period, so it always
+    /// carries the most a member can validly sign for a new window.
     const MAX_ITEMS: usize;
-    /// Reports in the largest window an honest node has. A member's byte budget for summaries
-    /// carries one summary of this size per window period (the cap above is larger).
-    const LARGEST_HONEST_ITEMS: usize;
+    /// The most bytes one report encodes to (`encode_item`): a proof that a summary lists a
+    /// report of another window holds the summary and the report.
+    const MAX_ITEM_BYTES: usize;
     /// Windows the comparison lane can adopt again in one tick without holding up the live lane:
     /// after a revision that replayed `k` windows the next waits `k` over this many ticks.
     const REPLAY_WINDOWS_PER_TICK: u64;

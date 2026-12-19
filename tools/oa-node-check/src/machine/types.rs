@@ -388,12 +388,33 @@ pub struct Signed {
     pub tag: Tag,
 }
 
+/// What a member signs for a summary: its window, the number of leaves and the hash of them
+/// (`inputs`, a hash over the sorted leaf list, which `summary_ok` checks the leaves against). The
+/// leaves are bound by the hash, so the header stands for the summary and is a hundred bytes
+/// whatever the summary's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: two per proof of two summaries
+pub struct SummaryHeader {
+    pub window: u64,
+    pub count: u32,
+    pub inputs: Hash,
+}
+
+/// A header with the tag of the member it is of: what a proof of two summaries holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: two per proof of two summaries
+pub struct SignedHeader {
+    pub header: SummaryHeader,
+    pub tag: Tag,
+}
+
 /// Why a member is void for a window, as two nodes can check it without trusting each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold enum, size guard waived: one per void member and window
 pub enum Proof<T> {
-    /// Two different summaries of one window, both tagged by the member.
-    Two { a: Signed, b: Signed },
+    /// Two different headers of one window (they differ in the count or the hash of the leaves:
+    /// two different summaries), both tagged by the member.
+    Two { a: SignedHeader, b: SignedHeader },
     /// A tagged summary that lists a report of another window, and the report.
     Wrong { summary: Signed, item: T },
 }

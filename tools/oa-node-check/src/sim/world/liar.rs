@@ -15,11 +15,10 @@ const FLOOD_LEAVES: u64 = 5_000;
 /// summary the flooder signs for the window (it signs nothing else for it, unlike the liars that
 /// sign two): the same to every peer, or, in half the windows, one report longer to the peers of
 /// odd number (two summaries, A to some and B to others). Its leaves are reports the flooder
-/// serves when asked, `FLOOD_LEAVES_MIN` to `FLOOD_LEAVES_MIN + FLOOD_LEAVES_SPAN - 1` of them:
-/// far above any honest toy window, and small enough that one or two fit a byte bucket.
+/// serves when asked, from half of the most a window holds (`Engine::MAX_ITEMS`) to one less,
+/// so that a second one report longer is valid too: far above any honest toy window, and what
+/// the budget is for.
 const FLOOD_WINDOWS: u64 = 8;
-const FLOOD_LEAVES_MIN: u64 = 500;
-const FLOOD_LEAVES_SPAN: u64 = 401;
 /// The reports of a flooder are numbered from here, clear of those the other lies make up.
 const FLOOD_K0: u64 = 100;
 
@@ -266,9 +265,15 @@ impl<S: Scenario> World<'_, S> {
         }
     }
 
-    /// The reports a flooder lists for a window, `FLOOD_LEAVES_SPAN` at most past the least.
+    /// The leaves a flooder lists for a window: half the most a window holds, and up to one less.
+    fn flood_leaves(&self, window: u64) -> u64 {
+        let max = <S::E as Engine>::MAX_ITEMS as u64;
+        max / 2 + mix_all(&[self.plan.seed, window, 11]) % (max / 2)
+    }
+
+    /// The reports a flooder lists for a window, with the one more of the second summary.
     fn flood_items(&self, window: u64) -> Vec<It<S>> {
-        let n = FLOOD_LEAVES_MIN + mix_all(&[self.plan.seed, window, 11]) % FLOOD_LEAVES_SPAN + 1;
+        let n = self.flood_leaves(window) + 1;
         (0..n)
             .filter_map(|k| self.scenario.fabricated(window, FLOOD_K0 + k, false))
             .collect()
@@ -277,7 +282,7 @@ impl<S: Scenario> World<'_, S> {
     /// The summary a flooder signs for a window, for the peer `to`: in half the windows the
     /// peers of odd number are given one report more (a second summary).
     fn flood_summary(&self, window: u64, to: usize) -> Summary {
-        let n = FLOOD_LEAVES_MIN + mix_all(&[self.plan.seed, window, 11]) % FLOOD_LEAVES_SPAN;
+        let n = self.flood_leaves(window);
         let two = mix_all(&[self.plan.seed, window, 12]) % 2 == 1 && to % 2 == 1;
         let count = n + u64::from(two);
         let leaves: Vec<Hash> = (0..count)
