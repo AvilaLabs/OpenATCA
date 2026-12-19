@@ -10,8 +10,8 @@
 //! 2. At the logged input after its record is on the chain, the same code runs again with the
 //!    sequence the chain gave ([`Append::Recorded`]), against the table as it is by then, and
 //!    builds the record again. If it builds a different record from the one admitted, the table
-//!    changed while the command waited and the command is refused, with its refusal queued behind the
-//!    record (which says "result accepted" and stays as it was written).
+//!    changed while the command waited and the command is refused, with its refusal queued behind
+//!    the record (which says "result accepted" and stays as it was written).
 //!
 //! Pass 1 works on a copy, so a second command on the same table would be checked against a table
 //! the first has not changed. A second command is therefore held as it was entered, unchecked and
@@ -22,12 +22,15 @@
 //! A command that takes effect at once refuses every command entered before it on its subject
 //! that is still held, planned or not, in its own logged input ([`LATER_ENTRY_FIRST`]): one held
 //! behind it was checked against a table it has since changed, and taking effect after it could
-//! undo it.
+//! undo it. One that is refused cancels the held commands of the same position on its subject, and
+//! no other position's, in its own logged input ([`LATER_ENTRY_CANCELLED`]): it did not change the
+//! table, but it said the opposite of what the position still holds.
 //!
 //! The rule for the chain: every record that says "result accepted" and whose command did not take
 //! effect is followed by a refusal record of that command. A record that lands after its command
-//! was refused (the time ran out, the session restarted, a later command took effect first, the table
-//! changed) stays on the chain as it was written and the refusal is written behind it.
+//! was refused (the time ran out, the session restarted, a later command took effect first or was
+//! refused, the table changed) stays on the chain as it was written and the refusal is written
+//! behind it.
 //!
 //! A command that brings a warning back never waits and is never refused because of the disk: it
 //! takes effect at its own logged input and its record goes to the outbox with no ticket. If that
@@ -476,9 +479,9 @@ mod tests {
         assert_eq!(pending.rows_from(1).next().unwrap().1.ticket, None);
     }
 
-    // Derivation: a command that takes effect at once and whose row cannot be built (its record does
-    // not fit a row) is not recorded, and the loss is counted for the gap marker like any other
-    // record the outbox cannot take.
+    // Derivation: a command that takes effect at once and whose row cannot be built (its record
+    // does not fit a row) is not recorded, and the loss is counted for the gap marker like any
+    // other record the outbox cannot take.
     // REQ: OA-REG-116
     #[test]
     fn a_taken_command_whose_row_cannot_be_built_is_counted_lost() {

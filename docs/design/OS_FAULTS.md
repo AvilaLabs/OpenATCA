@@ -425,11 +425,20 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   | Special use areas | a status ACTIVE (it restores the restriction; it also refuses an INACTIVE held for the same area); an expiry (queued like an end record) | a status INACTIVE |
   | Sign-in | a sign-out (it takes authority away; it refuses a sign-in held for the position) | a sign-in, a relief offer and acceptance (the outgoing controller stays responsible until it takes effect) |
   | Live view | none | every range, centre and profile change |
-  | Track control | start, start at a point, drop, withdraw, hold for release, void time, an auto-acquisition area on | suspend, free, coast, tag, release, release time, an area off |
+  | Track control | start, start at a point, withdraw, hold for release, void time, an auto-acquisition area on | drop, suspend, free, coast, tag, release, release time, an area off |
+
+  A drop ends the flight's association and takes its data off the target, so it hides and waits like a suspend
+  or a free; no other position gains or loses anything by its being early. A start that takes effect refuses a
+  held drop, suspend or free alike.
 
   The subject a command takes effect on, for the refusal of what is held before it, is the whole table for alert
   control, holds, sectors, live view and track control, the area for a special use area and the position for a
-  sign-in. A record that is longer than a row (the chain takes details up to 20,480 bytes, a sector move of 128
+  sign-in. A command that takes effect at once refuses what is held on its subject before it. One that is
+  refused cancels what the same position holds on its subject, and no other position's, in its own logged
+  input ("A LATER ENTRY CANCELLED IT; ENTER IT AGAIN IF STILL WANTED"): it is checked against a table the held
+  command has not changed yet, so a refused start would otherwise let a held suspend land after the controller
+  asked for the block back, and a refused sign-out would let a held sign-in leave signed in someone who had
+  signed out. A record that is longer than a row (the chain takes details up to 20,480 bytes, a sector move of 128
   sectors is the largest) is held whole in a box allocated at the defer, at most 16 boxes, each long record in the
   outbox counting twice for its plan; a command that does not fit is refused as it would be today, none is
   refused that the family accepts today (a test per family builds its largest command). A sign-in receipt that
@@ -439,7 +448,9 @@ The step makes no call on the chain, the log or the evidence file and makes no w
 - **The refusal record** (OA-REG-082, an entry refused at a limit) is a chain of its own in its own file, not a
   logged input and not in the outbox. It goes to the disk on a thread of its own (`refusal_writer.rs`) with a
   queue of 64; the console row is drawn at once. A record the queue cannot take is lost, counted, and said on
-  that refusal's row ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"); the close waits for the writer for at
+  that refusal's row ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"). A record the disk refuses is counted on
+  the thread and the loop shows one console line for it, at the first and at each doubling of the count
+  ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN (n SO FAR)"), not one per record. The close waits for the writer for at
   most the entry drain limit (30 s), counts what is then still not written as lost, and tells the technician
   on the terminal and as `refusal_audit_lost` in the manifest. The file's check that it holds no record at the
   start is made on that thread, so the step makes no call on the disk for it.
