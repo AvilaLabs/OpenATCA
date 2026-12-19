@@ -1964,15 +1964,23 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   controller can act on keeps its own text. A session that does not defer its entries, and a log written before this
   requirement, behave and replay as they did. The loops that serve a session wait on the writers' wake (a row result
   published, a cutoff durable, the log failed) bounded by the nearest deadline of the entries, never on a sleep, and
-  a wake that is lost or early does no harm. The records of a family's own commands go the same way, one family at
-  a time (alert control so far): a command that hides or changes something is checked at its logged input with its
-  record queued, and takes effect at the input after its record is on the chain, if it builds the same record
-  again; a second command on the same table is held unchecked behind the first and is checked inside the input
-  that applies or refuses the first; a command that brings a warning back (the end of a terrain aircraft inhibit,
-  of an emergency acknowledgment or of a pair suppression, and a controller's removal of a suppression, inhibit or
-  acknowledgment) never waits and is never refused for the disk, and a record of it that is lost is counted in the
-  chain's gap marker and told to the controller. Built and tested; not yet on in live sessions, which turn it on with
-  the logged `DeferEntries` input.
+  a wake that is lost or early does no harm. The records of every family's own commands go the same way (alert control, holds, sectors, special use areas,
+  sign-in, live view and track control): a command that hides or changes something is checked at its logged input
+  with its record queued, and takes effect at the input after its record is on the chain, if it builds the same
+  record again; a second command on the same table is held unchecked behind the first and is checked inside the
+  input that applies or refuses the first. A command that restores or adds a warning, or takes authority away,
+  never waits and is never refused for the disk (the end of a terrain aircraft inhibit, of an emergency
+  acknowledgment or of a pair suppression; a controller's removal of a suppression, inhibit or acknowledgment; a
+  special use area made active and its expiry; a sign-out; a track start, drop, withdrawal, hold for release, void
+  time or auto-acquisition area turned on); a record of it that is lost is counted in the chain's gap marker and
+  told to the controller. A command that takes effect at once refuses every earlier command on its subject that is
+  still held, planned or not, inside its own logged input ("A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN"), and
+  every accepted record whose command did not take effect is followed by a refusal record of that command. A
+  record longer than a row is held whole in a bounded box, so no command a family accepts today is refused for
+  its length. The refusal record of an entry refused at a limit (OA-REG-082) is written on a thread of its own with
+  a queue of 64, never by the step, and a refusal lost to it is counted and told. Every call of the inline append in
+  the live path is named in a test. Built and tested; not yet on in live sessions, which turn it on with the logged
+  `DeferEntries` input.
   - **Tests.** `tests/entry_commit.rs`, `src/entry_pending_tests.rs`, `src/commands_pending_tests.rs`,
     `src/entry_row_tests.rs` (two writers meeting at a row in either order, a sync that failed with a failed cut, a
     loss tally met while the path is busy), `src/entry_live_tests.rs` (admission to accepted, the hang at every file

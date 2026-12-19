@@ -413,10 +413,47 @@ The step makes no call on the chain, the log or the evidence file and makes no w
   table and the outbox are 332,800 B in all (256 rows, 64 entries, 256 end keys), under 1 MiB; the bounds
   of 64 entries and 256 rows are unchanged, a held command takes an entry and no row until it is checked, and
   the notices (at most 64) and the display list (at most 128) are bounded.
-- **Built so far:** the alert-control family. The remaining families (holds, sectors, SUA, sign-in, live view,
-  track control) still record inline.
-- **Left.** Deferral is not on in live sessions: no live loop logs `DeferEntries`, and the families other
-  than alert control still append inline.
+- **Which commands wait and which do not.** The rule: anything that restores or adds a warning, or takes
+  authority away, takes effect at its own input and is never refused for the disk; anything that hides, or
+  gives authority, waits for its record; everything else waits too. By family:
+
+  | Family | At once (record queued behind it) | Waits for its record |
+  |---|---|---|
+  | Alert control | removal of a suppression, inhibit or acknowledgment; the three end records | a suppression, inhibit or acknowledgment |
+  | Holds | none | every hold, change and withdrawal |
+  | Sectors | none | every sector move |
+  | Special use areas | a status ACTIVE (it restores the restriction; it also refuses an INACTIVE held for the same area); an expiry (queued like an end record) | a status INACTIVE |
+  | Sign-in | a sign-out (it takes authority away; it refuses a sign-in held for the position) | a sign-in, a relief offer and acceptance (the outgoing controller stays responsible until it takes effect) |
+  | Live view | none | every range, centre and profile change |
+  | Track control | start, start at a point, drop, withdraw, hold for release, void time, an auto-acquisition area on | suspend, free, coast, tag, release, release time, an area off |
+
+  The subject a command takes effect on, for the refusal of what is held before it, is the whole table for alert
+  control, holds, sectors, live view and track control, the area for a special use area and the position for a
+  sign-in. A record that is longer than a row (the chain takes details up to 20,480 bytes, a sector move of 128
+  sectors is the largest) is held whole in a box allocated at the defer, at most 16 boxes, each long record in the
+  outbox counting twice for its plan; a command that does not fit is refused as it would be today, none is
+  refused that the family accepts today (a test per family builds its largest command). A sign-in receipt that
+  the console needs after the record is on the chain goes to it on a side channel of the table (`done`, not part
+  of the state, bounded by the display list) and is shown with the row. A sector move that waits shows no
+  summary lines of its own until it takes effect.
+- **The refusal record** (OA-REG-082, an entry refused at a limit) is a chain of its own in its own file, not a
+  logged input and not in the outbox. It goes to the disk on a thread of its own (`refusal_writer.rs`) with a
+  queue of 64; the console row is drawn at once. A record the queue cannot take is lost, counted, and said on
+  that refusal's row ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"); the close waits for the writer for at
+  most the entry drain limit (30 s), counts what is then still not written as lost, and tells the technician
+  on the terminal and as `refusal_audit_lost` in the manifest. The file's check that it holds no record at the
+  start is made on that thread, so the step makes no call on the disk for it.
+- **The alert is on no disk's path.** `a_new_alert_and_the_end_of_a_suppression_show_and_sound_in_their_own_frame_with_any_disk_hung`
+  runs two aircraft into conflict and an area suppression to its end with nothing hung, then with the entry
+  chain, the input log and the evidence file each hung in turn and all three together: every frame is
+  published inside a step's slack and shows the same alerts, sounds and suppressions as with nothing hung, so
+  the start, the drawing, the sound and the end of a suppression are in the frame they are in anyway.
+- **No inline append.** `entry_inline_tests.rs` walks the module tree and lists every call of the inline append
+  that is not in a test, with why each is allowed (a session that does not defer, a deferred chain refusing it
+  at the file, the quarantine release, an expired take, the refusal record's own thread); a new caller fails it.
+- **Left.** Deferral is not on in live sessions: no live loop logs `DeferEntries`. The switch is a separate
+  commit. A close with the evidence file's write hung for good does not return (measured while building the
+  safety-alert test; a stall of a few seconds is waited out).
 
 ## 7. The engine goes silent
 

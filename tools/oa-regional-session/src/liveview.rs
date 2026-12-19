@@ -19,7 +19,7 @@
 //! * The next frame is drawn whole at the new view. The lists (alerts, coast, status) keep their
 //!   screen places, and an alert stays in them whether or not its aircraft is still on the map.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use crate::sectors::{name_text, parse_name};
@@ -363,11 +363,8 @@ pub(crate) fn run_with(
     let audit_sequence = match landing {
         Landing::Recorded(sequence) => sequence,
         Landing::Waiting => return Ok(Pass::Queued),
-        Landing::Queued | Landing::Lost => {
-            return Err(refuse(
-                "a view command does not take effect before its record; REPORT TO TECHNICIAN",
-            ))
-        }
+        // Only a refusal is queued or lost here: a view change waits for its record.
+        Landing::Queued | Landing::Lost => AUDIT_QUEUED,
         Landing::Refused { reason, audited } => return Err(ViewRefusal { reason, audited }),
         Landing::Failed(error) => {
             return Err(match outcome {
