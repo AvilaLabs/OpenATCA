@@ -1743,7 +1743,16 @@ fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
 /// A sector entry: the runtime's own entry chain audits it, and the evidence carries the chain
 /// position, as for a hold.
 fn apply_sector(runtime: &mut RegionalRuntime, command: &SectorCommand) -> Applied {
-    let result = crate::runtime::regional_sector(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_sector_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "sector entry", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_sector(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {

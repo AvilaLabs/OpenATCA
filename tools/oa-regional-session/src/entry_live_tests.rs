@@ -59,8 +59,13 @@ fn runtime() -> RegionalRuntime {
 fn runtime_with(preset: bool) -> RegionalRuntime {
     let mut runtime = runtime_without_limits(preset);
     crate::runtime::regional_enable_holds(&mut runtime, HOLD_LIMITS).expect("hold limits");
+    let sectors = crate::sectors::parse_config(SECTOR_CONFIG.as_bytes()).expect("sector config");
+    crate::runtime::regional_enable_sectors(&mut runtime, &sectors).expect("sectors");
     runtime
 }
+
+/// The sectors of these tests: the flight's owner holds one, at the first of two positions.
+const SECTOR_CONFIG: &str = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
 
 /// The limits the hold table is given in these tests (the console's own are the run's).
 const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
@@ -1744,4 +1749,93 @@ fn a_hung_chain_delays_no_frame_and_refuses_the_hold_it_holds() {
         let (_, dir) = live.finish();
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+// ---- the sector family ----
+
+impl Live {
+    /// A sector command at the time of the last step.
+    fn sector(&mut self, request: crate::sectors::SectorRequest) -> Applied {
+        let command = crate::sectors::SectorCommand {
+            principal: 1,
+            time_ns: self.now_ns,
+            request,
+        };
+        self.log.apply(&mut self.rt, &LogInput::Sector(command))
+    }
+}
+
+fn sector_move(to: &str, version: u64) -> crate::sectors::SectorRequest {
+    crate::sectors::SectorRequest::Move {
+        sectors: vec![crate::sectors::parse_name("SECTOR1").unwrap()],
+        to: crate::sectors::parse_name(to).unwrap(),
+        version,
+    }
+}
+
+// Derivation: a sector move waits for its record: the plan is as it was while it waits, and the
+// move takes effect at its own input after the flush. A second move entered in the same step names
+// the version the controller saw (1) and is held unchecked behind the first: checked after it, it is
+// found stale and refused with its refusal on the chain. The log replays to the same evidence and
+// chain.
+// REQ: OA-REG-116, OA-FLT-063
+#[test]
+fn sector_moves_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("sector-replay", None, None, &[]);
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let first = live.sector(sector_move("POSB", 1));
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let second = live.sector(sector_move("POSA", 1));
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        crate::runtime::regional_sector_version(&live.rt),
+        2,
+        "the first took effect and the stale second did not"
+    );
+    let texts = live.chain_texts();
+    assert_eq!(texts.len(), 2, "{texts:#?}");
+    assert!(texts[0].contains("result\taccepted"), "{}", texts[0]);
+    assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
+    assert_replays_exactly(live, "sector-replay-again");
+}
+
+// Derivation: with the chain's write hung for good no step waits for it; a move entered meanwhile
+// waits for a record that cannot come and is refused when its time is up, changing nothing, and
+// every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_sector_move_it_holds() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("sector-hung", Some(LIMIT), Some(LIMIT), &[]);
+    arm_stall(&live.dir, "audit-write", HANG);
+    let began = Instant::now();
+    let waiting = live.sector(sector_move("POSB", 1));
+    assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+    assert!(matches!(waiting.outcome, Outcome::EntryWaiting(_)));
+    for _ in 0..14 {
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    }
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let waited = Instant::now();
+    while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+        std::thread::sleep(Duration::from_millis(5));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        }
+    }
+    let (applied, took) = live.step(SECOND, Vec::new());
+    assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+    assert!(regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()));
+    assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
 }

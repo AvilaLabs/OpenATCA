@@ -198,3 +198,53 @@ fn a_row_keeps_the_role_and_action_it_was_made_under() {
     assert_eq!(*queued.event(), event);
     assert_ne!(*row(1).event(), event);
 }
+
+fn long_event(len: usize) -> oa_audit_core::Event {
+    let text = vec![b'x'; len];
+    let (details, details_len) = oa_audit_core::details(&text).unwrap();
+    let (target, target_len) = oa_audit_core::target(b"T").unwrap();
+    oa_audit_core::Event {
+        principal: 1,
+        role: oa_audit_core::Role::Operate,
+        action: oa_audit_core::Action::ControllerEntry,
+        target,
+        target_len,
+        time_ns: 5,
+        details,
+        details_len,
+    }
+}
+
+// Derivation: a record longer than a row's own storage (a sector move naming all 128 sectors is
+// about 5,500 bytes, the chain takes 20,480) is held whole in a box and comes back as the event it
+// was made from, byte for byte, with the digest of the table reading it as it reads any row. At
+// most MAX_LONG_BOXES / 2 such records wait at once (each in the outbox and in its command's plan);
+// one more is refused as an outbox with no room is, and rows in their own storage are never
+// refused for it.
+// REQ: OA-REG-116
+#[test]
+fn a_record_longer_than_a_row_is_held_whole_and_the_boxes_for_them_are_bounded() {
+    use crate::entry_pending::{MAX_LONG_BOXES, ROW_DETAILS_MAX};
+    let event = long_event(oa_audit_core::DETAILS_CAPACITY);
+    let row = Queued::from_event(&event, None, None).unwrap();
+    assert_eq!(*row.event(), event, "whole, to the chain's own limit");
+    let inline = Queued::from_event(&long_event(ROW_DETAILS_MAX), None, None).unwrap();
+    assert_eq!(*inline.event(), long_event(ROW_DETAILS_MAX));
+    let mut pending = PendingEntries::new();
+    for _ in 0..MAX_LONG_BOXES / 2 {
+        assert!(pending.queue_entry(row.clone()).is_ok());
+    }
+    assert_eq!(
+        pending.queue_entry(row.clone()),
+        Err(OUTBOX_FULL.to_owned())
+    );
+    assert!(
+        pending.queue_entry(inline).is_ok(),
+        "a row of its own size is never refused for it"
+    );
+    assert!(
+        pending.queue_engine(row).is_none(),
+        "counted lost, as with a full outbox"
+    );
+    assert_eq!(pending.tally().map(|t| t.lost), Some(1));
+}

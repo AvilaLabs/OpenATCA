@@ -342,6 +342,10 @@ pub(crate) fn refuse_held(
             let event = crate::holds::refusal_event(audit, command, reason);
             queue_refusal_event(audit, pending, event, reason)
         }
+        crate::entry_pending::HeldCommand::Sector(command) => {
+            let event = crate::sectors::refusal_event(audit, command, reason);
+            queue_refusal_event(audit, pending, event, reason)
+        }
     }
 }
 
@@ -454,7 +458,9 @@ mod tests {
     fn a_taken_command_whose_row_cannot_be_built_is_counted_lost() {
         let mut pending = PendingEntries::new();
         let mut audit = audit();
-        let long = vec![b'x'; crate::entry_pending::ROW_DETAILS_MAX + 1];
+        // An event whose length is past what the chain takes cannot be a row.
+        let mut bad = event(b"x");
+        bad.details_len = u16::MAX;
         let mut sink = Sink::new(
             &mut pending,
             Mode::Taken {
@@ -462,7 +468,7 @@ mod tests {
             },
         );
         assert!(matches!(
-            sink.append(&mut audit, event(&long), Record::Command),
+            sink.append(&mut audit, bad, Record::Command),
             Append::Failed(_)
         ));
         assert!(pending.tally().is_some(), "the loss is counted");

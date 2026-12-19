@@ -2933,6 +2933,18 @@ pub(crate) fn run_held(
             };
             (pass, row)
         }
+        commands::HeldCommand::Sector(command) => {
+            let (result, row) = regional_sector_with(runtime, command, mode);
+            let pass = match result {
+                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
+                    "ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                )),
+                Ok(Pass::Queued) => HeldPass::Queued,
+                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
+            };
+            (pass, row)
+        }
     }
 }
 
@@ -2983,6 +2995,33 @@ fn regional_hold_with(
             &mut runtime.holds,
             clock,
             &lookup,
+            audit,
+            command,
+            &mut sink,
+        );
+        (result, sink.take_queued())
+    })
+    .unwrap_or_else(|| (Err(refused("no audit chain for this session")), None))
+}
+
+/// The sector family's pass for a move or undo (see [`run_held`]).
+fn regional_sector_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sectors::SectorCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
+    let refused = |reason: &str| crate::sectors::SectorRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    with_chain(runtime, |runtime, audit, pending| {
+        let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+        let facts = flight::flight_sector_facts(&runtime.flights);
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::sectors::run_with(
+            &mut runtime.sectors,
+            clock,
+            &facts,
             audit,
             command,
             &mut sink,
@@ -3160,6 +3199,34 @@ pub(crate) fn regional_hold_deferred(
         None,
         &words,
         &|runtime, mode| regional_hold_with(runtime, command, mode),
+    )
+}
+
+/// [`regional_sector`] for a session that defers its entry records (OA-REG-116): a move or undo
+/// waits for its record. A scope setting or a configuration check is the picture's and is not
+/// an entry: it is taken at once, as without the deferral. See [`admit_deferred`].
+pub(crate) fn regional_sector_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::sectors::SectorCommand,
+) -> Admitted<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
+    use crate::sectors::{SectorRefusal, SectorRequest};
+    if let SectorRequest::Scope { .. } | SectorRequest::Config { .. } = &command.request {
+        return Admitted::Done(regional_sector(runtime, command));
+    }
+    let refuse = |reason: &str| SectorRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a sector entry",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::Sector(command.clone()),
+        None,
+        &words,
+        &|runtime, mode| regional_sector_with(runtime, command, mode),
     )
 }
 

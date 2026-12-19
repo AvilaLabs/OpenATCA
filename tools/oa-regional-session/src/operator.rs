@@ -3249,9 +3249,17 @@ impl SessionRunner {
             request,
         };
         let applied = self.input(&LogInput::Sector(command))?;
-        let Outcome::Sector(outcome) = applied.outcome else {
-            let line = format!("{text} REFUSED: unexpected evidence");
-            return self.update_overlay(&line, ordinal, stamp);
+        let outcome = match applied.outcome {
+            Outcome::Sector(outcome) => outcome,
+            // The move waits for its record: the row says so until the loop settles it.
+            Outcome::EntryWaiting(ticket) => {
+                let line = self.waiting_row(ticket, ordinal, "SECTORS", text);
+                return self.update_overlay(&line, ordinal, stamp);
+            }
+            _ => {
+                let line = format!("{text} REFUSED: unexpected evidence");
+                return self.update_overlay(&line, ordinal, stamp);
+            }
         };
         match *outcome {
             Ok(receipt) => {

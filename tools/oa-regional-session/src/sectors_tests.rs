@@ -702,3 +702,117 @@ fn the_config_digest_is_the_files_and_another_file_is_refused_by_both_digests() 
         )
     );
 }
+
+/// A config of `n` sectors named SC000001 on, all held by POS1, and a second position POS2.
+fn wide_config(n: usize) -> String {
+    let mut text = String::from("position POS1\nposition POS2\n");
+    for i in 1..=n {
+        text.push_str(&format!("sector SC{i:06}\nassign SC{i:06} POS1\n"));
+    }
+    text
+}
+
+// Derivation: a move that waits for its record is checked at its own input and its record queued,
+// and the plan is not changed; the second pass runs the same code against the plan as it then is
+// and, building the record that was admitted, takes effect at the sequence the chain gave. A pass 2
+// that finds the record different (here the move is dated otherwise) is refused and the plan stays,
+// with its refusal queued behind the record.
+// REQ: OA-REG-116, OA-FLT-063
+#[test]
+fn a_move_is_checked_and_queued_at_pass_one_and_takes_effect_only_at_pass_two() {
+    use crate::entry_held::{Mode, Pass, Sink};
+    use crate::entry_pending::PendingEntries;
+    let mut a = audit("two-pass");
+    let mut pending = PendingEntries::new();
+    let mut live = session();
+    let facts = ten();
+    let command = cmd(10, mv(&["ZAU25"], "POS2", 1));
+    let row = {
+        let mut sink = Sink::new(
+            &mut pending,
+            Mode::Hold {
+                ticket: 1,
+                late: false,
+            },
+        );
+        let ran =
+            crate::sectors::run_with(&mut live, None, &facts, &mut a, &command, &mut sink).unwrap();
+        assert_eq!(ran, Pass::Queued);
+        sink.take_queued().expect("the record is queued")
+    };
+    assert_eq!(live.as_ref().unwrap().version(), 1, "the plan is as it was");
+    assert_eq!(pending.outbox_len(), 1);
+    // Another command in the same time is not the record that was admitted.
+    let other = cmd(11, mv(&["ZAU25"], "POS2", 1));
+    let mut sink = Sink::new(
+        &mut pending,
+        Mode::Second {
+            row: Box::new(row.clone()),
+            sequence: 4,
+        },
+    );
+    let refused = crate::sectors::run_with(&mut live, None, &facts, &mut a, &other, &mut sink)
+        .expect_err("a different record is refused");
+    assert!(
+        refused.audited && refused.reason.contains("changed"),
+        "{refused:?}"
+    );
+    assert_eq!(live.as_ref().unwrap().version(), 1);
+    assert_eq!(
+        pending.outbox_len(),
+        2,
+        "its refusal is queued behind the record"
+    );
+    let mut sink = Sink::new(
+        &mut pending,
+        Mode::Second {
+            row: Box::new(row),
+            sequence: 4,
+        },
+    );
+    let done =
+        crate::sectors::run_with(&mut live, None, &facts, &mut a, &command, &mut sink).unwrap();
+    let Pass::Done(receipt) = done else {
+        panic!("pass 2 takes effect");
+    };
+    assert_eq!((receipt.version, receipt.audit_sequence), (2, 4));
+}
+
+// Derivation: the largest record the family writes is a move naming every one of the 128 sectors
+// the library takes, each moved, which is about 5,500 bytes: more than a row's own storage and well
+// inside what the chain takes (20,480). It is queued whole, which is why a record longer than a row
+// is held in a box of its own, and it is not refused for its length.
+// REQ: OA-REG-116
+#[test]
+fn the_largest_move_fits_the_outbox_whole() {
+    use crate::entry_held::{Mode, Pass, Sink};
+    use crate::entry_pending::{PendingEntries, ROW_DETAILS_MAX};
+    let n = oa_sector_plan::MAX_SECTORS;
+    let config = parse_config(wide_config(n).as_bytes()).unwrap();
+    let mut live = Some(SectorSession::new(&config).unwrap());
+    let names: Vec<String> = (1..=n).map(|i| format!("SC{i:06}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let command = cmd(10, mv(&refs, "POS2", 1));
+    let mut a = audit("largest");
+    let mut pending = PendingEntries::new();
+    let mut sink = Sink::new(
+        &mut pending,
+        Mode::Hold {
+            ticket: 1,
+            late: false,
+        },
+    );
+    let ran =
+        crate::sectors::run_with(&mut live, None, &ten(), &mut a, &command, &mut sink).unwrap();
+    assert_eq!(ran, Pass::Queued);
+    let row = sink.take_queued().unwrap();
+    let longest = row.event().details_len;
+    assert!(
+        usize::from(longest) > ROW_DETAILS_MAX
+            && usize::from(longest) <= oa_audit_core::DETAILS_CAPACITY,
+        "{longest} bytes"
+    );
+    // The refusal of the same command (the longest reason) fits too.
+    let event = crate::sectors::refusal_event(&a, &command, &"x".repeat(400)).unwrap();
+    assert!(crate::entry_pending::Queued::from_event(&event, None, None).is_ok());
+}
