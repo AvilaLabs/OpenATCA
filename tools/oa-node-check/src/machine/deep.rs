@@ -8,12 +8,17 @@
 //! [`super::DEEP_TICKS`], asks its peers for the summaries and reports the claims they published
 //! show it lacks, and goes back to the start of the comparison lane (the snapshot taken before
 //! the first window) to adopt every window again, in the same way as a revision. A node reads its
-//! log at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks, and
-//! a member whose checkpoints or questions made it read for nothing (the node did not go back to
-//! the start of the lane in the time of the read, which it does only for what the read brought)
-//! waits twice as long as it did before it can cause another read, from those 80 ticks up to
-//! [`super::DEEP_BACKOFF_MAX`]; one whose read was followed by such a revision is forgiven. A member that is honest and was cut off pays nothing,
-//! because nothing is held against a member until a read it caused has come to nothing.
+//! log at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks.
+//!
+//! A member whose checkpoints or questions made the node read for nothing waits twice as long as
+//! it did before it can cause another read, from those 80 ticks up to
+//! [`super::DEEP_BACKOFF_MAX`]. A read brought something when the node went back to the start of
+//! the lane in the time of the read, which it does only for what the read brought; the members
+//! it was for are then forgiven. A member that is honest and was cut off pays nothing, because
+//! nothing is held against a member until a read it caused has come to nothing. A member's wait
+//! is forgotten once `DEEP_BACKOFF_MAX` ticks have passed since it ended, so a member that is
+//! down for a stretch, and again hours later, is waited for at the first speed each time.
+//!
 //! A gap longer than the log is not bridged here: that node is rebuilt from a peer's snapshot,
 //! as a node is today.
 

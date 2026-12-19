@@ -2,5 +2,5 @@
   "id": "OA-NOD-028",
   "function": "node_peer_bounds",
   "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
-  "register_clause": "What a peer can make a node hold or write is bounded by fixed ceilings, including a byte budget for each member's summaries and proofs, and a network of more than 64 members is refused."
+  "register_clause": "What a peer can make a node hold or write is bounded by fixed ceilings, including a byte budget for each member's summaries and proofs refilled by one summary of the engine's largest allowed size each window, and a network of more than 64 members is refused."
 }

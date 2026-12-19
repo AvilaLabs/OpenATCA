@@ -11,7 +11,7 @@ use oa_node_check::lane::Summary;
 use oa_node_check::machine::store::{frame, frames, Tail};
 use oa_node_check::machine::{
     claim_bytes, header_bytes, header_of, summary_budget, summary_bytes, summary_bytes_of,
-    summary_of, Engine, SignedHeader, Tag, SUMMARY_HEADER_BYTES, WITHHOLD_TICKS,
+    summary_of, Engine, SignedHeader, Tag, WITHHOLD_TICKS,
 };
 use oa_node_check::machine::{
     Action, Auth, Bug, Bugs, Cell, Config, Cover, Event, File, LaneKind, Machine, Message, Notice,
@@ -708,15 +708,12 @@ fn two_different_summaries_of_one_member_make_it_void_for_the_window_and_the_pro
         else {
             panic!("the proof of two summaries");
         };
-        let mut altered = b.clone();
+        let mut altered = b;
         altered.tag = [0; 8];
         let bad = Message::Void {
             member,
             window,
-            proof: Proof::Two {
-                a: a.clone(),
-                b: altered,
-            },
+            proof: Proof::Two { a, b: altered },
         };
         deliver(&mut other, &mut other_disk, 0, bad);
         assert!(!other.is_void(1, first));
@@ -1371,7 +1368,7 @@ fn a_small_proof_is_kept_when_the_summary_bucket_of_the_member_is_empty() {
     // the 17th is not. Summaries of one report (about 80 bytes as the log holds them) for the
     // windows after it are then sent until one is not kept: what is left of the bucket for
     // summaries, 34,048 bytes, is less than one of them. The proof that it signed two summaries
-    // of a window is two headers, about 140 bytes as the log holds it, charged to the bucket for
+    // of a window is two headers, at most 144 bytes, charged to the bucket for
     // proofs that the summaries did not touch, so it is kept and the member is void for the
     // window. (Charged to the bucket for summaries, it would not fit.)
     let first = SCENARIO.first_window();

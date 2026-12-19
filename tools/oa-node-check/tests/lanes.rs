@@ -223,8 +223,8 @@ fn no_report_of_the_recording_is_later_than_the_late_allowance() {
     // The committed excerpt, read through the session's own reader: receipt time minus
     // measurement time for every report. The same measurement over a full hour is oa-lateness.
     // The reports of each window are counted too: the 60 windows hold 27,255 reports, the
-    // largest 497, which is 1/527 of the 262,144 a window may hold (`MAX_EVENTS_PER_WINDOW`) and
-    // is the number the byte budget for summaries is judged against (OA-NOD-028).
+    // largest 497, which is 1/66 of the 32,768 a window may hold (`MAX_EVENTS_PER_WINDOW`) and is
+    // the number the byte budget for summaries is judged against (OA-NOD-028).
     let dir = std::env::temp_dir().join(format!("oa-lateness-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let status = dir.join("status.oaf");
@@ -279,6 +279,6 @@ fn no_report_of_the_recording_is_later_than_the_late_allowance() {
     );
     assert!(seen > 20_000);
     assert_eq!((per_window.len(), largest), (60, 497));
-    assert!(largest * 512 < oa_node_check::MAX_EVENTS_PER_WINDOW as u64);
+    assert!(largest * 64 < oa_node_check::MAX_EVENTS_PER_WINDOW as u64);
     assert_eq!(late, 0);
 }
