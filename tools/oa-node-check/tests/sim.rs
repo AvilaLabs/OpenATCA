@@ -11,15 +11,18 @@
 )]
 
 use oa_node_check::machine::{
-    claim_bytes, Bug, Bugs, Cell, Cover, LaneKind, Notice, Phase, Relation, ABSENT_NS,
+    claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase,
+    Relation, ABSENT_NS,
 };
-use oa_node_check::sim::check::{CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS, REQUIRED_WINDOWS};
+use oa_node_check::sim::check::{
+    CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS, REPLAY_SPAN_MS, REQUIRED_WINDOWS,
+};
 use oa_node_check::sim::plan::{Fault, Plan, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
 use oa_node_check::sim::run::{
     bug_name, bug_named, replay_command, run_plan, run_seed, shrink, BUGS,
 };
-use oa_node_check::sim::toy::ToyScenario;
+use oa_node_check::sim::toy::{ToyEngine, ToyScenario};
 use oa_node_check::sim::world::Scenario;
 
 fn failed_checks(seed: u64, bugs: Bugs) -> Vec<char> {
@@ -137,7 +140,7 @@ fn the_landing_gate_seeds_pass_every_check() {
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from
 /// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
-const FOUND: [(&str, u64, char, u64); 14] = [
+const FOUND: [(&str, u64, char, u64); 15] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
     ("skip-fetched-hash-check", 20, 'g', 40),
@@ -152,6 +155,7 @@ const FOUND: [(&str, u64, char, u64); 14] = [
     ("trust-relay", 33, 'a', 40),
     ("ask-listers-only", 115, 'i', 400),
     ("wait-for-withholder", 126, 'b', 400),
+    ("no-replay-budget", 80, 'k', 400),
 ];
 
 // REQ: OA-NOD-021
@@ -166,7 +170,8 @@ fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_
     // match is (f); accepting a fetched report unchecked leaves honest nodes unable to adopt (g; (a) when the comparison engine refuses the set and stops); choosing a side in an
     // even split names a node nobody may name (b); peer data in the live lane changes the live
     // checkpoint (c); not relaying leaves an equivocator unexposed (e); never naming leaves a
-    // corrupted node unnamed (b)). The seed below is the first one the check names, and every
+    // corrupted node unnamed (b); letting a revision follow another at once makes a node replay
+    // more windows in a minute than its budget gives (k)). The seed below is the first one the check names, and every
     // seed from 0 up to it (up to the stated limit) is run without the bug and passes.
     assert_eq!(FOUND.len(), BUGS.len());
     for (name, seed, check, limit) in FOUND {
@@ -678,10 +683,14 @@ fn a_member_that_withholds_its_checkpoint_does_not_stop_a_compute_fault_being_na
 #[test]
 fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     // Derivation: member 2 of four sends every peer, every second, a summary of a window far
-    // ahead, a summary of 5,000 leaves (the toy holds 4,096 at most) and eight different
-    // checkpoints for one window, for the whole run. Each is outside a bound or one claim too many:
-    // the healthy nodes drop them, so the largest log of a healthy node is within a tenth of
-    // the one it ends with in a run with no lie, and under the ceiling of check (j).
+    // ahead, a summary of 5,000 leaves (the toy holds 4,096 at most), eight different
+    // checkpoints for one window, and a summary of 2,500 reports for each of eight different
+    // windows inside the bounds, for the whole run. The first three are outside a bound or one
+    // claim too many; the last are within the bounds but a summary of 80,080 bytes against a
+    // member's bucket of 34,048 (the toy's largest honest window is 64 reports): none is kept.
+    // The healthy nodes drop them, so the largest log of a healthy node is within a tenth of
+    // the one it ends with in a run with no lie, under the ceiling of check (j), and what a node
+    // holds of member 2 is within its budget, which check (j) also states.
     let plan = lying_plan(
         4,
         vec![Fault::Flood {
@@ -694,6 +703,8 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     let quiet = run_plan(&lying_plan(4, Vec::new()), Bugs::none()).unwrap();
     assert!(outcome.stats.log_bytes <= LOG_CEILING);
+    let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
+    assert!(outcome.stats.held_bytes <= burst, "{}", outcome.stats.held_bytes);
     assert!(
         outcome.stats.log_bytes * 10 <= quiet.stats.log_bytes * 11 + 20_000,
         "{} against {}",
@@ -704,12 +715,105 @@ fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
 
 // REQ: OA-NOD-025
 #[test]
+fn a_member_that_inflates_its_cover_makes_a_node_read_its_log_twice_in_a_run_not_three_times() {
+    // Derivation: member 2 of four signs, for the whole run, claims whose cover says member 0
+    // is void for the first window, which nobody can show, so the claims want a window older
+    // than memory for ever. A node reads its log at the first sight of it (the first read is not
+    // held against the member); the read brings nothing, so the next is 140 ticks after the
+    // first (60 of the session, 20 of cooldown that the doubled wait of 80 replaces), then
+    // 220 more: in the 250 s of the run a healthy node reads twice, where an 80 s cadence reads
+    // three times. Check (l), which says no healthy node reads again within 126 s of a read
+    // that brought nothing for the same member, passes, and a healthy node never reads more
+    // than twice.
+    let plan = lying_plan(
+        4,
+        vec![Fault::InflatedCover {
+            node: 2,
+            from: 1_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.stats.log_reads >= 1, "the lie made no node read");
+    assert!(outcome.stats.log_reads <= 2, "{} reads", outcome.stats.log_reads);
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_nodes_agree() {
+    // Derivation: member 3 of five gives every window a report of its own and keeps back a
+    // second summary of it (different, so that it makes the member void) from 5 s to 113 s,
+    // then releases one a second to each peer, the oldest the peer still accepts first. The
+    // peers keep 40 windows: about 20 windows are waiting, each makes a peer void member 3 for
+    // one window and go back to it, 20 down to 1 windows of replay. Unbudgeted that is about
+    // 230 windows replayed in 20 s at each healthy node; the toy replays 2 windows a tick, so
+    // a minute allows 120 (and a tenth for clocks) beside the largest revision, and the peers
+    // that replay at the budget end with the same sets (checks (g) to (i)). With the planted bug
+    // that lets a revision follow another at once, check (k) fails.
+    let plan = lying_plan(
+        5,
+        vec![Fault::DripSummaries {
+            node: 3,
+            from: 5_000,
+            to: 113_000,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let allowed = REPLAY_SPAN_MS / 1_000 * <ToyEngine as Engine>::REPLAY_WINDOWS_PER_TICK;
+    assert!(outcome.stats.replayed >= 20, "{}", outcome.stats.replayed);
+    assert!(outcome.stats.replayed <= allowed * 11 / 10);
+    let broken = run_plan(&plan, Bugs::none().with(Bug::NoReplayBudget)).unwrap();
+    assert!(
+        broken.failures.iter().any(|f| f.check == 'k'),
+        "{:?}",
+        broken.failures
+    );
+    assert!(broken.stats.replayed > allowed * 11 / 10);
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_flood_of_large_summaries_inside_the_bounds_is_not_kept_and_the_member_is_named_once() {
+    // Derivation: member 2 of four sends every second a summary of 2,500 reports for each of
+    // eight windows inside the bounds, from 5 s to the end: 80,080 bytes each, more than the
+    // bucket of 34,048 that the toy's largest honest window gives a member, so none is kept.
+    // Each healthy node publishes one notice that member 2 ran out of budget (the episode lasts
+    // while it goes on) and holds no bytes of it beyond the bucket; its log is as long as in a
+    // run with no lie, within a tenth.
+    let plan = lying_plan(
+        4,
+        vec![Fault::Flood {
+            node: 2,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in [0usize, 1, 3] {
+        let said = outcome
+            .record
+            .notices
+            .iter()
+            .filter(|(_, n, notice)| *n == node && matches!(notice, Notice::Budget { member: 2 }))
+            .count();
+        assert_eq!(said, 1, "n{node}");
+    }
+    let (burst, _) = summary_budget(<ToyEngine as Engine>::LARGEST_HONEST_ITEMS);
+    assert!(outcome.stats.held_bytes <= burst);
+}
+
+// REQ: OA-NOD-025
+#[test]
 fn the_generator_makes_at_most_one_lying_member_and_never_one_that_is_otherwise_faulty() {
     // Derivation: over the first 600 seeds no plan has two members that lie (an equivocator is
     // one), none has a liar that also has a compute fault, a flip, a damaging disk or a death,
-    // each of the six lies appears in some plan, and about a quarter of the plans have a liar
-    // (between 15% and 35%, a wide band for 600 draws of p = 0.25).
-    let mut seen = [0usize; 6];
+    // each of the eight lies appears in some plan, and about a third of the plans have a liar
+    // (between 15% and 45%, a wide band for 600 draws of p = 0.25 and then 0.12 for a liar of
+    // the last two kinds).
+    let mut seen = [0usize; 8];
     let mut with_liar = 0;
     for seed in 0..600 {
         let plan = Plan::generate(seed);
@@ -738,13 +842,15 @@ fn the_generator_makes_at_most_one_lying_member_and_never_one_that_is_otherwise_
                 Fault::PartialReports { .. } => 3,
                 Fault::WithholdClaim { .. } => 4,
                 Fault::Flood { .. } => 5,
+                Fault::InflatedCover { .. } => 6,
+                Fault::DripSummaries { .. } => 7,
                 _ => continue,
             };
             seen[at] += 1;
         }
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
-    assert!((90..=210).contains(&with_liar), "{with_liar} of 600");
+    assert!((90..=270).contains(&with_liar), "{with_liar} of 600");
 }
 
 // REQ: OA-NOD-031

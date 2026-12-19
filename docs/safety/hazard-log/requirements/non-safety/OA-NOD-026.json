@@ -2,5 +2,5 @@
   "id": "OA-NOD-026",
   "function": "node_signed_claims",
   "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
-  "register_clause": "Summaries and checkpoints carry a tag of their member that the node verifies, and anything that does not verify is dropped and counted; the simulator's tag stands in for a signature."
+  "register_clause": "Summaries and checkpoints carry a tag of their member that the node verifies, and anything that does not verify is dropped and counted; a node signs each summary and each version of a checkpoint once; the simulator's tag stands in for a signature."
 }
