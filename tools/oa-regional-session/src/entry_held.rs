@@ -236,6 +236,69 @@ impl<'a> Sink<'a> {
     }
 }
 
+/// What a family's run came to in a pass, for the families after alert control.
+// A7.2: cold enum, size guard waived; one per command.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pass<R> {
+    /// The command took effect.
+    Done(R),
+    /// The command was checked and its record queued; it takes effect when the record is on the
+    /// chain.
+    Queued,
+}
+
+/// Where a command's own record went, as a family reads it to decide what to do next.
+// A7.2: cold enum, size guard waived; one per command.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Landing {
+    /// The record is on the chain at this sequence: the command takes effect.
+    Recorded(u64),
+    /// Pass 1: the record is queued and the command waits; nothing takes effect.
+    Waiting,
+    /// The command takes effect now and its record is queued (the sequence is not yet known).
+    Queued,
+    /// The command takes effect now and its record could not be queued: counted lost.
+    Lost,
+    /// Pass 2 found the table changed, or the record could not be built again: the command is
+    /// refused and the refusal queued behind the record that is on the chain.
+    Refused { reason: String, audited: bool },
+    /// The append failed and the command does not take effect.
+    Failed(Reason),
+}
+
+impl Sink<'_> {
+    /// Appends the record of a command that was accepted by the family's check, and says what the
+    /// family does next. `refusal` builds the refusal record the family writes when pass 2 finds
+    /// the command can no longer take effect (given the reason).
+    pub(crate) fn land(
+        &mut self,
+        audit: &mut AlertControlAudit,
+        event: Event,
+        refusal: impl FnOnce(&str) -> Option<Event>,
+    ) -> Landing {
+        match self.append(audit, event, Record::Command) {
+            Append::Recorded { sequence } => Landing::Recorded(sequence),
+            Append::Queued if !self.takes_effect() => Landing::Waiting,
+            Append::Queued => Landing::Queued,
+            // A command that brings a warning back is never refused for the disk.
+            Append::Failed(_) if self.never_refused() => Landing::Lost,
+            // The record on the chain says accepted and the command did not take effect: its
+            // refusal is queued behind it.
+            Append::Failed(reason) if self.is_second() => {
+                let reason = reason.0;
+                let audited = refusal(&reason).is_some_and(|event| {
+                    matches!(
+                        self.append(audit, event, Record::Refusal),
+                        Append::Recorded { .. } | Append::Queued
+                    )
+                });
+                Landing::Refused { reason, audited }
+            }
+            Append::Failed(error) => Landing::Failed(error),
+        }
+    }
+}
+
 /// Why a command whose record is on the chain is refused: the table was changed in the meantime so
 /// that the command no longer does what the record says.
 pub(crate) const CHANGED_WHILE_RECORDING: &str =
@@ -247,6 +310,20 @@ pub(crate) const LATER_ENTRY_FIRST: &str = "a later entry took effect first; ent
 
 /// What the controller is told of a command that took effect and whose record was lost.
 pub(crate) const NOT_RECORDED_TAKEN: &str = "NOT RECORDED; REPORT TO TECHNICIAN";
+
+/// Queues `event`, a family's refusal record, and gives the text the console row shows.
+pub(crate) fn queue_refusal_event(
+    audit: &mut AlertControlAudit,
+    pending: &mut PendingEntries,
+    event: Option<Event>,
+    reason: &str,
+) -> String {
+    if let Some(event) = event {
+        let mut sink = Sink::new(pending, Mode::End);
+        let _ = sink.append(audit, event, Record::Refusal);
+    }
+    format!("REFUSED: {}", reason.to_ascii_uppercase())
+}
 
 /// Queues the refusal of a held command, by its family, and gives the text the row shows. The
 /// command was never applied, so nothing else changes; a record of it that is on the chain or
@@ -260,6 +337,10 @@ pub(crate) fn refuse_held(
     match &held.command {
         crate::entry_pending::HeldCommand::Alert(command) => {
             crate::alert_control::queue_refusal(audit, pending, command, reason)
+        }
+        crate::entry_pending::HeldCommand::Hold(command) => {
+            let event = crate::holds::refusal_event(audit, command, reason);
+            queue_refusal_event(audit, pending, event, reason)
         }
     }
 }

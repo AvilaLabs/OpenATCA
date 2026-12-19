@@ -18,7 +18,8 @@
 //!   query. Work: a command is one scan of 1,024 handles and one library call (at most 1,024
 //!   holds); a query is one sort of at most 1,024 holds and one binary search per line.
 
-use crate::alert_control::AlertControlAudit;
+use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
+use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use oa_audit_core::{Action, Event};
 use oa_flight::FlightKey;
 use oa_hold::{
@@ -496,11 +497,8 @@ fn audit_event(
     Ok(event)
 }
 
-/// Runs one command. `clock_ns` is the session clock (a command may not be dated before it).
-/// The refusals in order: no chain; principal or time not positive; principal not allowed; time in
-/// a sealed window (these are not audited, for there is no role to record or no chain to record
-/// on); then, each audited as refused, no limits given, a time before the session clock, and the
-/// library's own.
+/// Runs one command and appends its record at once (a session that does not defer entry
+/// records). See [`run_with`].
 pub(crate) fn run(
     session: &mut Option<Box<HoldSession>>,
     clock_ns: Option<i64>,
@@ -508,6 +506,34 @@ pub(crate) fn run(
     audit: &mut AlertControlAudit,
     cmd: &HoldCommand,
 ) -> Result<HoldReceipt, HoldRefusal> {
+    match run_with(
+        session,
+        clock_ns,
+        lookup,
+        audit,
+        cmd,
+        &mut crate::entry_held::Sink::direct(),
+    ) {
+        Ok(Pass::Done(receipt)) => Ok(receipt),
+        Ok(Pass::Queued) => Err(refuse("a direct command was queued; REPORT TO TECHNICIAN")),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Runs one command. `clock_ns` is the session clock (a command may not be dated before it).
+/// The refusals in order: no chain; principal or time not positive; principal not allowed; time in
+/// a sealed window (these are not audited, for there is no role to record or no chain to record
+/// on); then, each audited as refused, no limits given, a time before the session clock, and the
+/// library's own. The record goes where `sink` says: on the chain now, or queued with the command
+/// waiting (pass 1), or compared with the record admitted (pass 2).
+pub(crate) fn run_with(
+    session: &mut Option<Box<HoldSession>>,
+    clock_ns: Option<i64>,
+    lookup: FlightLookup<'_>,
+    audit: &mut AlertControlAudit,
+    cmd: &HoldCommand,
+    sink: &mut Sink<'_>,
+) -> Result<Pass<HoldReceipt>, HoldRefusal> {
     if cmd.principal == 0 || cmd.time_ns <= 0 {
         return Err(refuse(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
@@ -529,7 +555,7 @@ pub(crate) fn run(
     }
     let tried = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
-        Some(_) if clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+        Some(_) if !sink.skips_clock() && clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => {
@@ -545,35 +571,64 @@ pub(crate) fn run(
     };
     let event = audit_event(role, cmd, time_ns, outcome.as_ref().map_err(String::as_str))
         .map_err(refuse)?;
-    match crate::entry_audit::append_receipt(&audit.audit_log, audit.checkpoint, event) {
-        Ok((checkpoint, receipt)) => {
-            audit.checkpoint = checkpoint;
-            if let (Some(live), Some(trial)) = (session.as_deref_mut(), trial) {
-                live.state = *trial;
-            }
-            match outcome {
-                Ok(record) => Ok(HoldReceipt {
-                    op: record.op,
-                    handle: record.flight,
-                    version: record.version_after,
-                    audit_sequence: receipt.sequence(),
-                }),
-                Err(reason) => Err(HoldRefusal {
-                    reason,
-                    audited: true,
-                }),
-            }
+    // The record is appended before the command takes effect; a record that is only queued (pass
+    // 1) leaves the table as it is.
+    let landing = match &outcome {
+        Ok(_) => sink.land(audit, event, |reason| {
+            audit_event(role, cmd, time_ns, Err(reason)).ok()
+        }),
+        Err(_) => match sink.append(audit, event, Record::Refusal) {
+            Append::Recorded { .. } | Append::Queued => Landing::Queued,
+            Append::Failed(error) => Landing::Failed(error),
+        },
+    };
+    let audit_sequence = match landing {
+        Landing::Recorded(sequence) => sequence,
+        Landing::Waiting => return Ok(Pass::Queued),
+        Landing::Queued => AUDIT_QUEUED,
+        Landing::Lost => AUDIT_NOT_RECORDED,
+        Landing::Refused { reason, audited } => return Err(HoldRefusal { reason, audited }),
+        Landing::Failed(error) => {
+            return Err(match outcome {
+                // The record is not on the chain, so the command does not take effect.
+                Ok(_) => refuse(format!(
+                    "hold audit append: {error:?}; REPORT TO TECHNICIAN"
+                )),
+                Err(reason) => refuse(format!(
+                    "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
+                )),
+            });
         }
-        Err(error) => Err(match outcome {
-            // The record is not on the chain, so the command does not take effect.
-            Ok(_) => refuse(format!(
-                "hold audit append: {error:?}; REPORT TO TECHNICIAN"
-            )),
-            Err(reason) => refuse(format!(
-                "{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN"
-            )),
+    };
+    if let (Some(live), Some(trial)) = (session.as_deref_mut(), trial) {
+        live.state = *trial;
+    }
+    match outcome {
+        Ok(record) => Ok(Pass::Done(HoldReceipt {
+            op: record.op,
+            handle: record.flight,
+            version: record.version_after,
+            audit_sequence,
+        })),
+        Err(reason) => Err(HoldRefusal {
+            reason,
+            audited: true,
         }),
     }
+}
+
+/// The refusal record of a command that was held and is refused before or after it took effect, as
+/// the family writes it, from the command alone.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    cmd: &HoldCommand,
+    reason: &str,
+) -> Option<Event> {
+    let role =
+        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
+            .ok()?;
+    let time_ns = u64::try_from(cmd.time_ns).ok()?;
+    audit_event(role, cmd, time_ns, Err(reason)).ok()
 }
 
 /// The picture of the holds at one clock reading.

@@ -1303,10 +1303,13 @@ struct SessionRunner {
     waiting_controls: Vec<WaitingControl>,
 }
 
-/// A conflict-alert control shown as recording until it is applied or refused.
+/// A command of a family that waits for its record, shown as recording until it is applied or
+/// refused.
 struct WaitingControl {
     ticket: u64,
     ordinal: u64,
+    /// The journal's tag for the row.
+    tag: &'static str,
     /// The command's label, which its row begins with.
     label: String,
 }
@@ -1631,26 +1634,44 @@ impl SessionRunner {
         Ok(())
     }
 
-    /// What a conflict-alert control that waited for its record came to, or the notice that a
+    /// Shows a command that waits for its record, under `ticket`, as recording until the loop
+    /// settles it, and gives the row.
+    fn waiting_row(&mut self, ticket: u64, ordinal: u64, tag: &'static str, text: &str) -> String {
+        if self.waiting_controls.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
+            self.waiting_controls.push(WaitingControl {
+                ticket,
+                ordinal,
+                tag,
+                label: text.to_owned(),
+            });
+        }
+        format!("{text} {}", crate::commands::RECORDING_RESULT)
+    }
+
+    /// What a command of a family that waits for its record came to, or the notice that a
     /// command that took effect at once was not recorded: the row is shown in place of
     /// "recording" and journalled as the control's own result is.
     fn show_resolved_control(&mut self, ticket: u64, result: &str) -> Result<(), String> {
-        let (ordinal, line) = match self
+        let (tag, ordinal, line) = match self
             .waiting_controls
             .iter()
             .position(|w| w.ticket == ticket)
         {
             Some(at) => {
                 let waiting = self.waiting_controls.remove(at);
-                (waiting.ordinal, format!("{} {result}", waiting.label))
+                (
+                    waiting.tag,
+                    waiting.ordinal,
+                    format!("{} {result}", waiting.label),
+                )
             }
-            None => (self.next_action, result.to_owned()),
+            None => ("CA_CONTROL", self.next_action, result.to_owned()),
         };
         let stamp = clock_stamp(self.wall_start)?;
         operator_journal_push(
             &mut self.journal,
             format!(
-                "CA_CONTROL\t{ordinal}\t{}\t{}\t{line}\n",
+                "{tag}\t{ordinal}\t{}\t{}\t{line}\n",
                 stamp.wall_ms, stamp.monotonic_ns
             ),
         )?;
@@ -2421,16 +2442,7 @@ impl SessionRunner {
                 Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
             },
             // The command waits for its record: the row says so until the loop settles it.
-            Outcome::AlertControlWaiting(ticket) => {
-                if self.waiting_controls.len() < crate::entry_pending::MAX_PENDING_ENTRIES {
-                    self.waiting_controls.push(WaitingControl {
-                        ticket,
-                        ordinal,
-                        label: text.to_owned(),
-                    });
-                }
-                format!("{text} {}", crate::commands::RECORDING_RESULT)
-            }
+            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "CA_CONTROL", text),
             _ => {
                 return Err(format!(
                     "unexpected evidence {}; REPORT TO TECHNICIAN",
@@ -2512,18 +2524,21 @@ impl SessionRunner {
         };
         let text = hold_label(&command.request);
         let applied = self.input(&LogInput::Hold(command))?;
-        let Outcome::Hold(outcome) = applied.outcome else {
-            return Err(format!(
-                "unexpected evidence {}; REPORT TO TECHNICIAN",
-                applied.evidence.line()
-            ));
-        };
-        let line = match *outcome {
-            Ok(receipt) => format!(
-                "{text} ACCEPTED V{} AUDIT {}",
-                receipt.version, receipt.audit_sequence
-            ),
-            Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+        let line = match applied.outcome {
+            Outcome::Hold(outcome) => match *outcome {
+                Ok(receipt) => format!(
+                    "{text} ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                ),
+                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+            },
+            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "HOLD", &text),
+            _ => {
+                return Err(format!(
+                    "unexpected evidence {}; REPORT TO TECHNICIAN",
+                    applied.evidence.line()
+                ));
+            }
         };
         operator_journal_push(
             &mut self.journal,

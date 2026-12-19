@@ -57,6 +57,18 @@ fn runtime() -> RegionalRuntime {
 
 /// The test runtime, with the conflict-alert preset when `preset` is set (alert controls need one).
 fn runtime_with(preset: bool) -> RegionalRuntime {
+    let mut runtime = runtime_without_limits(preset);
+    crate::runtime::regional_enable_holds(&mut runtime, HOLD_LIMITS).expect("hold limits");
+    runtime
+}
+
+/// The limits the hold table is given in these tests (the console's own are the run's).
+const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
+    efc_warn_ns: 600 * SECOND,
+    max_efc_ahead_ns: 7200 * SECOND,
+};
+
+fn runtime_without_limits(preset: bool) -> RegionalRuntime {
     let model = synthetic_model().expect("synthetic model");
     let bytes = oa_airspace::core::snapshot::encode(&model).expect("snapshot bytes");
     if preset {
@@ -1297,7 +1309,7 @@ fn alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_ev
     let mut live = Live::start_alerts("alert-replay", None, None, &[]);
     let first = live.alert(area(60));
     assert!(
-        matches!(first.outcome, Outcome::AlertControlWaiting(1)),
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
         "{:?}",
         first.evidence
     );
@@ -1308,8 +1320,8 @@ fn alert_controls_are_recorded_then_applied_and_their_log_replays_to_the_same_ev
     // Two in one step: the second is held unchecked behind the first.
     let second = live.alert(area(45));
     let third = live.alert(area(30));
-    assert!(matches!(second.outcome, Outcome::AlertControlWaiting(2)));
-    assert!(matches!(third.outcome, Outcome::AlertControlWaiting(3)));
+    assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
+    assert!(matches!(third.outcome, Outcome::EntryWaiting(3)));
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.inhibits(), 3);
@@ -1387,7 +1399,7 @@ fn a_hung_chain_delays_no_frame_refuses_the_suppression_and_never_holds_a_warnin
         let waiting = live.alert(area(60));
         assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
         assert!(
-            matches!(waiting.outcome, Outcome::AlertControlWaiting(_)),
+            matches!(waiting.outcome, Outcome::EntryWaiting(_)),
             "{:?}",
             waiting.evidence
         );
@@ -1586,4 +1598,150 @@ fn a_restart_with_one_planned_and_two_held_commands_refuses_all_three_and_queues
         let _ = std::fs::remove_dir_all(restart_dir);
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the hold family ----
+
+/// A hold command by principal 1 at the time of the last step, on the flight the session holds.
+fn hold_cmd(request: crate::holds::HoldRequest) -> crate::holds::HoldCommand {
+    crate::holds::HoldCommand {
+        principal: 1,
+        time_ns: 0,
+        request,
+    }
+}
+
+fn hold_fields(efc_ns: i64) -> crate::holds::HoldFields {
+    crate::holds::HoldFields {
+        fix: *b"KUBBS\0\0\0",
+        course_deg: 270,
+        turn: oa_hold::Turn::Right,
+        leg: oa_hold::Leg::TimeS(60),
+        altitude_ft: Some(5000),
+        efc: oa_hold::Efc::At(efc_ns),
+    }
+}
+
+impl Live {
+    /// A hold command at the time of the last step.
+    fn hold(&mut self, request: crate::holds::HoldRequest) -> Applied {
+        let mut command = hold_cmd(request);
+        command.time_ns = self.now_ns;
+        self.log.apply(&mut self.rt, &LogInput::Hold(command))
+    }
+
+    /// The version of the flight's hold.
+    fn hold_version(&self) -> u64 {
+        crate::runtime::regional_hold_version(&self.rt, &oa_flight::key_gufi(FLIGHT))
+    }
+}
+
+fn hold_enter(live: &Live) -> crate::holds::HoldRequest {
+    crate::holds::HoldRequest::Enter {
+        flight: oa_flight::key_gufi(FLIGHT),
+        fields: hold_fields(live.now_ns + 1800 * SECOND),
+    }
+}
+
+// Derivation: a hold entry waits for its record: nothing is held while it waits, it takes effect at
+// its own input after the flush, and a second command entered in the same step as the next is held
+// unchecked behind the first and checked after it. Here a revision of the EFC (to version 1) and a
+// withdrawal of it (still naming version 1) are entered together: the first makes version 2, the
+// second finds the version stale and is refused with its refusal on the chain. The session's log
+// replays to the same evidence, line for line, and the same chain, byte for byte.
+// REQ: OA-REG-116, OA-FLT-061
+#[test]
+fn hold_entries_are_recorded_then_applied_and_their_log_replays_to_the_same_evidence_and_chain() {
+    use crate::input_log::Outcome;
+    let mut live = Live::start_alerts("hold-replay", None, None, &[]);
+    let enter = hold_enter(&live);
+    let first = live.hold(enter);
+    assert!(
+        matches!(first.outcome, Outcome::EntryWaiting(1)),
+        "{:?}",
+        first.evidence
+    );
+    assert_eq!(live.hold_version(), 0, "nothing is held while it waits");
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(live.hold_version(), 1, "it took effect after its record");
+    let key = oa_flight::key_gufi(FLIGHT);
+    let revise = crate::holds::HoldRequest::ReviseEfc {
+        flight: key,
+        version: 1,
+        efc_ns: live.now_ns + 3000 * SECOND,
+    };
+    let withdraw = crate::holds::HoldRequest::WithdrawEfc {
+        flight: key,
+        version: 1,
+    };
+    assert!(matches!(
+        live.hold(revise).outcome,
+        Outcome::EntryWaiting(2)
+    ));
+    assert!(matches!(
+        live.hold(withdraw).outcome,
+        Outcome::EntryWaiting(3)
+    ));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert_eq!(
+        live.hold_version(),
+        2,
+        "the stale withdrawal changed nothing"
+    );
+    live.settle(Duration::from_secs(5));
+    let texts = live.chain_texts();
+    // The stale withdrawal was refused by its check, so its refusal is the only record of it.
+    assert_eq!(texts.len(), 3, "{texts:#?}");
+    assert!(texts[1].contains("op\trevise-efc") && texts[1].contains("result\taccepted"));
+    assert!(texts[2].contains("op\twithdraw-efc") && texts[2].contains("result\trefused"));
+    assert_replays_exactly(live, "hold-replay-again");
+}
+
+// Derivation: with the chain's write hung for good, no step waits for it. A hold entered meanwhile
+// waits for a record that cannot come and is refused when its time is up, changing nothing, and
+// every frame is published.
+// REQ: OA-REG-116
+#[test]
+fn a_hung_chain_delays_no_frame_and_refuses_the_hold_it_holds() {
+    use crate::input_log::Outcome;
+    for hang in [HANG, Duration::from_secs(24 * 3600)] {
+        let mut live = Live::start_alerts("hold-hung", Some(LIMIT), Some(LIMIT), &[]);
+        arm_stall(&live.dir, "audit-write", hang);
+        let began = Instant::now();
+        let enter = hold_enter(&live);
+        let waiting = live.hold(enter);
+        assert!(began.elapsed() < PERIOD_SLACK, "{:?}", began.elapsed());
+        assert!(
+            matches!(waiting.outcome, Outcome::EntryWaiting(_)),
+            "{:?}",
+            waiting.evidence
+        );
+        for _ in 0..14 {
+            let (applied, took) = live.step(SECOND, Vec::new());
+            assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        }
+        assert_eq!(
+            live.hold_version(),
+            0,
+            "a hold that is not recorded is not applied"
+        );
+        let waited = Instant::now();
+        while waited.elapsed() < LIMIT + Duration::from_millis(50) {
+            std::thread::sleep(Duration::from_millis(5));
+            if live.log.entries_due(&mut live.rt) {
+                live.step(SECOND, Vec::new());
+            }
+        }
+        let (applied, took) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some() && took < PERIOD_SLACK, "{took:?}");
+        assert!(
+            regional_pending_entries(&live.rt).is_some_and(|pending| pending.is_empty()),
+            "the hold is refused"
+        );
+        assert_eq!(live.hold_version(), 0);
+        let (_, dir) = live.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

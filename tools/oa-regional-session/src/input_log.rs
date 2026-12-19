@@ -1250,8 +1250,8 @@ pub enum Outcome {
     Ack(QuarantineMaintenanceReceipt),
     /// The receipt or the refusal of a console alert control.
     AlertControl(Box<Result<AlertControlReceipt, AlertControlRefusal>>),
-    /// A console alert control that waits for its record, under this ticket (OA-REG-116).
-    AlertControlWaiting(u64),
+    /// A console command that waits for its record, under this ticket (OA-REG-116).
+    EntryWaiting(u64),
     /// The receipt or the refusal of a hold entry.
     Hold(Box<Result<HoldReceipt, HoldRefusal>>),
     /// The receipt or the refusal of a sector entry.
@@ -1689,13 +1689,7 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
         match crate::runtime::regional_ca_control_deferred(runtime, command) {
             crate::runtime::CaTaken::Done(result) => result,
             crate::runtime::CaTaken::Waiting(ticket) => {
-                let chain = regional_entry_checkpoint(runtime)
-                    .map_or_else(|| "chain=none".into(), |c| chain_text(&c));
-                let mut applied = done_evidence(Ok(format!(
-                    "alert control waiting for its record, ticket {ticket} {chain}"
-                )));
-                applied.outcome = Outcome::AlertControlWaiting(ticket);
-                return applied;
+                return waiting_applied(runtime, "alert control", ticket);
             }
         }
     } else {
@@ -1708,10 +1702,30 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
     applied
 }
 
+/// The evidence of a command that waits for its record, under `ticket` (OA-REG-116).
+fn waiting_applied(runtime: &RegionalRuntime, what: &str, ticket: u64) -> Applied {
+    let chain =
+        regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
+    let mut applied = done_evidence(Ok(format!(
+        "{what} waiting for its record, ticket {ticket} {chain}"
+    )));
+    applied.outcome = Outcome::EntryWaiting(ticket);
+    applied
+}
+
 /// A hold entry: the runtime's own entry chain audits it, and the evidence carries the chain
 /// position, as for an alert control, so a replay that audits differently differs at that record.
 fn apply_hold(runtime: &mut RegionalRuntime, command: &HoldCommand) -> Applied {
-    let result = crate::runtime::regional_hold(runtime, command);
+    let result = if crate::runtime::regional_defers_entries(runtime) {
+        match crate::runtime::regional_hold_deferred(runtime, command) {
+            crate::runtime::Admitted::Done(result) => result,
+            crate::runtime::Admitted::Waiting(ticket) => {
+                return waiting_applied(runtime, "hold", ticket);
+            }
+        }
+    } else {
+        crate::runtime::regional_hold(runtime, command)
+    };
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let evidence = match &result {

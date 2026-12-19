@@ -2860,70 +2860,201 @@ pub fn regional_defers_entries(runtime: &RegionalRuntime) -> bool {
     runtime.pending_entries.is_some()
 }
 
-/// [`regional_ca_control`] for a session that defers its entry records (OA-REG-116). A command
-/// that brings a warning back (the removal of a suppression, inhibit or acknowledgment) takes
-/// effect now whatever the disk does, and its record is queued with no ticket. Any other waits
-/// for its record: it is checked now and its record queued, and it takes effect at the input after
-/// the record is on the chain; behind a command of the same table that waits, it is held as it was
-/// entered, unchecked. See [`crate::entry_held`].
-pub fn regional_ca_control_deferred(
+/// The session's entry chain and its outbox, taken out of the runtime for one call of a family's
+/// code and put back after it. `None` (and nothing taken) when the session keeps either not.
+fn with_chain<T>(
+    runtime: &mut RegionalRuntime,
+    body: impl FnOnce(
+        &mut RegionalRuntime,
+        &mut crate::alert_control::AlertControlAudit,
+        &mut commands::PendingEntries,
+    ) -> T,
+) -> Option<T> {
+    if runtime.entry_audit.is_none() || runtime.pending_entries.is_none() {
+        return None;
+    }
+    let (Some(mut audit), Some(mut pending)) =
+        (runtime.entry_audit.take(), runtime.pending_entries.take())
+    else {
+        return None;
+    };
+    let out = body(runtime, &mut audit, &mut pending);
+    runtime.entry_audit = Some(audit);
+    runtime.pending_entries = Some(pending);
+    Some(out)
+}
+
+/// What one pass of a held command's family code came to, in the words the console shows.
+// A7.2: cold enum, size guard waived; one per command.
+pub(crate) enum HeldPass {
+    /// The command took effect: the text after the row's label.
+    Done(String),
+    /// Pass 1 queued the command's record; nothing took effect.
+    Queued,
+    /// The command was refused: "REFUSED: " and the reason.
+    Refused(String),
+}
+
+/// The text a refusal shows the controller.
+fn refused_text(reason: &str) -> String {
+    format!("REFUSED: {}", reason.to_ascii_uppercase())
+}
+
+/// Runs the family code of `command` in `mode`, whatever the family: the one place a pass is
+/// dispatched. The row pass 1 queued comes back with it.
+pub(crate) fn run_held(
+    runtime: &mut RegionalRuntime,
+    command: &commands::HeldCommand,
+    mode: crate::entry_held::Mode,
+) -> (HeldPass, Option<crate::entry_pending::Queued>) {
+    use crate::entry_held::Pass;
+    match command {
+        commands::HeldCommand::Alert(command) => {
+            let (result, row) = regional_alert_with(runtime, command, mode);
+            let pass = match result {
+                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
+                    "ACCEPTED {} AUDIT {}",
+                    receipt.id, receipt.audit_sequence
+                )),
+                Ok(Pass::Queued) => HeldPass::Queued,
+                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
+            };
+            (pass, row)
+        }
+        commands::HeldCommand::Hold(command) => {
+            let (result, row) = regional_hold_with(runtime, command, mode);
+            let pass = match result {
+                Ok(Pass::Done(receipt)) => HeldPass::Done(format!(
+                    "ACCEPTED V{} AUDIT {}",
+                    receipt.version, receipt.audit_sequence
+                )),
+                Ok(Pass::Queued) => HeldPass::Queued,
+                Err(refusal) => HeldPass::Refused(refused_text(&refusal.reason)),
+            };
+            (pass, row)
+        }
+    }
+}
+
+/// What a family's pass returns: its result and the row pass 1 queued.
+type Passed<R, F> = (
+    Result<crate::entry_held::Pass<R>, F>,
+    Option<crate::entry_pending::Queued>,
+);
+
+/// The alert-control family's pass (see [`run_held`]).
+fn regional_alert_with(
     runtime: &mut RegionalRuntime,
     command: &crate::alert_control::AlertControlCommand,
-) -> CaTaken {
-    use crate::alert_control::{AlertControlRefusal, AlertControlRequest, Ran};
-    let refused = |reason: &str| {
-        CaTaken::Done(Err(AlertControlRefusal {
-            reason: reason.into(),
-            audited: false,
-        }))
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
+    let refused = |reason: &str| crate::alert_control::AlertControlRefusal {
+        reason: reason.into(),
+        audited: false,
     };
-    if runtime.failed {
-        return refused("session failed; reconstruct before alert control");
-    }
-    let (Some(audit), Some(pending)) = (
-        runtime.entry_audit.as_mut(),
-        runtime.pending_entries.as_mut(),
-    ) else {
-        return refused("no audit chain for this session");
-    };
-    if let AlertControlRequest::Remove { kind, id } = &command.request {
-        let notice = format!(
-            "CA-REMOVE {} id={id} TAKEN EFFECT, {}",
-            kind.word(),
-            crate::entry_held::NOT_RECORDED_TAKEN
-        );
-        let mut sink =
-            crate::entry_held::Sink::new(pending, crate::entry_held::Mode::Taken { notice });
-        let taken = surveillance::surveillance_alert_control_with(
+    with_chain(runtime, |runtime, audit, pending| {
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = surveillance::surveillance_alert_control_with(
             &mut runtime.surveillance,
             audit,
             command,
             &mut sink,
         );
-        return match taken {
-            Ok(Ran::Done(receipt)) => {
+        (result, sink.take_queued())
+    })
+    .unwrap_or_else(|| (Err(refused("no audit chain for this session")), None))
+}
+
+/// The hold family's pass (see [`run_held`]).
+fn regional_hold_with(
+    runtime: &mut RegionalRuntime,
+    command: &crate::holds::HoldCommand,
+    mode: crate::entry_held::Mode,
+) -> Passed<crate::holds::HoldReceipt, crate::holds::HoldRefusal> {
+    let refused = |reason: &str| crate::holds::HoldRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    with_chain(runtime, |runtime, audit, pending| {
+        let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
+        let lookup = hold_flight_lookup(&runtime.flights);
+        let mut sink = crate::entry_held::Sink::new(pending, mode);
+        let result = crate::holds::run_with(
+            &mut runtime.holds,
+            clock,
+            &lookup,
+            audit,
+            command,
+            &mut sink,
+        );
+        (result, sink.take_queued())
+    })
+    .unwrap_or_else(|| (Err(refused("no audit chain for this session")), None))
+}
+
+/// What a command of a family that defers its records came to at admission.
+// A7.2: cold enum, size guard waived; one per command.
+pub(crate) enum Admitted<R, F> {
+    /// The command took effect or was refused at once.
+    Done(Result<R, F>),
+    /// The command waits for its record, under this ticket: nothing has changed.
+    Waiting(u64),
+}
+
+/// How a family says what it refused, in its own type.
+pub(crate) struct Words<'a, F> {
+    /// The refusal for `reason`, not audited.
+    pub refuse: &'a dyn Fn(&str) -> F,
+    /// What a session that failed says.
+    pub failed: &'a str,
+}
+
+/// Admits `command` of a family into a session that defers its entry records (OA-REG-116). With
+/// `at_once` (a command that brings a warning back, or takes authority away) it takes effect now
+/// whatever the disk does, and its record is queued with no ticket; `at_once` is what the
+/// controller is told if that record is lost. Any other waits for its record: it is checked now
+/// and its record queued, and it takes effect at the input after the record is on the chain;
+/// behind a command of the same table that waits, it is held as it was entered, unchecked. See
+/// [`crate::entry_held`].
+pub(crate) fn admit_deferred<R, F>(
+    runtime: &mut RegionalRuntime,
+    command: &commands::HeldCommand,
+    at_once: Option<String>,
+    words: &Words<'_, F>,
+    pass: &dyn Fn(&mut RegionalRuntime, crate::entry_held::Mode) -> Passed<R, F>,
+) -> Admitted<R, F> {
+    use crate::entry_held::{Mode, Pass};
+    let refused = |reason: &str| Admitted::Done(Err((words.refuse)(reason)));
+    if runtime.failed {
+        return refused(words.failed);
+    }
+    let Some(pending) = runtime.pending_entries.as_mut() else {
+        return refused("no audit chain for this session");
+    };
+    if runtime.entry_audit.is_none() {
+        return refused("no audit chain for this session");
+    }
+    if let Some(notice) = at_once {
+        let (result, _) = pass(runtime, Mode::Taken { notice });
+        return match result {
+            Ok(Pass::Done(receipt)) => {
                 // It took effect: a command entered before it that still waits was checked
                 // against a table it has changed, and is refused.
-                let subject = commands::HeldCommand::Alert(command.clone()).subject();
-                supersede_held(runtime, subject);
-                CaTaken::Done(Ok(receipt))
+                supersede_held(runtime, command.subject());
+                Admitted::Done(Ok(receipt))
             }
-            Ok(Ran::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
-            Err(refusal) => CaTaken::Done(Err(refusal)),
+            Ok(Pass::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
+            Err(refusal) => Admitted::Done(Err(refusal)),
         };
     }
     if pending.is_full() {
         return refused(crate::entry_pending::TOO_MANY_RECORDING);
     }
-    let ticket = pending.next_ticket();
-    let table = commands::HeldTable::Alerts;
+    let table = command.table();
     if pending.holds_table(table) {
         // Behind a command that waits: held as entered, checked when the one ahead is done. Its
         // time is checked now, against the clock it was entered at.
-        if surveillance::surveillance_clock_ns(&runtime.surveillance)
-            .zip(i64::try_from(command.time_ns).ok())
-            .is_some_and(|(clock, now_ns)| now_ns < clock)
-        {
+        if command.dated_before(surveillance::surveillance_clock_ns(&runtime.surveillance)) {
             return refused(crate::alert_control::BEFORE_CLOCK);
         }
         let ticket = pending.take_ticket();
@@ -2932,31 +3063,27 @@ pub fn regional_ca_control_deferred(
             state: commands::EntryState::Admitted,
             record_abs: 0,
             body: commands::Body::Held(Box::new(commands::Held {
-                command: commands::HeldCommand::Alert(command.clone()),
+                command: command.clone(),
                 plan: None,
             })),
         });
-        return CaTaken::Waiting(ticket);
+        return Admitted::Waiting(ticket);
     }
     // The command's record and the refusal that may follow it both need a row.
     if !pending.has_room(2) {
         return refused(crate::entry_pending::OUTBOX_FULL);
     }
-    let mut sink = crate::entry_held::Sink::new(
-        pending,
-        crate::entry_held::Mode::Hold {
+    let ticket = pending.next_ticket();
+    let (result, row) = pass(
+        runtime,
+        Mode::Hold {
             ticket,
             late: false,
         },
     );
-    match surveillance::surveillance_alert_control_with(
-        &mut runtime.surveillance,
-        audit,
-        command,
-        &mut sink,
-    ) {
-        Ok(Ran::Queued) => {
-            let Some(row) = sink.take_queued() else {
+    match result {
+        Ok(Pass::Queued) => {
+            let (Some(row), Some(pending)) = (row, runtime.pending_entries.as_mut()) else {
                 return refused("command queued with no row; REPORT TO TECHNICIAN");
             };
             let record_abs = pending.next_abs().saturating_sub(1);
@@ -2966,15 +3093,74 @@ pub fn regional_ca_control_deferred(
                 state: commands::EntryState::Admitted,
                 record_abs,
                 body: commands::Body::Held(Box::new(commands::Held {
-                    command: commands::HeldCommand::Alert(command.clone()),
+                    command: command.clone(),
                     plan: Some(row),
                 })),
             });
-            CaTaken::Waiting(ticket)
+            Admitted::Waiting(ticket)
         }
-        Ok(Ran::Done(receipt)) => CaTaken::Done(Ok(receipt)),
-        Err(refusal) => CaTaken::Done(Err(refusal)),
+        Ok(Pass::Done(receipt)) => Admitted::Done(Ok(receipt)),
+        Err(refusal) => Admitted::Done(Err(refusal)),
     }
+}
+
+/// [`regional_ca_control`] for a session that defers its entry records (OA-REG-116). A command
+/// that brings a warning back (the removal of a suppression, inhibit or acknowledgment) takes
+/// effect now whatever the disk does; any other waits for its record. See [`admit_deferred`].
+pub fn regional_ca_control_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) -> CaTaken {
+    use crate::alert_control::{AlertControlRefusal, AlertControlRequest};
+    let at_once = match &command.request {
+        AlertControlRequest::Remove { kind, id } => Some(format!(
+            "CA-REMOVE {} id={id} TAKEN EFFECT, {}",
+            kind.word(),
+            crate::entry_held::NOT_RECORDED_TAKEN
+        )),
+        _ => None,
+    };
+    let refuse = |reason: &str| AlertControlRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before alert control",
+    };
+    match admit_deferred(
+        runtime,
+        &commands::HeldCommand::Alert(command.clone()),
+        at_once,
+        &words,
+        &|runtime, mode| regional_alert_with(runtime, command, mode),
+    ) {
+        Admitted::Done(result) => CaTaken::Done(result),
+        Admitted::Waiting(ticket) => CaTaken::Waiting(ticket),
+    }
+}
+
+/// [`regional_hold`] for a session that defers its entry records (OA-REG-116): every hold command
+/// waits for its record. See [`admit_deferred`].
+pub(crate) fn regional_hold_deferred(
+    runtime: &mut RegionalRuntime,
+    command: &crate::holds::HoldCommand,
+) -> Admitted<crate::holds::HoldReceipt, crate::holds::HoldRefusal> {
+    let refuse = |reason: &str| crate::holds::HoldRefusal {
+        reason: reason.into(),
+        audited: false,
+    };
+    let words = Words {
+        refuse: &refuse,
+        failed: "session failed; reconstruct before a hold entry",
+    };
+    admit_deferred(
+        runtime,
+        &commands::HeldCommand::Hold(*command),
+        None,
+        &words,
+        &|runtime, mode| regional_hold_with(runtime, command, mode),
+    )
 }
 
 /// Tests: the strip text of the alert controls in force and ended, as of the last frame.
@@ -6848,10 +7034,7 @@ pub fn regional_apply_entry_result(
     if !held {
         return regional_apply_entry(runtime, ticket).map(|dispatch| dispatch.result);
     }
-    let (Some(audit), Some(pending)) = (
-        runtime.entry_audit.as_mut(),
-        runtime.pending_entries.as_mut(),
-    ) else {
+    let Some(pending) = runtime.pending_entries.as_mut() else {
         return Err("the run does not defer entries".into());
     };
     let recorded = pending.oldest().is_some_and(|entry| {
@@ -6870,32 +7053,21 @@ pub fn regional_apply_entry_result(
     };
     let held = *held;
     let table = held.command.table();
-    let text = match (held.command, held.plan) {
-        (commands::HeldCommand::Alert(command), Some(row)) => {
-            let mut sink = crate::entry_held::Sink::new(
-                pending,
-                crate::entry_held::Mode::Second {
-                    row: Box::new(row),
-                    sequence,
-                },
-            );
-            match surveillance::surveillance_alert_control_with(
-                &mut runtime.surveillance,
-                audit,
-                &command,
-                &mut sink,
-            ) {
-                Ok(crate::alert_control::Ran::Done(receipt)) => {
-                    format!("ACCEPTED {} AUDIT {}", receipt.id, receipt.audit_sequence)
-                }
-                Ok(crate::alert_control::Ran::Queued) => {
-                    return Err("a second pass queued a command; REPORT TO TECHNICIAN".into())
-                }
-                Err(refusal) => format!("REFUSED: {}", refusal.reason.to_ascii_uppercase()),
-            }
-        }
-        (commands::HeldCommand::Alert(_), None) => {
-            return Err(format!("entry {ticket} has no record to apply"))
+    let Some(row) = held.plan else {
+        return Err(format!("entry {ticket} has no record to apply"));
+    };
+    let (pass, _) = run_held(
+        runtime,
+        &held.command,
+        crate::entry_held::Mode::Second {
+            row: Box::new(row),
+            sequence,
+        },
+    );
+    let text = match pass {
+        HeldPass::Done(text) | HeldPass::Refused(text) => text,
+        HeldPass::Queued => {
+            return Err("a second pass queued a command; REPORT TO TECHNICIAN".into())
         }
     };
     plan_held_next(runtime, table);
@@ -6958,33 +7130,30 @@ fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
         let commands::Body::Held(held) = &entry.body else {
             return;
         };
-        let commands::HeldCommand::Alert(command) = held.command.clone();
-        let outcome = if pending.has_room(2) {
-            let mut sink = crate::entry_held::Sink::new(
-                pending,
+        let held = (**held).clone();
+        let has_room = pending.has_room(2);
+        let outcome = if has_room {
+            match run_held(
+                runtime,
+                &held.command,
                 crate::entry_held::Mode::Hold { ticket, late: true },
-            );
-            let result = surveillance::surveillance_alert_control_with(
-                &mut runtime.surveillance,
-                audit,
-                &command,
-                &mut sink,
-            );
-            match result {
-                Ok(crate::alert_control::Ran::Queued) => Ok(sink.take_queued()),
-                Ok(crate::alert_control::Ran::Done(_)) => {
+            ) {
+                (HeldPass::Queued, row) => Ok(row),
+                (HeldPass::Done(_), _) => {
                     Err("a first pass took effect; REPORT TO TECHNICIAN".to_owned())
                 }
-                Err(refusal) => Err(format!("REFUSED: {}", refusal.reason.to_ascii_uppercase())),
+                (HeldPass::Refused(text), _) => Err(text),
             }
         } else {
-            let text = crate::alert_control::queue_refusal(
+            Err(crate::entry_held::refuse_held(
                 audit,
                 pending,
-                &command,
+                &held,
                 crate::entry_pending::OUTBOX_FULL,
-            );
-            Err(text)
+            ))
+        };
+        let Some(pending) = runtime.pending_entries.as_mut() else {
+            return;
         };
         match outcome {
             Ok(Some(row)) => {

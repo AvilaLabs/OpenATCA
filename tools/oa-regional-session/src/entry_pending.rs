@@ -91,6 +91,8 @@ pub struct DispatchBody {
 pub enum HeldCommand {
     /// A conflict-alert or terrain-warning control (suppress, inhibit, acknowledge).
     Alert(crate::alert_control::AlertControlCommand),
+    /// A hold entry, amendment, EFC change or cancel.
+    Hold(crate::holds::HoldCommand),
 }
 
 /// The table a held command is applied to: two commands on one table are taken one at a time,
@@ -98,6 +100,7 @@ pub enum HeldCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldTable {
     Alerts,
+    Holds,
 }
 
 /// What a command is about: the table and a key within it (0 for the whole table). A command that
@@ -125,7 +128,17 @@ impl HeldCommand {
     pub fn table(&self) -> HeldTable {
         match self {
             Self::Alert(_) => HeldTable::Alerts,
+            Self::Hold(_) => HeldTable::Holds,
         }
+    }
+
+    /// Whether the command is dated before `clock`, the session clock, and so is refused as such.
+    pub fn dated_before(&self, clock: Option<i64>) -> bool {
+        let time = match self {
+            Self::Alert(command) => i64::try_from(command.time_ns).ok(),
+            Self::Hold(command) => Some(command.time_ns),
+        };
+        clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
 
     /// What the command is about. For alert control it is the whole table: a group or an area can
@@ -133,6 +146,9 @@ impl HeldCommand {
     pub fn subject(&self) -> Subject {
         match self {
             Self::Alert(_) => Subject::whole(HeldTable::Alerts),
+            // Every hold command waits for its record, so nothing refuses one by subject; the
+            // whole table is the safe answer.
+            Self::Hold(_) => Subject::whole(HeldTable::Holds),
         }
     }
 }

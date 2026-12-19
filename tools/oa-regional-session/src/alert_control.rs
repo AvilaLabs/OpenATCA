@@ -180,15 +180,7 @@ pub(crate) const BEFORE_CLOCK: &str =
     "the command is dated before the session clock; REPORT TO TECHNICIAN";
 
 /// What a command came to when its record may be queued instead of appended.
-// A7.2: cold enum, size guard waived; one per command.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Ran {
-    /// The command took effect.
-    Done(AlertControlReceipt),
-    /// The command was checked and its record queued; it takes effect when the record is on the
-    /// chain (see [`crate::entry_held`]).
-    Queued,
-}
+pub(crate) type Ran = crate::entry_held::Pass<AlertControlReceipt>;
 
 /// A refused command and why.
 // A7.2: cold struct, size guard waived; one per refusal.
