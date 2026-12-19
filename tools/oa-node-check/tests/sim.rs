@@ -359,6 +359,39 @@ fn a_partition_longer_than_memory_is_made_up_from_the_log() {
     );
 }
 
+// REQ: OA-NOD-025
+#[test]
+fn an_honest_member_after_a_real_partition_heals_at_the_present_speed_each_time() {
+    // Derivation: two partitions of 90 s, the second beginning 20 s after the first ends (15 to
+    // 105 s, then 125 to 215 s). Each heal leaves the sides with different sets for windows
+    // older than the six the toy keeps, so each makes the nodes read their logs and go back to
+    // the start; what the first read brought (a revision back to the start of the lane) is
+    // what forgives the members it was for, so the second heal is read at once and not after
+    // the 80 ticks of a member that made the node read for nothing. The check of (g) and (i)
+    // passes, every node reads at least once for each heal (deep sessions: 8, two for each of
+    // four nodes, and none more than two reads of one node).
+    let plan = Plan {
+        seed: 6,
+        members: 4,
+        faults: vec![
+            Fault::Partition {
+                side: 0b0011,
+                from: 15_000,
+                to: 105_000,
+            },
+            Fault::Partition {
+                side: 0b0011,
+                from: 125_000,
+                to: 215_000,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.deep_sessions, 8);
+    assert_eq!(outcome.stats.log_reads, 2);
+}
+
 // REQ: OA-NOD-022
 #[test]
 fn covers_compare_by_what_each_window_holds_and_a_revision_is_larger() {
