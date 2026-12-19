@@ -63,9 +63,9 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // new values are then written here on purpose (the member sets, revisions and reads of the
     // log are part of what the hash folds in).
     let pinned: [(u64, u64); 3] = [
-        (0, 0xba2f_aba0_6c00_9386),
-        (1, 0x32cc_492b_f7f6_bba0),
-        (2, 0x3bb4_0045_d066_fcf0),
+        (0, 0xd88d_69fd_993e_d8de),
+        (1, 0x6d6e_f943_9efe_a36e),
+        (2, 0x79fd_cd18_fc08_88b7),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();

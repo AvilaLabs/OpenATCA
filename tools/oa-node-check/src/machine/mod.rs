@@ -530,9 +530,7 @@ pub struct Machine<E: Engine> {
     /// The members the read now going on is for, one bit each: those whose checkpoints want
     /// windows older than memory, and those whose messages asked about them.
     deep_blame: u64,
-    deep_blame_cover: u64,
-    /// Things kept for windows older than memory since the node began to read its log, and the
-    /// count when this read began.
+    /// Times the node went back to the start of the lane, and the count when this read began.
     deep_gain: u64,
     deep_gain_at_read: u64,
     /// For each member whose checkpoints or questions made the node read its log for nothing:
@@ -637,7 +635,6 @@ impl<E: Engine> Machine<E> {
             deep_reading: false,
             deep_wanted_by: BTreeSet::new(),
             deep_blame: 0,
-            deep_blame_cover: 0,
             deep_gain: 0,
             deep_gain_at_read: 0,
             deep_backoff: BTreeMap::new(),
@@ -1847,7 +1844,6 @@ impl<E: Engine> Machine<E> {
             return;
         }
         self.write(File::Log, &w.0);
-        self.note_gain(window);
         self.unsynced.push(Pending::Void(member, window));
         self.voids.insert((window, member), proof);
         self.out
@@ -1858,14 +1854,6 @@ impl<E: Engine> Machine<E> {
             self.stale_since.entry(window).or_insert(self.ticks);
         }
         self.dirty.insert((LaneKind::Compare, window));
-    }
-
-    /// Something was kept for `window`: if it is older than memory, the read of the log that
-    /// asked about such windows brought something.
-    fn note_gain(&mut self, window: u64) {
-        if window < self.normal_horizon() {
-            self.deep_gain += 1;
-        }
     }
 
     /// Takes `cost` bytes from a member's bucket (of summaries, or of proofs against it). If it is
@@ -1957,7 +1945,6 @@ impl<E: Engine> Machine<E> {
             if self.charge(member, w.0.len() + store::FRAME_OVERHEAD, false) {
                 self.write(File::Log, &w.0);
                 self.unsynced.push(Pending::Kept);
-                self.note_gain(window);
                 self.summaries.insert((window, member), signed);
                 self.last_idle_tick = 0;
                 if window < self.next {
@@ -2047,9 +2034,6 @@ impl<E: Engine> Machine<E> {
             }
             if self.cfg.bugs.has(Bug::PeerDataInLiveLane) {
                 self.engine.ingest_peer(&item);
-            }
-            if !self.items.contains_key(&(window, leaf)) {
-                self.note_gain(window);
             }
             let slot = self
                 .items

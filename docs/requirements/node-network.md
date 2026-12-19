@@ -179,9 +179,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (snapshots of the comparison lane, in memory); further back, when a peer's claim shows members it lacks in a window
   older than that, or a peer asks about one, it reads its own log (at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN`
   ticks, and a member whose claims or questions made it read for nothing waits twice as long each time before it can
-  cause another read: 80 ticks, then 160, up to `DEEP_BACKOFF_MAX`, one hour; a member whose read brought what it
-  wanted, a claim no longer wanting a window older than memory or something kept for the windows it asked about, is
-  forgiven, so an honest member after a real partition heals at the same speed as before; check (l), the fault
+  cause another read: 80 ticks, then 160, up to `DEEP_BACKOFF_MAX`, one hour; a member whose read was followed,
+  within the `DEEP_TICKS` the log is kept, by the node going back to the start of the lane (which only what the read
+  brought makes it do) is forgiven, so an honest member after a real partition heals at the same speed as before; check (l), the fault
   `InflatedCover`), keeps what the log holds
   (summaries, proofs that a member is void, adopted sets) for `DEEP_TICKS` ticks, asks for the summaries and reports it
   lacks and the proofs it lacks, goes back to the start of the lane and adopts

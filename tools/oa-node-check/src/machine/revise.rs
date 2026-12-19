@@ -141,6 +141,9 @@ impl<E: Engine> Machine<E> {
             self.recheck_shadow(target.window);
         }
         self.last_revise_tick = self.ticks;
+        if deep {
+            self.deep_gain += 1;
+        }
         self.replay_ready = self
             .ticks
             .saturating_add(replayed.div_ceil(E::REPLAY_WINDOWS_PER_TICK.max(1)));
