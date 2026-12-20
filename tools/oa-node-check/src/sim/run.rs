@@ -1,0 +1,106 @@
+//! Running a seed (shell): make the plan, run the world, check the record; and, for a failure,
+//! reduce the plan and say how to replay it.
+
+use super::check::{check, Failure, Stats};
+use super::plan::Plan;
+use super::toy::ToyScenario;
+use super::world::{Record, World};
+use crate::machine::{Bug, Bugs};
+
+/// Everything one run of the toy engine gives.
+// A7.2: cold struct, size guard waived: one per run
+pub struct Outcome {
+    pub plan: Plan,
+    pub record: Record,
+    pub failures: Vec<Failure>,
+    pub stats: Stats,
+}
+
+/// The planted bugs, by the name the command line gives them.
+pub const BUGS: [(&str, Bug); 19] = [
+    ("publish-before-sync", Bug::PublishBeforeSync),
+    ("trust-after-one-match", Bug::TrustAfterOneMatch),
+    ("skip-fetched-hash-check", Bug::SkipFetchedHashCheck),
+    ("pick-side-in-split", Bug::PickSideInSplit),
+    ("peer-data-in-live-lane", Bug::PeerDataInLiveLane),
+    ("no-relay", Bug::NoRelay),
+    ("never-name", Bug::NeverName),
+    ("never-revise", Bug::NeverRevise),
+    ("shrink-revision", Bug::ShrinkRevision),
+    ("sets-ignored", Bug::SetsIgnored),
+    ("first-summary-wins", Bug::FirstSummaryWins),
+    ("trust-relay", Bug::TrustRelay),
+    ("ask-listers-only", Bug::AskListersOnly),
+    ("unheard-left-out", Bug::UnheardLeftOut),
+    ("no-replay-budget", Bug::NoReplayBudget),
+    ("no-old-search", Bug::NoOldSearch),
+    ("name-on-half", Bug::NameOnHalf),
+    ("trust-after-eleven", Bug::TrustAfterEleven),
+    ("matches-not-in-a-row", Bug::MatchesNotInARow),
+];
+
+pub fn bug_named(name: &str) -> Option<Bug> {
+    BUGS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
+pub fn bug_name(bug: Bug) -> &'static str {
+    BUGS.iter().find(|(_, b)| *b == bug).map_or("?", |(n, _)| n)
+}
+
+/// Runs a plan with the toy engine.
+pub fn run_plan(plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
+    run_crowded(plan, bugs, 0)
+}
+
+/// Runs a plan with the toy engine and `crowd` reports more in each cutoff.
+pub fn run_crowded(plan: &Plan, bugs: Bugs, crowd: u64) -> Result<Outcome, String> {
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd,
+    };
+    let record = World::new(&scenario, plan, bugs).run()?;
+    let (failures, stats) = check(&scenario, plan, &record);
+    Ok(Outcome {
+        plan: plan.clone(),
+        record,
+        failures,
+        stats,
+    })
+}
+
+/// Runs the plan a seed makes.
+pub fn run_seed(seed: u64, bugs: Bugs) -> Result<Outcome, String> {
+    run_plan(&Plan::generate(seed), bugs)
+}
+
+/// Drops faults one at a time while the run still fails the same check; returns the places of
+/// the faults dropped (in the seed's own plan) and the reduced plan.
+pub fn shrink(seed: u64, bugs: Bugs, check_letter: char) -> Result<(Vec<usize>, Plan), String> {
+    let full = Plan::generate(seed);
+    let mut dropped: Vec<usize> = Vec::new();
+    for i in 0..full.faults.len() {
+        let mut trial = dropped.clone();
+        trial.push(i);
+        let outcome = run_plan(&full.without(&trial), bugs)?;
+        if outcome.failures.iter().any(|f| f.check == check_letter) {
+            dropped = trial;
+        }
+    }
+    let plan = full.without(&dropped);
+    Ok((dropped, plan))
+}
+
+/// The command that replays a run.
+pub fn replay_command(seed: u64, bugs: Bugs, dropped: &[usize]) -> String {
+    let mut command = format!("oa-node-sim replay {seed}");
+    for (name, bug) in BUGS {
+        if bugs.has(bug) {
+            command.push_str(&format!(" --bug {name}"));
+        }
+    }
+    if !dropped.is_empty() {
+        let list: Vec<String> = dropped.iter().map(ToString::to_string).collect();
+        command.push_str(&format!(" --drop {}", list.join(",")));
+    }
+    command
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-030",
+  "function": "node_majority_naming",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A node names a member for a compute fault only when more than half of the members on the list for the window hold the other claim, a member not heard from counting on the list; otherwise it publishes the difference at once and names nobody."
+}

@@ -10,6 +10,8 @@
     clippy::panic
 )]
 
+mod common;
+
 use oa_node_check::checkpoint_file::{differences, render, Difference, Field, LANE, LIVE, MAGIC};
 use oa_node_check::excerpt;
 use oa_record::{base64_decode, base64_encode};
@@ -32,11 +34,30 @@ fn golden() -> String {
     std::fs::read_to_string(golden_path("excerpt.checkpoints")).unwrap()
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
+/// A directory the run is to make, removed when this is dropped, a test that fails included (a
+/// run leaves 600 MB in it).
+struct Fresh(PathBuf);
+
+impl std::ops::Deref for Fresh {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fresh_dir(name: &str) -> Fresh {
+    common::remove_dead_scratch("oa-node-checkpoints-");
     let dir =
         std::env::temp_dir().join(format!("oa-node-checkpoints-{}-{name}", std::process::id()));
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-    dir
+    Fresh(dir)
 }
 
 const HOW_TO_UPDATE: &str = "if the change was meant (the engine's state or the excerpt's inputs \

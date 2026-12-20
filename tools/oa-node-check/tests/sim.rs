@@ -1,0 +1,3017 @@
+//! The seeded simulation of several nodes (docs/NODE_NETWORK.md section 11): the same seed gives
+//! the same run, the checks pass on a fixed set of seeds, and every planted bug is found.
+//!
+//! The nodes here run the toy engine (a hash over its inputs), which exercises the protocol and
+//! says nothing about the regional engine.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use oa_node_check::machine::{
+    claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase, Relation,
+    ABSENT_NS,
+};
+use oa_node_check::sim::check::{
+    flood_lag_ms, last_new_value, nominal_ready_ms, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
+    REPLAY_SPAN_MS, REQUIRED_WINDOWS,
+};
+use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
+use oa_node_check::sim::rng::{mix, Rng};
+use oa_node_check::sim::run::{
+    bug_name, bug_named, replay_command, run_crowded, run_plan, run_seed, shrink, BUGS,
+};
+use oa_node_check::sim::toy::{ToyEngine, ToyScenario};
+use oa_node_check::sim::world::Scenario;
+
+fn failed_checks(seed: u64, bugs: Bugs) -> Vec<char> {
+    let outcome = run_seed(seed, bugs).unwrap();
+    let mut letters: Vec<char> = outcome.failures.iter().map(|f| f.check).collect();
+    letters.sort_unstable();
+    letters.dedup();
+    letters
+}
+
+// REQ: OA-NOD-018
+#[test]
+fn the_generator_is_splitmix64_and_a_seed_fixes_its_stream() {
+    // Derivation: SplitMix64 (Steele, Lea and Flood 2014) from state 0 gives 0xE220A8397B1DCDAF
+    // as its first output and from state 1 gives 0x910A2DEC89025CC1 (the published reference
+    // values), and `mix` is one round of it. Two streams of one seed are the same and a
+    // different seed gives a different stream.
+    assert_eq!(mix(0), 0xE220_A839_7B1D_CDAF);
+    assert_eq!(mix(1), 0x910A_2DEC_8902_5CC1);
+    let mut a = Rng::new(42);
+    let mut b = Rng::new(42);
+    let mut c = Rng::new(43);
+    let first: Vec<u64> = (0..8).map(|_| a.next_u64()).collect();
+    assert_eq!(first, (0..8).map(|_| b.next_u64()).collect::<Vec<u64>>());
+    assert_ne!(first, (0..8).map(|_| c.next_u64()).collect::<Vec<u64>>());
+    let mut d = Rng::new(9);
+    assert!((0..1000).all(|_| d.range(5, 8) >= 5 && d.range(5, 8) <= 8));
+    assert_eq!(d.below(0), 0);
+}
+
+// REQ: OA-NOD-018
+#[test]
+fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
+    // Derivation: the trace hash folds in every event the simulator processes, in order, and the
+    // bytes that reach each disk, so two runs that differ anywhere differ here. The values
+    // below were made by the debug build and checked against the release build (the CI job
+    // `node_sim` runs this test in release); a change to the protocol changes them, and the
+    // new values are then written here on purpose (the member sets, revisions and reads of the
+    // log are part of what the hash folds in).
+    let pinned: [(u64, u64); 3] = [
+        (0, 0xe06f_d15a_b2db_4698),
+        (1, 0xc660_237d_0adc_28c1),
+        (2, 0xf44a_30bc_d1e7_c375),
+    ];
+    for (seed, trace) in pinned {
+        let first = run_seed(seed, Bugs::none()).unwrap();
+        let second = run_seed(seed, Bugs::none()).unwrap();
+        assert_eq!(first.record.trace, second.record.trace, "seed {seed} twice");
+        assert_eq!(
+            first.record.trace, trace,
+            "seed {seed} against its pinned hash"
+        );
+    }
+    let other = run_seed(3, Bugs::none()).unwrap();
+    assert!(pinned.iter().all(|(_, t)| *t != other.record.trace));
+}
+
+// REQ: OA-NOD-018
+#[test]
+fn without_faults_every_node_adopts_every_window_and_nothing_is_reported() {
+    // Derivation: a plan with no faults is a quiet network, so 3, 4 and 5 members each adopt the
+    // windows the feed makes, hold the same comparison checkpoints, and report no notice
+    // besides their start phase; the checks (a) to (i) all pass.
+    for members in 3..=5 {
+        let plan = Plan {
+            seed: 11,
+            members,
+            faults: Vec::new(),
+        };
+        let first = ToyScenario { seed: 11, crowd: 0 }.first_window();
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{members} members: {:?}",
+            outcome.failures
+        );
+        for next in &outcome.record.next {
+            assert!(*next >= first + REQUIRED_WINDOWS, "{members} members");
+        }
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn the_landing_gate_seeds_pass_every_check() {
+    // Derivation: the first 150 seeds, and the seeds that once found a fault in the protocol
+    // (each named by what it found; the seeds of the growing member set are 56, 78, 143, 355,
+    // 1100 and 3791: a member set not rebuilt after a restart, a summary no one backed, a
+    // restarted node left in shadow behind the memory floor, and a silent member that held a
+    // naming back for good): 435 a damaged disk forgotten after a truncation, 1377 and
+    // 1152 and 3126 a stall after a damaged node was revoked, 1526 and 2785 a peer's checkpoint
+    // lost with the unsynced tail, 1541 and 4710 an even split decided by a node's own
+    // re-derived claim, 1957 a pull held up by a dead peer, 2119 replayed windows counted as
+    // matches, 2544 a split that is not a fault. The faults are fixed in the protocol, so all pass.
+    let mut seeds: Vec<u64> = (0..150).collect();
+    seeds.extend([
+        56, 77, 78, 109, 130, 143, 163, 198, 205, 228, 239, 273, 355, 435, 889, 1100, 1152, 1377,
+        1526, 1541, 1957, 2119, 2544, 2785, 3126, 3791, 4710,
+    ]);
+    for seed in seeds {
+        let outcome = run_seed(seed, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "seed {seed} fails; replay with `{}`: {:?}",
+            replay_command(seed, Bugs::none(), &[]),
+            outcome
+                .failures
+                .iter()
+                .take(3)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The seed and check each planted bug is first found by, and a limit on how many seeds from
+/// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
+const FOUND: [(&str, u64, char, u64); 19] = [
+    ("publish-before-sync", 165, 'd', 400),
+    ("trust-after-one-match", 2, 'f', 20),
+    ("skip-fetched-hash-check", 2, 'g', 40),
+    ("pick-side-in-split", 1, 'b', 20),
+    ("peer-data-in-live-lane", 2, 'c', 20),
+    ("no-relay", 3, 'e', 20),
+    ("never-name", 5, 'b', 20),
+    ("never-revise", 2, 'i', 20),
+    ("shrink-revision", 2, 'd', 20),
+    ("sets-ignored", 0, 'a', 20),
+    ("first-summary-wins", 4, 'i', 20),
+    ("trust-relay", 33, 'a', 40),
+    ("ask-listers-only", 115, 'i', 400),
+    ("unheard-left-out", 1, 'a', 20),
+    ("no-replay-budget", 80, 'k', 400),
+    ("no-old-search", 87, 'n', 400),
+    ("name-on-half", 1, 'a', 20),
+    ("trust-after-eleven", 2, 'f', 20),
+    ("matches-not-in-a-row", 64, 'f', 400),
+];
+
+// REQ: OA-NOD-021
+#[test]
+fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_without_it() {
+    // Derivation: each bug is a switch in the machine that makes it do what the check forbids
+    // (never revising leaves two sides of a partition with different member sets for good (i);
+    // a revision that drops a member publishes a cover that is not a superset of the one it
+    // replaces (d); ignoring the member set compares checkpoints of different inputs and raises
+    // an alarm with nothing wrong (a); sending before the sync
+    // makes a node publish two checkpoints for a window after a crash (d); trusting after one
+    // match is (f); accepting a fetched report unchecked leaves honest nodes unable to adopt (g; (a) when the comparison engine refuses the set and stops); choosing a side in an
+    // even split names a node nobody may name (b); peer data in the live lane changes the live
+    // checkpoint (c); not relaying leaves an equivocator unexposed (e); never naming leaves a
+    // corrupted node unnamed (b); leaving the members not heard out of the list a majority is
+    // counted of, or deciding a claim on half of it, names an honest node (a); trusting a restarted node at its eleventh match, or counting its twelve without the row, is (f); letting a revision follow another at once makes a node replay
+    // more windows in a minute than its budget gives (k); not searching for a difference older than
+    // memory leaves two nodes that held two summaries of a window on the two sides of a cut-off
+    // with equal covers and records that differ for good (n)). The seed below is the first one the check names, and every
+    // seed from 0 up to it (up to the stated limit) is run without the bug and passes.
+    assert_eq!(FOUND.len(), BUGS.len());
+    for (name, seed, check, limit) in FOUND {
+        let bug = bug_named(name).unwrap();
+        let bugs = Bugs::none().with(bug);
+        assert_eq!(bug_name(bug), name);
+        assert!(seed < limit, "{name}");
+        assert!(
+            failed_checks(seed, bugs).contains(&check),
+            "{name} at seed {seed}: {check}"
+        );
+        assert_eq!(
+            failed_checks(seed, Bugs::none()),
+            Vec::<char>::new(),
+            "{name} seed {seed} without"
+        );
+    }
+}
+
+// REQ: OA-NOD-021
+#[test]
+fn the_cheaper_planted_bugs_are_found_within_their_stated_number_of_seeds() {
+    // Derivation: the bugs with a limit of 40 seeds or fewer are searched from seed 0 up to the
+    // limit; the first failing seed has to come at or before the one recorded, so the stated
+    // limit is not a figure that rests on one lucky seed (the slower bug, publish-before-sync,
+    // is measured by the after-landing job over 400 seeds).
+    for (name, seed, check, limit) in FOUND {
+        if limit > 40 {
+            continue;
+        }
+        let bugs = Bugs::none().with(bug_named(name).unwrap());
+        let found = (0..limit).find(|s| failed_checks(*s, bugs).contains(&check));
+        assert!(
+            found.is_some_and(|f| f <= seed),
+            "{name}: first at {found:?}, recorded {seed}"
+        );
+    }
+}
+
+// REQ: OA-NOD-019
+#[test]
+fn a_failure_is_reduced_by_dropping_faults_and_replayed_by_one_command() {
+    // Derivation: seed 1 with the bug that picks a side in a split fails check (b). The
+    // reduction drops every fault whose absence still leaves (b) failing, so the reduced plan is
+    // no larger than the seed's and still fails (b); the replay command names the seed, the bug
+    // and the dropped faults, and running those gives the same trace as the reduced plan.
+    let bugs = Bugs::none().with(Bug::PickSideInSplit);
+    let full = Plan::generate(1);
+    let (dropped, reduced) = shrink(1, bugs, 'b').unwrap();
+    assert!(reduced.faults.len() < full.faults.len());
+    assert_eq!(reduced.faults.len() + dropped.len(), full.faults.len());
+    let again = run_plan(&reduced, bugs).unwrap();
+    assert!(again.failures.iter().any(|f| f.check == 'b'));
+    assert_eq!(full.without(&dropped).to_string(), reduced.to_string());
+    let list: Vec<String> = dropped.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        replay_command(1, bugs, &dropped),
+        format!(
+            "oa-node-sim replay 1 --bug pick-side-in-split --drop {}",
+            list.join(",")
+        )
+    );
+    assert_eq!(replay_command(7, Bugs::none(), &[]), "oa-node-sim replay 7");
+}
+
+// REQ: OA-NOD-019
+#[test]
+fn a_plan_prints_one_line_per_fault_and_is_the_same_for_a_seed() {
+    // Derivation: the plan is the whole fault list, printed as a header (seed, members, count)
+    // and a numbered line per fault; the plan of a seed is the same each time, and `without`
+    // drops the faults at the given places and keeps the order of the rest.
+    let plan = Plan::generate(2544);
+    assert_eq!(plan.to_string(), Plan::generate(2544).to_string());
+    let text = plan.to_string();
+    assert!(text.starts_with(&format!(
+        "seed 2544 members {} faults {}\n",
+        plan.members,
+        plan.faults.len()
+    )));
+    assert_eq!(text.lines().count(), plan.faults.len() + 1);
+    assert!(text.contains("  [0] "));
+    let rest = plan.without(&[0]);
+    assert_eq!(rest.faults.len() + 1, plan.faults.len());
+    assert_eq!(rest.faults.first(), plan.faults.get(1));
+    assert_eq!(plan.without(&[]).faults, plan.faults);
+}
+
+fn dead_plan() -> Plan {
+    Plan {
+        seed: 21,
+        members: 4,
+        faults: vec![Fault::Dead { node: 3, at: 0 }],
+    }
+}
+
+// REQ: OA-NOD-022
+#[test]
+fn a_member_dead_for_the_whole_run_does_not_stop_comparison() {
+    // Derivation: node 3 never starts its work, so no node ever holds its summary. Each of the
+    // other three waits `ABSENT_NS` (10 s) past the freeze of the first window for it and adopts
+    // without it: the first window is adopted 10 s later (within a second below and two above
+    // for the tick) than in a run with nobody missing, the longest lag stays within the stated
+    // bound (the wait plus 20 s), every window is adopted, and the checks (a) to (i) pass. The
+    // plan prints the dead node.
+    assert_eq!(ABSENT_NS, 10_000_000_000);
+    let plan = dead_plan();
+    assert!(plan
+        .to_string()
+        .contains("dead n3 from 0 ms for the whole run"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.stats.cut_off_lag_ms <= CUT_OFF_LAG_MS);
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    let quiet = run_plan(
+        &Plan {
+            faults: Vec::new(),
+            ..plan
+        },
+        Bugs::none(),
+    )
+    .unwrap();
+    for node in 0..3 {
+        let next = outcome.record.next.get(node).copied().unwrap();
+        assert!(next >= first + REQUIRED_WINDOWS);
+        let with = outcome.record.adopts.get(&(node, first)).copied().unwrap();
+        let without = quiet.record.adopts.get(&(node, first)).copied().unwrap();
+        let wait = ABSENT_NS / 1_000_000;
+        assert!(
+            with >= without + wait - 1_000 && with <= without + wait + 2_000,
+            "node {node}: adopted at {with} ms, {without} ms with nobody missing"
+        );
+    }
+    assert_eq!(
+        outcome.stats.deep_sessions, 0,
+        "nothing here is older than memory"
+    );
+}
+
+// REQ: OA-NOD-022
+#[test]
+fn a_node_that_never_revises_is_left_apart_after_a_partition_and_one_that_revises_is_not() {
+    // Derivation: nodes 2 and 3 are cut off from 0 and 1 for 30 s. Each side adopts its windows
+    // without the other (sets of two of four members), and when the partition ends the late
+    // summaries make every node revise to the set of four: check (i) holds, and the run counted
+    // revisions. With the planted bug no node revises, the two sides keep different sets
+    // for good, and (i) fails.
+    let plan = Plan {
+        seed: 143,
+        members: 4,
+        faults: vec![Fault::Partition {
+            side: 0b1100,
+            from: 13_488,
+            to: 45_989,
+        }],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.stats.revisions >= 4);
+    let broken = run_plan(&plan, Bugs::none().with(Bug::NeverRevise)).unwrap();
+    assert!(broken.failures.iter().any(|f| f.check == 'i'));
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_partition_longer_than_memory_is_made_up_from_the_log() {
+    // Derivation: the toy nodes keep six windows (30 s) in memory; a partition of 90 s leaves
+    // the sides with different sets for windows far older than that. After it ends each node
+    // reads its log, goes back to the start and adopts again with the union, so all healthy
+    // nodes end with the same cover (check (i)), and the run counted a deep rebuild.
+    let plan = Plan {
+        seed: 5,
+        members: 4,
+        faults: vec![Fault::Partition {
+            side: 0b0011,
+            from: 15_000,
+            to: 105_000,
+        }],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(
+        outcome.stats.deep_sessions >= 4,
+        "{}",
+        outcome.stats.deep_sessions
+    );
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn an_honest_member_after_a_real_partition_heals_at_the_present_speed_each_time() {
+    // Derivation: two partitions of 90 s, the second beginning 20 s after the first ends (15 to
+    // 105 s, then 125 to 215 s). Each heal leaves the sides with different sets for windows
+    // older than the six the toy keeps, so each makes the nodes read their logs and go back to
+    // the start; what the first read brought (a revision back to the start of the lane) is
+    // what forgives the members it was for, so the second heal is read at once and not after
+    // the 80 ticks of a member that made the node read for nothing. The check of (g) and (i)
+    // passes, every node reads at least once for each heal (deep sessions: 8, two for each of
+    // four nodes, and none more than two reads of one node).
+    let plan = Plan {
+        seed: 6,
+        members: 4,
+        faults: vec![
+            Fault::Partition {
+                side: 0b0011,
+                from: 15_000,
+                to: 105_000,
+            },
+            Fault::Partition {
+                side: 0b0011,
+                from: 125_000,
+                to: 215_000,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.deep_sessions, 8);
+    assert_eq!(outcome.stats.log_reads, 2);
+}
+
+// REQ: OA-NOD-022
+#[test]
+fn covers_compare_by_what_each_window_holds_and_a_revision_is_larger() {
+    // Derivation: a cover is the set of members of each window up to the checkpoint's own. Two
+    // covers with the same masks are equal; one that holds every member of the other and more
+    // is larger; one that is larger in one window and smaller in another crosses; covers of
+    // different length cross (they are not of the same inputs). The weight counts the
+    // member-windows, so a revision, which only adds members, always raises it.
+    let a = Cover::of_masks(&[0b011, 0b111]);
+    assert_eq!(
+        a.relation(&Cover::of_masks(&[0b011, 0b111])),
+        Relation::Equal
+    );
+    assert_eq!(
+        a.relation(&Cover::of_masks(&[0b001, 0b111])),
+        Relation::Over
+    );
+    assert_eq!(
+        a.relation(&Cover::of_masks(&[0b111, 0b111])),
+        Relation::Under
+    );
+    assert_eq!(
+        a.relation(&Cover::of_masks(&[0b001, 0b1111])),
+        Relation::Cross
+    );
+    assert_eq!(a.relation(&Cover::of_masks(&[0b011])), Relation::Cross);
+    assert_eq!(a.weight(), 5);
+    assert!(Cover::of_masks(&[0b111, 0b111]).weight() > a.weight());
+}
+
+// REQ: OA-NOD-022
+#[test]
+fn checkpoints_of_different_member_sets_raise_no_alarm_and_the_planted_bug_raises_one() {
+    // Derivation: the plan has no compute fault, but nodes 2 and 3 are cut off for 30 s, so
+    // the sides compute over different sets for a while. Checkpoints of different sets differ in
+    // state and must never be compared as equal: with the bug (the set ignored) check (a) fails;
+    // without it nothing is named.
+    let plan = Plan {
+        seed: 143,
+        members: 4,
+        faults: vec![Fault::Partition {
+            side: 0b1100,
+            from: 13_488,
+            to: 45_989,
+        }],
+    };
+    assert!(run_plan(&plan, Bugs::none()).unwrap().failures.is_empty());
+    let broken = run_plan(&plan, Bugs::none().with(Bug::SetsIgnored)).unwrap();
+    assert!(broken.failures.iter().any(|f| f.check == 'a'));
+}
+
+// REQ: OA-NOD-024
+#[test]
+fn the_member_set_model_has_its_weakened_variants_and_the_script_runs_each_of_them() {
+    // Derivation: the model is checked by TLC through `tools/check_node_model.sh`, which needs
+    // Java and is run by the node-model job and the landing pregate. This test keeps the pieces
+    // from drifting apart without it: the model has one passing configuration with every
+    // weakening off, and four weakened ones that each switch exactly one weakening on, and the
+    // script runs all five (and expects the weakened ones to fail). Removing a variant, or one
+    // that turns on a second weakening, fails here.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tla = root.join("docs/tla");
+    let script = std::fs::read_to_string(root.join("tools/check_node_model.sh")).unwrap();
+    let flags = [
+        "CompareAnySet",
+        "ShrinkRevision",
+        "RepublishSameSet",
+        "NeverRevise",
+    ];
+    let strong = std::fs::read_to_string(tla.join("NodeSets.cfg")).unwrap();
+    for flag in flags {
+        assert!(strong.contains(&format!("{flag} = FALSE")), "{flag}");
+    }
+    assert!(script.contains("NodeSets.cfg"));
+    for (name, flag) in [
+        ("NodeSets_WeakCompare", "CompareAnySet"),
+        ("NodeSets_WeakShrink", "ShrinkRevision"),
+        ("NodeSets_WeakRepublish", "RepublishSameSet"),
+        ("NodeSets_WeakNoRevise", "NeverRevise"),
+    ] {
+        let cfg = std::fs::read_to_string(tla.join(format!("{name}.cfg"))).unwrap();
+        for other in flags {
+            let want = if other == flag { "TRUE" } else { "FALSE" };
+            assert!(
+                cfg.contains(&format!("{other} = {want}")),
+                "{name}: {other}"
+            );
+        }
+        assert!(
+            script.contains(&format!("{name}.cfg")),
+            "{name} in the script"
+        );
+    }
+    assert!(std::fs::read_to_string(tla.join("NodeSets.tla"))
+        .unwrap()
+        .contains("MODULE NodeSets"));
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn the_model_of_a_member_that_signs_two_summaries_has_its_weakened_variants_in_the_script() {
+    // Derivation: the lying member of the model is on only in `NodeSets_Liar*.cfg` (TwoFaced),
+    // and the three configurations differ in one switch each: the passing one has the VOID rule
+    // and the exchange of what nodes hold, `NoVoid` keeps the first summary, `NoExchange` never
+    // passes anything on; the script runs all three, expects a deadlock (nodes with different
+    // values for the member for ever) from the two weakened ones, and the reachability of VOID.
+    // The ordinary configurations have the lie off. A variant dropped, or one with two switches
+    // on, fails here.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tla = root.join("docs/tla");
+    let script = std::fs::read_to_string(root.join("tools/check_node_model.sh")).unwrap();
+    for (name, void, exchange) in [
+        ("NodeSets_Liar", "FALSE", "FALSE"),
+        ("NodeSets_LiarNoVoid", "TRUE", "FALSE"),
+        ("NodeSets_LiarNoExchange", "FALSE", "TRUE"),
+    ] {
+        let cfg = std::fs::read_to_string(tla.join(format!("{name}.cfg"))).unwrap();
+        assert!(cfg.contains("TwoFaced = TRUE"), "{name}");
+        assert!(cfg.contains(&format!("NoVoid = {void}")), "{name}");
+        assert!(cfg.contains(&format!("NoExchange = {exchange}")), "{name}");
+        assert!(cfg.contains("HonestNeverVoid"), "{name}");
+        assert!(script.contains(&format!("{name}.cfg")), "{name} in script");
+    }
+    for plain in [
+        "NodeSets",
+        "NodeSets_WeakCompare",
+        "NodeSets_WeakShrink",
+        "NodeSets_WeakRepublish",
+        "NodeSets_WeakNoRevise",
+    ] {
+        let cfg = std::fs::read_to_string(tla.join(format!("{plain}.cfg"))).unwrap();
+        assert!(cfg.contains("TwoFaced = FALSE"), "{plain}");
+    }
+    assert!(script.contains("NeverVoid"));
+    assert!(script.contains("deadlock NodeSets"));
+}
+
+fn lying_plan(members: usize, faults: Vec<Fault>) -> Plan {
+    Plan {
+        seed: 77,
+        members,
+        faults,
+    }
+}
+
+fn voided_by_healthy(outcome: &oa_node_check::sim::run::Outcome, member: usize) -> usize {
+    outcome
+        .record
+        .notices
+        .iter()
+        .filter(|(_, node, n)| {
+            *node != member && matches!(n, Notice::Voided { member: m, .. } if *m == member)
+        })
+        .map(|(_, node, _)| *node)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_sends_two_summaries_for_the_whole_run_is_voided_and_the_others_still_agree() {
+    // Derivation: member 1 of four sends the odd peers (3) a summary with one more report than
+    // it sends the even ones (0 and 2), for every window from 5 s to the end of the run. Without
+    // the VOID rule (the first summary is kept) nodes 0 and 3 hold equal covers and different
+    // inputs for ever and check (i) fails; with it every honest node ends with the member void
+    // for the windows, publishes the notice, and the checks (a) to (j) pass.
+    let plan = lying_plan(
+        4,
+        vec![Fault::TwoSummaries {
+            node: 1,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    assert!(plan
+        .to_string()
+        .contains("two summaries n1 from 5000 ms for the whole run"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(voided_by_healthy(&outcome, 1), 3);
+    let bugs = Bugs::none().with(Bug::FirstSummaryWins);
+    let broken = run_plan(&plan, bugs).unwrap();
+    assert!(
+        broken.failures.iter().any(|f| f.check == 'i'),
+        "{:?}",
+        broken.failures
+    );
+}
+
+// REQ: OA-NOD-026
+#[test]
+fn a_member_that_forges_another_members_summary_and_checkpoint_accuses_nobody() {
+    // Derivation: member 1 sends every second a summary in node 0's name tagged by itself and a
+    // relay of node 0's own checkpoint with its state changed under node 0's real tag for the
+    // unchanged one. Neither verifies as node 0's: both are dropped and counted, no honest node
+    // accuses node 0 of equivocation or of a fault, and checks (a) to (j) pass. With the bug that
+    // takes a relayed claim on the relayer's word the altered checkpoint is kept next to the real
+    // one and node 0 is accused of equivocation: check (a) fails.
+    let plan = lying_plan(
+        4,
+        vec![Fault::ForgedRelay {
+            node: 1,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let bugs = Bugs::none().with(Bug::TrustRelay);
+    let broken = run_plan(&plan, bugs).unwrap();
+    assert!(
+        broken.failures.iter().any(|f| f.check == 'a'),
+        "{:?}",
+        broken.failures
+    );
+}
+
+// REQ: OA-NOD-027
+#[test]
+fn a_member_that_lists_a_report_of_another_window_is_voided_and_no_honest_node_stops() {
+    // Derivation: member 1 lists, in every summary, a report whose measurement time is three
+    // windows later and serves it to anyone who asks. An honest node that took it into the set
+    // would be refused by its lane (`WrongWindow`) and stop; with the report as proof, every honest
+    // node voids member 1 for the window instead, and none is `Stuck`: the checks, which include
+    // that none stops (a), pass.
+    let plan = lying_plan(
+        4,
+        vec![Fault::WrongWindowReport {
+            node: 1,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(voided_by_healthy(&outcome, 1), 3);
+    for (node, phase) in outcome.record.phases.iter().enumerate() {
+        if node != 1 {
+            assert_ne!(*phase, Phase::Stuck, "n{node}");
+        }
+    }
+}
+
+// REQ: OA-NOD-029
+#[test]
+fn a_member_that_gives_a_report_to_one_peer_only_does_not_leave_the_others_behind() {
+    // Derivation: member 1 lists a report in each summary and serves it to node 0 only. Nodes 2
+    // and 3 lack it; the lister does not answer them, but node 0's checkpoint covers member 1
+    // and node 0 holds the report, so they ask node 0 and adopt it. Without that (the lister
+    // only is asked) node 0 has the larger cover for ever and check (i) fails.
+    let plan = lying_plan(
+        4,
+        vec![Fault::PartialReports {
+            node: 1,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let bugs = Bugs::none().with(Bug::AskListersOnly);
+    let broken = run_plan(&plan, bugs).unwrap();
+    assert!(
+        broken.failures.iter().any(|f| f.check == 'i'),
+        "{:?}",
+        broken.failures
+    );
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_member_that_withholds_its_checkpoint_does_not_stop_a_compute_fault_being_named() {
+    // Derivation: node 3 of five has a compute fault from the start and node 4 sends no
+    // comparison checkpoint and everything else. Three honest nodes agree, one differs, and one
+    // member is not heard: three of the list of five is more than half, so each honest node names
+    // node 3 as soon as the three claims are in, with no wait for node 4 (which counts in the list
+    // all the same). The bound is a few ticks past the first wrong checkpoint, and no
+    // disagreement is said first.
+    let plan = lying_plan(
+        5,
+        vec![
+            Fault::Compute { node: 3, from: 0 },
+            Fault::WithholdClaim {
+                node: 4,
+                from: 5_000,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(!outcome.stats.named_after_ms.is_empty());
+    assert!(
+        outcome.stats.named_after_ms.iter().all(|t| *t <= 20_000),
+        "{:?}",
+        outcome.stats.named_after_ms
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_member_that_floods_does_not_make_a_healthy_log_grow_past_a_fixed_size() {
+    // Derivation: member 2 of four sends every peer, every second, a summary of a window far
+    // ahead, a summary of 5,000 leaves (above the toy's 64), eight different checkpoints for one
+    // window, and a valid summary of 32 to 63 reports for each of eight windows inside the
+    // bounds, for the whole run. The first two are outside a bound, the third one claim too
+    // many; the last are kept as far as the member's buckets allow: 16 summaries at once and
+    // one a window period after, 34,048 bytes and 426 a tick of the toy. What a healthy node
+    // writes to its log of them is at most what its two buckets let in over the 250 s of the
+    // run, so its log is at most that above the log of a run with no lie, and below the ceiling
+    // of check (j); what it holds of member 2 is within the buckets, which check (j) also
+    // states.
+    let plan = lying_plan(
+        4,
+        vec![Fault::Flood {
+            node: 2,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let quiet = run_plan(&lying_plan(4, Vec::new()), Bugs::none()).unwrap();
+    assert!(outcome.stats.log_bytes <= LOG_CEILING);
+    let (burst, refill) = summary_budget(<ToyEngine as Engine>::MAX_ITEMS, 6);
+    let run_ticks = 250;
+    let in_all = 2 * (burst + refill * run_ticks);
+    assert!(
+        outcome.stats.held_bytes <= in_all,
+        "{} held",
+        outcome.stats.held_bytes
+    );
+    assert!(
+        outcome.stats.log_bytes <= quiet.stats.log_bytes + in_all,
+        "{} against {} and {in_all}",
+        outcome.stats.log_bytes,
+        quiet.stats.log_bytes
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_member_that_floods_valid_summaries_does_not_keep_honest_nodes_apart() {
+    // Derivation: member 4 of five signs, for each window in the bounds, one valid summary of 32
+    // to 63 reports it serves when asked (in half the windows a second one report longer, for
+    // the peers of odd number), eight windows a second to the peers in a different order for
+    // each window, from 5 s to the end of the run; member 0 computes wrong. The three
+    // healthy nodes each hold what the budget lets them keep of member 4, and which windows
+    // those are depends on what reached each of them first. Check (m) requires that, for each
+    // window ready 5 s after the flood began, the three hold the same member set and the same
+    // checkpoint within `flood_lag_ms` (17 s at the toy's memory of 6 windows) of the later of its
+    // being ready and the last value of member 4 for it or any window before to reach them, and
+    // name member 0.
+    let plan = lying_plan(
+        5,
+        vec![
+            Fault::Compute { node: 0, from: 0 },
+            Fault::Flood {
+                node: 4,
+                from: 5_000,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_summary_released_70_seconds_after_its_window_is_ready_passes_check_m_counted_from_the_release()
+{
+    // Derivation: member 1 of four floods from 24.3 s to the end and, from 2.7 s to 101.3 s,
+    // keeps back a second summary of each window and then releases them one a second, the
+    // oldest first. The windows ready from 29.3 s (5 s after the flood began) have a summary
+    // that reaches the healthy nodes after 101.3 s: a window ready at 30 s is held to one member
+    // set 72 s or more after it was ready, though the bound for a memory of 40 windows, which a
+    // plan that drips summaries has, is 34 s (`flood_lag_ms`: the 10 s wait, 20 s of replay at 2
+    // windows a tick, three ticks and 1 s). The bound counts from the last value of the liar
+    // for the window or any before it to first reach a healthy node, so the check passes, and
+    // the longest time from that is 8 s; counted from the window being ready the run takes 82 s,
+    // which is what makes it fail.
+    let plan = Plan {
+        seed: 3542,
+        members: 4,
+        faults: vec![
+            Fault::Flood {
+                node: 1,
+                from: 24_297,
+                to: WHOLE_RUN,
+            },
+            Fault::DripSummaries {
+                node: 1,
+                from: 2_681,
+                to: 101_281,
+            },
+        ],
+    };
+    assert_eq!(flood_lag_ms(6, 2), 17_000);
+    assert_eq!(flood_lag_ms(40, 2), 34_000);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(
+        outcome.stats.flood_since_ready_ms >= 70_000,
+        "{} ms from the window being ready",
+        outcome.stats.flood_since_ready_ms
+    );
+    assert!(
+        outcome.stats.flood_lag_ms <= flood_lag_ms(40, 2),
+        "{} ms from the last new value",
+        outcome.stats.flood_lag_ms
+    );
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn only_the_first_arrival_of_a_value_moves_the_start_of_the_bound_of_check_m() {
+    // Derivation: summary A of a window reaches healthy node 1 at 10 s and node 2 at 12 s, and a
+    // second summary B of it (the two values of a liar that gives one to some peers and one to
+    // others) reaches node 2 at 20 s and node 1 at 25 s: the first of each is 10 s and 20 s,
+    // and the later of those, 20 s, is the start. A value only the liar itself was handed, at
+    // 99 s, is not the healthy nodes'. A value that reaches a healthy node for the first time at
+    // 40 s moves the start to 40 s.
+    use oa_node_check::sim::world::Record;
+    let mut record = Record::default();
+    let (a, b, c, d) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+    for (value, receiver, time) in [
+        (a, 1, 10_000),
+        (a, 2, 12_000),
+        (b, 2, 20_000),
+        (b, 1, 25_000),
+        (c, 3, 99_000),
+    ] {
+        record.arrivals.insert((3, 7, value, 55, receiver), time);
+    }
+    assert_eq!(last_new_value(&record, 3, 7, &[0, 1, 2]), 20_000);
+    assert_eq!(last_new_value(&record, 3, 8, &[0, 1, 2]), 0);
+    record.arrivals.insert((3, 7, d, 56, 1), 40_000);
+    assert_eq!(last_new_value(&record, 3, 7, &[0, 1, 2]), 40_000);
+    // In a run: member 4 floods the windows ahead from 5 s, some windows every period over and
+    // over, so its summary of the tenth window (ready at 65 s) first reaches the healthy nodes
+    // when the window comes inside the bounds, a few seconds before it is ready, and is handed
+    // over again every few seconds after. Only the first counts: the start is before the window
+    // is ready, not at the last copy.
+    let plan = lying_plan(
+        5,
+        vec![Fault::Flood {
+            node: 4,
+            from: 5_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let first = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    }
+    .first_window();
+    let w = first + 10;
+    let ready = nominal_ready_ms(first, w);
+    let last = last_new_value(&outcome.record, 4, w, &[0, 1, 2, 3]);
+    assert!(
+        last > 0 && last < ready,
+        "the last new value came at {last} ms, ready at {ready}"
+    );
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_inflates_its_cover_makes_a_node_read_its_log_twice_in_a_run_not_three_times() {
+    // Derivation: member 2 of four signs, for the whole run, claims whose cover says member 0
+    // is void for the first window, which nobody can show, so the claims want a window older
+    // than memory for ever. A node reads its log at the first sight of it (the first read is not
+    // held against the member); the read brings nothing, so the next is 140 ticks after the
+    // first (60 of the session, 20 of cooldown that the doubled wait of 80 replaces), then
+    // 220 more: in the 250 s of the run a healthy node reads twice, where an 80 s cadence reads
+    // three times. Check (l), which says no healthy node reads again within 126 s of a read
+    // that brought nothing for the same member, passes, and a healthy node never reads more
+    // than twice.
+    let plan = lying_plan(
+        4,
+        vec![Fault::InflatedCover {
+            node: 2,
+            from: 1_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.stats.log_reads >= 1, "the lie made no node read");
+    assert!(
+        outcome.stats.log_reads <= 2,
+        "{} reads",
+        outcome.stats.log_reads
+    );
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_nodes_agree() {
+    // Derivation: member 3 of five gives every window a report of its own and keeps back a
+    // second summary of it (different, so that it makes the member void) from 5 s to 113 s,
+    // then releases one a second to each peer, the oldest the peer still accepts first. The
+    // peers keep 40 windows: about 20 windows are waiting, each makes a peer void member 3 for
+    // one window and go back to it, 20 down to 1 windows of replay. Unbudgeted that is about
+    // 230 windows replayed in 20 s at each healthy node; the toy replays 2 windows a tick, so
+    // a minute allows 120 (and a tenth for clocks) beside the largest revision, and the peers
+    // that replay at the budget end with the same sets (checks (g) to (i)). With the planted bug
+    // that lets a revision follow another at once, check (k) fails.
+    let plan = lying_plan(
+        5,
+        vec![Fault::DripSummaries {
+            node: 3,
+            from: 5_000,
+            to: 113_000,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let allowed = REPLAY_SPAN_MS / 1_000 * <ToyEngine as Engine>::REPLAY_WINDOWS_PER_TICK;
+    assert!(outcome.stats.replayed >= 20, "{}", outcome.stats.replayed);
+    assert!(outcome.stats.replayed <= allowed * 11 / 10);
+    let broken = run_plan(&plan, Bugs::none().with(Bug::NoReplayBudget)).unwrap();
+    assert!(
+        broken.failures.iter().any(|f| f.check == 'k'),
+        "{:?}",
+        broken.failures
+    );
+    assert!(broken.stats.replayed > allowed * 11 / 10);
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_window_larger_than_the_cap_at_honest_nodes_names_voids_and_stops_nobody() {
+    // Derivation: each cutoff has 20 reports more than the three it has at most (about 110 in a
+    // window against the toy's cap of 64 reports a window). A node holds the first 64 that reach
+    // it and counts the rest, so nodes 1 and 2, which lose 30 and 20 in a hundred of the feed's
+    // reports, each hold another 64 of the window. The summary each lists is of at most 64
+    // reports, so none is refused as too large; each asks the others for what it lacks and
+    // adopts the union, which is above the cap, as the lane's `adopt` does (it takes the whole
+    // set it is given). Nobody is named for a compute fault, voided, or stopped, all four hold
+    // the same checkpoint, and a window of more than 64 reports was adopted.
+    let plan = Plan {
+        seed: 5,
+        members: 4,
+        faults: vec![
+            Fault::FeedLoss {
+                node: 1,
+                from: 0,
+                to: 220_000,
+                permille: 300,
+                salt: 1,
+            },
+            Fault::FeedLoss {
+                node: 2,
+                from: 0,
+                to: 220_000,
+                permille: 200,
+                salt: 2,
+            },
+        ],
+    };
+    let outcome = run_crowded(&plan, Bugs::none(), 20).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(!outcome.record.notices.iter().any(|(_, _, n)| matches!(
+        n,
+        Notice::Compute { .. } | Notice::Voided { .. } | Notice::Stuck(_)
+    )));
+    let largest = outcome
+        .record
+        .published
+        .iter()
+        .filter(|((_, lane, _), _)| *lane == LaneKind::Compare)
+        .flat_map(|(_, pubs)| pubs.iter())
+        .map(|p| p.body.window.end - p.body.window.first)
+        .max()
+        .unwrap();
+    assert!(
+        largest > <ToyEngine as Engine>::MAX_ITEMS as u64,
+        "{largest}"
+    );
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_flood_of_valid_summaries_in_a_run_that_keeps_forty_windows_does_not_keep_nodes_apart() {
+    // Derivation: the plan of seed 188 less its other faults: member 2 floods from 20 s to the
+    // end and drips summaries from 4.5 s to 105 s, so the nodes keep 40 windows (the drip plan's
+    // memory) and the bounds allow a summary for each of 3 * 40 + 2 windows, far more than the
+    // 16 a bucket holds. Without a limit on how far ahead of its own window a node keeps a
+    // summary of a peer, each node kept the 16 that reached it first, the nodes held different
+    // member sets of the same windows (check (i): 24 and 25 member-windows) and compared no two
+    // of them. A summary for a window more than `SUMMARY_AHEAD_WINDOWS` (4) ahead is not kept and
+    // not charged, and is asked for when the node comes to the window; all pass.
+    let plan = Plan::generate(188).without(&[0, 1, 2, 3]);
+    let text = plan.to_string();
+    assert!(text.contains("flood n2 from 19965 ms"));
+    assert!(text.contains("dripped summaries n2 from 4484 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_member_that_is_void_for_a_window_does_not_hold_a_naming_back_for_ever() {
+    // Derivation: seed 510 of the first 800 failed (b): member 0 lies the whole run (a report of
+    // another window in each summary, so every honest node voids it for every window, and a
+    // second summary kept back and dripped), and member 2 has a bit flip in its state at 40.8 s.
+    // Nodes 1 and 3 hold the same checkpoint of the same inputs against node 2's, which is two
+    // against one, but they waited for member 0 as one whose claim could still join: its claim
+    // (made for a set that has it in) is below theirs for ever, since its own node never voids
+    // itself. The naming of node 2 was held back for good and said as a disagreement. A member
+    // void for the window is not waited for, so node 2 is named within the bound. The plan is
+    // the seed's with the faults that did not matter dropped.
+    let plan = Plan::generate(510).without(&[0, 1, 3, 4, 5, 6, 8, 9, 10, 11]);
+    assert_eq!(plan.faults.len(), 4);
+    assert!(plan
+        .to_string()
+        .contains("memory bit flip n2 at 40809 ms in State"));
+    assert!(plan.to_string().contains("report of another window n0"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(named_by(&outcome, 1), vec![2]);
+    assert_eq!(named_by(&outcome, 3), vec![2]);
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_is_not_named_on_part_of_a_group_while_the_members_are_revising() {
+    // Derivation: of five members, 0 and 1 compute wrong the same way, 2 and 4 are right, and
+    // member 3 is right too but drips summaries, so the others learn that it is void for one
+    // window after another and revise, each at its own time. For a window it is not void for
+    // the list is five, and 2, 3 and 4 hold the claim: three of five is more than half, and
+    // every node names 0 and 1. For a window it is void for the list is four and the claim has
+    // two holders, which is half: nobody is named there, so no honest node is, at any time of
+    // any revision. (A rule that decided on half, or one that took a node not heard for gone,
+    // would name 2 or 4 for those windows.)
+    // (The plan is written out: the generator has changed since.)
+    let plan = Plan {
+        seed: 929,
+        members: 5,
+        faults: vec![
+            Fault::Clock {
+                node: 4,
+                skew_ms: 322,
+                drift_ppm: 292,
+            },
+            Fault::Compute { node: 1, from: 0 },
+            Fault::Compute { node: 0, from: 0 },
+            Fault::DripSummaries {
+                node: 3,
+                from: 978,
+                to: 112_881,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert_eq!(named_by(&outcome, node), vec![0, 1], "n{node}");
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_naming_that_was_right_when_made_is_not_failed_by_a_split_that_came_after() {
+    // Derivation: of five members, 0 computes wrong from 25.4 s, and 3 from 47.1 s; member 2
+    // drips summaries, so the others learn that it is void for window 358938003 late and revise
+    // it. At 56 s nodes 0, 1, 3 and 4 named member 0 with three claims (1, 3, 4) against one,
+    // which is right. Node 3 then replayed the window with its faulty engine and published the
+    // same wrong state as member 0, so in what was finally published the window is two claims
+    // with two nodes each. Check (b) judges a naming by the claims published up to the time of
+    // it (three of five held the claim), not by the final state, and every node ends having
+    // named 0 and 3 and nobody else.
+    // (The plan of the seed is written out: the generator has changed since.)
+    let plan = Plan {
+        seed: 5482,
+        members: 5,
+        faults: vec![
+            Fault::Compute {
+                node: 0,
+                from: 25_444,
+            },
+            Fault::Compute {
+                node: 3,
+                from: 47_070,
+            },
+            Fault::DripSummaries {
+                node: 2,
+                from: 10_614,
+                to: 112_589,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert_eq!(named_by(&outcome, node), vec![0, 3], "n{node}");
+    }
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn the_generator_makes_at_most_one_lying_member_and_never_one_that_is_otherwise_faulty() {
+    // Derivation: over the first 600 seeds no plan has two members that lie (an equivocator is
+    // one), none has a liar that also has a compute fault, a flip, a damaging disk or a death,
+    // each of the eight lies appears in some plan, and about a third of the plans have a liar
+    // (between 15% and 45%, a wide band for 600 draws of p = 0.25 and then 0.12 for a liar of
+    // the last two kinds).
+    let mut seen = [0usize; 8];
+    let mut with_liar = 0;
+    for seed in 0..600 {
+        let plan = Plan::generate(seed);
+        let liars = plan.liars();
+        let mut all = liars.clone();
+        all.extend(plan.equivocators());
+        all.sort_unstable();
+        all.dedup();
+        assert!(all.len() <= 1, "seed {seed}");
+        let bad: Vec<usize> = plan
+            .compute_nodes()
+            .into_iter()
+            .chain(plan.state_flip_nodes())
+            .chain(plan.disk_flip_nodes())
+            .chain(plan.dead_nodes().into_iter().map(|(n, _)| n))
+            .collect();
+        assert!(liars.iter().all(|l| !bad.contains(l)), "seed {seed}");
+        if !liars.is_empty() {
+            with_liar += 1;
+        }
+        for f in &plan.faults {
+            let at = match f {
+                Fault::TwoSummaries { .. } => 0,
+                Fault::ForgedRelay { .. } => 1,
+                Fault::WrongWindowReport { .. } => 2,
+                Fault::PartialReports { .. } => 3,
+                Fault::WithholdClaim { .. } => 4,
+                Fault::Flood { .. } => 5,
+                Fault::InflatedCover { .. } => 6,
+                Fault::DripSummaries { .. } => 7,
+                _ => continue,
+            };
+            seen[at] += 1;
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    assert!((90..=270).contains(&with_liar), "{with_liar} of 600");
+}
+
+// REQ: OA-NOD-031
+#[test]
+fn a_cover_is_runs_and_a_day_with_a_hundred_healed_outages_is_a_few_bytes() {
+    // Derivation: a day at 5 s a window is 17,280 windows. A member that is out for a stretch
+    // leaves a run of windows without it; once its summaries come the windows are filled back in
+    // (a revision), so the cover goes back to one run. A hundred outages healed leave one run
+    // (20 bytes: a count of 4 bytes and two masks of 8); a hundred that are all still open at the
+    // same time leave at most 201 runs (4,020 bytes, against the 138,240 bytes of 8 bytes a
+    // window). The worst case is a cell that differs from its neighbours in every window: one run
+    // a window, 20 bytes each, 345,600 bytes for the day (2.5 times the old fixed 8 bytes), which
+    // a member can only make by being in and out on every window. The size of the encoding is
+    // measured as the difference of the signed bytes of a claim with and without the cover.
+    let size = |cover: &Cover| {
+        let body = oa_record::CheckpointBody {
+            origin: "n0".into(),
+            size: 0,
+            root: [0; 32],
+            window: oa_record::Window {
+                number: 0,
+                first: 0,
+                end: 0,
+            },
+            inputs: [0; 32],
+            state: [0; 32],
+        };
+        claim_bytes(LaneKind::Compare, &body, cover).len()
+            - claim_bytes(LaneKind::Compare, &body, &Cover::default()).len()
+    };
+    let day = 17_280u64;
+    let mut cover = Cover::default();
+    for _ in 0..day {
+        cover.push(Cell::of(0b111));
+    }
+    assert_eq!(cover.len(), day);
+    assert_eq!(cover.runs().len(), 1);
+    assert_eq!(size(&cover), 20);
+    let mut rng = Rng::new(5);
+    let mut outages = Vec::new();
+    for _ in 0..100 {
+        let at = rng.below(day - 40);
+        let len = rng.range(1, 30);
+        outages.push((at, len));
+        for w in at..at + len {
+            cover.set(w, Cell::of(0b011));
+        }
+    }
+    assert!(cover.runs().len() <= 201, "{} runs", cover.runs().len());
+    assert!(size(&cover) <= 4_020);
+    assert_eq!(cover.len(), day);
+    for (at, len) in outages {
+        for w in at..at + len {
+            cover.set(w, Cell::of(0b111));
+        }
+    }
+    assert_eq!(cover.runs().len(), 1);
+    assert_eq!(size(&cover), 20);
+    let mut worst = Cover::default();
+    for w in 0..day {
+        worst.push(Cell::of(if w % 2 == 0 { 0b111 } else { 0b011 }));
+    }
+    assert_eq!(worst.runs().len() as u64, day);
+    assert_eq!(size(&worst) as u64, day * 20);
+}
+
+// REQ: OA-NOD-031
+#[test]
+fn the_relation_of_two_covers_by_runs_is_the_relation_window_by_window() {
+    // Derivation: for covers made of random cells (each member nothing, present or void) with
+    // runs of random length, the relation computed over runs equals the one computed for each
+    // window on its own: Under if no window of the first is above the second's and one of the
+    // second's is above the first's, and so on; and a cover made by raising cells (a revision)
+    // is never equal or below the one it came from, and its weight is larger.
+    let mut rng = Rng::new(11);
+    let cell = |rng: &mut Rng| {
+        let mut c = Cell::default();
+        for m in 0..3 {
+            match rng.below(3) {
+                1 => c.present |= 1 << m,
+                2 => c.void |= 1 << m,
+                _ => {}
+            }
+        }
+        c
+    };
+    let value = |c: Cell, m: usize| {
+        if c.void >> m & 1 == 1 {
+            2
+        } else {
+            c.present >> m & 1
+        }
+    };
+    for _ in 0..400 {
+        let len = rng.range(1, 40);
+        let (mut a, mut b) = (Cover::default(), Cover::default());
+        let (mut ca, mut cb) = (Vec::new(), Vec::new());
+        let mut w = 0;
+        while w < len {
+            let run = rng.range(1, 6).min(len - w);
+            let (x, y) = (
+                cell(&mut rng),
+                if rng.below(3) == 0 {
+                    cell(&mut rng)
+                } else {
+                    Cell::default()
+                },
+            );
+            let y = if rng.below(2) == 0 { x } else { y };
+            for _ in 0..run {
+                a.push(x);
+                b.push(y);
+                ca.push(x);
+                cb.push(y);
+            }
+            w += run;
+        }
+        let (mut over, mut under) = (false, false);
+        for (x, y) in ca.iter().zip(&cb) {
+            for m in 0..3 {
+                over |= value(*x, m) > value(*y, m);
+                under |= value(*x, m) < value(*y, m);
+            }
+        }
+        let want = match (under, over) {
+            (false, false) => Relation::Equal,
+            (true, false) => Relation::Under,
+            (false, true) => Relation::Over,
+            (true, true) => Relation::Cross,
+        };
+        assert_eq!(a.relation(&b), want, "{ca:?} against {cb:?}");
+        if want == Relation::Over {
+            assert!(a.weight() > b.weight(), "{ca:?} against {cb:?}");
+        }
+        assert_eq!(
+            b.relation(&a),
+            match want {
+                Relation::Under => Relation::Over,
+                Relation::Over => Relation::Under,
+                other => other,
+            }
+        );
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_checkpoint_of_the_same_members_and_other_inputs_does_not_hold_a_naming_back_for_ever() {
+    // Derivation: node 1 of five lists, in the summary it sends, a report that its own summary
+    // does not hold, and serves it to node 0 only (the others ask node 0). The honest nodes
+    // adopt the window with it; node 1's own checkpoint is built without it: the same members,
+    // other inputs, so it never joins the group of the honest nodes and is not behind it. Node 4
+    // has a compute fault from 22 s. Three honest nodes agree and one differs; a rule that
+    // counts every member whose claim might still join would wait for node 1 for ever and name
+    // nobody. With the timeout (30 ticks after the node's own checkpoint went out) node 1 stops
+    // counting and node 4 is named within the bound, by every honest node.
+    let plan = Plan {
+        seed: 264,
+        members: 5,
+        faults: vec![
+            Fault::Compute {
+                node: 4,
+                from: 21_966,
+            },
+            Fault::PartialReports {
+                node: 1,
+                from: 9_589,
+                to: WHOLE_RUN,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome
+        .stats
+        .named_after_ms
+        .iter()
+        .all(|t| *t <= NAME_BOUND_MS));
+    assert!(!outcome.stats.named_after_ms.is_empty());
+}
+
+/// A plan of four members of which member 3 gives no summary for 345 s (69 windows of 5 s, of
+/// which the nodes keep 64) and then gives them, and member 0 computes wrong from 360 s.
+fn hoard_plan(two: bool, split_ms: u64) -> Plan {
+    // Five members: node 3 lies, node 0 computes wrong, and nodes 1, 2 and 4 are the three of five
+    // that make a naming (with four, one wrong and one unheard are half of the list: nobody is named).
+    Plan {
+        seed: 9,
+        members: 5,
+        faults: vec![
+            Fault::Hoard {
+                node: 3,
+                from: 0,
+                to: 345_000,
+                two,
+                split_ms,
+            },
+            Fault::Compute {
+                node: 0,
+                from: 360_000,
+            },
+        ],
+    }
+}
+
+/// The windows the member sets of the three healthy nodes differ in at a time, by the latest
+/// checkpoint each had published of the newest window it had: its cover has a cell for every
+/// window before.
+fn windows_apart(outcome: &oa_node_check::sim::run::Outcome, t: u64) -> usize {
+    windows_apart_of(outcome, t, 70)
+}
+
+/// The same for the first `count` windows.
+fn windows_apart_of(outcome: &oa_node_check::sim::run::Outcome, t: u64, count: u64) -> usize {
+    let views: Vec<_> = (0..3)
+        .map(|n| {
+            outcome
+                .record
+                .published
+                .range((n, LaneKind::Compare, 0)..=(n, LaneKind::Compare, u64::MAX))
+                .flat_map(|((_, _, w), v)| {
+                    v.iter()
+                        .filter(|p| p.time <= t)
+                        .map(move |p| (*w, p.time, p.cover.clone()))
+                })
+                .max_by_key(|(w, time, _)| (*w, *time))
+                .map(|(_, _, cover)| cover)
+                .unwrap()
+        })
+        .collect();
+    (0..count)
+        .filter(|i| {
+            let cells: Vec<_> = views.iter().map(|c| c.get(*i)).collect();
+            cells.iter().any(|c| *c != cells[0])
+        })
+        .count()
+}
+
+/// How long after `from` the member sets of the three healthy nodes are the same for good, by
+/// the second, up to 100 s after.
+fn settled_after(outcome: &oa_node_check::sim::run::Outcome, from: u64) -> u64 {
+    settled_after_of(outcome, from, 70)
+}
+
+/// The same for the first `count` windows.
+fn settled_after_of(outcome: &oa_node_check::sim::run::Outcome, from: u64, count: u64) -> u64 {
+    let times: Vec<u64> = (from..=from + 100_000).step_by(1_000).collect();
+    let apart = times
+        .iter()
+        .rposition(|t| windows_apart_of(outcome, *t, count) != 0);
+    apart.map_or(0, |i| times[i] + 1_000 - from)
+}
+
+/// Whether any node said a member ran out of budget in the run.
+fn said_budget(outcome: &oa_node_check::sim::run::Outcome) -> bool {
+    outcome
+        .record
+        .notices
+        .iter()
+        .any(|(_, _, notice)| matches!(notice, Notice::Budget { .. }))
+}
+
+/// The windows of the first 70 that the latest checkpoint of healthy node `n` at time `t` has
+/// member 3 present in.
+fn windows_with_member_3(outcome: &oa_node_check::sim::run::Outcome, n: usize, t: u64) -> usize {
+    let cover = outcome
+        .record
+        .published
+        .range((n, LaneKind::Compare, 0)..=(n, LaneKind::Compare, u64::MAX))
+        .flat_map(|((_, _, w), v)| {
+            v.iter()
+                .filter(|p| p.time <= t)
+                .map(move |p| (*w, p.time, p.cover.clone()))
+        })
+        .max_by_key(|(w, time, _)| (*w, *time))
+        .map(|(_, _, cover)| cover)
+        .unwrap();
+    (0..70u64)
+        .filter(|i| cover.get(*i).is_some_and(|c| c.present & 8 != 0))
+        .count()
+}
+
+/// The time the first of healthy nodes 1 and 2 named member 0 for a compute fault.
+fn first_naming(outcome: &oa_node_check::sim::run::Outcome) -> u64 {
+    outcome
+        .record
+        .notices
+        .iter()
+        .filter(|(_, n, notice)| {
+            (*n == 1 || *n == 2) && matches!(notice, Notice::Compute { member: 0, .. })
+        })
+        .map(|(t, _, _)| *t)
+        .min()
+        .unwrap()
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_gives_a_whole_memory_of_summaries_at_once_costs_one_revision() {
+    // Derivation: member 3 gives no summary of any window from the start to 345 s (69 windows
+    // of 5 s are ready by then, and the nodes keep 64: a plan with a member that hoards has a
+    // memory of `KEEP_WINDOWS`, and a run of 510 s). The three honest nodes adopt each window
+    // without it after the 10 s wait. At 345 s it gives, to each peer at once, a valid first
+    // summary of each of the 64 windows the peer still holds, each peer in an order of its own
+    // (odd peers backwards, each from another window). Each is for a window of its own, and the
+    // bucket of a member holds a summary for each of the 64 windows a node keeps and the 5 it
+    // takes ahead (`summary_budget`), so every node keeps every one on arrival: they hold the
+    // same member set of every window from the first checkpoint after, and nothing is held back
+    // for the 240 ticks that a bucket of 16 took to give them back. The honest nodes revise
+    // the 64 windows once (at the toy's 2 windows a tick, 32 ticks of waiting to revise again,
+    // which a compute fault at node 0 from 360 s waits out), and name it within `flood_lag_ms` of
+    // the burst. With a bucket of 16, 40 of the 64 windows differ 5 s after it and the nodes name
+    // node 0 at 588 s.
+    let release = 345_000u64;
+    let outcome = run_plan(&hoard_plan(false, 0), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(!said_budget(&outcome), "a bucket ran out");
+    assert_eq!(windows_apart(&outcome, release - 1_000), 0);
+    for n in 0..3 {
+        assert!(
+            windows_with_member_3(&outcome, n, release + 60_000) >= 60,
+            "node {n}"
+        );
+    }
+    let bound = flood_lag_ms(64, 2);
+    let settled = settled_after(&outcome, release);
+    assert!(
+        settled <= bound,
+        "{settled} ms to hold one member set of every window"
+    );
+    let named = first_naming(&outcome);
+    assert!(named > 360_000, "named at {named}");
+    assert!(
+        named <= release + bound,
+        "named at {named}, {} after the burst",
+        named - release
+    );
+}
+
+/// The windows member 3 is void in, by the notices of healthy node `n`, as numbers from the first.
+fn windows_void_of_member_3(outcome: &oa_node_check::sim::run::Outcome, n: usize) -> Vec<u64> {
+    let first = ToyScenario { seed: 0, crowd: 0 }.first_window();
+    let mut windows: Vec<u64> = outcome
+        .record
+        .notices
+        .iter()
+        .filter(|(_, node, _)| *node == n)
+        .filter_map(|(_, _, notice)| match notice {
+            Notice::Voided { member: 3, window } => Some(window - first),
+            _ => None,
+        })
+        .collect();
+    windows.sort_unstable();
+    windows
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_gives_a_whole_memory_of_summaries_two_ways_is_void_for_them_and_costs_one_revision(
+) {
+    // Derivation: the same hoard, but in half the windows member 3 gives its odd-numbered peers
+    // one report more than the others (two summaries, A to some and B to others), for every
+    // window it hoarded, those older than the memory of the peers too. It is void for each of
+    // them, which the nodes find by what they pass on to one another in the session that
+    // member 3's own question opens at 341 s (and, were there none, by the search of
+    // OA-NOD-032), with a proof of two headers charged to the bucket for proofs. The mix of
+    // the plan's seed makes 30 of the first 70 windows such a window; the 28 hoarded (windows
+    // 0 to 68) are void at all three healthy nodes, the oldest of them (window 4) older than
+    // the 64 windows the nodes keep, and the 5 oldest windows are the same at all three.
+    // The healthy nodes hold the same member sets from the first checkpoint after the burst, and node 0 is
+    // named within `flood_lag_ms` of the burst (the same bound as with one
+    // summary).
+    let release = 345_000u64;
+    let outcome = run_plan(&hoard_plan(true, 0), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let seen: Vec<Vec<u64>> = (0..3)
+        .map(|n| windows_void_of_member_3(&outcome, n))
+        .collect();
+    assert_eq!(seen[0].len(), 28, "{seen:?}");
+    assert!(seen.iter().all(|v| *v == seen[0]), "{seen:?}");
+    assert!(seen[0].contains(&4), "the window older than memory");
+    let times: Vec<u64> = (release + 10_000..=release + 120_000)
+        .step_by(1_000)
+        .collect();
+    assert!(times.iter().all(|t| windows_apart(&outcome, *t) == 0));
+    let named = first_naming(&outcome);
+    assert!(
+        named > 360_000 && named <= release + flood_lag_ms(64, 2),
+        "named at {named}"
+    );
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_member_that_gives_a_whole_memory_of_summaries_in_two_halves_30_seconds_apart_costs_two_revisions(
+) {
+    // Derivation: the same hoard, the older 32 of its windows at 345 s and the newer 32 at 375 s.
+    // Each half is taken in full on arrival, so the nodes hold one member set of every window
+    // after each, and node 0, which computes wrong from 360 s, is named within `flood_lag_ms` of
+    // the second half, the last value of member 3.
+    let (first_half, second_half) = (345_000u64, 375_000u64);
+    let outcome = run_plan(&hoard_plan(false, 30_000), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for t in (first_half + 10_000..=second_half + 120_000).step_by(1_000) {
+        assert_eq!(windows_apart(&outcome, t), 0, "at {t} ms");
+    }
+    for n in 0..3 {
+        assert!(
+            windows_with_member_3(&outcome, n, second_half + 40_000) >= 60,
+            "node {n}"
+        );
+    }
+    let named = first_naming(&outcome);
+    assert!(
+        named > 360_000 && named <= second_half + flood_lag_ms(64, 2),
+        "named at {named}"
+    );
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_value_that_reaches_a_healthy_node_only_inside_a_proof_is_an_arrival() {
+    // Derivation: member 3 of four gives the odd peers (node 1) a summary of each window and the
+    // others (nodes 0 and 2) another, for the whole run: two values for each window. A node
+    // that holds one and is sent the other is void for the window, and tells whoever sends it
+    // the summary a node has not got by sending the proof instead of the summary: the proof of
+    // two headers is the only way the other value reaches that node. Each of the three healthy
+    // nodes is handed both values of each window, one directly or as a summary and the other
+    // directly, as a summary or in the proof, so the record has 2 values * 3 nodes = 6 arrivals
+    // for each of the first 30 windows. With the arrivals in proofs left out, windows have 4 or
+    // 5.
+    let plan = lying_plan(
+        4,
+        vec![Fault::TwoSummaries {
+            node: 3,
+            from: 0,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let first = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    }
+    .first_window();
+    for w in first..first + 30 {
+        let count = outcome
+            .record
+            .arrivals
+            .range((3, w, [0u8; 32], 0u32, 0usize)..=(3, w, [0xffu8; 32], u32::MAX, 2usize))
+            .filter(|((_, _, _, _, receiver), _)| *receiver < 3)
+            .count();
+        assert_eq!(count, 6, "window {}", w - first);
+    }
+}
+
+/// Four members of which member 3 gives two summaries of every window (odd peers, node 1, one
+/// report more than the others) for the whole run, and node 1 is cut off from nodes 0 and 2 from
+/// `from` to `to` ms, with the nodes keeping `keep` windows (None: the scenario's own, 6).
+fn cut_off_plan(keep: Option<u64>, from: u64, to: u64, run_ms: u64) -> Plan {
+    let mut faults = vec![
+        Fault::Loss {
+            scope: Scope::Pair(1, 0),
+            from,
+            to,
+            permille: 1_000,
+            salt: 1,
+        },
+        Fault::Loss {
+            scope: Scope::Pair(1, 2),
+            from,
+            to,
+            permille: 1_000,
+            salt: 2,
+        },
+        Fault::TwoSummaries {
+            node: 3,
+            from: 0,
+            to: WHOLE_RUN,
+        },
+    ];
+    if let Some(keep) = keep {
+        faults.push(Fault::Memory { keep, run_ms });
+    }
+    Plan {
+        seed: 21,
+        members: 4,
+        faults,
+    }
+}
+
+/// The healthy nodes' checks (n) and (i) failures of an outcome, as letters.
+fn failed_letters(outcome: &oa_node_check::sim::run::Outcome) -> Vec<char> {
+    let mut letters: Vec<char> = outcome.failures.iter().map(|f| f.check).collect();
+    letters.sort_unstable();
+    letters.dedup();
+    letters
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn two_summaries_held_on_the_two_sides_of_a_cut_off_longer_than_the_memory_are_found_after_it_heals(
+) {
+    // Derivation: member 3 gives node 1 a summary of each window with one report more than it
+    // gives nodes 0 and 2 (A to the even peers, B to the odd), for the whole run, and node 1 is
+    // cut off from nodes 0 and 2 for longer than the nodes keep: 60 s against 6 windows (30 s),
+    // and 380 s against 64 windows (320 s). Each side holds one of the two summaries of every
+    // window of the cut-off and never sees the other, with the same members in every window.
+    // When the cut-off heals the windows older than the memory are not asked for by anyone
+    // (the covers are equal) and the two sides' records differ for good: with the search that
+    // does not look older than memory (`Bug::NoOldSearch`) check (n) fails, naming the
+    // first window of the lie, and check (i) fails for the newest windows. With the search
+    // every healthy node ends with member 3 void in every window of the lie, and nothing fails,
+    // within `heal_bound` of the end of the cut-off (check (n) holds the records to the bound).
+    for (keep, from, to, run_ms) in [
+        (None, 20_000, 80_000, 250_000),
+        (Some(64), 20_000, 400_000, 700_000),
+    ] {
+        let plan = cut_off_plan(keep, from, to, run_ms);
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{keep:?}: {:?}",
+            outcome.failures
+        );
+        // No honest peer is said to hold a record that its summaries do not make.
+        assert!(
+            outcome
+                .record
+                .notices
+                .iter()
+                .all(|(_, _, n)| !matches!(n, Notice::Record { .. })),
+            "{keep:?}: a peer was blamed"
+        );
+        let seen: Vec<Vec<u64>> = (0..3)
+            .map(|n| windows_void_of_member_3(&outcome, n))
+            .collect();
+        assert!(seen.iter().all(|v| *v == seen[0]), "{keep:?}: {seen:?}");
+        assert!(seen[0].len() >= 30, "{keep:?}: {}", seen[0].len());
+        assert!(
+            seen[0].contains(&1),
+            "{keep:?}: the first window of the lie is void"
+        );
+        let broken = run_plan(&plan, Bugs::none().with(Bug::NoOldSearch)).unwrap();
+        let letters = failed_letters(&broken);
+        assert!(letters.contains(&'n'), "{keep:?}: {:?}", broken.failures);
+    }
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_hoard_of_two_summaries_for_three_hundred_windows_is_found_and_costs_one_revision() {
+    // Derivation: member 3 gives no summary of any window for 1,500 s (300 windows of 5 s, the
+    // nodes keep 64) and then gives each peer a valid first summary of each, node 1 (odd) one
+    // report more than nodes 0 and 2 in half the windows, and node 0 computes wrong from
+    // 1,515 s. A node refuses a summary of a window older than its memory except in the
+    // session in which it reads its log (the one member 3's own question opens), so the 236
+    // windows older than 64 are told to no one, and the windows within memory (the newest 64
+    // of the 300 that have come by then) are given and taken on arrival, by the bucket of 69.
+    // The nodes hold the same member set of every window within `flood_lag_ms` of the burst
+    // (one revision of 64 windows) and name node 0 within that; no
+    // bucket runs out. The void windows are the same at the three nodes, and there is one
+    // for each window of the 64 in memory that has two summaries.
+    let release = 1_500_000u64;
+    // Five members: with four, the liar and the node that computes wrong are half of the list and
+    // nobody is named.
+    let plan = Plan {
+        seed: 9,
+        members: 5,
+        faults: vec![
+            Fault::Hoard {
+                node: 3,
+                from: 0,
+                to: release,
+                two: true,
+                split_ms: 0,
+            },
+            Fault::Compute {
+                node: 0,
+                from: release + 15_000,
+            },
+            Fault::Memory {
+                keep: 64,
+                run_ms: 1_700_000,
+            },
+        ],
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(!said_budget(&outcome), "a bucket ran out");
+    let seen: Vec<Vec<u64>> = (0..3)
+        .map(|n| windows_void_of_member_3(&outcome, n))
+        .collect();
+    assert!(seen.iter().all(|v| *v == seen[0]), "{seen:?}");
+    assert!(
+        seen[0].len() >= 20 && seen[0].iter().all(|w| *w >= 236),
+        "{seen:?}"
+    );
+    let bound = flood_lag_ms(64, 2);
+    let settled = settled_after_of(&outcome, release, 300);
+    assert!(settled <= bound, "{settled} ms to hold one member set");
+    let named = first_naming(&outcome);
+    assert!(
+        named > release + 15_000 && named <= release + bound,
+        "named {} after the burst",
+        named - release
+    );
+}
+
+/// The nodes that said a peer's record was not what its summaries make.
+fn record_notices(outcome: &oa_node_check::sim::run::Outcome) -> Vec<(u64, usize)> {
+    outcome
+        .record
+        .notices
+        .iter()
+        .filter_map(|(t, node, notice)| match notice {
+            Notice::Record { .. } => Some((*t, *node)),
+            _ => None,
+        })
+        .collect()
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_node_that_restarts_while_cut_off_settles_the_windows_it_owes_and_the_search_blames_no_honest_peer(
+) {
+    // Derivation: seed 1172 of the sweep with 4 faults left: node 1 cut off from nodes 0 and 2
+    // from 35.0 s to 95.4 s, it crashes at 86.6 s for 8.4 s, and member 3 gives two summaries of
+    // each window from 13.2 s to 105.4 s. Node 1 restarts with snapshots of the windows its
+    // log held, so the revision after the search voids windows older than memory goes
+    // back to the first window it can and not "deep": the windows it owed a revision of were
+    // then never struck off, the node was not settled and began no search for the rest, and
+    // window 18 was never voided at node 1 (check (i) at the end of the run, 171 and 170
+    // member-windows). With the windows struck off by any revision the three healthy nodes
+    // hold the same members in every window. No peer is blamed (`Notice::Record`) in this run:
+    // a node that was cut off asked nobody while its claims were old, and an honest peer
+    // whose record moved while it was asked begins again before it blames.
+    let plan = Plan::generate(1172).without(&[0, 2, 3, 4, 5, 6, 7]);
+    let text = plan.to_string();
+    assert!(text.contains("crash n1 at 86586 ms"), "{text}");
+    assert!(
+        text.contains("two summaries n3 from 13172 ms to 105351 ms"),
+        "{text}"
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(
+        record_notices(&outcome).is_empty(),
+        "{:?}",
+        record_notices(&outcome)
+    );
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_question_asked_again_over_slow_links_is_answered_twice_and_the_second_answer_blames_nobody() {
+    // Derivation: seed 3898 of the 6,400 failed (m) at the first build of the search. Five members,
+    // one of them (n1) signing two summaries in half the windows (a flooder), and every link
+    // slower by 2.4 s from 40 s to 79 s, so longer than the 3 ticks after which a question is
+    // asked again. A node asked a peer for 7 windows, asked again, and got the answer to it twice;
+    // between the two it had gone on to the next question, 2 windows, so the second copy came for
+    // another shape and was held to be nonsense: the honest peer was blamed and not searched
+    // with for 80 ticks, nobody found the difference in windows still in memory until the deep
+    // read of 143 s, and the nodes held different records for 70 s. An answer that is not for the
+    // question is not taken. Nothing fails, nobody is blamed (no `Record` notice) and the first
+    // window found is void at every healthy node well before the first deep read.
+    let plan = Plan::generate(3898).without(&[0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
+    let text = plan.to_string();
+    assert!(text.contains("flood n1 from 4034 ms"), "{text}");
+    assert!(text.contains("delay all links 40444..79341 ms"), "{text}");
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(record_notices(&outcome).is_empty());
+    let first = ToyScenario { seed: 0, crowd: 0 }.first_window();
+    let void_of_6 = outcome
+        .record
+        .notices
+        .iter()
+        .filter(|(_, node, n)| {
+            *node != 1 && matches!(n, Notice::Voided { member: 1, window } if *window == first + 6)
+        })
+        .map(|(t, _, _)| *t)
+        .max();
+    assert!(void_of_6.is_some_and(|t| t < 100_000), "{void_of_6:?}");
+}
+
+fn named_at(outcome: &oa_node_check::sim::run::Outcome, node: usize, member: usize) -> Option<u64> {
+    outcome
+        .record
+        .notices
+        .iter()
+        .find(|(_, n, notice)| {
+            *n == node && matches!(notice, Notice::Compute { member: m, .. } if *m == member)
+        })
+        .map(|(t, _, _)| *t)
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_cut_off_from_one_wrong_member_names_both_when_three_of_five_hold_the_other_claim() {
+    // Derivation: five members, two that compute wrong the same way (n0 and n4) from the start
+    // and three that are right, one of which (n1, or n3) cannot hear n4 for 60 s; the others,
+    // which hear both, pass n4's claim on to it. The list is five and three right claims are
+    // more than half of it, so every node, the one cut off included, names n0 and n4 and nobody
+    // else, whatever it hears and when (the node cut off from n4 counts it in the list while it
+    // is not heard). A rule that needed more than three of five would name nobody (the bug-free
+    // run is the same plan with the rule held at four, which the mutation test of this change
+    // shows names none); one that left the unheard out of the list would still name both.
+    for plan in [plan_128(), plan_2150()] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{}: {:?}",
+            plan.seed,
+            outcome.failures
+        );
+        for node in 0..5 {
+            assert_eq!(
+                named_by(&outcome, node),
+                vec![0, 4],
+                "{} n{node}",
+                plan.seed
+            );
+        }
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_heard_after_a_cut_off_names_the_two_wrong_members_it_took_a_majority_against() {
+    // Derivation: five members, n4 and n0 compute wrong, n1 cut off from the other four from
+    // 22.8 s to 64.7 s. The other four name n0 and n4 as they go (three right against two wrong
+    // is a majority of five), and n1 names both as soon as it hears the claims after the heal,
+    // which is the same claim set; nobody is named that is right, and nobody is waited for.
+    let outcome = run_plan(&plan_1309(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert_eq!(named_by(&outcome, node), vec![0, 4], "n{node}");
+    }
+    let at = named_at(&outcome, 1, 0).unwrap();
+    assert!(at < 75_000, "{at}");
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn two_wrong_of_five_are_named_by_every_node_with_the_one_honest_node_cut_from_two_others() {
+    // Derivation: five members, n2 and n1 compute wrong the same way and n0, n3 and n4 are
+    // right; n0 cannot hear n3 or n4 for 69 s, which leaves it its own claim and the two wrong
+    // ones, with the others' claims passed on by n1 and n2 (not at all, for what they would
+    // pass on are their own). Of five the right claim has three holders (counting the two not
+    // heard, which the others hold) for every node but n0, which holds one against two and
+    // names nobody until the heal; every node ends with 1 and 2 named and no honest node named.
+    let outcome = run_plan(&plan_3195(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert_eq!(named_by(&outcome, node), vec![1, 2], "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_that_cannot_hear_either_wrong_member_for_a_stretch_still_names_both_of_five() {
+    // Derivation: five members, n0 and n1 compute wrong the same way; n2 cannot hear either
+    // of them for 63 s and is cut off from everyone from 74.5 s to 88.1 s. It has their claims of
+    // each window from n3 and n4, which pass them on, and it holds its own with theirs: three
+    // of five against two. When the partition heals the relays of the window it missed come one
+    // at a time, and a node that had waited for each member to be heard would name the first at
+    // once and find a split when the second came. The majority is of the list, five, whoever has
+    // been heard: n2 names both, the others do too, and nothing is ever undone.
+    let outcome = run_plan(&plan_4016(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert_eq!(named_by(&outcome, node), vec![0, 1], "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn two_wrong_of_four_are_named_by_nobody_and_the_difference_is_said() {
+    // Derivation: four members, two of which compute wrong the same way. The list is four and
+    // the right claim has two holders, which is half and not more than half; the wrong claim has
+    // two holders as well. Nobody may be named: if member A's claim were taken for the right
+    // one, the honest members would be the ones named. The difference is published as soon as
+    // it is seen (a split), at every node, in a plan where one of the honest nodes is cut from
+    // one wrong member for most of the run and one of the nodes is down for a stretch (10,502,
+    // 11,216: a rule that waited for the members not heard named an honest node).
+    for plan in [plan_10502(), plan_11216()] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{}: {:?}",
+            plan.seed,
+            outcome.failures
+        );
+        for node in 0..4 {
+            assert_eq!(
+                named_by(&outcome, node),
+                Vec::<usize>::new(),
+                "{} n{node}",
+                plan.seed
+            );
+        }
+        assert!(outcome
+            .record
+            .notices
+            .iter()
+            .any(|(_, _, n)| matches!(n, Notice::Split { .. })));
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_member_void_for_a_window_is_left_out_of_the_list_and_a_naming_of_half_is_not_made() {
+    // Derivation: five members, n4 and n0 compute wrong the same way, n2 and n3 are right, and
+    // n1 is right too but gives two summaries of each window for most of the run (and drips
+    // them), so every honest node holds the proof that it is void for those windows. The list
+    // for such a window is four (n1 is left out), the right claim has two holders and the wrong
+    // one two, half and not more: nobody is named there. For a window n1 is not void for (the
+    // last ones, after it stops at 121 s) the list is five and three right claims are
+    // a majority: n4 and n0 are named, by every node but n1, which names them for all. n1 does
+    // not void itself and counts itself, n2 and n3: it names for every window.
+    let outcome = run_plan(&plan_12284(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario { seed: 0, crowd: 0 }.first_window();
+    for (_, node, notice) in &outcome.record.notices {
+        if let Notice::Compute { window, .. } = notice {
+            assert!(
+                *node == 1 || *window >= first + 23,
+                "n{node} named in window {window}"
+            );
+        }
+    }
+    for node in [0, 2, 3, 4] {
+        assert_eq!(named_by(&outcome, node), vec![0, 4], "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_that_must_fetch_reports_it_lost_for_a_window_long_adopted_does_so() {
+    // Derivation: seed 5969. n4 is cut off from the other four for 62 s (27 s to 89 s) with a
+    // memory of 6 windows (30 s), n1 computes wrong from 45 s, and at 91 s a bit flips in a report
+    // n4 holds. n4 reads its log for the windows it missed and has what it needs; the flip makes
+    // 8 reports of window 2 fail their check. Going back over all windows (the revision is deep, from the first) waits for
+    // every window to have its reports, and only the windows that are stale were asked for them:
+    // window 2 is not stale, so nobody asked for its reports and the revision waited for the next
+    // read of the log, 80 s later, naming n1 at 204 s, 24 s after the bound. A window that keeps
+    // the revision from going back is asked for its reports, like one that is stale; n4 names n1
+    // at 93 s.
+    // (The plan is written out: the generator has changed since, and the salts of the link
+    // faults are not the seed's.)
+    let outcome = run_plan(&plan_5969(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let at = named_at(&outcome, 4, 1);
+    assert!(at.is_some_and(|t| t < 100_000), "{at:?}");
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_node_whose_set_is_repaired_only_after_the_windows_left_its_memory_is_not_asked_to_name_from_them(
+) {
+    // Derivation: seed 2996. n3 is cut off from n0, n2 and n4 from 19.6 s to 73.4 s (and from
+    // everyone from 33 s to 58.7 s), with n1, which gives it another summary of each window than
+    // the others (it floods), for company. n2 computes wrong from 49 s until it replays at 75 s;
+    // its claims of windows 6 to 11 reach n3 at 60 s through n1, but n3's own set is not the
+    // others' (n1's other summary), and only after 73.4 s can it reach a node that can show the
+    // two summaries. It does at 75.08 s (the search, 1.7 s after the heal), and by then window 6
+    // had left its memory two seconds before the heal. n2's claims are right again by 78 s.
+    // A node whose own claim of a window has other inputs than the member's does not name from
+    // it (the claim is not counted), so (b) does not ask it to. n3's final own claim of window 6
+    // still differs although the sets end equal (check (n)): the claim is never published again
+    // after the revision of 75 s, for the window had left its memory, so the old claim stays the
+    // last one it published of it. The search of n3 (OA-NOD-032) finds member 1 void in window
+    // 17 and after by 110 s.
+    // (The plan is written out: the generator has changed since.)
+    let plan = plan_2996();
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario { seed: 0, crowd: 0 }.first_window();
+    let found = outcome.record.notices.iter().any(|(t, n, notice)| {
+        *n == 3
+            && *t < 110_000
+            && matches!(notice, Notice::Voided { member: 1, window } if *window == first + 17)
+    });
+    assert!(found, "n3 found window 17 late or not at all");
+    // The claim of window 6 that n3 holds last was published at 78.1 s, before its revisions of
+    // 80.0 s and 87.1 s that went back over the window: a revision does not publish again a window
+    // older than memory, so the claim is one of other inputs than the others', though the sets
+    // end equal.
+    let at = |node: usize| {
+        outcome
+            .record
+            .published
+            .get(&(node, LaneKind::Compare, first + 6))
+            .and_then(|v| v.iter().max_by_key(|p| p.time))
+            .unwrap()
+    };
+    assert!(at(3).time < 80_000);
+    assert_ne!(at(3).body.inputs, at(0).body.inputs);
+    assert!(outcome.record.notices.iter().any(|(t, n, notice)| {
+        *n == 3
+            && *t > 80_000
+            && matches!(notice, Notice::Revised { from, to, .. } if *from <= first + 6 && first + 6 <= *to)
+    }));
+}
+
+/// Whether `node` said a difference (a split or a disagreement) of any comparison window.
+fn said_by(outcome: &oa_node_check::sim::run::Outcome, node: usize) -> bool {
+    outcome.record.notices.iter().any(|(_, n, notice)| {
+        *n == node && matches!(notice, Notice::Split { .. } | Notice::Disagree { .. })
+    })
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_flip_that_reached_one_node_is_named_by_it_and_said_by_the_others_that_could_not_decide() {
+    // Derivation: five members; n2 has a bit flip in its state at 42.9 s and is down at 53.9 s
+    // for 5.6 s; n0 gives two summaries of each window from 30.7 s (void for them at the others,
+    // so their list is four, and n0, which does not void itself, counts five); n1 is cut from
+    // n2, n3 and n4 from 35.7 s to 105.2 s. Node 0 holds the right claims of 1, 3 and 4 against
+    // n2's (four of five) and names n2. Nodes 3 and 4 hold two right claims of a list of four,
+    // which is half and not more than half (n1 is not heard): they say the claims disagree and
+    // name nobody. Node 1 hears none of the three, so it has no wrong claim to name. Nobody
+    // honest is named.
+    let outcome = run_plan(&plan_7940(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(named_by(&outcome, 0), vec![2]);
+    for node in [1, 3, 4] {
+        assert!(!named_by(&outcome, node).contains(&0), "n{node}");
+        assert!(!named_by(&outcome, node).contains(&1), "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_flip_with_the_node_that_floods_and_one_cut_off_names_nobody_honest() {
+    // Derivation: five members; n4 has a bit flip in its state at 59 s, n1 floods from 28.7 s
+    // (void for the windows it gives two summaries of), and n3 is cut from all the others from
+    // 37.6 s to 80.8 s. For a window n1 is void for the list is four, of which n0 and n2 hold the
+    // right claim and n3 is not heard: half, so nobody is named and n0, n2 and n4 say the
+    // claims disagree. Nobody is named at all, and nobody honest in any case.
+    let outcome = run_plan(&plan_8631(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..5 {
+        assert!(!named_by(&outcome, node).iter().any(|m| *m != 4), "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_wrong_claim_that_is_held_by_one_of_three_is_not_named_before_the_others_are_heard() {
+    // Derivation: three members; n2 has a bit flip in its state at 64.0 s, n0 is down from 65.2 s
+    // for 18.6 s, and n1 and n2 are cut from n0 from 74.3 s to 113.8 s. Window 358938011 was
+    // published by n1 and n2 at 65.2 s with n2's state wrong. n0's claim of it, the right one,
+    // was sent at 83.8 s, after its restart, and reached them at 114.8 s, when the window had left
+    // their memory. Node 1 holds one right claim of three, which is not more than half: it says
+    // the claims disagree and names nobody, as node 2 does. Check (b) counts, for a node, only
+    // the claims that reached it while the window was in its memory, so it demands no naming here.
+    let outcome = run_plan(&plan_11296(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..3 {
+        assert_eq!(named_by(&outcome, node), Vec::<usize>::new(), "n{node}");
+    }
+    assert!(said_by(&outcome, 1) && said_by(&outcome, 2));
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_flip_and_a_crash_of_the_same_node_with_a_third_cut_off_is_named_where_a_majority_holds() {
+    // Derivation: five members; n1 has a bit flip in its state at 47.0 s and is down from 59.6 s
+    // for 6.8 s; n0 gives two summaries of each window (void for them at the others); n3 is cut
+    // from n2, n4 and n1 for most of a minute and a half. For a window n0 is void for the list
+    // is four, of which n2 and n4 hold the right claim and n3 is not heard: half, so n2 and n4
+    // say the claims disagree and name nobody. Node 0, which does not void itself, holds the right
+    // claims of 2, 3 and 4 and names n1; node 3 hears none of them. Nobody honest is named.
+    let outcome = run_plan(&plan_12348(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(named_by(&outcome, 0), vec![1]);
+    for node in 1..5 {
+        assert!(!named_by(&outcome, node).iter().any(|m| *m != 1), "n{node}");
+    }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_cut_off_is_not_asked_to_name_from_claims_that_reach_it_after_the_window_left_its_memory()
+{
+    // Derivation: four members, n0 and n1 compute wrong the same way from the start, and n3 is
+    // cut from the other three from 18.1 s to 62.5 s. Window 358938002 is ready at 30 s and
+    // n3 publishes its own claim at 30.1 s; the claims of the others for it reach n3 at 64 s,
+    // when the window left its memory (6 windows of 5 s, 45 s) long before. n3 held one claim
+    // of the four at the time and counted none of the others, so it had nothing to say or name
+    // from, and check (b) asks neither of it: a claim that arrives after that does not count.
+    let mut faults = compute(&[1, 0]);
+    faults.extend(cut(3, &[0, 1, 2], 18_051, 62_466));
+    let outcome = run_plan(&written(2538, 4, faults), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_node_that_names_its_own_claim_before_it_is_sent_is_judged_by_what_the_others_held() {
+    // Derivation: a node that computes wrong, or has a flipped state, is the one that finds its
+    // own claim the odd one and names itself. Its claim is in memory when it names, and may never
+    // reach the record (the node stops before the sync ends, or a slow disk puts the sync after
+    // later claims, which by then are the right ones): check (b) cannot judge such a naming by the
+    // claim the record holds of the node, and judges it by the claims the others held. (1) Five
+    // members, n1 computes wrong and stops at 66.7 s, with the claim of window 358938011 in
+    // memory: it names itself, and 3 of the other 4 hold the other state. (2) Four members, n1
+    // has a flip in its state at 53.0 s and a slow disk from 98.7 s, and n3 is cut from all from
+    // 32.9 s to 105.5 s: n1 names itself at 106.3 s on the claims of n0, n2 and n3, which
+    // arrive before its own claim of the window is synced (at 109.2 s) and is right.
+    let mut one = compute(&[1]);
+    one.push(crash(1, 66_749, 8_878, 725, false));
+    one.push(Fault::Reorder {
+        scope: Scope::All,
+        from: 48_981,
+        to: 76_729,
+        permille: 155,
+        extra_ms: 672,
+        salt: 5,
+    });
+    let mut two = vec![
+        Fault::SlowDisk {
+            node: 1,
+            from: 98_689,
+            to: 118_154,
+            latency_ms: 1_220,
+        },
+        flip_state(1, 53_016),
+    ];
+    two.extend(cut(3, &[0, 1, 2], 32_947, 105_472));
+    for plan in [written(1008028, 5, one), written(1009173, 4, two)] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{}: {:?}",
+            plan.seed,
+            outcome.failures
+        );
+        assert!(named_by(&outcome, 1).contains(&1), "{}", plan.seed);
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_i_holds_the_windows_every_node_still_has_in_memory_and_not_those_one_node_dropped() {
+    // Derivation: five members, n0 dead from 19.3 s, n1 gives partial reports all the run, and
+    // n1, n2 and n4 are cut from n0 and n3 from 56.8 s to 80.4 s. At the end the nodes went back
+    // over the lane at 236 s (n2, which had adopted up to window 41) and at 240 s (n3 and n4,
+    // up to 42). A revision publishes a window only if the node still holds it: n2 published
+    // window 358938036 again, and n3 and n4, which had dropped it when they adopted one window
+    // more, did not, so their last claim of it was older (110 and 112 member-windows against
+    // 115). Check (i) held the windows from the oldest end less `keep`; it holds those every node
+    // still has, from the newest end less `keep`.
+    let plan = written(
+        1007848,
+        5,
+        vec![
+            Fault::Clock {
+                node: 2,
+                skew_ms: -882,
+                drift_ppm: -138,
+            },
+            Fault::Partition {
+                side: 0b10110,
+                from: 56_841,
+                to: 80_356,
+            },
+            Fault::Dead {
+                node: 0,
+                at: 19_315,
+            },
+            Fault::PartialReports {
+                node: 1,
+                from: 642,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_restarted_node_trusted_at_its_twelfth_match_is_not_failed_for_the_windows_it_adopted_after() {
+    // Derivation: three members; n2 stops at 20.1 s and restarts at 28.6 s, n0 stops at 75.1 s
+    // for 12.8 s and n1 has a flip in its state at 82.2 s. The node counts matches window by
+    // window in order and is trusted at the twelfth, at 89.1 s; the windows it adopted between
+    // that and the 89.1 s have no two peers that agree (n0 is down and n1 is wrong), and check
+    // (f) took the run at the end of the windows adopted, which is nothing, for the run that
+    // trusted it, which is twelve.
+    let plan = written(
+        2011297,
+        3,
+        vec![
+            crash(2, 20_120, 8_510, 17, false),
+            crash(0, 75_101, 12_816, 326, true),
+            flip_state(1, 82_229),
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_node_that_replays_the_whole_lane_has_the_next_revision_wait_for_all_of_it_and_check_m_allows_it(
+) {
+    // Derivation: four members; n0 floods summaries from 11.6 s to the end; a partition of n1
+    // and n3 from n0 and n2 (85.4 s to 120 s); slow disk at n0. After the heal n0's summaries
+    // for windows older than the 6 the nodes keep come late, and each healthy node goes back to
+    // the start of the lane (a deep revision of 26 windows, which is 13 ticks of waiting at 2 a
+    // tick) at 138.0 s (n2, n3) and 139.0 s (n1: a second after, since the value reached it a
+    // tick later), and the revision of the last window waits those 13 s: 151.1 s and 152.0 s.
+    // The bound of check (m) counted the wait of the 6 windows the nodes keep (3 s) and was 8 ms
+    // short for n1; it counts the wait of the largest revision a healthy node made in the bound.
+    let outcome = run_plan(&plan_12514(), Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let deep = outcome
+        .record
+        .notices
+        .iter()
+        .filter(|(_, n, notice)| {
+            *n != 0 && matches!(notice, Notice::Revised { replayed, .. } if *replayed >= 26)
+        })
+        .count();
+    assert!(deep >= 3, "{deep} deep revisions");
+}
+
+// REQ: OA-NOD-025
+#[test]
+fn a_plan_is_admissible_unless_more_than_half_of_the_list_can_compute_wrong() {
+    // Derivation: the one thing a plan may not do is have more than half of a list make the same
+    // wrong result, for those would be the majority (a rule that counts claims cannot tell them
+    // from the right ones). Of three members, two wrong are more than half and are left out, and
+    // one is fine; of four, two wrong are half and are allowed (nobody is named). A member that is
+    // dead or cut off stays on the list and counts, so it changes nothing. A member leaves the
+    // list when the authority takes it off (a crash or a flipped bit damaged its log) and is out
+    // of the count of a window it is void for (it lies): of four with two wrong, one of those
+    // leaves three with two wrong; of five, one leaves four, of which two are half and allowed,
+    // and two leave three. A node that computes wrong is not counted as off the list.
+    let plan = |members: usize, faults: Vec<Fault>| written(1, members, faults);
+    assert!(plan(3, compute(&[0])).admissible());
+    assert!(!plan(3, compute(&[0, 1])).admissible());
+    assert!(plan(4, compute(&[0, 1])).admissible());
+    assert!(plan(5, compute(&[0, 1])).admissible());
+    let with = |mut faults: Vec<Fault>, more: Vec<Fault>| {
+        faults.extend(more);
+        faults
+    };
+    let stop = vec![crash(0, 30_044, 7_976, 650, true)];
+    assert!(!plan(4, with(compute(&[1, 2]), stop.clone())).admissible());
+    // Silent members stay on the list: cut from every other member, or on the smaller side.
+    assert!(plan(
+        4,
+        with(compute(&[2, 3]), cut(0, &[1, 2, 3], 12_425, 81_418))
+    )
+    .admissible());
+    let side = Fault::Partition {
+        side: 0b0001,
+        from: 10_000,
+        to: 40_000,
+    };
+    assert!(plan(4, with(compute(&[2, 3]), vec![side])).admissible());
+    let stopped = crash(2, 30_044, 7_976, 650, true);
+    assert!(plan(5, with(compute(&[0, 1]), vec![stopped])).admissible());
+    let two_off = vec![stopped, crash(3, 50_000, 7_976, 650, true)];
+    assert!(!plan(5, with(compute(&[0, 1]), two_off)).admissible());
+    // A member that lies can be void for a window: with a crash beside it, two are off the list.
+    let flood = Fault::Flood {
+        node: 4,
+        from: 10_000,
+        to: WHOLE_RUN,
+    };
+    assert!(plan(5, with(compute(&[0, 1]), vec![flood])).admissible());
+    assert!(!plan(5, with(compute(&[0, 1]), vec![flood, stopped])).admissible());
+    // One wrong of four with one off is fine (1 of 3), and so is a crash of one that is wrong.
+    assert!(plan(4, with(compute(&[1]), stop)).admissible());
+    assert!(plan(
+        4,
+        with(compute(&[0, 1]), vec![crash(0, 30_044, 7_976, 650, true)])
+    )
+    .admissible());
+}
+
+// ---- plans of seeds that failed, written out ----
+
+// REQ: OA-NOD-025
+#[test]
+fn a_list_in_which_more_than_half_compute_wrong_names_an_honest_node_and_no_plan_makes_one() {
+    // Derivation: four members; n1 and n2 compute wrong (the same result). n0 is cut off from
+    // 13.9 s to 74.6 s and stops at 30.0 s for 8.0 s; the crash damages its log, and the authority
+    // takes it off the list from window 1 on. Three members are left, two of them hold one claim,
+    // and n3, which computed right, is named. That is the rule (more than half of the list), and
+    // it is wrong only because more than half of the list computes wrong: the plan is not
+    // admissible. The cut-off alone takes nobody off the list: without the crash the list stays
+    // at four, two against one is not more than half of it, and nobody is named.
+    let mut faults = compute(&[1, 2]);
+    faults.push(crash(0, 30_044, 7_976, 650, true));
+    faults.extend(cut(0, &[1, 2, 3], 13_883, 74_596));
+    let plan = written(4017112, 4, faults);
+    assert!(!plan.admissible());
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(
+        named_by(&outcome, 2).contains(&3),
+        "{:?}",
+        named_by(&outcome, 2)
+    );
+    assert!(outcome.failures.iter().any(|f| f.check == 'a'));
+
+    let mut faults = compute(&[1, 2]);
+    faults.extend(cut(0, &[1, 2, 3], 13_883, 74_596));
+    let plan = written(4017112, 4, faults);
+    assert!(plan.admissible());
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in 0..4 {
+        assert!(named_by(&outcome, node).is_empty(), "n{node} named");
+    }
+}
+
+/// Losses of every link of `node` to each of `others` (both directions) from `from` to `to`.
+fn cut(node: usize, others: &[usize], from: u64, to: u64) -> Vec<Fault> {
+    others
+        .iter()
+        .map(|o| Fault::Loss {
+            scope: Scope::Pair(node, *o),
+            from,
+            to,
+            permille: 1_000,
+            salt: 7 + *o as u64,
+        })
+        .collect()
+}
+
+fn compute(nodes: &[usize]) -> Vec<Fault> {
+    nodes
+        .iter()
+        .map(|n| Fault::Compute { node: *n, from: 0 })
+        .collect()
+}
+
+fn written(seed: u64, members: usize, faults: Vec<Fault>) -> Plan {
+    Plan {
+        seed,
+        members,
+        faults,
+    }
+}
+
+/// The members that `node` named for a compute fault in a comparison window.
+fn named_by(outcome: &oa_node_check::sim::run::Outcome, node: usize) -> Vec<usize> {
+    let mut named: Vec<usize> = outcome
+        .record
+        .notices
+        .iter()
+        .filter_map(|(_, n, notice)| match notice {
+            Notice::Compute {
+                member,
+                lane: LaneKind::Compare,
+                ..
+            } if *n == node => Some(*member),
+            _ => None,
+        })
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    named
+}
+
+fn plan_128() -> Plan {
+    let mut faults = compute(&[4, 0]);
+    faults.extend(cut(1, &[4], 38_417, 97_762));
+    written(128, 5, faults)
+}
+
+fn plan_2150() -> Plan {
+    let mut faults = compute(&[0, 4]);
+    faults.extend(cut(3, &[4], 16_044, 66_761));
+    written(2150, 5, faults)
+}
+
+fn plan_1309() -> Plan {
+    let mut faults = compute(&[4, 0]);
+    faults.extend(cut(1, &[0, 2, 3, 4], 22_793, 64_742));
+    written(1309, 5, faults)
+}
+
+/// Two wrong members of five, and one honest node cut from the two others for 60 s.
+fn plan_3195() -> Plan {
+    let mut faults = compute(&[2, 1]);
+    faults.extend(cut(0, &[3, 4], 12_425, 81_418));
+    written(3195, 5, faults)
+}
+
+fn plan_4016() -> Plan {
+    let mut faults = compute(&[1, 0]);
+    faults.extend(cut(2, &[0, 1], 32_512, 95_447));
+    faults.push(Fault::Partition {
+        side: 0b00100,
+        from: 74_464,
+        to: 88_137,
+    });
+    written(4016, 5, faults)
+}
+
+/// Two of four compute wrong, n3 cut from n1 for 69 s, and n1 down for 6 s.
+fn plan_10502() -> Plan {
+    let mut faults = vec![Fault::Crash {
+        node: 1,
+        at: 66_881,
+        down_ms: 6_012,
+        keep_permille: 622,
+        torn: false,
+        flip: Flip::None,
+        salt: 3,
+    }];
+    faults.extend(compute(&[2, 1]));
+    faults.extend(cut(3, &[1], 35_801, 104_777));
+    written(10502, 4, faults)
+}
+
+/// Two of four compute wrong, n3 cut from n0 for 46 s, and n0 down for 18 s.
+fn plan_11216() -> Plan {
+    let mut faults = vec![Fault::Crash {
+        node: 0,
+        at: 81_130,
+        down_ms: 17_867,
+        keep_permille: 551,
+        torn: false,
+        flip: Flip::None,
+        salt: 3,
+    }];
+    faults.extend(compute(&[0, 2]));
+    faults.extend(cut(3, &[0], 30_067, 76_481));
+    written(11216, 4, faults)
+}
+
+/// n4 and n0 compute wrong, n1 drips summaries and gives two of them, n3 cut from n0, n2 and n4.
+fn plan_12284() -> Plan {
+    let mut faults = compute(&[4, 0]);
+    faults.push(Fault::DripSummaries {
+        node: 1,
+        from: 8_830,
+        to: 118_303,
+    });
+    faults.extend(cut(3, &[0, 2, 4], 38_482, 111_197));
+    faults.push(Fault::TwoSummaries {
+        node: 1,
+        from: 19_844,
+        to: 121_197,
+    });
+    written(12284, 5, faults)
+}
+
+fn plan_2996() -> Plan {
+    let mut faults = vec![
+        Fault::Partition {
+            side: 0b01001,
+            from: 33_120,
+            to: 58_655,
+        },
+        Fault::MemoryFlip {
+            node: 2,
+            at: 49_212,
+            target: Target::State,
+            pick: 1,
+        },
+        Fault::Flood {
+            node: 1,
+            from: 10_624,
+            to: WHOLE_RUN,
+        },
+    ];
+    faults.extend(cut(3, &[0, 2, 4], 19_636, 73_374));
+    faults.extend(cut(3, &[0, 1, 2, 4], 28_799, 77_596));
+    written(2996, 5, faults)
+}
+
+fn plan_5969() -> Plan {
+    let mut faults = vec![
+        Fault::Compute {
+            node: 1,
+            from: 44_963,
+        },
+        Fault::MemoryFlip {
+            node: 4,
+            at: 91_221,
+            target: Target::Report,
+            pick: 1,
+        },
+        Fault::Loss {
+            scope: Scope::All,
+            from: 66_352,
+            to: 92_501,
+            permille: 260,
+            salt: 4,
+        },
+        Fault::Crash {
+            node: 0,
+            at: 34_404,
+            down_ms: 11_781,
+            keep_permille: 323,
+            torn: true,
+            flip: Flip::None,
+            salt: 5,
+        },
+        Fault::Flood {
+            node: 2,
+            from: 8_794,
+            to: 42_247,
+        },
+    ];
+    faults.extend(cut(4, &[0, 1, 2, 3], 27_274, 89_329));
+    written(5969, 5, faults)
+}
+
+fn crash(node: usize, at: u64, down_ms: u64, keep_permille: u16, torn: bool) -> Fault {
+    Fault::Crash {
+        node,
+        at,
+        down_ms,
+        keep_permille,
+        torn,
+        flip: Flip::None,
+        salt: 3,
+    }
+}
+
+fn flip_state(node: usize, at: u64) -> Fault {
+    Fault::MemoryFlip {
+        node,
+        at,
+        target: Target::State,
+        pick: 1,
+    }
+}
+
+/// A state flip, then a crash of the same node, with a third node cut off from two others.
+fn plan_7940() -> Plan {
+    let mut faults = vec![
+        flip_state(2, 42_862),
+        crash(2, 53_938, 5_563, 935, false),
+        Fault::TwoSummaries {
+            node: 0,
+            from: 30_652,
+            to: WHOLE_RUN,
+        },
+    ];
+    faults.extend(cut(1, &[2, 3, 4], 35_715, 105_211));
+    written(7940, 5, faults)
+}
+
+fn plan_8631() -> Plan {
+    let mut faults = vec![
+        flip_state(4, 58_972),
+        Fault::Flood {
+            node: 1,
+            from: 28_685,
+            to: WHOLE_RUN,
+        },
+    ];
+    faults.extend(cut(3, &[0, 1, 2, 4], 37_622, 80_770));
+    written(8631, 5, faults)
+}
+
+fn plan_11296() -> Plan {
+    written(
+        11296,
+        3,
+        vec![
+            Fault::Partition {
+                side: 0b110,
+                from: 74_313,
+                to: 113_793,
+            },
+            flip_state(2, 64_017),
+            crash(0, 65_159, 18_605, 654, true),
+        ],
+    )
+}
+
+fn plan_12348() -> Plan {
+    let mut faults = vec![
+        crash(1, 59_567, 6_783, 221, false),
+        flip_state(1, 46_952),
+        Fault::TwoSummaries {
+            node: 0,
+            from: 24_093,
+            to: 116_827,
+        },
+    ];
+    faults.extend(cut(3, &[2, 4], 32_409, 106_827));
+    faults.extend(cut(3, &[1], 31_214, 95_938));
+    written(12348, 5, faults)
+}
+
+fn plan_12514() -> Plan {
+    written(
+        12514,
+        4,
+        vec![
+            Fault::Partition {
+                side: 0b1010,
+                from: 85_383,
+                to: 120_000,
+            },
+            Fault::SlowDisk {
+                node: 0,
+                from: 70_864,
+                to: 104_659,
+                latency_ms: 943,
+            },
+            Fault::Flood {
+                node: 0,
+                from: 11_554,
+                to: WHOLE_RUN,
+            },
+        ],
+    )
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_m_leaves_out_a_window_whose_difference_waits_for_a_log_read_that_a_loss_made_empty() {
+    // Derivation: three members; n0 floods from 10.6 s and gives n1 and n2 different summaries of
+    // the windows it releases early; the link between n1 and n2 loses 479 of 1000 messages from
+    // 42.6 s to 69.0 s, so some of what each relays to the other is lost, and the log reads of n2
+    // and n1 at 65 s and 67 s find the rest incomplete. The next read of the same log waits 80
+    // ticks (OA-NOD-023), so the two summaries meet at 145 s and the nodes hold one set at 149 s,
+    // for a window ready at 130 s that check (m) held to 147 s. The nodes did what the design
+    // says (a read for nothing is not repeated at once); the check held the window to a bound
+    // that a read made inside the loss does not keep.
+    let plan = written(
+        2012906,
+        3,
+        vec![
+            Fault::Loss {
+                scope: Scope::Pair(1, 2),
+                from: 42_610,
+                to: 68_950,
+                permille: 479,
+                salt: 5,
+            },
+            Fault::FeedLoss {
+                node: 1,
+                from: 19_853,
+                to: 55_366,
+                permille: 417,
+                salt: 6,
+            },
+            Fault::Flood {
+                node: 0,
+                from: 10_576,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-022
+#[test]
+fn a_member_that_lists_reports_it_never_serves_does_not_hold_back_the_revision_of_older_windows() {
+    // Derivation: four members; n3 gives partial reports all the run (its summary of each window
+    // lists reports it does not serve), n2 is cut off from the rest from 83.9 s to 100.8 s and n0
+    // stops at 96.7 s for 17.7 s. The summaries of n2 for windows 15 and 16 reach n1, and those of
+    // n0 and n1 reach n2, at 101 s. Each of them held a window without the other, and with n3's
+    // summary of every later window late again and again, the node that waited `ABSENT_NS` for
+    // the oldest window found the one after it still waiting, and a revision that goes to the
+    // latest window never began: the two ended with one member-window apart in every window, for
+    // the 150 s that were left. The wait is counted from the oldest late window: n1 revises at 105 s,
+    // n2 at 111 s, and the sets are the same in the end.
+    let plan = written(
+        3013478,
+        4,
+        vec![
+            Fault::Crash {
+                node: 0,
+                at: 96_718,
+                down_ms: 17_738,
+                keep_permille: 980,
+                torn: true,
+                flip: Flip::Log,
+                salt: 7_663_911_757_981_464_519,
+            },
+            Fault::Partition {
+                side: 0b100,
+                from: 83_858,
+                to: 100_837,
+            },
+            Fault::PartialReports {
+                node: 3,
+                from: 3_708,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let revised = |node: usize| {
+        outcome
+            .record
+            .notices
+            .iter()
+            .filter(|(t, n, notice)| {
+                *n == node
+                    && *t < 125_000
+                    && matches!(
+                        notice,
+                        Notice::Revised {
+                            from: 358_938_015,
+                            ..
+                        }
+                    )
+            })
+            .count()
+    };
+    assert!(
+        revised(1) >= 1 && revised(2) >= 1,
+        "{} {}",
+        revised(1),
+        revised(2)
+    );
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_node_whose_log_read_in_a_cut_off_waits_for_the_next_is_not_held_to_the_end_of_the_run() {
+    // Derivation: (1) four members; n3 is cut off from 78.0 s to 115.8 s and lies about its cover
+    // (13.3 s to 87.8 s), and n1 stops at 80.0 s for 11.0 s with 127 of 1000 unsynced writes
+    // kept. n1 reads its log at 92.1 s, in the cut-off; the next read of the log
+    // waits (OA-NOD-023, 140 s here), so it comes at 232.1 s and
+    // its revision of 43 windows, at the 2 windows a tick of the toy, runs past the end of the
+    // run at 250 s. n0's reads are at 121.0 s and 201.0 s. The two end one member-window apart for
+    // every window, which check (i) did not wait for. (2) Three members; n0 and n1 are cut off
+    // from n2 from 72.5 s to 110.4 s and again from 106.3 s to 120.0 s, n0 alone from 20.7 s to
+    // 59.2 s, and n2 stops at 55.1 s for 15.9 s and restarts at 71.0 s with 615 of 1000 unsynced
+    // writes kept. Its read of the log at 73.1 s is in the cut-off; the next read is 140 s
+    // later (213.1 s) and the 43 windows it revises are replayed at 222 s, when too little of the
+    // run is left for 12 matches in a row: check (f) held it to be trusted by the end.
+    let one = written(
+        5005640,
+        4,
+        vec![
+            Fault::Crash {
+                node: 1,
+                at: 80_029,
+                down_ms: 11_032,
+                keep_permille: 127,
+                torn: true,
+                flip: Flip::None,
+                salt: 2_784_603_260_934_186_276,
+            },
+            Fault::Partition {
+                side: 8,
+                from: 77_987,
+                to: 115_753,
+            },
+            Fault::InflatedCover {
+                node: 3,
+                from: 13_299,
+                to: 87_832,
+            },
+        ],
+    );
+    let two = written(
+        5024246,
+        3,
+        vec![
+            Fault::Partition {
+                side: 3,
+                from: 106_255,
+                to: 120_000,
+            },
+            Fault::Partition {
+                side: 3,
+                from: 72_472,
+                to: 110_353,
+            },
+            Fault::Partition {
+                side: 1,
+                from: 20_730,
+                to: 59_189,
+            },
+            Fault::Crash {
+                node: 2,
+                at: 55_126,
+                down_ms: 15_916,
+                keep_permille: 615,
+                torn: false,
+                flip: Flip::None,
+                salt: 8_096_453_362_547_061_500,
+            },
+        ],
+    );
+    for plan in [one, two] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{}: {:?}",
+            plan.seed,
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-029
+#[test]
+fn a_node_whose_copy_of_a_report_a_flipped_bit_spoiled_takes_the_one_its_log_holds_when_it_reads_it(
+) {
+    // Derivation: three members; n2 has a bit flip in a report it holds (88.7 s), a window of
+    // its own that n0 (stopped at 60.2 s for 18.1 s, restarted at 78.3 s) holds the summary of and
+    // lacks the 5 reports of. n2 answered every request of n0 with the spoiled copies, which n0
+    // refuses (they do not hash to their leaves), for the rest of the run, and its read of the log at
+    // 126 s kept the copies in memory (`or_insert`) over the intact ones it had read. The two ended
+    // one member-window apart in every window, which is check (i). The read replaces a spoiled
+    // copy by the one of the log: n0 gets the reports at once and revises.
+    let plan = written(
+        5007765,
+        3,
+        vec![
+            Fault::Clock {
+                node: 2,
+                skew_ms: 1_037,
+                drift_ppm: -259,
+            },
+            Fault::Crash {
+                node: 1,
+                at: 70_220,
+                down_ms: 12_650,
+                keep_permille: 254,
+                torn: false,
+                flip: Flip::Marks,
+                salt: 365_308_562_481_381_709,
+            },
+            Fault::Loss {
+                scope: Scope::Node(0),
+                from: 79_993,
+                to: 118_729,
+                permille: 180,
+                salt: 13_589_207_143_365_054_379,
+            },
+            Fault::Crash {
+                node: 0,
+                at: 60_186,
+                down_ms: 18_113,
+                keep_permille: 994,
+                torn: true,
+                flip: Flip::None,
+                salt: 14_609_294_798_204_124_448,
+            },
+            Fault::MemoryFlip {
+                node: 2,
+                at: 88_734,
+                target: Target::Report,
+                pick: 8_772_857_623_402_840_065,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_proof_that_comes_late_for_a_window_already_gone_back_over_does_not_put_a_search_off() {
+    // Derivation: five members; n2 floods, with two summaries of some windows, and every message
+    // takes 2.4 s more from 87.5 s to 104.1 s. The proof against n2 for window 0, which the nodes
+    // went back over at 14 s, comes again at 102.9 s, when it has left their memory. They owed
+    // the window a second revision with nothing to change in it, and a node that owes one begins
+    // no search. n0 and n4 hold one summary of n2 for window 20 and n1 and n3 the other (the
+    // delay kept them from crossing in time), so the records stayed apart to the end of the run
+    // (checks (i) and (n)). A copy of a proof already applied asks for nothing: the search finds
+    // the two summaries and n2 is void for window 20 at every healthy node.
+    let plan = written(
+        7014349,
+        5,
+        vec![
+            Fault::Delay {
+                scope: Scope::All,
+                from: 87_469,
+                to: 104_121,
+                add_ms: 2_409,
+                jitter_ms: 95,
+                salt: 15_570_031_798_820_209_996,
+            },
+            Fault::Flood {
+                node: 2,
+                from: 7_193,
+                to: 61_671,
+            },
+            Fault::InflatedCover {
+                node: 2,
+                from: 20_692,
+                to: WHOLE_RUN,
+            },
+        ],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let window = 358_938_020;
+    for node in [0, 1, 3, 4] {
+        assert!(
+            outcome.record.notices.iter().any(|(_, n, notice)| {
+                *n == node && *notice == Notice::Voided { member: 2, window }
+            }),
+            "n{node}"
+        );
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_claims() {
+    // Derivation: four members; n1 gives n0 and n3 different checkpoints from 39.7 s to 57.4 s,
+    // n2 is off the list (its marks are damaged at 18.0 s), and the link of n0 and n3 loses
+    // everything from 34.6 s to 94.3 s. The nodes keep 6 windows (30 s), so the claims of the last
+    // window n1 lied about have left memory by 85 s, 9 s before the two can talk: nobody can expose
+    // it, and the run says so in `never_met`. With the link whole from 60 s the two meet with the
+    // claims of the later windows in memory (from 60 s to 85 s is more than the 10 s of
+    // `TALK_MS`) and n1 is exposed. A planted machine that does not pass claims on is still
+    // failed by the check in that second run.
+    let plan = |heals: u64| {
+        written(
+            7000302,
+            4,
+            vec![
+                Fault::Crash {
+                    node: 2,
+                    at: 18_049,
+                    down_ms: 18_784,
+                    keep_permille: 176,
+                    torn: false,
+                    flip: Flip::Marks,
+                    salt: 14_977_993_701_131_469_024,
+                },
+                Fault::Equivocate {
+                    node: 1,
+                    from: 39_744,
+                    to: 57_376,
+                },
+                Fault::Loss {
+                    scope: Scope::Pair(0, 3),
+                    from: 34_565,
+                    to: heals,
+                    permille: 1_000,
+                    salt: 13_601_581_078_413_612_317,
+                },
+            ],
+        )
+    };
+    let apart = run_plan(&plan(94_291), Bugs::none()).unwrap();
+    assert!(apart.failures.is_empty(), "{:?}", apart.failures);
+    assert_eq!((apart.stats.exposed, apart.stats.never_met), (0, 1));
+    let met = run_plan(&plan(60_000), Bugs::none()).unwrap();
+    assert!(met.failures.is_empty(), "{:?}", met.failures);
+    assert_eq!((met.stats.exposed, met.stats.never_met), (1, 0));
+    let silent = run_plan(&plan(60_000), Bugs::none().with(Bug::NoRelay)).unwrap();
+    assert!(
+        silent.failures.iter().any(|f| f.check == 'e'),
+        "{:?}",
+        silent.failures
+    );
+}

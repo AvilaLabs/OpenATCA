@@ -71,6 +71,11 @@ pub enum Agreement {
 /// has contradicted itself). A claim is agreed when [`AGREEING_PEERS`] origins hold it; when two
 /// different claims each reach that, the answer is [`Agreement::Split`], whatever the order of
 /// `set`. Each peer gives one checkpoint of one window.
+///
+/// Two peers are enough here because the answer is only which record a node is rebuilt from, and
+/// the snapshot is then checked against that claim and shadowed for [`SHADOW_MATCHES`] windows;
+/// it is not a charge against a member. Naming a member for a compute fault asks for more than
+/// half of the member list, [`majority_checkpoint`].
 pub fn agreed_checkpoint(set: &[CheckpointBody]) -> Agreement {
     let contradicts = |body: &CheckpointBody| {
         set.iter()
@@ -100,6 +105,71 @@ pub fn agreed_checkpoint(set: &[CheckpointBody]) -> Agreement {
         }
     }
     agreed.map_or(Agreement::None, Agreement::Agreed)
+}
+
+/// What the claims of one window, all of the same inputs, add up to when the answer is a
+/// majority of the member list and not the word of two peers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per window
+pub enum Majority {
+    /// One claim is held by more than half of the members; the index is the first place in the
+    /// set where that claim stands. Every member holding another claim is at fault.
+    Decided(usize),
+    /// Two different claims are each held by [`AGREEING_PEERS`] members or more, and neither has
+    /// more than half: nobody is named, and the nodes replay.
+    Split,
+    /// Two different claims are held and neither has more than half: nobody is named yet.
+    Disagree,
+    /// No two claims differ, and no claim has more than half of the members behind it yet.
+    Same,
+}
+
+/// Which claim of `set` more than half of `members` hold. The members are those the window has
+/// that no proof is held against, the ones not heard from counted among them whatever the time:
+/// a claim that comes later can only add holders, so a claim decided stays decided and a node
+/// named for it is never unnamed, and a member is named only when more than half of the members
+/// make the same other result. Origins are counted as in [`agreed_checkpoint`]: one origin listed
+/// twice is one member, and an origin that gives two different claims is counted for neither.
+///
+/// This differs from [`agreed_checkpoint`], which agrees a claim on two peers and is used to
+/// rebuild a node from a peer's snapshot, where two peers of the list that agree are the most a
+/// node can ask for and the claim is checked against the record it comes with; naming a member
+/// for a fault is a charge, and two of five that agree are not enough for one.
+pub fn majority_checkpoint(set: &[CheckpointBody], members: usize) -> Majority {
+    let contradicts = |body: &CheckpointBody| {
+        set.iter()
+            .any(|other| other.origin == body.origin && !same_claim(body, other))
+    };
+    let mut claims: Vec<(usize, usize)> = Vec::new();
+    let mut seen: Vec<&CheckpointBody> = Vec::new();
+    for (index, body) in set.iter().enumerate() {
+        if seen.iter().any(|s| same_claim(s, body)) {
+            continue;
+        }
+        seen.push(body);
+        let mut origins: Vec<&str> = Vec::new();
+        for other in set {
+            if same_claim(body, other)
+                && !contradicts(other)
+                && !origins.contains(&other.origin.as_str())
+            {
+                origins.push(other.origin.as_str());
+            }
+        }
+        claims.push((index, origins.len()));
+    }
+    if let Some((index, _)) = claims.iter().find(|(_, holders)| holders * 2 > members) {
+        return Majority::Decided(*index);
+    }
+    let held: Vec<&(usize, usize)> = claims.iter().filter(|(_, h)| *h > 0).collect();
+    if held.len() < 2 {
+        return Majority::Same;
+    }
+    if held.iter().filter(|(_, h)| *h >= AGREEING_PEERS).count() >= 2 {
+        Majority::Split
+    } else {
+        Majority::Disagree
+    }
 }
 
 /// What a snapshot says it is: the window and record position it was taken at and the hashes it

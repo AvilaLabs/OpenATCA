@@ -29,7 +29,45 @@ fn recording() -> PathBuf {
         .join(excerpt::RECORDING)
 }
 
-fn scratch() -> PathBuf {
+/// Removes the directories `<prefix><pid>...` of the temporary directory whose process no
+/// longer runs and that belong to this user: what a run that was stopped, or that never drops its
+/// static, left behind. A directory of a process that is alive, this one included, stays. Where
+/// there is no `/proc` (not Linux) nothing is removed.
+pub fn remove_dead_scratch(prefix: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(mine) = std::fs::metadata("/proc/self").map(|m| m.uid()) else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(prefix)) else {
+                continue;
+            };
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let Ok(pid) = digits.parse::<u32>() else {
+                continue;
+            };
+            let alive = Path::new("/proc").join(digits).exists();
+            let owned = entry.metadata().is_ok_and(|m| m.uid() == mine);
+            if !alive && owned && pid != std::process::id() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = prefix;
+}
+
+/// The directory of this run, made at the first call, which also removes those of runs that are
+/// over.
+pub fn scratch() -> PathBuf {
+    static FIRST: OnceLock<()> = OnceLock::new();
+    FIRST.get_or_init(|| remove_dead_scratch("oa-node-check-"));
     let dir = std::env::temp_dir().join(format!("oa-node-check-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir

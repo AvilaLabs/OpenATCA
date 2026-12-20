@@ -17,8 +17,8 @@ pub mod core;
 pub mod shell;
 
 pub use crate::core::compare::{
-    agreed_checkpoint, check_snapshot, compare, Agreement, Shadow, SnapshotClaim, SnapshotRefusal,
-    Verdict, AGREEING_PEERS, SHADOW_MATCHES,
+    agreed_checkpoint, check_snapshot, compare, majority_checkpoint, Agreement, Majority, Shadow,
+    SnapshotClaim, SnapshotRefusal, Verdict, AGREEING_PEERS, SHADOW_MATCHES,
 };
 pub use crate::core::merkle::{
     empty_root, leaf_hash, leaf_hash_parts, node_hash, verify_consistency, verify_inclusion, Hash,

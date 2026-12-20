@@ -8,10 +8,11 @@
 )]
 
 use oa_record::{
-    accept, agreed_checkpoint, base64_decode, base64_encode, check_snapshot, compare, picture_hash,
-    publish, window_number, AcceptError, Agreement, CheckpointBody, InputHasher, Note, NoteSigner,
-    Policy, Shadow, SignError, SignatureLine, SnapshotClaim, SnapshotRefusal, Unsigned, Verdict,
-    Window, MAX_SIGNATURES, SHADOW_MATCHES, WINDOW_NS,
+    accept, agreed_checkpoint, base64_decode, base64_encode, check_snapshot, compare,
+    majority_checkpoint, picture_hash, publish, window_number, AcceptError, Agreement,
+    CheckpointBody, InputHasher, Majority, Note, NoteSigner, Policy, Shadow, SignError,
+    SignatureLine, SnapshotClaim, SnapshotRefusal, Unsigned, Verdict, Window, MAX_SIGNATURES,
+    SHADOW_MATCHES, WINDOW_NS,
 };
 
 fn body(number: u64, size: u64, tag: u8) -> CheckpointBody {
@@ -264,6 +265,67 @@ fn a_checkpoint_is_agreed_only_when_two_peers_hold_the_same_one() {
             panic!("two of three agree");
         };
         assert_eq!(shuffled[at].state, a.state, "the agreed claim is a's");
+    }
+}
+
+/// A claim of `window` 3 made by the member `origin`, in the state `tag`.
+fn claim_of(origin: usize, tag: u8) -> CheckpointBody {
+    let mut b = body(3, 50, 7);
+    b.origin = format!("m{origin}");
+    b.state = [tag; 32];
+    b
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_claim_is_decided_only_by_more_than_half_of_the_list_and_never_undone_by_a_later_one() {
+    // Derivation: for a list of N members up to 7, every sequence of N members' claims in the
+    // order they arrive, each one right (R), wrong (W), wrong another way (V) or not heard (U):
+    // 4^N sequences, which is every assignment and every order of arrival (the order up to
+    // symmetry is among them). After each arrival the set of what has come (the unheard ones add
+    // nothing but stay in N) is judged. A claim is Decided only when a state has strictly more
+    // than N / 2 holders, counted here from the sequence and not by the function; the claim it
+    // names is then the right one whenever the wrong ones that agree are at most N / 2, so no
+    // honest member is named in that case; a claim decided at one arrival is the same claim at
+    // every later one (the claims only add holders); and when the whole list has been heard a
+    // claim with more than half of it is decided.
+    for n in 1..=7usize {
+        for code in 0..4usize.pow(n as u32) {
+            let kinds: Vec<usize> = (0..n).map(|i| (code >> (2 * i)) & 3).collect();
+            let count = |k: usize| kinds.iter().filter(|x| **x == k).count();
+            let wrong_most = count(1).max(count(2));
+            let mut set: Vec<CheckpointBody> = Vec::new();
+            let mut decided: Option<[u8; 32]> = None;
+            for (i, kind) in kinds.iter().enumerate() {
+                if *kind != 3 {
+                    set.push(claim_of(i, [1, 2, 3, 0][*kind]));
+                }
+                let heard = |tag: u8| set.iter().filter(|b| b.state == [tag; 32]).count();
+                let result = majority_checkpoint(&set, n);
+                let expected = [1u8, 2, 3].into_iter().find(|t| heard(*t) * 2 > n);
+                match result {
+                    Majority::Decided(at) => {
+                        let state = set[at].state;
+                        assert!(heard(state[0]) * 2 > n, "{kinds:?} at {i}");
+                        assert_eq!(Some(state[0]), expected, "{kinds:?} at {i}");
+                        if wrong_most * 2 <= n {
+                            assert_eq!(state, [1; 32], "an honest member is named: {kinds:?}");
+                        }
+                        if let Some(before) = decided {
+                            assert_eq!(before, state, "a naming undone: {kinds:?}");
+                        }
+                        decided = Some(state);
+                    }
+                    _ => {
+                        assert_eq!(expected, None, "{kinds:?} at {i}");
+                        assert_eq!(decided, None, "a naming undone: {kinds:?} at {i}");
+                    }
+                }
+            }
+            if count(0) * 2 > n {
+                assert_eq!(decided, Some([1; 32]), "{kinds:?}");
+            }
+        }
     }
 }
 

@@ -44,9 +44,12 @@ pub const LATE_NS: i64 = WINDOW_NS;
 /// Windows a lane holds reports for at once: the one filling, the one waiting out `LATE_NS`, and
 /// up to 62 more while peers are reconciled (5 minutes of lag at 5 s a window).
 pub const MAX_OPEN_WINDOWS: usize = 64;
-/// Reports one window holds: 262,144, a whole-US window of 5 s at 50,000 reports a second. A
-/// report past it is counted, not held.
-pub const MAX_EVENTS_PER_WINDOW: usize = 1 << 18;
+/// Reports one window holds: 32,768. The largest window of the committed ZAU excerpt holds 497
+/// reports (66 times less) and a whole-US window of 5 s averages 6,146 (5.3 times less, measured
+/// by `oa-lateness` on a CONUS hour). A report past the cap is counted, not held, and which
+/// ones those are depends on the order they arrived in, so two nodes may hold different 32,768
+/// of a larger window; the union of what they list is adopted by both (see `adopt`).
+pub const MAX_EVENTS_PER_WINDOW: usize = 1 << 15;
 /// Comparison checkpoints a lane keeps (the same bound as the live lane's).
 pub const MAX_LANE_CHECKPOINTS: usize = crate::node::MAX_CHECKPOINTS;
 

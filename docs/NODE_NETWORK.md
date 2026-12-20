@@ -200,8 +200,12 @@ The input hash determines how a disagreement between peer checkpoints is classif
   different machine catches those.
 
 Isolation follows the same rule as control: the people responsible decide, informed by the
-evidence, once at least two peers that agree with each other confirm the mismatch. States are
-never averaged; for a given set of inputs exactly one state is correct.
+evidence. A node reports a difference at once, and names a member for a compute fault only when
+more than half of the members the list has for that window hold the other claim; a member that has
+not been heard counts in the list however long it is silent, and no clock enters. With one of four
+members down and one wrong, the difference is reported and nobody is named until the member is back
+or the list drops it; three against two of five is decided. States are never averaged; for a given
+set of inputs exactly one state is correct.
 
 A node is rebuilt from a snapshot. It accepts the snapshot only if the
 snapshot's hash matches a peer-countersigned checkpoint at that input position, replays its signed
@@ -282,8 +286,16 @@ join, and no setting names one. (Design; the node of section 6b has no links and
   there is no smaller network to choose by mistake.
 - **One membership list, in parts.** Each aviation authority signs the part with its own
   facilities, and every node holds all the parts. A facility near a border finds its neighbours on
-  the other side as it finds those on its own. How a new authority's part is first accepted is
-  open (section 14).
+  the other side as it finds those on its own. Who is on the list, who admits another country and
+  when a place on it ends are for the authorities to decide between them, not for this project.
+  The software checks their signatures and applies what they signed; it never adds or removes a
+  member by itself. One arrangement it is meant to support: the FAA signs the first list, with the
+  facilities of the United States; an authority already on the list signs once for a neighbouring
+  country's; and that country then signs for its own facilities.
+- **The node is a download of its own.** It is built from this repository and the same engine
+  crates, so that its results can be compared, and runs beside whatever system the facility
+  controls traffic with, with no OpenATCA console installed. (Not built: the node of section 6b is
+  a check program that reads recordings.)
 - **One published format.** The messages are specified with test vectors, so a facility that runs
   another system can take part in comparing inputs (which reports each received) from the document
   alone. Such a member runs no engine, so it is never counted when a compute fault is named.
@@ -358,6 +370,11 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   their hash and the record's root match the agreed checkpoint, and replays to agreement; and a node
   started from a snapshot that matches the others' checkpoints, is trusted at the twelfth match, and
   is refused when the snapshot's hashes do not match.
+- **Naming.** `majority_checkpoint` decides the claim of a window that more than half of the list
+  holds, the members not heard counting in the list, and returns `Decided(index)`, `Split`,
+  `Disagree` or `Same`. It differs from `agreed_checkpoint`, which two peers suffice for: that one
+  chooses a record to rebuild from, and a naming is a charge. The tests run every assignment of
+  right, wrong, other wrong and not heard for up to seven members, in every order of arrival.
 - **Agreement.** `agreed_checkpoint` counts peers by origin (one origin listed twice is one peer, and an
   origin that gives two different claims for a window counts for neither) and returns `Agreed(index)`,
   `Split` or `None`. A claim is agreed when at least two origins hold it. When two different claims each
@@ -633,8 +650,6 @@ everything at every node.
 - Taking over airspace also needs radio frequencies, radar feeds routed to the new site, and
   controllers trained on that airspace. The node design removes the automation and adaptation
   part of that problem only.
-- How the first part of the membership list signed by a new authority is accepted by the members
-  that are already there, without one authority above the others (section 6a).
 - Whether checkpoints for non-public data may be published at all is a policy and export
   question; facility checkpoints stay within the operational network unless the authority says
   otherwise.

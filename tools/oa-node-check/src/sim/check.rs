@@ -1,0 +1,1778 @@
+//! What the simulator requires of a run (shell). The checker knows the plan; the nodes do not.
+//!
+//! - (a) No compute-fault alarm against a node the plan did not corrupt, no accusation of
+//!   equivocation against one that did not equivocate, no split or disagreement reported when
+//!   nothing was corrupted.
+//! - (b) A node corrupted in compute is named by every healthy node once the faults are over, the
+//!   time taken is recorded; an even split is reported as a split, and nobody is named for it.
+//! - (c) Peer data never enters the live lane: each node's published live checkpoints are those
+//!   of a run alone on the feed its log holds.
+//! - (d) A node never publishes two different checkpoints for one window and one set of members,
+//!   restarts included, and a revision of a checkpoint is a strict superset of the set it
+//!   replaces; and, in the live lane, never two for one record size that holds new records.
+//! - (e) A node that sends different checkpoints to different peers is exposed once two healthy
+//!   receivers have both received one.
+//! - (f) A restarted node is not trusted before `SHADOW_MATCHES` matches in a row, and, with
+//!   nothing corrupted, is trusted by the end.
+//! - (g) Every healthy node adopts every window the feed makes ready within a stated bound after
+//!   the faults stop.
+//! - (h) With a member dead for the whole run, and in each side of a partition with at least two
+//!   healthy members, comparison goes on within a stated lag, and a compute fault in that side is
+//!   named where the naming rule allows.
+//! - (i) After the faults stop, all healthy nodes hold the same member set and the same
+//!   checkpoint for every window.
+//! - (j) What a lying member can make a healthy node write or hold is bounded: its log stays
+//!   below a fixed ceiling, and what it holds in memory of one member stays within that member's
+//!   byte budget.
+//! - (k) However a member times its summaries, a node does not replay more windows in a minute
+//!   than the replay budget gives it, plus the one revision that began the stretch.
+//! - (l) However a member asks, a node does not read its log again within a stated time of a read
+//!   that brought it nothing, for the same member.
+//! - (m) While a member floods, the healthy nodes hold the same member set and checkpoint of each
+//!   window within a stated bound of its being ready, and a compute fault is named.
+
+use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
+use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
+use crate::machine::store::{frames, Reader};
+use crate::machine::{
+    summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS, DEEP_TICKS,
+    TAG_ADOPT, TAG_BATCH, TAG_REVISE, TICK_MS,
+};
+use oa_record::{
+    compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// How long after the faults stop (or after a window is ready, if later) a healthy node may take
+/// to adopt it, in virtual milliseconds.
+pub const ADOPT_BOUND_MS: u64 = 60_000;
+/// How long after the faults stop a corrupted node may go unnamed, and an equivocator unexposed.
+pub const NAME_BOUND_MS: u64 = 60_000;
+/// How long past the time a window is ready a node in a cut-off side, or with a member gone, may
+/// take to adopt it: the wait for the absent member and a margin, in virtual milliseconds.
+pub const CUT_OFF_LAG_MS: u64 = ABSENT_NS / 1_000_000 + 20_000;
+/// The most a healthy node's log holds at the end of a run, whatever one member does (bytes): about
+/// 2.3 times the largest log of seeds 0 to 6,399 (432,893 bytes, with a member that floods).
+pub const LOG_CEILING: usize = 1_000_000;
+/// How long a node may go without a second read of its log for the same member after a read that
+/// brought nothing: the read's own time (60 s) and the wait (80 s) the first fruitless one costs,
+/// less a tenth for the clocks' drift and skew.
+pub const REREAD_MS: u64 = 126_000;
+/// How long the healthy nodes may take to hold the same member set and the same comparison
+/// checkpoint of a window while a member floods, after the later of the window being ready and
+/// the last value of the liar for it or any window before to first reach one of them, in virtual
+/// ms, for a node that keeps `keep` windows and replays `replay` of them a tick. What the nodes
+/// do after the last value: they may wait `ABSENT_NS` (10 s) for the reports of a summary that
+/// the liar does not serve, before the window is adopted without it; a revision begun a moment
+/// before has them wait out its replay (`keep` windows at most, over `replay` a tick) before
+/// the next, or, when a value for a window older than the snapshots held made a node go back to
+/// the start of the lane, the replay of all of those windows (the wait of the largest revision
+/// a healthy node made in the bound is added by `check_m`); and three ticks (ask, answer, adopt
+/// and publish) and 1 s for the clocks' skew. The naming of a member is no part of it: the nodes
+/// hold one set without the claim of a node that gives none (the naming has its own bound,
+/// `FLOOD_NAME_LAG_MS`). For the toy that is 17 s with its memory of 6 windows and 34 s with the
+/// 40 of a plan that drips summaries. The longest measured over seeds 0 to 6,399 is 10,082 ms
+/// (seed 1669, a flood with two summaries, dripped summaries and a feed loss at the liar): the
+/// 10 s wait and a tick.
+pub fn flood_lag_ms(keep: u64, replay: u64) -> u64 {
+    ABSENT_NS / 1_000_000 + keep.div_ceil(replay.max(1)) * TICK_MS + 3 * TICK_MS + 1_000
+}
+/// How long after the checkpoint of a node that computes wrong reached them the healthy nodes
+/// may take to name it while a member floods, before the allowance `check_naming` adds: the
+/// 10 s wait for a summary, and 20 s for the pulls and a revision, the margin `CUT_OFF_LAG_MS`
+/// has, and the same again for the claims of the members that the naming needs to come (the
+/// longest measured over seeds 0 to 12,799 is 30.9 s).
+pub const FLOOD_NAME_LAG_MS: u64 = 60_000;
+/// The span in which a node's replay is counted, in virtual ms.
+pub const REPLAY_SPAN_MS: u64 = 60_000;
+/// Windows of the feed the checks expect every healthy node to have adopted: those ready well
+/// before the feed's last cutoff, whatever the clocks' skew.
+pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000)) - 4;
+
+/// A requirement the run did not meet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per failure
+pub struct Failure {
+    /// The check, `'a'` to `'n'`.
+    pub check: char,
+    pub text: String,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}) {}", self.check, self.text)
+    }
+}
+
+/// What the run measured.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per run
+pub struct Stats {
+    /// Virtual milliseconds from the first wrong checkpoint of a corrupted node to the first
+    /// healthy node naming it, one per corrupted node that was named.
+    pub named_after_ms: Vec<u64>,
+    pub splits: u64,
+    /// Namings check (b) demanded: one for each healthy node and corrupted node it was given a
+    /// wrong checkpoint by, of a window more than half of the members agree on.
+    pub demanded: u64,
+    /// Healthy node and corrupted node pairs that check (b) did not demand a naming of, though
+    /// the node was given the wrong checkpoint of the same inputs: it held the claim it differs
+    /// from by half of the list or less (a difference is said instead), the wrong checkpoint came
+    /// after the window left its memory, or the node's last claim of the window had other inputs.
+    /// Each pair is counted once, in the first of the three it falls in.
+    pub undecided: u64,
+    pub late: u64,
+    pub other_inputs: u64,
+    /// What checks (f), (i) and (m) would have failed and did not, because a healthy node waited
+    /// for its next read of the log after one that a disturbance left empty (`empty_read`): the
+    /// restarted nodes, the runs and the windows.
+    pub excused: [u64; 3],
+    /// Members that sent different checkpoints to two healthy nodes and that check (e) asked
+    /// nobody to expose: in no window could two that held the two claims talk while both had it
+    /// in memory.
+    pub never_met: u64,
+    pub exposed: u64,
+    pub restarts: u64,
+    pub damaged: u64,
+    /// The longest a healthy node took to adopt a window after it was ready, in virtual ms.
+    pub adopt_lag_ms: u64,
+    pub messages: u64,
+    /// Times a node went back and adopted windows again with summaries that came late.
+    pub revisions: u64,
+    pub deep_sessions: u64,
+    /// The longest a healthy node took to adopt a window in a cut-off side or with a member gone,
+    /// past the time it was ready, in virtual ms.
+    pub cut_off_lag_ms: u64,
+    /// The largest log a healthy node ended with, in bytes.
+    pub log_bytes: usize,
+    /// The most bytes a healthy node held of what one member made it keep.
+    pub held_bytes: usize,
+    /// The most windows a node replayed in one minute beyond its largest revision there.
+    pub replayed: u64,
+    /// The most times a healthy node read its log in a run.
+    pub log_reads: u64,
+    /// The longest the healthy nodes took, while a member flooded, to hold one member set of a
+    /// window after it was ready and the liar's last value for it had reached one of them, in
+    /// virtual ms.
+    pub flood_lag_ms: u64,
+    /// The same, counted from the window being ready.
+    pub flood_since_ready_ms: u64,
+    /// Times a node said a member ran out of its budget (`Notice::Budget`).
+    pub budget_notices: u64,
+}
+
+fn fail(out: &mut Vec<Failure>, check: char, text: String) {
+    if !out.iter().any(|f| f.check == check && f.text == text) {
+        out.push(Failure { check, text });
+    }
+}
+
+/// The nominal time (virtual ms) a window is ready at every node: its end, the late-arrival
+/// allowance, the feed's delay and the clocks' skew.
+pub fn nominal_ready_ms(first_window: u64, window: u64) -> u64 {
+    let span = WINDOW_NS as u64 / 1_000_000;
+    (window - first_window + 2) * span + 5_000
+}
+
+fn same_claim(a: &CheckpointBody, b: &CheckpointBody) -> bool {
+    CheckpointBody {
+        origin: String::new(),
+        ..a.clone()
+    } == CheckpointBody {
+        origin: String::new(),
+        ..b.clone()
+    }
+}
+
+/// The last checkpoint each node published for a lane and window: the one with the largest set.
+fn final_pubs<'a>(
+    record: &'a Record,
+    lane: LaneKind,
+    window: u64,
+    nodes: &[usize],
+) -> Vec<(usize, &'a Pub)> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            record
+                .published
+                .get(&(*n, lane, window))
+                .and_then(|v| v.iter().max_by_key(|p| (p.cover.weight(), p.time)))
+                .map(|p| (*n, p))
+        })
+        .collect()
+}
+
+/// The groups of checkpoints that hold the same inputs.
+fn same_inputs_groups(pubs: &[(usize, &Pub)]) -> Vec<Vec<(usize, CheckpointBody)>> {
+    let mut groups: Vec<Vec<(usize, CheckpointBody)>> = Vec::new();
+    for (n, p) in pubs {
+        let at = groups.iter().position(|g| {
+            g.first().is_some_and(|(_, f)| {
+                f.inputs == p.body.inputs
+                    && f.size == p.body.size
+                    && f.root == p.body.root
+                    && f.window == p.body.window
+            })
+        });
+        match at.and_then(|i| groups.get_mut(i)) {
+            Some(group) => group.push((*n, p.body.clone())),
+            None => groups.push(vec![(*n, p.body.clone())]),
+        }
+    }
+    groups
+}
+
+struct Facts {
+    members: usize,
+    dead: Vec<(usize, u64)>,
+    compute: Vec<usize>,
+    corrupt: Vec<usize>,
+    equivocators: Vec<usize>,
+    /// Nodes that may be accused of equivocation: those that equivocate on a checkpoint, those
+    /// that flood with different ones, and those that inflate a cover (two of its claims
+    /// that cannot both be true are the proof, when it revises its claim after it stops).
+    accusable: Vec<usize>,
+    /// Nodes that may be voided.
+    voidable: Vec<usize>,
+    liars: Vec<usize>,
+    damaged: Vec<usize>,
+    /// Nodes whose disk or memory the plan flips: after a restart they may give a second claim
+    /// of a window that contradicts the first, and a node then sets them aside.
+    flipped: Vec<usize>,
+    healthy: Vec<usize>,
+}
+
+fn facts(plan: &Plan, record: &Record) -> Facts {
+    let compute = plan.compute_nodes();
+    let mut corrupt = [
+        compute.clone(),
+        plan.state_flip_nodes(),
+        plan.equivocators(),
+    ]
+    .concat();
+    corrupt.sort_unstable();
+    corrupt.dedup();
+    let mut damaged: Vec<usize> = record
+        .notices
+        .iter()
+        .filter(|(_, _, n)| *n == Notice::Phase(Phase::Damaged))
+        .map(|(_, node, _)| *node)
+        .collect();
+    damaged.sort_unstable();
+    damaged.dedup();
+    let dead = plan.dead_nodes();
+    let liars = plan.liars();
+    let healthy = (0..plan.members)
+        .filter(|m| {
+            !corrupt.contains(m)
+                && !damaged.contains(m)
+                && !liars.contains(m)
+                && !dead.iter().any(|(d, _)| d == m)
+        })
+        .collect();
+    let mut accusable = plan.equivocators();
+    accusable.extend(plan.faults.iter().filter_map(|f| match f {
+        Fault::Flood { node, .. } | Fault::InflatedCover { node, .. } => Some(*node),
+        _ => None,
+    }));
+    Facts {
+        members: plan.members,
+        dead,
+        compute,
+        corrupt,
+        equivocators: plan.equivocators(),
+        accusable,
+        voidable: plan.summary_liars(),
+        liars,
+        damaged,
+        flipped: [plan.disk_flip_nodes(), plan.state_flip_nodes()].concat(),
+        healthy,
+    }
+}
+
+/// Checks a run against its plan.
+pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Failure>, Stats) {
+    let f = facts(plan, record);
+    let mut out = Vec::new();
+    let mut stats = Stats {
+        restarts: record.restarts.len() as u64,
+        damaged: f.damaged.len() as u64,
+        messages: record.messages,
+        revisions: record
+            .notices
+            .iter()
+            .filter(|(_, _, n)| matches!(n, Notice::Revised { .. }))
+            .count() as u64,
+        deep_sessions: record
+            .notices
+            .iter()
+            .filter(|(_, _, n)| matches!(n, Notice::Deep { .. }))
+            .count() as u64,
+        budget_notices: record
+            .notices
+            .iter()
+            .filter(|(_, _, n)| matches!(n, Notice::Budget { .. }))
+            .count() as u64,
+        ..Stats::default()
+    };
+    check_a(&f, record, &mut out);
+    let slow = plan
+        .faults
+        .iter()
+        .filter_map(|fault| match fault {
+            Fault::SlowDisk { latency_ms, .. } => Some(u64::from(*latency_ms)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    check_b(
+        (
+            scenario.first_window(),
+            plan.keep_windows(scenario.keep_windows()),
+            TICK_MS + slow,
+        ),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_c(scenario, plan, &f, record, &mut out);
+    check_d(record, &mut out);
+    check_e(
+        (
+            scenario.first_window(),
+            plan.keep_windows(scenario.keep_windows()),
+        ),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_f(plan, &f, record, &mut out, &mut stats);
+    check_g(scenario.first_window(), &f, record, &mut out, &mut stats);
+    check_h(
+        scenario.first_window(),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_j::<S::E>(
+        plan,
+        plan.keep_windows(scenario.keep_windows()),
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_k::<S::E>(&f, record, &mut out, &mut stats);
+    check_l(&f, record, &mut out, &mut stats);
+    check_m(
+        scenario.first_window(),
+        (
+            plan.keep_windows(scenario.keep_windows()),
+            <S::E as Engine>::REPLAY_WINDOWS_PER_TICK,
+        ),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_i(
+        scenario.first_window(),
+        plan.keep_windows(scenario.keep_windows()),
+        (plan, &f),
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_n(
+        scenario.first_window(),
+        <S::E as Engine>::REPLAY_WINDOWS_PER_TICK,
+        plan,
+        &f,
+        record,
+        &mut out,
+    );
+    (out, stats)
+}
+
+fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
+    for (time, node, notice) in &record.notices {
+        // What the machine of a liar concludes is not asked of it: the world bends what it says.
+        if f.liars.contains(node) {
+            continue;
+        }
+        match notice {
+            Notice::Compute { member, lane, window }
+                if !f.corrupt.contains(member) && !f.accusable.contains(member) =>
+            {
+                fail(
+                out,
+                'a',
+                format!("n{node} named n{member} for a compute fault in {} window {window} at {time} ms; the plan did not corrupt it", lane.name()),
+            )
+            }
+            Notice::Equivocation { member, .. } if !f.accusable.contains(member) => fail(
+                out,
+                'a',
+                format!("n{node} accused n{member} of equivocation at {time} ms; the plan made it send one checkpoint"),
+            ),
+            Notice::Voided { member, window } if !f.voidable.contains(member) => fail(
+                out,
+                'a',
+                format!("n{node} voided n{member} for window {window} at {time} ms; the plan made it send one summary of reports of the window"),
+            ),
+            Notice::Split { lane, window } | Notice::Disagree { lane, window }
+                if f.corrupt.is_empty() && f.liars.is_empty() =>
+            {
+                fail(
+                    out,
+                    'a',
+                    format!("n{node} reported a split or disagreement in {} window {window} at {time} ms; nothing was corrupted", lane.name()),
+                );
+            }
+            Notice::Budget { member } if !f.liars.contains(member) => fail(
+                out,
+                'a',
+                format!("n{node} said n{member} ran out of its byte budget at {time} ms; the plan made it send nothing beyond what an honest member sends"),
+            ),
+            Notice::Stuck(why) if f.healthy.contains(node) => fail(
+                out,
+                'a',
+                format!("healthy n{node} stopped: its comparison engine refused a set ({why}) at {time} ms"),
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// The members a majority is counted of at the least: the list less those the plan makes lie,
+/// whose claims a node may set aside (void, or proved to contradict: those that lie, and those
+/// whose disk or memory is flipped, which give a second claim after a restart), so a count here is never
+/// harder to meet than the node's own.
+fn list_least(f: &Facts) -> usize {
+    let mut out: Vec<usize> = [
+        f.liars.clone(),
+        f.accusable.clone(),
+        f.voidable.clone(),
+        f.equivocators.clone(),
+        f.flipped.clone(),
+        f.damaged.clone(),
+    ]
+    .concat();
+    out.sort_unstable();
+    out.dedup();
+    f.members.saturating_sub(out.len())
+}
+
+fn same_inputs_as(a: &CheckpointBody, b: &CheckpointBody) -> bool {
+    a.inputs == b.inputs && a.size == b.size && a.root == b.root && a.window == b.window
+}
+
+/// (b): a node is named only against a claim more than half of the list held among what the
+/// nodes had published when it was named; and a corrupted node that gave a healthy node a wrong
+/// checkpoint is named by that node within the bound when more than half of the list holds the
+/// claim it differs from, and is at least said to disagree (`Split` or `Disagree`) when not.
+fn check_b(
+    (first_window, keep, slack): (u64, u64, u64),
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    check_b_namings(slack, plan, f, record, out);
+    check_b_differences(first_window, keep, f, record, out, stats);
+}
+
+/// The namings of (b): each is made against a claim more than half of the list held.
+fn check_b_namings(slack: u64, plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>) {
+    let list = list_least(f);
+    for (time, node, notice) in &record.notices {
+        let Notice::Compute {
+            lane: LaneKind::Compare,
+            window,
+            member,
+        } = notice
+        else {
+            continue;
+        };
+        if !f.equivocators.is_empty() || f.liars.contains(node) {
+            continue;
+        }
+        // A member that sends different claims to different peers (it floods, or lies) is named
+        // for what it sent a node, which the record of what it published does not hold.
+        if f.accusable.contains(member) || f.voidable.contains(member) || f.liars.contains(member) {
+            continue;
+        }
+        // A node's own claim counts from the moment it has it, which a slow disk can put long
+        // before the record shows it (a claim of its own at any time counts), and the claims it
+        // holds of the others may be of any version they published by then.
+        let by = *time + slack;
+        // The claim of the member that was named, in any form it had (it may be sent only after
+        // a sync, a little after a node that holds it names it), and the nodes that held another
+        // state of the same inputs, in any version published by then: more than half of the list
+        // held one of them.
+        let mut references: Vec<(&CheckpointBody, Option<[u8; 32]>)> = record
+            .published
+            .get(&(*member, LaneKind::Compare, *window))
+            .into_iter()
+            .flatten()
+            .map(|t| (&t.body, Some(t.body.state)))
+            .collect();
+        if references.is_empty() || member == node {
+            // A node names its own claim before it is sent or synced (a slow disk, or a stop
+            // first), so what the record holds of it may be another, later claim: the claims the
+            // others held are all there is to judge by.
+            references.extend(
+                (0..f.members)
+                    .filter(|n| n != member)
+                    .filter_map(|n| record.published.get(&(n, LaneKind::Compare, *window)))
+                    .flatten()
+                    .map(|p| (&p.body, None)),
+            );
+        }
+        let right = references.iter().any(|(reference, state)| {
+            let mut by_state: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+            for n in (0..f.members).filter(|n| n != member) {
+                for p in record
+                    .published
+                    .get(&(n, LaneKind::Compare, *window))
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| (p.time <= by || n == *node) && same_inputs_as(&p.body, reference))
+                    .filter(|p| state.is_none_or(|s| p.body.state != s))
+                {
+                    let holders = by_state.entry(p.body.state).or_default();
+                    if !holders.contains(&n) {
+                        holders.push(n);
+                    }
+                }
+            }
+            // A node that stops just after it names has its own claim in memory only, which
+            // never reaches the record: it counts for the claim the others hold.
+            let lost = plan.faults.iter().any(|fault| {
+                matches!(*fault, Fault::Crash { node: n, at, .. }
+                    if n == *node && at >= *time && at <= by)
+            });
+            by_state
+                .values()
+                .any(|h| (h.len() + usize::from(lost && !h.contains(node))) * 2 > list)
+        });
+        if !right {
+            fail(
+                out,
+                'b',
+                format!("n{node} named n{member} in comparison window {window} at {time} ms, where no claim of the same inputs had more than half of the {list} members behind it: a naming is made on a majority only"),
+            );
+        }
+    }
+}
+
+/// The splits and the namings (b) demands: what is said or named of the claims that differ.
+fn check_b_differences(
+    first_window: u64,
+    keep: u64,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let list = list_least(f);
+    // Windows where two claims of the same inputs each have two nodes behind them and neither
+    // has more than half, in what the nodes finally published: a split, to be said.
+    let all: Vec<usize> = (0..f.members).collect();
+    let mut windows: Vec<u64> = record
+        .published
+        .keys()
+        .filter(|(_, lane, _)| *lane == LaneKind::Compare)
+        .map(|(_, _, w)| *w)
+        .collect();
+    windows.sort_unstable();
+    windows.dedup();
+    let splits: Vec<u64> = windows
+        .iter()
+        .copied()
+        .filter(|w| {
+            let pubs = final_pubs(record, LaneKind::Compare, *w, &all);
+            same_inputs_groups(&pubs).iter().any(|g| {
+                let bodies: Vec<CheckpointBody> = g.iter().map(|(_, b)| b.clone()).collect();
+                majority_checkpoint(&bodies, list) == Majority::Split
+            })
+        })
+        .collect();
+    if !splits.is_empty() && f.equivocators.is_empty() {
+        let reported = record.notices.iter().any(|(_, node, n)| {
+            matches!(
+                n,
+                Notice::Split {
+                    lane: LaneKind::Compare,
+                    ..
+                }
+            ) && f.healthy.contains(node)
+        });
+        stats.splits += 1;
+        if !reported {
+            fail(
+                out,
+                'b',
+                format!(
+                    "{} comparison windows were an even split and no healthy node reported a split",
+                    splits.len()
+                ),
+            );
+        }
+    }
+    // A corrupted node's wrong checkpoint that reached a healthy node whose own claim of the
+    // window holds the same inputs: if more than half of the list hold the claim it differs
+    // from, the node names it; if not, it says the claims disagree.
+    let said = |h: &usize, w: u64| {
+        record.notices.iter().any(|(_, node, n)| {
+            node == h
+                && matches!(n, Notice::Split { lane: LaneKind::Compare, window }
+                    | Notice::Disagree { lane: LaneKind::Compare, window } if *window == w)
+        })
+    };
+    let named_by = |h: &usize, m: usize| {
+        record.notices.iter().any(|(_, node, n)| {
+            node == h && matches!(n, Notice::Compute { member, lane: LaneKind::Compare, .. } if *member == m)
+        })
+    };
+    let mut demanded: BTreeMap<(usize, usize), (u64, u64)> = BTreeMap::new();
+    let mut undecided: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut late: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut other: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for w in windows {
+        let healthy = final_pubs(record, LaneKind::Compare, w, &f.healthy);
+        for m in f
+            .corrupt
+            .iter()
+            .filter(|m| !f.equivocators.contains(m) || f.compute.contains(m))
+        {
+            let Some(p) = record
+                .published
+                .get(&(*m, LaneKind::Compare, w))
+                .and_then(|v| v.iter().max_by_key(|p| (p.cover.weight(), p.time)))
+            else {
+                continue;
+            };
+            // A claim counts for a node only if it came while the window was in its memory.
+            let kept_until = (w - first_window + 1 + keep) * (WINDOW_NS as u64 / 1_000_000);
+            for (h, own) in &healthy {
+                let arrivals: Vec<u64> = record
+                    .received
+                    .get(&(*m, LaneKind::Compare, w))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(to, b, c, _)| to == h && *b == p.body && *c == p.cover)
+                    .map(|(_, _, _, at)| *at)
+                    .collect();
+                if arrivals.is_empty() || own.body.state == p.body.state {
+                    continue;
+                }
+                if !same_inputs_as(&own.body, &p.body) {
+                    other.insert((*h, *m));
+                    continue;
+                }
+                if arrivals.iter().all(|at| *at > kept_until) {
+                    late.insert((*h, *m));
+                    continue;
+                }
+                // The claims it holds of that window: its own, and those of the healthy nodes
+                // that reached it while the window was in its memory (a claim that comes after
+                // that, or never reaches it, is not one it can count).
+                let mine = 1 + healthy
+                    .iter()
+                    .filter(|(n, _)| {
+                        n != h
+                            && record
+                                .received
+                                .get(&(*n, LaneKind::Compare, w))
+                                .is_some_and(|got| {
+                                    got.iter().any(|(to, b, _, at)| {
+                                        to == h && same_claim(b, &own.body) && *at <= kept_until
+                                    })
+                                })
+                    })
+                    .count();
+                if mine * 2 > f.members {
+                    demanded
+                        .entry((*h, *m))
+                        .and_modify(|e| e.0 = e.0.min(p.time))
+                        .or_insert((p.time, w));
+                } else {
+                    undecided.insert((*h, *m));
+                    if f.equivocators.is_empty() && !said(h, w) && !named_by(h, *m) {
+                        fail(
+                            out,
+                            'b',
+                            format!("n{h} was given a wrong checkpoint of window {w} by n{m} and held by {mine} of {} members the claim it differs from, and said nothing of a disagreement", f.members),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let apart = |set: &BTreeSet<(usize, usize)>, before: &[&BTreeSet<(usize, usize)>]| {
+        set.iter()
+            .filter(|pair| {
+                !demanded.contains_key(*pair) && !before.iter().any(|b| b.contains(*pair))
+            })
+            .count() as u64
+    };
+    stats.undecided += apart(&undecided, &[]);
+    stats.late += apart(&late, &[&undecided]);
+    stats.other_inputs += apart(&other, &[&undecided, &late]);
+    for ((h, m), (first_time, first_window)) in demanded {
+        stats.demanded += 1;
+        let named = record.notices.iter().find(|(_, node, n)| {
+            *node == h && matches!(n, Notice::Compute { member, lane: LaneKind::Compare, .. } if *member == m)
+        });
+        let deadline = first_time.max(STOP_MS) + NAME_BOUND_MS;
+        match named {
+            None => fail(out, 'b', format!("n{h} never named n{m}, which gave it a wrong comparison state (first at window {first_window}, {first_time} ms) that more than half of the members held against")),
+            Some((t, _, _)) if *t > deadline => fail(out, 'b', format!("n{h} named n{m} at {t} ms, after the bound of {deadline} ms")),
+            Some((t, _, _)) => stats.named_after_ms.push(t.saturating_sub(first_time)),
+        }
+    }
+}
+
+fn check_c<S: Scenario>(
+    scenario: &S,
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+) {
+    let mut skip = plan.compute_nodes();
+    skip.extend(plan.state_flip_nodes());
+    skip.extend(&f.damaged);
+    for node in 0..f.members {
+        if skip.contains(&node) {
+            continue;
+        }
+        let Some((log, _)) = record.disks.get(node) else {
+            continue;
+        };
+        let Ok(mut engine) = scenario.engine(node) else {
+            continue;
+        };
+        let mut alone: BTreeMap<u64, CheckpointBody> = BTreeMap::new();
+        for payload in frames(log).0 {
+            if payload.first() != Some(&TAG_BATCH) {
+                continue;
+            }
+            let Some(input) = S::E::decode_input(payload.get(1..).unwrap_or(&[])) else {
+                continue;
+            };
+            if let Ok(Some(body)) = engine.consume(&input) {
+                alone.insert(body.window.number, body);
+            }
+        }
+        for ((n, lane, w), pubs) in &record.published {
+            if *n != node || *lane != LaneKind::Live {
+                continue;
+            }
+            for p in pubs {
+                if alone.get(w) != Some(&p.body) {
+                    fail(
+                        out,
+                        'c',
+                        format!("n{node}'s live checkpoint for window {w} (sent at {} ms) is not the one a run alone on its own feed makes", p.time),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_d(record: &Record, out: &mut Vec<Failure>) {
+    let mut by_size: BTreeMap<(usize, u64), &CheckpointBody> = BTreeMap::new();
+    for ((node, lane, window), pubs) in &record.published {
+        // Any two checkpoints of one window are one of: the same, or one a revision of the other
+        // (its set strictly larger in every window it differs in, and not smaller in any).
+        for (i, a) in pubs.iter().enumerate() {
+            for b in pubs.iter().skip(i + 1) {
+                match a.cover.relation(&b.cover) {
+                    Relation::Equal if a.body != b.body => fail(
+                        out,
+                        'd',
+                        format!("n{node} published two different {} checkpoints for window {window} and one set of members (sizes {} and {})", lane.name(), a.body.size, b.body.size),
+                    ),
+                    Relation::Cross => fail(
+                        out,
+                        'd',
+                        format!("n{node} published a {} checkpoint for window {window} whose set is not a superset of the one it replaces (sets of {} and {} member-windows)", lane.name(), a.cover.weight(), b.cover.weight()),
+                    ),
+                    Relation::Over if a.time < b.time => fail(
+                        out,
+                        'd',
+                        format!("n{node} published a {} checkpoint for window {window} at {} ms with a smaller set than the one it sent at {} ms", lane.name(), b.time, a.time),
+                    ),
+                    Relation::Under if b.time < a.time => fail(
+                        out,
+                        'd',
+                        format!("n{node} published a {} checkpoint for window {window} at {} ms with a smaller set than the one it sent at {} ms", lane.name(), a.time, b.time),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        if *lane != LaneKind::Live {
+            continue;
+        }
+        for p in pubs {
+            if p.body.window.end == p.body.window.first {
+                continue;
+            }
+            if let Some(prev) = by_size.insert((*node, p.body.size), &p.body) {
+                if *prev != p.body {
+                    fail(
+                        out,
+                        'd',
+                        format!("n{node} published two different {} checkpoints for record size {} (windows {} and {})", lane.name(), p.body.size, prev.window.number, window),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// How long two nodes must be able to talk for a claim one holds to reach the other: a claim is
+/// passed on each tick, a batch at a time, and asked for again when it is not answered.
+const TALK_MS: u64 = 10_000;
+
+/// Whether a plan lets `a` and `b` reach each other all through `from..to`: both up, on one side
+/// of every partition, and with less than half of the messages between them lost.
+fn can_talk(plan: &Plan, a: usize, b: usize, from: u64, to: u64) -> bool {
+    !plan.faults.iter().any(|fault| {
+        let (start, end) = match *fault {
+            Fault::Partition {
+                side,
+                from: x,
+                to: y,
+            } if (side >> a & 1) != (side >> b & 1) => (x, y),
+            Fault::Loss {
+                scope,
+                from: x,
+                to: y,
+                permille,
+                ..
+            } if scope.touches(a, b) && permille >= 500 => (x, y),
+            Fault::Crash {
+                node, at, down_ms, ..
+            } if node == a || node == b => (at, at + down_ms),
+            Fault::Dead { node, at } if node == a || node == b => (at, u64::MAX),
+            _ => return false,
+        };
+        start < to && end > from
+    })
+}
+
+/// (e): a node that gave two healthy nodes different checkpoints of one window with the same
+/// cover is exposed by one of them, if the two could talk for `TALK_MS` after both had theirs
+/// and while the window was in the memory of both (`keep` windows). Two that were cut off from
+/// each other for longer hold the two claims in their logs and not in memory, and nothing
+/// compares them (OA-NOD-025, L11).
+fn check_e(
+    (first, keep): (u64, u64),
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    for x in &f.equivocators {
+        let (mut given, mut met) = (false, false);
+        for ((_, _, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x) {
+            // A liar may claim a window that is none of the run's.
+            let Some(index) = window.checked_sub(first) else {
+                continue;
+            };
+            let kept_until = index
+                .saturating_add(1 + keep)
+                .saturating_mul(WINDOW_NS as u64 / 1_000_000)
+                .min(END_MS);
+            let healthy: Vec<&Received> = got
+                .iter()
+                .filter(|(to, _, _, _)| f.healthy.contains(to))
+                .collect();
+            for (i, (t1, b1, c1, at1)) in healthy.iter().enumerate() {
+                for (t2, b2, c2, at2) in healthy.iter().skip(i + 1) {
+                    if t1 == t2 || b1 == b2 || c1 != c2 {
+                        continue;
+                    }
+                    given = true;
+                    let both = *at1.max(at2);
+                    met |= (both..kept_until.saturating_sub(TALK_MS))
+                        .step_by(1_000)
+                        .any(|t| can_talk(plan, *t1, *t2, t, t + TALK_MS));
+                }
+            }
+        }
+        if !given {
+            continue;
+        }
+        let exposed = record.notices.iter().any(|(_, node, n)| {
+            f.healthy.contains(node)
+                && matches!(n, Notice::Equivocation { member, .. } if member == x)
+        });
+        if exposed {
+            stats.exposed += 1;
+        } else if met {
+            fail(out, 'e', format!("n{x} sent different checkpoints to two healthy nodes that could talk while they held them and no healthy node exposed it"));
+        } else {
+            stats.never_met += 1;
+        }
+    }
+}
+
+/// Whether the read of its log that `node` made at `t` brought something, as the node itself
+/// counts it (`settle_blame`): while the read was open the node went back to the start of the
+/// lane and adopted every window again.
+fn read_brought(record: &Record, node: usize, t: u64) -> bool {
+    let until = t + (DEEP_TICKS + 2) * TICK_MS;
+    let first = record
+        .notices
+        .iter()
+        .find_map(|(at, n, notice)| match notice {
+            Notice::Deep { from, .. } if *n == node && *at == t => Some(*from),
+            _ => None,
+        });
+    first.is_some_and(|first| {
+        record.notices.iter().any(|(at, n, notice)| {
+            *n == node
+                && (t..=until).contains(at)
+                && matches!(notice, Notice::Revised { to, replayed, .. }
+                    if *replayed > to.saturating_sub(first))
+        })
+    })
+}
+
+/// Whether `node` read its log at `t` in a disturbance and the read brought nothing. The next
+/// read for the same member then waits out `REREAD_MS` (OA-NOD-023), and what only a read
+/// settles waits with it.
+fn empty_read(plan: &Plan, record: &Record, node: usize, t: u64) -> bool {
+    disturbed(plan, t.saturating_sub(15_000), t + 1) && !read_brought(record, node, t)
+}
+
+/// The times at which `node` read its log.
+fn reads_of(record: &Record, node: usize) -> impl Iterator<Item = u64> + '_ {
+    record
+        .notices
+        .iter()
+        .filter(move |(_, n, notice)| *n == node && matches!(notice, Notice::Deep { .. }))
+        .map(|(t, _, _)| *t)
+}
+
+/// Whether a restarted node read its log for nothing so late that the next read, and then the
+/// matches of `SHADOW_MATCHES` windows, run past the end of the feed.
+fn waiting_on_a_read(plan: &Plan, record: &Record, node: usize, restarted: u64) -> bool {
+    reads_of(record, node).any(|t| {
+        t >= restarted
+            && t + REREAD_MS + u64::from(SHADOW_MATCHES) * 5_000 + 15_000 > FEED_END_MS
+            && empty_read(plan, record, node, t)
+    })
+}
+
+fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    for (node, restarted) in &record.restarts {
+        let trusted = record.notices.iter().find(|(t, n, notice)| {
+            n == node && *t >= *restarted && *notice == Notice::Phase(Phase::Trusted)
+        });
+        let Some((trusted_at, _, _)) = trusted else {
+            if f.corrupt.is_empty()
+                && f.liars.is_empty()
+                && f.damaged.is_empty()
+                && f.dead.is_empty()
+                && *restarted + 80_000 < FEED_END_MS
+            {
+                if waiting_on_a_read(plan, record, *node, *restarted) {
+                    stats.excused[0] += 1;
+                } else {
+                    fail(
+                        out,
+                        'f',
+                        format!(
+                            "n{node} restarted at {restarted} ms and was not trusted by the end"
+                        ),
+                    );
+                }
+            }
+            continue;
+        };
+        let mut adopted: Vec<(u64, u64)> = record
+            .adopts_last
+            .iter()
+            .filter(|((n, _), t)| n == node && **t >= *restarted && **t <= *trusted_at)
+            .map(|((_, w), t)| (*w, *t))
+            .collect();
+        adopted.sort_unstable();
+        let others: Vec<usize> = (0..f.members).filter(|m| m != node).collect();
+        // The node counts matches window by window in order, and is trusted at the twelfth; the
+        // windows it adopted after that, before the check reads the record, are no part of it.
+        let (mut run, mut best) = (0u32, 0u32);
+        for (w, _) in &adopted {
+            // A window counts as matched when, among the checkpoints of the same inputs that the
+            // node and its peers published, two peers agree and the node holds their state.
+            let matched = record
+                .published
+                .get(&(*node, LaneKind::Compare, *w))
+                .is_some_and(|own| {
+                    own.iter().any(|mine| {
+                        let peers: Vec<CheckpointBody> = others
+                            .iter()
+                            .flat_map(|o| {
+                                record
+                                    .published
+                                    .get(&(*o, LaneKind::Compare, *w))
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|p| compare(&p.body, &mine.body) != Verdict::DataPath)
+                                    .map(|p| p.body.clone())
+                            })
+                            .collect();
+                        peers.iter().any(|r| {
+                            compare(r, &mine.body) == Verdict::Agree
+                                && peers.iter().filter(|p| p.state == r.state).count() >= 2
+                        })
+                    })
+                });
+            run = if matched { run + 1 } else { 0 };
+            best = best.max(run);
+        }
+        if best < SHADOW_MATCHES {
+            fail(
+                out,
+                'f',
+                format!("n{node} restarted at {restarted} ms and was trusted at {trusted_at} ms after {best} matches in a row, not {SHADOW_MATCHES}"),
+            );
+        }
+    }
+}
+
+fn check_g(first: u64, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    if f.healthy.len() < 2 {
+        return;
+    }
+    for w in first..first + REQUIRED_WINDOWS {
+        let ready = nominal_ready_ms(first, w);
+        let deadline = ready.max(STOP_MS) + ADOPT_BOUND_MS;
+        for h in &f.healthy {
+            match record.adopts.get(&(*h, w)) {
+                None => fail(out, 'g', format!("healthy n{h} did not adopt window {w} (ready by {ready} ms) before the end of the run")),
+                Some(t) => {
+                    stats.adopt_lag_ms = stats.adopt_lag_ms.max(t.saturating_sub(ready));
+                    if *t > deadline {
+                        fail(out, 'g', format!("healthy n{h} adopted window {w} at {t} ms, after the bound of {deadline} ms"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// (h): with a member gone for the whole run, and in each side of a partition with two healthy
+/// members or more, the nodes go on adopting windows within `CUT_OFF_LAG_MS` of their being ready,
+/// and a node of the side that computes wrong is named where the naming rule allows.
+fn check_h(
+    first: u64,
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let crashed = |node: usize, from: u64, to: u64| {
+        plan.faults.iter().any(|fault| match fault {
+            Fault::Crash {
+                node: n,
+                at,
+                down_ms,
+                ..
+            } => *n == node && *at < to && at + down_ms + 10_000 > from,
+            _ => false,
+        })
+    };
+    let slowed = |node: usize, from: u64, to: u64| {
+        plan.faults.iter().any(|fault| match fault {
+            Fault::SlowDisk {
+                node: n,
+                from: a,
+                to: b,
+                ..
+            } => *n == node && *a < to && *b > from,
+            Fault::FeedDelay {
+                node: n,
+                from: a,
+                to: b,
+                ..
+            } => *n == node && *a < to + 10_000 && *b + 10_000 > from,
+            _ => false,
+        })
+    };
+    // The spans in which some members are cut off: from the member's death on, and a partition's
+    // two sides while it lasts.
+    let mut spans: Vec<(u64, u64, Vec<usize>)> = Vec::new();
+    for (dead, at) in &f.dead {
+        let alive: Vec<usize> = (0..f.members).filter(|m| m != dead).collect();
+        spans.push((*at, u64::MAX, alive));
+    }
+    for fault in &plan.faults {
+        if let Fault::Partition { side, from, to } = fault {
+            let a: Vec<usize> = (0..f.members).filter(|m| side >> m & 1 == 1).collect();
+            let b: Vec<usize> = (0..f.members).filter(|m| side >> m & 1 == 0).collect();
+            spans.push((*from, *to, a));
+            spans.push((*from, *to, b));
+        }
+    }
+    for (from, to, group) in spans {
+        let members: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|m| f.healthy.contains(m))
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        for w in first..first + REQUIRED_WINDOWS {
+            let ready = nominal_ready_ms(first, w);
+            // A window is held to the bound when it became ready after the cut-off began and its
+            // bound falls inside the cut-off.
+            if ready < from + 5_000 || ready + CUT_OFF_LAG_MS > to {
+                continue;
+            }
+            for h in &members {
+                if crashed(*h, ready, ready + CUT_OFF_LAG_MS)
+                    || slowed(*h, ready, ready + CUT_OFF_LAG_MS)
+                {
+                    continue;
+                }
+                match record.adopts.get(&(*h, w)) {
+                    None => fail(out, 'h', format!("n{h} did not adopt window {w} (ready by {ready} ms) while cut off from some members in {from}..{to} ms")),
+                    Some(t) => {
+                        stats.cut_off_lag_ms = stats.cut_off_lag_ms.max(t.saturating_sub(ready));
+                        if *t > ready + CUT_OFF_LAG_MS {
+                            fail(out, 'h', format!("n{h} adopted window {w} at {t} ms, {} ms after it was ready, while cut off from some members in {from}..{to} ms; the bound is {CUT_OFF_LAG_MS} ms", t - ready));
+                        }
+                    }
+                }
+            }
+        }
+        check_naming(
+            &Naming {
+                check: 'h',
+                first,
+                group: &group,
+                members: &members,
+                from,
+                to,
+                lag: CUT_OFF_LAG_MS,
+                what: "in a cut-off side",
+                crashed: &crashed,
+            },
+            f,
+            record,
+            out,
+        );
+    }
+}
+
+/// What a naming check needs: the members it covers and the span it holds in.
+// A7.2: cold struct, size guard waived: one per span of a run
+struct Naming<'a> {
+    check: char,
+    first: u64,
+    /// Every member of the group, and the healthy ones.
+    group: &'a [usize],
+    members: &'a [usize],
+    from: u64,
+    to: u64,
+    lag: u64,
+    what: &'a str,
+    crashed: &'a dyn Fn(usize, u64, u64) -> bool,
+}
+
+/// A node of the group that computes wrong, and that two of the healthy nodes of the group
+/// agree against, is named by them within `lag` after the checkpoint reached them, when that
+/// falls inside the span.
+fn check_naming(n: &Naming, f: &Facts, record: &Record, out: &mut Vec<Failure>) {
+    let Naming {
+        check,
+        first,
+        group,
+        members,
+        from,
+        to,
+        lag,
+        what,
+        crashed,
+    } = *n;
+    for m in group.iter().filter(|m| f.compute.contains(m)) {
+        if f.corrupt.iter().any(|c| c != m && group.contains(c)) {
+            continue;
+        }
+        for w in first..first + REQUIRED_WINDOWS {
+            let ready = nominal_ready_ms(first, w);
+            if ready < from + lag || ready + 2 * lag > to {
+                continue;
+            }
+            let pubs = final_pubs(record, LaneKind::Compare, w, members);
+            for g in same_inputs_groups(&pubs) {
+                let bodies: Vec<CheckpointBody> = g.iter().map(|(_, b)| b.clone()).collect();
+                let Majority::Decided(i) = majority_checkpoint(&bodies, f.members) else {
+                    continue;
+                };
+                let Some(reference) = bodies.get(i) else {
+                    continue;
+                };
+                let Some(theirs) = record
+                    .published
+                    .get(&(*m, LaneKind::Compare, w))
+                    .and_then(|v| v.iter().max_by_key(|p| (p.cover.weight(), p.time)))
+                else {
+                    continue;
+                };
+                if compare(reference, &theirs.body) != Verdict::Compute
+                    || theirs.time < from
+                    || theirs.time + lag > to
+                {
+                    continue;
+                }
+                for (h, _) in &g {
+                    if crashed(*h, theirs.time, theirs.time + lag) {
+                        continue;
+                    }
+                    let given = record
+                        .received
+                        .get(&(*m, LaneKind::Compare, w))
+                        .is_some_and(|got| {
+                            got.iter().any(|(to_, b, c, _)| {
+                                to_ == h && *b == theirs.body && *c == theirs.cover
+                            })
+                        });
+                    if !given {
+                        continue;
+                    }
+                    let named = record.notices.iter().any(|(t, node, n)| {
+                        node == h
+                            && *t <= theirs.time + lag + 10_000
+                            && matches!(n, Notice::Compute { member, .. } if member == m)
+                    });
+                    let hold = record.notices.iter().any(|(_, node, n)| {
+                        node == h && matches!(n, Notice::Split { .. } | Notice::Disagree { .. })
+                    });
+                    if !named && !hold {
+                        fail(out, check, format!("n{h} did not name n{m}, which computes wrong, within {} ms of its window {w} checkpoint at {} ms, {what} ({from}..{to} ms)", lag + 10_000, theirs.time));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The time the last value of `member` for `window` first reached one of the `healthy` nodes: for
+/// each value (a summary, or a header or summary in a proof) the first time any of them was
+/// handed it, and of those the latest. Zero when none did.
+pub fn last_new_value(record: &Record, member: usize, window: u64, healthy: &[usize]) -> u64 {
+    let mut firsts: BTreeMap<([u8; 32], u32), u64> = BTreeMap::new();
+    let low = (member, window, [0u8; 32], 0u32, 0usize);
+    let high = (member, window, [0xffu8; 32], u32::MAX, usize::MAX);
+    for ((_, _, inputs, count, receiver), time) in record.arrivals.range(low..=high) {
+        if healthy.contains(receiver) {
+            let first = firsts.entry((*inputs, *count)).or_insert(*time);
+            *first = (*first).min(*time);
+        }
+    }
+    firsts.values().copied().max().unwrap_or(0)
+}
+
+/// Whether the plan has a loss, delay, partition, crash or slow disk (or a lie that gives one
+/// side a summary and the other another) at any time of `from..to`; a crash lasts until the node
+/// has had `ADOPT_BOUND_MS` to adopt again.
+fn disturbed(plan: &Plan, from: u64, to: u64) -> bool {
+    plan.faults.iter().any(|fault| {
+        let span = match *fault {
+            Fault::Loss { from, to, .. }
+            | Fault::Delay { from, to, .. }
+            | Fault::Dup { from, to, .. }
+            | Fault::Reorder { from, to, .. }
+            | Fault::FeedLoss { from, to, .. }
+            | Fault::FeedDup { from, to, .. }
+            | Fault::FeedDelay { from, to, .. }
+            | Fault::FeedReorder { from, to, .. }
+            | Fault::Partition { from, to, .. }
+            | Fault::SlowDisk { from, to, .. }
+            | Fault::Equivocate { from, to, .. } => Some((from, to)),
+            Fault::Crash { at, down_ms, .. } => Some((at, at + down_ms + ADOPT_BOUND_MS)),
+            Fault::MemoryFlip { at, .. } => Some((at, at + ADOPT_BOUND_MS)),
+            _ => None,
+        };
+        span.is_some_and(|(a, b)| a < to && b > from)
+    })
+}
+
+/// (m): while a member floods, the healthy nodes, which can talk to each other, reach the same
+/// member set and the same comparison checkpoint for each window within `flood_lag_ms` of the
+/// later of its being ready and the last value of the liar for it first reaching a healthy node,
+/// and a node that computes wrong is named where the naming rule allows. A window
+/// is held to it when nothing else disturbs the network around it: no loss, delay, partition,
+/// crash or slow disk from 15 s before it is ready to the end of the bound.
+fn check_m(
+    first: u64,
+    (keep, replay): (u64, u64),
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let lag = flood_lag_ms(keep, replay);
+    let disturbed = |from: u64, to: u64| disturbed(plan, from, to);
+    for fault in &plan.faults {
+        let Fault::Flood {
+            node: liar,
+            from,
+            to,
+        } = *fault
+        else {
+            continue;
+        };
+        let to = if to == WHOLE_RUN { FEED_END_MS } else { to };
+        let healthy: Vec<usize> = f.healthy.iter().copied().filter(|h| *h != liar).collect();
+        if healthy.len() < 2 {
+            continue;
+        }
+        let mut latest_value = 0;
+        for w in first..first + REQUIRED_WINDOWS {
+            let ready = nominal_ready_ms(first, w);
+            // The bound runs from the later of the window being ready and the last value of the
+            // liar (a summary, or a header or summary in a proof) to first reach a healthy node,
+            // for this window or any before it, since the checkpoint of a window covers all of
+            // them: what the liar chooses to release late is its own doing, and a copy of a value
+            // a healthy node already had does not move it.
+            latest_value = latest_value.max(last_new_value(record, liar, w, &healthy));
+            let base = ready.max(latest_value);
+            // A value for a window older than the snapshots held has a node go back to the start
+            // of the lane (a deep revision), and the next revision waits out the replay of all
+            // those windows, not only of the `keep` the bound counts. The wait of the largest
+            // revision a healthy node made in the bound is what is added to it.
+            let waits = |until: u64| {
+                record
+                    .notices
+                    .iter()
+                    .filter(|(t, n, _)| *t >= base && *t <= until && healthy.contains(n))
+                    .filter_map(|(_, _, notice)| match notice {
+                        Notice::Revised { replayed, .. } => Some(replayed.div_ceil(replay.max(1))),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            let extra = waits(base + lag).saturating_sub(keep.div_ceil(replay.max(1))) * TICK_MS;
+            let by = base + lag + extra;
+            // A log read that a disturbance left empty is not made again for `REREAD_MS`
+            // (OA-NOD-023): a difference only that read could settle is not held to the bound
+            // until the wait is over.
+            let waiting = healthy.iter().any(|n| {
+                reads_of(record, *n).any(|t| {
+                    t + REREAD_MS > ready.saturating_sub(15_000)
+                        && t <= by
+                        && empty_read(plan, record, *n, t)
+                })
+            });
+            if ready < from + 5_000 || by > to || disturbed(ready.saturating_sub(15_000), by) {
+                continue;
+            }
+            // What each healthy node had published by then: its largest set.
+            let pubs: Vec<(usize, &Pub)> = healthy
+                .iter()
+                .filter_map(|n| {
+                    record
+                        .published
+                        .get(&(*n, LaneKind::Compare, w))
+                        .and_then(|v| {
+                            v.iter()
+                                .filter(|p| p.time <= by)
+                                .max_by_key(|p| (p.cover.weight(), p.time))
+                        })
+                        .map(|p| (*n, p))
+                })
+                .collect();
+            let apart = pubs.first().is_some_and(|(_, reference)| {
+                pubs.iter().any(|(_, p)| {
+                    p.cover != reference.cover || !same_claim(&p.body, &reference.body)
+                })
+            });
+            if waiting && (apart || pubs.len() < healthy.len()) {
+                stats.excused[2] += 1;
+                continue;
+            }
+            for h in &healthy {
+                if !pubs.iter().any(|(n, _)| n == h) {
+                    fail(out, 'm', format!("healthy n{h} had published no checkpoint of window {w} by {by} ms, {lag} ms after it was ready and the last value of the liar for it had come, while n{liar} floods in {from}..{to} ms"));
+                }
+            }
+            if let Some((first_node, reference)) = pubs.first() {
+                for (n, p) in &pubs {
+                    if p.cover != reference.cover || !same_claim(&p.body, &reference.body) {
+                        fail(out, 'm', format!("healthy n{n} and n{first_node} did not hold the same member set and checkpoint of window {w} by {by} ms, {lag} ms after it was ready and the last value of the liar for it had come, while n{liar} floods in {from}..{to} ms"));
+                    }
+                }
+                let agreed = pubs
+                    .iter()
+                    .filter_map(|(_, p)| (p.cover == reference.cover).then_some(p.time))
+                    .max()
+                    .unwrap_or(0);
+                stats.flood_lag_ms = stats.flood_lag_ms.max(agreed.saturating_sub(base));
+                stats.flood_since_ready_ms =
+                    stats.flood_since_ready_ms.max(agreed.saturating_sub(ready));
+            }
+        }
+        let group: Vec<usize> = (0..f.members).collect();
+        let crashed = |_: usize, _: u64, _: u64| false;
+        check_naming(
+            &Naming {
+                check: 'm',
+                first,
+                group: &group,
+                members: &healthy,
+                from,
+                to,
+                lag: FLOOD_NAME_LAG_MS,
+                what: "while a member floods",
+                crashed: &crashed,
+            },
+            f,
+            record,
+            out,
+        );
+    }
+}
+
+/// (j): what a member can make a healthy node write or hold is bounded: its log, at the end of
+/// the run, is below `LOG_CEILING` bytes however a liar floods it, and the bytes it holds of what
+/// one member made it keep are within what that member's two buckets let in over the run: each
+/// its burst and a refill for each tick.
+fn check_j<E: Engine>(
+    plan: &Plan,
+    keep: u64,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let (burst, refill) = summary_budget(E::MAX_ITEMS, keep);
+    // A bucket lets in no more than its burst and a refill for each tick of the run, and there are
+    // two: the summaries kept of the member and the proofs against it. The run a tenth longer for
+    // the clocks' drift.
+    let ticks = usize::try_from(plan.end_ms().0 / 1_000).unwrap_or(usize::MAX) / 10 * 11;
+    let ceiling = 2 * (burst + refill * ticks);
+    // The log grows with the run, and the ceiling with it: `LOG_CEILING` is for a run of `END_MS`.
+    let ceiling_log =
+        LOG_CEILING * usize::try_from(plan.end_ms().0 / (END_MS / 10)).unwrap_or(10) / 10;
+    for n in &f.healthy {
+        let len = record.disks.get(*n).map_or(0, |(log, _)| log.len());
+        stats.log_bytes = stats.log_bytes.max(len);
+        if len > ceiling_log {
+            fail(
+                out,
+                'j',
+                format!(
+                    "healthy n{n} wrote {len} bytes to its log, above the ceiling of {ceiling_log}"
+                ),
+            );
+        }
+        for (m, held) in record.held.get(*n).into_iter().flatten().enumerate() {
+            stats.held_bytes = stats.held_bytes.max(*held);
+            if *held > ceiling {
+                fail(
+                    out,
+                    'j',
+                    format!("healthy n{n} holds {held} bytes of what n{m} made it keep, above the budget's {ceiling}"),
+                );
+            }
+        }
+    }
+}
+
+/// The revisions of a node, as (time, windows replayed, restarts of the node before it).
+fn revisions_of(record: &Record, node: usize) -> Vec<(u64, u64, usize)> {
+    record
+        .notices
+        .iter()
+        .filter_map(|(time, n, notice)| match notice {
+            Notice::Revised { replayed, .. } if *n == node => {
+                let lives = record
+                    .restarts
+                    .iter()
+                    .filter(|(r, at)| *r == node && at <= time)
+                    .count();
+                Some((*time, *replayed, lives))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// (k): in any minute, the windows a node replayed, less the largest of its revisions in it, are
+/// at most what the replay budget of the engine gives a minute (and a tenth more for the clocks'
+/// drift). A revision that began the minute is paid for by the wait after it, which may end in
+/// the next.
+fn check_k<E: Engine>(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    let bound = REPLAY_SPAN_MS / 1_000 * E::REPLAY_WINDOWS_PER_TICK * 11 / 10;
+    for node in 0..f.members {
+        let revs = revisions_of(record, node);
+        for (i, (start, _, life)) in revs.iter().enumerate() {
+            let group: Vec<&(u64, u64, usize)> = revs
+                .iter()
+                .skip(i)
+                .take_while(|(t, _, l)| l == life && *t < start + REPLAY_SPAN_MS)
+                .collect();
+            let total: u64 = group.iter().map(|(_, k, _)| *k).sum();
+            let largest = group.iter().map(|(_, k, _)| *k).max().unwrap_or(0);
+            stats.replayed = stats.replayed.max(total - largest);
+            if total - largest > bound {
+                fail(
+                    out,
+                    'k',
+                    format!("n{node} replayed {total} windows in {} revisions within {} ms of {start} ms; the replay budget allows {bound} beside the largest of them ({largest})", group.len(), REPLAY_SPAN_MS),
+                );
+            }
+        }
+    }
+}
+
+/// (l): a healthy node does not read its log a second time, for the same member, within
+/// `REREAD_MS` of a read that brought nothing (`read_brought`).
+fn check_l(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+    for node in &f.healthy {
+        let reads: Vec<(u64, u64, usize)> = record
+            .notices
+            .iter()
+            .filter_map(|(time, n, notice)| match notice {
+                Notice::Deep { asked_by, .. } if n == node => {
+                    let lives = record
+                        .restarts
+                        .iter()
+                        .filter(|(r, at)| r == node && at <= time)
+                        .count();
+                    Some((*time, *asked_by, lives))
+                }
+                _ => None,
+            })
+            .collect();
+        stats.log_reads = stats.log_reads.max(reads.len() as u64);
+        for (i, (t1, asked, life)) in reads.iter().enumerate() {
+            if read_brought(record, *node, *t1) {
+                continue;
+            }
+            for (t2, asked2, life2) in reads.iter().skip(i + 1) {
+                let both = asked & asked2;
+                if both != 0 && life == life2 && *t2 < t1 + REREAD_MS {
+                    fail(
+                        out,
+                        'l',
+                        format!("n{node} read its log at {t1} ms and again at {t2} ms for the same member (mask {both:#b}); the first brought nothing"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// (i): once the faults stop, all healthy nodes hold the same members and the same checkpoint for
+/// every window within the bound: the windows every node still holds in memory, the last `keep`
+/// each adopted (an older window is not published again after a revision, and a checkpoint of a
+/// later window covers it; a node that adopted one window more has dropped one more).
+fn check_i(
+    first: u64,
+    keep: u64,
+    (plan, f): (&Plan, &Facts),
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    if f.healthy.len() < 2 {
+        return;
+    }
+    let mut found: Vec<Failure> = Vec::new();
+    // Each node's end is the window after the last it adopted; it holds the `keep` before that,
+    // so a window is held by all of them from the newest of those starts.
+    let ends: Vec<u64> = f
+        .healthy
+        .iter()
+        .filter_map(|n| {
+            record
+                .adopts_last
+                .keys()
+                .filter(|(m, _)| m == n)
+                .map(|(_, w)| *w + 1)
+                .max()
+        })
+        .collect();
+    let end = ends.iter().copied().min().unwrap_or(first);
+    let from = ends
+        .iter()
+        .map(|e| e.saturating_sub(keep))
+        .max()
+        .unwrap_or(first)
+        .max(first);
+    for w in from..(first + REQUIRED_WINDOWS).min(end) {
+        let pubs = final_pubs(record, LaneKind::Compare, w, &f.healthy);
+        if let Some((n0, p0)) = pubs.first() {
+            for (n, p) in &pubs {
+                if p.cover != p0.cover {
+                    fail(&mut found, 'i', format!("healthy n{n0} and n{n} hold different member sets for window {w} ({} and {} member-windows)", p0.cover.weight(), p.cover.weight()));
+                } else if !same_claim(&p0.body, &p.body) {
+                    fail(&mut found, 'i', format!("healthy n{n0} and n{n} hold different comparison checkpoints for window {w}"));
+                }
+            }
+        }
+    }
+    // After a read that a disturbance left empty the next waits out `REREAD_MS` (OA-NOD-023). When
+    // that next read brings its revision with less of the run left than the replay of the windows
+    // takes, the sets are still on their way to one at the end: that is counted and not a failure.
+    let on_its_way = f.healthy.iter().any(|n| {
+        reads_of(record, *n).any(|late| {
+            late + 40_000 > END_MS
+                && revisions_of(record, *n)
+                    .iter()
+                    .any(|(r, _, _)| *r >= late && *r <= late + 5_000)
+                && reads_of(record, *n)
+                    .any(|t| t + REREAD_MS <= late && empty_read(plan, record, *n, t))
+        })
+    });
+    if on_its_way && !found.is_empty() {
+        stats.excused[1] += 1;
+    } else {
+        out.extend(found);
+    }
+}
+
+/// The cell and a hash of the reports of each window a node adopted, the last time it did.
+type Adopted = BTreeMap<u64, (Cell, u64)>;
+
+/// What a node's log says it adopted in each window, as the last frame of the window says it
+/// (a revision is written after the adoption it replaces): the members the window holds and a
+/// hash of its set of reports, whatever the order the frame lists them in.
+fn adopted_in(log: &[u8]) -> Adopted {
+    let (log_frames, _, _) = frames(log);
+    let mut out = BTreeMap::new();
+    for payload in log_frames {
+        let mut r = Reader::new(payload);
+        if !matches!(r.u8(), Some(TAG_ADOPT | TAG_REVISE)) {
+            continue;
+        }
+        let read = (|| {
+            let window = r.u64()?;
+            let present = r.u64()?;
+            let void = r.u64()?;
+            let count = r.u32()? as usize;
+            let mut items: Vec<&[u8]> = Vec::new();
+            for _ in 0..count {
+                items.push(r.bytes()?);
+            }
+            Some((window, Cell { present, void }, items))
+        })();
+        if let Some((window, cell, mut items)) = read {
+            items.sort_unstable();
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for item in items {
+                for byte in item.iter().chain(&[0xff]) {
+                    hash ^= u64::from(*byte);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            out.insert(window, (cell, hash));
+        }
+    }
+    out
+}
+
+/// The end of the time a fault disturbs the network, a node or the disk, if it does.
+fn disturbance_ends(fault: &Fault) -> Option<u64> {
+    match *fault {
+        Fault::Loss { to, .. }
+        | Fault::Delay { to, .. }
+        | Fault::Dup { to, .. }
+        | Fault::Reorder { to, .. }
+        | Fault::FeedLoss { to, .. }
+        | Fault::FeedDup { to, .. }
+        | Fault::FeedDelay { to, .. }
+        | Fault::FeedReorder { to, .. }
+        | Fault::Partition { to, .. }
+        | Fault::SlowDisk { to, .. }
+        | Fault::Equivocate { to, .. } => Some(to),
+        Fault::Crash { at, down_ms, .. } => Some(at + down_ms + ADOPT_BOUND_MS),
+        Fault::MemoryFlip { at, .. } => Some(at + ADOPT_BOUND_MS),
+        _ => None,
+    }
+}
+
+/// The time after the last fault in which two healthy nodes settle on one record of every window:
+/// `ADOPT_BOUND_MS`, and the time the node takes to go back over the windows there were when the
+/// faults stopped, at the replay rate of its engine (the search finds a difference in a few
+/// ticks, and the revision that follows replays the record from the first window it holds).
+fn heal_bound_ms(last_fault_ms: u64, replay: u64) -> u64 {
+    let windows = last_fault_ms / (WINDOW_NS as u64 / 1_000_000) + 1;
+    ADOPT_BOUND_MS + windows.div_ceil(replay.max(1)) * TICK_MS
+}
+
+/// (n): once the faults have stopped and the bound of `heal_bound_ms` has passed, two healthy nodes
+/// that hold the same members in every window up to a window (the same cover) hold the same
+/// reports in it, for every window of the run and not only those in memory: the record of a node
+/// (the root of its tree) carries every window before the latest, so two nodes with the same
+/// cover and another set in an old window are apart for good, and compare nothing after it. Read
+/// from the nodes' logs, which say what each adopted in each window and what it revised since.
+fn check_n(
+    first: u64,
+    replay: u64,
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+) {
+    let end = plan.end_ms().0;
+    let last = plan
+        .faults
+        .iter()
+        .filter_map(disturbance_ends)
+        .max()
+        .unwrap_or(0);
+    let bound = heal_bound_ms(last, replay);
+    if f.healthy.len() < 2 || last.saturating_add(bound) > end {
+        return;
+    }
+    let adopted: Vec<(usize, Adopted)> = f
+        .healthy
+        .iter()
+        .filter_map(|n| record.disks.get(*n).map(|(log, _)| (*n, adopted_in(log))))
+        .collect();
+    for (i, (a, mine)) in adopted.iter().enumerate() {
+        for (b, theirs) in adopted.iter().skip(i + 1) {
+            for (window, (cell, hash)) in mine {
+                if nominal_ready_ms(first, *window) + bound > end {
+                    break;
+                }
+                let Some((other_cell, other_hash)) = theirs.get(window) else {
+                    break;
+                };
+                if cell != other_cell {
+                    // The covers differ from here on: nothing more is the same.
+                    break;
+                }
+                if hash != other_hash {
+                    fail(out, 'n', format!("healthy n{a} and n{b} hold the same members in every window up to window {window} and different reports in it, so records that differ for good, {bound} ms after the faults stopped"));
+                    break;
+                }
+            }
+        }
+    }
+}

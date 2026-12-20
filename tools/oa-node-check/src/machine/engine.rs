@@ -1,0 +1,73 @@
+//! What the node's state machine needs of an engine (shell).
+//!
+//! The state machine (`machine`) is the same code whether the engine behind it is the regional
+//! engine (a [`crate::Node`] with its [`crate::Lane`]) or the toy engine of `sim::toy`, a hash
+//! over its inputs that lets thousands of seeds test the protocol cheaply.
+
+use oa_record::{CheckpointBody, Hash};
+
+/// One node's engines: the live lane, which computes from the node's own feed only, and the
+/// comparison lane, which computes over the reconciled input set of each window.
+pub trait Engine {
+    /// One feed batch, as the node's log holds it.
+    type Input: Clone + std::fmt::Debug;
+    /// One report, as nodes exchange it: the report and the leaf hash that names it.
+    type Item: Clone + std::fmt::Debug;
+    /// The comparison lane's state at a window boundary, held in memory so that the lane can go
+    /// back to it. A snapshot is an in-memory copy: a restart replays the node's own log.
+    type Snap: Clone;
+
+    /// Records and applies a feed batch in the live lane and takes its reports into the
+    /// comparison lane. Returns the checkpoint of the live window the batch closed, if it
+    /// closed one. An `Err` means the input was refused and changed nothing.
+    fn consume(&mut self, input: &Self::Input) -> Result<Option<CheckpointBody>, String>;
+    /// Whether the window has waited out the late-arrival allowance at this node.
+    fn is_ready(&self, window: u64) -> bool;
+    /// The reports this node holds for a window, each with the leaf hash it was given.
+    fn local(&self, window: u64) -> Vec<Self::Item>;
+    /// The leaf an item says it has.
+    fn leaf(item: &Self::Item) -> Hash;
+    /// The most reports a window holds: a summary that lists more is refused. A member's byte
+    /// budget for summaries carries one summary of this size per window period, so it always
+    /// carries the most a member can validly sign for a new window.
+    const MAX_ITEMS: usize;
+    /// The most bytes one report encodes to (`encode_item`): a proof that a summary lists a
+    /// report of another window holds the summary and the report.
+    const MAX_ITEM_BYTES: usize;
+    /// Windows the comparison lane can adopt again in one tick without holding up the live lane:
+    /// after a revision that replayed `k` windows the next waits `k` over this many ticks.
+    const REPLAY_WINDOWS_PER_TICK: u64;
+    /// Whether the item hashes to the leaf it says it has.
+    fn intact(item: &Self::Item) -> bool;
+    /// Whether the item's measurement time is inside the window.
+    fn in_window(item: &Self::Item, window: u64) -> bool;
+    /// Whether the item may be part of the window's set: it hashes to its leaf and belongs to the
+    /// window. A set with an item that does not is refused by the lane whole.
+    fn verify(item: &Self::Item, window: u64) -> bool {
+        Self::intact(item) && Self::in_window(item, window)
+    }
+    /// Steps the comparison lane once over `set` (every item already verified) and returns its
+    /// checkpoint. Windows come in order; a window comes again only after `restore`.
+    fn adopt(&mut self, window: u64, set: &[Self::Item]) -> Result<CheckpointBody, String>;
+
+    /// The comparison lane as it is now.
+    fn snapshot(&self) -> Self::Snap;
+    /// Puts the comparison lane back to a snapshot (the live lane is left as it is).
+    fn restore(&mut self, snap: &Self::Snap);
+
+    fn encode_input(input: &Self::Input) -> Vec<u8>;
+    fn decode_input(bytes: &[u8]) -> Option<Self::Input>;
+    fn encode_item(item: &Self::Item) -> Vec<u8>;
+    fn decode_item(bytes: &[u8]) -> Option<Self::Item>;
+
+    /// Makes the engine compute wrong on every cycle (the fault of section 11). The same
+    /// wrong answer at every machine given it.
+    fn corrupt_compute(&mut self);
+    /// A bit flip in the engine's memory, once; `pick` chooses the bit.
+    fn flip_state(&mut self, pick: u64);
+    /// A bit flip in a held report; `pick` chooses the bit.
+    fn flip_item(item: &mut Self::Item, pick: u64);
+    /// Lets a peer's report into the live lane. Only the planted bug of the simulator's proof
+    /// calls it: peer data never enters the live lane.
+    fn ingest_peer(&mut self, item: &Self::Item);
+}

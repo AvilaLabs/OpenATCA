@@ -1,0 +1,705 @@
+//! Finding where two records differ, at any age (shell).
+//!
+//! Two nodes that hold the same members in every window can still hold different reports in a
+//! window: a member signed two summaries of it, and each node took one. The record of a node
+//! carries every window before the latest (its root is over all of them), so after one such
+//! window the two nodes hold different records for good, and compare nothing of any window
+//! after it. While the window is in memory the nodes find out as the summaries cross; after it
+//! left memory (a cut-off longer than the memory, a member that hoards) nothing asks again,
+//! because their covers are equal and nobody wants what the other holds. This is the one way
+//! the node finds such a window, at any age.
+//!
+//! A node whose claim (the checkpoint of a peer, with the same members in every window) shows a
+//! record that differs from its own for [`SEARCH_AFTER_TICKS`] starts a search with that peer, and
+//! only one at a time:
+//!
+//! 1. **Narrow.** The root of a record says the whole prefix is the same, so the first window
+//!    that differs is found by asking the peer for its size and root at up to [`PROBE_WINDOWS`]
+//!    windows spread between the last window known to agree and the first known to differ, and
+//!    taking the first that differs. A window in 17,280 (a day) takes three questions. The node
+//!    keeps what its own record held at every window it adopted (a [`Point`], 72 bytes a window,
+//!    1,244,160 bytes a day), so it needs no log for this.
+//! 2. **Scan.** From that window on, the two exchange the hash of the inputs of each window,
+//!    [`PROBE_WINDOWS`] at a time, up to [`SEARCH_SCAN_WINDOWS`] windows, and the windows whose
+//!    inputs differ (at most [`SEARCH_HEADS_WINDOWS`]) are the ones to look into.
+//! 3. **Headers.** For those windows, [`PROBE_WINDOWS`] at a time, the peer sends the signed
+//!    headers it holds of each member. Two different headers of one member for one window with
+//!    the member's tag on both are the proof that it signed two summaries (`Proof::Two`): the
+//!    member is made void for the window (`make_void`), the proof is logged and passed on, and
+//!    the node goes back over the window by the deep path. A window older than memory has its
+//!    headers only in the log, so each of the two reads its log, once, as for any question about
+//!    a window older than memory (`deep_wanted_by`).
+//! 4. **Nothing found.** If the headers are all the same the record of one of them is not what its
+//!    summaries make (a corrupted record, or a peer that lies about its own): that is a
+//!    [`Notice::Record`], and the peer waits from [`SEARCH_WAIT_TICKS`] doubling up to an hour
+//!    before the node searches with it again. So does a peer that answers nonsense, or does not
+//!    answer in [`SEARCH_TIMEOUT_TICKS`], and no other peer is slowed by it.
+//!
+//! What a peer can make a node send in a day is bounded by a bucket of answered bytes for each
+//! peer ([`ANSWER_BURST_BYTES`], filled [`ANSWER_REFILL_BYTES`] a tick), and what it can make the
+//! node ask in a day by the waits above. A whole search sends at most 11,776 bytes (3 narrowing
+//! probes, 16 of the scan, 4 asks for headers, 512 bytes each) and receives at most 1,014,784 (the
+//! points, 15,360 and 81,920, and the headers of 64 members of 256 windows, 4 times 229,376); one
+//! that finds nothing ends after the scan, at 9,728 and 97,280. A search that finds a proof is
+//! paid for by what the proof is worth (the member is void in a window). See OA-NOD-032.
+
+use super::*;
+
+/// Windows one probe, or one ask for headers, is about, at most.
+pub const PROBE_WINDOWS: usize = 64;
+/// Ticks a difference of records with a peer must have lasted before the node searches for it:
+/// a revision that is on its way settles most of them.
+pub const SEARCH_AFTER_TICKS: u64 = 3;
+/// The most windows a search scans for differing inputs.
+pub const SEARCH_SCAN_WINDOWS: u64 = 1_024;
+/// The most windows a search asks the headers of.
+pub const SEARCH_HEADS_WINDOWS: usize = 256;
+/// Ticks after which a question that is not answered is asked again.
+const SEARCH_RESEND_TICKS: u64 = 3;
+/// Ticks a question about the record (a probe) may go without an answer: a peer answers it from
+/// memory, at once.
+pub const SEARCH_STEP_TICKS: u64 = 10;
+/// Ticks a question about headers may go without an answer: a peer reads its log for the
+/// headers of a window older than memory (a session, the wait before one, and a margin).
+pub const SEARCH_TIMEOUT_TICKS: u64 = DEEP_TICKS + DEEP_COOLDOWN + 20;
+/// Ticks a peer whose search found nothing waits before the node searches with it again, at first;
+/// the wait doubles up to [`DEEP_BACKOFF_MAX`] (the same as for a read of the log for nothing).
+pub const SEARCH_WAIT_TICKS: u64 = DEEP_TICKS + DEEP_COOLDOWN;
+/// Bytes of answers to probes and asks for headers a peer may make a node send: a bucket that
+/// [`ANSWER_REFILL_BYTES`] fills each tick. A search with nothing to find takes 97,280 bytes of
+/// them, and 64 windows of headers of 64 members 229,376.
+pub const ANSWER_BURST_BYTES: usize = 1 << 20;
+pub const ANSWER_REFILL_BYTES: usize = 2 * 1024;
+/// Bytes a point takes on the wire (window, size, root, inputs) and a header (member, window,
+/// count, inputs, tag).
+const POINT_BYTES: usize = 80;
+const HEADER_ENTRY_BYTES: usize = 56;
+/// Ticks after the last answer of headers that the node waits for proofs a peer sent beside them,
+/// before it says whether the search found anything.
+const SETTLE_TICKS: u64 = 3;
+
+/// What a search is at.
+// A7.2: cold enum, size guard waived: one per search
+#[derive(Clone, Debug)]
+enum Step {
+    /// Every window before `low` is known to agree and `high` to differ.
+    Narrow { low: u64, high: u64 },
+    /// Windows from `from` on are scanned for inputs that differ, from `next`.
+    Scan {
+        from: u64,
+        next: u64,
+        found: Vec<u64>,
+    },
+    /// The windows whose headers are asked for, `at` the first of those not yet answered.
+    Heads { found: Vec<u64>, at: usize },
+    /// Everything is asked and answered: the verdict comes after `until`.
+    Settle { until: u64, first: u64 },
+}
+
+/// A search with one peer.
+// A7.2: cold struct, size guard waived: one per node at most
+#[derive(Clone, Debug)]
+pub(super) struct Search {
+    peer: usize,
+    /// The tick of the last answer that moved the search.
+    moved: u64,
+    /// Revisions and proofs the node had made when the search began.
+    revisions: u64,
+    proofs: u64,
+    /// The window the peer's claim showed a difference in.
+    window: u64,
+    /// Times the search began again after answers that did not fit one another (the peer was
+    /// revising between two questions).
+    tries: u8,
+    step: Step,
+    /// The windows of the question in flight.
+    asked: Vec<u64>,
+}
+
+impl<E: Engine> Machine<E> {
+    /// Keeps what the record holds at a window the comparison lane adopted (again).
+    pub(super) fn note_point(&mut self, body: &CheckpointBody) {
+        let Ok(at) = usize::try_from(self.index_of(body.window.number)) else {
+            return;
+        };
+        let point = Point {
+            size: body.size,
+            root: body.root,
+            inputs: body.inputs,
+        };
+        if let Some(held) = self.points.get_mut(at) {
+            *held = point;
+        } else if at == self.points.len() {
+            self.points.push(point);
+        }
+    }
+
+    /// What the node's record holds at a window it adopted.
+    pub(super) fn point_at(&self, window: u64) -> Option<Point> {
+        if window < self.cfg.first_window {
+            return None;
+        }
+        self.points
+            .get(usize::try_from(self.index_of(window)).ok()?)
+            .copied()
+    }
+
+    /// What the node's record holds at each window it adopted, from the first.
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Whether a search is going on with a peer.
+    pub fn searching(&self) -> Option<usize> {
+        self.search.as_ref().map(|s| s.peer)
+    }
+
+    /// The peer a search is going on with that needs the node's log read, if the node has not read it.
+    pub(super) fn search_wants_log(&self) -> Option<usize> {
+        let search = self.search.as_ref()?;
+        match &search.step {
+            Step::Heads { found, at } if self.deep.is_none() => found
+                .get(*at..)
+                .is_some_and(|rest| {
+                    rest.iter()
+                        .take(PROBE_WINDOWS)
+                        .any(|w| *w < self.normal_horizon())
+                })
+                .then_some(search.peer),
+            _ => None,
+        }
+    }
+
+    /// The checkpoint of a peer shows a record that differs from the node's own in `window` while
+    /// the members of every window are the same: a difference to search for.
+    pub(super) fn note_mismatch(&mut self, peer: usize, window: u64) {
+        let ticks = self.ticks;
+        let entry = self.mismatch.entry(peer).or_insert((window, ticks));
+        entry.0 = entry.0.max(window);
+    }
+
+    /// Whether the claim a peer holds for `window` has the node's members and another record.
+    fn still_apart(&self, peer: usize, window: u64) -> bool {
+        let own = self
+            .own
+            .get(&(LaneKind::Compare, window))
+            .filter(|o| !o.diverged);
+        let claim = self.direct.get(&(peer, LaneKind::Compare, window));
+        match (own, claim) {
+            (Some(o), Some(c)) => {
+                c.cover.relation(&o.cover) == Relation::Equal && !self.same_inputs(&c.body, &o.body)
+            }
+            _ => false,
+        }
+    }
+
+    /// The claim of a peer shows no difference at `window`: its record is the node's through it,
+    /// so no difference is left in this window or before it.
+    pub(super) fn clear_mismatch(&mut self, peer: usize, window: u64) {
+        if self
+            .mismatch
+            .get(&peer)
+            .is_some_and(|(newest, _)| *newest <= window)
+        {
+            self.mismatch.remove(&peer);
+        }
+    }
+
+    /// The part of a tick that belongs to the search: time it out, ask again what is not answered
+    /// yet, or begin one.
+    pub(super) fn search_tick(&mut self) {
+        let ticks = self.ticks;
+        let now = ticks;
+        self.search_wait
+            .retain(|_, (_, until)| now < until.saturating_add(DEEP_BACKOFF_MAX));
+        for budget in &mut self.answer_budget {
+            *budget = (*budget + ANSWER_REFILL_BYTES).min(ANSWER_BURST_BYTES);
+        }
+        if let Some(search) = self.search.clone() {
+            let patience = if matches!(search.step, Step::Heads { .. }) {
+                SEARCH_TIMEOUT_TICKS
+            } else {
+                SEARCH_STEP_TICKS
+            };
+            if ticks.saturating_sub(search.moved) >= patience {
+                if self.heard_within(search.peer, patience) {
+                    self.end_search(search.peer, false, None);
+                } else {
+                    // The peer went quiet (it is down or cut off): nothing it did is held
+                    // against it, and the node asks again when it is back.
+                    self.search = None;
+                    self.mismatch.remove(&search.peer);
+                }
+                return;
+            }
+            if search.revisions != self.revisions && !matches!(search.step, Step::Heads { .. }) {
+                // The record the questions were about changed under them: begin again.
+                self.search = None;
+                self.mismatch.remove(&search.peer);
+                return;
+            }
+            if let Step::Settle { until, first } = search.step {
+                if ticks >= until {
+                    if self.proofs_made > search.proofs {
+                        self.end_search(search.peer, true, None);
+                    } else {
+                        self.search_inconclusive(search.peer, Some(first));
+                    }
+                }
+                return;
+            }
+            // A question not answered is asked again every `SEARCH_RESEND_TICKS`.
+            if ticks.saturating_sub(search.moved) % SEARCH_RESEND_TICKS == 0 {
+                self.search_send();
+            }
+            return;
+        }
+        self.search_begin();
+    }
+
+    /// Whether the peer sent anything in the last `ticks` ticks.
+    fn heard_within(&self, peer: usize, ticks: u64) -> bool {
+        self.ticks
+            .saturating_sub(self.last_heard.get(peer).copied().unwrap_or(0))
+            <= ticks
+    }
+
+    fn search_settled(&self) -> bool {
+        self.owed.is_empty()
+            && !self.deep_reading
+            && self.ticks >= self.replay_ready
+            && !self.halted()
+    }
+
+    /// Begins a search with the peer whose records have differed from the node's for longest, if
+    /// the node is settled (no revision is on its way) and the peer is not waiting.
+    fn search_begin(&mut self) {
+        if !self.search_settled() {
+            return;
+        }
+        let ticks = self.ticks;
+        // What a claim showed may have been settled since: only a difference that is still there.
+        let gone: Vec<usize> = self
+            .mismatch
+            .iter()
+            .filter(|(peer, (window, _))| !self.still_apart(**peer, *window))
+            .map(|(peer, _)| *peer)
+            .collect();
+        for peer in gone {
+            self.mismatch.remove(&peer);
+        }
+        let candidate = self
+            .mismatch
+            .iter()
+            .filter(|(peer, (window, since))| {
+                ticks.saturating_sub(*since) >= SEARCH_AFTER_TICKS
+                    && self.heard_within(**peer, SEARCH_STEP_TICKS)
+                    && *window < self.next
+                    && self
+                        .search_wait
+                        .get(peer)
+                        .is_none_or(|(_, until)| ticks >= *until)
+            })
+            .map(|(peer, (window, _))| (*peer, *window))
+            .min_by_key(|(peer, _)| {
+                (peer + usize::try_from(ticks).unwrap_or(0)) % self.cfg.members
+            });
+        let Some((peer, high)) = candidate else {
+            return;
+        };
+        self.search = Some(Search {
+            peer,
+            moved: ticks,
+            revisions: self.revisions,
+            proofs: self.proofs_made,
+            window: high,
+            tries: 0,
+            step: Step::Narrow {
+                low: self.cfg.first_window,
+                high,
+            },
+            asked: Vec::new(),
+        });
+        self.search_send();
+    }
+
+    /// The windows to ask for next in a narrowing between `low` (agreeing before it) and `high`
+    /// (said to differ, and asked too): all of them if there are few, otherwise spread evenly,
+    /// the last of them `high`.
+    fn narrow_windows(low: u64, high: u64) -> Vec<u64> {
+        let span = high.saturating_sub(low).saturating_add(1);
+        if span <= PROBE_WINDOWS as u64 {
+            return (low..=high).collect();
+        }
+        let parts = PROBE_WINDOWS as u64;
+        (1..=parts)
+            .map(|k| {
+                low.saturating_add(k.saturating_mul(span) / parts)
+                    .saturating_sub(1)
+            })
+            .collect()
+    }
+
+    /// Asks the peer the question the search is at.
+    fn search_send(&mut self) {
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        let peer = search.peer;
+        let message = match search.step.clone() {
+            Step::Narrow { low, high } => {
+                search.asked = Self::narrow_windows(low, high);
+                Some(Message::Probe {
+                    windows: search.asked.clone(),
+                })
+            }
+            Step::Scan { next, .. } => {
+                let end = self.next.saturating_sub(1);
+                search.asked = (next..=end).take(PROBE_WINDOWS).collect();
+                Some(Message::Probe {
+                    windows: search.asked.clone(),
+                })
+            }
+            Step::Heads { found, at } => {
+                search.asked = found
+                    .get(at..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .take(PROBE_WINDOWS)
+                    .copied()
+                    .collect();
+                let old = search.asked.iter().any(|w| *w < self.normal_horizon());
+                // The headers of a window older than memory are in the log: the node waits for
+                // its own read, which `deep_step` makes because the search wants it.
+                (!(old && self.deep.is_none())).then(|| Message::HeadsAsk {
+                    windows: search.asked.clone(),
+                })
+            }
+            Step::Settle { .. } => None,
+        };
+        self.search = Some(search);
+        if let Some(message) = message {
+            self.send(peer, message);
+        }
+    }
+
+    /// The first window in which the records differ is found: the Narrow step is over.
+    fn search_found(&mut self, first: u64) {
+        let Some(peer) = self.search.as_ref().map(|s| s.peer) else {
+            return;
+        };
+        if self.cfg.bugs.has(Bug::NoOldSearch) && first < self.normal_horizon() {
+            // The planted bug: a difference older than memory is not searched for.
+            self.end_search(peer, false, None);
+            return;
+        }
+        let ticks = self.ticks;
+        if let Some(search) = self.search.as_mut() {
+            search.moved = ticks;
+            search.step = Step::Scan {
+                from: first,
+                next: first,
+                found: Vec::new(),
+            };
+        }
+        self.search_send();
+    }
+
+    /// Ends the search with `peer`: a peer whose search found nothing waits (and, when its
+    /// records differ with the same headers, the node says so), one that found a proof is
+    /// forgiven.
+    fn end_search(&mut self, peer: usize, found: bool, record: Option<u64>) {
+        self.search = None;
+        self.mismatch.remove(&peer);
+        if found {
+            self.search_wait.remove(&peer);
+            return;
+        }
+        if let Some(window) = record {
+            self.out
+                .push(Action::Publish(Notice::Record { peer, window }));
+        }
+        let wait = self
+            .search_wait
+            .get(&peer)
+            .map_or(SEARCH_WAIT_TICKS, |(wait, _)| wait.saturating_mul(2))
+            .min(DEEP_BACKOFF_MAX);
+        self.search_wait
+            .insert(peer, (wait, self.ticks.saturating_add(wait)));
+    }
+
+    /// A search whose answers found no proof and did not fit the claim of the peer: its record
+    /// may have moved between two questions (it revises too), so the search begins again, twice
+    /// at most, and then ends as one that found nothing (`end_unproven`).
+    fn search_inconclusive(&mut self, peer: usize, record: Option<u64>) {
+        let ticks = self.ticks;
+        let revisions = self.revisions;
+        let first = self.cfg.first_window;
+        let newest = self.mismatch.get(&peer).map(|(w, _)| *w);
+        let again = match self.search.as_mut() {
+            Some(search) if search.tries < 2 => {
+                search.tries += 1;
+                search.moved = ticks;
+                search.revisions = revisions;
+                search.window = newest.unwrap_or(search.window);
+                search.step = Step::Narrow {
+                    low: first,
+                    high: search.window,
+                };
+                true
+            }
+            _ => false,
+        };
+        if again {
+            self.search_send();
+        } else {
+            self.end_unproven(peer, false, record);
+        }
+    }
+
+    /// Ends a search that made no proof of its own: if the claim of the peer no longer shows a
+    /// difference (something else settled it meanwhile, a revision or the exchange of summaries)
+    /// it is not held against the peer; if it still does, its record is not what its summaries
+    /// make, and the peer waits and `record` is said.
+    fn end_unproven(&mut self, peer: usize, found: bool, record: Option<u64>) {
+        let window = self.search.as_ref().map_or(0, |s| s.window);
+        let settled = found || !self.still_apart(peer, window);
+        self.end_search(peer, settled, if settled { None } else { record });
+    }
+
+    /// Takes `cost` bytes of what a peer may make the node answer. False if it is not there.
+    fn answer_fits(&mut self, peer: usize, cost: usize) -> bool {
+        match self.answer_budget.get_mut(peer) {
+            Some(left) if *left >= cost => {
+                *left -= cost;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A peer asks what the node's record holds at some windows.
+    pub(super) fn on_probe(&mut self, from: usize, windows: &[u64]) {
+        let entries: Vec<(u64, Point)> = windows
+            .iter()
+            .take(PROBE_WINDOWS)
+            .filter_map(|w| self.point_at(*w).map(|p| (*w, p)))
+            .collect();
+        if self.answer_fits(from, entries.len() * POINT_BYTES) {
+            self.send(from, Message::Points { entries });
+        }
+    }
+
+    /// The peer of the search answers a probe.
+    pub(super) fn on_points(&mut self, from: usize, entries: &[(u64, Point)]) {
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        if search.peer != from || search.asked.is_empty() {
+            self.search = Some(search);
+            return;
+        }
+        // An answer is for the windows asked, in order, or for the first of them (a peer that has
+        // not adopted the rest). Anything else is not taken: it is the answer to a question
+        // asked again (a copy that came late, after the node went on to the next one) or
+        // nonsense, and a peer that gives only that runs out the step's time like one that
+        // gives nothing. An honest peer is not blamed for a copy that was slow.
+        let shaped = entries.len() <= search.asked.len()
+            && entries.iter().zip(&search.asked).all(|((w, _), a)| w == a)
+            && entries.len() <= PROBE_WINDOWS;
+        if !shaped {
+            self.search = Some(search);
+            return;
+        }
+        let asked = std::mem::take(&mut search.asked);
+        search.moved = self.ticks;
+        match search.step.clone() {
+            Step::Narrow { low, high } => {
+                if entries.len() != asked.len() {
+                    // A peer that has not adopted all of them is not one to narrow with yet.
+                    search.asked = asked;
+                    self.search = Some(search);
+                    return;
+                }
+                let differs: Vec<bool> = entries
+                    .iter()
+                    .map(|(w, theirs)| {
+                        self.point_at(*w)
+                            .is_none_or(|mine| mine.size != theirs.size || mine.root != theirs.root)
+                    })
+                    .collect();
+                let first = differs.iter().position(|d| *d);
+                // Records only diverge: once two differ, they differ in every window after.
+                let tail_ok = first.is_none_or(|i| differs.iter().skip(i).all(|d| *d));
+                if !tail_ok {
+                    self.end_search(from, false, None);
+                    return;
+                }
+                let Some(i) = first else {
+                    // Not even the window the peer's claim differs in differs in its answer: its
+                    // claim is not what its record holds.
+                    self.search = Some(search);
+                    self.search_inconclusive(from, Some(high));
+                    return;
+                };
+                let low = i
+                    .checked_sub(1)
+                    .and_then(|j| asked.get(j))
+                    .map_or(low, |w| w + 1);
+                let high = asked.get(i).copied().unwrap_or(high);
+                if low >= high {
+                    // Every window before `high` agrees and `high` differs: the first.
+                    self.search = Some(search);
+                    self.search_found(high);
+                    return;
+                }
+                search.step = Step::Narrow { low, high };
+                self.search = Some(search);
+                self.search_send();
+            }
+            Step::Scan {
+                from: start,
+                next,
+                mut found,
+            } => {
+                for (w, theirs) in entries {
+                    if self
+                        .point_at(*w)
+                        .is_none_or(|mine| mine.inputs != theirs.inputs)
+                    {
+                        found.push(*w);
+                    }
+                }
+                let reached = asked.get(entries.len().saturating_sub(1)).copied();
+                let more = reached.map(|w| w + 1);
+                let done = entries.len() < asked.len()
+                    || more.is_none_or(|n| {
+                        n >= self.next
+                            || n.saturating_sub(start) >= SEARCH_SCAN_WINDOWS
+                            || found.len() >= SEARCH_HEADS_WINDOWS
+                    });
+                if done {
+                    found.truncate(SEARCH_HEADS_WINDOWS);
+                    if found.first() != Some(&start) {
+                        // The inputs of the first window that differs are the same: the records
+                        // differ and what they are made of does not.
+                        self.search = Some(search);
+                        self.search_inconclusive(from, Some(start));
+                        return;
+                    }
+                    search.step = Step::Heads { found, at: 0 };
+                } else {
+                    search.step = Step::Scan {
+                        from: start,
+                        next: more.unwrap_or(next),
+                        found,
+                    };
+                }
+                self.search = Some(search);
+                self.search_send();
+            }
+            _ => self.search = Some(search),
+        }
+    }
+
+    /// A peer asks the headers the node holds of some windows.
+    pub(super) fn on_heads_ask(&mut self, from: usize, windows: &[u64]) {
+        let windows: Vec<u64> = windows
+            .iter()
+            .take(PROBE_WINDOWS)
+            .copied()
+            .filter(|w| *w >= self.cfg.first_window && *w < self.next)
+            .collect();
+        if windows.iter().any(|w| *w < self.horizon()) {
+            // The headers of a window older than memory are in the log: the node reads it, once,
+            // as for any question about a window older than memory, and the peer asks again.
+            self.deep_wanted_by.insert(from);
+            return;
+        }
+        let mut entries: Vec<(usize, SignedHeader)> = Vec::new();
+        let mut voids: Vec<(usize, u64, Proof<E::Item>)> = Vec::new();
+        for window in windows {
+            for ((_, member), signed) in self.summaries.range((window, 0)..=(window, usize::MAX)) {
+                match self.voids.get(&(window, *member)) {
+                    Some(proof) => voids.push((*member, window, proof.clone())),
+                    None => entries.push((*member, signed_header(signed))),
+                }
+            }
+        }
+        if !self.answer_fits(from, entries.len() * HEADER_ENTRY_BYTES) {
+            return;
+        }
+        for (member, window, proof) in voids {
+            self.send(
+                from,
+                Message::Void {
+                    member,
+                    window,
+                    proof,
+                },
+            );
+        }
+        self.send(from, Message::Heads { entries });
+    }
+
+    /// The peer of the search answers the ask for headers: two different headers of one member
+    /// for one window are the proof that it signed two summaries.
+    pub(super) fn on_heads(&mut self, from: usize, entries: &[(usize, SignedHeader)]) {
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        let Step::Heads { found, at } = search.step.clone() else {
+            self.search = Some(search);
+            return;
+        };
+        if search.peer != from || search.asked.is_empty() {
+            self.search = Some(search);
+            return;
+        }
+        let asked = std::mem::take(&mut search.asked);
+        let old = asked.iter().any(|w| *w < self.normal_horizon());
+        if old && self.deep.is_none() {
+            // The node's own headers are not in memory: it reads its log first (`search_wants_log`).
+            search.asked = asked;
+            self.search = Some(search);
+            return;
+        }
+        search.moved = self.ticks;
+        for (member, signed) in entries.iter().take(PROBE_WINDOWS * MAX_MEMBERS) {
+            let window = signed.header.window;
+            if *member >= self.cfg.members
+                || !asked.contains(&window)
+                || !self
+                    .auth
+                    .verify(*member, &header_bytes(&signed.header), &signed.tag)
+            {
+                continue;
+            }
+            let Some(mine) = self.summaries.get(&(window, *member)).map(signed_header) else {
+                continue;
+            };
+            if mine.header != signed.header && !self.cfg.bugs.has(Bug::FirstSummaryWins) {
+                self.make_void(
+                    *member,
+                    window,
+                    Proof::Two {
+                        a: mine,
+                        b: *signed,
+                    },
+                );
+            }
+        }
+        let at = at + asked.len();
+        if at < found.len() {
+            search.step = Step::Heads { found, at };
+        } else {
+            let first = found.first().copied().unwrap_or(0);
+            search.step = Step::Settle {
+                until: self.ticks + SETTLE_TICKS,
+                first,
+            };
+        }
+        self.search = Some(search);
+        self.search_send();
+    }
+}
