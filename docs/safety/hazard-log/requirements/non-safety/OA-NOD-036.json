@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-036",
+  "function": "node_ci_simulation",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "The after-land workflow runs the toy simulation in four shards and the real-engine simulation for twenty minutes from seeds made of the run number, prints the seed and the replay command of a failure, and checks one pinned trace hash on two architectures."
+}

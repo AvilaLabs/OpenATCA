@@ -425,13 +425,28 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   machines. A hash map's iteration order can differ between them even with a fixed hasher, since its table
   probes 16 slots at a time with SSE2 and 8 with NEON; no iteration order of a hash map reaches an output in
   the code read. The SHA-256 rounds are chosen at run time, the SHA extensions on x86-64 and the portable
-  rounds on arm64, and give the same digests (the crate's own tests and the second run above). One thing is
-  left: the state digest writes an `f32` as its raw bits (`input_log_state.rs`), and a NaN that arithmetic
-  makes has a different sign on the two architectures; the excerpt writes none, and the writer does not
-  canonicalise it yet.
+  rounds on arm64, and give the same digests (the crate's own tests and the second run above). A NaN that
+  arithmetic makes has a different sign on the two architectures, so the state digest writes every NaN as one
+  value (`input_log_state.rs`).
+- **The regional engine in the simulator** (OA-NOD-033 to 036). `oa-node-sim --engine real` runs the seeded plans of
+  section 11 with the live `Node` and the comparison `Lane` as each node's engine, on the committed excerpt's cutoffs
+  (`src/sim/real.rs`). The codecs are the input log's own; a node that computes wrong adopts a report with its altitude
+  changed after the leaves and the input hash are made; a bit flip in memory applies a measurement no source made to
+  both lanes without a record. The engine takes a cutoff only at a whole second of receipt time and later than the
+  last, so the scenario stamps a cutoff with the whole second of the node's clock and the refusals of every node are
+  counted and printed by `run`. The plans of tests/real_sim.rs (no fault, one node computing wrong, a bit flipped in
+  an engine, a member dead the whole run, a cut-off longer than memory, a crash and restart, a member that signs two
+  summaries, a flood) each assert what the nodes name, void and say; two run in every pull request and the rest in the
+  after-land workflow, which also runs the toy seeds in four shards and the real-engine seeds for about twenty
+  minutes, and checks one pinned trace hash on x86-64 and arm64. A snapshot of the comparison lane is a copy of the
+  engine (`regional_checkpoint_clone`). Running it here found that the copy left out the place each data block had in
+  the last frame, so the next picture drawn from a copy could place some blocks elsewhere and have another hash, and
+  a node that went back was then named for a compute fault it did not have. The copy holds the places now, and a lane
+  replaced by its copy before every window has the checkpoints of one that never was (`tests/real.rs`).
 - **Not built.** Signatures and the validated gateway; links between nodes and the witness
   protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
-  the switch of a picture (section 6); observer nodes; the simulation of section 11. The windows
+  the switch of a picture (section 6); observer nodes; the simulation of section 11 with links, signatures or the
+  regional lane under hostile reports (the regional engine itself runs in the simulator, above). The windows
   close on receipt cutoffs of the recorded log; the late-arrival handling belongs to the session
   shell that builds each cutoff's batch.
 
@@ -450,6 +465,33 @@ a compute fault. Built in `tools/oa-node-check/src/lane.rs`, modelled in `docs/t
 `NoFalseAlarm`; the variant that compares before reconciling gives a false alarm). On the 300 s excerpt the second lane
 took about 1.5 to 2.5 s more than the 4.6 to 4.8 s of the live lane and about 33 to 40 MB more resident memory.
 Reports that carry route text are not reconciled yet and are counted.
+
+Cost of a lane, measured for the simulator (release build, the 300 s excerpt, one laptop core, with a measuring
+program that is not kept, taken at 60, 180 and 300 s into the excerpt). A node with both lanes held about 86 MB at 60 s. A copy of the comparison
+lane (`Lane::snapshot`: a deep copy of the runtime, the record and the picture) took 7.6, 8.1 and 8.0 ms for the first
+and 5.9, 2.4 and 2.6 ms once the allocator was warm, and added 18.5, 17.1 and 17.7 MB resident each (nearly the same
+at each time: the runtime's tables are sized by capacity). One window adopted by the comparison lane took 16.2, 17.3
+and 17.8 ms (mean 16.3 ms over 59 windows, 0.96 s in all; the first 7.4 ms), and the live lane 47 to 50 ms for a window of
+five cutoffs (about 10 ms a cutoff, 2.78 s for the 300 cutoffs; 12.9 ms the first window). So a copy for every one of
+64 windows would be about 1.2 GB for one node: a node keeps the snapshots spaced (OA-NOD-035), and the simulator keeps 8
+windows of memory for the regional engine (`REAL_KEEP_WINDOWS`). Going back over a window costs its adoption (17.8 ms)
+and a copy for it (2.5 to 8 ms), 26 ms at most, and the replay rate of the lane in the simulator is 8 windows a tick,
+a fifth of a second of the one a tick is.
+
+Reports ahead of a node's clock. The engine refuses a whole cutoff that holds one report measured after the time the
+cutoff is stamped with, or that is not later than the last. A node whose clock is a tenth of a second behind would
+then lose its whole live picture while its comparison lane agreed with everyone. So what feeds a node keeps such a
+report back until the first cutoff at or after its measurement, and leaves out and counts only one that is more than
+a window (5 s) ahead, which is a fault of the clock to be told. The simulator's feed does this (`RealEngine::admit`),
+and `run` prints how often a report waited and how many were left out. The path from a live feed to the engine is not
+built; it must do the same.
+
+One check bound was the toy's, and the regional engine has its own: the ceiling of a healthy node's log (j) is the
+toy's 6.2 times its quiet log with five members (1,000,000 bytes against 160,510) and for the regional engine six
+times its own, a quiet log being the cutoffs as the engine encodes them, each report again in the record of its window
+and 32 bytes of it in the summary of each member (8,546,453 bytes with four members, 2,310,360 of them the feed). The
+other bounds are in virtual time and in windows, and the engine enters them through its replay rate (8 a tick, checks
+(k) and (n)) and its memory (`keep`), so none is the toy's; none was widened to pass a seed.
 
 `LATE_NS` measurement. `oa-lateness` (`tools/oa-node-check`) reads a recording through the session's own reader and
 takes, for every report, receipt time minus measurement time, per source kind. Data: the unsealed ADS-B recording
@@ -554,12 +596,20 @@ operator turns that on.
 
 ## 11. Testing plan
 
-- **Deterministic simulation of the shell.** The unmodified engine runs under a simulated network,
+- **Deterministic simulation of the shell.** (Built for the protocol with a toy engine, `tests/sim.rs`, and for the
+  regional engine on the committed excerpt, `tests/real_sim.rs` and `oa-node-sim --engine real`; section 6b.) The unmodified engine runs under a simulated network,
   disk and clock driven by a seed, with injected message loss, delay, partitions, clock skew,
   torn writes, bit flips, a node that sends different checkpoints to different peers, and a
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
+  With the regional engine (`oa-node-sim run <first> <count> --engine real --recording <path>`) the recording is read
+  once and shared by every node and seed. On 20 December 2026 seeds 22,000,000 to 22,000,239 passed every check: 240
+  networks, 383,787 cutoffs given to the live lanes (46 refused, none of them in a comparison lane), 44,941 windows
+  adopted by the comparison lanes, and all 200 wrong checkpoints that had to be named were. The same code passed
+  89,600 networks with the toy engine, 25,600 of them on seeds not used before (23,000,000 to 23,025,599). The same
+  sweeps of the versions before it failed on three seeds, and each is now a test (18006091, 21016754, 21001316 in
+  `tests/sim.rs`).
 - **Protocol model.** The log, checkpoint comparison, recovery and catch-up are modelled in TLA+
   (`docs/tla/NodeRecord.tla`) with weakened variants that must fail; the first stage's model is
   checked (section 6b). The sink cutover and retry protocols have no model yet; earlier bounded models

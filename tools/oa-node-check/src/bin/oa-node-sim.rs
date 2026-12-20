@@ -2,8 +2,8 @@
 //! (docs/NODE_NETWORK.md section 11).
 //!
 //! Usage:
-//!   `oa-node-sim run <first_seed> <count> [--bug <name>]...`
-//!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>]`
+//!   `oa-node-sim run <first_seed> <count> [--bug <name>]... [--engine real --recording <path>]`
+//!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>] [--engine real --recording <path>]`
 //!   `oa-node-sim plan <seed>`
 //!
 //! `run` prints one line for each seed that fails: the seed, the command that replays it, the
@@ -11,12 +11,24 @@
 //! `replay` runs one seed (with the faults dropped that it is told to drop) and prints the plan,
 //! every failure and the trace hash. A bug name plants that bug in the nodes, to show a check
 //! can fail; the names are `oa_node_check::sim::run::BUGS`.
+//!
+//! The engine is the toy one unless `--engine real` is given, with `--recording` the committed
+//! excerpt (`testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf`, copied if it has other names
+//! linked to it) and `OPENATCA_DATA` set; the same plan then runs with the regional engine on the
+//! excerpt's cutoffs. The session refuses to hash an executable that has two names, so the
+//! binary is copied before it runs with the real engine. The recording is read once and shared
+//! by every seed. A process that runs seeds one after the other grows with the real engine, since
+//! the allocator keeps what the engine freed: by about 0.3 GB a seed measured over three, and by
+//! about 30 MB a seed measured over about fifty with `MALLOC_MMAP_THRESHOLD_=65536` in its environment,
+//! which runs of more than a few seeds set; a sweep runs a few dozen seeds to a process.
 
 use oa_node_check::machine::Bugs;
 use oa_node_check::sim::plan::Plan;
+use oa_node_check::sim::real::RealScenario;
 use oa_node_check::sim::run::{
-    bug_named, replay_command, run_plan, run_seed, shrink, Outcome, BUGS,
+    bug_named, replay_command, run_plan, run_real, run_seed, shrink, shrink_real, Outcome, BUGS,
 };
+use std::path::Path;
 use std::process::ExitCode;
 
 fn number(text: &str, what: &str) -> Result<u64, String> {
@@ -43,6 +55,70 @@ fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
     Ok((bugs, rest))
 }
 
+/// What a run is made with: the toy engine, or the regional engine on a recording.
+struct Runner {
+    real: Option<(RealScenario, String)>,
+}
+
+impl Runner {
+    /// The engine named by `--engine` and `--recording` in the arguments, and the arguments left.
+    fn take(args: &[String]) -> Result<(Self, Vec<String>), String> {
+        let (mut name, mut recording) = (None, None);
+        let mut rest = Vec::new();
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--engine" => name = Some(it.next().ok_or("--engine needs toy or real")?.clone()),
+                "--recording" => {
+                    recording = Some(it.next().ok_or("--recording needs a path")?.clone());
+                }
+                _ => rest.push(arg.clone()),
+            }
+        }
+        let real = match (name.as_deref(), recording) {
+            (None | Some("toy"), None) => None,
+            (None | Some("toy"), Some(_)) => return Err("--recording is for --engine real".into()),
+            (Some("real"), Some(path)) => {
+                let scenario = RealScenario::from_recording(Path::new(&path))?;
+                Some((scenario, path))
+            }
+            (Some("real"), None) => return Err("--engine real needs --recording <path>".into()),
+            (Some(other), _) => return Err(format!("no engine named {other}: toy or real")),
+        };
+        Ok((Self { real }, rest))
+    }
+
+    fn run(&self, seed: u64, bugs: Bugs) -> Result<Outcome, String> {
+        match &self.real {
+            Some((scenario, _)) => run_real(scenario, &Plan::generate(seed), bugs),
+            None => run_seed(seed, bugs),
+        }
+    }
+
+    fn run_plan(&self, plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
+        match &self.real {
+            Some((scenario, _)) => run_real(scenario, plan, bugs),
+            None => run_plan(plan, bugs),
+        }
+    }
+
+    fn shrink(&self, seed: u64, bugs: Bugs, check: char) -> Result<(Vec<usize>, Plan), String> {
+        match &self.real {
+            Some((scenario, _)) => shrink_real(scenario, seed, bugs, check),
+            None => shrink(seed, bugs, check),
+        }
+    }
+
+    /// The command that replays a run.
+    fn replay_command(&self, seed: u64, bugs: Bugs, dropped: &[usize]) -> String {
+        let mut command = replay_command(seed, bugs, dropped);
+        if let Some((_, path)) = &self.real {
+            command.push_str(&format!(" --engine real --recording {path}"));
+        }
+        command
+    }
+}
+
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
     for check in 'a'..='n' {
@@ -62,8 +138,9 @@ fn print_failures(outcome: &Outcome) {
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let (bugs, rest) = take_bugs(args)?;
+    let (engine, rest) = Runner::take(&rest)?;
     let [first, count] = rest.as_slice() else {
-        return Err("usage: oa-node-sim run <first_seed> <count> [--bug <name>]...".into());
+        return Err("usage: oa-node-sim run <first_seed> <count> [--bug <name>]... [--engine real --recording <path>]".into());
     };
     let (first, count) = (number(first, "first_seed")?, number(count, "count")?);
     let mut failed = 0u64;
@@ -79,7 +156,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     // counted from the window being ready.
     let (mut flood_lag, mut flood_seed, mut flood_ready) = (0u64, 0u64, 0u64);
     for seed in first..first.saturating_add(count) {
-        let outcome = run_seed(seed, bugs)?;
+        let outcome = engine.run(seed, bugs)?;
         named.extend(outcome.stats.named_after_ms.iter().copied());
         splits += outcome.stats.splits;
         demanded += outcome.stats.demanded;
@@ -113,11 +190,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         failed += 1;
         println!("FAIL seed {seed}");
         print_failures(&outcome);
-        let (dropped, reduced) = shrink(seed, bugs, first_failure.check)?;
-        println!("  replay: {}", replay_command(seed, bugs, &dropped));
+        let (dropped, reduced) = engine.shrink(seed, bugs, first_failure.check)?;
+        println!("  replay: {}", engine.replay_command(seed, bugs, &dropped));
         print!("{reduced}");
     }
     named.sort_unstable();
+    if let Some((scenario, _)) = &engine.real {
+        println!(
+            "counted over every node and every replay of check (c): {}",
+            scenario.refusals().counts()
+        );
+    }
     println!(
         "seeds {count} from {first}: {failed} failed; namings demanded by check (b) {demanded} (not demanded, a difference said or named instead: {undecided}; wrong checkpoint after the window left memory: {late}; other inputs: {other_inputs}), excused for a log read that brought nothing {excused:?} (restarted nodes of check (f), runs of (i), windows of (m)), corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed} (not exposed, the two that held the claims never met while they held them: {never_met}), restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows replayed in a minute beyond the largest revision {replayed}, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms (seed {flood_seed}; {flood_ready} ms counted from the window being ready), runs where a member ran out of its budget {budget_runs}, messages {messages}",
         named.len(),
@@ -133,7 +216,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 
 fn replay(args: &[String]) -> Result<ExitCode, String> {
     let (bugs, rest) = take_bugs(args)?;
-    let usage = "usage: oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>]";
+    let (engine, rest) = Runner::take(&rest)?;
+    let usage = "usage: oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>] [--engine real --recording <path>]";
     let (seed, dropped) = match rest.as_slice() {
         [seed] => (number(seed, "seed")?, Vec::new()),
         [seed, flag, list] if flag == "--drop" => {
@@ -147,9 +231,15 @@ fn replay(args: &[String]) -> Result<ExitCode, String> {
     };
     let plan = Plan::generate(seed).without(&dropped);
     print!("{plan}");
-    let outcome = run_plan(&plan, bugs)?;
+    let outcome = engine.run_plan(&plan, bugs)?;
     println!("trace {:016x}", outcome.record.trace);
     println!("{:?}", outcome.stats);
+    if let Some((scenario, _)) = &engine.real {
+        println!(
+            "counted over every node and every replay of check (c): {}",
+            scenario.refusals().counts()
+        );
+    }
     if std::env::var_os("OA_NODE_SIM_NOTICES").is_some() {
         use oa_node_check::machine::Notice;
         for (time, node, notice) in &outcome.record.notices {

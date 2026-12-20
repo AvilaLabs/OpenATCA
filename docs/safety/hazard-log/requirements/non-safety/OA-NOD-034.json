@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-034",
+  "function": "node_real_plans",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "Each plan of the seeded simulation runs with the regional engine and asserts what the nodes name, void and say, with a planted bug that fails a check, and the trace hash of one plan is pinned for both architectures."
+}

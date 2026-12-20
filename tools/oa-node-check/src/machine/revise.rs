@@ -62,7 +62,17 @@ impl<E: Engine> Machine<E> {
         // Older than the snapshots held: back to the start of the lane, every window again.
         let oldest = self.snaps.keys().next().copied().unwrap_or(self.next);
         let deep = first < oldest;
-        let start = if deep { self.cfg.first_window } else { first };
+        // Otherwise back to the newest snapshot at or before the first window that changes, and
+        // every window from it again: the windows between the snapshot and the change are held
+        // (`data_floor`) and are adopted as they were.
+        let start = if deep {
+            self.cfg.first_window
+        } else {
+            self.snaps
+                .range(..=first)
+                .next_back()
+                .map_or(first, |(w, _)| *w)
+        };
         let Some(targets) = self.targets_from(start) else {
             return false;
         };
@@ -70,43 +80,36 @@ impl<E: Engine> Machine<E> {
             self.last_idle_tick = self.ticks;
             return false;
         }
+        // The first window whose set differs; the lane goes back to the newest snapshot at or
+        // before it, which a node that keeps one for each window is the window itself.
         let rewind = if deep {
             Some(start)
         } else {
             targets
                 .iter()
                 .find(|t| t.union != self.unions.get(&t.window).cloned().unwrap_or_default())
-                .map(|t| t.window)
+                .and_then(|t| self.snaps.range(..=t.window).next_back().map(|(w, _)| *w))
         };
         if let Some(from) = rewind {
-            if deep && from == self.cfg.first_window {
+            let restored = if deep && from == self.cfg.first_window {
                 let genesis = self.genesis.clone();
-                self.engine.restore(&genesis);
+                self.engine.restore(&genesis)
             } else {
                 let Some(snap) = self.snaps.get(&from).cloned() else {
                     return false;
                 };
-                self.engine.restore(&snap);
+                self.engine.restore(&snap)
+            };
+            if let Err(error) = restored {
+                self.out.push(Action::Publish(Notice::Stuck(error)));
+                self.set_phase(Phase::Stuck);
+                return false;
             }
         }
-        let mut bodies: BTreeMap<u64, CheckpointBody> = BTreeMap::new();
-        for target in &targets {
-            if rewind.is_some_and(|from| target.window >= from) {
-                let snap = self.engine.snapshot();
-                match self.engine.adopt(target.window, &target.set) {
-                    Ok(body) => {
-                        self.snaps.insert(target.window, snap);
-                        self.note_point(&body);
-                        bodies.insert(target.window, body);
-                    }
-                    Err(error) => {
-                        self.out.push(Action::Publish(Notice::Stuck(error)));
-                        self.set_phase(Phase::Stuck);
-                        return false;
-                    }
-                }
-            }
-        }
+        let Some(mut bodies) = self.adopt_again(&targets, rewind) else {
+            return false;
+        };
+        self.thin_snapshots();
         for target in &targets {
             let idx = self.index_of(target.window);
             self.cells.set(idx, target.cell);
@@ -127,8 +130,20 @@ impl<E: Engine> Machine<E> {
         let last = targets.last().map_or(first, |t| t.window);
         let replayed = u64::try_from(bodies.len()).unwrap_or(u64::MAX);
         let publish_from = self.normal_horizon();
+        // A cover is of every window through its own, so only from the first window whose members
+        // changed on is there anything new to say.
+        let grown = targets
+            .iter()
+            .find(|t| t.changed)
+            .map_or(first, |t| t.window);
         for target in targets {
             if target.window < publish_from {
+                continue;
+            }
+            if target.window < grown {
+                if let Some(body) = bodies.remove(&target.window) {
+                    self.settle_same(body);
+                }
                 continue;
             }
             let body = match bodies.remove(&target.window) {
@@ -169,6 +184,80 @@ impl<E: Engine> Machine<E> {
         }));
         self.note_absent(last);
         true
+    }
+
+    /// Adopts again every window of `targets` from `rewind` on, with the snapshots that are kept
+    /// at their age made on the way; the checkpoints made. None if the engine failed (the node is
+    /// stuck then).
+    fn adopt_again(
+        &mut self,
+        targets: &[Target<E::Item>],
+        rewind: Option<u64>,
+    ) -> Option<BTreeMap<u64, CheckpointBody>> {
+        let mut bodies: BTreeMap<u64, CheckpointBody> = BTreeMap::new();
+        for target in targets {
+            if rewind.is_none_or(|from| target.window < from) {
+                continue;
+            }
+            // The snapshot the lane went back to is of the state before this window, which the
+            // revision does not change: it stays. Of the others only one that is kept at its
+            // age is made (it would be dropped at once, and for the regional lane each is a copy
+            // of the whole engine); the one the window had was of the sets before the revision.
+            let stays = rewind == Some(target.window) && self.snaps.contains_key(&target.window);
+            let snap = if stays {
+                None
+            } else {
+                self.snaps.remove(&target.window);
+                if snap_kept(target.window, self.next) {
+                    match self.engine.snapshot() {
+                        Ok(snap) => Some(snap),
+                        Err(error) => {
+                            self.stuck(error);
+                            return None;
+                        }
+                    }
+                } else {
+                    None
+                }
+            };
+            match self.engine.adopt(target.window, &target.set) {
+                Ok(body) => {
+                    if let Some(snap) = snap {
+                        self.snaps.insert(target.window, snap);
+                    }
+                    self.note_point(&body);
+                    bodies.insert(target.window, body);
+                }
+                Err(error) => {
+                    self.stuck(error);
+                    return None;
+                }
+            }
+        }
+        Some(bodies)
+    }
+
+    /// A window adopted again with the sets it had. Its checkpoint is the one the node published,
+    /// unless the engine computed wrong one of the two times (its memory was damaged, and the
+    /// snapshot gone back to is older than the damage). The node does not say two things of one
+    /// set, which is what a liar does: as after a restart that computes another checkpoint than
+    /// the one it had published, its own is left out of every comparison and is sent no more.
+    fn settle_same(&mut self, body: CheckpointBody) {
+        let key = (LaneKind::Compare, body.window.number);
+        if let Some(own) = self.own.get_mut(&key) {
+            if own.body != body {
+                own.body = body;
+                own.sendable = false;
+                own.diverged = true;
+                own.tag = None;
+                self.dirty.insert(key);
+            }
+        }
+    }
+
+    fn stuck(&mut self, error: String) {
+        self.out.push(Action::Publish(Notice::Stuck(error)));
+        self.set_phase(Phase::Stuck);
     }
 
     /// The windows from `first` to the latest adopted as they will be adopted again: each with

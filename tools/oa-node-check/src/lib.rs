@@ -21,8 +21,8 @@ pub mod repair;
 pub mod sim;
 
 pub use lane::{
-    alarm_nodes, event_leaf, reconcile_ready, EventLeaf, Lane, LaneCounters, LaneError, Summary,
-    WindowReport, LATE_NS, MAX_EVENTS_PER_WINDOW, MAX_OPEN_WINDOWS,
+    alarm_nodes, event_leaf, reconcile_ready, EventLeaf, Lane, LaneCounters, LaneError,
+    LaneSnapshot, Summary, WindowReport, LATE_NS, MAX_EVENTS_PER_WINDOW, MAX_OPEN_WINDOWS,
 };
 pub use node::{
     compare_histories, read_inputs, CatchUpError, Consumed, Node, NodeConfig, NodeError, Snapshot,

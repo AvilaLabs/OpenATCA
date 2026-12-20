@@ -2,5 +2,5 @@
   "id": "OA-NOD-023",
   "function": "node_deep_revision",
   "rationale": "This is a rule of the offline test node; it bounds the work of a revision and shows a controller nothing.",
-  "register_clause": "A revision older than memory is made from the node's own log, at most once in a stated number of ticks; a member that makes a node read it for nothing waits longer each time, up to an hour, and is forgotten once that hour has passed since its wait ended; a node goes back over windows at a stated rate and no faster."
+  "register_clause": "A revision older than memory is made from the node's own log, at most once in a stated number of ticks; a member that makes a node read it for nothing waits longer each time, up to an hour, and is forgotten once that hour has passed since its wait ended; a node goes back over windows at a stated rate and no faster, and publishes no second checkpoint for the same members of a window."
 }

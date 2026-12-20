@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-035",
+  "function": "node_snapshots",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A node keeps the snapshots of its newest windows and, behind them, one in a step that doubles with the age; a revision goes back to the newest snapshot at or before the first changed window, that snapshot stays while the oldest window in memory needs it, and the replay rate is paid on the windows adopted again."
+}

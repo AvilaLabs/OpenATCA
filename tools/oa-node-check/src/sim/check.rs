@@ -363,7 +363,10 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
     );
     check_j::<S::E>(
         plan,
-        plan.keep_windows(scenario.keep_windows()),
+        (
+            plan.keep_windows(scenario.keep_windows()),
+            scenario.log_ceiling(plan.members),
+        ),
         &f,
         record,
         &mut out,
@@ -1457,12 +1460,12 @@ fn check_m(
 }
 
 /// (j): what a member can make a healthy node write or hold is bounded: its log, at the end of
-/// the run, is below `LOG_CEILING` bytes however a liar floods it, and the bytes it holds of what
+/// the run, is below the scenario's ceiling (`LOG_CEILING` for the toy) however a liar floods it, and the bytes it holds of what
 /// one member made it keep are within what that member's two buckets let in over the run: each
 /// its burst and a refill for each tick.
 fn check_j<E: Engine>(
     plan: &Plan,
-    keep: u64,
+    (keep, log_ceiling): (u64, usize),
     f: &Facts,
     record: &Record,
     out: &mut Vec<Failure>,
@@ -1474,9 +1477,9 @@ fn check_j<E: Engine>(
     // the clocks' drift.
     let ticks = usize::try_from(plan.end_ms().0 / 1_000).unwrap_or(usize::MAX) / 10 * 11;
     let ceiling = 2 * (burst + refill * ticks);
-    // The log grows with the run, and the ceiling with it: `LOG_CEILING` is for a run of `END_MS`.
+    // The log grows with the run, and the ceiling with it: the scenario's is for a run of `END_MS`.
     let ceiling_log =
-        LOG_CEILING * usize::try_from(plan.end_ms().0 / (END_MS / 10)).unwrap_or(10) / 10;
+        log_ceiling * usize::try_from(plan.end_ms().0 / (END_MS / 10)).unwrap_or(10) / 10;
     for n in &f.healthy {
         let len = record.disks.get(*n).map_or(0, |(log, _)| log.len());
         stats.log_bytes = stats.log_bytes.max(len);

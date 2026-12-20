@@ -291,10 +291,10 @@ impl<S: Scenario> World<'_, S> {
         }
     }
 
-    /// The leaves a flooder lists for a window: half the most a window holds, and up to one less.
+    /// The leaves a flooder lists for a window: `Scenario::flood_leaves`, and up to one less than twice that.
     fn flood_leaves(&self, window: u64) -> u64 {
-        let max = <S::E as Engine>::MAX_ITEMS as u64;
-        max / 2 + mix_all(&[self.plan.seed, window, 11]) % (max / 2)
+        let low = self.scenario.flood_leaves();
+        low + mix_all(&[self.plan.seed, window, 11]) % low
     }
 
     /// The reports a flooder lists for a window, with the one more of the second summary.

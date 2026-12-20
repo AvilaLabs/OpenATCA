@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-033",
+  "function": "node_real_engine_sim",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "The regional engine runs in the offline simulator with the same plans and checks as the toy engine; each fault is applied to both lanes, a report measured after the node's clock waits for the cutoff it comes before, what the engines refused or the feed left out is counted and printed, and a snapshot of the comparison lane is the runtime's own copy, which gives the checkpoints of a lane never copied."
+}

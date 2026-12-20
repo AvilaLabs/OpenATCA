@@ -1334,7 +1334,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             &source.traffic_blocks,
             source.traffic_blocks.capacity(),
         )?,
-        block_grid: source.block_grid.empty_like()?,
+        block_grid: source.block_grid.checkpoint_copy()?,
         scope_rows: RowStore::default(),
         ctl: source.ctl.clone(),
         symbol_only_targets: crate::checkpoint::clone_vec(

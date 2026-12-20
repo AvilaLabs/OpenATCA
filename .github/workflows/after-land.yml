@@ -717,6 +717,133 @@ jobs:
             x86-64=runs/node-checkpoints-ubuntu-26.04/checkpoints.txt \
             arm64=runs/node-checkpoints-ubuntu-24.04-arm/checkpoints.txt 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+  # The seeded simulation of the nodes (OA-NOD-036, docs/NODE_NETWORK.md section 11). Seeds begin at the run number times
+  # 100000, so each run tries seeds no earlier run did (a run number is never used twice on a branch; a dispatch on a branch
+  # has its own). A failure prints the seed, the command that replays it, the plan reduced to what still fails and what
+  # failed, and the job fails; to replay on a laptop, build `oa-node-sim` and run the printed command (for the real engine
+  # with the committed recording, from a copy of the program, and OPENATCA_DATA set).
+  # The toy engine, four shards of 3,200 seeds: the protocol alone.
+  node-sim-toy:
+    name: node simulation, toy engine (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-node-sim-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the simulator
+        run: cargo +1.89.0 build --release --locked -p oa-node-check --bin oa-node-sim
+      - name: Run the seeds
+        run: |
+          set -euo pipefail
+          first=$(( ${{ github.run_number }} * 100000 + ${{ matrix.shard }} * 3200 ))
+          echo "seeds $first to $(( first + 3199 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          target/release/oa-node-sim run "$first" 3200 | tee "$RUNNER_TEMP/toy.txt"
+          { echo '```'; tail -n 3 "$RUNNER_TEMP/toy.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  # The regional engine on the committed excerpt: each seed takes about 20 s (the recording is read once, the plan has
+  # four to six nodes). The plans of tests/real_sim.rs that the landing gate leaves out run first, then four at a time,
+  # 60 seeds each in runs of six, about 20 minutes. The program runs from a copy: the session refuses to hash an executable with two names,
+  # which cargo's build directory gives it.
+  node-sim-real:
+    name: node simulation, regional engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-node-sim-real-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: The plans written out as tests
+        env:
+          # Without it one plan passed 6 GB on the development laptop; with it all ten peak at 2 GB (see the seeds below).
+          MALLOC_MMAP_THRESHOLD_: 65536
+        run: cargo +1.89.0 test --release --locked -p oa-node-check --test real_sim -- --include-ignored --test-threads=1
+      - name: Build the simulator
+        run: cargo +1.89.0 build --release --locked -p oa-node-check --bin oa-node-sim
+      - name: Run the seeds
+        env:
+          # A node copies its engine (17 MB) at each window. Nothing is lost when a copy is dropped (the live memory of a
+          # process is the same after every seed), but the allocator keeps much of it: with each block over 64 KiB
+          # mapped on its own a process still grew by about 0.17 GB a seed, so each runs six seeds and ends (2 GB).
+          MALLOC_MMAP_THRESHOLD_: 65536
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/node-sim-real"
+          mkdir -p "$out"
+          cp target/release/oa-node-sim "$out/oa-node-sim"
+          recording="$PWD/testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf"
+          base=$(( ${{ github.run_number }} * 100000 ))
+          echo "seeds $base to $(( base + 239 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+          pids=()
+          for part in 0 1 2 3; do
+            (
+              bad=0
+              for batch in 0 1 2 3 4 5 6 7 8 9; do
+                "$out/oa-node-sim" run $(( base + part * 60 + batch * 6 )) 6 --engine real --recording "$recording" || bad=1
+              done
+              exit "$bad"
+            ) > "$out/part$part.txt" 2>&1 &
+            pids+=($!)
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          grep -h '^seeds' "$out"/part*.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" != 0 ]; then
+            grep -h -A8 '^FAIL seed' "$out"/part*.txt || cat "$out"/part*.txt
+            echo "::error::a seed failed with the regional engine; the replay command is printed above"
+            exit 1
+          fi
+  # The trace hash of one plan with the regional engine, pinned in tests/real_sim.rs, is the same on x86-64 and arm64.
+  node-sim-real-trace:
+    name: node simulation trace hash (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-node-sim-trace-${{ matrix.runner }}-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: The pinned trace hash
+        env:
+          MALLOC_MMAP_THRESHOLD_: 65536
+        run: cargo +1.89.0 test --release --locked -p oa-node-check --test real_sim -- --ignored --exact a_seed_gives_the_same_trace_hash_with_the_real_engine_on_every_run
   # The requirements register (docs/requirements/) promises results are the same bits on every IEEE-754 machine (oa-math). The
   # golden-digest tests run here on a second architecture (aarch64) to prove it.
   arm:

@@ -2,5 +2,5 @@
   "id": "OA-NOD-032",
   "function": "node_record_search",
   "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
-  "register_clause": "Two nodes that hold the same members in every window and different reports in an old window find where their records differ, at any age, by a search of bounded size with one peer at a time, void the member that signed two summaries with a proof every node can check, and wait longer for each search that finds nothing; a peer that answers nonsense delays nobody but itself."
+  "register_clause": "Two nodes that hold the same members in every window and different reports in an old window find where their records differ, at any age, by a search of bounded size with one peer at a time, void the member that signed two summaries with a proof every node can check, and wait longer for each search that finds nothing; a peer that answers nonsense delays nobody but itself, and one whose answers are lost is asked again and waits for nothing."
 }

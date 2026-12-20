@@ -356,9 +356,17 @@ impl BlockGrid {
         })
     }
 
-    /// A fresh index sized as this one (a checkpoint copy keeps no pass state).
-    pub fn empty_like(&self) -> Result<Self, String> {
-        Self::new(self.max_tracks, self.width, self.height, self.text_entries)
+    /// A copy of the index as it stands between two frames, for a checkpoint: sized as this one,
+    /// with the place each block had in the last frame ([`Self::prev_places`]), because a block
+    /// keeps its place while that is clear and the next frame is drawn from it. Everything else
+    /// the index holds is of a pass, or kept only to save work in the next one, and starts empty.
+    pub fn checkpoint_copy(&self) -> Result<Self, String> {
+        let mut copy = Self::new(self.max_tracks, self.width, self.height, self.text_entries)?;
+        copy.prev_places
+            .try_reserve_exact(self.prev_places.capacity())
+            .map_err(|_| "data block places allocation refused")?;
+        copy.prev_places.extend_from_slice(&self.prev_places);
+        Ok(copy)
     }
 
     /// Starts a pass over a scope `width` by `height` pixels: nothing is listed, and the symbol
@@ -984,7 +992,9 @@ mod tests {
         };
         grid.insert(BLOCK_KIND_PLACED, 0, flat).unwrap();
         assert!(grid.entries.is_empty());
-        let copy = grid.empty_like().unwrap();
+        grid.prev_places = vec![(0x00a1_b2c3, 4), (0x00a1_b2c4, 17)];
+        let copy = grid.checkpoint_copy().unwrap();
+        assert_eq!(copy.prev_places, grid.prev_places);
         assert_eq!(copy.entry_capacity, 10 * ENTRIES_PER_TARGET + 100);
         assert_eq!(copy.cell_capacity, 25 * 19);
         assert_eq!(copy.heads.len(), 25 * 19 * KINDS);

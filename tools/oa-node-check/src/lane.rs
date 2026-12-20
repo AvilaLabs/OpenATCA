@@ -26,7 +26,7 @@ use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::input_log::{
     apply_with, record_kind_and_body, Evidence, InputSide, LogInput,
 };
-use oa_regional_session::runtime::RegionalRuntime;
+use oa_regional_session::runtime::{regional_checkpoint_clone, RegionalRuntime};
 use oa_regional_session::{NormalizedEvent, ReceiptBatch, RouteTexts};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -75,6 +75,9 @@ pub struct LaneCounters {
     pub unsupported: u64,
     /// Windows reconciled.
     pub windows: u64,
+    /// Windows the engine refused to step over: the checkpoint of such a window has the state
+    /// of the one before.
+    pub refused: u64,
 }
 
 /// Why a window could not be reconciled.
@@ -97,6 +100,20 @@ pub struct Summary {
     pub window: u64,
     pub inputs: Hash,
     pub leaves: Vec<Hash>,
+}
+
+/// The comparison lane's computing state at a window boundary: the engine, the record of the
+/// reports it stepped over, the picture hash, which window it reconciled last and the
+/// checkpoints it made. What the lane holds for windows still waiting (`windows`, the watermark)
+/// and its counters are not part of it: they are of the feed and of the run, not of the state a
+/// revision goes back to.
+// A7.2: cold struct, size guard waived: one per window held back
+pub struct LaneSnapshot {
+    runtime: RegionalRuntime,
+    tree: MerkleTree,
+    picture: Hash,
+    reconciled_through: Option<u64>,
+    checkpoints: VecDeque<CheckpointBody>,
 }
 
 /// The second engine of a node and what it holds.
@@ -162,6 +179,11 @@ impl Lane {
             checkpoints: VecDeque::new(),
             counters: LaneCounters::default(),
         })
+    }
+
+    /// The last window this lane reconciled, if it reconciled one.
+    pub fn reconciled_through(&self) -> Option<u64> {
+        self.reconciled_through
     }
 
     pub fn counters(&self) -> LaneCounters {
@@ -243,6 +265,20 @@ impl Lane {
         window: u64,
         all: &[EventLeaf],
     ) -> Result<(CheckpointBody, Vec<Hash>), LaneError> {
+        self.adopt_with(window, all, |_| {})
+    }
+
+    /// As [`Lane::adopt`], with `change` given the reports in the order the engine takes them
+    /// after the leaves are checked and the record and the input hash are made, so that the
+    /// checkpoint names the reports as they were and the engine computes over others. It is the
+    /// fault of docs/NODE_NETWORK.md section 11 (an engine that computes wrong over inputs that
+    /// are right), made the same way at every lane given the same change.
+    pub fn adopt_with(
+        &mut self,
+        window: u64,
+        all: &[EventLeaf],
+        change: impl FnOnce(&mut [NormalizedEvent]),
+    ) -> Result<(CheckpointBody, Vec<Hash>), LaneError> {
         let mut set: Vec<EventLeaf> = Vec::with_capacity(all.len());
         for item in all {
             if window_number(item.event.source_ns) != Some(window) {
@@ -268,7 +304,7 @@ impl Lane {
             inputs.add(&item.leaf);
         }
         let end_ns = window_end_ns(window);
-        let events: Vec<NormalizedEvent> = set
+        let mut events: Vec<NormalizedEvent> = set
             .iter()
             .map(|e| NormalizedEvent {
                 receipt_ns: end_ns,
@@ -276,6 +312,7 @@ impl Lane {
                 ..e.event
             })
             .collect();
+        change(&mut events);
         let step = LogInput::Step {
             batch: ReceiptBatch {
                 receipt_ns: end_ns,
@@ -285,7 +322,9 @@ impl Lane {
             },
             stamp: Stamp::default(),
         };
-        self.apply(&step);
+        if self.apply(&step).is_some() {
+            self.counters.refused += 1;
+        }
         let size = self.tree.size();
         let body = CheckpointBody {
             origin: self.origin.clone(),
@@ -310,18 +349,46 @@ impl Lane {
         Ok((body, fetched))
     }
 
-    fn apply(&mut self, input: &LogInput) {
+    /// A copy of the computing state as it is now (the engine has no serialised form, so this is
+    /// a deep copy of the runtime, `regional_checkpoint_clone`).
+    pub fn snapshot(&self) -> Result<LaneSnapshot, String> {
+        Ok(LaneSnapshot {
+            runtime: regional_checkpoint_clone(&self.runtime)?,
+            tree: self.tree.clone(),
+            picture: self.picture,
+            reconciled_through: self.reconciled_through,
+            checkpoints: self.checkpoints.clone(),
+        })
+    }
+
+    /// Puts the computing state back to a snapshot of this lane. The snapshot is left as it is, so
+    /// it can be gone back to again.
+    pub fn restore(&mut self, snapshot: &LaneSnapshot) -> Result<(), String> {
+        *self.runtime = regional_checkpoint_clone(&snapshot.runtime)?;
+        self.tree = snapshot.tree.clone();
+        self.picture = snapshot.picture;
+        self.reconciled_through = snapshot.reconciled_through;
+        self.checkpoints = snapshot.checkpoints.clone();
+        Ok(())
+    }
+
+    /// Applies an input to the engine; the reason it refused it, if it did.
+    fn apply(&mut self, input: &LogInput) -> Option<String> {
         let applied = apply_with(&mut self.runtime, &mut self.side, input);
-        if let Evidence::Frame {
-            frame,
-            pixels,
-            state,
-            alerts,
-            entry,
-            ..
-        } = applied.evidence
-        {
-            self.picture = picture_hash(&[frame, pixels, state, alerts, entry]);
+        match applied.evidence {
+            Evidence::Frame {
+                frame,
+                pixels,
+                state,
+                alerts,
+                entry,
+                ..
+            } => {
+                self.picture = picture_hash(&[frame, pixels, state, alerts, entry]);
+                None
+            }
+            Evidence::Refused(reason) => Some(reason),
+            _ => None,
         }
     }
 

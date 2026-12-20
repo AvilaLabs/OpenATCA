@@ -144,7 +144,7 @@ fn the_landing_gate_seeds_pass_every_check() {
 const FOUND: [(&str, u64, char, u64); 19] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
-    ("skip-fetched-hash-check", 2, 'g', 40),
+    ("skip-fetched-hash-check", 17, 'g', 40),
     ("pick-side-in-split", 1, 'b', 20),
     ("peer-data-in-live-lane", 2, 'c', 20),
     ("no-relay", 3, 'e', 20),
@@ -2912,6 +2912,80 @@ fn a_node_whose_copy_of_a_report_a_flipped_bit_spoiled_takes_the_one_its_log_hol
     );
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_search_whose_answers_a_bad_link_lost_is_made_again_when_the_link_is_good() {
+    // Derivation: the plan of seed 18006091 less the two faults it does not need. n2 of three
+    // gives n0 and n1 different summaries of window 11 and both adopt it; from 66.3 s to 99.3 s
+    // every link drops about half of what it carries, so the two summaries do not cross, and a
+    // search between n0 and n1 in that time gets no answer. The nodes used to hold that against
+    // each other and, with the peer to search with picked by the tick, kept their records apart
+    // until 163 s (check (m)). The run fails only with both of those put back; each has a test
+    // of its own in `tests/machine.rs`. Here n2 is void for the window at both within 20 s of the
+    // end of the loss: two windows, and a search that may have begun a moment before and runs
+    // its 10 s.
+    let seed = 18_006_091;
+    let plan = Plan::generate(seed).without(&[1, 4]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let window = 358_938_011;
+    for node in [0, 1] {
+        assert!(
+            outcome.record.notices.iter().any(|(at, n, notice)| {
+                *n == node && *at <= 119_341 && *notice == Notice::Voided { member: 2, window }
+            }),
+            "n{node}"
+        );
+    }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_proof_that_one_node_took_before_any_summary_reaches_the_node_that_holds_a_summary() {
+    // Derivation: the plan of seed 21001316 less the faults it does not need. n3 of four signs two
+    // summaries of window 15. n2 takes the proof at 87 s and never holds a summary of n3 for it;
+    // no copy of the proof reaches n1, which holds one of the summaries. n1 asks n2 about
+    // the window at every tick and after every read of its log. An answer that names a proof
+    // only beside a summary of the member never has it, and the two held different members for the
+    // window to the end of the run (check (i)).
+    let seed = 21_001_316;
+    let plan = Plan::generate(seed).without(&[1, 2, 3]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let window = 358_938_015;
+    for node in [1, 2] {
+        assert!(
+            outcome.record.notices.iter().any(|(_, n, notice)| {
+                *n == node && *notice == Notice::Voided { member: 3, window }
+            }),
+            "n{node}"
+        );
+    }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_node_that_computes_a_window_again_with_another_result_does_not_contradict_itself() {
+    // Derivation: the plan of seed 21016754 less the faults it does not need. A bit flips in the
+    // memory of n1's engine at 66.8 s, and the checkpoints it publishes after are wrong. At 93 s
+    // a change in window 13 that needs its log has it go back to the start of the lane, so it
+    // adopts windows 10 to 12 again, with the sets they had, on an engine that is right. They
+    // come out another way than it published. If it published them it would have said two things
+    // of one set, which is what a liar does, and its peers would say so (checks (a) and (d)).
+    // It leaves what it said of them standing and compares them no more; from window 13 on
+    // its checkpoints have larger sets and are new.
+    let seed = 21_016_754;
+    let plan = Plan::generate(seed).without(&[0, 2, 4, 5, 6, 7, 10]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let gone_back = outcome.record.notices.iter().any(|(at, n, notice)| {
+        *n == 1
+            && *at > 66_835
+            && matches!(notice, Notice::Revised { replayed, .. } if *replayed > 10)
+    });
+    assert!(gone_back, "the plan no longer has n1 go back past the flip");
 }
 
 // REQ: OA-NOD-032

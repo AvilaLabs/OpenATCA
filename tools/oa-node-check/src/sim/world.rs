@@ -4,6 +4,7 @@
 //! and plan give the same run.
 
 use super::auth::SimAuth;
+use super::check::LOG_CEILING;
 use super::plan::{Fault, Flip, Plan, Target};
 use super::rng::{mix, mix_all};
 use crate::machine::{
@@ -43,6 +44,18 @@ pub trait Scenario {
     /// Windows of snapshots, reports and summaries a node keeps behind the one it adopts.
     fn keep_windows(&self) -> u64 {
         KEEP_WINDOWS
+    }
+    /// The fewest reports a flooder lists for a window, and the number it adds to that at most
+    /// (up to twice as many less one): half the most a window holds, which a member's byte
+    /// budget is made for, unless the engine makes that too dear to run in a simulation.
+    fn flood_leaves(&self) -> u64 {
+        <Self::E as Engine>::MAX_ITEMS as u64 / 2
+    }
+    /// The most a healthy node's log holds at the end of a run of `END_MS` (check (j)): the toy's
+    /// is `LOG_CEILING`; an engine whose reports are larger states its own and how it is derived,
+    /// for a run of `members` members.
+    fn log_ceiling(&self, _members: usize) -> usize {
+        LOG_CEILING
     }
 }
 

@@ -233,14 +233,20 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   times 60 and a tenth for the clocks. The planted bug `no-replay-budget` lets a revision follow another at once and
   is found by it (seed 80); the fault `DripSummaries` is the lie.
 
-  From memory a node goes back at most `KEEP_WINDOWS` windows (snapshots of the comparison lane, in memory). Further
-  back, when a peer's claim shows members it lacks in a window older than that, or a peer asks about one, it reads
+  From memory a node goes back at most `KEEP_WINDOWS` windows (snapshots of the comparison lane, kept as
+  OA-NOD-035 says). Further back, when a peer's claim shows members it lacks in a window older than that, or a peer asks about one, it reads
   its own log, at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN` ticks. It keeps what the log holds (summaries,
   proofs that a member is void, adopted sets) for `DEEP_TICKS` ticks, asks for the summaries and reports it lacks
   and the proofs it lacks, goes back to the start of the lane and adopts every window again by the same rule, so
   both sides of a long partition end at the same union. A proof of a window older than memory that the node makes
   itself (OA-NOD-032) has it read its log without anyone's question; a peer whose search found nothing waits the
   same 80 ticks, doubling up to an hour.
+
+  A revision publishes the windows from the first whose members changed on. A window before that one, adopted again
+  only because the snapshot gone back to is older, has the checkpoint the node published. If it comes out another way,
+  the engine computed wrong one of the two times (its memory was damaged): the node publishes no second checkpoint for
+  the same members, which is what a liar does, and leaves its own of that window out of every comparison, as a
+  restarted node does whose replay gives another checkpoint than the one it had published.
 
   A member whose claims or questions made a node read for nothing waits twice as long each time before it can cause
   another read: 80 ticks, then 160, up to `DEEP_BACKOFF_MAX` (3,600 ticks, one hour). A read that was followed,
@@ -272,7 +278,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   different summaries signed by one member for one window, or a signed summary that lists a report proved to belong
   to another window (OA-NOD-027), make that member void for that window: its reports are left out of the window.
   The proof is logged, synced and passed on to every peer once, answered to any peer that sends the member's summary
-  of the window, and published as a notice naming the member. A proof of two summaries holds the two signed headers
+  of the window or asks what the node holds of the window (also when the node took the proof before any summary of the
+  member, and so holds none), and published as a notice naming the member. A proof of two summaries holds the two signed headers
   (OA-NOD-026), at most 144 bytes (`proof_bytes_max`) whatever the summaries' sizes; a proof of a report of another
   window holds the summary and the report. The join does not depend on the order, and an honest node never signs two
   summaries (its summary is synced before it is sent). Claims with equal covers and a different record (inputs,
@@ -514,10 +521,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   blame for a read made for nothing is the one that exists. (4) If the headers are all the same, the record of one of
   the two is not what its summaries make (the peer's fault, or a corrupted record of the node's own): it is said
   (`Notice::Record`), and the peer is not searched with again until it has waited `SEARCH_WAIT_TICKS` (80), doubling
-  up to `DEEP_BACKOFF_MAX` (an hour), as for a read of the log for nothing. So is a peer that does not answer the
-  question in `SEARCH_STEP_TICKS` (a probe) or `SEARCH_TIMEOUT_TICKS` (headers, 100) while it is being heard, or whose
+  up to `DEEP_BACKOFF_MAX` (an hour), as for a read of the log for nothing. So is a peer that does not answer a
+  question for headers in `SEARCH_TIMEOUT_TICKS` (100) while it is being heard, or whose
   answers show a record that is the node's in the window its own claim differs in; a peer that has gone quiet, down
-  or cut off is not held to anything, and is searched with when it speaks again. A question is asked again every
+  or cut off is not held to anything, and is searched with when it speaks again. Nor is one that is heard and does
+  not answer a probe in `SEARCH_STEP_TICKS`: a link that drops half of what it carries loses the question or the answer
+  each of the four times it is asked more often than not, and an honest peer held to a wait for it would be apart from
+  the node long after the link is good again. The search with it ends and the next claim that shows the difference
+  begins another. Of the peers it could search with the node takes the one it searched with longest ago, so peers
+  that never answer keep it from an honest one for at most one search of 10 ticks each. A question is asked again every
   `SEARCH_RESEND_TICKS` (3), so over slow links one is answered twice: an answer that is not for the question the
   node is at (a copy that came late, after it went on to the next) is not taken and blames nobody (seed 3898 of the
   first sweep of the search blamed honest peers for it, and the nodes then held different records for 70 s). A
@@ -528,7 +540,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   headers of 64 members of 256 windows being 917,504 of them). What a peer can make a node send is held by a bucket
   of answers for each peer: `ANSWER_BURST_BYTES` (1,048,576) filled `ANSWER_REFILL_BYTES` (2,048) a tick, at most
   177,995,776 bytes a day to one peer; and what it can make a node do beyond that is the reads of L7 (29 a day) and
-  the proofs of L5, each charged to the bucket of proofs of the member it is against. A peer that makes the node
+  the proofs of L5, each charged to the bucket of proofs of the member it is against. Peers that never answer probes cost it,
+  all together, at most four probes of 512 bytes each 13 ticks, 13,613,056 bytes a day. A peer that makes the node
   search for nothing costs it one search in its wait: 29 a day at most (at 0, 80, 240, 560, 1,200, 2,480, 5,040 and
   then every 3,600 ticks), 341,504 bytes sent a day, and no other peer's search is slower for it. Cost kept in
   memory: 72 bytes a window, kept for every window of the run, as the log keeps them.
@@ -543,3 +556,41 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   forgets a window and holds one of two summaries; with the search every state ends with equal records, without it
   (`NodeSearch_NoSearch`) and with the search only inside memory (`NodeSearch_NoOldSearch`) TLC reaches a deadlock with
   records that differ for good. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-033** The simulator runs the regional engine as well as the toy (`RealEngine`, `src/sim/real.rs`), with the
+  same plans, generator and checks: the live lane is a `Node`, the comparison lane a `Lane`, an input is one cutoff
+  of the committed excerpt as the input log's own codec writes it (the one accessor added to `oa-regional-session` is
+  `input_from_kind_and_body`) and an item is a report with its leaf. `oa-node-sim run` and `replay` take `--engine real
+  --recording <path>` (the toy is the default); the recording is read once and shared by every node and seed, and the
+  program runs from a copy, since the session refuses to hash an executable with two names. A cutoff is stamped with
+  the whole second of the node's clock. A report measured after that second waits for the first cutoff at or after it,
+  one more than a window ahead is left out, and a cutoff at a second the node has had is not given and its reports
+  wait, because the engine refuses the whole of such a cutoff; what waited, what was left out and what the engines
+  refused are counted over every node and printed by `run`. A node that computes wrong
+  adopts a report whose altitude was changed after its leaf and the input hash were made, the same at every such node;
+  a bit flip in memory applies a measurement no source made to both lanes and not to the record; one in a report breaks
+  its leaf. A snapshot of the comparison lane is the runtime's own copy (`regional_checkpoint_clone`), and a lane
+  replaced by its copy before every window has the checkpoints of one never copied, the drawn picture included. The
+  ceiling of check (j) is six times the log of a quiet run, as the toy's is. Tests: `tests/real.rs`,
+  `tests/machine.rs`.
+- **OA-NOD-034** Each plan runs with the real engine and asserts what the nodes name, void and say, and not only that
+  the checks pass: with no fault every window is adopted and nothing is named, voided, revised or refused; a node
+  that computes wrong is named by every other node and by nobody else, and the planted bug `never-name` fails a
+  check; a bit flipped in a node's engine is named after it; a member dead for the whole run delays the first window
+  by the wait for it; a cut-off longer than memory is made up from the log, every node voids the same windows of the
+  member that gave two summaries and no honest peer is blamed, and `no-old-search` fails check (n); a crash and
+  restart is one restart and the node adopts again; a member that signs two summaries is voided by the three others
+  and `first-summary-wins` fails check (i); a flood leaves a healthy log and what it holds of the member within the
+  budgets. The trace hash of one plan is pinned and the same on x86-64 and arm64. Two plans run in every pull request
+  and the rest in the after-land workflow. Tests: `tests/real_sim.rs`.
+- **OA-NOD-035** A node keeps the snapshots of the newest 8 windows and, behind them, those of the windows whose
+  number is a multiple of a step that doubles each time the age doubles (2 from 8 windows back, 4 from 16, 8 from 32),
+  and the newest one at or before the memory's edge, so a node does not hold a copy of the lane for each window. A
+  revision goes back to the newest snapshot at or before the first window whose set changes and adopts every window
+  from there again; the windows between are held in memory or come from the log. The snapshot it went back to
+  stays, whatever its age, while the oldest window in memory needs it. The replay rate of OA-NOD-023 is
+  paid on the windows really adopted again. Revising from each of 64 windows in turn gives the checkpoints of a lane
+  that replays from the start. Tests: `tests/machine.rs`.
+- **OA-NOD-036** The after-land workflow runs the simulation of the toy engine in four shards of 3,200 seeds and of
+  the real engine for as many seeds as fit in 20 minutes, each from `github.run_number * 100000`, and a failing seed
+  prints the seed and the command that replays it; a job beside the checkpoints one runs the pinned plan of
+  OA-NOD-034 on x86-64 and arm64. Tests: `.github/workflows/after-land.yml`.

@@ -79,6 +79,29 @@ pub const TICK_MS: u64 = 1_000;
 /// Windows of state a node keeps behind the one it is adopting (5 minutes at 5 s a window): the
 /// depth a revision goes back to from memory.
 pub const KEEP_WINDOWS: u64 = 64;
+/// Snapshots of the comparison lane kept for each of the newest windows. Behind them only the
+/// windows whose number is a multiple of a step that doubles each time the age doubles are kept
+/// (`snap_step`), so the copies held grow with the logarithm of the memory and not with it: an
+/// engine that copies its memory (the regional lane's is 17 MB) cannot hold one for each of 64
+/// windows, let alone for a whole log.
+pub const SNAPS_NEWEST: u64 = 8;
+/// The distance between the windows whose snapshots are kept at an age: 1 for the newest
+/// [`SNAPS_NEWEST`] windows, then 2 for ages 8 to 15, 4 for 16 to 31, and so on. Steps are powers
+/// of two, so a window that is not a multiple of one is not a multiple of any after it: what is
+/// dropped is never wanted again.
+pub const fn snap_step(age: u64) -> u64 {
+    if age < SNAPS_NEWEST {
+        1
+    } else {
+        1 << (age.ilog2() - SNAPS_NEWEST.ilog2() + 1)
+    }
+}
+/// Whether the snapshot of `window` is kept by the node that is on `next`, the window it adopts
+/// next: the age of a window is how many windows were adopted after it.
+pub const fn snap_kept(window: u64, next: u64) -> bool {
+    let age = next.saturating_sub(window.saturating_add(1));
+    window % snap_step(age) == 0
+}
 /// Ticks a node keeps its whole log in memory after it read it (60 s), and ticks it waits after
 /// that before it reads it again.
 pub const DEEP_TICKS: u64 = 60;
@@ -649,6 +672,8 @@ pub struct Machine<E: Engine> {
     /// For each peer whose search found nothing: how long it waits before the next, and the tick it
     /// may.
     search_wait: BTreeMap<usize, (u64, u64)>,
+    /// The tick each peer was last searched with; 0 for one that never was.
+    searched: Vec<u64>,
     /// For each peer whose claims show the same members in every window and a record that differs
     /// from the node's: the newest window they differ in, and the tick it was first seen.
     mismatch: BTreeMap<usize, (u64, u64)>,
@@ -707,7 +732,7 @@ impl<E: Engine> Machine<E> {
         }
         let required = shadow_required(&cfg);
         let next = cfg.first_window;
-        let genesis = engine.snapshot();
+        let genesis = engine.snapshot()?;
         let members = cfg.members;
         Ok(Self {
             cfg,
@@ -773,6 +798,7 @@ impl<E: Engine> Machine<E> {
             points: Vec::new(),
             search: None,
             search_wait: BTreeMap::new(),
+            searched: vec![0; members],
             mismatch: BTreeMap::new(),
             answer_budget: vec![ANSWER_BURST_BYTES; members],
             owed: BTreeSet::new(),
@@ -1259,7 +1285,9 @@ impl<E: Engine> Machine<E> {
 
     /// Adopts a window of the log in the comparison lane. False if the lane refuses it.
     fn replay_adopt(&mut self, window: u64, cell: Cell, set: Vec<E::Item>) -> bool {
-        let snap = self.engine.snapshot();
+        let Ok(snap) = self.engine.snapshot() else {
+            return false;
+        };
         match self.engine.adopt(window, &set) {
             Ok(body) => {
                 self.snaps.insert(window, snap);
@@ -1273,6 +1301,7 @@ impl<E: Engine> Machine<E> {
                 let cover = self.cover_through(window);
                 self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
+                self.thin_snapshots();
                 true
             }
             Err(_) => false,
@@ -1615,7 +1644,14 @@ impl<E: Engine> Machine<E> {
         set.iter().for_each(|item| {
             w.bytes(&E::encode_item(item));
         });
-        let snap = self.engine.snapshot();
+        let snap = match self.engine.snapshot() {
+            Ok(snap) => snap,
+            Err(error) => {
+                self.out.push(Action::Publish(Notice::Stuck(error)));
+                self.set_phase(Phase::Stuck);
+                return false;
+            }
+        };
         match self.engine.adopt(window, &set) {
             Ok(body) => {
                 self.write(File::Log, &w.0);
@@ -1626,6 +1662,7 @@ impl<E: Engine> Machine<E> {
                 let cover = self.cover_through(window);
                 self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
+                self.thin_snapshots();
                 if mask != held | (1 << me) {
                     // A member whose summary is in and whose reports were not: added when they come.
                     self.stale.insert(window);
@@ -2142,32 +2179,33 @@ impl<E: Engine> Machine<E> {
             }
         }
         if reply {
-            let held: Vec<(usize, Signed)> = self
-                .summaries
-                .range((window, 0)..=(window, usize::MAX))
-                .filter(|((_, m), _)| *m != from)
-                .map(|((_, m), s)| (*m, s.clone()))
-                .collect();
-            for (member, signed) in held {
-                match self.voids.get(&(window, member)).cloned() {
-                    Some(proof) => self.send(
-                        from,
-                        Message::Void {
-                            member,
-                            window,
-                            proof,
-                        },
-                    ),
-                    None => self.send(
-                        from,
-                        Message::Summary {
-                            member,
-                            summary: signed.summary,
-                            tag: signed.tag,
-                            reply: false,
-                        },
-                    ),
-                }
+            self.answer_window(from, window);
+        }
+    }
+
+    /// Sends a peer what the node holds of each member for a window: the proof against one that is
+    /// void, though the node holds no summary of it (the proof came first), or its summary.
+    fn answer_window(&mut self, to: usize, window: u64) {
+        for member in (0..self.cfg.members).filter(|m| *m != to) {
+            if let Some(proof) = self.voids.get(&(window, member)).cloned() {
+                self.send(
+                    to,
+                    Message::Void {
+                        member,
+                        window,
+                        proof,
+                    },
+                );
+            } else if let Some(signed) = self.summaries.get(&(window, member)).cloned() {
+                self.send(
+                    to,
+                    Message::Summary {
+                        member,
+                        summary: signed.summary,
+                        tag: signed.tag,
+                        reply: false,
+                    },
+                );
             }
         }
     }
@@ -2434,19 +2472,47 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// The snapshot a revision of the oldest window in memory goes back to: the newest at or
+    /// before the horizon, which is older than it by less than a step of the snapshots kept.
+    fn snap_anchor(&self) -> Option<u64> {
+        self.snaps
+            .range(..=self.horizon())
+            .next_back()
+            .map(|(w, _)| *w)
+    }
+
+    /// The oldest window whose reports and summaries are held: a revision goes back to the newest
+    /// snapshot at or before the window that changes, and replays every window from it, so the
+    /// sets of the windows between that snapshot and the horizon are held too.
+    fn data_floor(&self) -> u64 {
+        self.snap_anchor()
+            .map_or(self.horizon(), |anchor| anchor.min(self.horizon()))
+    }
+
+    /// Drops the snapshots that are not kept at the age they have now (`snap_kept`), those older
+    /// than the snapshot a revision of the oldest window in memory goes back to, and keeps that
+    /// one.
+    fn thin_snapshots(&mut self) {
+        let (next, floor) = (self.next, self.horizon());
+        let anchor = self.snap_anchor();
+        self.snaps
+            .retain(|w, _| Some(*w) == anchor || (*w > floor && snap_kept(*w, next)));
+    }
+
     fn prune(&mut self) {
         let floor = self.horizon();
-        self.summaries.retain(|(w, _), _| *w >= floor);
-        self.voids.retain(|(w, _), _| *w >= floor);
-        self.items.retain(|(w, _), _| *w >= floor);
+        let data = self.data_floor();
+        self.thin_snapshots();
+        self.summaries.retain(|(w, _), _| *w >= data);
+        self.voids.retain(|(w, _), _| *w >= data);
+        self.items.retain(|(w, _), _| *w >= data);
         self.own.retain(|(_, w), _| *w >= floor);
         self.direct.retain(|(_, _, w), _| *w >= floor);
         self.claims.retain(|(_, _, w), _| *w >= floor);
         self.relay_todo.retain(|(_, _, _, w)| *w >= floor);
-        self.snaps.retain(|w, _| *w >= floor);
-        self.unions.retain(|w, _| *w >= floor);
+        self.unions.retain(|w, _| *w >= data);
         self.frozen_at.retain(|w, _| *w >= floor);
-        self.blocked.retain(|w| *w >= floor);
+        self.blocked.retain(|w| *w >= data);
     }
 
     // ---- comparing what peers published ----

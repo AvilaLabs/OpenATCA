@@ -222,11 +222,18 @@ impl<E: Engine> Machine<E> {
                 SEARCH_STEP_TICKS
             };
             if ticks.saturating_sub(search.moved) >= patience {
-                if self.heard_within(search.peer, patience) {
+                if matches!(search.step, Step::Heads { .. })
+                    && self.heard_within(search.peer, patience)
+                {
                     self.end_search(search.peer, false, None);
                 } else {
-                    // The peer went quiet (it is down or cut off): nothing it did is held
-                    // against it, and the node asks again when it is back.
+                    // The peer went quiet (it is down or cut off), or a question about the record
+                    // and its answer were lost each time it was asked, which a link that drops
+                    // half of what it carries does to an honest peer: nothing is held against
+                    // it, and the node asks again for the next claim that shows the difference.
+                    // A peer that never answers costs `SEARCH_STEP_TICKS` a time, and the others
+                    // are searched with before it is again (`search_begin`). Headers are asked
+                    // for long enough that a link is not the reason.
                     self.search = None;
                     self.mismatch.remove(&search.peer);
                 }
@@ -271,8 +278,10 @@ impl<E: Engine> Machine<E> {
             && !self.halted()
     }
 
-    /// Begins a search with the peer whose records have differed from the node's for longest, if
-    /// the node is settled (no revision is on its way) and the peer is not waiting.
+    /// Begins a search if the node is settled (no revision is on its way), with the peer it
+    /// searched with longest ago of those whose records differ from its own and that are not
+    /// waiting, so that peers that never answer keep the node from an honest one for at most
+    /// one search each.
     fn search_begin(&mut self) {
         if !self.search_settled() {
             return;
@@ -301,12 +310,13 @@ impl<E: Engine> Machine<E> {
                         .is_none_or(|(_, until)| ticks >= *until)
             })
             .map(|(peer, (window, _))| (*peer, *window))
-            .min_by_key(|(peer, _)| {
-                (peer + usize::try_from(ticks).unwrap_or(0)) % self.cfg.members
-            });
+            .min_by_key(|(peer, _)| (self.searched.get(*peer).copied().unwrap_or(0), *peer));
         let Some((peer, high)) = candidate else {
             return;
         };
+        if let Some(at) = self.searched.get_mut(peer) {
+            *at = ticks;
+        }
         self.search = Some(Search {
             peer,
             moved: ticks,

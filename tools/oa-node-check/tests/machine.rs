@@ -1734,8 +1734,11 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
     // the first window and adopts them all again (k windows replayed, k at least 8). A tick
     // later member 1 gives the same for the second window. The toy replays 2 windows a tick
     // (`REPLAY_WINDOWS_PER_TICK`), so the second revision waits `k / 2` ticks, rounded up, from
-    // the first and replays one window fewer, and nothing the member gave is lost: the second
-    // revision has the second window's report in it. With the planted bug that lets a revision
+    // the first and replays as many windows: the node adopted 11 windows, the first is at age 10
+    // and the second at age 9, past the newest 8, so only the first of the two keeps its
+    // snapshot (the first window is a multiple of 2, the second is not), and a change to the
+    // second goes back to the first. Nothing the member gave is lost: the second revision has
+    // the second window's report in it. With the planted bug that lets a revision
     // follow at once, the second revision comes the next tick, which is how this test fails
     // when the budget is taken away.
     let first = SCENARIO.first_window();
@@ -1785,12 +1788,153 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
         }
         assert_eq!(seen.len(), 2, "{bug:?}: {seen:?}");
         let ((t1, k1), (t2, k2)) = (seen[0], seen[1]);
-        assert!(k1 >= 8 && k2 + 1 == k1, "{seen:?}");
+        assert!(k1 >= 8 && k2 == k1, "{seen:?}");
         if bug.is_none() {
             assert_eq!(t2 - t1, k1.div_ceil(2), "{seen:?}");
         } else {
             assert!(t2 - t1 <= 2, "{seen:?}");
         }
+    }
+}
+
+// REQ: OA-NOD-023, OA-NOD-035
+#[test]
+fn a_revision_from_any_window_of_sixty_four_gives_the_checkpoints_of_a_lane_that_replays_from_the_start(
+) {
+    // Derivation: node 0 of three adopts 64 windows alone (64 is the memory), so it holds the
+    // snapshots the spacing keeps at ages 0 to 63: every window of the newest 8, every second of
+    // ages 8 to 15, every fourth of 16 to 31 and every eighth of 32 to 63 (windows numbered from
+    // the first, which is a multiple of 16). Member 1 then gives, for window `f` of the 64, a
+    // summary of one report only it has, and the report. The node goes back to the newest
+    // snapshot at or before `f`, `r(f)`, and adopts windows `r(f)` to 63 again, so it replays
+    // 64 - r(f) windows, and the checkpoints it ends with are those of a lane that has never
+    // been given anything else: a fresh lane adopting, from the first window, the reports each
+    // window was fed, and for `f` the one more. That lane is written out here, not taken from
+    // the machine. `r(f)` is written out from the ages above, and the test requires that for
+    // most `f` it is older than `f` (the snapshot of `f` itself was dropped), so a machine that
+    // went back to the wrong snapshot, or to none, or kept the snapshots of one window and
+    // dropped those of another, fails on the replayed count or on a checkpoint.
+    let first = SCENARIO.first_window();
+    let age_step = |age: u64| -> u64 {
+        match age {
+            0..=7 => 1,
+            8..=15 => 2,
+            16..=31 => 4,
+            _ => 8,
+        }
+    };
+    let kept = |i: u64| (first + i) % age_step(63 - i) == 0;
+    let restored_at = |f: u64| (0..=f).rev().find(|i| kept(*i)).unwrap();
+    // The reports each window is fed, as the feed makes them.
+    let mut fed: Vec<Vec<ToyItem>> = vec![Vec::new(); 64];
+    for cutoff in 0..320u64 {
+        let keep = vec![true; SCENARIO.reports(cutoff)];
+        for report in SCENARIO.input(cutoff, 0, &keep).reports {
+            let at = (oa_record::window_number(report.source_ns).unwrap() - first) as usize;
+            fed[at].push(oa_node_check::sim::toy::item_of(report));
+        }
+    }
+    let mut older_than_f = 0;
+    for f in 0..64u64 {
+        let mut m = machine(Bugs::none());
+        let mut disk = Disk::default();
+        start(&mut m, true, &[], &[]);
+        // The feed stops at the cutoff that makes window 63 ready (its end and the allowance,
+        // 330 s, less a cutoff), so that no 65th window is ready to be adopted.
+        for cutoff in 0..325 {
+            let x = feed(&mut m, cutoff);
+            settle(&mut m, &mut disk, x);
+            tick(&mut m, &mut disk);
+        }
+        for _ in 0..20 {
+            tick(&mut m, &mut disk);
+        }
+        assert_eq!(m.next_window(), first + 64);
+        let window = first + f;
+        let item = SCENARIO.fabricated(window, 4, false).unwrap();
+        let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+        let mut seen = deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+        seen.extend(deliver(
+            &mut m,
+            &mut disk,
+            1,
+            Message::Report {
+                window,
+                items: vec![item],
+            },
+        ));
+        for _ in 0..30 {
+            seen.extend(tick(&mut m, &mut disk));
+        }
+        assert_eq!(m.next_window(), first + 64);
+        assert_eq!(m.revisions(), 1, "f {f}");
+        assert_eq!(
+            revisions(&seen),
+            vec![64 - restored_at(f)],
+            "f {f}: windows replayed"
+        );
+        older_than_f += u64::from(restored_at(f) < f);
+        let mut lane = ToyEngine::new(&oa_node_check::machine::origin_of(0)).unwrap();
+        for (i, reports) in fed.iter().enumerate() {
+            let mut set = reports.clone();
+            if i as u64 == f {
+                set.push(item);
+            }
+            let want = lane.adopt(first + i as u64, &set).unwrap();
+            assert_eq!(
+                m.own_checkpoint(LaneKind::Compare, first + i as u64),
+                Some(&want),
+                "f {f}, window {i}"
+            );
+        }
+    }
+    assert!(older_than_f >= 40, "{older_than_f} of 64 went back past f");
+}
+
+// REQ: OA-NOD-035
+#[test]
+fn a_second_revision_of_the_oldest_window_in_memory_goes_back_to_the_same_snapshot() {
+    // Derivation: node 0 of three adopts 76 windows alone and keeps 64 in memory, from the
+    // thirteenth (12, counted from 0) on. Window 12 was at most at age 63, where every eighth
+    // window keeps its snapshot, so the newest at or before it is that of window 8 (the first
+    // window is a multiple of 16). Window 8 is at age 67 now, where only every sixteenth
+    // window keeps one: it is held because the oldest window in memory needs it. Member 1 gives a
+    // report for window 12 and then another member gives one: each revision goes back to
+    // window 8 and adopts 76 - 8 = 68 windows again. A machine that dropped the snapshot after
+    // the first would have none to go back to and would not do the second from memory.
+    let first = SCENARIO.first_window();
+    assert_eq!(first % 16, 0);
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..385 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+    }
+    for _ in 0..20 {
+        tick(&mut m, &mut disk);
+    }
+    assert_eq!(m.next_window(), first + 76);
+    let window = first + 12;
+    for (done, from) in [1usize, 2].into_iter().enumerate() {
+        let item = SCENARIO.fabricated(window, 4 + from as u64, false).unwrap();
+        let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+        let mut seen = deliver(&mut m, &mut disk, from, signed_summary(from, summary));
+        let items = vec![item];
+        seen.extend(deliver(
+            &mut m,
+            &mut disk,
+            from,
+            Message::Report { window, items },
+        ));
+        // The wait after a revision of 68 windows at 2 a tick is 34 ticks; fewer than the ticks
+        // after which a node without the snapshot would have read its log.
+        for _ in 0..40 {
+            seen.extend(tick(&mut m, &mut disk));
+        }
+        assert_eq!(revisions(&seen), vec![68], "member {from}");
+        assert_eq!(m.revisions(), done as u64 + 1);
     }
 }
 
@@ -2028,8 +2172,13 @@ fn search_node(windows: u64) -> (M, Disk, u64) {
 
 /// The same with a memory of `keep` windows.
 fn search_node_keeping(windows: u64, keep: u64) -> (M, Disk, u64) {
+    search_node_of(3, windows, keep)
+}
+
+/// The same of a group of `members`.
+fn search_node_of(members: usize, windows: u64, keep: u64) -> (M, Disk, u64) {
     let first = SCENARIO.first_window();
-    let mut m = machine_in(0, 3, keep, Bugs::none());
+    let mut m = machine_in(0, members, keep, Bugs::none());
     let mut disk = Disk::default();
     start(&mut m, true, &[], &[]);
     let mut cutoff = 0;
@@ -2220,6 +2369,40 @@ fn search_tick(m: &mut M, disk: &mut Disk, peers: &[(usize, Peer)]) -> (Vec<Aske
     }
 }
 
+// REQ: OA-NOD-023
+#[test]
+fn a_node_that_is_asked_about_a_window_sends_the_proof_it_holds_though_it_never_held_a_summary() {
+    // Derivation: node 0 of three is given the proof against member 1 for a window it has not
+    // adopted yet, before any summary of member 1 for it, so it holds none. Peer 2 sends its own
+    // summary of the window and asks for what the node holds. The answer has the proof: without it
+    // peer 2, which may hold one of the two summaries, would keep the member in the window while
+    // this node has left it out, and ask again for as long as it runs.
+    let (mut m, mut disk, _) = search_node(8);
+    let window = m.next_window() + 1;
+    let (a, b) = (
+        header_signed_by(1, window, 3, 0),
+        header_signed_by(1, window, 4, 0),
+    );
+    deliver(&mut m, &mut disk, 2, void_message(a, b, window));
+    assert!(m.is_void(1, window) && !m.holds_summary(1, window));
+    let summary = summary_of(window, Vec::new());
+    let tag = authority().sign(2, &summary_bytes(&summary));
+    let ask = Message::Summary {
+        member: 2,
+        summary,
+        tag,
+        reply: true,
+    };
+    let actions = deliver(&mut m, &mut disk, 2, ask);
+    let sent = actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::Send { to: 2, message: Message::Void { member: 1, window: w, .. } } if *w == window
+        )
+    });
+    assert!(sent, "{actions:?}");
+}
+
 // REQ: OA-NOD-032
 #[test]
 fn a_difference_between_two_records_is_narrowed_to_its_first_window_and_the_headers_there_void_the_member(
@@ -2279,19 +2462,17 @@ fn a_difference_between_two_records_is_narrowed_to_its_first_window_and_the_head
 #[test]
 fn a_search_that_finds_nothing_costs_the_peer_that_misled_it_an_increasing_wait_and_nobody_else() {
     // Derivation: node 0 of three has peers 1 and 2. Peer 2 is honest and its record differs
-    // from the 23rd window; peer 1 is a liar of one of three kinds, and both show a record
-    // that differs from the node's with the same cover. One search is held at a time, so the liar
-    // may hold the node for as long as it takes to be given up on (`SEARCH_STEP_TICKS` for a
-    // probe it does not answer), and then the node searches with the honest peer and voids
-    // member 2 in its windows: how long the honest search waits is what the liar can take from
-    // it, and it is at most `SEARCH_STEP_TICKS` + `SEARCH_AFTER_TICKS` ticks past the first
-    // search. The liar's search ends: a peer that says the records are the same everywhere (the
-    // inputs of the window are then the same, and the notice says the record is not what its
-    // summaries make), a peer that differs in every window (the headers it sends are not signed)
-    // or a peer that does not answer; each waits `SEARCH_WAIT_TICKS` ticks before it is searched
-    // with again, and the second time twice as long. Nothing is asked of it in between.
+    // from the 23rd window; peer 1 is a liar of one of two kinds, and both show a record
+    // that differs from the node's with the same cover. One search is held at a time, and the
+    // node searches with the honest peer and voids member 2 in its windows within
+    // `SEARCH_STEP_TICKS` + `SEARCH_AFTER_TICKS` ticks of the first search. The liar's search
+    // ends: a peer that says the records are the same everywhere (the inputs of the window are
+    // then the same, and the notice says the record is not what its summaries make) or a peer
+    // that differs in every window (the headers it sends are not signed); each waits
+    // `SEARCH_WAIT_TICKS` ticks before it is searched with again, and the second time twice as
+    // long. Nothing is asked of it in between. (A peer that does not answer: the next test.)
     let first = SCENARIO.first_window();
-    for liar in [Peer::SameEverywhere, Peer::DiffersEverywhere, Peer::Silent] {
+    for liar in [Peer::SameEverywhere, Peer::DiffersEverywhere] {
         let (mut m, mut disk, _) = search_node(40);
         let honest = Peer::Diverged {
             from: first + 22,
@@ -2318,10 +2499,15 @@ fn a_search_that_finds_nothing_costs_the_peer_that_misled_it_an_increasing_wait_
             said_record |= notices
                 .iter()
                 .any(|n| matches!(n, Notice::Record { peer: 1, .. }));
-            // The liar is asked again: its claim is the node's to refresh.
+            // Each peer goes on sending its claim, as every node does: the liar is asked again,
+            // and the honest one is heard.
             if at % 4 == 0 {
                 let c1 = claim_apart(&m, 1);
                 deliver(&mut m, &mut disk, 1, c1);
+                if voided_at.is_none() {
+                    let c2 = claim_apart(&m, 2);
+                    deliver(&mut m, &mut disk, 2, c2);
+                }
             }
         }
         let voided_at = voided_at.expect("the honest peer's search finds the proof");
@@ -2337,30 +2523,116 @@ fn a_search_that_finds_nothing_costs_the_peer_that_misled_it_an_increasing_wait_
             .map(|(_, t)| *t)
             .collect();
         assert!(searches.len() >= 2, "{liar:?}: searches at {searches:?}");
-        if !matches!(liar, Peer::Silent) {
-            assert!(
-                said_record || matches!(liar, Peer::DiffersEverywhere),
-                "{liar:?}"
-            );
-        }
-        let gap = searches[1] - searches[0];
-        let end_of_first = if matches!(liar, Peer::Silent) {
-            SEARCH_STEP_TICKS
-        } else {
-            0
-        };
         assert!(
-            gap >= SEARCH_WAIT_TICKS + end_of_first,
+            said_record || matches!(liar, Peer::DiffersEverywhere),
+            "{liar:?}"
+        );
+        let gap = searches[1] - searches[0];
+        assert!(
+            gap >= SEARCH_WAIT_TICKS,
             "{liar:?}: the second search came {gap} ticks after the first, wait {SEARCH_WAIT_TICKS}"
         );
         if let Some(third) = searches.get(2) {
             assert!(
-                third - searches[1] >= 2 * SEARCH_WAIT_TICKS + end_of_first,
+                third - searches[1] >= 2 * SEARCH_WAIT_TICKS,
                 "{liar:?}: the third came {} ticks after the second",
                 third - searches[1]
             );
         }
     }
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_peer_whose_answers_are_lost_is_asked_again_soon_and_one_that_never_answers_holds_up_nobody() {
+    // Derivation: peer 1 sends a claim every 4 ticks and is heard, and no question reaches it or
+    // no answer comes back, as over a link that drops half of what it carries. The search with
+    // it ends after `SEARCH_STEP_TICKS` (10) and nothing is held against it. (a) From tick 21 on
+    // it answers: the search then under way ends by tick 31, its next claim comes within 4
+    // ticks, the next search begins `SEARCH_AFTER_TICKS` (3) later and finds the proof in three
+    // answers of one tick, so member 2 is void by tick 40; a node that held the silence against it
+    // would wait `SEARCH_WAIT_TICKS` (80) from tick 13. (b) If it never answers, the honest
+    // peer 2, whose claim came at the same time, is searched with next and not it again: member
+    // 2 is void within one search of the silent peer and the honest one's own, 3 + 10 + 6 ticks;
+    // and what it is asked in all is one question each `SEARCH_RESEND_TICKS` (3), four a search, a
+    // search at most each 13 ticks.
+    let first = SCENARIO.first_window();
+    let honest = Peer::Diverged {
+        from: first + 22,
+        inputs: vec![first + 22],
+    };
+    let run = |with_honest: bool, back_at: u64, ticks: u64| {
+        let (mut m, mut disk, _) = search_node(40);
+        let (mut voided_at, mut asks) = (None, 0u64);
+        for at in 1..=ticks {
+            if at % 4 == 1 {
+                let claim = claim_apart(&m, 1);
+                deliver(&mut m, &mut disk, 1, claim);
+                if with_honest && voided_at.is_none() {
+                    let claim = claim_apart(&m, 2);
+                    deliver(&mut m, &mut disk, 2, claim);
+                }
+            }
+            let one = if at < back_at {
+                Peer::Silent
+            } else {
+                honest.clone()
+            };
+            let peers = [(1, one), (2, honest.clone())];
+            let (asked, notices) = search_tick(&mut m, &mut disk, &peers);
+            asks += asked.iter().filter(|(p, _, _)| *p == 1).count() as u64;
+            if voided_at.is_none() && notices.iter().any(|n| matches!(n, Notice::Voided { .. })) {
+                voided_at = Some(at);
+            }
+        }
+        (voided_at, asks)
+    };
+    let (voided_at, _) = run(false, 21, 60);
+    assert!(voided_at.is_some_and(|t| t <= 40), "{voided_at:?}");
+    let (voided_at, asks) = run(true, u64::MAX, 130);
+    let one_search = SEARCH_AFTER_TICKS + SEARCH_STEP_TICKS;
+    assert!(
+        voided_at.is_some_and(|t| t <= one_search + 6),
+        "{voided_at:?}"
+    );
+    assert!(asks <= 4 * 130u64.div_ceil(one_search), "{asks}");
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn two_peers_that_never_answer_do_not_keep_the_node_from_an_honest_one() {
+    // Derivation: node 0 of five; peers 1 and 3 are heard and never answer, peer 4 is honest, and
+    // all three send a claim that shows the difference every 4 ticks. The node searches with
+    // each of the silent two once, `SEARCH_STEP_TICKS` (10) each, and while it searches with the
+    // second the first shows its difference again. It is then the turn of peer 4, which was
+    // never searched with: member 2 is void within 3 + 2 * 10 ticks and 6 for the honest search
+    // and the ticks between. A node that took the lowest number would go from 1 to 3 and back to
+    // 1 for as long as they send.
+    let first = SCENARIO.first_window();
+    let honest = Peer::Diverged {
+        from: first + 22,
+        inputs: vec![first + 22],
+    };
+    let (mut m, mut disk, _) = search_node_of(5, 40, KEEP_WINDOWS);
+    let peers = [(1, Peer::Silent), (3, Peer::Silent), (4, honest)];
+    let mut voided_at = None;
+    for at in 1..=200u64 {
+        if at % 4 == 1 {
+            for (peer, _) in &peers {
+                let claim = claim_apart(&m, *peer);
+                deliver(&mut m, &mut disk, *peer, claim);
+            }
+        }
+        let (_, notices) = search_tick(&mut m, &mut disk, &peers);
+        if notices.iter().any(|n| matches!(n, Notice::Voided { .. })) {
+            voided_at = Some(at);
+            break;
+        }
+    }
+    assert!(
+        voided_at.is_some_and(|t| t <= SEARCH_AFTER_TICKS + 2 * SEARCH_STEP_TICKS + 6),
+        "{voided_at:?}"
+    );
 }
 
 // REQ: OA-NOD-032
@@ -2373,9 +2645,7 @@ fn a_peer_that_has_gone_quiet_is_not_searched_with_nor_held_against_and_is_searc
     // run below, the node asks at tick 3 (`SEARCH_AFTER_TICKS`), so a peer whose claim is older than
     // ten ticks is left alone. Tick 3 asks once: the peer is scripted silent, the question
     // times out after `SEARCH_STEP_TICKS` more, and the peer was not heard meanwhile, so it
-    // waits for nothing (no wait is kept: the next claim of it is searched at once). The same
-    // peer, if it sends a claim every 4 ticks and answers no question, is held to the waits
-    // of `SEARCH_WAIT_TICKS` (the test above).
+    // waits for nothing (no wait is kept: the next claim of it is searched at once).
     let (mut m, mut disk, _) = search_node(40);
     let peers = [(1usize, Peer::Silent)];
     let claim = claim_apart(&m, 1);

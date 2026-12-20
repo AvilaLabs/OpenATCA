@@ -3,8 +3,9 @@
 
 use super::check::{check, Failure, Stats};
 use super::plan::Plan;
+use super::real::RealScenario;
 use super::toy::ToyScenario;
-use super::world::{Record, World};
+use super::world::{Record, Scenario, World};
 use crate::machine::{Bug, Bugs};
 
 /// Everything one run of the toy engine gives.
@@ -58,8 +59,18 @@ pub fn run_crowded(plan: &Plan, bugs: Bugs, crowd: u64) -> Result<Outcome, Strin
         seed: plan.seed,
         crowd,
     };
-    let record = World::new(&scenario, plan, bugs).run()?;
-    let (failures, stats) = check(&scenario, plan, &record);
+    run_scenario(&scenario, plan, bugs)
+}
+
+/// Runs a plan with the regional engine, on the excerpt `scenario` holds.
+pub fn run_real(scenario: &RealScenario, plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
+    run_scenario(scenario, plan, bugs)
+}
+
+/// Runs a plan in the world of a scenario and checks the record.
+pub fn run_scenario<S: Scenario>(scenario: &S, plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
+    let record = World::new(scenario, plan, bugs).run()?;
+    let (failures, stats) = check(scenario, plan, &record);
     Ok(Outcome {
         plan: plan.clone(),
         record,
@@ -76,12 +87,30 @@ pub fn run_seed(seed: u64, bugs: Bugs) -> Result<Outcome, String> {
 /// Drops faults one at a time while the run still fails the same check; returns the places of
 /// the faults dropped (in the seed's own plan) and the reduced plan.
 pub fn shrink(seed: u64, bugs: Bugs, check_letter: char) -> Result<(Vec<usize>, Plan), String> {
+    shrink_by(seed, check_letter, |plan| run_plan(plan, bugs))
+}
+
+/// [`shrink`] for the regional engine.
+pub fn shrink_real(
+    scenario: &RealScenario,
+    seed: u64,
+    bugs: Bugs,
+    check_letter: char,
+) -> Result<(Vec<usize>, Plan), String> {
+    shrink_by(seed, check_letter, |plan| run_real(scenario, plan, bugs))
+}
+
+fn shrink_by(
+    seed: u64,
+    check_letter: char,
+    run: impl Fn(&Plan) -> Result<Outcome, String>,
+) -> Result<(Vec<usize>, Plan), String> {
     let full = Plan::generate(seed);
     let mut dropped: Vec<usize> = Vec::new();
     for i in 0..full.faults.len() {
         let mut trial = dropped.clone();
         trial.push(i);
-        let outcome = run_plan(&full.without(&trial), bugs)?;
+        let outcome = run(&full.without(&trial))?;
         if outcome.failures.iter().any(|f| f.check == check_letter) {
             dropped = trial;
         }

@@ -50,10 +50,12 @@ pub trait Engine {
     /// checkpoint. Windows come in order; a window comes again only after `restore`.
     fn adopt(&mut self, window: u64, set: &[Self::Item]) -> Result<CheckpointBody, String>;
 
-    /// The comparison lane as it is now.
-    fn snapshot(&self) -> Self::Snap;
-    /// Puts the comparison lane back to a snapshot (the live lane is left as it is).
-    fn restore(&mut self, snap: &Self::Snap);
+    /// The comparison lane as it is now. An `Err` means a copy could not be made (an engine that
+    /// copies its memory can run out of it): the node stops, as when the lane refuses a set.
+    fn snapshot(&self) -> Result<Self::Snap, String>;
+    /// Puts the comparison lane back to a snapshot (the live lane is left as it is), which stays
+    /// as it is, so that the lane can go back to it again.
+    fn restore(&mut self, snap: &Self::Snap) -> Result<(), String>;
 
     fn encode_input(input: &Self::Input) -> Vec<u8>;
     fn decode_input(bytes: &[u8]) -> Option<Self::Input>;

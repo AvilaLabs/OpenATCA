@@ -56,6 +56,10 @@ pub enum NodeError {
 pub struct Consumed {
     /// The checkpoint of the window this input closed, if it did.
     pub closed: Option<CheckpointBody>,
+    /// Why the engine refused the input, if it did: it is in the record all the same, and the
+    /// picture stays what it was (a cutoff whose receipt time is not a whole second, or not later
+    /// than the last, is one).
+    pub refused: Option<String>,
 }
 
 /// An engine at the end of a window with the record up to it. The engine has no serialised form,
@@ -229,7 +233,7 @@ impl Node {
         }
         self.tree.append(leaf).map_err(NodeError::Record)?;
         self.window_inputs.add(&leaf);
-        self.apply(input);
+        let refused = self.apply(input);
         if let (
             Some(lane),
             LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. },
@@ -237,21 +241,26 @@ impl Node {
         {
             lane.observe(batch);
         }
-        Ok(Consumed { closed })
+        Ok(Consumed { closed, refused })
     }
 
-    fn apply(&mut self, input: &LogInput) {
+    /// Applies an input to the engine; the reason it refused it, if it did.
+    fn apply(&mut self, input: &LogInput) -> Option<String> {
         let applied = apply_with(&mut self.runtime, &mut self.side, input);
-        if let Evidence::Frame {
-            frame,
-            pixels,
-            state,
-            alerts,
-            entry,
-            ..
-        } = applied.evidence
-        {
-            self.picture = picture_hash(&[frame, pixels, state, alerts, entry]);
+        match applied.evidence {
+            Evidence::Frame {
+                frame,
+                pixels,
+                state,
+                alerts,
+                entry,
+                ..
+            } => {
+                self.picture = picture_hash(&[frame, pixels, state, alerts, entry]);
+                None
+            }
+            Evidence::Refused(reason) => Some(reason),
+            _ => None,
         }
     }
 

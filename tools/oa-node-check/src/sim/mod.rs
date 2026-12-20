@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod check;
 pub mod plan;
+pub mod real;
 pub mod rng;
 pub mod run;
 pub mod toy;

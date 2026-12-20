@@ -283,18 +283,19 @@ impl Engine for ToyEngine {
         })
     }
 
-    fn snapshot(&self) -> ToySnap {
-        ToySnap {
+    fn snapshot(&self) -> Result<ToySnap, String> {
+        Ok(ToySnap {
             lane_tree: self.lane_tree.clone(),
             lane_state: self.lane_state,
             reconciled: self.reconciled,
-        }
+        })
     }
 
-    fn restore(&mut self, snap: &ToySnap) {
+    fn restore(&mut self, snap: &ToySnap) -> Result<(), String> {
         self.lane_tree = snap.lane_tree.clone();
         self.lane_state = snap.lane_state;
         self.reconciled = snap.reconciled;
+        Ok(())
     }
 
     fn encode_input(input: &ToyBatch) -> Vec<u8> {

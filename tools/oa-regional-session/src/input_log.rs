@@ -568,6 +568,12 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
 /// makes is under 200 bytes.
 const MAX_ENTRY_REASON_BYTES: usize = 256;
 
+/// The input a kind byte and body (`record_kind_and_body`) make, or `None` if they are not the
+/// log's encoding of one: the reading back of what a node's record hashes and a peer is sent.
+pub fn input_from_kind_and_body(kind: u8, body: &[u8]) -> Option<LogInput> {
+    decode_input(kind, body).ok()
+}
+
 pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError> {
     let mut dec = Dec::new(body);
     let input = match kind {
