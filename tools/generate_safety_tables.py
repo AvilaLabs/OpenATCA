@@ -25,10 +25,10 @@ OUT = ROOT / "docs/safety/generated"
 # sizes the register's total far above its 3,090 references), and proof references
 # are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
 # never needs raising by hand as lanes add test links. The work formula below is
-# 33,344 units at all collection caps (32 hazards: from 24 when the register reached 24 hazards
+# 35,584 units at all collection caps (32 hazards: from 24 when the register reached 24 hazards
 # with HZ-SURV-IDENT-001 on 9 Dec 2026, to 28, then to 32 on 16 Dec 2026 when HZ-ENTRY-002 was
 # the 29th; a hazard full at 160 references is split, never trimmed, so the register grows with
-# the references); a 34k ceiling leaves a small explicit margin. Output is
+# the references); a 36k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_JSON_DEPTH = 16
@@ -37,12 +37,12 @@ MAX_JSON_NODES = 48_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
 MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
 MAX_HAZARDS = 32
-MAX_REQUIREMENTS = 1_400
+MAX_REQUIREMENTS = 1_600
 MAX_VERIFICATION_REFS_PER_HAZARD = 160
 MAX_PROOF_REFS_PER_HAZARD = 16
 MAX_REFERENCES = MAX_HAZARDS * (MAX_VERIFICATION_REFS_PER_HAZARD + MAX_PROOF_REFS_PER_HAZARD)
-MAX_MITIGATIONS = 1_400
-MAX_WORK_UNITS = 34_000
+MAX_MITIGATIONS = 1_600
+MAX_WORK_UNITS = 36_000
 # The output limit follows from the collection caps, like the reference limit above,
 # so it never needs raising by hand as requirements are added. On 7 Dec 2026, with
 # 22 hazards and 1,166 requirement rows, the conservative estimate (worst-case CSV
@@ -52,7 +52,8 @@ MAX_WORK_UNITS = 34_000
 # estimate is about 2.37 MB, and 4 MiB leaves about 75% headroom over that while
 # keeping staged output memory small and fixed. Raising MAX_REQUIREMENTS means
 # checking this bound again: 1,400 rows (from 1,360 on 18 Dec 2026, for the degraded-state and
-# aural requirements after the 1,326 of track control) estimate about 2.51 MB, still under the 4 MiB.
+# aural requirements after the 1,326 of track control) estimated about 2.51 MB; 1,600 rows (21 Dec 2026,
+# at 1,377 with training, weather and neighbour links to come) estimate about 2.87 MB, under the 4 MiB.
 MAX_GENERATED_BYTES = 4 * 1024 * 1024
 
 
