@@ -1,0 +1,82 @@
+name: breaks
+# Runs named breaks on GitHub instead of the laptop: each one-rule patch is applied to the named
+# commit, must still compile, and must make a test fail. No broken code is pushed: the patches come
+# in as an input. Synthetic data root only, so nothing FAA-derived is read.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Full commit SHA the patches apply to
+        required: true
+      breaks:
+        description: 'JSON array of {"name", "patch" (base64 of a git diff), "args" (cargo test arguments before --, for example "-p oa-track --lib"), "filter" (optional test name filter)}'
+        required: true
+permissions:
+  contents: read
+jobs:
+  break:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        break: ${{ fromJSON(inputs.breaks) }}
+    name: ${{ matrix.break.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Restore the build outputs the lane workflow keeps
+        # actions/cache v6.1.0, pinned to its verified upstream commit. Restore only: a broken build is never saved.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-lane-false-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Apply the patch
+        env:
+          PATCH: ${{ matrix.break.patch }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH" | base64 -d > "$RUNNER_TEMP/break.diff"
+          git apply --index "$RUNNER_TEMP/break.diff"
+          git diff --cached
+      - name: The broken code compiles
+        env:
+          ARGS: ${{ matrix.break.args }}
+        run: |
+          set -euo pipefail
+          read -ra args <<< "$ARGS"
+          for a in "${args[@]}"; do
+            [[ "$a" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad argument: $a"; exit 2; }
+          done
+          cargo +1.89.0 test --locked --no-run "${args[@]}"
+      - name: A test fails
+        env:
+          ARGS: ${{ matrix.break.args }}
+          FILTER: ${{ matrix.break.filter }}
+        run: |
+          set +e -uo pipefail
+          read -ra args <<< "$ARGS"
+          filter=()
+          [[ -n "$FILTER" ]] && filter+=("$FILTER")
+          cargo +1.89.0 test --locked --no-fail-fast "${args[@]}" -- "${filter[@]}" > "$RUNNER_TEMP/out" 2>&1
+          status=$?
+          tail -n 80 "$RUNNER_TEMP/out"
+          if [[ $status -eq 0 ]]; then
+            echo "::error::NOT CAUGHT: every test passed on the broken code"
+            exit 1
+          fi
+          if ! grep -qE '^test .* FAILED$' "$RUNNER_TEMP/out"; then
+            echo "::error::the run failed, but no test is named as failed: read the output"
+            exit 1
+          fi
+          { echo "CAUGHT by:"; grep -E '^test .* FAILED$' "$RUNNER_TEMP/out" | sort -u; } | tee -a "$GITHUB_STEP_SUMMARY"
