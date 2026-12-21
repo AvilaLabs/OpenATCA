@@ -125,11 +125,18 @@ fn the_landing_gate_seeds_pass_every_check() {
     // 1152 and 3126 a stall after a damaged node was revoked, 1526 and 2785 a peer's checkpoint
     // lost with the unsynced tail, 1541 and 4710 an even split decided by a node's own
     // re-derived claim, 1957 a pull held up by a dead peer, 2119 replayed windows counted as
-    // matches, 2544 a split that is not a fault. The faults are fixed in the protocol, so all pass.
+    // matches, 2544 a split that is not a fault, 19104341 check (f) counting a restarted node's
+    // matches from the last adoption of each window, which a crash just after the trust moved to
+    // the next run (a fault of the check), 28042496 check (e) expecting a node to expose a claim it
+    // received 31 ms before a crash, which took the unsynced write with it (a fault of the check).
+    // 28046513, 28048391 and 19301570 check (q) counting a claim that came to a healthy node after its
+    // window had left the node's memory and that the node dropped as it came (a fault of the check).
+    // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
         56, 77, 78, 109, 130, 143, 163, 198, 205, 228, 239, 273, 355, 435, 889, 1100, 1152, 1377,
-        1526, 1541, 1957, 2119, 2544, 2785, 3126, 3791, 4710,
+        1526, 1541, 1957, 2119, 2544, 2785, 3126, 3791, 4710, 19_104_341, 19_301_570, 28_042_496,
+        28_046_513, 28_048_391,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -145,6 +152,43 @@ fn the_landing_gate_seeds_pass_every_check() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+// REQ: OA-NOD-021
+#[test]
+fn a_claim_a_crash_took_off_the_disk_is_not_demanded_of_the_node_and_one_it_kept_is() {
+    // Derivation: seed 28042496 without its other faults has n0 give n1 and n2 different claims of
+    // a window (n1 at 20,106 ms, n2 at 20,110 ms) and n1 crash at 20,137 ms, with the sync of the
+    // write of the claim not done till 20,190 ms. The crash keeps 846 per mille of the unsynced
+    // writes, which leaves out the newest, the claim: it is in `record.dropped`, n1 never held it,
+    // and check (e) asks nothing of the pair (no equivocator is counted as exposed or not). With the
+    // crash keeping all (1,000 per mille) the claim is on the disk at the restart and nothing is
+    // in `record.dropped`: n1 holds it, check (e) counts the pair, and n1 and n2 expose n0. A rule
+    // by the time between the receipt and the crash (a tick and the disk's latency) skips the
+    // pair in both runs, counts no exposure in the second, and fails this test there.
+    let plan = Plan::generate(28_042_496).without(&[0, 1, 4, 5, 6, 7]);
+    let mut kept = plan.clone();
+    for fault in &mut kept.faults {
+        if let Fault::Crash { keep_permille, .. } = fault {
+            *keep_permille = 1_000;
+        }
+    }
+    let lost_claims = |outcome: &oa_node_check::sim::run::Outcome| {
+        outcome
+            .record
+            .dropped
+            .iter()
+            .filter(|d| d.node == 1 && d.claim.is_some_and(|(member, ..)| member == 0))
+            .count()
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert_eq!(lost_claims(&outcome), 1);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.exposed + outcome.stats.never_met, 0);
+    let outcome = run_plan(&kept, Bugs::none()).unwrap();
+    assert_eq!(lost_claims(&outcome), 0);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.exposed, 1);
 }
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from

@@ -12,7 +12,7 @@ use crate::machine::{
     Machine, Message, Notice, Phase, Proof, SignedHeader, KEEP_WINDOWS,
 };
 use oa_record::{CheckpointBody, Hash, SHADOW_MATCHES};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 mod liar;
@@ -75,6 +75,16 @@ pub struct Pub {
 /// A checkpoint a node received: who got it, the body, the cover and the time it first came.
 pub type Received = (usize, CheckpointBody, Cover, u64);
 
+/// A write a crash took off the disk: the node, the time of the crash, and the checkpoint of a
+/// member it held (member, lane, window, hash of the body), if it was one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per write a crash took in a test run
+pub struct Dropped {
+    pub node: usize,
+    pub time: u64,
+    pub claim: Option<(usize, LaneKind, u64, Hash)>,
+}
+
 /// A checkpoint one node sent another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per checkpoint sent in a test run
@@ -96,11 +106,20 @@ pub struct Record {
     /// What each node received of other nodes' checkpoints, after the faults: (from, lane,
     /// window) to (receiver, body).
     pub received: BTreeMap<(usize, LaneKind, u64), Vec<Received>>,
+    /// The first claims a node was handed and did not hold once it had handled them: (receiver,
+    /// member, lane, window, hash of the body).
+    pub refused: BTreeSet<(usize, usize, LaneKind, u64, Hash)>,
+    /// The writes crashes took off the disks, in the order they happened.
+    pub dropped: Vec<Dropped>,
     pub notices: Vec<(u64, usize, Notice)>,
     /// The time each node first adopted each window, and the last time it did (a restarted
     /// node adopts again the windows its disk did not keep). A replay of the log is not an adoption.
     pub adopts: BTreeMap<(usize, u64), u64>,
     pub adopts_last: BTreeMap<(usize, u64), u64>,
+    /// The time each node adopted each window in each of its runs, the run counted from 1 at the
+    /// first start (a restart begins run 2 or later): (node, run, window). A restart's matches are read from its own run, as a
+    /// crash after the trust may take the window and have it adopted again.
+    pub adopts_run: BTreeMap<(usize, u32, u64), u64>,
     /// (node, time) of each restart.
     pub restarts: Vec<(usize, u64)>,
     /// Each node's disk at the end: the log and the marks.
@@ -202,7 +221,8 @@ impl DiskFile {
     }
 
     /// A crash: some of the unsynced writes reached the disk, the next of them perhaps in part.
-    fn crash(&mut self, keep_permille: u16, torn: bool) {
+    /// Returns the writes it took (the part of a torn one does not read, so it is taken too).
+    fn crash(&mut self, keep_permille: u16, torn: bool) -> Vec<Vec<u8>> {
         let keep = self.pending.len() * usize::from(keep_permille) / 1000;
         for _ in 0..keep {
             if let Some((_, bytes)) = self.pending.pop_front() {
@@ -215,7 +235,10 @@ impl DiskFile {
                 self.durable.extend_from_slice(part);
             }
         }
-        self.pending.clear();
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect()
     }
 
     fn flip(&mut self, salt: u64) {
@@ -718,12 +741,23 @@ impl<'a, S: Scenario> World<'a, S> {
         rt.audit_live = AuditStats::default();
         rt.life += 1;
         rt.syncs.clear();
-        rt.log.crash(keep_permille, torn);
+        let taken = rt.log.crash(keep_permille, torn);
         rt.marks.crash(keep_permille, torn);
         match flip {
             Flip::None => {}
             Flip::Log => rt.log.flip(salt),
             Flip::Marks => rt.marks.flip(salt),
+        }
+        for bytes in taken {
+            let claim = crate::machine::store::frames(&bytes)
+                .0
+                .first()
+                .and_then(|payload| crate::machine::frame_claim(payload));
+            self.record.dropped.push(Dropped {
+                node,
+                time: now,
+                claim,
+            });
         }
         self.hash.num(40 + node as u64);
         self.schedule(now + down_ms, Ev::Restart { node });
@@ -761,6 +795,7 @@ impl<'a, S: Scenario> World<'a, S> {
         if self.nodes.get(to).is_none_or(|n| n.machine.is_none()) {
             return;
         }
+        let mut first_claim = None;
         match &message {
             Message::Checkpoint {
                 lane, body, cover, ..
@@ -772,6 +807,7 @@ impl<'a, S: Scenario> World<'a, S> {
                     .any(|(t, b, c, _)| *t == to && b == body && c == cover)
                 {
                     seen.push((to, body.clone(), cover.clone(), self.now));
+                    first_claim = Some((*lane, body.clone()));
                 }
             }
             Message::Summary {
@@ -806,6 +842,24 @@ impl<'a, S: Scenario> World<'a, S> {
             self.answer_for_liar(to, from, &message);
         }
         self.dispatch(to, Event::Message { from, message });
+        // A claim the node dropped (the window is out of its memory and no session holds it, or the
+        // claim does not check) is not one it holds, whatever came over the wire.
+        if let Some((lane, body)) = first_claim {
+            let held = self
+                .nodes
+                .get(to)
+                .and_then(|n| n.machine.as_ref())
+                .is_some_and(|m| m.claim_held(from, lane, &body));
+            if !held {
+                self.record.refused.insert((
+                    to,
+                    from,
+                    lane,
+                    body.window.number,
+                    crate::machine::body_hash(&body),
+                ));
+            }
+        }
     }
 
     fn disk_done(&mut self, node: usize, life: u32, token: u64) {
@@ -864,6 +918,7 @@ impl<'a, S: Scenario> World<'a, S> {
             for w in from..next {
                 self.record.adopts.entry((node, w)).or_insert(now);
                 self.record.adopts_last.insert((node, w), now);
+                self.record.adopts_run.insert((node, rt.starts, w), now);
             }
             rt.life_next = next;
         }

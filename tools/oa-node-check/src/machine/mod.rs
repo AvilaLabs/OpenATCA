@@ -61,7 +61,7 @@ pub use audit::{
 };
 pub use auth::Auth;
 pub use engine::Engine;
-pub use index::frame_window;
+pub use index::{frame_claim, frame_window};
 pub use search::{
     ANSWER_BURST_BYTES, ANSWER_REFILL_BYTES, PROBE_WINDOWS, SEARCH_AFTER_TICKS,
     SEARCH_HEADS_WINDOWS, SEARCH_SCAN_WINDOWS, SEARCH_STEP_TICKS, SEARCH_TIMEOUT_TICKS,
@@ -2157,6 +2157,13 @@ impl<E: Engine> Machine<E> {
             self.direct.insert(key, claim);
         }
         self.dirty.insert((lane, window));
+    }
+
+    /// Whether the node holds this claim of `member` (for the sim's record of what it dropped).
+    pub fn claim_held(&self, member: usize, lane: LaneKind, body: &CheckpointBody) -> bool {
+        self.claims
+            .get(&(member, lane, body.window.number))
+            .is_some_and(|held| held.iter().any(|c| c.body == *body))
     }
 
     fn on_checkpoint(&mut self, from: usize, lane: LaneKind, claim: Claim, reply: bool) {

@@ -38,9 +38,9 @@ use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
 use crate::machine::store::{frames, Reader, FRAME_OVERHEAD};
 use crate::machine::{
-    frame_window, summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS,
-    DEEP_TICKS, REPLAY_BLOCKS, SEARCH_STEP_TICKS, SESSION_BLOCKS, SESSION_READS, TAG_ADOPT,
-    TAG_BATCH, TAG_REVISE, TICK_MS,
+    body_hash, frame_window, summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation,
+    ABSENT_NS, DEEP_TICKS, REPLAY_BLOCKS, SEARCH_STEP_TICKS, SESSION_BLOCKS, SESSION_READS,
+    TAG_ADOPT, TAG_BATCH, TAG_REVISE, TICK_MS,
 };
 use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
@@ -970,6 +970,34 @@ fn can_talk(plan: &Plan, a: usize, b: usize, from: u64, to: u64) -> bool {
     })
 }
 
+/// Whether the claim `node` received at `at` (of `member`, in `lane`, with this `body`) is one a
+/// crash of the node later took off its disk with the unsynced tail: the node then never held it,
+/// could not pass it on, and nothing is expected of it (OA-NOD-021). A claim a crash kept is
+/// held, and stays under the check.
+fn lost_in_crash(
+    record: &Record,
+    node: usize,
+    at: u64,
+    (member, lane, body): (usize, LaneKind, &CheckpointBody),
+) -> bool {
+    let claim = Some((member, lane, body.window.number, body_hash(body)));
+    record
+        .dropped
+        .iter()
+        .any(|d| d.node == node && d.time >= at && d.claim == claim)
+}
+
+/// Whether `node` dropped the claim of `member` it was first handed, as it came.
+fn refused(
+    record: &Record,
+    node: usize,
+    (member, lane, body): (usize, LaneKind, &CheckpointBody),
+) -> bool {
+    record
+        .refused
+        .contains(&(node, member, lane, body.window.number, body_hash(body)))
+}
+
 /// (e): a node that gave two healthy nodes different checkpoints of one window with the same
 /// cover is exposed by one of them, if the two could talk for `TALK_MS` after both had theirs
 /// and while the window was in the memory of both (`keep` windows). Two that were cut off from
@@ -985,7 +1013,8 @@ fn check_e(
 ) {
     for x in &f.equivocators {
         let (mut given, mut met) = (false, false);
-        for ((_, _, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x) {
+        for ((_, lane, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x)
+        {
             // A liar may claim a window that is none of the run's.
             let Some(index) = window.checked_sub(first) else {
                 continue;
@@ -1000,7 +1029,12 @@ fn check_e(
                 .collect();
             for (i, (t1, b1, c1, at1)) in healthy.iter().enumerate() {
                 for (t2, b2, c2, at2) in healthy.iter().skip(i + 1) {
-                    if t1 == t2 || b1 == b2 || c1 != c2 {
+                    if t1 == t2
+                        || b1 == b2
+                        || c1 != c2
+                        || lost_in_crash(record, *t1, *at1, (*x, *lane, b1))
+                        || lost_in_crash(record, *t2, *at2, (*x, *lane, b2))
+                    {
                         continue;
                     }
                     given = true;
@@ -1061,7 +1095,8 @@ fn check_q(
     let window_ms = WINDOW_NS as u64 / 1_000_000;
     for x in &f.equivocators {
         let (mut met, mut heal): (bool, Option<(u64, u64)>) = (false, None);
-        for ((_, _, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x) {
+        for ((_, lane, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x)
+        {
             let Some(index) = window.checked_sub(first) else {
                 continue;
             };
@@ -1075,7 +1110,20 @@ fn check_q(
                 .collect();
             for (i, (t1, b1, c1, at1)) in healthy.iter().enumerate() {
                 for (t2, b2, c2, at2) in healthy.iter().skip(i + 1) {
-                    if t1 == t2 || b1 == b2 || c1 != c2 {
+                    if t1 == t2
+                        || b1 == b2
+                        || c1 != c2
+                        || lost_in_crash(record, *t1, *at1, (*x, *lane, b1))
+                        || lost_in_crash(record, *t2, *at2, (*x, *lane, b2))
+                    {
+                        continue;
+                    }
+                    // A claim the node dropped when it came (its window was out of the node's
+                    // memory and no session held it, OA-NOD-042) is not held, and no pair of
+                    // nodes holds two.
+                    if refused(record, *t1, (*x, *lane, b1))
+                        || refused(record, *t2, (*x, *lane, b2))
+                    {
                         continue;
                     }
                     let both = *at1.max(at2);
@@ -1186,9 +1234,19 @@ fn waiting_on_a_read(plan: &Plan, record: &Record, node: usize, restarted: u64) 
 
 fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
     for (node, restarted) in &record.restarts {
+        // The run that began at this restart ends at the node's next restart, if it crashes again.
+        let ends = record
+            .restarts
+            .iter()
+            .find(|(n, t)| n == node && *t > *restarted)
+            .map(|(_, t)| *t);
         let trusted = record.notices.iter().find(|(t, n, notice)| {
             n == node && *t >= *restarted && *notice == Notice::Phase(Phase::Trusted)
         });
+        // A node that crashed again before it was trusted is held to the same at its next restart.
+        if trusted.is_some_and(|(t, _, _)| ends.is_some_and(|end| *t >= end)) {
+            continue;
+        }
         let Some((trusted_at, _, _)) = trusted else {
             if f.corrupt.is_empty()
                 && f.liars.is_empty()
@@ -1210,11 +1268,20 @@ fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stat
             }
             continue;
         };
-        let mut adopted: Vec<(u64, u64)> = record
-            .adopts_last
+        // The run that began at this restart: a crash after the trust can take a window the node
+        // adopted before it, and the node adopts it again, so the last adoption of a window may
+        // belong to a later run.
+        let run_of = 2 + record
+            .restarts
             .iter()
-            .filter(|((n, _), t)| n == node && **t >= *restarted && **t <= *trusted_at)
-            .map(|((_, w), t)| (*w, *t))
+            .take_while(|r| **r != (*node, *restarted))
+            .filter(|(n, _)| n == node)
+            .count() as u32;
+        let mut adopted: Vec<(u64, u64)> = record
+            .adopts_run
+            .range((*node, run_of, 0)..=(*node, run_of, u64::MAX))
+            .filter(|(_, t)| **t >= *restarted && **t <= *trusted_at)
+            .map(|((_, _, w), t)| (*w, *t))
             .collect();
         adopted.sort_unstable();
         let others: Vec<usize> = (0..f.members).filter(|m| m != node).collect();

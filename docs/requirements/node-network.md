@@ -728,7 +728,23 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (18,506,037, in the after-land run, which fails at origin/main too). With those fixed, seeds 26,000,000 to 26,025,599 and 27,000,000 to 27,025,599 (four processes of
   6,400 each) passed every check, and so did 48 seeds from 27,000,000 with the regional engine; 25,000,000 to
   25,051,199 passed on the build before the last three fixes. Plan 12514, which with the toy's 6 windows went back over the whole lane for a value older than memory,
-  goes back to the snapshot near it (OA-NOD-038) and passes. Tests: `tests/sim.rs`, `tests/machine.rs`.
+  goes back to the snapshot near it (OA-NOD-038) and passes. A fifth fault of the checks' was found by seed
+  19,104,341 (toy): (f) read a restarted node's matches from the last time each window was adopted, and a crash
+  just after the trust took the twelfth window off the disk and had it adopted again, so the check counted 11
+  matches where the node had counted 12; it now reads the adoptions of the run that began at the restart. A sixth was
+  found by seed 28,042,496 (toy): (e) expected a healthy node to expose a claim of an equivocator that it had received
+  31 ms before it crashed; the sync of that write was still open at the crash, which dropped it with the unsynced
+  tail, so the node never held the claim and could not pass it on. The record now lists each write a crash took
+  (`Record.dropped`: node, time, and for a claim the member, lane, window and hash), and (e) and (q) leave out a claim
+  only when its write is on that list; a claim the crash kept stays under both
+  (`a_claim_a_crash_took_off_the_disk_is_not_demanded_of_the_node_and_one_it_kept_is`). Three more were found by seeds
+  28,046,513, 28,048,391 and 19,301,570 (toy): (q) took a claim that reached a healthy node after its window had left
+  the node's memory, and that the node dropped as it came (no session held the block, OA-NOD-042), for one the node
+  held, so it expected two healthy nodes to find an equivocation that only one of them had a claim of. The world now
+  notes each first claim a node did not hold once it had handled it (`Record.refused`), and (q) leaves out a pair when
+  either claim is on that list; a late claim that a session held stays under it (the L11 plan, seed 7,000,302, with
+  `no-audit`).
+  Tests: `tests/sim.rs`, `tests/machine.rs`.
 - **OA-NOD-040** For each block of its log (`keep_windows` windows, counted from the first window) that has left memory a
   node keeps two 32-byte digests: of the inputs of its windows (the hash of the points' input hashes, in window order)
   and of the claims it holds of them (the hash of one entry for each tagged claim in its log, in window, member and

@@ -95,3 +95,16 @@ pub fn frame_window(payload: &[u8]) -> Option<(u64, bool)> {
         _ => None,
     }
 }
+
+/// The member, lane, window and body hash of the checkpoint of a member that a frame of the log
+/// holds, if it holds one (`TAG_CLAIM`).
+pub fn frame_claim(payload: &[u8]) -> Option<(usize, LaneKind, u64, Hash)> {
+    let mut r = Reader::new(payload);
+    if r.u8()? != TAG_CLAIM {
+        return None;
+    }
+    let member = usize::from(r.u8()?);
+    let lane = LaneKind::from_tag(r.u8()?)?;
+    let body = get_body(&mut r)?;
+    Some((member, lane, body.window.number, body_hash(&body)))
+}
