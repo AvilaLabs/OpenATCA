@@ -175,6 +175,8 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         },
         CaTrack {
             lat_deg: 41.0,
@@ -190,6 +192,8 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -205,6 +209,8 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         },
         CaTrack {
             lat_deg: 41.1,
@@ -220,6 +226,8 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         },
     ];
     let mut a = oa_ca::probe::ProbeTrajectory {

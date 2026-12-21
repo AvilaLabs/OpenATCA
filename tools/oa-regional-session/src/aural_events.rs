@@ -116,6 +116,8 @@ pub fn tracks_diverging(a: &dif::TrackRecord, b: &dif::TrackRecord) -> bool {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         })
     };
     match (row(a), row(b)) {

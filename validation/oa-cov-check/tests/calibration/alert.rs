@@ -341,6 +341,8 @@ pub(super) fn ca_track(r: &OutRow, alt_age_ds: u16) -> CaTrack {
         alt_age_ds,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 
@@ -360,6 +362,8 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     })
 }
 

@@ -12,6 +12,7 @@ pub mod incident_cmd;
 pub mod incident_msaw;
 pub mod inspect;
 pub mod plane;
+pub mod rate_calibration;
 pub mod reader;
 pub mod row;
 pub mod run;

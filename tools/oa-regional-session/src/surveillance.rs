@@ -1669,6 +1669,45 @@ fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32, 
     }
 }
 
+/// The most the tracker's standard deviation of a rate it does not call known (above
+/// [`RATE_KNOWN_MAX_STD_FPS`]) may be for a range round the rate to be given, feet per second
+/// (OA-CA-087). Above it the rate stays unknown: 20 ft/s is the top of the bins of standard
+/// deviation measured on the Potomac capture (`ppb-run incident --rate-calibration`), and a range
+/// is not measured beyond them.
+pub const RATE_RANGE_MAX_STD_FPS: f64 = 20.0;
+
+/// The multiple of the tracker's standard deviation of the rate that the range round its rate is
+/// (OA-CA-087): the least that held 99 % of the rates of the ADS-B altitudes of the aircraft the
+/// tracks held, in each of the bins of standard deviation from 5 to 20 ft/s, on the same capture.
+pub const RATE_RANGE_SIGMAS: f64 = 6.0;
+
+/// The tracker's rate and the half-width of the range round it, in steps of 4 ft/min, for a track
+/// with an altitude, a rate and a standard deviation above [`RATE_KNOWN_MAX_STD_FPS`] and at most
+/// [`RATE_RANGE_MAX_STD_FPS`]; `(0, oa_ca::NO_TRACKER_RANGE)` for any other (OA-CA-087). The
+/// half-width is [`RATE_RANGE_SIGMAS`] standard deviations, rounded up, and not less than one step.
+pub fn tracker_rate_range(has_alt: bool, rate_fpm: f32, var_fps2: f32) -> (i16, u16) {
+    const NONE: (i16, u16) = (0, oa_ca::NO_TRACKER_RANGE);
+    let std_fps = oa_ieee::sqrt(f64::from(var_fps2));
+    if !has_alt
+        || !rate_fpm.is_finite()
+        || !std_fps.is_finite()
+        || std_fps <= RATE_KNOWN_MAX_STD_FPS
+        || std_fps > RATE_RANGE_MAX_STD_FPS
+    {
+        return NONE;
+    }
+    let step = oa_ca::TRACKER_RANGE_STEP_FPM;
+    let half = oa_math::max_f64(
+        oa_ieee::ceil(RATE_RANGE_SIGMAS * std_fps * 60.0 / step),
+        1.0,
+    );
+    let centre = oa_ieee::round(f64::from(rate_fpm) / step);
+    match (i16::try_from(centre as i64), u16::try_from(half as i64)) {
+        (Ok(c), Ok(h)) => (c, h),
+        _ => NONE,
+    }
+}
+
 /// What a report of state `reported` at `order` does to an address's ground evidence: the new
 /// latest order and state, or `None` when the report is stale. The later `(source time, sequence)`
 /// wins. Two reports at one source time with different states cannot be ordered by the stream:
@@ -2365,6 +2404,9 @@ pub struct TraceRow {
     pub alt_age_ds: u16,
     pub bound_fpm: u16,
     pub report_rate_q4: i16,
+    /// The tracker's rate and the half-width of the range round it (OA-CA-087).
+    pub tracker_rate_q4: i16,
+    pub tracker_half_q4: u16,
     /// What was made of the aircraft's own report ([`rate_outcome_name`]).
     pub outcome: usize,
 }
@@ -2397,6 +2439,8 @@ fn trace_note(time_ns: i64, ca: &CaTrack, outcome: usize) {
                 alt_age_ds: ca.alt_age_ds,
                 bound_fpm: ca.bound_fpm,
                 report_rate_q4: ca.report_rate_q4,
+                tracker_rate_q4: ca.tracker_rate_q4,
+                tracker_half_q4: ca.tracker_half_q4,
                 outcome,
             });
         }
@@ -5603,10 +5647,9 @@ fn prepare_current_frame_rows(
     rows
 }
 
-fn build_current_frame_rows(
-    s: &mut Surveillance,
-    time_ns: i64,
-) -> Result<PreparedFrameRows, String> {
+/// Advances the tracker (or the fusion) to `time_ns` and settles what that moved: the fused
+/// frame's raw-picture ledger, key renames, the position check and the tracks dropped in an outage.
+fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
     let advance_mark = stage_clock::enter(Stage::TrackerAdvance);
     match s.fusion.as_mut() {
         Some(radar) => radar.advance(time_ns, &mut s.drain),
@@ -5641,6 +5684,14 @@ fn build_current_frame_rows(
             .tracks_dropped_in_outage
             .saturating_add(u64::try_from(dropped).map_err(|_| ERR_DROPPED_COUNT)?);
     }
+    Ok(())
+}
+
+fn build_current_frame_rows(
+    s: &mut Surveillance,
+    time_ns: i64,
+) -> Result<PreparedFrameRows, String> {
+    advance_for_frame(s, time_ns)?;
     let frame_output = &s.drain;
     if s.raw.injects_build_failure() {
         return Err(DRILL_BUILD_ERROR.into());
@@ -5931,19 +5982,7 @@ fn append_current_track_row(
         label |= O_VELOCITY_UNKNOWN;
     }
     prepared.flags.push(label);
-    let mut ca_flags = 0;
-    if !tracker_is_backed(s.trk(), address) {
-        ca_flags |= oa_ca::F_UNBACKED;
-    }
-    if coasting_by_report_age(s, address, time_ns, row.flags) {
-        ca_flags |= F_COAST;
-    }
-    if row.flags & O_UNCERTAIN != 0 {
-        ca_flags |= F_UNCERTAIN;
-    }
-    if row.flags & O_IDENTITY_UNCONFIRMED != 0 {
-        ca_flags |= F_IDENTITY_UNCONFIRMED;
-    }
+    let ca_flags = ca_row_flags(s, address, time_ns, row.flags);
     // An aircraft whose own report gave a rate beyond the default bound is not trusted to hold the
     // rate the tracker kept (OA-CA-064): the tracker may have discarded that report as
     // contradicting its altitude, and the rate is then unknown to the alert, with the wider bound.
@@ -5962,22 +6001,24 @@ fn append_current_track_row(
         known_rate_drift_fpm(row.vrate_var_fps2)
     };
     if ca_rate.is_nan() {
-        prepared.ca_rate_unknown_rows = prepared.ca_rate_unknown_rows.saturating_add(1);
-        let cause = rate_cause(
-            s,
-            address,
-            time_ns,
-            row.flags & O_HAS_ALT != 0,
-            own_bound != 0,
-        );
-        if let Some(n) = prepared.ca_rate_unknown_causes.get_mut(cause) {
-            *n = n.saturating_add(1);
-        }
+        count_unknown_rate(s, address, time_ns, row.flags, own_bound != 0, prepared);
     }
     let (reported, outcome) = if ca_rate.is_nan() && own_bound == 0 {
         reported_rate_outcome(s, address, time_ns)
     } else {
         ((oa_ca::NO_REPORT_RATE, 0), 5)
+    };
+    // The tracker's own rate and a range round it, for a track whose rate is not known by the
+    // 5 ft/s rule but is within what a range is trusted for (OA-CA-087). Not for a track whose
+    // bound was widened on a fast reported rate: the tracker's rate is the one that was discarded.
+    let (tracker_rate_q4, tracker_half_q4) = if ca_rate.is_nan() && own_bound == 0 {
+        tracker_rate_range(
+            row.flags & O_HAS_ALT != 0,
+            row.vrate_fpm,
+            row.vrate_var_fps2,
+        )
+    } else {
+        (0, oa_ca::NO_TRACKER_RANGE)
     };
     if ca_rate.is_nan() {
         if let Some(n) = prepared.ca_rate_outcomes.get_mut(outcome) {
@@ -6008,6 +6049,8 @@ fn append_current_track_row(
             reported.1
         },
         report_rate_q4: reported.0,
+        tracker_rate_q4,
+        tracker_half_q4,
     });
     if TRACE_ON.load(core::sync::atomic::Ordering::Relaxed) {
         if let Some(ca) = prepared.ca_rows.last() {
@@ -6018,6 +6061,41 @@ fn append_current_track_row(
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
     append(&mut prepared.snapshot, row)
+}
+
+/// The conflict-alert flags of the row of `address`: unbacked, coasting, uncertain, identity
+/// unconfirmed.
+fn ca_row_flags(s: &Surveillance, address: u32, time_ns: i64, out_flags: u16) -> u8 {
+    let mut ca_flags = 0;
+    if !tracker_is_backed(s.trk(), address) {
+        ca_flags |= oa_ca::F_UNBACKED;
+    }
+    if coasting_by_report_age(s, address, time_ns, out_flags) {
+        ca_flags |= F_COAST;
+    }
+    if out_flags & O_UNCERTAIN != 0 {
+        ca_flags |= F_UNCERTAIN;
+    }
+    if out_flags & O_IDENTITY_UNCONFIRMED != 0 {
+        ca_flags |= F_IDENTITY_UNCONFIRMED;
+    }
+    ca_flags
+}
+
+/// Counts a row whose rate conflict alert does not know, and the cause.
+fn count_unknown_rate(
+    s: &Surveillance,
+    address: u32,
+    time_ns: i64,
+    out_flags: u16,
+    widened: bool,
+    prepared: &mut PreparedFrameRows,
+) {
+    prepared.ca_rate_unknown_rows = prepared.ca_rate_unknown_rows.saturating_add(1);
+    let cause = rate_cause(s, address, time_ns, out_flags & O_HAS_ALT != 0, widened);
+    if let Some(n) = prepared.ca_rate_unknown_causes.get_mut(cause) {
+        *n = n.saturating_add(1);
+    }
 }
 
 /// The causes a conflict-alert row can have an unknown rate for, as [`rate_cause`] counts them:
@@ -9992,6 +10070,7 @@ mod tests {
     mod overlap_tests;
     mod pointout_tests;
     mod radar_fusion_tests;
+    mod range_row_tests;
     mod raw_fallback_tests;
     mod seventh_a_tests;
     mod untracked_tests;
@@ -10685,6 +10764,8 @@ mod tests {
             alt_age_ds: 7,
             bound_fpm: 900,
             report_rate_q4: -150,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         };
         set_measurement_trace(&[0x00f0_0d02, 0x00f0_0d01, 0x00f0_0d02]);
         assert!(TRACE_ON.load(core::sync::atomic::Ordering::Relaxed));
@@ -10705,6 +10786,8 @@ mod tests {
                 alt_age_ds: 7,
                 bound_fpm: 900,
                 report_rate_q4: -150,
+                tracker_rate_q4: 0,
+                tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
                 outcome: 3,
             }]
         );
@@ -14861,6 +14944,8 @@ mod tests {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         };
         let rows = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -15018,6 +15103,8 @@ mod tests {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         };
         let initial = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -17127,6 +17214,8 @@ mod tests {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         }
     }
 
@@ -23055,6 +23144,8 @@ mod tests {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         });
         scratch.clear();
         let fresh = FrameScratch::new(4);

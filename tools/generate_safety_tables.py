@@ -20,8 +20,9 @@ OUT = ROOT / "docs/safety/generated"
 # Caps provide 20-24% growth in bytes/nodes/requirements, 12% more hazards than the 25 of 9 Dec 2026,
 # 35% more references and 34% more bytes per cell. Depth 16 allows ten further
 # nesting levels. Parsing stays within 2 MiB input, 48k nodes, 1.75 MiB text.
-# References are bounded per hazard: oa-trace refuses more than 160 verification
-# references on one hazard (MAX_VERIFICATION_REFS_PER_HAZARD), and proof references
+# References are bounded per hazard: oa-trace refuses more than 256 verification
+# references on one hazard (160 until 21 Dec 2026; the constant below stays 160, which
+# sizes the register's total far above its 3,090 references), and proof references
 # are allowed 16 per hazard, so the register limit follows from MAX_HAZARDS and
 # never needs raising by hand as lanes add test links. The work formula below is
 # 33,344 units at all collection caps (32 hazards: from 24 when the register reached 24 hazards

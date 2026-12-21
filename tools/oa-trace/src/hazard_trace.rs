@@ -12,7 +12,7 @@ use std::path::Path;
 
 const HAZARD_LOG_PATH: &str = "docs/safety/hazard-log";
 const LOG_FILE: &str = "log.json";
-// The total is the 2 MiB the single file had; the per-file cap leaves a hazard room for its 160
+// The total is the 2 MiB the single file had; the per-file cap leaves a hazard room for its 256
 // verification refs (the largest file was 33,700 bytes on 7 Dec 2026, 1,841 files in all).
 const MAX_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 128 * 1024;
@@ -42,10 +42,11 @@ const MAX_NODES: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 const MAX_HAZARDS: usize = 256;
 const MAX_REQUIREMENTS: usize = 10_000;
-// The composed train has 132 flight-data verification refs; 160 leaves 28 further links while
-// keeping source/proof refs at 128. Its full log is 1,190 refs, 1,703,765 bytes and 19,299 nodes,
-// within the generator's 1,600-ref, 2 MiB document and 50,000-node bounds.
-const MAX_VERIFICATION_REFS_PER_HAZARD: usize = 160;
+// The conflict-alert hazard has 166 verification refs (it was at the old cap of 160); 256 leaves 90
+// further links while keeping source/proof refs at 128. The full log is 3,090 refs, 1,942,388
+// bytes and 25,796 nodes, within the generator's 5,632-ref, 2 MiB document and 48,000-node bounds
+// and this checker's 50,000.
+const MAX_VERIFICATION_REFS_PER_HAZARD: usize = 256;
 const MAX_REFS_PER_HAZARD: usize = 128;
 
 #[derive(Debug)]
@@ -1491,7 +1492,7 @@ mod tests {
 
     // REQ: OA-MIG-602
     #[test]
-    fn verification_reference_cap_accepts_160_and_refuses_161() {
+    fn verification_reference_cap_accepts_256_and_refuses_257() {
         let root = TempRoot::new();
         root.write_log(&fixture_with_verification_count(
             MAX_VERIFICATION_REFS_PER_HAZARD,
@@ -1503,7 +1504,7 @@ mod tests {
         ));
         assert!(check(&root.0)
             .iter()
-            .any(|error| error.contains("verification_refs cap exceeded (maximum 160)")));
+            .any(|error| error.contains("verification_refs cap exceeded (maximum 256)")));
     }
 
     // REQ: OA-MIG-602

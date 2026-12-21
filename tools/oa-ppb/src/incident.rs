@@ -23,7 +23,7 @@ use oa_ca::{
     F_IDENTITY_UNCONFIRMED, F_UNCERTAIN, GROUND_UNKNOWN,
 };
 use oa_regional_session::runtime::RegionalRunProfile;
-use oa_regional_session::surveillance::{ca_alert_shown, regional_ca_config};
+use oa_regional_session::surveillance::{ca_alert_shown, regional_ca_config, tracker_rate_range};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::{
     r95_m_of, TrackOutput, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_TICK, O_UNCERTAIN,
@@ -168,7 +168,8 @@ fn start_of(alert: &Alert, rows: &HashMap<u32, CaTrack>) -> (f32, f32, [f32; 2])
     (h, v, [a.alt_ft, b.alt_ft])
 }
 
-fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
+/// The row of conflict alert for row `i` of `out`, its altitude `alt_age_ds` tenths of a second old.
+fn track_of(out: &TrackOutput, i: usize, alt_age_ds: u16) -> Option<CaTrack> {
     let flags = *out.flags.get(i)?;
     let mut ca_flags = 0;
     if flags & O_COAST != 0 {
@@ -182,6 +183,12 @@ fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
     }
     let has_alt = flags & O_HAS_ALT != 0;
     let std_fps = f64::from(*out.vrate_var_fps2.get(i)?).sqrt();
+    let (tracker_rate_q4, tracker_half_q4) =
+        tracker_rate_range(has_alt, *out.vrate_fpm.get(i)?, *out.vrate_var_fps2.get(i)?);
+    // The age of the altitude matters only to a track whose rate is unknown (OA-CA-064), and the
+    // replay gives one only to a track a range is given for: the rest keep the greatest age, as
+    // before, which leaves them no vertical test.
+    let ranged = tracker_half_q4 != oa_ca::NO_TRACKER_RANGE;
     Some(CaTrack {
         lat_deg: f64::from(*out.lat_e7.get(i)?) / 1e7,
         lon_deg: f64::from(*out.lon_e7.get(i)?) / 1e7,
@@ -201,9 +208,15 @@ fn track_of(out: &TrackOutput, i: usize) -> Option<CaTrack> {
         },
         flags: ca_flags,
         ground: GROUND_UNKNOWN,
-        alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
+        alt_age_ds: if ranged {
+            alt_age_ds
+        } else {
+            oa_ca::ALT_AGE_UNKNOWN_DS
+        },
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4,
+        tracker_half_q4,
     })
 }
 
@@ -385,6 +398,23 @@ pub fn minute_before(event_ns: i64, t_ns: i64) -> Option<usize> {
         .flatten()
 }
 
+/// The rows given to conflict alert at `cycle_ns`: those of `idx` in `out`, each with the age of its
+/// altitude.
+fn cycle_rows(
+    out: &TrackOutput,
+    idx: &[usize],
+    cycle_ns: i64,
+    clock: &mut AltClock,
+) -> Vec<CaTrack> {
+    idx.iter()
+        .filter_map(|&i| {
+            let age_s = clock.age_s(*out.addr.get(i)?, *out.alt_var_ft2.get(i)?, cycle_ns);
+            let alt_age_ds = (f64::from(age_s) * 10.0).ceil().clamp(0.0, 65_534.0) as u16;
+            track_of(out, i, alt_age_ds)
+        })
+        .collect()
+}
+
 /// Gives the fused tracks to conflict alert a second at a time and gathers what it alerted.
 pub fn analyse(out: &TrackOutput, truth: &Truth, params: &Params) -> Result<Analysis, String> {
     analyse_with(out, truth, params, None)
@@ -432,6 +462,9 @@ pub fn analyse_msaw(
     let mut a = Analysis::default();
     let seconds = by_second(out);
     let mut clock = AltClock::default();
+    // The terrain warning's clock is not asked twice in a cycle: a second ask of the same row reads
+    // an unchanged variance as a measurement.
+    let mut ca_clock = AltClock::default();
     let mut own_rates = OwnRates::default();
     let mut terrain = match (msaw, seconds.keys().next()) {
         (Some(o), Some(first)) => Some(msaw_open(o.manifest, first * NS)?),
@@ -439,7 +472,7 @@ pub fn analyse_msaw(
     };
     for (second, idx) in seconds {
         let cycle_ns = second * NS;
-        let rows: Vec<CaTrack> = idx.iter().filter_map(|&i| track_of(out, i)).collect();
+        let rows = cycle_rows(out, &idx, cycle_ns, &mut ca_clock);
         a.tracks_max = a.tracks_max.max(rows.len());
         if run.in_window(cycle_ns) {
             run.watch(cycle_ns, &rows);

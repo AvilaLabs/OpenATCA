@@ -21,6 +21,8 @@ use oa_safety::net::{
 };
 
 const S: i64 = 1_000_000_000;
+/// No range round the tracker's rate (OA-CA-087).
+const NO_TRACKER: (i16, u16) = (0, NO_TRACKER_RANGE);
 const BASE: (f64, f64) = (41.5, -88.0);
 
 /// Synthetic test volume.
@@ -80,6 +82,8 @@ fn trk(addr: u32, x: f64, y: f64, ve: f32, vn: f32, alt: f32) -> CaTrack {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 
@@ -2435,6 +2439,8 @@ fn at(addr: u32, lat: f64, lon: f64, ve: f32, vn: f32, r95: f32) -> CaTrack {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 
@@ -3390,7 +3396,7 @@ fn the_bounded_functions_give_finite_ordered_results_for_extreme_inputs() {
 #[test]
 fn the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin() {
     let q4 = |fpm: f64| (fpm / 4.0) as i16;
-    let range = |own: u16, q: i16| unknown_rate_range(10_000.0, own, q);
+    let range = |own: u16, q: i16| unknown_rate_range(10_000.0, own, q, NO_TRACKER);
     // Nothing reported: the default bound either way.
     assert_eq!(range(0, NO_REPORT_RATE), (-10_000.0, 10_000.0));
     // A reported level rate: the floor of 1,000 either way.
@@ -3424,7 +3430,7 @@ fn the_range_of_an_unknown_rate_is_the_reported_rate_plus_or_minus_its_margin() 
     assert_eq!(range(65_535, 0), (-66_535.0, 66_535.0));
     // The default is the configuration's.
     assert_eq!(
-        unknown_rate_range(4_321.0, 0, NO_REPORT_RATE),
+        unknown_rate_range(4_321.0, 0, NO_REPORT_RATE, NO_TRACKER),
         (-4_321.0, 4_321.0)
     );
     assert_eq!(NO_REPORT_RATE, i16::MIN);
@@ -3556,7 +3562,7 @@ fn the_vertical_span_of_a_range_of_rates_is_loss_exactly_when_a_rate_and_a_time_
                 let (lo, hi) = if q == i16::MIN {
                     ends
                 } else {
-                    let (a, b) = unknown_rate_range(10_000.0, 0, q);
+                    let (a, b) = unknown_rate_range(10_000.0, 0, q, NO_TRACKER);
                     (a / 60.0, b / 60.0)
                 };
                 let lo_move = if lo * t < 0.0 { lo * t } else { 0.0 };
@@ -3937,4 +3943,105 @@ fn an_alert_fires_at_the_grade_of_its_first_cycle_and_keeps_it_on_the_next() {
         assert_eq!(next.start_ns, fired.start_ns);
         assert_eq!(grade_at(&next), want, "{half_m} on the next cycle");
     }
+}
+
+/// The unknown aircraft of a pair given a range of `half_fpm` either side of `rate_fpm` round the
+/// tracker's rate, in the steps of the field (OA-CA-087).
+fn with_tracker_range(
+    mut rows: [CaTrack; 2],
+    at: usize,
+    rate_fpm: f64,
+    half_fpm: f64,
+) -> [CaTrack; 2] {
+    rows[at].tracker_rate_q4 = (rate_fpm / TRACKER_RANGE_STEP_FPM) as i16;
+    rows[at].tracker_half_q4 = (half_fpm / TRACKER_RANGE_STEP_FPM) as u16;
+    rows
+}
+
+// REQ: OA-CA-087
+#[test]
+fn a_range_round_the_trackers_rate_clears_a_level_pair_2000_ft_apart_which_the_flat_bound_alerts() {
+    // The pair is level, its horizontal loss from 87.5 s to 112.5 s, the limit 300 ft. With the
+    // unknown rate held to the flat 8,000 ft/min it is alerted 2,000 ft apart, as it was. With a
+    // range of 800 ft/min (13.33 ft/s) round the tracker's level rate the vertical loss is reached
+    // by 112.5 s only from 300 + 112.5 * 13.33 = 1,800 ft or less: 2,000 ft is cleared.
+    for at in [0usize, 1] {
+        let mut rows = stacked(2_000.0, 0.0, 0.0);
+        rows[at].vrate_fpm = f32::NAN;
+        assert_eq!(alerts_for(&rows).0, 1, "flat bound, unknown aircraft {at}");
+        let ranged = with_tracker_range(rows, at, 0.0, 800.0);
+        assert_eq!(alerts_for(&ranged).0, 0, "range, 2,000 ft, aircraft {at}");
+        // Inside the 1,800 ft the range still alerts, flagged as of unknown rate.
+        let mut near = stacked(1_700.0, 0.0, 0.0);
+        near[at].vrate_fpm = f32::NAN;
+        let (open, r) = alerts_for(&with_tracker_range(near, at, 0.0, 800.0));
+        assert_eq!(open, 1, "range, 1,700 ft, aircraft {at}");
+        assert_eq!(ca_open(&r.st)[0].flags & AF_RATE_UNKNOWN, AF_RATE_UNKNOWN);
+    }
+}
+
+// REQ: OA-CA-087
+#[test]
+fn a_truth_rate_at_the_edge_of_the_range_still_alerts_and_one_past_it_does_not() {
+    // The unknown aircraft is above the other and may descend 800 ft/min toward it; its twin with
+    // that rate known is the truth at the edge of the range. The twin, and the pair with the
+    // range, alert at 1,750 ft (inside the 1,800 ft of the range) and neither does at 1,850 ft.
+    for (dz, alert) in [(1_750.0, true), (1_850.0, false)] {
+        let twin = stacked(dz, 0.0, -800.0);
+        assert_eq!(alerts_for(&twin).0 == 1, alert, "twin, {dz} ft");
+        let mut rows = stacked(dz, 0.0, 0.0);
+        rows[1].vrate_fpm = f32::NAN;
+        let ranged = with_tracker_range(rows, 1, 0.0, 800.0);
+        assert_eq!(alerts_for(&ranged).0 == 1, alert, "range, {dz} ft");
+    }
+    // A range centred off zero holds the zero too: the aircraft may have levelled off, or may be
+    // going the other way at the same speed, so the range is [-0, 1,400] and a descent of 1,300
+    // ft/min is inside it.
+    let mut rows = stacked(2_300.0, 0.0, 0.0);
+    rows[1].vrate_fpm = f32::NAN;
+    // Climbing at 600 +- 800: [-200, 1,400] holds the level case and 1,300 down is outside it, so
+    // 2,300 ft apart (reached by 1,400 ft/min in 112.5 s only up to 2,175 ft) is cleared.
+    let ranged = with_tracker_range(rows, 1, 600.0, 800.0);
+    assert_eq!(alerts_for(&ranged).0, 0);
+}
+
+// REQ: OA-CA-087
+#[test]
+fn the_range_round_the_trackers_rate_holds_zero_and_stands_only_for_the_flat_range_when_narrower() {
+    let r = |centre: f64, half: f64| {
+        (
+            (centre / TRACKER_RANGE_STEP_FPM) as i16,
+            (half / TRACKER_RANGE_STEP_FPM) as u16,
+        )
+    };
+    let flat = |report: i16, tracker: (i16, u16)| unknown_rate_range(8_000.0, 0, report, tracker);
+    // None given: the flat bound. One given: it, widened to hold zero either way.
+    assert_eq!(flat(NO_REPORT_RATE, NO_TRACKER), (-8_000.0, 8_000.0));
+    assert_eq!(flat(NO_REPORT_RATE, r(0.0, 800.0)), (-800.0, 800.0));
+    assert_eq!(flat(NO_REPORT_RATE, r(2_000.0, 800.0)), (0.0, 2_800.0));
+    assert_eq!(flat(NO_REPORT_RATE, r(-2_000.0, 800.0)), (-2_800.0, 0.0));
+    // A range wider than the flat bound is not used.
+    assert_eq!(flat(NO_REPORT_RATE, r(0.0, 9_000.0)), (-8_000.0, 8_000.0));
+    // With a report the report's range stands, whatever the tracker's: the report's is 1,000 either
+    // side of 0 (the floor), and neither a narrower nor a wider tracker range changes it.
+    assert_eq!(flat(0, r(0.0, 800.0)), (-1_000.0, 1_000.0));
+    assert_eq!(flat(0, r(0.0, 1_200.0)), (-1_000.0, 1_000.0));
+    // A report of -3,000 ft/min, 5 s old: 1,000 either side and 386 ft/min for each second of its
+    // age, 1,930, so [-5,930, 0] once held to zero. A tracker range of 200 +- 2,880 is
+    // [-2,680, 3,080], narrower, and would exclude [-5,930, -2,680] of what the aircraft reported;
+    // the report's range stands.
+    assert_eq!(
+        unknown_rate_range(8_000.0, 1_930, -750, r(200.0, 2_880.0)),
+        (-5_930.0, 0.0),
+        "the report's range stands against an offset tracker range"
+    );
+    // A bound the shell raised for the track stands too: a range inside it does not replace it.
+    assert_eq!(
+        unknown_rate_range(8_000.0, 12_000, NO_REPORT_RATE, r(0.0, 9_000.0)),
+        (-12_000.0, 12_000.0)
+    );
+    assert_eq!(
+        unknown_rate_range(8_000.0, 12_000, NO_REPORT_RATE, r(0.0, 800.0)),
+        (-12_000.0, 12_000.0)
+    );
 }

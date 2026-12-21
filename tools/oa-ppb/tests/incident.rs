@@ -882,3 +882,34 @@ fn traffic_within_ten_miles_of_the_event_is_counted_per_minute_and_the_rest_is_n
     let text = render(&analyse(&out, &truth, &p).unwrap(), &p, "synthetic");
     assert!(!text.contains("within 10 NM"));
 }
+
+/// A head-on pair 10,000 ft apart in level, the tracker's rate standard deviation of both set to
+/// `var` (ft/s squared) with a rate of zero, as the replay reads them.
+fn stacked_pair_table(var: f32) -> (TrackOutput, Truth, Params) {
+    let mut flights = head_on(0.0, (0x10_0001, 0x10_0002));
+    flights[1].alt_ft = 20_000.0;
+    let truth = truth_of(&flights, 0..=300);
+    let mut out = output_new(100_000);
+    for sec in 0..=300 {
+        for f in &flights {
+            let mut r = row(f, sec, TICK);
+            r.vrate_var_fps2 = var;
+            output_push(&mut out, &r);
+        }
+    }
+    (out, truth, params(Some((0xA0_0001, 0xA0_0002))))
+}
+
+// REQ: OA-CA-087
+#[test]
+fn a_rate_of_6_ft_per_s_deviation_is_given_a_range_and_the_pair_10000_ft_apart_is_not_alerted() {
+    // 5.5 ft/s: not known by the 5 ft/s rule, so the rate is a range of six deviations, which the
+    // pair 10,000 ft apart and level cannot close inside the look-ahead; a deviation above the bound
+    // of the range (21 ft/s) leaves the rate unknown and the flat bound alerts it, as before.
+    let (out, truth, p) = stacked_pair_table(30.0);
+    let a = analyse(&out, &truth, &p).unwrap();
+    assert!(a.pair_alerts.is_empty(), "{:?}", a.alerts.len());
+    let (out, truth, p) = stacked_pair_table(441.0);
+    let a = analyse(&out, &truth, &p).unwrap();
+    assert!(!a.pair_alerts.is_empty());
+}

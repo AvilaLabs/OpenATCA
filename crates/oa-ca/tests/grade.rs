@@ -57,6 +57,8 @@ fn track(lat: f64, lon: f64, east: f32, north: f32) -> CaTrack {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 

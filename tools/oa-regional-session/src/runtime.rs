@@ -12132,9 +12132,11 @@ mod memory_guard_tests {
         // are in neither count. Another 7,424 for the two lists the presentation frame reads, 64
         // slots each (row w2-73): the conflict pairs in list order and the altitude marks. Another 16
         // for the ground state of a track (OA-CA-079): one byte for each of the 16 track slots.
+        // Another 256 for the range round the tracker's rate (OA-CA-087): the conflict alert's row
+        // grew 8 bytes (48 to 56), in two buffers of 16 rows.
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_624_624, 64, 8_624_560)
+            (8_624_880, 64, 8_624_816)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -12195,8 +12197,10 @@ mod memory_guard_tests {
         // for the conflict alert's list of untracked aircraft: 16 track slots of 4 bytes (OA-CA-078).
         // Another 512 for the beacon code and its stamp: 16 flight slots of 32 bytes (OA-FLT-083).
         // Another 7,424 for the presentation frame's two lists (row w2-73). Another 16 for the ground
-        // state of a track: 16 track slots of 1 byte (OA-CA-079).
-        assert_eq!((reserved, prefaulted), (9_075_056, 9_074_992));
+        // state of a track: 16 track slots of 1 byte (OA-CA-079). Another 256 for the range round
+        // the tracker's rate: the conflict alert's row 8 bytes larger, in two buffers of 16 rows
+        // (OA-CA-087).
+        assert_eq!((reserved, prefaulted), (9_075_312, 9_075_248));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

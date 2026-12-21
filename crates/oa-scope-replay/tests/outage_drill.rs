@@ -235,6 +235,8 @@ fn conflict_track(addr: u32, lat_deg: f64, lon_deg: f64) -> CaTrack {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 
@@ -1347,6 +1349,8 @@ impl Drill {
                 alt_age_ds: 0,
                 bound_fpm: 0,
                 report_rate_q4: oa_ca::NO_REPORT_RATE,
+                tracker_rate_q4: 0,
+                tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
             });
         }
         let row_addrs: Vec<_> = rows.iter().map(|row| row.addr).collect();

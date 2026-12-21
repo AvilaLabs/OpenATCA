@@ -631,6 +631,8 @@ fn trace_row(
         alt_age_ds: 30,
         bound_fpm,
         report_rate_q4,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         outcome: 0,
     }
 }

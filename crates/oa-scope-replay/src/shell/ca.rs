@@ -133,6 +133,8 @@ pub fn ca_track_of(c: &TargetColumns<'_>, i: usize) -> Option<CaTrack> {
         alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     })
 }
 

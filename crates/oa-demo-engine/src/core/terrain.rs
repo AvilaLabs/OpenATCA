@@ -743,6 +743,8 @@ mod tests {
             alt_age_ds: oa_ca::ALT_AGE_UNKNOWN_DS,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         };
         let all = oa_ca::F_COAST | oa_ca::F_UNCERTAIN | oa_ca::F_RADAR_ONLY;
         let low = msaw_track_of(&row(9_000.0, all), &w).unwrap();

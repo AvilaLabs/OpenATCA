@@ -281,8 +281,19 @@ pub const REPORT_RATE_STEP_FPM: f64 = 4.0;
 /// what the shell allows for the age of the report, widened to hold zero because an aircraft may
 /// level off. Otherwise `[-own, own]` when the shell raised the bound of the track (`growth_fpm`
 /// not zero, OA-CA-064), and `[-default, default]` if it did not.
-pub fn unknown_rate_range(default_fpm: f64, growth_fpm: u16, report_q4: i16) -> (f64, f64) {
-    if report_q4 != crate::types::NO_REPORT_RATE {
+///
+/// When the shell also gave a range round the tracker's own rate (`tracker`, the centre and the
+/// half-width in steps of [`crate::TRACKER_RANGE_STEP_FPM`], a half-width of [`crate::NO_TRACKER_RANGE`]
+/// for none, OA-CA-087), widened to hold zero in the same way, it stands in for the flat default
+/// range and only when it is the narrower: a track with a reported rate or a raised bound keeps its
+/// own range, whatever the tracker's.
+pub fn unknown_rate_range(
+    default_fpm: f64,
+    growth_fpm: u16,
+    report_q4: i16,
+    tracker: (i16, u16),
+) -> (f64, f64) {
+    let own = if report_q4 != crate::types::NO_REPORT_RATE {
         let r = f64::from(report_q4) * REPORT_RATE_STEP_FPM;
         let m = oa_math::max_f64(RATE_INTERVAL_FLOOR_FPM, RATE_INTERVAL_FRACTION * r.abs())
             + f64::from(growth_fpm);
@@ -292,6 +303,23 @@ pub fn unknown_rate_range(default_fpm: f64, growth_fpm: u16, report_q4: i16) -> 
         (-b, b)
     } else {
         (-default_fpm, default_fpm)
+    };
+    // The tracker's range stands in only for the flat default range: the aircraft's own report, or
+    // a bound the shell raised for it, is evidence the tracker's rate does not replace, and a
+    // range that excluded part of it would hide what that evidence allows (OA-CA-087).
+    if tracker.1 == crate::types::NO_TRACKER_RANGE
+        || report_q4 != crate::types::NO_REPORT_RATE
+        || growth_fpm != 0
+    {
+        return own;
+    }
+    let r = f64::from(tracker.0) * crate::types::TRACKER_RANGE_STEP_FPM;
+    let m = f64::from(tracker.1) * crate::types::TRACKER_RANGE_STEP_FPM;
+    let held = (oa_math::min_f64(r - m, 0.0), oa_math::max_f64(r + m, 0.0));
+    if held.1 - held.0 < own.1 - own.0 {
+        held
+    } else {
+        own
     }
 }
 

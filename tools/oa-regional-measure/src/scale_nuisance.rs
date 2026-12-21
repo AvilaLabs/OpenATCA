@@ -268,7 +268,12 @@ pub(crate) fn trace_line(
                 f64::from(row.rate_fpm) + drift,
             )
         } else {
-            oa_ca::solve::unknown_rate_range(default, row.bound_fpm, row.report_rate_q4)
+            oa_ca::solve::unknown_rate_range(
+                default,
+                row.bound_fpm,
+                row.report_rate_q4,
+                (row.tracker_rate_q4, row.tracker_half_q4),
+            )
         };
         let text = format!(
             "alt {:.0} {} range {lo:.0}..{hi:.0} reported {} margin_growth {} alt_age_ds {} coast {} outcome [{}]",

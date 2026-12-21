@@ -134,12 +134,25 @@ pub struct CaTrack {
     /// steps of 4 feet per minute; [`NO_REPORT_RATE`] when it has none that fresh (OA-CA-065). Read
     /// only while the track's own rate is unknown.
     pub report_rate_q4: i16,
+    /// The tracker's own vertical rate while the shell does not call it known but its standard
+    /// deviation is within what it trusts for a range, in steps of 4 feet per minute
+    /// ([`TRACKER_RANGE_STEP_FPM`]); read only with [`CaTrack::tracker_half_q4`] not zero and the
+    /// track's own rate unknown (OA-CA-087).
+    pub tracker_rate_q4: i16,
+    /// The half-width of the range round [`CaTrack::tracker_rate_q4`], in the same steps:
+    /// [`NO_TRACKER_RANGE`] when the shell gives none.
+    pub tracker_half_q4: u16,
 }
 
 /// [`CaTrack::report_rate_q4`] of a track with no fresh reported rate.
 pub const NO_REPORT_RATE: i16 = i16::MIN;
-// Budget: one per live track per cycle, copied and sorted every cycle.
-const _: () = assert!(core::mem::size_of::<CaTrack>() == 48);
+/// [`CaTrack::tracker_half_q4`] of a track with no range round the tracker's rate.
+pub const NO_TRACKER_RANGE: u16 = 0;
+/// The step of [`CaTrack::tracker_rate_q4`] and [`CaTrack::tracker_half_q4`], feet per minute.
+pub const TRACKER_RANGE_STEP_FPM: f64 = 4.0;
+// Budget: one per live track per cycle, copied and sorted every cycle. 56 bytes since OA-CA-087
+// added the tracker's range (4 bytes and 4 of padding; it was 48).
+const _: () = assert!(core::mem::size_of::<CaTrack>() == 56);
 
 /// Where a volume is.
 // A7.2: cold struct (adaptation), size guard waived. The polygon is held inline so that the

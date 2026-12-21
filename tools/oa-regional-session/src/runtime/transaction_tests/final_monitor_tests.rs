@@ -1000,6 +1000,9 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (17 Dec 2026, OA-DSP-175) for the sound marks: the 300th frame draws a conflict alert that sounds, so the strip's data-block
 // row now carries `SND` and the alert's mark; its hash is now 8443a47d...1dee (was 94ad6545...2c57) and the output digest 1a2d5cc4...54c4
 // (was 854033eb...c012). Cut proof: with the marks not drawn both old values come back exactly (checked).
+// Re-recorded (21 Dec 2026, OA-CA-087) for the range round the tracker's rate: the output digest is now 65c74993...25ce (was
+// 1a2d5cc4...54c4); the 300th frame's hash is the same. Cut proof: with the range's bound at 5 ft/s (no range given) the
+// old digest comes back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1011,6 +1014,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "1a2d5cc4e9ff2576228e2154fe94313f80af8d387203805e110aeb8603de54c4"
+        "65c74993434c3a7431f1eb8b205c3be1e3a9c10b3578068662b559dee33225ce"
     );
 }

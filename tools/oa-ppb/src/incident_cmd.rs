@@ -36,6 +36,9 @@ pub struct Args {
     pub pre_min: i64,
     pub post_min: i64,
     pub window_min: i64,
+    /// Print the calibration of the tracker's vertical rate against the ADS-B altitudes, for the
+    /// run of the radar plots alone (row w4-21).
+    pub rate_calibration: bool,
     /// The input manifest of the terrain warning (`OA-MSAW-INPUTS`), kept local; the terrain
     /// warning is run when it is given.
     pub msaw: Option<std::path::PathBuf>,
@@ -56,6 +59,7 @@ impl Default for Args {
             pre_min: 12,
             post_min: 5,
             window_min: 5,
+            rate_calibration: false,
             msaw: None,
         }
     }
@@ -96,6 +100,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--aircraft" => a.aircraft = Some(who(&mut it, "--aircraft")?),
             "--with" => a.with = Some(who(&mut it, "--with")?),
             "--search" => a.search = true,
+            "--rate-calibration" => a.rate_calibration = true,
             "--alone" => a.alone = true,
             "--msaw" => {
                 a.msaw = Some(
@@ -390,6 +395,82 @@ fn nuisance_lines(a: &Analysis, p: &Params, out: &mut String) {
     );
 }
 
+/// What the episodes of other pairs near the event, started in the ten minutes before it, are
+/// made of: one count per class, each episode in every class it fits (a measuring aid for the
+/// severity work of w4-21, not an output of the engine).
+fn cause_lines(a: &Analysis, p: &Params, out: &mut String) {
+    let Some((lat, lon)) = p.event_pos else {
+        return;
+    };
+    let mine = |i: &usize| a.pair_alerts.contains(i) || a.subject_alerts.contains(i);
+    let lo = p.event_ns - 10 * 60 * NS;
+    let near: Vec<&AlertRec> = a
+        .alerts
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            !mine(i)
+                && r.start_ns >= lo
+                && r.start_ns < p.event_ns
+                && dist_m(
+                    (lat, lon),
+                    (f64::from(r.lat_e7) / 1e7, f64::from(r.lon_e7) / 1e7),
+                ) <= NEAR_NM * NM_M
+        })
+        .map(|(_, r)| r)
+        .collect();
+    let n = |f: &dyn Fn(&AlertRec) -> bool| near.iter().filter(|r| f(r)).count();
+    let v_min = p.v_ft as f32;
+    let classes: [(&str, usize); 13] = [
+        ("all", near.len()),
+        (
+            "vertical test used",
+            n(&|r| r.start_flags & (AF_RATE_UNKNOWN | AF_ALT_UNKNOWN) == 0),
+        ),
+        ("rate unknown", n(&|r| r.start_flags & AF_RATE_UNKNOWN != 0)),
+        (
+            "altitude unknown",
+            n(&|r| r.start_flags & AF_ALT_UNKNOWN != 0),
+        ),
+        ("coasting or uncertain", n(&|r| poor(r))),
+        (
+            "lasting under 10 s",
+            n(&|r| r.end_ns - r.start_ns < 10 * NS),
+        ),
+        (
+            "vertically apart by the minimum at the start",
+            n(&|r| r.start_v_ft >= v_min),
+        ),
+        (
+            "both under 1500 ft at the start",
+            n(&|r| r.start_alt_ft.iter().all(|x| *x < 1500.0)),
+        ),
+        (
+            "predicted loss within 30 s at the start",
+            n(&|r| r.ttl_first_s <= 30.0),
+        ),
+        (
+            "predicted loss within 60 s at the start",
+            n(&|r| r.ttl_first_s <= 60.0),
+        ),
+        (
+            "smallest predicted miss under 0.5 NM and 300 ft",
+            n(&|r| r.min_h_miss_m < 926.0 && r.min_v_miss_ft < 300.0),
+        ),
+        ("actually came within 1 NM", n(&|r| r.h_now_peak_m < 1852.0)),
+        (
+            "one at or below 100 ft at the start",
+            n(&|r| r.start_alt_ft.iter().any(|x| *x <= 100.0)),
+        ),
+    ];
+    let cells: Vec<String> = classes.iter().map(|(k, c)| format!("{k} {c}")).collect();
+    let _ = writeln!(
+        out,
+        "episodes of other pairs within {NEAR_NM} NM, started in the 10 min before the event, by class: {}",
+        cells.join("; ")
+    );
+}
+
 /// Episodes and distinct pairs of other pairs per minute near the event, over the ten minutes
 /// before it, with and without a coasting or uncertain track in the episode. An episode is
 /// counted in each minute it is open in and is near when its midpoint at the most urgent cycle
@@ -466,6 +547,7 @@ pub fn render(a: &Analysis, p: &Params, label: &str) -> String {
     }
     nuisance_lines(a, p, &mut out);
     near_lines(a, p, &mut out);
+    cause_lines(a, p, &mut out);
     msaw_lines(a, p, &mut out);
     out
 }
@@ -659,6 +741,11 @@ pub fn command(path: &str, args: &Args) -> Result<String, Box<dyn std::error::Er
         });
         let a = analyse_msaw(&res.out, &truth, &params, options)?;
         out.push_str(&render(&a, &params, label));
+        if args.rate_calibration && !with_ads {
+            out.push_str(&crate::rate_calibration::calibration_lines(
+                &res.out, &truth,
+            ));
+        }
     }
     Ok(out)
 }

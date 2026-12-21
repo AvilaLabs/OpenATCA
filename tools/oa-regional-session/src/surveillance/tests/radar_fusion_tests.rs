@@ -466,6 +466,8 @@ fn the_conflict_alert_gives_the_same_alerts_for_an_address_key_and_a_radar_key()
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: oa_ca::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
         };
         [track(a, -87.1, 200.0), track(b, -86.9, -200.0)]
     };
@@ -1602,6 +1604,8 @@ fn still(addr: u32, lat_deg: f64) -> oa_ca::CaTrack {
         alt_age_ds: 0,
         bound_fpm: 0,
         report_rate_q4: oa_ca::NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
     }
 }
 

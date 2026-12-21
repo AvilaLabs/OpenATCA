@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-087",
+  "function": "conflict_alert",
+  "hazard_id": "HZ-CA-001",
+  "rationale": "A track whose rate is unknown only by the 5 ft/s rule was held to the flat bound of 8,000 ft/min, which opens alerts for pairs thousands of feet apart; its own tracker rate plus or minus six deviations, widened to hold zero, keeps the alert for what the aircraft can do. A range too small would hide a loss, so the factor was measured: six deviations holds 99.12 % of the truth rates at 5 to 10 ft/s, 99.97 % at 10 to 15 and 100 % at 15 to 20 on the Potomac capture, and a rate deviation above 20 ft/s stays unknown; the aircraft's own reported-rate range or raised bound stands unchanged and the tracker's range stands only in place of the flat bound; the truth is itself noisy (ADS-B altitude), so under 1 % of rates outside the range is the residual risk, and the pair's first alert in the capture did not move."
+}

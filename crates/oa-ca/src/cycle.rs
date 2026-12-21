@@ -419,7 +419,14 @@ pub(crate) fn track_ranges(
     default_fpm: f64,
     tracks: (&CaTrack, &CaTrack),
 ) -> ((f64, f64), (f64, f64)) {
-    let own = |t: &CaTrack| unknown_rate_range(default_fpm, t.bound_fpm, t.report_rate_q4);
+    let own = |t: &CaTrack| {
+        unknown_rate_range(
+            default_fpm,
+            t.bound_fpm,
+            t.report_rate_q4,
+            (t.tracker_rate_q4, t.tracker_half_q4),
+        )
+    };
     (own(tracks.0), own(tracks.1))
 }
 
@@ -1479,6 +1486,8 @@ mod control_tests {
             alt_age_ds: 0,
             bound_fpm: 0,
             report_rate_q4: crate::types::NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: crate::types::NO_TRACKER_RANGE,
         }
     }
 
@@ -1617,7 +1626,7 @@ mod stage_timing_tests {
 #[cfg(test)]
 mod moved_tests {
     use super::{aged_known, known_moved_ft, track_drift};
-    use crate::types::{CaTrack, AIRBORNE, NO_REPORT_RATE};
+    use crate::types::{CaTrack, AIRBORNE, NO_REPORT_RATE, NO_TRACKER_RANGE};
 
     fn track(vrate_fpm: f32, bound_fpm: u16, alt_age_ds: u16) -> CaTrack {
         CaTrack {
@@ -1634,6 +1643,8 @@ mod moved_tests {
             alt_age_ds,
             bound_fpm,
             report_rate_q4: NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: NO_TRACKER_RANGE,
         }
     }
 
