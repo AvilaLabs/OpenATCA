@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-037",
+  "function": "node_log_blocks",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A node indexes its log by block of windows as frames are written, reads a block by byte range, holds a bounded number of blocks for a session and for a replay, and treats a cut or failing range as a damaged disk."
+}

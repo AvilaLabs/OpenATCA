@@ -33,10 +33,11 @@
 
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
-use crate::machine::store::{frames, Reader};
+use crate::machine::store::{frames, Reader, FRAME_OVERHEAD};
 use crate::machine::{
-    summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS, DEEP_TICKS,
-    TAG_ADOPT, TAG_BATCH, TAG_REVISE, TICK_MS,
+    frame_window, summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS,
+    DEEP_TICKS, REPLAY_BLOCKS, SESSION_BLOCKS, SESSION_READS, TAG_ADOPT, TAG_BATCH, TAG_REVISE,
+    TICK_MS,
 };
 use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
@@ -83,8 +84,11 @@ pub fn flood_lag_ms(keep: u64, replay: u64) -> u64 {
 /// has, and the same again for the claims of the members that the naming needs to come (the
 /// longest measured over seeds 0 to 12,799 is 30.9 s).
 pub const FLOOD_NAME_LAG_MS: u64 = 60_000;
-/// The span in which a node's replay is counted, in virtual ms.
-pub const REPLAY_SPAN_MS: u64 = 60_000;
+/// How long past the time it would have without a replay a healthy node may take to adopt a
+/// window while one of its replays goes on in the second lane, in virtual ms: three ticks (ask
+/// for the reports, receive them, adopt) and 1 s for the clocks' skew. The replay is no part of
+/// it: the first lane does not wait for it.
+pub const PROMPT_MS: u64 = 4_000;
 /// Windows of the feed the checks expect every healthy node to have adopted: those ready well
 /// before the feed's last cutoff, whatever the clocks' skew.
 pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000)) - 4;
@@ -93,7 +97,7 @@ pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000))
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per failure
 pub struct Failure {
-    /// The check, `'a'` to `'n'`.
+    /// The check, `'a'` to `'p'`.
     pub check: char,
     pub text: String,
 }
@@ -147,7 +151,14 @@ pub struct Stats {
     pub log_bytes: usize,
     /// The most bytes a healthy node held of what one member made it keep.
     pub held_bytes: usize,
-    /// The most windows a node replayed in one minute beyond its largest revision there.
+    /// The longest a healthy node took to adopt a window past the time it held every summary, while
+    /// a replay of its went on in the second lane, in virtual ms.
+    pub replay_adopt_lag_ms: u64,
+    /// The most bytes of its log a healthy node held at once (for a session and for a replay,
+    /// and the records of a replay until the exchange), and the most bytes of its log one read.
+    pub log_held_bytes: usize,
+    pub log_read_bytes: u64,
+    /// The most windows a node adopted again in one tick.
     pub replayed: u64,
     /// The most times a healthy node read its log in a run.
     pub log_reads: u64,
@@ -402,6 +413,22 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         record,
         &mut out,
     );
+    check_o(
+        scenario.first_window(),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_p(
+        scenario.first_window(),
+        plan.keep_windows(scenario.keep_windows()),
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
     (out, stats)
 }
 
@@ -445,6 +472,15 @@ fn check_a(f: &Facts, record: &Record, out: &mut Vec<Failure>) {
                 'a',
                 format!("n{node} said n{member} ran out of its byte budget at {time} ms; the plan made it send nothing beyond what an honest member sends"),
             ),
+            Notice::Record { peer, window }
+                if f.healthy.contains(node) && f.healthy.contains(peer) =>
+            {
+                fail(
+                    out,
+                    'a',
+                    format!("healthy n{node} said at {time} ms that the record of healthy n{peer} is not what its summaries make (window {window})"),
+                );
+            }
             Notice::Stuck(why) if f.healthy.contains(node) => fail(
                 out,
                 'a',
@@ -559,10 +595,18 @@ fn check_b_namings(slack: u64, plan: &Plan, f: &Facts, record: &Record, out: &mu
                 }
             }
             // A node that stops just after it names has its own claim in memory only, which
-            // never reaches the record: it counts for the claim the others hold.
+            // never reaches the record: it counts for the claim the others hold. So does one that
+            // revises the window just after it names (a summary came late), whose claim is
+            // replaced before its mark is on disk and is never sent (seed 26006951: named at the
+            // adoption with three of four holding the claim, revised 17 ms later).
             let lost = plan.faults.iter().any(|fault| {
                 matches!(*fault, Fault::Crash { node: n, at, .. }
                     if n == *node && at >= *time && at <= by)
+            }) || record.notices.iter().any(|(t, n, notice)| {
+                n == node
+                    && *t >= *time
+                    && *t <= by
+                    && matches!(notice, Notice::Revised { from, to, .. } if from <= window && window <= to)
             });
             by_state
                 .values()
@@ -578,6 +622,38 @@ fn check_b_namings(slack: u64, plan: &Plan, f: &Facts, record: &Record, out: &mu
     }
 }
 
+/// The comparison windows where two claims of the same inputs each have two nodes behind them
+/// and neither has more than half, in what the nodes finally published: a split, to be said.
+fn even_splits(f: &Facts, record: &Record, windows: &[u64]) -> Vec<u64> {
+    let list = list_least(f);
+    let all: Vec<usize> = (0..f.members).collect();
+    windows
+        .iter()
+        .copied()
+        .filter(|w| {
+            // A member a healthy node proved void for the window is no part of its count (the
+            // naming rule), so its claim is no holder of a split here either (seed 18506037: the
+            // claim of a member that gave two summaries made two against two, where the nodes
+            // counted one against two and said they disagree).
+            let counted: Vec<usize> = all
+                .iter()
+                .copied()
+                .filter(|m| {
+                    !record.notices.iter().any(|(_, n, notice)| {
+                        f.healthy.contains(n)
+                            && matches!(notice, Notice::Voided { member, window } if member == m && window == w)
+                    })
+                })
+                .collect();
+            let pubs = final_pubs(record, LaneKind::Compare, *w, &counted);
+            same_inputs_groups(&pubs).iter().any(|g| {
+                let bodies: Vec<CheckpointBody> = g.iter().map(|(_, b)| b.clone()).collect();
+                majority_checkpoint(&bodies, list) == Majority::Split
+            })
+        })
+        .collect()
+}
+
 /// The splits and the namings (b) demands: what is said or named of the claims that differ.
 fn check_b_differences(
     first_window: u64,
@@ -587,10 +663,6 @@ fn check_b_differences(
     out: &mut Vec<Failure>,
     stats: &mut Stats,
 ) {
-    let list = list_least(f);
-    // Windows where two claims of the same inputs each have two nodes behind them and neither
-    // has more than half, in what the nodes finally published: a split, to be said.
-    let all: Vec<usize> = (0..f.members).collect();
     let mut windows: Vec<u64> = record
         .published
         .keys()
@@ -599,17 +671,7 @@ fn check_b_differences(
         .collect();
     windows.sort_unstable();
     windows.dedup();
-    let splits: Vec<u64> = windows
-        .iter()
-        .copied()
-        .filter(|w| {
-            let pubs = final_pubs(record, LaneKind::Compare, *w, &all);
-            same_inputs_groups(&pubs).iter().any(|g| {
-                let bodies: Vec<CheckpointBody> = g.iter().map(|(_, b)| b.clone()).collect();
-                majority_checkpoint(&bodies, list) == Majority::Split
-            })
-        })
-        .collect();
+    let splits = even_splits(f, record, &windows);
     if !splits.is_empty() && f.equivocators.is_empty() {
         let reported = record.notices.iter().any(|(_, node, n)| {
             matches!(
@@ -948,12 +1010,9 @@ fn read_brought(record: &Record, node: usize, t: u64) -> bool {
             Notice::Deep { from, .. } if *n == node && *at == t => Some(*from),
             _ => None,
         });
-    first.is_some_and(|first| {
+    first.is_some_and(|_| {
         record.notices.iter().any(|(at, n, notice)| {
-            *n == node
-                && (t..=until).contains(at)
-                && matches!(notice, Notice::Revised { to, replayed, .. }
-                    if *replayed > to.saturating_sub(first))
+            *n == node && (t..=until).contains(at) && matches!(notice, Notice::Gone { .. })
         })
     })
 }
@@ -1338,6 +1397,11 @@ fn check_m(
 ) {
     let lag = flood_lag_ms(keep, replay);
     let disturbed = |from: u64, to: u64| disturbed(plan, from, to);
+    let logs: Vec<(usize, Adopted)> = f
+        .healthy
+        .iter()
+        .filter_map(|n| record.disks.get(*n).map(|(log, _)| (*n, adopted_in(log))))
+        .collect();
     for fault in &plan.faults {
         let Fault::Flood {
             node: liar,
@@ -1365,16 +1429,22 @@ fn check_m(
             // A value for a window older than the snapshots held has a node go back to the start
             // of the lane (a deep revision), and the next revision waits out the replay of all
             // those windows, not only of the `keep` the bound counts. The wait of the largest
-            // revision a healthy node made in the bound is what is added to it.
+            // revision a healthy node began in the bound is what is added to it. A revision is
+            // said when it ends, as many ticks after it began as its windows take at the rate of
+            // the replay.
             let waits = |until: u64| {
                 record
                     .notices
                     .iter()
-                    .filter(|(t, n, _)| *t >= base && *t <= until && healthy.contains(n))
-                    .filter_map(|(_, _, notice)| match notice {
-                        Notice::Revised { replayed, .. } => Some(replayed.div_ceil(replay.max(1))),
+                    .filter(|(t, n, _)| *t >= base && healthy.contains(n))
+                    .filter_map(|(t, _, notice)| match notice {
+                        Notice::Revised { replayed, .. } => {
+                            Some((*t, replayed.div_ceil(replay.max(1))))
+                        }
                         _ => None,
                     })
+                    .filter(|(t, ticks)| t.saturating_sub(ticks * TICK_MS) <= until)
+                    .map(|(_, ticks)| ticks)
                     .max()
                     .unwrap_or(0)
             };
@@ -1423,8 +1493,11 @@ fn check_m(
                 }
             }
             if let Some((first_node, reference)) = pubs.first() {
+                let in_logs = apart && records_equal_by(record, &logs, first, w, by);
                 for (n, p) in &pubs {
-                    if p.cover != reference.cover || !same_claim(&p.body, &reference.body) {
+                    if (p.cover != reference.cover || !same_claim(&p.body, &reference.body))
+                        && !in_logs
+                    {
                         fail(out, 'm', format!("healthy n{n} and n{first_node} did not hold the same member set and checkpoint of window {w} by {by} ms, {lag} ms after it was ready and the last value of the liar for it had come, while n{liar} floods in {from}..{to} ms"));
                     }
                 }
@@ -1524,30 +1597,251 @@ fn revisions_of(record: &Record, node: usize) -> Vec<(u64, u64, usize)> {
         .collect()
 }
 
-/// (k): in any minute, the windows a node replayed, less the largest of its revisions in it, are
-/// at most what the replay budget of the engine gives a minute (and a tenth more for the clocks'
-/// drift). A revision that began the minute is paid for by the wait after it, which may end in
-/// the next.
+/// The windows each node adopted again in each tick of its own, as (node, restarts of the node
+/// before, tick, windows): the slices of a revision in a second lane, and revisions of few windows
+/// done at once.
+fn replays_of(record: &Record, node: usize) -> BTreeMap<(usize, u64), u64> {
+    let mut ticks: BTreeMap<(usize, u64), u64> = BTreeMap::new();
+    for (time, n, notice) in &record.notices {
+        if let Notice::Replay { tick, windows } = notice {
+            if *n == node {
+                let lives = record
+                    .restarts
+                    .iter()
+                    .filter(|(r, at)| *r == node && at <= time)
+                    .count();
+                *ticks.entry((lives, *tick)).or_insert(0) += windows;
+            }
+        }
+    }
+    ticks
+}
+
+/// (k): in no tick does a node adopt again more windows than the replay budget of the engine
+/// gives a tick. A revision of more windows goes on over the ticks, in a second lane.
 fn check_k<E: Engine>(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
-    let bound = REPLAY_SPAN_MS / 1_000 * E::REPLAY_WINDOWS_PER_TICK * 11 / 10;
+    let bound = E::REPLAY_WINDOWS_PER_TICK;
     for node in 0..f.members {
-        let revs = revisions_of(record, node);
-        for (i, (start, _, life)) in revs.iter().enumerate() {
-            let group: Vec<&(u64, u64, usize)> = revs
-                .iter()
-                .skip(i)
-                .take_while(|(t, _, l)| l == life && *t < start + REPLAY_SPAN_MS)
-                .collect();
-            let total: u64 = group.iter().map(|(_, k, _)| *k).sum();
-            let largest = group.iter().map(|(_, k, _)| *k).max().unwrap_or(0);
-            stats.replayed = stats.replayed.max(total - largest);
-            if total - largest > bound {
+        for ((life, tick), windows) in replays_of(record, node) {
+            stats.replayed = stats.replayed.max(windows);
+            if windows > bound {
                 fail(
                     out,
                     'k',
-                    format!("n{node} replayed {total} windows in {} revisions within {} ms of {start} ms; the replay budget allows {bound} beside the largest of them ({largest})", group.len(), REPLAY_SPAN_MS),
+                    format!("n{node} adopted {windows} windows again in tick {tick} of its life {life}; the replay budget allows {bound} a tick"),
                 );
             }
+        }
+    }
+}
+
+/// The spans in which a node had a replay going on in its second lane, as (from, to): from the
+/// first slice to the exchange (the revision it ends in), or to the restart that dropped it. A
+/// revision of no more windows than the replay rate is made at once in the first lane, in one
+/// tick, and says its replay and its revision at the same time: that is no span (seed 18500157
+/// with the regional engine counted each such revision as a replay going on, and a window late
+/// for a flood as late for it).
+fn replay_spans(record: &Record, node: usize) -> Vec<(u64, u64)> {
+    let mut spans = Vec::new();
+    let mut open: Option<u64> = None;
+    let mut restarts = record
+        .restarts
+        .iter()
+        .filter(|(n, _)| *n == node)
+        .map(|(_, at)| *at)
+        .peekable();
+    for (time, n, notice) in &record.notices {
+        if *n != node {
+            continue;
+        }
+        while let Some(at) = restarts.next_if(|at| *at <= *time) {
+            if let Some(from) = open.take() {
+                spans.push((from, at));
+            }
+        }
+        match notice {
+            Notice::Replay { .. } => {
+                open.get_or_insert(*time);
+            }
+            Notice::Revised { .. } => {
+                if let Some(from) = open.take().filter(|from| from < time) {
+                    spans.push((from, *time));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = open {
+        spans.push((from, u64::MAX));
+    }
+    spans
+}
+
+/// The time `node` should adopt `window` by when it is not held up: when it holds a summary of
+/// every other member (the first of each to reach it, as the world recorded), or, when a member
+/// has none for it, `ABSENT_NS` after the window is ready; and not before it is ready. A member
+/// whose summary is in and whose reports are not is waited for as long as one whose summary is
+/// not (`Machine::adopt`): a member the plan has list reports it does not serve, from before the
+/// window is ready, is waited for until `ABSENT_NS` or a proof that it is void for the window.
+fn expected_adoption_ms(
+    plan: &Plan,
+    record: &Record,
+    members: usize,
+    node: usize,
+    window: u64,
+    ready: u64,
+) -> u64 {
+    let absent = ready + ABSENT_NS / 1_000_000;
+    let partial = plan.faults.iter().any(|fault| {
+        matches!(fault, Fault::PartialReports { node: m, from, to }
+            if *m != node && *from <= ready && *to >= ready.saturating_sub(5_000))
+    });
+    if partial {
+        return absent;
+    }
+    let mut latest = ready;
+    for m in (0..members).filter(|m| *m != node) {
+        let low = (m, window, [0u8; 32], 0u32, 0usize);
+        let high = (m, window, [0xffu8; 32], u32::MAX, usize::MAX);
+        let first = record
+            .arrivals
+            .range(low..=high)
+            .filter(|((_, _, _, _, receiver), _)| *receiver == node)
+            .map(|(_, time)| *time)
+            .min();
+        match first {
+            Some(time) => latest = latest.max(time),
+            None => return absent,
+        }
+    }
+    latest.min(absent)
+}
+
+/// (o): while a replay goes on in the second lane, a healthy node adopts each window within
+/// `PROMPT_MS` of when it would have without one (`expected_adoption_ms`). A window in a
+/// disturbance is left out, as in (m), and so is one at a node that is down or has a slow disk or
+/// feed.
+fn check_o(
+    first: u64,
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    for h in &f.healthy {
+        let spans = replay_spans(record, *h);
+        if spans.is_empty() {
+            continue;
+        }
+        for w in first..first + REQUIRED_WINDOWS {
+            let ready = nominal_ready_ms(first, w);
+            let expected = expected_adoption_ms(plan, record, f.members, *h, w, ready);
+            let by = expected + PROMPT_MS;
+            if !spans.iter().any(|(from, to)| *from < by && *to > ready)
+                || disturbed(plan, ready.saturating_sub(5_000), by)
+            {
+                continue;
+            }
+            match record.adopts.get(&(*h, w)) {
+                None => fail(out, 'o', format!("n{h} did not adopt window {w} (ready by {ready} ms) while a replay of its went on")),
+                Some(t) => {
+                    stats.replay_adopt_lag_ms = stats.replay_adopt_lag_ms.max(t.saturating_sub(expected));
+                    if *t > by {
+                        fail(out, 'o', format!("n{h} adopted window {w} at {t} ms, {} ms after the {expected} ms it had every summary or had waited for them, while a replay of its went on; the bound is {PROMPT_MS} ms", t - expected));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The block of windows a window is in, as the machine counts them: `keep` windows from the first.
+fn block_of(first: u64, keep: u64, window: u64) -> u64 {
+    window.saturating_sub(first) / keep.max(1)
+}
+
+/// The bytes of each block of a log, and the largest frame of it, as its frames say.
+fn log_blocks(first: u64, keep: u64, log: &[u8]) -> (BTreeMap<u64, u64>, u64) {
+    let (payloads, _, _) = frames(log);
+    let mut blocks: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut largest = 0;
+    for payload in payloads {
+        let size = (payload.len() + FRAME_OVERHEAD) as u64;
+        largest = largest.max(size);
+        if let Some((window, false)) = frame_window(payload) {
+            if window >= first {
+                *blocks.entry(block_of(first, keep, window)).or_insert(0) += size;
+            }
+        }
+    }
+    (blocks, largest)
+}
+
+/// (p): what a healthy node holds of its log at once, and how much of it a run reads, stay under
+/// what its blocks allow. With `B` the most bytes any block of its log takes (a block is `keep`
+/// windows) and `F` the largest frame of it, a node holds at most `SESSION_BLOCKS * B` for a
+/// session and `REPLAY_BLOCKS * B` for a replay, and the records of a revision it has not yet
+/// exchanged (one for a window at most, which the world checks as they are held) take at most
+/// `F` for each window the replay had adopted again, where `F` is the larger of the largest
+/// frame of the log and the largest record held (a replay that never ended wrote none). It reads
+/// at most `SESSION_READS * B` for each session it held (one more may have been cut short)
+/// and, for each replay, `B` for each `keep` windows of it and two more. The log a node reads to
+/// start is not counted: it is all in memory until the first pruning.
+fn check_p(
+    first: u64,
+    keep: u64,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    for h in &f.healthy {
+        let Some((log, _)) = record.disks.get(*h) else {
+            continue;
+        };
+        let (blocks, largest) = log_blocks(first, keep, log);
+        let block = blocks.values().copied().max().unwrap_or(0);
+        let (session, replay, pending) = record.log_held.get(*h).copied().unwrap_or((0, 0, 0));
+        let read = record.log_read.get(*h).copied().unwrap_or(0);
+        stats.log_held_bytes = stats.log_held_bytes.max(session + replay + pending);
+        stats.log_read_bytes = stats.log_read_bytes.max(read);
+        let (mut sessions, mut windows, mut replays, mut most) = (0u64, 0u64, 0u64, 0u64);
+        for (_, n, notice) in &record.notices {
+            if n != h {
+                continue;
+            }
+            match notice {
+                Notice::Deep { .. } => sessions += 1,
+                Notice::Replay { windows: w, .. } => windows += w,
+                Notice::Revised { replayed, .. } => most = most.max(*replayed),
+                _ => {}
+            }
+        }
+        replays += replay_spans(record, *h).len() as u64;
+        let session_bound = SESSION_BLOCKS * block;
+        let replay_bound = REPLAY_BLOCKS * block;
+        let (done, held_largest, over) =
+            record.log_pending.get(*h).copied().unwrap_or((0, 0, false));
+        let largest = largest.max(held_largest as u64);
+        let most = most.max(done as u64);
+        let pending_bound = most * largest;
+        let read_bound =
+            ((sessions + 1) * SESSION_READS + windows.div_ceil(keep.max(1)) + 2 * replays) * block;
+        if session as u64 > session_bound {
+            fail(out, 'p', format!("n{h} held {session} bytes of its log for a session; {SESSION_BLOCKS} blocks of at most {block} bytes allow {session_bound}"));
+        }
+        if replay as u64 > replay_bound {
+            fail(out, 'p', format!("n{h} held {replay} bytes of its log for a replay; {REPLAY_BLOCKS} blocks of at most {block} bytes allow {replay_bound}"));
+        }
+        if pending as u64 > pending_bound {
+            fail(out, 'p', format!("n{h} held {pending} bytes of the records of a revision; {most} windows of at most {largest} bytes allow {pending_bound}"));
+        }
+        if over {
+            fail(out, 'p', format!("n{h} held more records of a revision than the windows its replay had adopted again"));
+        }
+        if read > read_bound {
+            fail(out, 'p', format!("n{h} read {read} bytes of its log in {sessions} sessions and {replays} replays of {windows} windows; blocks of at most {block} bytes allow {read_bound}"));
         }
     }
 }
@@ -1661,6 +1955,39 @@ fn check_i(
 
 /// The cell and a hash of the reports of each window a node adopted, the last time it did.
 type Adopted = BTreeMap<u64, (Cell, u64)>;
+
+/// Whether the healthy nodes of `logs` held the same records through window `w` at `by`, as their
+/// logs say: the same members and reports in every window from the first to `w`, at the end of
+/// the run, and no revision of any of them after `by`. A window revised after it left a node's
+/// memory is not published again (no peer would take a claim of it), so this is how check (m)
+/// sees that the nodes came to one set of it; the record of a node carries every window before
+/// it, so the windows before `w` are asked too.
+fn records_equal_by(
+    record: &Record,
+    logs: &[(usize, Adopted)],
+    first: u64,
+    w: u64,
+    by: u64,
+) -> bool {
+    let Some((_, reference)) = logs.first() else {
+        return false;
+    };
+    let same = logs.iter().all(|(_, log)| {
+        (first..=w).all(|window| {
+            let (a, b) = (log.get(&window), reference.get(&window));
+            a.is_some() && a == b
+        })
+    });
+    let settled = record.notices.iter().all(|(t, n, notice)| {
+        !logs.iter().any(|(h, _)| h == n)
+            || !matches!(notice, Notice::Revised { from, .. } if *from <= w)
+            || *t <= by
+    });
+    let adopted = logs
+        .iter()
+        .all(|(h, _)| record.adopts_last.get(&(*h, w)).is_some_and(|t| *t <= by));
+    same && settled && adopted
+}
 
 /// What a node's log says it adopted in each window, as the last frame of the window says it
 /// (a revision is written after the adoption it replaces): the members the window holds and a

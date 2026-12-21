@@ -16,7 +16,7 @@ use oa_node_check::machine::{
 };
 use oa_node_check::sim::check::{
     flood_lag_ms, last_new_value, nominal_ready_ms, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
-    REPLAY_SPAN_MS, REQUIRED_WINDOWS,
+    REQUIRED_WINDOWS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -62,11 +62,15 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // below were made by the debug build and checked against the release build (the CI job
     // `node_sim` runs this test in release); a change to the protocol changes them, and the
     // new values are then written here on purpose (the member sets, revisions and reads of the
-    // log are part of what the hash folds in).
+    // log are part of what the hash folds in). Seed 2 was re-pinned when a revision of more
+    // windows than the lane adopts in a tick moved to a second lane: its revisions are notices
+    // of each slice and come at other times; seeds 0 and 1 have none of that size and are as they were.
+    // It was re-pinned again when the log came to be read by blocks of windows, by ranges: its reads
+    // are of the ranges of a few blocks and not of the whole log.
     let pinned: [(u64, u64); 3] = [
         (0, 0xe06f_d15a_b2db_4698),
         (1, 0xc660_237d_0adc_28c1),
-        (2, 0xf44a_30bc_d1e7_c375),
+        (2, 0xb494_40bc_a353_d92d),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -141,7 +145,7 @@ fn the_landing_gate_seeds_pass_every_check() {
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from
 /// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
-const FOUND: [(&str, u64, char, u64); 19] = [
+const FOUND: [(&str, u64, char, u64); 21] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
     ("skip-fetched-hash-check", 17, 'g', 40),
@@ -156,11 +160,13 @@ const FOUND: [(&str, u64, char, u64); 19] = [
     ("trust-relay", 33, 'a', 40),
     ("ask-listers-only", 115, 'i', 400),
     ("unheard-left-out", 1, 'a', 20),
-    ("no-replay-budget", 80, 'k', 400),
+    ("no-replay-budget", 16, 'k', 400),
     ("no-old-search", 87, 'n', 400),
     ("name-on-half", 1, 'a', 20),
     ("trust-after-eleven", 2, 'f', 20),
     ("matches-not-in-a-row", 64, 'f', 400),
+    ("first-lane-waits", 80, 'o', 400),
+    ("whole-log-read", 2, 'p', 20),
 ];
 
 // REQ: OA-NOD-021
@@ -176,8 +182,8 @@ fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_
     // even split names a node nobody may name (b); peer data in the live lane changes the live
     // checkpoint (c); not relaying leaves an equivocator unexposed (e); never naming leaves a
     // corrupted node unnamed (b); leaving the members not heard out of the list a majority is
-    // counted of, or deciding a claim on half of it, names an honest node (a); trusting a restarted node at its eleventh match, or counting its twelve without the row, is (f); letting a revision follow another at once makes a node replay
-    // more windows in a minute than its budget gives (k); not searching for a difference older than
+    // counted of, or deciding a claim on half of it, names an honest node (a); trusting a restarted node at its eleventh match, or counting its twelve without the row, is (f); a replay that adopts all its windows in one tick makes a node adopt
+    // more windows in a tick than its budget gives (k), and a revision whose first lane waits for the replay in the second makes a node adopt a window seconds after it would have (o), and a read of the whole log, a block after another, makes a node hold more of its log than the blocks a session may hold (p); not searching for a difference older than
     // memory leaves two nodes that held two summaries of a window on the two sides of a cut-off
     // with equal covers and records that differ for good (n)). The seed below is the first one the check names, and every
     // seed from 0 up to it (up to the stated limit) is run without the bug and passes.
@@ -905,10 +911,10 @@ fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_n
     // then releases one a second to each peer, the oldest the peer still accepts first. The
     // peers keep 40 windows: about 20 windows are waiting, each makes a peer void member 3 for
     // one window and go back to it, 20 down to 1 windows of replay. Unbudgeted that is about
-    // 230 windows replayed in 20 s at each healthy node; the toy replays 2 windows a tick, so
-    // a minute allows 120 (and a tenth for clocks) beside the largest revision, and the peers
+    // 230 windows replayed in 20 s at each healthy node; the toy replays 2 windows a tick, in a
+    // second lane for a revision of more than that, and no tick has more (check (k)); the peers
     // that replay at the budget end with the same sets (checks (g) to (i)). With the planted bug
-    // that lets a revision follow another at once, check (k) fails.
+    // that has a replay adopt all its windows in one tick, check (k) fails.
     let plan = lying_plan(
         5,
         vec![Fault::DripSummaries {
@@ -919,16 +925,15 @@ fn summaries_dripped_one_a_second_replay_no_more_than_the_budget_gives_and_all_n
     );
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let allowed = REPLAY_SPAN_MS / 1_000 * <ToyEngine as Engine>::REPLAY_WINDOWS_PER_TICK;
-    assert!(outcome.stats.replayed >= 20, "{}", outcome.stats.replayed);
-    assert!(outcome.stats.replayed <= allowed * 11 / 10);
+    let rate = <ToyEngine as Engine>::REPLAY_WINDOWS_PER_TICK;
+    assert_eq!(outcome.stats.replayed, rate, "most windows in one tick");
     let broken = run_plan(&plan, Bugs::none().with(Bug::NoReplayBudget)).unwrap();
     assert!(
         broken.failures.iter().any(|f| f.check == 'k'),
         "{:?}",
         broken.failures
     );
-    assert!(broken.stats.replayed > allowed * 11 / 10);
+    assert!(broken.stats.replayed > rate);
 }
 
 // REQ: OA-NOD-028
@@ -1646,6 +1651,83 @@ fn failed_letters(outcome: &oa_node_check::sim::run::Outcome) -> Vec<char> {
     letters
 }
 
+/// What node `node` ended with, window by window: the last checkpoint it published for each of
+/// the last windows of the feed and the cover of it.
+fn ended_with(outcome: &oa_node_check::sim::run::Outcome, node: usize) -> Vec<(u64, String)> {
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    (first + REQUIRED_WINDOWS - 12..first + REQUIRED_WINDOWS)
+        .map(|w| {
+            let last = outcome
+                .record
+                .published
+                .get(&(node, LaneKind::Compare, w))
+                .and_then(|v| v.iter().max_by_key(|p| (p.cover.weight(), p.time)));
+            (w, format!("{:?}", last.map(|p| (&p.body, &p.cover))))
+        })
+        .collect()
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_node_that_crashes_at_any_tick_of_a_replay_ends_with_the_checkpoints_of_one_that_did_not() {
+    // Derivation: node 1 is cut off from nodes 0 and 2 for 60 s with a memory of 6 windows, so
+    // when the cut-off heals it goes back to windows older than its memory and replays them in a
+    // second lane, 2 windows a tick, which takes some seconds. The replay writes nothing to the
+    // log until the lanes are exchanged, so a node that stops at any second of it restarts with
+    // the log it had before the replay began, replays that, and does the revision over again: the
+    // run is the same plan with a crash of node 1 at each second from the first slice of the
+    // replay to the exchange (and one before and after), and each ends with the checkpoints,
+    // and covers, that node 1 had in the run without a crash for the last windows of the feed,
+    // and passes every check. (That nothing is written, published or changed before the exchange
+    // is held by `a_replay_changes_nothing_the_node_holds_or_says_until_the_lanes_are_exchanged`
+    // in `tests/machine.rs`.)
+    let plan = cut_off_plan(None, 20_000, 80_000, 250_000);
+    let base = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(base.failures.is_empty(), "{:?}", base.failures);
+    let spans = {
+        let mut spans = Vec::new();
+        let mut open: Option<u64> = None;
+        for (t, n, notice) in &base.record.notices {
+            if *n != 1 {
+                continue;
+            }
+            match notice {
+                Notice::Replay { .. } => {
+                    open.get_or_insert(*t);
+                }
+                Notice::Revised { .. } => {
+                    if let Some(from) = open.take() {
+                        spans.push((from, *t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        spans
+    };
+    let (from, to) = spans
+        .iter()
+        .copied()
+        .max_by_key(|(a, b)| b - a)
+        .expect("node 1 replays after the heal");
+    assert!(to - from >= 5_000, "a replay of {} ms", to - from);
+    let want = ended_with(&base, 1);
+    let mut crashes = 0;
+    for at in (from.saturating_sub(1_000)..=to + 1_000).step_by(1_000) {
+        let mut with_crash = plan.clone();
+        with_crash.faults.push(crash(1, at, 2_000, 1_000, false));
+        let outcome = run_plan(&with_crash, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "crash at {at} ms: {:?}",
+            outcome.failures
+        );
+        assert_eq!(ended_with(&outcome, 1), want, "crash at {at} ms");
+        crashes += 1;
+    }
+    assert!(crashes >= 7, "{crashes} crashes");
+}
+
 // REQ: OA-NOD-032
 #[test]
 fn two_summaries_held_on_the_two_sides_of_a_cut_off_longer_than_the_memory_are_found_after_it_heals(
@@ -1702,10 +1784,11 @@ fn a_hoard_of_two_summaries_for_three_hundred_windows_is_found_and_costs_one_rev
     // Derivation: member 3 gives no summary of any window for 1,500 s (300 windows of 5 s, the
     // nodes keep 64) and then gives each peer a valid first summary of each, node 1 (odd) one
     // report more than nodes 0 and 2 in half the windows, and node 0 computes wrong from
-    // 1,515 s. A node refuses a summary of a window older than its memory except in the
-    // session in which it reads its log (the one member 3's own question opens), so the 236
-    // windows older than 64 are told to no one, and the windows within memory (the newest 64
-    // of the 300 that have come by then) are given and taken on arrival, by the bucket of 69.
+    // 1,515 s. A node refuses a summary of a window older than its memory except in a block of
+    // its log that a session holds (the one member 3's own question opens: the block of 64
+    // windows that holds the newest of the old ones, 192 to 255), so the windows older than 192
+    // are told to no one, and the windows within memory (the newest 64 of the 300 that have come
+    // by then) and those of the block are given and taken on arrival, by the bucket of 69.
     // The nodes hold the same member set of every window within `flood_lag_ms` of the burst
     // (one revision of 64 windows) and name node 0 within that; no
     // bucket runs out. The void windows are the same at the three nodes, and there is one
@@ -1742,7 +1825,7 @@ fn a_hoard_of_two_summaries_for_three_hundred_windows_is_found_and_costs_one_rev
         .collect();
     assert!(seen.iter().all(|v| *v == seen[0]), "{seen:?}");
     assert!(
-        seen[0].len() >= 20 && seen[0].iter().all(|w| *w >= 236),
+        seen[0].len() >= 20 && seen[0].iter().all(|w| *w >= 192),
         "{seen:?}"
     );
     let bound = flood_lag_ms(64, 2);
@@ -2001,7 +2084,9 @@ fn a_node_that_must_fetch_reports_it_lost_for_a_window_long_adopted_does_so() {
     let outcome = run_plan(&plan_5969(), Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     let at = named_at(&outcome, 4, 1);
-    assert!(at.is_some_and(|t| t < 100_000), "{at:?}");
+    // 101 s: the revision of the windows goes on in a second lane, a few windows a tick, and ends
+    // some seconds after the one that went back at once; the old fault named n1 at 204 s.
+    assert!(at.is_some_and(|t| t < 120_000), "{at:?}");
 }
 
 // REQ: OA-NOD-020
@@ -2107,8 +2192,17 @@ fn a_wrong_claim_that_is_held_by_one_of_three_is_not_named_before_the_others_are
     // the claims that reached it while the window was in its memory, so it demands no naming here.
     let outcome = run_plan(&plan_11296(), Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    // Window 11 itself is named by nobody: the nodes that hold it hold one right claim of three.
+    // (The windows after it, once the nodes hold one set, are named by every node: n2 is the
+    // one that computes wrong, so nobody honest is named.)
+    let window = 358_938_011;
+    for (_, node, notice) in &outcome.record.notices {
+        if let Notice::Compute { window: w, .. } = notice {
+            assert!(*w != window, "n{node} named in window 11");
+        }
+    }
     for node in 0..3 {
-        assert_eq!(named_by(&outcome, node), Vec::<usize>::new(), "n{node}");
+        assert!(named_by(&outcome, node).iter().all(|m| *m == 2), "n{node}");
     }
     assert!(said_by(&outcome, 1) && said_by(&outcome, 2));
 }
@@ -2253,29 +2347,43 @@ fn a_restarted_node_trusted_at_its_twelfth_match_is_not_failed_for_the_windows_i
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
 }
 
-// REQ: OA-NOD-032
+// REQ: OA-NOD-032, OA-NOD-038
 #[test]
-fn a_node_that_replays_the_whole_lane_has_the_next_revision_wait_for_all_of_it_and_check_m_allows_it(
+fn a_value_for_a_window_older_than_memory_has_the_nodes_go_back_to_a_snapshot_near_it_and_check_m_allows_it(
 ) {
     // Derivation: four members; n0 floods summaries from 11.6 s to the end; a partition of n1
     // and n3 from n0 and n2 (85.4 s to 120 s); slow disk at n0. After the heal n0's summaries
-    // for windows older than the 6 the nodes keep come late, and each healthy node goes back to
-    // the start of the lane (a deep revision of 26 windows, which is 13 ticks of waiting at 2 a
-    // tick) at 138.0 s (n2, n3) and 139.0 s (n1: a second after, since the value reached it a
-    // tick later), and the revision of the last window waits those 13 s: 151.1 s and 152.0 s.
-    // The bound of check (m) counted the wait of the 6 windows the nodes keep (3 s) and was 8 ms
-    // short for n1; it counts the wait of the largest revision a healthy node made in the bound.
+    // for windows older than the 6 the nodes keep come late. Before the snapshots behind memory
+    // (OA-NOD-038) each healthy node went back to the start of the lane and replayed 26 windows
+    // (13 ticks), and the next revision waited for it, which the bound of check (m) counts (the
+    // wait of the largest revision a healthy node began in the bound). Now each goes back to the
+    // snapshot kept for its age at or before window 15, the first that changed, and replays
+    // from there: 7 windows at n1 and n3 and 16 at n2, none from the start, and every check
+    // passes.
     let outcome = run_plan(&plan_12514(), Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let deep = outcome
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    let old: Vec<(usize, u64, u64)> = outcome
         .record
         .notices
         .iter()
-        .filter(|(_, n, notice)| {
-            *n != 0 && matches!(notice, Notice::Revised { replayed, .. } if *replayed >= 26)
+        .filter_map(|(_, n, notice)| match notice {
+            Notice::Revised { from, replayed, .. }
+                if *n != 0 && *from == first + 15 && *replayed > 0 =>
+            {
+                Some((*n, *from, *replayed))
+            }
+            _ => None,
         })
-        .count();
-    assert!(deep >= 3, "{deep} deep revisions");
+        .collect();
+    assert!(old.len() >= 3, "{old:?}");
+    for (n, from, replayed) in &old {
+        let windows = outcome.record.next[*n] - first;
+        assert!(
+            *replayed < from - first + 4 && *replayed < windows,
+            "n{n} replayed {replayed} windows of {windows}"
+        );
+    }
 }
 
 // REQ: OA-NOD-025
@@ -2914,6 +3022,43 @@ fn a_node_whose_copy_of_a_report_a_flipped_bit_spoiled_takes_the_one_its_log_hol
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
 }
 
+// REQ: OA-NOD-023, OA-NOD-032, OA-NOD-037
+#[test]
+fn proofs_of_old_windows_that_come_in_any_order_are_taken_in_within_the_bounds() {
+    // Derivation: three plans of a sweep in which a member signs two summaries, and the proofs of
+    // windows older than memory reach the others out of order. In 24016791 two nodes were given
+    // the proof of a window whose block their session had let go, and did nothing about it, nor
+    // searched for another difference, for 57 s (check (n)). In 24007051 and 24008966 the proof
+    // that came first began a long replay and one for an older window, milliseconds after it,
+    // waited for all of it and then for a second one (check (m)). What each needs has a test of
+    // its own in `tests/machine.rs`. Two more came from the sweep of the code with those fixes:
+    // in 25010329 a replay begun again adopted, in the tick it began again, windows beyond the
+    // replay rate (check (k)); in 25016934 a summary for the oldest window in memory that waited
+    // for its reports through a partition got them just as the window left memory, and was lost
+    // until a read of the log found it again (check (m)). One more from the sweep after those: in
+    // 25033074 a bit flip broke reports of node 0's own window 6, which it asked nobody for, so a
+    // replay waited at the window for 100 s, until it left memory (check (i)). Three more from the
+    // sweep of 26,000,000 on: in 26016183 a member that wanted only a window memory still held (a
+    // late one) was made to wait as if a read for it brought nothing, and the next read came after
+    // the end (check (i)); in 26009631 check (o) blamed the replay for the wait for the reports of
+    // a member that lists reports it does not serve, which a node makes with or without a replay;
+    // in 26006951 check (b) did not count the claim of a node that named at its adoption and
+    // revised the window 17 ms later, before the claim was sent (as on main). And from the
+    // after-land run of the branch: in 18506037 check (b) counted the claim of a member the nodes
+    // had proved void as a holder of a split (as on main).
+    for seed in [
+        24_016_791, 24_007_051, 24_008_966, 25_010_329, 25_016_934, 25_033_074, 26_016_183,
+        26_009_631, 26_006_951, 18_506_037,
+    ] {
+        let outcome = run_plan(&Plan::generate(seed), Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{seed}: {:?}",
+            outcome.failures
+        );
+    }
+}
+
 // REQ: OA-NOD-032
 #[test]
 fn a_search_whose_answers_a_bad_link_lost_is_made_again_when_the_link_is_good() {
@@ -2954,7 +3099,11 @@ fn a_proof_that_one_node_took_before_any_summary_reaches_the_node_that_holds_a_s
     let plan = Plan::generate(seed).without(&[1, 2, 3]);
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let window = 358_938_015;
+    // Since the revisions go on in a second lane the proof for window 15 no longer meets one
+    // summary of it at n1 (neither node takes it), so the last window both void is 14; the
+    // answer that carries a proof without a summary is held by a test of its own in
+    // `tests/machine.rs`.
+    let window = 358_938_014;
     for node in [1, 2] {
         assert!(
             outcome.record.notices.iter().any(|(_, n, notice)| {
@@ -2980,12 +3129,21 @@ fn a_node_that_computes_a_window_again_with_another_result_does_not_contradict_i
     let plan = Plan::generate(seed).without(&[0, 2, 4, 5, 6, 7, 10]);
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let gone_back = outcome.record.notices.iter().any(|(at, n, notice)| {
+    // The premise has moved: a revision that changes the members of the windows and none of their
+    // sets does not go back at all (it was a replay of the whole lane when it came from the log),
+    // so n1 takes the members of windows 4 to 14 at 93 s with no window adopted again, and
+    // there is no replay of windows past the flip to come out another way. The replay
+    // that does is held by `a_replay_that_comes_out_another_way_is_not_a_second_claim` in
+    // `tests/machine.rs`.
+    let revised = outcome.record.notices.iter().any(|(at, n, notice)| {
         *n == 1
             && *at > 66_835
-            && matches!(notice, Notice::Revised { replayed, .. } if *replayed > 10)
+            && matches!(notice, Notice::Revised { from, to, replayed: 0 } if *to - *from >= 9)
     });
-    assert!(gone_back, "the plan no longer has n1 go back past the flip");
+    assert!(
+        revised,
+        "the plan no longer has n1 take the members of the old windows"
+    );
 }
 
 // REQ: OA-NOD-032
@@ -3088,4 +3246,137 @@ fn check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_c
         "{:?}",
         silent.failures
     );
+}
+
+/// Four members of which member 3 gives two summaries of every window until the cut-off ends,
+/// and node 1 is cut off from nodes 0 and 2 from 20 s to 3,700 s (736 windows of 5 s) with the
+/// nodes keeping 64 windows, in a run of `run_ms`.
+fn long_cut_off_plan(run_ms: u64) -> Plan {
+    let (from, to) = (20_000, 3_700_000);
+    let mut plan = cut_off_plan(Some(64), from, to, run_ms);
+    for fault in &mut plan.faults {
+        if let Fault::TwoSummaries { to: end, .. } = fault {
+            *end = to;
+        }
+    }
+    plan
+}
+
+/// Runs the long cut-off, prints what it cost and returns what the checks need.
+fn run_long_cut_off(run_ms: u64) -> oa_node_check::sim::run::Outcome {
+    let plan = long_cut_off_plan(run_ms);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    let windows = outcome.record.next.iter().map(|n| n - first).min().unwrap();
+    let longest = outcome
+        .record
+        .notices
+        .iter()
+        .filter_map(|(_, _, n)| match n {
+            Notice::Revised { replayed, .. } => Some(*replayed),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    eprintln!(
+        "long run: {windows} windows, cut off 736; longest replay {longest} windows ({} ticks at 2 a tick); \
+         most of the log held at once (session, replay, records) {:?}; bytes of the log read {:?}; log {:?}",
+        longest.div_ceil(2),
+        outcome.record.log_held,
+        outcome.record.log_read,
+        outcome.record.disks.iter().map(|d| d.0.len()).collect::<Vec<_>>(),
+    );
+    outcome
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_replay_that_never_ended_is_held_to_a_record_for_each_window_it_adopted_again() {
+    // Derivation: in each of these seeds (from the first sweep after the step, 24,000,000 on) a node
+    // is cut off, heals and goes back over windows older than its memory, and the run ends, or the
+    // node crashes, before the replay is exchanged: the node held the records of 3 to 6 windows
+    // that the log never got, so no `Revised` said how many windows it had replayed, and the
+    // log has no frame as large as the largest of them. Check (p) counted the pending records
+    // against the windows of the revisions that ended and the largest frame of the final log, and
+    // failed these. It counts them against the windows the replay had adopted again and the
+    // largest record it held, and the world checks that a replay holds no more records than
+    // windows.
+    for seed in [
+        24_001_043, 24_003_195, 24_004_661, 24_004_848, 24_014_701, 24_022_588,
+    ] {
+        let outcome = run_seed(seed, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "seed {seed}: {:?}",
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-039
+#[test]
+fn a_cut_off_of_736_windows_heals_in_slices_from_blocks_of_the_log_and_ends_with_one_record() {
+    // Derivation: node 1 is cut off from nodes 0 and 2 for 736 windows (3,680 s) while member 3
+    // gives it one summary of each window with a report more than it gives the others; the nodes
+    // keep 64 windows and the run goes on for 5,000 s (1,000 windows; the toy's lane takes about
+    // 4,000, an `#[ignore]`d run below does that). When the cut-off heals each side holds one
+    // of two summaries of 736 windows older than its memory: they read their logs by the blocks
+    // of 64 windows the claims and the search want (at most 4 for a session), node 1 replays
+    // the lane of 800 windows in slices of 2 a tick, which is 400 ticks, and every check passes,
+    // check (n) among them (the two sides end with one record in each window, within its bound),
+    // and (p): no node held more of its log at once than the blocks allow, though the log is
+    // 2.8 MB and a session holds under 0.6 MB.
+    let outcome = run_long_cut_off(5_000_000);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    assert!(outcome.record.next.iter().all(|n| n - first >= 990));
+    // Node 1 went back over the whole lane in one revision of more than 700 windows.
+    let longest = outcome
+        .record
+        .notices
+        .iter()
+        .filter_map(|(_, n, notice)| match notice {
+            Notice::Revised { replayed, .. } if *n == 1 => Some(*replayed),
+            _ => None,
+        })
+        .max()
+        .unwrap();
+    assert!(longest >= 700, "{longest}");
+    // One record at the end: the last checkpoints of the three nodes that do not lie are the same.
+    let last = *outcome.record.next.iter().min().unwrap() - 8;
+    let ends: Vec<_> = (0..3)
+        .map(|n| {
+            outcome
+                .record
+                .published
+                .get(&(n, LaneKind::Compare, last))
+                .and_then(|v| v.iter().max_by_key(|p| (p.cover.weight(), p.time)))
+                .map(|p| {
+                    let mut body = p.body.clone();
+                    body.origin = String::new();
+                    (body, p.cover.clone())
+                })
+        })
+        .collect();
+    assert!(ends.iter().all(|e| e.is_some() && *e == ends[0]));
+    // What was held at once is a fraction of the log, and what was read is some times the log.
+    for (n, (session, replay, records)) in outcome.record.log_held.iter().enumerate() {
+        let log = outcome.record.disks[n].0.len();
+        assert!(
+            session + replay + records < log / 2,
+            "n{n}: {session} {replay} {records} of {log}"
+        );
+    }
+}
+
+// REQ: OA-NOD-039
+#[test]
+#[ignore = "the toy's whole capacity: 4,000 windows, minutes"]
+fn the_same_cut_off_in_a_run_of_the_toys_whole_capacity_ends_with_one_record() {
+    // Derivation: the toy's lane tree holds 32,768 leaves and a window of the run adds about 8,
+    // so it takes about 4,000 windows (20,000 s). The same cut-off, then 16,000 s more.
+    let outcome = run_long_cut_off(20_000_000);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    assert!(outcome.record.next.iter().all(|n| n - first >= 3_900));
 }

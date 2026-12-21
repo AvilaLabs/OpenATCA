@@ -57,6 +57,28 @@ pub trait Engine {
     /// as it is, so that the lane can go back to it again.
     fn restore(&mut self, snap: &Self::Snap) -> Result<(), String>;
 
+    /// A second comparison lane, made from a snapshot: a revision that goes back far adopts its
+    /// windows in it, a few each tick, while the first lane goes on, and the two are exchanged
+    /// when it has caught up. It holds what a snapshot holds and none of the first lane's open
+    /// windows or counters.
+    type Replay;
+    /// A second lane in the state of `snap`. An `Err` means it could not be made (a copy of the
+    /// memory of an engine can run out of it).
+    fn replay_begin(&self, snap: &Self::Snap) -> Result<Self::Replay, String>;
+    /// Steps the second lane once over `set` (every item verified) and returns its checkpoint,
+    /// as `adopt` does for the first lane, with the faults of the engine in the same way.
+    fn replay_adopt(
+        &self,
+        lane: &mut Self::Replay,
+        window: u64,
+        set: &[Self::Item],
+    ) -> Result<CheckpointBody, String>;
+    /// The second lane as it is now.
+    fn replay_snapshot(&self, lane: &Self::Replay) -> Result<Self::Snap, String>;
+    /// Makes the second lane the comparison lane, in one step: what the first lane holds for the
+    /// windows still waiting and its counters stay with the engine.
+    fn replay_exchange(&mut self, lane: &mut Self::Replay) -> Result<(), String>;
+
     fn encode_input(input: &Self::Input) -> Vec<u8>;
     fn decode_input(bytes: &[u8]) -> Option<Self::Input>;
     fn encode_item(item: &Self::Item) -> Vec<u8>;

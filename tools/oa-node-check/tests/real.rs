@@ -462,6 +462,61 @@ fn going_back_to_a_snapshot_of_the_real_engine_gives_the_states_of_a_lane_that_n
 
 // REQ: OA-NOD-033
 #[test]
+fn a_second_lane_of_the_real_engine_from_any_snapshot_gives_the_states_of_a_lane_that_replayed_from_the_start(
+) {
+    // Derivation: a second lane is made from a snapshot of the comparison lane, adopts the
+    // windows from it (the first lane meanwhile adopts others, which it does not see), and
+    // takes the place of the first in one step. For each of eight windows the second lane starts
+    // from the snapshot before it, with a report more in each window from the second on than
+    // the first lane had; after the exchange the lane gives, for a ninth window, the checkpoint
+    // of a lane that took the same sets once from the first window, and so does a snapshot of
+    // the second lane taken before the exchange.
+    let first = scenario().first_window();
+    let sets = first_sets(9);
+    let extra = |i: usize| {
+        let mut set = sets[i].clone();
+        if i >= 1 {
+            set.push(scenario().fabricated(first + i as u64, 4, false).unwrap());
+        }
+        set
+    };
+    for back in 0..8 {
+        let mut engine = scenario().engine(2).unwrap();
+        let mut snaps = Vec::new();
+        for (i, set) in sets.iter().enumerate().take(8) {
+            snaps.push(engine.snapshot().unwrap());
+            engine.adopt(first + i as u64, set).unwrap();
+        }
+        let mut lane = engine.replay_begin(&snaps[back]).unwrap();
+        for i in back..8 {
+            engine
+                .replay_adopt(&mut lane, first + i as u64, &extra(i))
+                .unwrap();
+        }
+        let snap_of_second = engine.replay_snapshot(&lane).unwrap();
+        engine.replay_exchange(&mut lane).unwrap();
+        let mut once = scenario().engine(1).unwrap();
+        for (i, set) in sets.iter().enumerate().take(8) {
+            let set = if i < back { set.clone() } else { extra(i) };
+            once.adopt(first + i as u64, &set).unwrap();
+        }
+        let want = once.adopt(first + 8, &sets[8]).unwrap();
+        let got = engine.adopt(first + 8, &sets[8]).unwrap();
+        let same = |a: &oa_record::CheckpointBody, b: &oa_record::CheckpointBody| {
+            (a.size, a.root, a.inputs, a.state) == (b.size, b.root, b.inputs, b.state)
+        };
+        assert!(same(&got, &want), "back to {back}");
+        // A snapshot of the second lane is a copy of the state it had at its end.
+        engine.restore(&snap_of_second).unwrap();
+        assert!(
+            same(&engine.adopt(first + 8, &sets[8]).unwrap(), &want),
+            "back to {back}"
+        );
+    }
+}
+
+// REQ: OA-NOD-033
+#[test]
 fn a_comparison_lane_replaced_by_its_copy_before_every_window_has_the_states_of_one_never_copied() {
     // Derivation: a copy of the lane holds everything the next window is computed from, so a lane
     // put back to a copy of itself before each of twenty windows (a copy of a copy of a copy)

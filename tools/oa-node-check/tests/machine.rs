@@ -10,18 +10,20 @@
 use oa_node_check::lane::Summary;
 use oa_node_check::machine::store::{frame, frames, Tail};
 use oa_node_check::machine::{
-    claim_bytes, header_bytes, header_of, summary_budget, summary_bytes, summary_bytes_of,
-    summary_of, Engine, SignedHeader, Tag, SUMMARY_AHEAD_WINDOWS,
+    claim_bytes, header_bytes, header_of, snap_kept, summary_budget, summary_bytes,
+    summary_bytes_of, summary_of, Engine, SignedHeader, Tag, SUMMARY_AHEAD_WINDOWS,
 };
 use oa_node_check::machine::{
     Action, Auth, Bug, Bugs, Cell, Config, Cover, Event, File, LaneKind, Machine, Message, Notice,
-    Phase, Point, Proof, ABSENT_NS, CLAIM_BUCKET_BYTES, KEEP_WINDOWS, MAX_CLAIMS, MAX_MEMBERS,
-    PROBE_WINDOWS, SEARCH_AFTER_TICKS, SEARCH_STEP_TICKS, SEARCH_WAIT_TICKS, TICK_MS,
+    Phase, Point, Proof, ABSENT_NS, CLAIM_BUCKET_BYTES, DEEP_TICKS, KEEP_WINDOWS, MAX_CLAIMS,
+    MAX_MEMBERS, PROBE_WINDOWS, REPLAY_AGAIN_TICKS, SEARCH_AFTER_TICKS, SEARCH_STEP_TICKS,
+    SEARCH_WAIT_TICKS, SESSION_STAY, TICK_MS,
 };
 use oa_node_check::sim::auth::SimAuth;
 use oa_node_check::sim::toy::{ToyEngine, ToyItem, ToyScenario, EPOCH_MS};
 use oa_node_check::sim::world::Scenario;
 use oa_record::SHADOW_MATCHES;
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 type M = Machine<ToyEngine>;
@@ -328,9 +330,43 @@ fn settle(m: &mut M, disk: &mut Disk, mut actions: Vec<Act>) -> Vec<Act> {
     }
 }
 
+/// Whether the actions ask for a read of the log.
+fn reads_log(actions: &[Act]) -> bool {
+    actions.iter().any(|a| matches!(a, Action::ReadLog { .. }))
+}
+
+/// Gives the node what the disk holds of each range of the log it asked for in `actions`: what
+/// it did when they came.
+fn serve(m: &mut M, disk: &Disk, actions: &[Act]) -> Vec<Act> {
+    let mut all = Vec::new();
+    for action in actions {
+        if let Action::ReadLog { offset, len } = action {
+            let from = usize::try_from(*offset).unwrap();
+            let to = usize::try_from(*offset + *len).unwrap().min(disk.log.len());
+            all.extend(m.handle(Event::LogRead {
+                offset: *offset,
+                bytes: disk.log.get(from..to).unwrap_or(&[]).to_vec(),
+            }));
+        }
+    }
+    all
+}
+
 fn tick(m: &mut M, disk: &mut Disk) -> Vec<Act> {
     let actions = m.handle(Event::Tick);
     settle(m, disk, actions)
+}
+
+/// A tick, and the ranges of the log the node asks for in it and after each answer, given.
+fn tick_read(m: &mut M, disk: &mut Disk) -> Vec<Act> {
+    let mut all = tick(m, disk);
+    let mut asked = all.clone();
+    while reads_log(&asked) {
+        let served = serve(m, disk, &asked);
+        asked = settle(m, disk, served);
+        all.extend(asked.clone());
+    }
+    all
 }
 
 /// Feeds cutoffs until the node holds its own summary of the first window.
@@ -552,7 +588,7 @@ fn a_node_asked_about_windows_older_than_its_memory_reads_its_log_and_goes_back_
     }
     assert!(m0.next_window() > first + 3 && m1.next_window() > first + 3);
     assert!(
-        !a0.iter().any(|a| matches!(a, Action::ReadLog)),
+        !a0.iter().any(|a| matches!(a, Action::ReadLog { .. })),
         "no claim, no read"
     );
     let claim = a1
@@ -576,10 +612,8 @@ fn a_node_asked_about_windows_older_than_its_memory_reads_its_log_and_goes_back_
         message: claim,
     });
     let actions = tick(&mut m0, &mut d0);
-    assert!(actions.contains(&Action::ReadLog), "{actions:?}");
-    let read = m0.handle(Event::LogRead {
-        log: d0.log.clone(),
-    });
+    assert!(reads_log(&actions), "{actions:?}");
+    let read = serve(&mut m0, &d0, &actions);
     assert!(read
         .iter()
         .any(|a| matches!(a, Action::Publish(Notice::Deep { .. }))));
@@ -1504,12 +1538,7 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
         tick(&mut m, &mut disk);
     }
     let claim = inflated_claim(&m);
-    let reads = |actions: &[Act]| {
-        actions
-            .iter()
-            .filter(|a| matches!(a, Action::ReadLog))
-            .count()
-    };
+    let reads = |actions: &[Act]| usize::from(reads_log(actions));
     let asked_by = |actions: &[Act]| {
         actions.iter().find_map(|a| match a {
             Action::Publish(Notice::Deep { asked_by, .. }) => Some(*asked_by),
@@ -1526,9 +1555,7 @@ fn a_member_whose_claim_makes_a_node_read_its_log_for_nothing_waits_twice_as_lon
         let actions = tick(&mut m, &mut disk);
         if reads(&actions) == 1 {
             at.push(t);
-            let read = m.handle(Event::LogRead {
-                log: disk.log.clone(),
-            });
+            let read = serve(&mut m, &disk, &actions);
             assert_eq!(
                 asked_by(&read),
                 Some(0b10),
@@ -1573,11 +1600,9 @@ fn read_log_ticks(
             });
         }
         let actions = tick(m, disk);
-        if actions.iter().any(|a| matches!(a, Action::ReadLog)) {
+        if actions.iter().any(|a| matches!(a, Action::ReadLog { .. })) {
             at.push(t);
-            m.handle(Event::LogRead {
-                log: disk.log.clone(),
-            });
+            serve(m, disk, &actions);
         }
     }
     at
@@ -1678,10 +1703,8 @@ fn a_member_that_has_caused_a_read_for_nothing_does_not_hold_back_a_read_another
     let mut first_read = None;
     for t in 0..100u64 {
         let actions = tick(&mut m, &mut disk);
-        if actions.contains(&Action::ReadLog) {
-            m.handle(Event::LogRead {
-                log: disk.log.clone(),
-            });
+        if reads_log(&actions) {
+            serve(&mut m, &disk, &actions);
             first_read.get_or_insert(t);
         }
     }
@@ -1702,10 +1725,8 @@ fn a_member_that_has_caused_a_read_for_nothing_does_not_hold_back_a_read_another
     let mut asked = None;
     for _ in 0..30 {
         let actions = tick(&mut m, &mut disk);
-        if actions.contains(&Action::ReadLog) {
-            let read = m.handle(Event::LogRead {
-                log: disk.log.clone(),
-            });
+        if reads_log(&actions) {
+            let read = serve(&mut m, &disk, &actions);
             asked = read.iter().find_map(|a| match a {
                 Action::Publish(Notice::Deep { asked_by, .. }) => Some(*asked_by),
                 _ => None,
@@ -1714,6 +1735,17 @@ fn a_member_that_has_caused_a_read_for_nothing_does_not_hold_back_a_read_another
         }
     }
     assert_eq!(asked, Some(0b100));
+}
+
+/// The windows adopted again in each slice of a replay or a revision done at once.
+fn replays(actions: &[Act]) -> Vec<u64> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Publish(Notice::Replay { windows, .. }) => Some(*windows),
+            _ => None,
+        })
+        .collect()
 }
 
 fn revisions(actions: &[Act]) -> Vec<u64> {
@@ -1731,16 +1763,17 @@ fn revisions(actions: &[Act]) -> Vec<u64> {
 fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rate_in_ticks() {
     // Derivation: node 0 of three adopted a run of windows alone. Member 1 then gives, for the
     // first window, a summary of one report only it has, and the report; the node goes back to
-    // the first window and adopts them all again (k windows replayed, k at least 8). A tick
-    // later member 1 gives the same for the second window. The toy replays 2 windows a tick
-    // (`REPLAY_WINDOWS_PER_TICK`), so the second revision waits `k / 2` ticks, rounded up, from
-    // the first and replays as many windows: the node adopted 11 windows, the first is at age 10
-    // and the second at age 9, past the newest 8, so only the first of the two keeps its
-    // snapshot (the first window is a multiple of 2, the second is not), and a change to the
-    // second goes back to the first. Nothing the member gave is lost: the second revision has
-    // the second window's report in it. With the planted bug that lets a revision
-    // follow at once, the second revision comes the next tick, which is how this test fails
-    // when the budget is taken away.
+    // the first window and adopts them all again, k windows (k at least 8), in a second lane, 2 a
+    // tick (`REPLAY_WINDOWS_PER_TICK` of the toy). When the ticks are over in which a replay may
+    // begin again (`REPLAY_AGAIN_TICKS`, the test below), member 1 gives the same for the second
+    // window, which the replay has passed: it does not go back to it, the window is late
+    // again when the lanes are exchanged, and the second revision is a replay of its own, of as
+    // many windows (the node adopted 11 windows, the first is at age 10 and the second at age 9,
+    // past the newest 8, so only the first of the two keeps its snapshot, and a change to the
+    // second goes back to the first). So the second revision ends k over 2 ticks after the first,
+    // rounded up. Nothing the member gave is lost: the second revision has the second window's
+    // report in it. With the planted bug that has a replay adopt all its windows in one tick the
+    // second revision comes at once, which is how this test fails when the budget is taken away.
     let first = SCENARIO.first_window();
     for bug in [None, Some(Bug::NoReplayBudget)] {
         let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
@@ -1781,7 +1814,7 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
             now += 1;
             let got = tick(&mut m, &mut disk);
             note(&got, now, &mut seen);
-            if step == 0 {
+            if step == REPLAY_AGAIN_TICKS {
                 let got = give(&mut m, &mut disk, first + 1);
                 note(&got, now, &mut seen);
             }
@@ -1792,9 +1825,65 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
         if bug.is_none() {
             assert_eq!(t2 - t1, k1.div_ceil(2), "{seen:?}");
         } else {
-            assert!(t2 - t1 <= 2, "{seen:?}");
+            // It was given 3 ticks after the first, and comes at once.
+            assert_eq!(t2 - t1, REPLAY_AGAIN_TICKS + 1, "{seen:?}");
         }
     }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_replay_that_has_just_begun_begins_again_for_an_older_window_and_one_revision_takes_both_in() {
+    // Derivation: node 0 of three adopted 40 windows alone. Member 1 gives a summary and a report
+    // for window 20: the node goes back to the snapshot at or before it and begins a replay, 2
+    // windows a tick. A tick later, before that replay is over, the same comes for window 2, which
+    // it does not reach. The replay is in its first `REPLAY_AGAIN_TICKS` ticks, so it begins
+    // again from the snapshot at or before window 2: 40 windows at most, 20 ticks. 2 ticks for
+    // what it dropped and one to begin make 23, after which the node has made one revision with
+    // member 1 in both windows. One that went on to its end would take 10 ticks for window 20 and
+    // 20 more for window 2, in two revisions (seeds 24007051 and 24008966, where the proofs of
+    // one search came newest first). What was adopted for nothing is the windows of the
+    // `REPLAY_AGAIN_TICKS` ticks at most.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut cutoff = 0;
+    while m.next_window() < first + 40 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+        cutoff += 1;
+    }
+    for _ in 0..12 {
+        tick(&mut m, &mut disk);
+    }
+    let windows = m.next_window() - first;
+    let give = |m: &mut M, disk: &mut Disk, window: u64| {
+        let item = SCENARIO.fabricated(window, 5, false).unwrap();
+        let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+        let mut all = deliver(m, disk, 1, signed_summary(1, summary));
+        let items = vec![item];
+        all.extend(deliver(m, disk, 1, Message::Report { window, items }));
+        all
+    };
+    let mut seen = give(&mut m, &mut disk, first + 20);
+    seen.extend(tick(&mut m, &mut disk));
+    assert!(!replays(&seen).is_empty(), "the replay has begun");
+    seen.extend(give(&mut m, &mut disk, first + 2));
+    for _ in 0..windows.div_ceil(2) + REPLAY_AGAIN_TICKS + 1 {
+        seen.extend(tick(&mut m, &mut disk));
+    }
+    assert_eq!(revisions(&seen).len(), 1, "{:?}", revisions(&seen));
+    for i in [2, 20] {
+        let cell = m.cover().get(i).unwrap_or_default();
+        assert_eq!(cell.present & 0b010, 0b010, "member 1 in window {i}");
+    }
+    let adopted: u64 = replays(&seen).iter().sum();
+    assert!(
+        adopted <= windows + 2 * (REPLAY_AGAIN_TICKS + 1),
+        "{adopted} windows adopted again of {windows}"
+    );
 }
 
 // REQ: OA-NOD-023, OA-NOD-035
@@ -1863,7 +1952,7 @@ fn a_revision_from_any_window_of_sixty_four_gives_the_checkpoints_of_a_lane_that
                 items: vec![item],
             },
         ));
-        for _ in 0..30 {
+        for _ in 0..80 {
             seen.extend(tick(&mut m, &mut disk));
         }
         assert_eq!(m.next_window(), first + 64);
@@ -1872,6 +1961,18 @@ fn a_revision_from_any_window_of_sixty_four_gives_the_checkpoints_of_a_lane_that
             revisions(&seen),
             vec![64 - restored_at(f)],
             "f {f}: windows replayed"
+        );
+        // Over the ticks of a lane that adopts 2 windows each: the replay in its second lane takes
+        // a few ticks, never more than 2 windows in one, and the windows add up.
+        assert!(
+            replays(&seen).iter().all(|k| *k <= 2),
+            "f {f}: {:?}",
+            replays(&seen)
+        );
+        assert_eq!(
+            replays(&seen).iter().sum::<u64>(),
+            64 - restored_at(f),
+            "f {f}"
         );
         older_than_f += u64::from(restored_at(f) < f);
         let mut lane = ToyEngine::new(&oa_node_check::machine::origin_of(0)).unwrap();
@@ -1891,17 +1992,332 @@ fn a_revision_from_any_window_of_sixty_four_gives_the_checkpoints_of_a_lane_that
     assert!(older_than_f >= 40, "{older_than_f} of 64 went back past f");
 }
 
+/// The records of a kind in what a node wrote to its log.
+fn log_records(actions: &[Act], tag: u8) -> usize {
+    actions
+        .iter()
+        .filter(|a| {
+            matches!(a, Action::Write { file: File::Log, bytes }
+                if oa_node_check::machine::store::frames(bytes)
+                    .0
+                    .first()
+                    .and_then(|p| p.first())
+                    == Some(&tag))
+        })
+        .count()
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_replay_changes_nothing_the_node_holds_or_says_until_the_lanes_are_exchanged() {
+    // Derivation: node 0 of three adopts 24 windows alone and member 1 then gives a summary and
+    // a report for the first window, which sends the lane back to the start: 24 windows, 12
+    // ticks at 2 a tick. Each tick of the replay the node holds the checkpoints, the cover and the
+    // log it had, writes no record of the revision and sends no other checkpoint than it had; at the tick of the exchange all of it changes: a record for each
+    // window whose members changed (here the first only), the checkpoints of every window from
+    // it with a larger cover, sent, and the notice of the revision. A node that stops in any
+    // tick before it has the log it had before the replay began.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..125 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+    }
+    for _ in 0..20 {
+        tick(&mut m, &mut disk);
+    }
+    let adopted = m.next_window() - first;
+    assert!((24..28).contains(&adopted), "{adopted}");
+    let before: Vec<_> = (0..adopted)
+        .map(|i| m.own_checkpoint(LaneKind::Compare, first + i).cloned())
+        .collect();
+    let cover = m.cover().clone();
+    let item = SCENARIO.fabricated(first, 4, false).unwrap();
+    let summary = summary_of(first, vec![<ToyEngine as Engine>::leaf(&item)]);
+    let mut seen = deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+    seen.extend(deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Report {
+            window: first,
+            items: vec![item],
+        },
+    ));
+    // The summary of the member and its report are in the log: what the revision is made of.
+    // The replay has begun (the report came), and no record of it is written.
+    assert_eq!(log_records(&seen, 6), 0, "the tick of the report");
+    let log_before = disk.log.len();
+    let mut ticks_of_replay = 0;
+    loop {
+        let got = tick(&mut m, &mut disk);
+        seen.extend(got.iter().cloned());
+        if !revisions(&got).is_empty() {
+            assert_eq!(log_records(&got, 6), 1, "one record, of the first window");
+            break;
+        }
+        ticks_of_replay += 1;
+        assert!(ticks_of_replay < 60, "the replay does not end");
+        assert_eq!(log_records(&got, 6), 0, "tick {ticks_of_replay}");
+        assert_eq!(m.cover(), &cover, "tick {ticks_of_replay}");
+        assert_eq!(
+            disk.log.len(),
+            log_before,
+            "tick {ticks_of_replay}: the log"
+        );
+        for (i, held) in before.iter().enumerate() {
+            let now = m.own_checkpoint(LaneKind::Compare, first + i as u64);
+            assert_eq!(now, held.as_ref(), "tick {ticks_of_replay}, window {i}");
+        }
+        // What it sends of the windows is what it said before: the same body and cover.
+        for action in &got {
+            if let Action::Send {
+                message:
+                    Message::Checkpoint {
+                        lane: LaneKind::Compare,
+                        body,
+                        cover: c,
+                        ..
+                    },
+                ..
+            } = action
+            {
+                let held = before.get((body.window.number - first) as usize);
+                assert_eq!(held, Some(&Some(body.clone())), "tick {ticks_of_replay}");
+                assert_eq!(c.len(), body.window.number - first + 1);
+            }
+        }
+    }
+    assert!(ticks_of_replay >= 10, "{ticks_of_replay} ticks of replay");
+    assert_ne!(m.cover(), &cover);
+    assert_ne!(
+        m.own_checkpoint(LaneKind::Compare, first + 5),
+        before[5].as_ref()
+    );
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_change_ahead_of_a_replay_goes_in_one_behind_it_waits_for_the_next_and_the_first_lane_goes_on()
+{
+    // Derivation: node 0 of three adopts 40 windows alone (the feed then stops for a while).
+    // Member 1 gives a summary and a report for window 0, so the lane goes back to the start
+    // (40 windows, at 2 a tick: 20 ticks). After 4 ticks the second lane stands at window 8; member 2
+    // then gives one for window 2 (behind: the replay does not go back to it, it is late again
+    // when the lanes are exchanged) and one for window 20 (ahead: the replay adopts it with
+    // the member). The feed goes on meanwhile: the first lane adopts the windows after the 40 when
+    // they are ready, which is as soon as it would have with no replay (the tick the feed makes
+    // them ready, and the member sets are those the node holds), and the replay adopts them too,
+    // so the revision ends at the last window of the node. After the exchange the node holds
+    // member 1 in window 0, member 2 in window 20 and not in window 2; the next revision goes
+    // back to the snapshot before window 2 and gives member 2 there as well, and then every
+    // window has the members it should.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut cutoff = 0;
+    while m.next_window() < first + 40 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+        cutoff += 1;
+    }
+    for _ in 0..12 {
+        tick(&mut m, &mut disk);
+    }
+    let base = m.next_window();
+    let give = |m: &mut M, disk: &mut Disk, member: usize, window: u64| {
+        let item = SCENARIO
+            .fabricated(window, 4 + member as u64, false)
+            .unwrap();
+        let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+        let mut all = deliver(m, disk, member, signed_summary(member, summary));
+        all.extend(deliver(
+            m,
+            disk,
+            member,
+            Message::Report {
+                window,
+                items: vec![item],
+            },
+        ));
+        all
+    };
+    let mut seen = give(&mut m, &mut disk, 1, first);
+    for _ in 0..4 {
+        seen.extend(tick(&mut m, &mut disk));
+    }
+    assert!(revisions(&seen).is_empty(), "still replaying");
+    seen.extend(give(&mut m, &mut disk, 2, first + 2));
+    seen.extend(give(&mut m, &mut disk, 2, first + 20));
+    // The feed goes on: windows after the 24 become ready and are adopted while the replay runs.
+    let mut adopted_at = Vec::new();
+    for _ in 0..40 {
+        let before = m.next_window();
+        let x = feed(&mut m, cutoff);
+        seen.extend(settle(&mut m, &mut disk, x));
+        cutoff += 1;
+        seen.extend(tick(&mut m, &mut disk));
+        if m.next_window() > before {
+            adopted_at.push((m.next_window(), revisions(&seen).len()));
+        }
+        if !revisions(&seen).is_empty() {
+            break;
+        }
+    }
+    assert!(
+        m.next_window() > base,
+        "the first lane adopted windows during the replay"
+    );
+    assert!(
+        adopted_at.iter().any(|(_, revised)| *revised == 0),
+        "adopted before the exchange: {adopted_at:?}"
+    );
+    let first_revision = revisions(&seen);
+    assert_eq!(first_revision.len(), 1);
+    // Every window of the node, the new ones too, was adopted again.
+    assert_eq!(
+        first_revision[0],
+        m.next_window() - first,
+        "the windows the first lane adopted meanwhile are replayed"
+    );
+    let cell = |m: &M, i: u64| m.cover().get(i).unwrap_or_default();
+    assert_eq!(cell(&m, 0).present & 0b010, 0b010, "member 1 in window 0");
+    assert_eq!(
+        cell(&m, 20).present & 0b100,
+        0b100,
+        "member 2 in window 20, ahead of the replay"
+    );
+    assert_eq!(
+        cell(&m, 2).present & 0b100,
+        0,
+        "member 2 not yet in window 2, behind it"
+    );
+    for _ in 0..80 {
+        seen.extend(tick(&mut m, &mut disk));
+    }
+    assert_eq!(revisions(&seen).len(), 2, "{:?}", revisions(&seen));
+    assert_eq!(
+        cell(&m, 2).present & 0b100,
+        0b100,
+        "member 2 in window 2 after the next revision"
+    );
+    assert_eq!(cell(&m, 0).present & 0b010, 0b010);
+    assert_eq!(cell(&m, 20).present & 0b100, 0b100);
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_replay_that_comes_out_another_way_is_not_a_second_claim() {
+    // Derivation: node 0 of three adopts windows alone. A bit flips in the memory of its engine
+    // after window 17 (the windows are counted from the first, a multiple of 16), so the
+    // checkpoints it publishes from window 18 on are wrong. With 40 windows adopted, a summary
+    // that member 1 gives for window 19 (age 20, where every fourth window keeps its snapshot)
+    // has the lane go back to the snapshot of window 16, before the flip, and adopt the windows
+    // from it again in a second lane. Window 18 is replayed with the set it had, on an engine
+    // that is right, and comes out another way than the node published it. The node does not
+    // say two things of one set (that is what a liar does): the checkpoint it said stands, is
+    // sent no more, and the node holds the right one for itself. From window 19 on, whose set has
+    // grown, the checkpoints are new and are sent. The right checkpoint is the one of a fresh lane
+    // given the reports of each window, written out here.
+    let first = SCENARIO.first_window();
+    let mut fed: Vec<Vec<ToyItem>> = vec![Vec::new(); 48];
+    for cutoff in 0..240u64 {
+        let keep = vec![true; SCENARIO.reports(cutoff)];
+        for report in SCENARIO.input(cutoff, 0, &keep).reports {
+            let at = (oa_record::window_number(report.source_ns).unwrap() - first) as usize;
+            if let Some(held) = fed.get_mut(at) {
+                held.push(oa_node_check::sim::toy::item_of(report));
+            }
+        }
+    }
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut flipped = false;
+    for cutoff in 0..240 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+        if !flipped && m.next_window() >= first + 18 {
+            assert_eq!(m.next_window(), first + 18);
+            m.engine_mut().flip_state(1);
+            flipped = true;
+        }
+        if m.next_window() >= first + 40 {
+            break;
+        }
+    }
+    for _ in 0..20 {
+        tick(&mut m, &mut disk);
+    }
+    let adopted = m.next_window() - first;
+    assert!((40..44).contains(&adopted), "{adopted}");
+    let published = m.own_checkpoint(LaneKind::Compare, first + 18).cloned();
+    let window = first + 19;
+    let item = SCENARIO.fabricated(window, 4, false).unwrap();
+    let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+    let mut seen = deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+    seen.extend(deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Report {
+            window,
+            items: vec![item],
+        },
+    ));
+    for _ in 0..60 {
+        seen.extend(tick(&mut m, &mut disk));
+    }
+    assert_eq!(m.revisions(), 1);
+    assert_eq!(revisions(&seen), vec![adopted - 16], "windows 16 on again");
+    let mut lane = ToyEngine::new(&oa_node_check::machine::origin_of(0)).unwrap();
+    let mut want = Vec::new();
+    for (i, reports) in fed.iter().enumerate().take(adopted as usize) {
+        let mut set = reports.clone();
+        if i == 19 {
+            set.push(item);
+        }
+        want.push(lane.adopt(first + i as u64, &set).unwrap());
+    }
+    let held = m.own_checkpoint(LaneKind::Compare, first + 18).cloned();
+    assert_ne!(held, published, "the replay changed what the node holds");
+    assert_eq!(
+        held.as_ref(),
+        want.get(18),
+        "the right checkpoint of window 18"
+    );
+    assert_eq!(
+        m.own_checkpoint(LaneKind::Compare, first + 30),
+        want.get(30),
+        "a window after the one that grew"
+    );
+    let sent: Vec<u64> = sends_checkpoint(&seen).iter().map(|(_, w)| *w).collect();
+    assert!(
+        !sent.contains(&(first + 18)),
+        "window 18 is not said again: {sent:?}"
+    );
+    assert!(sent.contains(&(first + 19)) && sent.contains(&(first + 30)));
+}
+
 // REQ: OA-NOD-035
 #[test]
 fn a_second_revision_of_the_oldest_window_in_memory_goes_back_to_the_same_snapshot() {
     // Derivation: node 0 of three adopts 76 windows alone and keeps 64 in memory, from the
-    // thirteenth (12, counted from 0) on. Window 12 was at most at age 63, where every eighth
-    // window keeps its snapshot, so the newest at or before it is that of window 8 (the first
-    // window is a multiple of 16). Window 8 is at age 67 now, where only every sixteenth
-    // window keeps one: it is held because the oldest window in memory needs it. Member 1 gives a
-    // report for window 12 and then another member gives one: each revision goes back to
-    // window 8 and adopts 76 - 8 = 68 windows again. A machine that dropped the snapshot after
-    // the first would have none to go back to and would not do the second from memory.
+    // thirteenth (12, counted from 0) on. Behind its memory (age 64 and more) a snapshot is kept
+    // for each doubling of the age, at a multiple of the largest power of two not above it: 64
+    // for ages 64 to 127. Window 12 is at age 63 at the end, and window 0 at age 75, the only
+    // multiple of 64, so the snapshots held are the newest windows' and window 0's. Member 1
+    // gives a report for window 12 and then another member gives one: each revision goes back
+    // to the snapshot at window 0, the newest at or before it, and adopts 76 windows again,
+    // 38 ticks at 2 a tick, the windows older than its memory read from the log (the first 12 of
+    // them: two blocks of 64 windows are the whole of it, the second only from its twelfth). A
+    // machine that dropped the snapshot after the first would have none to go back to.
     let first = SCENARIO.first_window();
     assert_eq!(first % 16, 0);
     let mut m = machine(Bugs::none());
@@ -1928,12 +2344,13 @@ fn a_second_revision_of_the_oldest_window_in_memory_goes_back_to_the_same_snapsh
             from,
             Message::Report { window, items },
         ));
-        // The wait after a revision of 68 windows at 2 a tick is 34 ticks; fewer than the ticks
-        // after which a node without the snapshot would have read its log.
-        for _ in 0..40 {
-            seen.extend(tick(&mut m, &mut disk));
+        // The replay of 76 windows at 2 a tick is 38 ticks.
+        let served = serve(&mut m, &disk, &seen);
+        seen.extend(settle(&mut m, &mut disk, served));
+        for _ in 0..60 {
+            seen.extend(tick_read(&mut m, &mut disk));
         }
-        assert_eq!(revisions(&seen), vec![68], "member {from}");
+        assert_eq!(revisions(&seen), vec![76], "member {from}");
         assert_eq!(m.revisions(), done as u64 + 1);
     }
 }
@@ -2785,7 +3202,7 @@ fn a_proof_of_a_window_older_than_memory_is_kept_and_the_node_reads_its_log_to_g
     for _ in 0..30 {
         read |= tick(&mut m, &mut disk)
             .iter()
-            .any(|a| matches!(a, Action::ReadLog));
+            .any(|a| matches!(a, Action::ReadLog { .. }));
     }
     assert!(read, "the node read its log for the window it owes");
 }
@@ -2826,10 +3243,9 @@ fn a_proof_that_comes_again_after_the_node_went_back_for_it_and_forgot_it_asks_f
     let mut revised = false;
     for _ in 0..130 {
         let mut actions = tick(&mut m, &mut disk);
-        if actions.contains(&Action::ReadLog) {
-            actions.extend(m.handle(Event::LogRead {
-                log: disk.log.clone(),
-            }));
+        if reads_log(&actions) {
+            let more = serve(&mut m, &disk, &actions);
+            actions.extend(more);
         }
         revised |= actions
             .iter()
@@ -2843,7 +3259,7 @@ fn a_proof_that_comes_again_after_the_node_went_back_for_it_and_forgot_it_asks_f
     assert!(voided(&actions).is_empty(), "{actions:?}");
     for _ in 0..200 {
         let actions = tick(&mut m, &mut disk);
-        assert!(!actions.contains(&Action::ReadLog), "{actions:?}");
+        assert!(!reads_log(&actions), "{actions:?}");
     }
     assert_eq!(disk.log.len(), written, "the proof was written again");
 }
@@ -2883,15 +3299,13 @@ fn a_question_for_the_headers_of_a_window_older_than_memory_has_the_node_read_it
     let mut read = false;
     for _ in 0..30 {
         let actions = tick(&mut m, &mut disk);
-        if actions.contains(&Action::ReadLog) {
+        if reads_log(&actions) {
             read = true;
+            serve(&mut m, &disk, &actions);
             break;
         }
     }
     assert!(read, "the node read its log");
-    m.handle(Event::LogRead {
-        log: disk.log.clone(),
-    });
     let actions = deliver(&mut m, &mut disk, 1, ask());
     assert_eq!(heads(&actions), Some(2), "{actions:?}");
 }
@@ -3135,4 +3549,653 @@ fn a_claim_passed_on_to_a_node_that_heard_none_is_answered_with_the_one_it_came_
         )
     });
     assert!(answered, "{actions:?}");
+}
+
+/// A node of three that keeps `keep` windows, run for `cutoffs` seconds of feed with a tick after
+/// each; its two peers give an empty summary of each window as soon as the node has frozen its
+/// own, so the frames of a window follow each other in its log; and the disk it wrote.
+fn alone(keep: u64, cutoffs: u64) -> (M, Disk) {
+    let mut m = machine_of(0, keep, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut given = SCENARIO.first_window();
+    for cutoff in 0..cutoffs {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        while m.holds_summary(0, given) {
+            for from in [1usize, 2] {
+                let summary = summary_of(given, Vec::new());
+                deliver(&mut m, &mut disk, from, signed_summary(from, summary));
+            }
+            given += 1;
+        }
+        tick(&mut m, &mut disk);
+    }
+    (m, disk)
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn the_index_of_the_log_gives_whole_frames_of_the_windows_of_each_block_and_joins_neighbours() {
+    // Derivation: a node that keeps 4 windows (blocks of 4) adopts about 60 windows alone. For
+    // every block, each range the index gives is whole frames (the frames of the range read back
+    // with nothing left over), every frame of it is of a window of that block, the ranges of all
+    // the blocks do not overlap, and with the claims (indexed apart) and the frames of no window
+    // (a batch of the feed) they take the whole log. Ranges that touch are one: the index holds
+    // fewer ranges than there are frames of a window.
+    let keep = 4;
+    let (m, disk) = alone(keep, 300);
+    let first = SCENARIO.first_window();
+    let (payloads, used, tail) = frames(&disk.log);
+    assert_eq!((used, tail), (disk.log.len(), Tail::Clean));
+    let mut taken: Vec<(u64, u64, u64)> = Vec::new();
+    let mut counted = 0usize;
+    let blocks = (m.next_window() - first).div_ceil(keep);
+    assert!(blocks >= 10, "{blocks} blocks");
+    for block in 0..blocks {
+        let window = first + block * keep;
+        for (a, b) in m.log_ranges(window) {
+            let (inside, used, tail) = frames(&disk.log[a as usize..b as usize]);
+            assert_eq!((used as u64, tail), (b - a, Tail::Clean), "block {block}");
+            for payload in inside {
+                let (w, claim) = oa_node_check::machine::frame_window(payload).unwrap();
+                assert!(
+                    !claim && (w - first) / keep == block,
+                    "block {block} window {w}"
+                );
+                counted += 1;
+            }
+            taken.push((a, b, block));
+        }
+        for (a, b) in m.log_claim_ranges(window) {
+            let (inside, _, _) = frames(&disk.log[a as usize..b as usize]);
+            assert!(inside
+                .iter()
+                .all(|p| oa_node_check::machine::frame_window(p).is_some_and(|(_, c)| c)));
+            taken.push((a, b, block));
+        }
+    }
+    taken.sort_unstable();
+    assert!(taken.windows(2).all(|p| p[0].1 <= p[1].0), "ranges overlap");
+    let indexed: u64 = taken.iter().map(|(a, b, _)| b - a).sum();
+    let others: u64 = payloads
+        .iter()
+        .filter(|p| oa_node_check::machine::frame_window(p).is_none())
+        .map(|p| (p.len() + 16) as u64)
+        .sum();
+    assert_eq!(indexed + others, disk.log.len() as u64);
+    assert!(
+        m.log_index_ranges() < counted,
+        "{} ranges for {counted} frames",
+        m.log_index_ranges()
+    );
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_node_that_starts_from_its_log_builds_the_same_index_as_the_one_that_wrote_it() {
+    // Derivation: the index is made as frames are written and rebuilt by the replay of the log
+    // at a start; a node that restarts on the disk of the first has the same ranges for every
+    // window (the batches written are the same too: nothing is cut off).
+    let keep = 4;
+    let (m, disk) = alone(keep, 300);
+    let first = SCENARIO.first_window();
+    let mut again = machine_of(0, keep, Bugs::none());
+    start(&mut again, false, &disk.log, &disk.marks);
+    assert_eq!(again.next_window(), m.next_window());
+    for window in first..m.next_window() {
+        assert_eq!(
+            again.log_ranges(window),
+            m.log_ranges(window),
+            "window {window}"
+        );
+        assert_eq!(
+            again.log_claim_ranges(window),
+            m.log_claim_ranges(window),
+            "claims of window {window}"
+        );
+    }
+    assert!(!m.log_ranges(first).is_empty());
+}
+
+/// A node that keeps 2 windows and has adopted 40 alone (blocks of 2), and a claim of member 1
+/// whose cover says member 2 is void for the first window, that it has made the node read the
+/// block of that window for: the node, its disk, and the actions of the tick that asked.
+fn asked_for_the_first_block() -> (M, Disk, Vec<Act>) {
+    let mut m = machine_of(0, 2, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..40 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+    }
+    for _ in 0..50 {
+        tick(&mut m, &mut disk);
+    }
+    let claim = inflated_claim(&m);
+    m.handle(Event::Message {
+        from: 1,
+        message: claim,
+    });
+    let actions = tick(&mut m, &mut disk);
+    assert!(reads_log(&actions), "{actions:?}");
+    (m, disk, actions)
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_session_reads_the_ranges_of_the_blocks_it_is_asked_about_holds_them_and_lets_them_go() {
+    // Derivation: the claim above wants the first window, in block 0. The node asks for the
+    // ranges the index gives for that block and for no others, together in the tick; the bytes of
+    // them are a small part of the log (it is more than five blocks long). When they have come the
+    // node holds the summaries of the block (and says it read: `Deep`), holds that many bytes of
+    // its log and no more, and holds nothing of the first window again `DEEP_TICKS` after.
+    let (mut m, mut disk, actions) = asked_for_the_first_block();
+    let first = SCENARIO.first_window();
+    let asked: Vec<(u64, u64)> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::ReadLog { offset, len } => Some((*offset, *len)),
+            _ => None,
+        })
+        .collect();
+    let block: Vec<(u64, u64)> = m
+        .log_ranges(first)
+        .into_iter()
+        .map(|(a, b)| (a, b - a))
+        .collect();
+    assert_eq!(asked, block, "only the ranges of block 0");
+    let bytes: u64 = asked.iter().map(|(_, len)| len).sum();
+    assert!(
+        bytes * 5 < disk.log.len() as u64,
+        "{bytes} of {}",
+        disk.log.len()
+    );
+    assert!(!m.holds_summary(0, first), "nothing of it is in memory yet");
+    let read = serve(&mut m, &disk, &actions);
+    assert!(read
+        .iter()
+        .any(|a| matches!(a, Action::Publish(Notice::Deep { .. }))));
+    assert!(m.holds_summary(0, first));
+    assert_eq!(m.log_held(), (usize::try_from(bytes).unwrap(), 0, 0));
+    for _ in 0..70 {
+        tick(&mut m, &mut disk);
+    }
+    assert!(!m.holds_summary(0, first), "dropped with the session");
+    assert_eq!(m.log_held(), (0, 0, 0));
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_range_that_comes_cut_or_that_fails_its_check_is_a_damaged_disk_and_not_skipped() {
+    // Derivation: of the ranges a read asked for, the first is given cut short (3 bytes missing),
+    // another with a bit of it flipped, a third with more than was asked (the bytes of the next
+    // frame follow), and the fourth with nothing. Each is a disk that does not give back what it
+    // took, and the node says so as at the start of a node (`Phase::Damaged`), once, and holds
+    // none of the block; the control, the range given whole, does not.
+    let damaged = |actions: &[Act]| {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Publish(Notice::Phase(Phase::Damaged))))
+    };
+    for how in 0..5 {
+        let (mut m, disk, actions) = asked_for_the_first_block();
+        // The range with the most frames.
+        let (offset, len) = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::ReadLog { offset, len } => Some((*offset, *len)),
+                _ => None,
+            })
+            .max_by_key(|(offset, len)| {
+                frames(&disk.log[*offset as usize..(*offset + *len) as usize])
+                    .0
+                    .len()
+            })
+            .unwrap();
+        let whole = disk.log[offset as usize..(offset + len) as usize].to_vec();
+        let given = match how {
+            0 => whole[..whole.len() - 3].to_vec(),
+            1 => {
+                let mut flipped = whole.clone();
+                flipped[whole.len() / 2] ^= 0x10;
+                flipped
+            }
+            2 => {
+                let mut longer = whole.clone();
+                longer.extend_from_slice(&disk.log[(offset + len) as usize..][..40]);
+                longer
+            }
+            3 => Vec::new(),
+            _ => whole,
+        };
+        let seen = m.handle(Event::LogRead {
+            offset,
+            bytes: given,
+        });
+        assert_eq!(damaged(&seen), how < 4, "variant {how}: {seen:?}");
+        if how < 4 {
+            assert_eq!(m.phase(), Phase::Damaged, "variant {how}");
+        }
+    }
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_replay_reads_the_blocks_it_is_about_to_adopt_and_drops_those_it_has_passed() {
+    // Derivation: node 0 of three adopts 76 windows alone and keeps 64 (blocks of 64 windows: the
+    // first holds windows 0 to 63, the second 64 to 75). A report of member 1 for window 12, the
+    // oldest in its memory, has the lane go back to the snapshot at window 0 (the only one behind
+    // its memory) and replay 76 windows in a second lane, 2 a tick. Windows 0 to 11 are older than
+    // memory: the replay asks for the ranges of block 0 when it stands at window 0 and for no
+    // other block (the windows from the twelfth are in memory), reads each range once, holds at
+    // most that block, lets it go when it has passed it (at window 64) and holds nothing of the
+    // log when the lanes are exchanged.
+    let first = SCENARIO.first_window();
+    let mut m = machine(Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..385 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+    }
+    for _ in 0..20 {
+        tick(&mut m, &mut disk);
+    }
+    assert_eq!(m.next_window(), first + 76);
+    let window = first + 12;
+    let item = SCENARIO.fabricated(window, 5, false).unwrap();
+    let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+    let mut seen = deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+    seen.extend(deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Report {
+            window,
+            items: vec![item],
+        },
+    ));
+    let block: u64 = m.log_ranges(first).iter().map(|(a, z)| z - a).sum();
+    let expected: Vec<(u64, u64)> = m
+        .log_ranges(first)
+        .iter()
+        .map(|(a, z)| (*a, z - a))
+        .collect();
+    let (mut asked, mut most, mut held_at_end) = (Vec::new(), 0usize, 0usize);
+    let mut now = seen;
+    for _ in 0..60 {
+        while reads_log(&now) {
+            for action in &now {
+                if let Action::ReadLog { offset, len } = action {
+                    asked.push((*offset, *len));
+                }
+            }
+            let served = serve(&mut m, &disk, &now);
+            now = settle(&mut m, &mut disk, served);
+            most = most.max(m.log_held().1);
+        }
+        now = tick(&mut m, &mut disk);
+        most = most.max(m.log_held().1);
+        held_at_end = m.log_held().1;
+    }
+    assert_eq!(m.revisions(), 1);
+    assert_eq!(asked, expected, "the ranges of block 0, once each");
+    assert_eq!(
+        most as u64, block,
+        "the block, and no other, is held while the replay stands in it"
+    );
+    assert_eq!(
+        held_at_end, 0,
+        "nothing of the log is held after the exchange"
+    );
+    assert_eq!(m.log_held(), (0, 0, 0));
+}
+
+// REQ: OA-NOD-038
+#[test]
+fn behind_its_memory_a_node_keeps_one_snapshot_for_each_doubling_of_the_age_and_never_wants_a_dropped_one(
+) {
+    // Derivation: with 64 windows of memory, the newest 8 windows keep a snapshot each, ages 8 to
+    // 63 at steps of 2, 4 and 8 (4 + 4 + 4 = 12 more), and from age 64 one for each doubling:
+    // the one multiple of 64 in ages 64 to 127, of 128 in 128 to 255, and so on, to 16384 in
+    // 16384 to 32767. A day is 17,280 windows of 5 s: ages up to 17,279 reach the doubling of
+    // 16384, which is 9 doublings (2^6 to 2^14), so 8 + 12 + 9 = 29 snapshots, and the start of
+    // the lane apart: 30 copies, which the regional engine's 17.7 MB a snapshot makes 531 MB.
+    // The count is made here from `snap_kept` as a node calls it.
+    let count = |next: u64, keep: u64| (0..next).filter(|w| snap_kept(*w, next, keep)).count();
+    assert_eq!(
+        count(64, 64),
+        8 + 4 + 4 + 4,
+        "no window is behind memory yet"
+    );
+    assert_eq!(count(17_280, 64), 29);
+    // The windows kept behind memory: the one multiple of 64 at ages 64 to 127 (window 17152), of
+    // 128 at 128 to 255 (17024), 256 (16896), 512 (16384 is the multiple of 512 at ages 512 to
+    // 1023: window 16384), 1024 (15360), 2048 (14336), 4096 (12288), 8192 (8192) and, at ages
+    // 16384 and over, window 0.
+    let behind: Vec<u64> = (0..17_280 - 64)
+        .filter(|w| snap_kept(*w, 17_280, 64))
+        .collect();
+    assert_eq!(
+        behind,
+        vec![0, 8192, 12_288, 14_336, 15_360, 16_384, 16_896, 17_024, 17_152]
+    );
+    // What is dropped is never wanted again: a window kept when the node is on `next` was kept on
+    // every `next` before it down to the window itself, at every size of memory.
+    for keep in [6u64, 8, 64] {
+        for next in 1..700u64 {
+            for w in 0..next {
+                if snap_kept(w, next + 1, keep) {
+                    assert!(
+                        snap_kept(w, next, keep),
+                        "keep {keep} window {w} next {next}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// REQ: OA-NOD-038
+#[test]
+fn a_node_holds_the_snapshots_snap_kept_gives_for_its_age_and_its_oldest_is_far_behind_memory() {
+    // Derivation: a node that keeps 6 windows has adopted 59. Its snapshots are those `snap_kept`
+    // keeps for the age they have now, in windows counted from the first: the newest seven (ages
+    // 0 to 6, windows 52 to 58) and behind its memory one for each doubling of the age (window 48
+    // at age 10, a multiple of 8; 32 at age 26, of 16; 0 at age 58, of 32): [0, 32, 48, 52 to
+    // 58]. It holds those the rule gives and no others, and the oldest, window 0, is far behind the 6
+    // windows of memory, which is what lets a revision of an old window start near it.
+    let keep = 6;
+    let (m, _) = alone(keep, 300);
+    let first = SCENARIO.first_window();
+    let next = m.next_window() - first;
+    let held: Vec<u64> = m.snapshot_windows().iter().map(|w| w - first).collect();
+    let rule: Vec<u64> = (0..next).filter(|w| snap_kept(*w, next, keep)).collect();
+    assert_eq!(held, rule, "at {next}");
+    let oldest = held.iter().copied().min().unwrap();
+    assert!(oldest + 2 * keep < next, "{held:?} at {next}");
+    assert_eq!(held, vec![0, 32, 48, 52, 53, 54, 55, 56, 57, 58]);
+}
+
+/// The proof that member 2 signed two summaries of `window`.
+fn proof_against_2(window: u64) -> Message<ToyItem> {
+    let header = |inputs: u8| {
+        let header = oa_node_check::machine::SummaryHeader {
+            window,
+            count: 3,
+            inputs: [inputs; 32],
+        };
+        let tag = authority().sign(2, &header_bytes(&header));
+        SignedHeader { header, tag }
+    };
+    Message::Void {
+        member: 2,
+        window,
+        proof: oa_node_check::machine::Proof::Two {
+            a: header(1),
+            b: header(2),
+        },
+    }
+}
+
+/// Whether the node's record has member 2 void in a window.
+fn void_in_record(m: &M, window: u64) -> bool {
+    let at = window - SCENARIO.first_window();
+    m.cover().get(at).unwrap_or_default().void & 0b100 != 0
+}
+
+fn sessions(actions: &[Act]) -> usize {
+    actions
+        .iter()
+        .filter(|a| matches!(a, Action::Publish(Notice::Deep { .. })))
+        .count()
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn an_open_session_reads_a_block_it_let_go_again_when_a_proof_wants_it() {
+    // Derivation: node 0 of three keeps 2 windows (blocks of 2) and has adopted 30. Peer 1 asks
+    // for the headers of a window in each of blocks 0 to 5, one after another: a session holds 4
+    // blocks, so for the last two it lets blocks 0 and 1 go, each once it has held it for
+    // `SESSION_STAY` ticks. All of them are answered in the one session, and it never holds more
+    // than 4. Then the proof against member 2 comes for the first window, in block 0: the
+    // session, which has more than 30 of its 60 ticks left, reads the block again and the node
+    // goes back over the window: 15 ticks at 2 windows a tick, and `SESSION_STAY` and 2 to have
+    // the block. A session that only went on to newer blocks left the proof for the next one, 80
+    // ticks after this began, and the node searched for no difference meanwhile (seed 24016791).
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _) = search_node_keeping(30, 2);
+    let mut seen = Vec::new();
+    let mut ticks = 0;
+    for block in 0..6 {
+        let windows = vec![first + 2 * block];
+        let mut answered = false;
+        while !answered {
+            let ask = Message::HeadsAsk {
+                windows: windows.clone(),
+            };
+            answered = deliver(&mut m, &mut disk, 1, ask).iter().any(|a| {
+                matches!(
+                    a,
+                    Action::Send {
+                        message: Message::Heads { .. },
+                        ..
+                    }
+                )
+            });
+            seen.extend(tick_read(&mut m, &mut disk));
+            ticks += 1;
+            assert!(ticks < 30, "block {block} was not read");
+        }
+    }
+    assert_eq!(sessions(&seen), 1);
+    assert!(!m.holds_summary(0, first), "block 0 was let go");
+    deliver(&mut m, &mut disk, 1, proof_against_2(first));
+    for _ in 0..15 + SESSION_STAY + 2 {
+        seen.extend(tick_read(&mut m, &mut disk));
+        ticks += 1;
+    }
+    assert!(ticks < DEEP_TICKS, "the session is the same: {ticks} ticks");
+    assert_eq!(sessions(&seen), 1);
+    assert!(void_in_record(&m, first), "member 2 is void in the record");
+}
+
+// REQ: OA-NOD-032, OA-NOD-037
+#[test]
+fn a_search_over_more_blocks_than_a_session_holds_asks_for_them_one_block_at_a_time() {
+    // Derivation: node 0 of three keeps 2 windows (blocks of 2) and has adopted 30. The record of
+    // peer 1 differs from the first window on, and its inputs differ in seven windows of as many
+    // blocks, all older than memory, for each of which it holds another header of member 2. A
+    // session holds 4 blocks, so the seven are never in memory at once: asked for together they
+    // never were, and the search ended with nothing. Asked for a block at a time, each is
+    // answered, and member 2 is void in all seven in one session (60 ticks).
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _) = search_node_keeping(30, 2);
+    let differ: Vec<u64> = (0..7).map(|k| first + 4 * k).collect();
+    let peer = Peer::Diverged {
+        from: first,
+        inputs: differ.clone(),
+    };
+    let claim = claim_apart(&m, 1);
+    let mut void: BTreeSet<u64> = BTreeSet::new();
+    for _ in 0..60 {
+        deliver(&mut m, &mut disk, 1, claim.clone());
+        let mut actions = tick_read(&mut m, &mut disk);
+        while !actions.is_empty() {
+            void.extend(voided(&actions).iter().map(|(_, w)| *w));
+            let mut next = Vec::new();
+            for action in &actions {
+                if let Action::Send { to: 1, message } = action {
+                    if let Message::HeadsAsk { windows } = message {
+                        let block = |w: &u64| (w - first) / 2;
+                        assert!(windows.iter().all(|w| block(w) == block(&windows[0])));
+                    }
+                    if let Some(reply) = answer(&m, &peer, message) {
+                        next.extend(deliver(&mut m, &mut disk, 1, reply));
+                    }
+                }
+            }
+            actions = next;
+        }
+    }
+    assert_eq!(void.into_iter().collect::<Vec<_>>(), differ);
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_proof_that_waits_for_a_read_is_not_forgotten_by_a_revision_of_another_window() {
+    // Derivation: node 0 of three keeps 6 windows and has adopted 30. Peer 1 asks for the headers
+    // of the first window, the node reads its log and holds it for `DEEP_TICKS`, and then reads
+    // no more for `DEEP_COOLDOWN` (20) ticks. At the start of those the proof against member 2
+    // for the first window comes: it is written to the log, and its copy in memory goes within
+    // 16 ticks, as the window is in no block the node holds. 17 ticks on, a proof for the newest
+    // window comes and the node revises that window, in memory. The first window is still owed:
+    // the same proof, come again, is not a new one, and when the wait is over the node reads its
+    // log and makes member 2 void in its record. One that looked for the proofs left to take in
+    // among those in memory found none, thought the revision of the newest window had taken in
+    // all, and never went back.
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _) = search_node_keeping(30, 6);
+    let windows = vec![first];
+    deliver(&mut m, &mut disk, 1, Message::HeadsAsk { windows });
+    let mut ticks = 0;
+    while !m.holds_summary(0, first) {
+        tick_read(&mut m, &mut disk);
+        ticks += 1;
+        assert!(ticks < 30);
+    }
+    while m.holds_summary(0, first) {
+        tick_read(&mut m, &mut disk);
+        ticks += 1;
+        assert!(ticks < 100);
+    }
+    let made = deliver(&mut m, &mut disk, 1, proof_against_2(first));
+    assert_eq!(voided(&made), vec![(2, first)]);
+    for _ in 0..17 {
+        let actions = tick_read(&mut m, &mut disk);
+        assert_eq!(sessions(&actions), 0, "the wait is not over");
+    }
+    assert!(!m.is_void(2, first), "the copy in memory is gone");
+    let newest = m.next_window() - 1;
+    deliver(&mut m, &mut disk, 1, proof_against_2(newest));
+    tick_read(&mut m, &mut disk);
+    assert!(void_in_record(&m, newest));
+    assert!(!void_in_record(&m, first));
+    let again = deliver(&mut m, &mut disk, 1, proof_against_2(first));
+    assert!(voided(&again).is_empty(), "the proof is in the log already");
+    for _ in 0..30 {
+        tick_read(&mut m, &mut disk);
+    }
+    assert!(void_in_record(&m, first), "the node went back for it");
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn an_answer_of_headers_for_windows_not_asked_is_left_and_the_answer_to_the_question_is_taken() {
+    // Derivation: the search of the test that narrows a difference to its first window, with
+    // the inputs of the 23rd and the 25th windows different: the node asks for the headers of
+    // those two. Before the peer's answer, a copy of an answer to an earlier question comes, with
+    // a header of member 2 for the 24th window, which was not asked. It is not the answer: the
+    // node keeps waiting, and when the answer comes member 2 is void in both windows. A node
+    // that took the copy for the answer went on with the question answered, dropped the real
+    // answer when it came, and found no proof.
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _) = search_node(40);
+    let from = first + 22;
+    let peer = Peer::Diverged {
+        from,
+        inputs: vec![from, from + 2],
+    };
+    let claim = claim_apart(&m, 1);
+    deliver(&mut m, &mut disk, 1, claim);
+    let mut heads: Option<Message<ToyItem>> = None;
+    for _ in 0..(SEARCH_AFTER_TICKS + 4) {
+        let mut actions = tick(&mut m, &mut disk);
+        while !actions.is_empty() {
+            let mut next = Vec::new();
+            for action in &actions {
+                if let Action::Send { to: 1, message } = action {
+                    match message {
+                        Message::Probe { .. } => {
+                            if let Some(reply) = answer(&m, &peer, message) {
+                                next.extend(deliver(&mut m, &mut disk, 1, reply));
+                            }
+                        }
+                        Message::HeadsAsk { .. } => heads = Some(message.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            actions = next;
+        }
+        if heads.is_some() {
+            break;
+        }
+    }
+    let heads = heads.expect("the node asked for headers");
+    let header = oa_node_check::machine::SummaryHeader {
+        window: from + 1,
+        count: 3,
+        inputs: [9; 32],
+    };
+    let tag = authority().sign(2, &header_bytes(&header));
+    let stray = Message::Heads {
+        entries: vec![(2, SignedHeader { header, tag })],
+    };
+    let seen = deliver(&mut m, &mut disk, 1, stray);
+    assert!(voided(&seen).is_empty(), "{seen:?}");
+    let reply = answer(&m, &peer, &heads).unwrap();
+    let seen = deliver(&mut m, &mut disk, 1, reply);
+    let mut void: Vec<u64> = voided(&seen).iter().map(|(_, w)| *w).collect();
+    void.sort_unstable();
+    assert_eq!(void, vec![from, from + 2]);
+}
+
+// REQ: OA-NOD-022, OA-NOD-035
+#[test]
+fn a_late_summary_whose_reports_come_as_its_window_leaves_memory_is_still_taken_in() {
+    // Derivation: node 0 of three keeps 6 windows and has adopted 30. Member 1 gives a summary
+    // of one report for the oldest window in memory, and not the report. While the node waits
+    // for it, two more windows are adopted, so the window is two older than the memory. Then the
+    // report comes: the node has kept the window (a late window is held for the windows that
+    // become ready in the wait for its member, `ABSENT_NS`, and a replay, 3 for the toy) and
+    // takes member 1 in. A node that let the window go with the horizon dropped the report and
+    // the summary with it, and only a read of its log, long after, found them again (seed
+    // 25016934, where the reports were held up by a partition).
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, mut cutoff) = search_node_keeping(30, 6);
+    let window = m.next_window() - 6;
+    let item = SCENARIO.fabricated(window, 5, false).unwrap();
+    let summary = summary_of(window, vec![<ToyEngine as Engine>::leaf(&item)]);
+    deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+    let target = m.next_window() + 2;
+    while m.next_window() < target {
+        let actions = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, actions);
+        for w in m.next_window()..=m.next_window() + 4 {
+            if !m.holds_summary(2, w) {
+                deliver(
+                    &mut m,
+                    &mut disk,
+                    2,
+                    signed_summary(2, summary_of(w, Vec::new())),
+                );
+            }
+        }
+        tick(&mut m, &mut disk);
+        cutoff += 1;
+    }
+    assert!(
+        window + 6 < m.next_window(),
+        "the window is older than the memory"
+    );
+    let items = vec![item];
+    deliver(&mut m, &mut disk, 1, Message::Report { window, items });
+    for _ in 0..4 {
+        tick(&mut m, &mut disk);
+    }
+    let cell = m.cover().get(window - first).unwrap_or_default();
+    assert_eq!(cell.present & 0b010, 0b010, "member 1 is in the window");
 }

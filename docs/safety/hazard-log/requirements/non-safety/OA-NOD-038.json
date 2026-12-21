@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-038",
+  "function": "node_old_snapshots",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "Behind its memory a node keeps one snapshot for each doubling of the age, so a replay starts near the first changed window and a day costs about thirty copies."
+}

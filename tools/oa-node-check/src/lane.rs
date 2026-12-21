@@ -372,6 +372,36 @@ impl Lane {
         Ok(())
     }
 
+    /// A second lane in the state of `snapshot`: it holds no open windows and none of this
+    /// lane's counters, so that it can adopt windows a revision goes over again while this one
+    /// goes on (`exchange` then makes it the lane).
+    pub fn fork(&self, snapshot: &LaneSnapshot) -> Result<Lane, String> {
+        Ok(Lane {
+            origin: self.origin.clone(),
+            runtime: Box::new(regional_checkpoint_clone(&snapshot.runtime)?),
+            side: Box::new(InputSide::none()),
+            windows: BTreeMap::new(),
+            watermark_ns: i64::MIN,
+            reconciled_through: snapshot.reconciled_through,
+            tree: snapshot.tree.clone(),
+            picture: snapshot.picture,
+            checkpoints: snapshot.checkpoints.clone(),
+            counters: LaneCounters::default(),
+        })
+    }
+
+    /// Swaps the computing state with that of another lane of the same node (`fork`): the engine,
+    /// the record, the picture, the last window and the checkpoints. The windows this lane holds
+    /// for reports still to come, its watermark and its counters stay.
+    pub fn exchange(&mut self, other: &mut Lane) {
+        std::mem::swap(&mut self.runtime, &mut other.runtime);
+        std::mem::swap(&mut self.side, &mut other.side);
+        std::mem::swap(&mut self.tree, &mut other.tree);
+        std::mem::swap(&mut self.picture, &mut other.picture);
+        std::mem::swap(&mut self.reconciled_through, &mut other.reconciled_through);
+        std::mem::swap(&mut self.checkpoints, &mut other.checkpoints);
+    }
+
     /// Applies an input to the engine; the reason it refused it, if it did.
     fn apply(&mut self, input: &LogInput) -> Option<String> {
         let applied = apply_with(&mut self.runtime, &mut self.side, input);

@@ -22,8 +22,9 @@
 //! 2. **Scan.** From that window on, the two exchange the hash of the inputs of each window,
 //!    [`PROBE_WINDOWS`] at a time, up to [`SEARCH_SCAN_WINDOWS`] windows, and the windows whose
 //!    inputs differ (at most [`SEARCH_HEADS_WINDOWS`]) are the ones to look into.
-//! 3. **Headers.** For those windows, [`PROBE_WINDOWS`] at a time, the peer sends the signed
-//!    headers it holds of each member. Two different headers of one member for one window with
+//! 3. **Headers.** For those windows, [`PROBE_WINDOWS`] at a time and all of one block of the log
+//!    (so a peer that reads its log for them reads one block for each ask), the peer sends the
+//!    signed headers it holds of each member. Two different headers of one member for one window with
 //!    the member's tag on both are the proof that it signed two summaries (`Proof::Two`): the
 //!    member is made void for the window (`make_void`), the proof is logged and passed on, and
 //!    the node goes back over the window by the deep path. A window older than memory has its
@@ -37,9 +38,10 @@
 //!
 //! What a peer can make a node send in a day is bounded by a bucket of answered bytes for each
 //! peer ([`ANSWER_BURST_BYTES`], filled [`ANSWER_REFILL_BYTES`] a tick), and what it can make the
-//! node ask in a day by the waits above. A whole search sends at most 11,776 bytes (3 narrowing
-//! probes, 16 of the scan, 4 asks for headers, 512 bytes each) and receives at most 1,014,784 (the
-//! points, 15,360 and 81,920, and the headers of 64 members of 256 windows, 4 times 229,376); one
+//! node ask in a day by the waits above. A whole search sends at most 18,432 bytes (3 narrowing
+//! probes, 16 of the scan, 17 asks for headers, one for each block the 1,024 windows scanned can
+//! touch, 512 bytes each) and receives at most 1,014,784 (the points, 15,360 and 81,920, and the
+//! headers of 64 members of 256 windows, 917,504); one
 //! that finds nothing ends after the scan, at 9,728 and 97,280. A search that finds a proof is
 //! paid for by what the proof is worth (the member is void in a window). See OA-NOD-032.
 
@@ -154,18 +156,19 @@ impl<E: Engine> Machine<E> {
         self.search.as_ref().map(|s| s.peer)
     }
 
-    /// The peer a search is going on with that needs the node's log read, if the node has not read it.
-    pub(super) fn search_wants_log(&self) -> Option<usize> {
+    /// The peer a search is going on with that needs the node's log read, and the windows of the
+    /// next headers it asks that the node does not hold, if there are any.
+    pub(super) fn search_wants_log(&self) -> Option<(usize, Vec<u64>)> {
         let search = self.search.as_ref()?;
         match &search.step {
-            Step::Heads { found, at } if self.deep.is_none() => found
-                .get(*at..)
-                .is_some_and(|rest| {
-                    rest.iter()
-                        .take(PROBE_WINDOWS)
-                        .any(|w| *w < self.normal_horizon())
-                })
-                .then_some(search.peer),
+            Step::Heads { found, at } => {
+                let missing: Vec<u64> = self
+                    .heads_batch(found, *at)
+                    .into_iter()
+                    .filter(|w| *w < self.normal_horizon() && !self.holds(*w))
+                    .collect();
+                (!missing.is_empty()).then_some((search.peer, missing))
+            }
             _ => None,
         }
     }
@@ -257,6 +260,12 @@ impl<E: Engine> Machine<E> {
             }
             // A question not answered is asked again every `SEARCH_RESEND_TICKS`.
             if ticks.saturating_sub(search.moved) % SEARCH_RESEND_TICKS == 0 {
+                if search.asked.is_empty() && !self.still_apart(search.peer, search.window) {
+                    // About to begin again, and what came meanwhile settled the difference.
+                    self.search = None;
+                    self.mismatch.remove(&search.peer);
+                    return;
+                }
                 self.search_send();
             }
             return;
@@ -275,6 +284,7 @@ impl<E: Engine> Machine<E> {
         self.owed.is_empty()
             && !self.deep_reading
             && self.ticks >= self.replay_ready
+            && self.replay.is_none()
             && !self.halted()
     }
 
@@ -350,6 +360,19 @@ impl<E: Engine> Machine<E> {
             .collect()
     }
 
+    /// The windows of the next ask for headers: those from `at` on that are in one block of the
+    /// log, [`PROBE_WINDOWS`] at most. Each of the two nodes needs all of them in memory at once,
+    /// and what a session holds is a few blocks: windows spread over more would never be.
+    fn heads_batch(&self, found: &[u64], at: usize) -> Vec<u64> {
+        let rest = found.get(at..).unwrap_or(&[]);
+        let block = rest.first().map(|w| self.block_of(*w));
+        rest.iter()
+            .take(PROBE_WINDOWS)
+            .take_while(|w| Some(self.block_of(**w)) == block)
+            .copied()
+            .collect()
+    }
+
     /// Asks the peer the question the search is at.
     fn search_send(&mut self) {
         let Some(mut search) = self.search.take() else {
@@ -371,17 +394,11 @@ impl<E: Engine> Machine<E> {
                 })
             }
             Step::Heads { found, at } => {
-                search.asked = found
-                    .get(at..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .take(PROBE_WINDOWS)
-                    .copied()
-                    .collect();
-                let old = search.asked.iter().any(|w| *w < self.normal_horizon());
+                search.asked = self.heads_batch(&found, at);
+                let held = search.asked.iter().all(|w| self.holds(*w));
                 // The headers of a window older than memory are in the log: the node waits for
                 // its own read, which `deep_step` makes because the search wants it.
-                (!(old && self.deep.is_none())).then(|| Message::HeadsAsk {
+                held.then(|| Message::HeadsAsk {
                     windows: search.asked.clone(),
                 })
             }
@@ -446,12 +463,18 @@ impl<E: Engine> Machine<E> {
         let revisions = self.revisions;
         let first = self.cfg.first_window;
         let newest = self.mismatch.get(&peer).map(|(w, _)| *w);
+        // The verdict on headers comes `SETTLE_TICKS` after them: what was on its way has come.
+        let waited = self
+            .search
+            .as_ref()
+            .is_some_and(|s| matches!(s.step, Step::Settle { .. }));
         let again = match self.search.as_mut() {
             Some(search) if search.tries < 2 => {
                 search.tries += 1;
                 search.moved = ticks;
                 search.revisions = revisions;
                 search.window = newest.unwrap_or(search.window);
+                search.asked.clear();
                 search.step = Step::Narrow {
                     low: first,
                     high: search.window,
@@ -460,9 +483,15 @@ impl<E: Engine> Machine<E> {
             }
             _ => false,
         };
-        if again {
+        // Without that wait it is asked again by `search_tick`, `SEARCH_RESEND_TICKS` on: a peer that
+        // has just found the proof itself has another record at once, and its proof and its
+        // claim come after the sync of its disk. Asked again at once, it would give the same
+        // answer three times in the milliseconds before them, and be blamed. A peer that
+        // misleads the node holds its search for three of either wait at most.
+        if again && waited {
             self.search_send();
-        } else {
+        }
+        if !again {
             self.end_unproven(peer, false, record);
         }
     }
@@ -620,10 +649,16 @@ impl<E: Engine> Machine<E> {
             .copied()
             .filter(|w| *w >= self.cfg.first_window && *w < self.next)
             .collect();
-        if windows.iter().any(|w| *w < self.horizon()) {
+        if windows.iter().any(|w| !self.holds(*w)) {
             // The headers of a window older than memory are in the log: the node reads it, once,
             // as for any question about a window older than memory, and the peer asks again.
             self.deep_wanted_by.insert(from);
+            let missing: Vec<u64> = windows
+                .iter()
+                .copied()
+                .filter(|w| !self.holds(*w))
+                .collect();
+            self.deep_wanted.extend(missing);
             return;
         }
         let mut entries: Vec<(usize, SignedHeader)> = Vec::new();
@@ -662,13 +697,16 @@ impl<E: Engine> Machine<E> {
             self.search = Some(search);
             return;
         };
-        if search.peer != from || search.asked.is_empty() {
+        // An answer about other windows is to a question before this one, asked twice.
+        let stray = entries
+            .iter()
+            .any(|(_, signed)| !search.asked.contains(&signed.header.window));
+        if search.peer != from || search.asked.is_empty() || stray {
             self.search = Some(search);
             return;
         }
         let asked = std::mem::take(&mut search.asked);
-        let old = asked.iter().any(|w| *w < self.normal_horizon());
-        if old && self.deep.is_none() {
+        if !asked.iter().all(|w| self.holds(*w)) {
             // The node's own headers are not in memory: it reads its log first (`search_wants_log`).
             search.asked = asked;
             self.search = Some(search);

@@ -478,6 +478,20 @@ windows of memory for the regional engine (`REAL_KEEP_WINDOWS`). Going back over
 and a copy for it (2.5 to 8 ms), 26 ms at most, and the replay rate of the lane in the simulator is 8 windows a tick,
 a fifth of a second of the one a tick is.
 
+Old windows in pieces. Before this step a node that went back further than its memory read its whole log into memory
+and held it for 60 ticks (on the regional engine 1.88 to 2.37 MB, 10.6 to 13.8 ms in one call), and a revision
+replayed every window in one call (15 windows took 275 to 326 ms, about 20 ms a window, so 64 would take about 1.3 s
+in one call, by extrapolation). Now a revision of more than the replay rate replays in slices on a second lane while
+the first goes on, one exchange at the end puts it in place (OA-NOD-023), the log is read by ranges of blocks of 64
+windows from an index (OA-NOD-037), and behind its memory a node keeps one snapshot for each doubling of the age
+(OA-NOD-038): for a day of 17,280 windows 30 copies at 17.7 MB, about 531 MB (arithmetic from the count). The
+regional engine's replay of a block was not measured again after the change; the second-lane equality with it is a test
+(`tests/real.rs`). What a node holds of its log at once is held by check (p) and a promptness of 4 s by check (o).
+A session reads the blocks wanted most first (proofs owed, its own search, the peers' claims, their questions), at
+most four at a time, a block giving way to another after 6 ticks, so a proof for a window behind the blocks held
+does not wait for the next session. A search asks for headers a block at a time, so the peer reads one block for
+each ask. A replay just begun begins again for an older window, so the proofs of a burst cost one replay.
+
 Reports ahead of a node's clock. The engine refuses a whole cutoff that holds one report measured after the time the
 cutoff is stamped with, or that is not later than the last. A node whose clock is a tenth of a second behind would
 then lose its whole live picture while its comparison lane agreed with everyone. So what feeds a node keeps such a
@@ -609,7 +623,13 @@ operator turns that on.
   adopted by the comparison lanes, and all 200 wrong checkpoints that had to be named were. The same code passed
   89,600 networks with the toy engine, 25,600 of them on seeds not used before (23,000,000 to 23,025,599). The same
   sweeps of the versions before it failed on three seeds, and each is now a test (18006091, 21016754, 21001316 in
-  `tests/sim.rs`).
+  `tests/sim.rs`). On 20 December 2026, with the replay in slices and the log read by blocks, seeds 24,000,000 to
+  24,025,599 with the toy engine (four processes of 6,400): 25,597 passed and three failed; the first run of the
+  check (p) failed seven more, which was the check's bound of the records of a replay that never ended and is fixed.
+  Traced, the three were faults of the node in the new step, and fresh sweeps after each round of fixes found eight
+  more (OA-NOD-039 lists all eleven and the two that were the checks'). Then seeds 26,000,000 to 26,025,599 and
+  27,000,000 to 27,025,599 with the toy engine passed every check, and 48 seeds from 27,000,000 with the regional
+  engine, in runs of six.
 - **Protocol model.** The log, checkpoint comparison, recovery and catch-up are modelled in TLA+
   (`docs/tla/NodeRecord.tla`) with weakened variants that must fail; the first stage's model is
   checked (section 6b). The sink cutover and retry protocols have no model yet; earlier bounded models

@@ -260,6 +260,33 @@ fn plain_report(event: &NormalizedEvent) -> LogInput {
     step_of(plain, 0)
 }
 
+/// One window adopted in a comparison lane (the first's, or a second one's), counted in the
+/// refusals of the scenario.
+fn adopt_in(
+    lane: &mut Lane,
+    corrupt: bool,
+    refusals: &Refusals,
+    window: u64,
+    set: &[EventLeaf],
+) -> Result<CheckpointBody, String> {
+    let refused_before = lane.counters().refused;
+    if lane.reconciled_through().is_some_and(|done| window <= done) {
+        return Err("window already reconciled".into());
+    }
+    let adopted = if corrupt {
+        lane.adopt_with(window, set, wrong_report)
+    } else {
+        lane.adopt(window, set)
+    };
+    refusals.windows.fetch_add(1, Ordering::Relaxed);
+    refusals.windows_refused.fetch_add(
+        lane.counters().refused.saturating_sub(refused_before),
+        Ordering::Relaxed,
+    );
+    let (body, _) = adopted.map_err(|e| format!("{e:?}"))?;
+    Ok(body)
+}
+
 impl Engine for RealEngine {
     type Input = LogInput;
     type Item = EventLeaf;
@@ -323,23 +350,7 @@ impl Engine for RealEngine {
     fn adopt(&mut self, window: u64, set: &[EventLeaf]) -> Result<CheckpointBody, String> {
         let corrupt = self.corrupt;
         let refusals = Arc::clone(&self.refusals);
-        let lane = self.lane_mut()?;
-        let refused_before = lane.counters().refused;
-        if lane.reconciled_through().is_some_and(|done| window <= done) {
-            return Err("window already reconciled".into());
-        }
-        let adopted = if corrupt {
-            lane.adopt_with(window, set, wrong_report)
-        } else {
-            lane.adopt(window, set)
-        };
-        refusals.windows.fetch_add(1, Ordering::Relaxed);
-        refusals.windows_refused.fetch_add(
-            lane.counters().refused.saturating_sub(refused_before),
-            Ordering::Relaxed,
-        );
-        let (body, _) = adopted.map_err(|e| format!("{e:?}"))?;
-        Ok(body)
+        adopt_in(self.lane_mut()?, corrupt, &refusals, window, set)
     }
 
     fn snapshot(&self) -> Result<Arc<LaneSnapshot>, String> {
@@ -348,6 +359,30 @@ impl Engine for RealEngine {
 
     fn restore(&mut self, snap: &Arc<LaneSnapshot>) -> Result<(), String> {
         self.lane_mut()?.restore(snap)
+    }
+
+    type Replay = Lane;
+
+    fn replay_begin(&self, snap: &Arc<LaneSnapshot>) -> Result<Lane, String> {
+        self.lane()?.fork(snap)
+    }
+
+    fn replay_adopt(
+        &self,
+        lane: &mut Lane,
+        window: u64,
+        set: &[EventLeaf],
+    ) -> Result<CheckpointBody, String> {
+        adopt_in(lane, self.corrupt, &self.refusals, window, set)
+    }
+
+    fn replay_snapshot(&self, lane: &Lane) -> Result<Arc<LaneSnapshot>, String> {
+        Ok(Arc::new(lane.snapshot()?))
+    }
+
+    fn replay_exchange(&mut self, lane: &mut Lane) -> Result<(), String> {
+        self.lane_mut()?.exchange(lane);
+        Ok(())
     }
 
     fn encode_input(input: &LogInput) -> Vec<u8> {

@@ -48,6 +48,7 @@
 pub mod auth;
 mod deep;
 pub mod engine;
+mod index;
 mod revise;
 mod search;
 pub mod store;
@@ -55,6 +56,7 @@ pub mod types;
 
 pub use auth::Auth;
 pub use engine::Engine;
+pub use index::frame_window;
 pub use search::{
     ANSWER_BURST_BYTES, ANSWER_REFILL_BYTES, PROBE_WINDOWS, SEARCH_AFTER_TICKS,
     SEARCH_HEADS_WINDOWS, SEARCH_SCAN_WINDOWS, SEARCH_STEP_TICKS, SEARCH_TIMEOUT_TICKS,
@@ -97,15 +99,40 @@ pub const fn snap_step(age: u64) -> u64 {
     }
 }
 /// Whether the snapshot of `window` is kept by the node that is on `next`, the window it adopts
-/// next: the age of a window is how many windows were adopted after it.
-pub const fn snap_kept(window: u64, next: u64) -> bool {
+/// next, with `keep` windows of memory: the age of a window is how many windows were adopted
+/// after it. Within `keep` it is as `snap_step` says. Behind `keep` one is kept for each
+/// doubling of the age: those at a multiple of the largest power of two not above the age, so
+/// that a revision of a window of any age goes back to a snapshot near it, and not to the
+/// start, at the cost of a copy of the lane for each doubling of the run's length. The steps are
+/// powers of two that do not decrease with the age, so a window that is dropped is never
+/// wanted again, as within `keep`. Windows are counted from the first the lane adopts.
+pub const fn snap_kept(window: u64, next: u64, keep: u64) -> bool {
     let age = next.saturating_sub(window.saturating_add(1));
-    window % snap_step(age) == 0
+    let mut step = snap_step(age);
+    if age >= keep && age > 0 {
+        let doubled = 1u64 << age.ilog2();
+        if doubled > step {
+            step = doubled;
+        }
+    }
+    window % step == 0
 }
-/// Ticks a node keeps its whole log in memory after it read it (60 s), and ticks it waits after
-/// that before it reads it again.
+/// Ticks a node keeps the blocks of its log in memory after it read them (60 s), and ticks it
+/// waits after that before it reads again.
 pub const DEEP_TICKS: u64 = 60;
 pub const DEEP_COOLDOWN: u64 = 20;
+/// Blocks of windows of the log a session of reads holds at most, and blocks a replay holds at
+/// once: the one it adopts in and the next, read ahead. A block is [`Config::keep_windows`]
+/// windows, 64 for a node, 5 minutes of them.
+pub const SESSION_BLOCKS: u64 = 4;
+pub const REPLAY_BLOCKS: u64 = 2;
+/// Ticks after the one a revision in the second lane began in that it may begin again, from an
+/// older window that changed.
+pub const REPLAY_AGAIN_TICKS: u64 = 2;
+/// Ticks a session holds a block at least before it lets it go for another that is wanted, and
+/// the blocks a session reads at most: each of its places filled again every time it may be.
+pub const SESSION_STAY: u64 = 6;
+pub const SESSION_READS: u64 = SESSION_BLOCKS * (DEEP_TICKS / SESSION_STAY + 1);
 /// The longest a member that made a node read its log for nothing can be made to wait before it
 /// can cause another read: the wait doubles with each, from the 80 ticks a read costs, up to an
 /// hour.
@@ -223,7 +250,8 @@ pub enum Bug {
     AskListersOnly,
     /// The members not heard from are left out of the list a majority is counted of.
     UnheardLeftOut,
-    /// A revision may follow another at once, however many windows the first replayed.
+    /// A revision that goes back far adopts all its windows in one tick, in the lane it goes
+    /// on in, and not a few each tick.
     NoReplayBudget,
     /// A difference between two records older than memory is not searched for.
     NoOldSearch,
@@ -234,6 +262,11 @@ pub enum Bug {
     /// A restarted node counts its matches without the row: a window that does not match does
     /// not set the count back.
     MatchesNotInARow,
+    /// The first comparison lane adopts no new window while a second lane replays.
+    FirstLaneWaits,
+    /// A read of the log is of the whole log, a block after another, and not of the blocks asked
+    /// about.
+    WholeLogRead,
 }
 
 /// A set of planted bugs.
@@ -611,6 +644,17 @@ pub struct Machine<E: Engine> {
     /// Adopted windows that may lack a member's summary the node now holds.
     stale: BTreeSet<u64>,
     last_revise_tick: u64,
+    /// The revision going on in a second comparison lane, if there is one.
+    replay: Option<revise::Replaying<E>>,
+    /// Windows the comparison lane adopted again in the tick that is going on.
+    replayed_tick: u64,
+    /// The next window the revision in a second lane adopts (`u64::MAX` with none): the node
+    /// holds what it has of the windows from it on.
+    replay_at: u64,
+    /// The horizon of the node when the revision in a second lane began.
+    replay_floor: u64,
+    /// The oldest window in memory when the node last dropped what it no longer holds.
+    kept_from: u64,
     /// The tick before which the node does not go back again: the windows the last revision
     /// replayed, over [`Engine::REPLAY_WINDOWS_PER_TICK`], after it.
     replay_ready: u64,
@@ -626,11 +670,30 @@ pub struct Machine<E: Engine> {
     blocked: BTreeSet<u64>,
     /// The tick a late summary of a window came, for the windows adopted without it.
     stale_since: BTreeMap<u64, u64>,
-    /// The tick the whole log in memory is dropped again, while a deep revision is going on.
+    /// The tick the blocks of the session are dropped again, while one is held.
     deep: Option<u64>,
+    /// Whether the reads of a session are on their way.
     deep_reading: bool,
-    /// The peers whose messages about windows older than memory ask for the log.
+    /// The peers whose messages about windows older than memory ask for the log, and the windows
+    /// they asked about.
     deep_wanted_by: BTreeSet<usize>,
+    deep_wanted: BTreeSet<u64>,
+    /// Where in the log the frames of each block of windows are.
+    index: index::LogIndex,
+    /// Where in the log the newest frame of each window's set is, for the sets a read brought.
+    union_at: BTreeMap<u64, u64>,
+    /// The length of the log: where the next frame is written.
+    log_len: u64,
+    /// The blocks a session holds, with the tick each was read, those it waits for, and those a
+    /// replay holds and waits for.
+    session: BTreeMap<u64, u64>,
+    session_wait: BTreeSet<u64>,
+    replay_blocks: BTreeSet<u64>,
+    replay_wait: BTreeSet<u64>,
+    /// The reads on their way: the offset of each, with its block and length; and for each block
+    /// that is loading, the reads it has left.
+    reading: BTreeMap<u64, (u64, u64)>,
+    loading: BTreeMap<u64, usize>,
     /// The members the read now going on is for, one bit each: those whose checkpoints want
     /// windows older than memory, and those whose messages asked about them.
     deep_blame: u64,
@@ -681,7 +744,7 @@ pub struct Machine<E: Engine> {
     answer_budget: Vec<usize>,
     /// Windows older than memory that a proof made void a member of and the node has not adopted
     /// again yet: the node reads its log to go back over them.
-    owed: BTreeSet<u64>,
+    owed: BTreeMap<u64, u64>,
     /// Reads of the log for those that brought nothing, in a row.
     owed_futile: u32,
     /// Proofs the node made.
@@ -768,6 +831,11 @@ impl<E: Engine> Machine<E> {
             frozen_at: BTreeMap::new(),
             stale: BTreeSet::new(),
             last_revise_tick: u64::MAX,
+            replay: None,
+            replayed_tick: 0,
+            replay_at: u64::MAX,
+            replay_floor: 0,
+            kept_from: 0,
             replay_ready: 0,
             last_idle_tick: 0,
             last_absent: 0,
@@ -779,6 +847,16 @@ impl<E: Engine> Machine<E> {
             deep: None,
             deep_reading: false,
             deep_wanted_by: BTreeSet::new(),
+            deep_wanted: BTreeSet::new(),
+            index: index::LogIndex::default(),
+            union_at: BTreeMap::new(),
+            log_len: 0,
+            session: BTreeMap::new(),
+            session_wait: BTreeSet::new(),
+            replay_blocks: BTreeSet::new(),
+            replay_wait: BTreeSet::new(),
+            reading: BTreeMap::new(),
+            loading: BTreeMap::new(),
             deep_blame: 0,
             deep_gain: 0,
             deep_gain_at_read: 0,
@@ -801,7 +879,7 @@ impl<E: Engine> Machine<E> {
             searched: vec![0; members],
             mismatch: BTreeMap::new(),
             answer_budget: vec![ANSWER_BURST_BYTES; members],
-            owed: BTreeSet::new(),
+            owed: BTreeMap::new(),
             owed_futile: 0,
             proofs_made: 0,
         })
@@ -932,11 +1010,71 @@ impl<E: Engine> Machine<E> {
         self.voids.contains_key(&(window, member))
     }
 
-    /// Times the node went back and adopted windows again with summaries that came late.
+    /// The bytes of its log the node holds in memory, as its index counts them: those of the
+    /// blocks a session holds or waits for, those of the blocks a replay holds or waits for, and
+    /// apart the records of the revision in a second lane, which are written when the lanes are
+    /// exchanged. The log a node reads to start is not counted: it is all in memory until the
+    /// first pruning.
+    pub fn log_held(&self) -> (usize, usize, usize) {
+        let bytes = |blocks: BTreeSet<u64>| -> usize {
+            let sum: u64 = blocks.iter().map(|b| self.index.bytes(*b)).sum();
+            usize::try_from(sum).unwrap_or(usize::MAX)
+        };
+        let session = bytes(
+            self.session
+                .keys()
+                .chain(&self.session_wait)
+                .copied()
+                .collect(),
+        );
+        let replay = bytes(
+            self.replay_blocks
+                .union(&self.replay_wait)
+                .copied()
+                .collect(),
+        );
+        let revisions = self.replay.as_ref().map_or(0, |rp| rp.held_bytes());
+        (session, replay, revisions)
+    }
+
+    /// The records a replay in the second lane holds until the exchange: how many, the largest
+    /// in bytes, and the windows adopted again so far (a record is for one of them at most).
+    pub fn log_pending(&self) -> (usize, usize, usize) {
+        self.replay.as_ref().map_or((0, 0, 0), |rp| rp.pending())
+    }
+
+    /// The most bytes of the log any one block of it takes, as the index counts them.
+    pub fn log_block_bytes_max(&self) -> u64 {
+        self.index.largest()
+    }
+
+    /// The size of the index of the log, in ranges.
+    pub fn log_index_ranges(&self) -> usize {
+        self.index.ranges_held()
+    }
+
+    /// The byte ranges of the log that hold the checkpoints of members for the windows of the
+    /// block of `window` (kept in the index for a later use).
+    pub fn log_claim_ranges(&self, window: u64) -> Vec<(u64, u64)> {
+        self.index.claim_ranges(self.block_of(window)).to_vec()
+    }
+
+    /// The byte ranges of the log that hold the frames of the block of `window`.
+    pub fn log_ranges(&self, window: u64) -> Vec<(u64, u64)> {
+        self.index.ranges(self.block_of(window)).to_vec()
+    }
+
+    /// The windows the node holds a snapshot of the lane for, oldest first.
+    pub fn snapshot_windows(&self) -> Vec<u64> {
+        self.snaps.keys().copied().collect()
+    }
+
+    /// Times the node read blocks of its log for windows older than its memory.
     pub fn deep_sessions(&self) -> u64 {
         self.deep_sessions
     }
 
+    /// Times the node went back and adopted windows again with summaries that came late.
     pub fn revisions(&self) -> u64 {
         self.revisions
     }
@@ -1012,12 +1150,49 @@ impl<E: Engine> Machine<E> {
         self.cells.prefix(self.index_of(window).saturating_add(1))
     }
 
-    /// The oldest window a revision can still go back to from memory.
-    fn horizon(&self) -> u64 {
-        if self.deep.is_some() {
-            return self.cfg.first_window;
-        }
-        self.normal_horizon()
+    /// The block of windows a window is in: [`Config::keep_windows`] windows, from the first.
+    fn block_of(&self, window: u64) -> u64 {
+        self.index_of(window) / self.cfg.keep_windows.max(1)
+    }
+
+    /// The windows of a block, from the first to one past the last.
+    fn block_windows(&self, block: u64) -> (u64, u64) {
+        let size = self.cfg.keep_windows.max(1);
+        let first = self
+            .cfg
+            .first_window
+            .saturating_add(block.saturating_mul(size));
+        (first, first.saturating_add(size))
+    }
+
+    /// The windows older than memory that the blocks held from the log have, in order.
+    fn held_old_windows(&self) -> Vec<u64> {
+        let (floor, next) = (self.normal_horizon(), self.next);
+        let blocks: BTreeSet<u64> = self
+            .session
+            .keys()
+            .chain(&self.replay_blocks)
+            .copied()
+            .collect();
+        blocks
+            .into_iter()
+            .flat_map(|block| {
+                let (first, end) = self.block_windows(block);
+                first..end.min(floor).min(next)
+            })
+            .collect()
+    }
+
+    /// Whether the blocks the node holds from its log include the block.
+    fn block_held(&self, block: u64) -> bool {
+        self.session.contains_key(&block) || self.replay_blocks.contains(&block)
+    }
+
+    /// Whether the node holds what it has of the window: its summaries, reports and sets. That is
+    /// so for the windows of its memory (`data_floor`) and those of the blocks of its log that a
+    /// session or a replay holds.
+    fn holds(&self, window: u64) -> bool {
+        window >= self.data_floor() || self.block_held(self.block_of(window))
     }
 
     fn normal_horizon(&self) -> u64 {
@@ -1047,10 +1222,23 @@ impl<E: Engine> Machine<E> {
     }
 
     fn write(&mut self, file: File, payload: &[u8]) {
-        self.out.push(Action::Write {
-            file,
-            bytes: frame(payload),
-        });
+        let bytes = frame(payload);
+        if file == File::Log {
+            self.note_frame(payload, bytes.len());
+        }
+        self.out.push(Action::Write { file, bytes });
+    }
+
+    /// Notes in the index of the log a frame of `size` bytes written at its end.
+    fn note_frame(&mut self, payload: &[u8], size: usize) {
+        let start = self.log_len;
+        self.log_len = start.saturating_add(size as u64);
+        if let Some((window, claim)) = frame_window(payload) {
+            if window >= self.cfg.first_window {
+                let block = self.block_of(window);
+                self.index.add(claim, block, start, self.log_len);
+            }
+        }
     }
 
     /// Handles one event and returns what the node asks of its shell.
@@ -1067,7 +1255,7 @@ impl<E: Engine> Machine<E> {
             Event::Message { from, message } => self.message(from, message),
             Event::Tick => self.tick(),
             Event::DiskDone { token } => self.disk_done(token),
-            Event::LogRead { log } => self.load_log(&log),
+            Event::LogRead { offset, bytes } => self.on_log_read(offset, &bytes),
             Event::Revoke {
                 member,
                 effective_window,
@@ -1109,6 +1297,7 @@ impl<E: Engine> Machine<E> {
                 break;
             }
             applied += payload.len() + store::FRAME_OVERHEAD;
+            self.note_frame(payload, payload.len() + store::FRAME_OVERHEAD);
         }
         let applied = applied.min(log_len);
         let mut rebuilt = true;
@@ -1177,7 +1366,7 @@ impl<E: Engine> Machine<E> {
             }
         }
         // Summaries kept in the log for windows the adoption did not use are late too.
-        for window in self.horizon()..self.next {
+        for window in self.normal_horizon()..self.next {
             let have = self.have(window);
             if self.held_mask(window) & !have.present != 0
                 || self.void_mask(window) & !have.void != 0
@@ -1185,6 +1374,9 @@ impl<E: Engine> Machine<E> {
                 self.stale.insert(window);
             }
         }
+        // What the node read of its log to start is not kept beyond its memory: the index says
+        // where the rest is.
+        self.prune();
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         if fresh {
             self.set_phase(Phase::Trusted);
@@ -1606,6 +1798,9 @@ impl<E: Engine> Machine<E> {
     /// Adopts the next window once its own summary is frozen and each member's summary is in or
     /// has been waited for as long as `ABSENT_NS`; with the summaries it holds.
     fn adopt(&mut self) -> bool {
+        if self.replay.is_some() && self.cfg.bugs.has(Bug::FirstLaneWaits) {
+            return false;
+        }
         let window = self.next;
         let me = self.cfg.id;
         let Some(frozen) = self.frozen_at.get(&window).copied() else {
@@ -1703,13 +1898,14 @@ impl<E: Engine> Machine<E> {
     }
 
     /// The leaf hashes of the set of `window` the node lacks a report for, each with a peer to ask:
-    /// a member that listed it, or a peer whose checkpoint covers a member that listed it. The
+    /// a member that listed it, or a peer whose checkpoint covers a member that listed it (only the
+    /// latter for a report of the node's own, which it lacks only if a bit of it flipped). The
     /// peer changes from tick to tick, so one that does not answer does not hold the node up.
     fn lacking(&self, window: u64) -> Vec<(usize, Hash)> {
         let mut holders: BTreeMap<Hash, Vec<usize>> = BTreeMap::new();
         let void = self.void_mask(window);
         for m in 0..self.cfg.members {
-            if m == self.cfg.id || !self.needs(m, window) || void >> m & 1 == 1 {
+            if !self.needs(m, window) || void >> m & 1 == 1 {
                 continue;
             }
             let Some(signed) = self.summaries.get(&(window, m)) else {
@@ -1730,7 +1926,12 @@ impl<E: Engine> Machine<E> {
                     .is_some_and(|item| E::verify(item, window));
                 if !have {
                     let list = holders.entry(*leaf).or_default();
-                    list.push(m);
+                    // A report of the node's own is held until a bit of it flips in memory; then
+                    // it is asked of the peers that hold it, as any other, or the window could not
+                    // be adopted again until it left memory and came back from the log.
+                    if m != self.cfg.id {
+                        list.push(m);
+                    }
                     list.extend(backers.iter().copied());
                 }
             }
@@ -1819,7 +2020,7 @@ impl<E: Engine> Machine<E> {
     fn claim_ok(&mut self, member: usize, lane: LaneKind, claim: &Claim, relayed: bool) -> bool {
         let window = claim.body.window.number;
         let shape = self.window_in_bounds(window)
-            && window >= self.horizon()
+            && self.holds(window)
             && match lane {
                 LaneKind::Live => claim.cover.is_empty(),
                 LaneKind::Compare => {
@@ -2046,6 +2247,8 @@ impl<E: Engine> Machine<E> {
             // for nothing. Owed again, it would have the node read its log for nothing and put
             // off every search for a difference meanwhile.
             || self.have(window).void >> member & 1 == 1
+            // Nor does one of a proof that is in the log and waits for that revision.
+            || self.owed.get(&window).is_some_and(|m| m >> member & 1 == 1)
             || !self.proof_holds(member, window, &proof)
         {
             return;
@@ -2066,9 +2269,9 @@ impl<E: Engine> Machine<E> {
         if window < self.next {
             self.stale.insert(window);
             self.stale_since.entry(window).or_insert(self.ticks);
-            if window < self.normal_horizon() {
+            if window < self.data_floor() {
                 // Older than memory: the node reads its log and goes back over it.
-                self.owed.insert(window);
+                *self.owed.entry(window).or_insert(0) |= 1 << member;
             }
         }
         self.dirty.insert((LaneKind::Compare, window));
@@ -2130,11 +2333,12 @@ impl<E: Engine> Machine<E> {
             self.refused_unsigned += 1;
             return;
         }
-        if window < self.horizon() {
+        if !self.holds(window) {
             // Older than memory by more than the windows two nodes may differ by: the log is read,
             // and the question asked again after.
-            if window.saturating_add(DEEP_MARGIN) < self.horizon() {
+            if window.saturating_add(DEEP_MARGIN) < self.normal_horizon() {
                 self.deep_wanted_by.insert(from);
+                self.deep_wanted.insert(window);
             }
             return;
         }
@@ -2219,9 +2423,10 @@ impl<E: Engine> Machine<E> {
         }
         if items.is_empty() {
             if window >= self.cfg.first_window
-                && window.saturating_add(DEEP_MARGIN) < self.horizon()
+                && window.saturating_add(DEEP_MARGIN) < self.normal_horizon()
             {
                 self.deep_wanted_by.insert(from);
+                self.deep_wanted.insert(window);
             }
         } else {
             self.send(from, Message::Report { window, items });
@@ -2229,7 +2434,7 @@ impl<E: Engine> Machine<E> {
     }
 
     fn on_report(&mut self, window: u64, items: Vec<E::Item>) {
-        if window < self.horizon() || window > self.window_ceiling() {
+        if !self.holds(window) || window > self.window_ceiling() {
             return;
         }
         let check = !self.cfg.bugs.has(Bug::SkipFetchedHashCheck);
@@ -2279,6 +2484,7 @@ impl<E: Engine> Machine<E> {
 
     fn tick(&mut self) {
         self.ticks += 1;
+        self.replayed_tick = 0;
         for budget in &mut self.claim_budget {
             *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
         }
@@ -2330,7 +2536,9 @@ impl<E: Engine> Machine<E> {
         let normal = self.normal_horizon();
         let mut live: Vec<u64> = Vec::new();
         let mut quiet: Vec<u64> = Vec::new();
-        for window in self.horizon()..self.next {
+        let mut held = self.held_old_windows();
+        held.extend(self.normal_horizon()..self.next);
+        for window in held {
             if !self.summaries.contains_key(&(window, me)) {
                 continue;
             }
@@ -2472,47 +2680,94 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// The snapshot a revision of the oldest window in memory goes back to: the newest at or
-    /// before the horizon, which is older than it by less than a step of the snapshots kept.
-    fn snap_anchor(&self) -> Option<u64> {
-        self.snaps
-            .range(..=self.horizon())
-            .next_back()
-            .map(|(w, _)| *w)
-    }
-
-    /// The oldest window whose reports and summaries are held: a revision goes back to the newest
-    /// snapshot at or before the window that changes, and replays every window from it, so the
-    /// sets of the windows between that snapshot and the horizon are held too.
+    /// The oldest window whose reports and summaries are held in memory: the window before which
+    /// the node keeps nothing but what a session or a replay loaded from its log. That is the
+    /// horizon, less two things. A replay in a second lane still has to adopt the windows from
+    /// where it stands. And a window that is late waits for the reports of its member, or for the
+    /// revision before it to end, and may pass the horizon meanwhile: what came for it would be
+    /// lost, and only a read of the log would find it again. So the memory goes back to the oldest
+    /// late window of the `late_windows` before the horizon. A member that never gives the reports
+    /// has the node hold that many more and no more.
     fn data_floor(&self) -> u64 {
-        self.snap_anchor()
-            .map_or(self.horizon(), |anchor| anchor.min(self.horizon()))
+        let normal = self.normal_horizon();
+        let from = normal
+            .saturating_sub(self.late_windows())
+            .max(self.kept_from);
+        let late = self.stale.range(from..).next().copied().unwrap_or(normal);
+        normal.min(self.replay_at).min(late).max(self.kept_from)
     }
 
-    /// Drops the snapshots that are not kept at the age they have now (`snap_kept`), those older
-    /// than the snapshot a revision of the oldest window in memory goes back to, and keeps that
-    /// one.
+    /// The windows that become ready while a late one waits as long as an honest member may have
+    /// it wait: for its reports (`ABSENT_NS`), for the part in memory of a replay that has passed
+    /// it, and two ticks to ask and adopt. 3 for the toy with 6 windows kept, 4 for a node.
+    fn late_windows(&self) -> u64 {
+        let replay = self
+            .cfg
+            .keep_windows
+            .div_ceil(E::REPLAY_WINDOWS_PER_TICK.max(1));
+        let ticks = self.absent_ticks().saturating_add(replay).saturating_add(2);
+        ticks.div_ceil(WINDOW_TICKS.max(1))
+    }
+
+    /// Whether the snapshot of `window` is kept now (`snap_kept`).
+    fn kept(&self, window: u64) -> bool {
+        self.kept_at(window, self.next)
+    }
+
+    fn kept_at(&self, window: u64, next: u64) -> bool {
+        snap_kept(
+            self.index_of(window),
+            self.index_of(next),
+            self.cfg.keep_windows,
+        )
+    }
+
+    /// Drops the snapshots that are not kept at the age they have now (`snap_kept`).
     fn thin_snapshots(&mut self) {
-        let (next, floor) = (self.next, self.horizon());
-        let anchor = self.snap_anchor();
+        let (first, next, keep) = (self.cfg.first_window, self.next, self.cfg.keep_windows);
         self.snaps
-            .retain(|w, _| Some(*w) == anchor || (*w > floor && snap_kept(*w, next)));
+            .retain(|w, _| snap_kept(w.saturating_sub(first), next.saturating_sub(first), keep));
     }
 
+    /// Drops what the node holds for windows it no longer holds: older than its memory and in no
+    /// block of its log that a session or a replay holds.
     fn prune(&mut self) {
-        let floor = self.horizon();
-        let data = self.data_floor();
+        let floor = self.data_floor();
+        self.kept_from = floor;
         self.thin_snapshots();
-        self.summaries.retain(|(w, _), _| *w >= data);
-        self.voids.retain(|(w, _), _| *w >= data);
-        self.items.retain(|(w, _), _| *w >= data);
-        self.own.retain(|(_, w), _| *w >= floor);
-        self.direct.retain(|(_, _, w), _| *w >= floor);
-        self.claims.retain(|(_, _, w), _| *w >= floor);
-        self.relay_todo.retain(|(_, _, _, w)| *w >= floor);
-        self.unions.retain(|w, _| *w >= data);
-        self.frozen_at.retain(|w, _| *w >= floor);
-        self.blocked.retain(|w| *w >= data);
+        // A block that is on its way holds what its first ranges brought.
+        let mut blocks: BTreeSet<u64> = self
+            .session
+            .keys()
+            .chain(&self.replay_blocks)
+            .copied()
+            .collect();
+        blocks.extend(self.loading.keys().copied());
+        let (first, size) = (self.cfg.first_window, self.cfg.keep_windows.max(1));
+        let held = |w: &u64| *w >= floor || blocks.contains(&(w.saturating_sub(first) / size));
+        let normal = self.normal_horizon();
+        self.summaries.retain(|(w, _), _| held(w));
+        // A proof whose window leaves memory before a revision took it in (a long replay had passed
+        // the window) is in the log: the node owes the window a revision.
+        for (window, member) in self.voids.keys() {
+            let at = self.index_of(*window);
+            if !held(window)
+                && *window < self.next
+                && self.cells.get(at).unwrap_or_default().void >> member & 1 == 0
+            {
+                *self.owed.entry(*window).or_insert(0) |= 1 << member;
+            }
+        }
+        self.voids.retain(|(w, _), _| held(w));
+        self.items.retain(|(w, _), _| held(w));
+        self.own.retain(|(_, w), _| *w >= normal);
+        self.direct.retain(|(_, _, w), _| *w >= normal);
+        self.claims.retain(|(_, _, w), _| *w >= normal);
+        self.relay_todo.retain(|(_, _, _, w)| *w >= normal);
+        self.unions.retain(|w, _| held(w));
+        self.union_at.retain(|w, _| held(w));
+        self.frozen_at.retain(|w, _| *w >= normal);
+        self.blocked.retain(held);
     }
 
     // ---- comparing what peers published ----

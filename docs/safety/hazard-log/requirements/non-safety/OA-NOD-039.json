@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-039",
+  "function": "node_long_cut_off",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A cut-off of 736 windows heals from blocks of the log in slices and the nodes end with one record, in a run of 993 windows and in one of the toy's whole capacity."
+}

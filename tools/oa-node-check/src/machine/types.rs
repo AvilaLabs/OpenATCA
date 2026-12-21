@@ -367,6 +367,17 @@ pub enum Notice {
         /// Windows the lane adopted again: from the first whose set changed to `to`.
         replayed: u64,
     },
+    /// The comparison lane adopted `windows` windows again in tick `tick` of the node, in a
+    /// revision (a second lane's slice of one, or a revision of few windows done at once).
+    Replay {
+        tick: u64,
+        windows: u64,
+    },
+    /// The node went back to a window older than it holds in memory (the start of a revision that
+    /// the read of its log brought): `first` is the first window that was late.
+    Gone {
+        first: u64,
+    },
     /// `member` is void for `window`: two different summaries of its own for it, or a summary that
     /// lists a report of another window. Its reports are left out of the window.
     Voided {
@@ -526,9 +537,11 @@ pub enum Event<I, T> {
     DiskDone {
         token: u64,
     },
-    /// The whole log as the disk holds it now, in answer to `Action::ReadLog`.
+    /// The bytes of the log at `offset` as the disk holds them now, in answer to
+    /// `Action::ReadLog`: as many as were asked for, or fewer if the log is shorter.
     LogRead {
-        log: Vec<u8>,
+        offset: u64,
+        bytes: Vec<u8>,
     },
     /// The authority removes `member` from the windows from `effective_window` on.
     Revoke {
@@ -559,9 +572,13 @@ pub enum Action<T> {
     Sync {
         token: u64,
     },
-    /// Read the whole log and give it back as `LogRead`: a revision that goes back further than
-    /// the node holds in memory, or a peer asking for something older.
-    ReadLog,
+    /// Read `len` bytes of the log from `offset` and give them back as `LogRead`: a range of
+    /// the frames of some windows older than the node holds in memory, for a revision that goes
+    /// back further, or a peer asking for something older.
+    ReadLog {
+        offset: u64,
+        len: u64,
+    },
     /// Wake the node with a `Tick` after this long by its own clock.
     SetTimer {
         after_ms: u64,

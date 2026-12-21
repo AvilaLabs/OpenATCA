@@ -130,11 +130,14 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   `tests/sim.rs`, `src/bin/oa-node-sim.rs`.
 - **OA-NOD-020** For every seed the checker, which knows the plan, requires that:
   (a) no node the plan did not corrupt is named for a compute fault, no member the plan did not make lie is accused
-  of equivocation or made void, and no healthy node stops;
+  of equivocation or made void, no healthy node says of a healthy peer that its record is not what its summaries
+  make (`Notice::Record`, OA-NOD-032), and no healthy node stops;
   (b) a naming is right if the claim it was made against had more than half of the list among the claims published
   up to its time (a node that begins to compute wrong later, and replays the window, can make it a split afterwards;
   a node that names its own claim, which may stop or sync too late to reach the record, is judged by the claims the
-  others held);
+  others held, and so is one that revises the window within the slack after it names, whose claim is replaced before
+  it is sent: seed 26,006,951 named at its adoption with three of four holding the claim and revised 17 ms later, as
+  it does on main);
   a node corrupted in compute that gave a healthy node a wrong comparison checkpoint is named by that node within a
   stated bound after the faults stop when more than half of the list, counting the claims that reached the node while
   the window was in its memory, hold the claim it differs from, and otherwise the node has said a split or a
@@ -163,8 +166,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (j) no healthy node ends with a log of more than `LOG_CEILING` (1,000,000 bytes, about 2.3 times the largest log
   of seeds 0 to 6,399, 432,893 bytes; 435,253 bytes over seeds 0 to 12,799) or holds of one member more than its
   two buckets let in over the run, each its burst and a refill for every tick (OA-NOD-028);
-  (k) no node replays more windows in a minute, beside its largest revision there, than the replay rate of its
-  engine gives (OA-NOD-023);
+  (k) no node adopts again more windows in any one tick than the replay rate of its engine gives, counted for each
+  life of each node (OA-NOD-023);
   (l) no healthy node reads its log a second time for the same member within 126 s of a read that brought nothing:
   while it was open the node did not go back to the start of the lane (OA-NOD-023);
   (m) while a member floods, the healthy nodes hold the same member set and the same comparison checkpoint of each
@@ -183,9 +186,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   the liar does not serve, the wait out of the replay of a revision begun just before (the windows kept over
   the engine's replay rate: 3 s for the toy's 6 windows, 20 s for the 40 of a plan that drips), three ticks to
   ask, answer, adopt and publish, and 1 s for the clocks. That is 17 s for the toy, 34 s with the memory of
-  40 windows, and the wait of the largest revision a healthy node made inside the bound when that is more than the
-  windows kept (a value for a window older than the snapshots held has a node go back to the start of the lane, and
-  the next revision waits out all of those windows). Naming is no part of it, since the nodes hold one set without
+  40 windows, and the wait of the largest revision a healthy node began inside the bound when that is more than the
+  windows kept (a value for a window older than memory has a node go back to a snapshot behind it, OA-NOD-038, and
+  the next revision waits out all of those windows; a revision is said when its replay in slices ends, so it counts
+  from when it began). A window that two healthy nodes came to the same set of only after it left their memory is
+  published by neither again (no peer would take a claim of it): for such a window the check reads their logs, and
+  passes when the logs hold the same members and reports in every window from the first to it, adopted and revised
+  for the last time by the end of the bound. Naming is no part of it, since the nodes hold one set without
   the claim of a node that gives none; a node that computes wrong is named by the healthy nodes within
   `FLOOD_NAME_LAG_MS` (60 s) of its checkpoint reaching them when more than half of the list hold the other claim
   (OA-NOD-025, OA-NOD-028, OA-NOD-030). The longest time measured over 12,800 seeds is 12,090 ms (seed 3542, the 10 s
@@ -193,12 +200,27 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   went back over the whole lane for a value of a window older than its snapshots, written out in `tests/sim.rs`, took
   17,904 ms, which the bound allows for. Counted from the window
   being ready the longest is 82,073 ms (seed 3542: a flood and dripped summaries released after 101 s).
+  (o) while a replay goes on in the second lane a healthy node adopts each window within `PROMPT_MS` (4 s) of when
+  it would have without one (the readiness of the window and the wait for absent members, and for a member the plan
+  has list reports it does not serve, the whole `ABSENT_NS`, which the node waits with or without a replay: seed
+  26,009,631 adopted 6 s after readiness in windows before any replay as in those during one); a revision of no more
+  windows than the replay rate is made at once in the first lane and is no replay going on (seeds 18,500,066,
+  18,500,122 and 18,500,157 with the regional engine counted each as one, and a window late for a flood as late for
+  it); a window in a disturbance,
+  and one at a node that is down or has a slow disk or feed, is left out as in (m). The planted bug `first-lane-waits`
+  (the first lane waits for the replay) is found by it;
+  (p) no healthy node holds more of its log at once, or reads more of it in a run, than its blocks allow. With `B`
+  the most bytes any block of its final log takes and `F` its largest frame: a session holds at most
+  `SESSION_BLOCKS` times `B`, a replay at most `REPLAY_BLOCKS` times `B`, and the records of a revision not yet
+  exchanged at most `F` for each window it replayed; it reads at most `SESSION_READS * B` (44 blocks, OA-NOD-037)
+  for each session it held (and one more), and for each replay `B` for each `keep` windows of it and two more. The log read to start is
+  not counted: all of it is in memory until the first pruning. The planted bug `whole-log-read` is found by it.
 
   The plan may make one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
   node is still named within the stated bound. Checkpoints of different member sets are never compared as one.
   Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of nineteen planted bugs in the machine, behind a switch used only by tests (publishing before the
+- **OA-NOD-021** Each of twenty-one planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
@@ -206,9 +228,10 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   relayer's word, asking only the members that listed a report for it, leaving the members not heard out of the list a
   majority is counted of, letting a revision follow another at once, not searching for a difference between two
   records older than memory, deciding a naming on half of the list, trusting a restarted node at its eleventh match,
-  counting its twelve matches without the row), is found by the checker within a stated number of seeds (4, 33,
-  115, 1, 80, 87, 1, 2 and 64 for the last nine, from the plans of those seeds), and the same seeds pass
-  without it.
+  counting its twelve matches without the row, a replay that makes the first lane wait, a read of the whole log
+  for a session), is found by the checker within a stated number of seeds (4, 33, 115, 1, 16, 87, 1, 2, 64, 80
+  and 2 for the last eleven, from the plans of those seeds; the seed of `no-replay-budget` was 80 before the replay
+  went on in slices), and the same seeds pass without it.
   Tests: `tests/sim.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
@@ -234,11 +257,34 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   is found by it (seed 80); the fault `DripSummaries` is the lie.
 
   From memory a node goes back at most `KEEP_WINDOWS` windows (snapshots of the comparison lane, kept as
-  OA-NOD-035 says). Further back, when a peer's claim shows members it lacks in a window older than that, or a peer asks about one, it reads
-  its own log, at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN` ticks. It keeps what the log holds (summaries,
-  proofs that a member is void, adopted sets) for `DEEP_TICKS` ticks, asks for the summaries and reports it lacks
-  and the proofs it lacks, goes back to the start of the lane and adopts every window again by the same rule, so
-  both sides of a long partition end at the same union. A proof of a window older than memory that the node makes
+  OA-NOD-035 says). A revision of more than `REPLAY_WINDOWS_PER_TICK` windows is replayed on a second comparison
+  lane, at most that many windows a tick, and the first lane goes on adopting, publishing and answering as before.
+  One exchange at the end puts the second lane in its place: the cells, unions, points, snapshots, the node's own
+  checkpoints, the `TAG_REVISE` records and the publications, all or none, so a node that crashes in the replay
+  restarts with a log as if it had not begun. A change behind the window the replay is at waits for the next replay;
+  one ahead of it goes in. A replay that began at most `REPLAY_AGAIN_TICKS` (2) ticks before begins again from the
+  older window, letting the blocks it loaded go, so the proofs of a burst, which come over a few milliseconds and
+  each from another peer, are taken in by one replay and not one after another (seed 24,007,051 replayed again for a
+  proof that came 4 ms after the first). Check (o) holds a node to adopt each window within 4 s of its time while a replay goes on,
+  and the revision of a whole lane of 914 windows took 457 ticks in the toy (OA-NOD-039).
+
+  Further back, when a peer's claim shows members it lacks in a window older than that, or a peer asks about one, it
+  reads its own log, at most once in `DEEP_TICKS` plus `DEEP_COOLDOWN` ticks, and by byte ranges (OA-NOD-037): the
+  log is indexed, as its frames are written, by block of `keep_windows` windows, and a read asks for the ranges of the
+  blocks the question needs. A session of `DEEP_TICKS` ticks holds at most `SESSION_BLOCKS` (4) blocks at a time
+  and lets them go when it ends. It reads the blocks wanted, one a tick, those wanted most first: of windows a
+  proof made void that a revision has still to take in, of windows its own search needs, of windows a peer's claim
+  wants, and of windows a peer asked about. When it holds four, the block it read longest ago makes room for one
+  wanted, once it has held it `SESSION_STAY` (6) ticks, or, for a block with a window that waits for a late member,
+  that wait (`ABSENT_NS`) and 3 ticks; so a session reads at most `SESSION_READS` (44) blocks, and goes back to a
+  block it let go when a proof wants it again. Before, a session went through the blocks in one direction only, and
+  a proof for a window behind the ones it held waited for the next session: in seed 24,016,791 a proof for window 4
+  waited from 165 s to 222 s and held back every search meanwhile. It keeps what they hold (summaries, proofs that a member is void,
+  adopted sets), asks for the summaries and reports it lacks and the proofs it lacks, goes back to the first window
+  that changes (the snapshot of OA-NOD-035 nearest before it) and adopts every window again by the same rule, so
+  both sides of a long partition end at the same union. A replay loads the blocks it is about to adopt, at most
+  `REPLAY_BLOCKS` (2) at once, and drops those it has passed. A range that comes cut or fails its check is a damaged
+  disk, handled as at the start of the node, never skipped. A proof of a window older than memory that the node makes
   itself (OA-NOD-032) has it read its log without anyone's question; a peer whose search found nothing waits the
   same 80 ticks, doubling up to an hour.
 
@@ -249,7 +295,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   restarted node does whose replay gives another checkpoint than the one it had published.
 
   A member whose claims or questions made a node read for nothing waits twice as long each time before it can cause
-  another read: 80 ticks, then 160, up to `DEEP_BACKOFF_MAX` (3,600 ticks, one hour). A read that was followed,
+  another read (a member whose claim wants only windows memory still holds, a late one past the horizon, has asked
+  for no read and is not made to wait: seed 26,016,183 had both members wait for a read one of them asked for, and
+  the next read came after the end of the run): 80 ticks, then 160, up to `DEEP_BACKOFF_MAX` (3,600 ticks, one hour). A read that was followed,
   within the `DEEP_TICKS` the log is kept, by the node going back to the start of the lane (which only what the
   read brought makes it do) forgives the members it was for, so an honest member after a real partition heals at
   the same speed as before. A member's wait is forgotten once `DEEP_BACKOFF_MAX` ticks have passed since it ended,
@@ -258,7 +306,11 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   1,440, 2,780 and 5,400 ticks, then 3,660 apart). Check (l) and the fault `InflatedCover` are the lie and the
   check.
 
-  A summary no one backs with reports holds no revision back after `ABSENT_NS`. A gap longer than the log is not
+  A window that waits for a late member is kept in memory past the horizon, up to the windows that become ready in
+  that wait, a replay of the memory and two ticks (`late_windows`: 3 for the toy with 6 windows kept, 4 for a node),
+  so a summary whose reports come just as its window would leave memory is taken in (seed 25,016,934: the reports
+  were held up by a partition, came as the window left memory, and were dropped with it until a read of the log
+  found them again 30 s later). A summary no one backs with reports holds no revision back after `ABSENT_NS`. A gap longer than the log is not
   bridged by this: that node is rebuilt from a peer's snapshot. Snapshots are in-memory copies and a restart replays
   the node's own log. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-024** The growing member set is modelled in TLA+ (`docs/tla/NodeSets.tla`): no false alarm, a revision is
@@ -320,12 +372,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   each is a summary and a report of another window, which is one a window at most because it is void for the window
   after, or 2,488,320 bytes if each is two headers (17,280 of at most 144 bytes); and 177 million bytes of
   checkpoints (a bucket of 128 KB and a refill of 2 KB a tick);
-  (L6) make a node hold in memory of it at once at most 72,357,264 bytes of summaries (one for each of the 69
-  windows from the oldest kept to 4 ahead of the one adopted) and as much of proofs, which is what check (j) holds
+  (L6) make a node hold in memory of it at once at most 76,551,888 bytes of summaries (one for each of the 69
+  windows from the oldest kept to 4 ahead of the one adopted, and of the 4 older that are kept while one of them
+  waits for a late member, OA-NOD-023) and as much of proofs, which is what check (j) holds
   the toy to (69 times 2,128 bytes, twice, for the 64 windows the hoard plans keep, 45 for 40 and 11 for 6);
-  (L7) make a node read its whole log, once at the first claim or question of its that wants a window older than
-  memory, and again only after 140 ticks, 220, 380, 700 and so on, doubling up to an hour: 29 reads in a day
-  (OA-NOD-023);
+  (L7) make a node read blocks of its log, once at the first claim or question of its that wants a window older than
+  memory, and again only after 140 ticks, 220, 380, 700 and so on, doubling up to an hour: 29 reads in a day, each at
+  most `SESSION_READS` (44) blocks of `keep` windows, 1,276 blocks in a day, that is at most `1,276 * B` bytes
+  where `B` is the bytes of the largest block, and not `29 * L` for `L` the bytes of the log, which is what a read of
+  the whole log was (OA-NOD-023, OA-NOD-037);
   (L8) be named in a notice, for a void, for running out of its budget (once for each stretch of the lie), or as the
   holder of a claim that contradicts another of its own;
   (L9) hold back a whole memory of summaries and give them at once: it gives no summary for 64 windows and then a
@@ -472,8 +527,10 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   Tests: `tests/machine.rs`, `tests/sim.rs`, `tests/lanes.rs`.
 - **OA-NOD-029** A node lacking a report that a summary lists asks, in turn, the members that listed it and every
   peer whose own checkpoint for that window or a later one covers the member that listed it, so a member that gives a
-  report to some peers only does not leave the others behind. A report that a flipped bit spoiled in memory is
-  replaced by the copy of the log when the node reads the log, and a peer refuses a copy that does not hash to its
+  report to some peers only does not leave the others behind. A report of the node's own is asked of those peers
+  too when a flipped bit spoiled it in memory: before, it was asked of nobody, and a replay that reached the window
+  waited there until the window left memory and came back from the log (seed 25,033,074: 100 s). A report that a
+  flipped bit spoiled in memory is also replaced by the copy of the log when the node reads the log, and a peer refuses a copy that does not hash to its
   leaf, so a node does not pass the spoiled one on for good. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-030** A node names a member for a compute fault only when more than half of the members hold the other
   claim. For a window the node takes the members the list has for it, less those it holds a proof against (void for
@@ -510,13 +567,14 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   the last of them that one, and takes the first that differs and asks again inside that gap, so one window in 17,280
   (a day) takes three questions. (2) Scan: from that window, 64 windows at a time, up to `SEARCH_SCAN_WINDOWS`
   (1,024), the node asks for the hash of the inputs of each window, and the windows whose inputs differ (at most
-  `SEARCH_HEADS_WINDOWS`, 256) are the ones to look into. (3) Headers: 64 windows at a time the peer sends the signed
+  `SEARCH_HEADS_WINDOWS`, 256) are the ones to look into. (3) Headers: 64 windows at a time, all of one block of the log, the peer sends the signed
   headers it holds of each member (56 bytes each; for a member it holds void it sends the proof), the node verifies
   each tag, and two different headers of one member for one window are `Proof::Two`: the member is void for the
   window, the proof is logged and passed on as any other, and the node goes back over the window by the deep path,
   at the rate of OA-NOD-023 for revisions (a node that made a proof of a window older than memory reads its own log
-  for it without being asked, and the windows it owes are struck off by the first revision that brings them up to
-  date; a copy of a proof it has already gone back for, whenever it comes, asks for nothing). A window older than memory has its headers
+  for it without being asked, and the windows it owes are struck off, member by member, by the revision that makes
+  the member void in them, so a revision of another window leaves them owed and a proof whose window left memory
+  before a revision took it in is owed too; a copy of a proof it has already gone back for, whenever it comes, asks for nothing). A window older than memory has its headers
   in the log only: both nodes read it, as for any question about a window older than memory (OA-NOD-023), and the
   blame for a read made for nothing is the one that exists. (4) If the headers are all the same, the record of one of
   the two is not what its summaries make (the peer's fault, or a corrupted record of the node's own): it is said
@@ -534,16 +592,21 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   node is at (a copy that came late, after it went on to the next) is not taken and blames nobody (seed 3898 of the
   first sweep of the search blamed honest peers for it, and the nodes then held different records for 70 s). A
   search that was settled meanwhile by something else (the claims no longer differ) or whose answers did not fit
-  because the peer was revising begins again, twice, before it blames anyone.
+  because the peer was revising begins again, twice, before it blames anyone; one that begins again after an answer that came at once waits
+  `SEARCH_RESEND_TICKS` first, since a peer that has just found the proof itself has another record before its
+  proof and its claim reach the node (asked three times in one tick, an honest peer was blamed, seed 24,008,966).
+  Asked for the headers of windows in more blocks than a session holds, a peer could not read them in one session
+  and never answered (seed 24,007,051): asked a block at a time, it reads one block for each.
   What a search costs: a probe 512 bytes and its answer at most 5,120 (64 points of 80 bytes); a full search of a day
-  at most 11,776 bytes sent (3 narrowing probes, 16 of the scan, 4 asks for headers) and 1,014,784 received (the
+  at most 18,432 bytes sent (3 narrowing probes, 16 of the scan, 17 asks for headers, one for each block of the
+  1,024 windows scanned) and 1,014,784 received (the
   headers of 64 members of 256 windows being 917,504 of them). What a peer can make a node send is held by a bucket
   of answers for each peer: `ANSWER_BURST_BYTES` (1,048,576) filled `ANSWER_REFILL_BYTES` (2,048) a tick, at most
-  177,995,776 bytes a day to one peer; and what it can make a node do beyond that is the reads of L7 (29 a day) and
+  177,995,776 bytes a day to one peer; and what it can make a node do beyond that is the reads of L7 (29 sessions a day, of blocks) and
   the proofs of L5, each charged to the bucket of proofs of the member it is against. Peers that never answer probes cost it,
   all together, at most four probes of 512 bytes each 13 ticks, 13,613,056 bytes a day. A peer that makes the node
   search for nothing costs it one search in its wait: 29 a day at most (at 0, 80, 240, 560, 1,200, 2,480, 5,040 and
-  then every 3,600 ticks), 341,504 bytes sent a day, and no other peer's search is slower for it. Cost kept in
+  then every 3,600 ticks), 534,528 bytes sent a day, and no other peer's search is slower for it. Cost kept in
   memory: 72 bytes a window, kept for every window of the run, as the log keeps them.
   Bound: from the heal of a cut-off, the first window is found in a second or two (the claims of the two sides cross,
   3 ticks, a question and its answer) and the nodes hold one record for every window within `heal_bound_ms`, the bound
@@ -589,8 +652,65 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   from there again; the windows between are held in memory or come from the log. The snapshot it went back to
   stays, whatever its age, while the oldest window in memory needs it. The replay rate of OA-NOD-023 is
   paid on the windows really adopted again. Revising from each of 64 windows in turn gives the checkpoints of a lane
-  that replays from the start. Tests: `tests/machine.rs`.
+  that replays from the start. Tests: `tests/machine.rs`. What it keeps behind the memory is OA-NOD-038.
 - **OA-NOD-036** The after-land workflow runs the simulation of the toy engine in four shards of 3,200 seeds and of
   the real engine for as many seeds as fit in 20 minutes, each from `github.run_number * 100000`, and a failing seed
   prints the seed and the command that replays it; a job beside the checkpoints one runs the pinned plan of
   OA-NOD-034 on x86-64 and arm64. Tests: `.github/workflows/after-land.yml`.
+- **OA-NOD-037** A node keeps an index of its log, built as each frame is written and again at a start: for each block
+  of `keep_windows` windows counted from the first window, the byte ranges of the whole frames of its windows
+  (neighbouring ranges joined), and the `TAG_CLAIM` frames apart, by window. `Action::ReadLog { offset, len }` asks for a
+  range and `Event::LogRead { offset, bytes }` answers it. A session of a read holds at most `SESSION_BLOCKS` (4) blocks, reads
+  at most `SESSION_READS` (44) in its `DEEP_TICKS`, a block giving way to another only after `SESSION_STAY` ticks
+  (OA-NOD-023), and drops them when it ends; a replay holds the blocks it is about to adopt, at most
+  `REPLAY_BLOCKS` (2), and drops those it passed; of two frames of one union in the log the later by position wins. A
+  range that comes short, long, cut or failing its check is `Phase::Damaged`, as at the start. A window of a block
+  held counts as held (`holds`), so what asks about it is answered and not sent to read again. What a node holds of its
+  log at once, and reads in a run, is bounded by check (p) (OA-NOD-020). Before, one read held the whole log for 60
+  ticks: on the regional engine 1.88 to 2.37 MB at 10.6 to 13.8 ms for the log of 5 minutes (measured before the
+  change; the same measure after it is not made, only the toy's below). Measured in the toy, a log of 3.4 MB: at most
+  545,800 bytes held for a session and 296,080 for a replay. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-038** Behind the windows it keeps in memory, a node keeps one snapshot for each doubling of the age: for a
+  window `age` windows before the next to adopt, `age` at least `keep`, the snapshot of windows whose number is a
+  multiple of the larger of the step of OA-NOD-035 and the largest power of two not above `age` (`snap_kept`). A day
+  of 17,280 windows with 64 kept leaves 29 of them behind the memory (windows 0, 8,192, 12,288, 14,336, 15,360,
+  16,384, 16,896, 17,024 and 17,152 among them) beside the start of the lane: 30 copies. With the 17.7 MB of a copy of
+  the regional engine (OA-NOD-035, measured) that is about 531 MB, and one for every window would be about 306 GB (17,280
+  times 17.7 MB): both are arithmetic from the count, not a measure of a day. A replay starts from the newest of them
+  at or before the first changed window, and so is never longer than the age asked for. Tests: `tests/machine.rs`.
+- **OA-NOD-039** A cut-off of 736 windows (3,680 s, from 20 s to 3,700 s) between node 1 and nodes 0 and 2, with
+  64 windows kept and a member that gives two summaries of each window until it ends, heals in slices from blocks of
+  the log and ends with one record in a run of 5,000 s (993 windows) and in one of 20,000 s (3,993 windows, the
+  capacity of the toy's lane of 32,768 reports at about 8 a window); every check passes. Measured in that run:
+  longest replay 914 windows, 457 ticks at 2 a tick; most of the log held at once 576,544 bytes for a session and
+  296,080 for a replay, with 126,060 of records waiting, of a log of 3.4 MB (12.7 MB in the longer one); bytes read
+  in the run 4,354,048 at nodes 0 and 2 and 7,794,404 at node 1 (7,050,968 and 10,603,196 in the longer one: a
+  session goes back to a block it let go when a proof wants it, OA-NOD-023, so it reads more than before).
+  With member 3 lying for the whole run the same plan passes every check in 20,000 s and fails check (n) in 5,000 s,
+  at window index 769 (as it does at origin/main 45175a6, there at index 1,089): the nodes are still on their way to
+  one record at the end. Traced: a session holds 4 blocks, 256 windows; nodes 0 and 2 revise those from blocks of
+  the log in a few ticks, and node 1 replays its lane from the first window that changed to the present, 822 windows
+  (411 s); it searches for nothing while it replays (a search compares its record before the replay with the peer's,
+  OA-NOD-032), so the next 256 windows are found only after, and cost a replay of 915 windows, and the next one of
+  449. Each step of 256 windows of a cut-off costs a replay of the rest of the lane, and the windows the liar signs
+  twice after the heal, which no exchange of summaries finds (both covers hold member 3), wait for those steps too:
+  at 18,600 s of the longer run the nodes were still voiding windows of 9,000 s. The search by blocks of digests of
+  the claims held (L11), the step after this one, is meant to find every window apart in one exchange.
+  The sweeps of seeds 24,000,000 to 24,025,599, then 25,000,000 to 25,051,199 and 26,000,000 to 26,025,599 found
+  eleven faults, each now a seed of `tests/sim.rs` or a test of its own: a session read blocks in one direction only,
+  so a proof for a window behind it waited for the next session (24,016,791); a search asked for the headers of more
+  blocks than a session holds, and the peer could never answer (24,007,051); a replay began on the first proof of a
+  burst, and a proof 4 ms later waited for a second replay (24,007,051); a search asked again three times in a tick
+  and blamed an honest peer that had just found the proof itself (24,008,966); a restarted replay kept the blocks of
+  the one it dropped; a revision forgot the proofs it owed of other windows; a replay begun again overran the replay
+  rate in its tick (25,010,329); a summary whose reports came as its window left memory was lost (25,016,934); a
+  report of the node's own spoiled by a flipped bit was asked of nobody (25,033,074); a member that wanted only a
+  window memory still held was made to wait for a read it did not ask (26,016,183). Four were the checks', not the
+  node's: (o) blamed a replay for the wait for a member that lists reports it does not serve (26,009,631), and took
+  a revision made at once for a replay going on (18,500,157 with the regional engine, in the after-land run), and (b)
+  did not count the claim of a node that revised the window just after naming (26,006,951, which fails at
+  origin/main too), and counted the claim of a member the nodes had proved void as a holder of an even split
+  (18,506,037, in the after-land run, which fails at origin/main too). With those fixed, seeds 26,000,000 to 26,025,599 and 27,000,000 to 27,025,599 (four processes of
+  6,400 each) passed every check, and so did 48 seeds from 27,000,000 with the regional engine; 25,000,000 to
+  25,051,199 passed on the build before the last three fixes. Plan 12514, which with the toy's 6 windows went back over the whole lane for a value older than memory,
+  goes back to the snapshot near it (OA-NOD-038) and passes. Tests: `tests/sim.rs`, `tests/machine.rs`.

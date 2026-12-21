@@ -111,6 +111,14 @@ pub struct Record {
     pub phases: Vec<Phase>,
     /// The bytes each running node holds of what each member made it keep, at the end.
     pub held: Vec<Vec<usize>>,
+    /// The most bytes of its log each node held in memory at once, as it counted them after each
+    /// event: for a session, for a replay, and the records a replay holds until the exchange; and
+    /// the bytes of the log each was served in reads, over every life.
+    pub log_held: Vec<(usize, usize, usize)>,
+    /// For each node, over every life: the most windows a replay had adopted again while it held
+    /// records, the largest record it held, and whether it ever held more records than windows.
+    pub log_pending: Vec<(usize, usize, bool)>,
+    pub log_read: Vec<u64>,
     /// The first time each node was handed each signed value of a member: (member, window,
     /// hash of the leaves, count of them, receiver) to the time. A value is a summary, or one of
     /// the headers or the summary a proof holds; a copy handed on again, by anyone, keeps the
@@ -157,13 +165,27 @@ impl DiskFile {
         self.written += 1;
     }
 
-    /// What a read of the file finds: what is durable and what was written since.
-    fn view(&self) -> Vec<u8> {
-        let mut all = self.durable.clone();
-        for (_, bytes) in &self.pending {
-            all.extend_from_slice(bytes);
+    /// The bytes of the file from `offset`, up to `len` of them (fewer if the file ends first).
+    fn read(&self, offset: u64, len: u64) -> Vec<u8> {
+        let end = offset.saturating_add(len);
+        let mut out = Vec::new();
+        let mut at = 0u64;
+        let pieces = std::iter::once(self.durable.as_slice())
+            .chain(self.pending.iter().map(|(_, bytes)| bytes.as_slice()));
+        for piece in pieces {
+            let (a, b) = (at, at.saturating_add(piece.len() as u64));
+            at = b;
+            if b <= offset {
+                continue;
+            }
+            if a >= end {
+                break;
+            }
+            let from = usize::try_from(offset.saturating_sub(a)).unwrap_or(0);
+            let to = usize::try_from(end.min(b) - a).unwrap_or(0);
+            out.extend_from_slice(piece.get(from..to).unwrap_or(&[]));
         }
-        all
+        out
     }
 
     /// Makes the writes before the count durable.
@@ -241,6 +263,8 @@ enum Ev<S: Scenario> {
     LogRead {
         node: usize,
         life: u32,
+        offset: u64,
+        len: u64,
     },
     Crash {
         fault: usize,
@@ -323,7 +347,12 @@ impl<'a, S: Scenario> World<'a, S> {
             queue: BTreeMap::new(),
             nodes,
             msg_seq: 0,
-            record: Record::default(),
+            record: Record {
+                log_held: vec![(0, 0, 0); plan.members],
+                log_pending: vec![(0, 0, false); plan.members],
+                log_read: vec![0; plan.members],
+                ..Record::default()
+            },
             revoked: Vec::new(),
             delivered_summary: BTreeMap::new(),
             hash: Fnv(0xcbf2_9ce4_8422_2325),
@@ -530,15 +559,24 @@ impl<'a, S: Scenario> World<'a, S> {
                 self.disk_done(node, life, token);
                 Ok(())
             }
-            Ev::LogRead { node, life } => {
-                let log = self
+            Ev::LogRead {
+                node,
+                life,
+                offset,
+                len,
+            } => {
+                let bytes = self
                     .nodes
                     .get(node)
                     .filter(|n| n.life == life && n.machine.is_some())
-                    .map(|n| n.log.view());
-                if let Some(log) = log {
+                    .map(|n| n.log.read(offset, len));
+                if let Some(bytes) = bytes {
                     self.hash.num(80 + node as u64);
-                    self.dispatch(node, Event::LogRead { log });
+                    self.hash.num(offset);
+                    if let Some(read) = self.record.log_read.get_mut(node) {
+                        *read += bytes.len() as u64;
+                    }
+                    self.dispatch(node, Event::LogRead { offset, bytes });
                 }
                 Ok(())
             }
@@ -753,6 +791,18 @@ impl<'a, S: Scenario> World<'a, S> {
         let actions = machine.handle(event);
         let next = machine.next_window();
         let replayed = machine.replayed_to();
+        let (session, replay, revisions) = machine.log_held();
+        let (frames, largest, windows) = machine.log_pending();
+        if let Some(most) = self.record.log_pending.get_mut(node) {
+            most.0 = most.0.max(windows);
+            most.1 = most.1.max(largest);
+            most.2 |= frames > windows;
+        }
+        if let Some(most) = self.record.log_held.get_mut(node) {
+            most.0 = most.0.max(session);
+            most.1 = most.1.max(replay);
+            most.2 = most.2.max(revisions);
+        }
         for action in actions {
             self.apply(node, action);
         }
@@ -797,9 +847,17 @@ impl<'a, S: Scenario> World<'a, S> {
                 let life = self.nodes.get(node).map_or(0, |n| n.life);
                 self.schedule(at, Ev::Tick { node, life });
             }
-            Action::ReadLog => {
+            Action::ReadLog { offset, len } => {
                 let life = self.nodes.get(node).map_or(0, |n| n.life);
-                self.schedule(self.now + LOG_READ_MS, Ev::LogRead { node, life });
+                self.schedule(
+                    self.now + LOG_READ_MS,
+                    Ev::LogRead {
+                        node,
+                        life,
+                        offset,
+                        len,
+                    },
+                );
             }
             Action::Publish(notice) => self.publish(node, notice),
         }

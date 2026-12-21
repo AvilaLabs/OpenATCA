@@ -136,13 +136,64 @@ impl ToyEngine {
         self.state
     }
 
-    fn step(&mut self, state: Hash, with: &Hash) -> Hash {
+    fn step(&self, state: Hash, with: &Hash) -> Hash {
+        Self::step_of(self.corrupt, state, with)
+    }
+
+    fn step_of(corrupt: bool, state: Hash, with: &Hash) -> Hash {
         let next = chain(&state, with);
-        if self.corrupt {
+        if corrupt {
             chain(&next, &[0xBA; 32])
         } else {
             next
         }
+    }
+
+    /// One window adopted in a comparison lane (the first's, or a second one's).
+    fn step_lane(
+        corrupt: bool,
+        origin: &str,
+        lane: (&mut MerkleTree, &mut Hash, &mut Option<u64>),
+        window: u64,
+        set: &[ToyItem],
+    ) -> Result<CheckpointBody, String> {
+        let (tree, state, reconciled) = lane;
+        if reconciled.is_some_and(|done| window <= done) {
+            return Err("window already reconciled".into());
+        }
+        if set.iter().any(|item| !Self::intact(item)) {
+            return Err("a report does not hash to its leaf".into());
+        }
+        // As the regional lane does: a report whose measurement time is outside the window is
+        // refused, and with it the whole set.
+        if set.iter().any(|item| !Self::in_window(item, window)) {
+            return Err("a report of another window".into());
+        }
+        let mut set = set.to_vec();
+        set.sort_by_key(|item| (item.report.source_ns, item.report.id, item.leaf));
+        set.dedup_by_key(|item| item.leaf);
+        let first = tree.size();
+        let mut inputs = InputHasher::new();
+        for item in &set {
+            tree.append(item.leaf).map_err(|e| format!("{e:?}"))?;
+            inputs.add(&item.leaf);
+        }
+        let inputs = inputs.finish();
+        *state = Self::step_of(corrupt, *state, &inputs);
+        *reconciled = Some(window);
+        let size = tree.size();
+        Ok(CheckpointBody {
+            origin: origin.to_owned(),
+            size,
+            root: tree.root(),
+            window: Window {
+                number: window,
+                first,
+                end: size,
+            },
+            inputs,
+            state: *state,
+        })
     }
 
     fn close(&mut self, number: u64) -> CheckpointBody {
@@ -241,46 +292,19 @@ impl Engine for ToyEngine {
     }
 
     fn adopt(&mut self, window: u64, set: &[ToyItem]) -> Result<CheckpointBody, String> {
-        if self.reconciled.is_some_and(|done| window <= done) {
-            return Err("window already reconciled".into());
-        }
-        if set.iter().any(|item| !Self::intact(item)) {
-            return Err("a report does not hash to its leaf".into());
-        }
-        // As the regional lane does: a report whose measurement time is outside the window is
-        // refused, and with it the whole set.
-        if set.iter().any(|item| !Self::in_window(item, window)) {
-            return Err("a report of another window".into());
-        }
-        let mut set = set.to_vec();
-        set.sort_by_key(|item| (item.report.source_ns, item.report.id, item.leaf));
-        set.dedup_by_key(|item| item.leaf);
-        let first = self.lane_tree.size();
-        let mut inputs = InputHasher::new();
-        for item in &set {
-            self.lane_tree
-                .append(item.leaf)
-                .map_err(|e| format!("{e:?}"))?;
-            inputs.add(&item.leaf);
-        }
-        let inputs = inputs.finish();
-        let state = self.lane_state;
-        self.lane_state = self.step(state, &inputs);
-        let size = self.lane_tree.size();
+        let body = Self::step_lane(
+            self.corrupt,
+            &self.origin,
+            (
+                &mut self.lane_tree,
+                &mut self.lane_state,
+                &mut self.reconciled,
+            ),
+            window,
+            set,
+        )?;
         self.windows.retain(|w, _| *w > window);
-        self.reconciled = Some(window);
-        Ok(CheckpointBody {
-            origin: self.origin.clone(),
-            size,
-            root: self.lane_tree.root(),
-            window: Window {
-                number: window,
-                first,
-                end: size,
-            },
-            inputs,
-            state: self.lane_state,
-        })
+        Ok(body)
     }
 
     fn snapshot(&self) -> Result<ToySnap, String> {
@@ -295,6 +319,42 @@ impl Engine for ToyEngine {
         self.lane_tree = snap.lane_tree.clone();
         self.lane_state = snap.lane_state;
         self.reconciled = snap.reconciled;
+        Ok(())
+    }
+
+    type Replay = ToySnap;
+
+    fn replay_begin(&self, snap: &ToySnap) -> Result<ToySnap, String> {
+        Ok(snap.clone())
+    }
+
+    fn replay_adopt(
+        &self,
+        lane: &mut ToySnap,
+        window: u64,
+        set: &[ToyItem],
+    ) -> Result<CheckpointBody, String> {
+        Self::step_lane(
+            self.corrupt,
+            &self.origin,
+            (
+                &mut lane.lane_tree,
+                &mut lane.lane_state,
+                &mut lane.reconciled,
+            ),
+            window,
+            set,
+        )
+    }
+
+    fn replay_snapshot(&self, lane: &ToySnap) -> Result<ToySnap, String> {
+        Ok(lane.clone())
+    }
+
+    fn replay_exchange(&mut self, lane: &mut ToySnap) -> Result<(), String> {
+        self.lane_tree = lane.lane_tree.clone();
+        self.lane_state = lane.lane_state;
+        self.reconciled = lane.reconciled;
         Ok(())
     }
 
