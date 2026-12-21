@@ -227,7 +227,11 @@ impl<E: Engine> Machine<E> {
         }
         let behind = self.replay.as_ref().map_or(0, |rp| rp.at);
         let mut windows: Vec<u64> = Vec::new();
-        windows.extend(self.owed.keys().filter(|w| **w >= behind));
+        // While an audit has blocks to ask, what it needs of the log comes first and the windows
+        // owed wait: they are read for the one replay that follows.
+        if !self.audit_holds() {
+            windows.extend(self.owed.keys().filter(|w| **w >= behind));
+        }
         if asked_by != 0 {
             windows.extend(search.unwrap_or_default());
             windows.extend(self.cover_wants().keys().filter(|w| **w >= behind));
@@ -349,6 +353,10 @@ impl<E: Engine> Machine<E> {
     /// A range of the log came: its frames are what the node holds of the windows of its block.
     /// A range that is not whole, or whose frames do not read, is a damaged disk.
     pub(super) fn on_log_read(&mut self, offset: u64, bytes: &[u8]) {
+        if self.audit.reading_offset(offset) {
+            self.on_claim_range(offset, bytes);
+            return;
+        }
         let Some((block, len)) = self.reading.remove(&offset) else {
             return;
         };

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-046",
+  "function": "node_audit_bound",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "An equivocation made while two healthy nodes were cut off from each other for any time up to the log kept is said by a healthy node within `audit_bound_ms` of their talking again, which check (q) holds every run to, and the planted bug `no-audit` fails it."
+}

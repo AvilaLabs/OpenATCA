@@ -10,14 +10,15 @@
 use oa_node_check::lane::Summary;
 use oa_node_check::machine::store::{frame, frames, Tail};
 use oa_node_check::machine::{
-    claim_bytes, header_bytes, header_of, snap_kept, summary_budget, summary_bytes,
+    claim_bytes, claim_hash, header_bytes, header_of, snap_kept, summary_budget, summary_bytes,
     summary_bytes_of, summary_of, Engine, SignedHeader, Tag, SUMMARY_AHEAD_WINDOWS,
 };
 use oa_node_check::machine::{
-    Action, Auth, Bug, Bugs, Cell, Config, Cover, Event, File, LaneKind, Machine, Message, Notice,
-    Phase, Point, Proof, ABSENT_NS, CLAIM_BUCKET_BYTES, DEEP_TICKS, KEEP_WINDOWS, MAX_CLAIMS,
-    MAX_MEMBERS, PROBE_WINDOWS, REPLAY_AGAIN_TICKS, SEARCH_AFTER_TICKS, SEARCH_STEP_TICKS,
-    SEARCH_WAIT_TICKS, SESSION_STAY, TICK_MS,
+    Action, Auth, Bug, Bugs, Cell, ClaimHead, Config, Cover, Event, File, LaneKind, Machine,
+    Message, Notice, Phase, Point, Proof, ABSENT_NS, ANSWER_BURST_BYTES, AUDIT_BLOCKS,
+    BLOCK_DIGEST_BYTES, CLAIM_BUCKET_BYTES, DEEP_TICKS, DIGEST_KEEP_BLOCKS, KEEP_WINDOWS,
+    MAX_CLAIMS, MAX_MEMBERS, PROBE_WINDOWS, REPLAY_AGAIN_TICKS, SEARCH_AFTER_TICKS,
+    SEARCH_STEP_TICKS, SEARCH_WAIT_TICKS, SESSION_STAY, TICK_MS,
 };
 use oa_node_check::sim::auth::SimAuth;
 use oa_node_check::sim::toy::{ToyEngine, ToyItem, ToyScenario, EPOCH_MS};
@@ -4198,4 +4199,932 @@ fn a_late_summary_whose_reports_come_as_its_window_leaves_memory_is_still_taken_
     }
     let cell = m.cover().get(window - first).unwrap_or_default();
     assert_eq!(cell.present & 0b010, 0b010, "member 1 is in the window");
+}
+
+// ---- the audit by block digests (OA-NOD-040) ----
+
+/// Two nodes of three members (the third only gives each an empty summary of every window), each
+/// with its disk, joined by a link that the test opens and shuts. Blocks are of two windows.
+struct Pair {
+    m: [M; 2],
+    d: [Disk; 2],
+    cutoff: u64,
+    notices: Vec<(u64, usize, Notice)>,
+    now: u64,
+    sent: Vec<(usize, Message<ToyItem>)>,
+    /// The window of the claim of node 1 that node 0 is given changed (and signed again).
+    tamper: Option<u64>,
+}
+
+/// The windows a block of the pair holds.
+const PAIR_KEEP: u64 = 2;
+
+impl Pair {
+    fn new() -> Self {
+        Self::with(Bugs::none())
+    }
+
+    fn with(bugs: Bugs) -> Self {
+        let mut p = Self {
+            m: [
+                machine_in(0, 3, PAIR_KEEP, bugs),
+                machine_in(1, 3, PAIR_KEEP, bugs),
+            ],
+            d: [Disk::default(), Disk::default()],
+            cutoff: 0,
+            notices: Vec::new(),
+            now: 0,
+            sent: Vec::new(),
+            tamper: None,
+        };
+        for i in 0..2 {
+            start(&mut p.m[i], true, &[], &[]);
+        }
+        p
+    }
+
+    /// Carries out what node `from` asked, and what the other asks in answer, while the link is
+    /// open: sends to the other node are delivered, reads of the log served.
+    fn carry(&mut self, from: usize, actions: Vec<Act>, link: bool) {
+        let mut queue: Vec<(usize, Act)> = actions.into_iter().map(|a| (from, a)).collect();
+        while let Some((node, action)) = queue.pop() {
+            match action {
+                Action::Send { to, mut message } if to < 2 => {
+                    if let (
+                        1,
+                        Message::Checkpoint {
+                            lane,
+                            body,
+                            cover,
+                            tag,
+                            ..
+                        },
+                    ) = (node, &mut message)
+                    {
+                        if *lane == LaneKind::Compare && Some(body.window.number) == self.tamper {
+                            body.state[0] ^= 1;
+                            *tag = authority().sign(1, &claim_bytes(*lane, body, cover));
+                        }
+                    }
+                    self.sent.push((node, message.clone()));
+                    if link {
+                        let acts = deliver(&mut self.m[to], &mut self.d[to], node, message);
+                        queue.extend(acts.into_iter().map(|a| (to, a)));
+                    }
+                }
+                Action::ReadLog { offset, len } => {
+                    let acts = serve(
+                        &mut self.m[node],
+                        &self.d[node],
+                        &[Action::ReadLog { offset, len }],
+                    );
+                    let acts = settle(&mut self.m[node], &mut self.d[node], acts);
+                    queue.extend(acts.into_iter().map(|a| (node, a)));
+                }
+                Action::Publish(notice) => self.notices.push((self.now, node, notice)),
+                _ => {}
+            }
+        }
+    }
+
+    /// One second: both nodes get the cutoff, the third member's empty summaries and a tick.
+    fn step(&mut self, link: bool) {
+        for i in 0..2 {
+            let actions = feed(&mut self.m[i], self.cutoff);
+            let actions = settle(&mut self.m[i], &mut self.d[i], actions);
+            self.carry(i, actions, link);
+            for w in self.m[i].next_window()..=self.m[i].next_window() + 4 {
+                if !self.m[i].holds_summary(2, w) {
+                    let message = signed_summary(2, summary_of(w, Vec::new()));
+                    let actions = deliver(&mut self.m[i], &mut self.d[i], 2, message);
+                    self.carry(i, actions, link);
+                }
+            }
+        }
+        for i in 0..2 {
+            let actions = tick_read(&mut self.m[i], &mut self.d[i]);
+            self.carry(i, actions, link);
+        }
+        self.cutoff += 1;
+        self.now += 1;
+    }
+
+    fn run(&mut self, steps: u64, link: bool) {
+        for _ in 0..steps {
+            self.step(link);
+        }
+    }
+
+    /// A claim of member 2 for the newest window both nodes adopted, made for node `to`: with the
+    /// cover of the window and, if `flip`, another state.
+    fn claim_of_2(&self, flip: bool) -> (u64, Message<ToyItem>) {
+        let window = self.m[0].next_window().min(self.m[1].next_window()) - 1;
+        let mut body = self.m[0]
+            .own_checkpoint(LaneKind::Compare, window)
+            .unwrap()
+            .clone();
+        body.origin = "n2".to_string();
+        if flip {
+            body.state[0] ^= 1;
+        }
+        let index = usize::try_from(window - SCENARIO.first_window()).unwrap();
+        let cover = self.m[0].cover().prefix(index as u64 + 1);
+        let tag = authority().sign(2, &claim_bytes(LaneKind::Compare, &body, &cover));
+        (
+            window,
+            Message::Checkpoint {
+                lane: LaneKind::Compare,
+                body,
+                cover,
+                tag,
+                reply: false,
+            },
+        )
+    }
+}
+
+// REQ: OA-NOD-040
+#[test]
+fn the_digests_of_a_block_are_the_same_at_two_nodes_that_hold_the_same_claims() {
+    // Derivation: two nodes of three members keep 2 windows (blocks of 2) and run 40 windows
+    // with the link whole, so each logs the claims of the other, and of the third nobody. When a
+    // block has left memory each node has two digests of it: the hash of the inputs of its windows
+    // and the hash of the claims its log holds of them, its own final claim counting as its claim
+    // (the peer holds it of it). Both are the same at the two nodes for every block. Left out of the
+    // digest, the node's own claim would make every claims digest differ from the peer's.
+    // The bytes are 64 for each block.
+    let mut p = Pair::new();
+    p.run(200, true);
+    let blocks = p.m[0].digested_blocks().min(p.m[1].digested_blocks());
+    assert!(blocks >= 10, "{blocks} blocks");
+    for b in 0..blocks {
+        assert_eq!(p.m[0].digest_of(b), p.m[1].digest_of(b), "block {b}");
+        assert_ne!(p.m[0].digest_of(b).unwrap().claims, [0; 32]);
+    }
+    assert_eq!(
+        p.m[0].digest_bytes(),
+        64 * usize::try_from(p.m[0].digested_blocks()).unwrap()
+    );
+    assert_eq!(AUDIT_BLOCKS * BLOCK_DIGEST_BYTES as u64, 17_280);
+    // A node that starts from its log has the digests it had.
+    let log = p.d[0].log.clone();
+    let marks = p.d[0].marks.clone();
+    let mut again = machine_in(0, 3, PAIR_KEEP, Bugs::none());
+    start(&mut again, false, &log, &marks);
+    for b in 0..p.m[0].digested_blocks() {
+        assert_eq!(
+            again.digest_of(b),
+            p.m[0].digest_of(b),
+            "restart, block {b}"
+        );
+    }
+}
+
+// REQ: OA-NOD-044
+#[test]
+fn a_peer_answers_asks_for_digests_from_the_bucket_of_answered_bytes_and_then_leaves_them() {
+    // Derivation: a node with 14 or more blocks digested answers an ask for digests with 64
+    // bytes a block, taken from the bucket of what the asker may make it answer
+    // (`ANSWER_BURST_BYTES`, 1,048,576, filled a little each tick and not at all inside this
+    // test, which gives no tick). The asks are of every block it has, so each answer is
+    // `blocks * 64` bytes: the node answers as many asks as the bucket pays for and no more, and
+    // answers none to a peer whose bucket it has emptied while another peer's is whole.
+    let mut p = Pair::new();
+    p.run(200, true);
+    let blocks = p.m[0].digested_blocks();
+    assert!(blocks >= 10, "{blocks} blocks");
+    let cost = usize::try_from(blocks).unwrap() * BLOCK_DIGEST_BYTES;
+    let ask = Message::DigestAsk {
+        first: 0,
+        count: u32::try_from(blocks).unwrap(),
+    };
+    let mut answered = 0usize;
+    for _ in 0..(ANSWER_BURST_BYTES / cost + 20) {
+        let actions = deliver(&mut p.m[0], &mut p.d[0], 1, ask.clone());
+        answered += actions
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a,
+                    Action::Send {
+                        to: 1,
+                        message: Message::Digests { .. }
+                    }
+                )
+            })
+            .count();
+    }
+    assert_eq!(
+        answered,
+        ANSWER_BURST_BYTES / cost,
+        "{cost} bytes an answer"
+    );
+    let actions = deliver(&mut p.m[0], &mut p.d[0], 2, ask);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        Action::Send {
+            to: 2,
+            message: Message::Digests { .. }
+        }
+    )));
+}
+
+// REQ: OA-NOD-040
+#[test]
+fn a_node_keeps_the_digests_of_the_last_seven_days_and_a_peer_asked_for_older_ones_answers_from_the_oldest_it_holds(
+) {
+    // Derivation: two nodes keep 2 windows (blocks of 2) and run until each has made more blocks
+    // than `DIGEST_KEEP_BLOCKS` (1,890, seven days of 270) and 20 more, 3,840 windows. The
+    // digests held are the last 1,890 blocks (64 bytes each), the older are let go, and the two
+    // still hold the same digests for every block they hold. Asked for the digests of 100
+    // blocks from block 0, node 0 answers from the oldest it holds, with none of the older: it
+    // does not hold them. Asked for blocks that are all older, it answers with none, from the
+    // oldest held. Without the prune it holds every block and answers from block 0.
+    let mut p = Pair::new();
+    let want = DIGEST_KEEP_BLOCKS + 20;
+    while p.m[0].digested_blocks().min(p.m[1].digested_blocks()) < want {
+        p.run(1000, true);
+    }
+    let made = p.m[0].digested_blocks();
+    let oldest = made - DIGEST_KEEP_BLOCKS;
+    assert_eq!(
+        p.m[0].digest_bytes(),
+        usize::try_from(DIGEST_KEEP_BLOCKS).unwrap() * BLOCK_DIGEST_BYTES
+    );
+    assert!(p.m[0].digest_of(oldest - 1).is_none());
+    assert!(p.m[0].digest_of(oldest).is_some());
+    assert_eq!(p.m[0].digest_of(oldest), p.m[1].digest_of(oldest));
+    let answer_of = |p: &mut Pair, first: u64, count: u32| {
+        let actions = deliver(
+            &mut p.m[0],
+            &mut p.d[0],
+            1,
+            Message::DigestAsk { first, count },
+        );
+        actions
+            .into_iter()
+            .find_map(|a| match a {
+                Action::Send {
+                    to: 1,
+                    message: Message::Digests { first, entries },
+                } => Some((first, entries.len())),
+                _ => None,
+            })
+            .expect("an answer")
+    };
+    assert_eq!(answer_of(&mut p, 0, 100), (100, 0));
+    assert_eq!(
+        answer_of(&mut p, oldest - 10, 100),
+        (oldest, 90),
+        "from the oldest held, to the end of the asked"
+    );
+    assert_eq!(answer_of(&mut p, oldest, 5), (oldest, 5));
+}
+
+// REQ: OA-NOD-041
+#[test]
+fn an_answer_that_begins_after_the_blocks_asked_for_ends_the_audit_with_nothing_found_and_no_wait()
+{
+    // Derivation: node 0 has adopted 30 windows and heard peer 1 again after 40 s of silence,
+    // and asks for the digests of blocks from `first`. The peer answers that it holds none
+    // before `first + 3` (older than the digests it keeps), and the three that follow equal the
+    // node's. The audit leaves the three, compares the rest, ends and the node waits for the
+    // peer not at all: the blocks left are not blind any more and nothing is asked for them
+    // again. An answer that begins before the first block asked, or after the last, is left.
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Probe {
+            windows: Vec::new(),
+        },
+    );
+    let ask = digest_ask(&mut m, &mut disk);
+    let Message::DigestAsk { first, count } = ask.clone() else {
+        panic!("{ask:?}");
+    };
+    assert!(count >= 5, "{ask:?}");
+    let same = digests_apart(&m, &ask, u64::MAX, false);
+    let Message::Digests { entries, .. } = same else {
+        panic!();
+    };
+    let late = Message::Digests {
+        first: first + 3,
+        entries: entries[3..].to_vec(),
+    };
+    for stray in [
+        Message::Digests {
+            first: first.wrapping_sub(1),
+            entries: entries.clone(),
+        },
+        Message::Digests {
+            first: first + u64::from(count) + 1,
+            entries: Vec::new(),
+        },
+    ] {
+        deliver(&mut m, &mut disk, 1, stray);
+        assert_eq!(m.auditing(), Some(1));
+    }
+    let before = m.audit_stats().received;
+    deliver(&mut m, &mut disk, 1, late);
+    assert_eq!(
+        m.audit_stats().received - before,
+        (entries.len() as u64 - 3) * BLOCK_DIGEST_BYTES as u64,
+        "the answer is taken"
+    );
+    for _ in 0..30 {
+        let actions = tick_read(&mut m, &mut disk);
+        for action in actions {
+            if let Action::Send { to: 1, message } = action {
+                if let Message::DigestAsk { .. } = message {
+                    let reply = digests_apart(&m, &message, u64::MAX, false);
+                    deliver(&mut m, &mut disk, 1, reply);
+                } else if let Some(reply) = answer(&m, &Peer::SameEverywhere, &message) {
+                    deliver(&mut m, &mut disk, 1, reply);
+                }
+            }
+        }
+    }
+    assert_eq!(m.auditing(), None);
+    assert_eq!(m.audit_waits_until(1), None);
+    assert!(m
+        .blind_with(1)
+        .is_none_or(|(_, _, next)| next >= first + u64::from(count)));
+}
+
+// REQ: OA-NOD-040
+#[test]
+fn one_claim_that_differs_changes_the_claims_digest_of_its_block_and_no_other_digest() {
+    // Derivation: the same two nodes, and the checkpoint of node 1 for one window reaches node 0
+    // with its state changed (and signed again by node 1, as an equivocator would). Node 0 logs
+    // that claim and node 1 holds its own: the claims digest of that block, and only that block,
+    // differs between them, and no inputs digest does (a claim changes no record and no set).
+    let first = SCENARIO.first_window();
+    let mut p = Pair::new();
+    p.tamper = Some(first + 13);
+    p.run(200, true);
+    let blocks = p.m[0].digested_blocks().min(p.m[1].digested_blocks());
+    assert!(blocks >= 10);
+    let apart: Vec<u64> = (0..blocks)
+        .filter(|b| p.m[0].digest_of(*b).unwrap().claims != p.m[1].digest_of(*b).unwrap().claims)
+        .collect();
+    assert_eq!(apart, vec![6], "block 6 holds window {}", first + 13);
+    assert!((0..blocks)
+        .all(|b| p.m[0].digest_of(b).unwrap().inputs == p.m[1].digest_of(b).unwrap().inputs));
+}
+
+/// The notices of one kind, as (time, node).
+fn equivocation_times(p: &Pair, member: usize) -> Vec<(u64, usize)> {
+    p.notices
+        .iter()
+        .filter_map(|(t, n, notice)| match notice {
+            Notice::Equivocation { member: m, .. } if *m == member => Some((*t, *n)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Cuts the link, gives node 0 one claim of member 2 and node 1 another for the window both have
+/// adopted, as an equivocator on the two sides would, and waits `silence` seconds.
+fn cut_off_with_two_claims(p: &mut Pair, silence: u64) -> u64 {
+    p.run(40, true);
+    p.step(false);
+    let (window, a) = p.claim_of_2(false);
+    let (_, b) = p.claim_of_2(true);
+    let acts = deliver(&mut p.m[0], &mut p.d[0], 2, a);
+    p.carry(0, acts, false);
+    let acts = deliver(&mut p.m[1], &mut p.d[1], 2, b);
+    p.carry(1, acts, false);
+    p.run(silence, false);
+    window
+}
+
+// REQ: OA-NOD-042
+#[test]
+fn two_claims_of_a_member_given_across_a_cut_off_longer_than_the_memory_are_said_after_it_heals() {
+    // Derivation: two nodes keep 2 windows (10 s) and are cut off from each other for 100 s, with
+    // member 2 giving node 0 one claim of the window they both adopted last and node 1 another,
+    // the same cover and another state. Each holds its claim in its log and nothing compares the
+    // two while the window is in memory. After the heal each node has not heard the other for
+    // 100 s, so the windows adopted since are not compared with it (`blind_with`); when their
+    // blocks have left memory the node asks for the peer's digests, finds the claims digest of the
+    // block of the window apart, asks for the heads of the peer's claims of the block, reads its own,
+    // asks for the whole claim that contradicts its own, and says Notice::Equivocation. With the
+    // planted bug `NoAudit` nothing is said, ever.
+    for audited in [true, false] {
+        let bugs = if audited {
+            Bugs::none()
+        } else {
+            Bugs::none().with(Bug::NoAudit)
+        };
+        let mut p = Pair::with(bugs);
+        cut_off_with_two_claims(&mut p, 100);
+        assert!(equivocation_times(&p, 2).is_empty(), "said while cut off");
+        let healed = p.now;
+        p.run(80, true);
+        let said = equivocation_times(&p, 2);
+        if audited {
+            let (at, _) = said.first().copied().expect("the equivocation is said");
+            assert!(at - healed <= 60, "said {} s after the heal", at - healed);
+        } else {
+            assert!(said.is_empty(), "{said:?}");
+        }
+    }
+}
+
+/// A node of three alone, keeping 2 windows, that holds one claim of member 2 for the window at
+/// `claim_at` from the first (taken in when it is adopted), has adopted 30 windows and has not
+/// heard peer 1 for 40 s: at its next message from the peer the windows it adopted since the one it
+/// heard it at are blind. Returns the node, its disk, the next cutoff and the claim of member 2.
+fn lone_after_silence(claim_at: u64) -> (M, Disk, u64, Message<ToyItem>) {
+    let first = SCENARIO.first_window();
+    let mut m = machine_in(0, 3, 2, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut cutoff = 0;
+    let mut claim = None;
+    let mut heard = false;
+    let mut silent = 0;
+    loop {
+        let actions = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, actions);
+        for w in m.next_window()..=m.next_window() + 4 {
+            if !m.holds_summary(2, w) {
+                deliver(
+                    &mut m,
+                    &mut disk,
+                    2,
+                    signed_summary(2, summary_of(w, Vec::new())),
+                );
+            }
+        }
+        tick(&mut m, &mut disk);
+        cutoff += 1;
+        if claim.is_none() && m.next_window() > first + claim_at {
+            let window = first + claim_at;
+            let mut body = m.own_checkpoint(LaneKind::Compare, window).unwrap().clone();
+            body.origin = "n2".to_string();
+            let cover = m.cover().prefix(claim_at + 1);
+            let tag = authority().sign(2, &claim_bytes(LaneKind::Compare, &body, &cover));
+            let message = Message::Checkpoint {
+                lane: LaneKind::Compare,
+                body,
+                cover,
+                tag,
+                reply: false,
+            };
+            deliver(&mut m, &mut disk, 2, message.clone());
+            claim = Some(message);
+        }
+        if !heard && m.next_window() >= first + 4 {
+            deliver(
+                &mut m,
+                &mut disk,
+                1,
+                Message::Probe {
+                    windows: Vec::new(),
+                },
+            );
+            heard = true;
+        }
+        if heard && m.next_window() >= first + 30 {
+            silent += 1;
+            if silent > 40 {
+                break;
+            }
+        }
+    }
+    (m, disk, cutoff, claim.unwrap())
+}
+
+/// What a node sent in `actions` to peer 1 of the audit.
+fn audit_messages(actions: &[Act]) -> Vec<Message<ToyItem>> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send { to: 1, message }
+                if matches!(
+                    message,
+                    Message::DigestAsk { .. }
+                        | Message::ClaimsAsk { .. }
+                        | Message::ClaimAsk { .. }
+                ) =>
+            {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The answer of a peer that holds what the node does, but another claim of member 2 in the block
+/// of its window: the node's digests, and the claims digest of that block changed.
+fn digests_apart(m: &M, ask: &Message<ToyItem>, apart: u64, inputs: bool) -> Message<ToyItem> {
+    let Message::DigestAsk { first, count } = ask else {
+        panic!("not a question about digests: {ask:?}");
+    };
+    let entries = (*first..*first + u64::from(*count))
+        .map(|b| {
+            let mut d = m.digest_of(b).unwrap();
+            if b == apart {
+                if inputs {
+                    d.inputs[0] ^= 1;
+                } else {
+                    d.claims[0] ^= 1;
+                }
+            }
+            d
+        })
+        .collect();
+    Message::Digests {
+        first: *first,
+        entries,
+    }
+}
+
+/// The head of a claim of member 2 that the peer holds, with the cover of the node's own and
+/// another state (so another hash).
+fn head_apart(claim: &Message<ToyItem>) -> (ClaimHead, Message<ToyItem>) {
+    let Message::Checkpoint {
+        lane, body, cover, ..
+    } = claim
+    else {
+        panic!("not a claim");
+    };
+    let mut other = body.clone();
+    other.state[0] ^= 1;
+    let tag = authority().sign(2, &claim_bytes(*lane, &other, cover));
+    let head = ClaimHead {
+        member: 2,
+        lane: *lane,
+        window: other.window.number,
+        hash: claim_hash(*lane, &other, cover, &tag),
+        tag,
+        cover: cover.clone(),
+    };
+    let give = Message::ClaimGive {
+        member: 2,
+        lane: *lane,
+        body: other,
+        cover: cover.clone(),
+        tag,
+    };
+    (head, give)
+}
+
+// REQ: OA-NOD-042
+#[test]
+fn an_answer_of_heads_for_a_block_that_was_not_asked_is_ignored() {
+    // Derivation: node 0 has adopted 30 windows (blocks of 2) and holds one claim of member 2 for
+    // the window 10 from the first in its log. Peer 1 is heard again after 40 s of silence and
+    // answers the ask for digests with the node's own, but for the claims of the block of window 10,
+    // which it holds another claim of member 2 for. The node asks for the heads of that block and
+    // reads its own. An answer of heads for the block before it, which names a claim of member 2
+    // that contradicts the node's, is left: no whole claim is asked for and nothing is said. The
+    // answer for the block asked, with the same entry, has the node ask for the whole claim, and the
+    // claim that comes says member 2 equivocated.
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _, claim) = lone_after_silence(10);
+    let message = Message::Probe {
+        windows: Vec::new(),
+    };
+    deliver(&mut m, &mut disk, 1, message);
+    let blind = m
+        .blind_with(1)
+        .expect("the windows since the silence are blind");
+    assert!(blind.0 <= first + 4 && blind.1 >= first + 30, "{blind:?}");
+    let apart = 5;
+    let mut ask = None;
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        let actions = tick_read(&mut m, &mut disk);
+        let sent = audit_messages(&actions);
+        all.extend(sent.clone());
+        if let Some(q) = sent
+            .into_iter()
+            .find(|q| matches!(q, Message::DigestAsk { .. }))
+        {
+            ask = Some(q);
+            break;
+        }
+    }
+    let ask = ask.unwrap_or_else(|| panic!("no ask for digests: {all:?}"));
+    let reply = digests_apart(&m, &ask, apart, false);
+    let actions = deliver(&mut m, &mut disk, 1, reply);
+    let served = serve(&mut m, &disk, &actions);
+    let actions: Vec<Act> = actions
+        .into_iter()
+        .chain(settle(&mut m, &mut disk, served))
+        .collect();
+    let heads_ask: Vec<_> = audit_messages(&actions);
+    assert!(
+        heads_ask.contains(&Message::ClaimsAsk { block: apart }),
+        "{heads_ask:?}"
+    );
+    let (head, give) = head_apart(&claim);
+    let stray = Message::ClaimHeads {
+        block: apart - 1,
+        entries: vec![head.clone()],
+    };
+    let seen = deliver(&mut m, &mut disk, 1, stray);
+    assert!(audit_messages(&seen).is_empty(), "{seen:?}");
+    let right = Message::ClaimHeads {
+        block: apart,
+        entries: vec![head.clone()],
+    };
+    let seen = deliver(&mut m, &mut disk, 1, right);
+    let key = (2, LaneKind::Compare, head.window, head.hash);
+    assert_eq!(
+        audit_messages(&seen),
+        vec![Message::ClaimAsk {
+            member: key.0,
+            lane: key.1,
+            window: key.2,
+            hash: key.3
+        }]
+    );
+    let seen = deliver(&mut m, &mut disk, 1, give);
+    assert!(
+        seen.iter()
+            .any(|a| matches!(a, Action::Publish(Notice::Equivocation { member: 2, .. }))),
+        "{seen:?}"
+    );
+}
+
+/// The first ask for digests the node makes in the ticks that follow (its reads served).
+fn digest_ask(m: &mut M, disk: &mut Disk) -> Message<ToyItem> {
+    for _ in 0..6 {
+        let actions = tick_read(m, disk);
+        if let Some(q) = audit_messages(&actions)
+            .into_iter()
+            .find(|q| matches!(q, Message::DigestAsk { .. }))
+        {
+            return q;
+        }
+    }
+    panic!("no ask for digests");
+}
+
+// REQ: OA-NOD-041
+#[test]
+fn an_audit_that_finds_nothing_ends_and_asks_nothing_more_until_a_block_leaves_memory() {
+    // Derivation: node 0 has adopted 30 windows (blocks of 2) and heard peer 1 again after 40 s
+    // of silence. Peer 1 answers the ask for digests with the node's own digests: nothing differs.
+    // The audit ends with `Notice::Audit` (no block of claims; the 3 blocks of the gap that had not left
+    // memory are scanned with the peer, who holds the same points), what it covered
+    // is not blind any more, and the node asks the peer for nothing in the 100 ticks that follow,
+    // in which no window is adopted and so no block leaves memory. A peer that is heard and does
+    // not answer waits (`audit_waits_until`) from `SEARCH_WAIT_TICKS` (80) ticks, doubling.
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Probe {
+            windows: Vec::new(),
+        },
+    );
+    let ask = digest_ask(&mut m, &mut disk);
+    let reply = digests_apart(&m, &ask, u64::MAX, false);
+    let mut ended = deliver(&mut m, &mut disk, 1, reply);
+    // The peer holds what the node does in every window, and answers the questions about the
+    // windows of the gap that are not in a block yet; the blocks that leave memory while the audit
+    // goes on are audited by the next.
+    let peer = Peer::SameEverywhere;
+    for _ in 0..60 {
+        let mut actions = tick_read(&mut m, &mut disk);
+        ended.extend(actions.clone());
+        while !actions.is_empty() {
+            let mut next = Vec::new();
+            for action in &actions {
+                match action {
+                    Action::Send {
+                        to: 1,
+                        message: q @ Message::DigestAsk { .. },
+                    } => {
+                        let reply = digests_apart(&m, q, u64::MAX, false);
+                        next.extend(deliver(&mut m, &mut disk, 1, reply));
+                    }
+                    Action::Send { to: 1, message } => {
+                        if let Some(reply) = answer(&m, &peer, message) {
+                            next.extend(deliver(&mut m, &mut disk, 1, reply));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ended.extend(next.clone());
+            actions = next;
+        }
+        if m.auditing().is_none()
+            && m.blind_with(1)
+                .is_none_or(|(_, _, next)| next >= m.digested_blocks())
+        {
+            break;
+        }
+    }
+    let said: Vec<_> = ended
+        .iter()
+        .filter_map(|a| match a {
+            Action::Publish(Notice::Audit { peer, claims, .. }) => Some((*peer, *claims)),
+            _ => None,
+        })
+        .collect();
+    // No block of claims differs, in any audit.
+    assert!(
+        !said.is_empty() && said.iter().all(|a| *a == (1, 0)),
+        "{said:?}"
+    );
+    assert!(!ended.iter().any(|a| matches!(
+        a,
+        Action::Publish(Notice::Equivocation { .. } | Notice::Voided { .. })
+    )));
+    assert!(m.auditing().is_none());
+    for _ in 0..100 {
+        deliver(
+            &mut m,
+            &mut disk,
+            1,
+            Message::Probe {
+                windows: Vec::new(),
+            },
+        );
+        let actions = tick_read(&mut m, &mut disk);
+        assert!(audit_messages(&actions).is_empty(), "{actions:?}");
+    }
+    // A peer that does not answer.
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Probe {
+            windows: Vec::new(),
+        },
+    );
+    let _ = digest_ask(&mut m, &mut disk);
+    let mut waited = None;
+    for _ in 0..60 {
+        deliver(
+            &mut m,
+            &mut disk,
+            1,
+            Message::Probe {
+                windows: Vec::new(),
+            },
+        );
+        tick_read(&mut m, &mut disk);
+        if let Some(until) = m.audit_waits_until(1) {
+            waited = Some(until);
+            break;
+        }
+    }
+    assert!(waited.is_some(), "a peer that does not answer waits");
+}
+
+// REQ: OA-NOD-045
+#[test]
+fn a_replay_does_not_begin_while_an_audit_has_blocks_of_the_inputs_asked() {
+    // Derivation: node 0 of three keeps 2 windows and has adopted 30. Peer 1 is heard again after
+    // 40 s and answers the ask for digests with the inputs digest of one block apart. The audit
+    // asks the peer for the points of the windows of that block, and while the peer answers it
+    // (a probe that moves the audit each tick) a proof against member 2 for the newest window,
+    // which makes the node revise that window at once without an audit (OA-NOD-032), waits: the
+    // replay of that window is one with the windows the audit asks for. When the peer does not
+    // answer for `SEARCH_STEP_TICKS` the audit does not hold the node, and the revision is made.
+    // Without the hold (`audit_holds` false) the proof is taken in at the next tick.
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Probe {
+            windows: Vec::new(),
+        },
+    );
+    let ask = digest_ask(&mut m, &mut disk);
+    let reply = digests_apart(&m, &ask, 2, true);
+    deliver(&mut m, &mut disk, 1, reply);
+    let newest = m.next_window() - 1;
+    deliver(&mut m, &mut disk, 1, proof_against_2(newest));
+    tick_read(&mut m, &mut disk);
+    assert_eq!(
+        m.auditing(),
+        Some(1),
+        "the audit has blocks of the inputs asked"
+    );
+    assert!(
+        !void_in_record(&m, newest),
+        "the replay waits for the audit"
+    );
+    let mut ticks = 0;
+    while !void_in_record(&m, newest) {
+        tick_read(&mut m, &mut disk);
+        ticks += 1;
+        assert!(ticks <= SEARCH_STEP_TICKS + 4, "held for {ticks} ticks");
+    }
+    assert!(
+        ticks >= SEARCH_STEP_TICKS - 1,
+        "taken in after {ticks} ticks, the audit not over"
+    );
+}
+
+// REQ: OA-NOD-043
+#[test]
+fn the_windows_of_a_block_whose_inputs_differ_go_to_the_search_and_one_revision_takes_all_the_proofs(
+) {
+    // Derivation: node 0 of three keeps 2 windows and has adopted 30; peer 1 is heard again after
+    // 40 s and holds another summary of member 2 for the four windows of the blocks 3 and 5 (the
+    // windows 6, 7, 10 and 11) and answers the node's digests with the digests of those blocks
+    // apart. The audit probes the windows of both blocks, finds the four apart, asks for their
+    // headers a block at a time, and takes in the four proofs: member 2 is void in all four, and
+    // the node made one revision of them (the proofs of the second block did not wait for a
+    // second replay after the first). Without the audit's hold on the replay the proofs of the
+    // first block would have been taken in by a revision of their own.
+    let first = SCENARIO.first_window();
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    let windows = vec![first + 6, first + 7, first + 10, first + 11];
+    let peer = Peer::Diverged {
+        from: first + 6,
+        inputs: windows.clone(),
+    };
+    deliver(
+        &mut m,
+        &mut disk,
+        1,
+        Message::Probe {
+            windows: Vec::new(),
+        },
+    );
+    let ask = digest_ask(&mut m, &mut disk);
+    let reply = {
+        let Message::DigestAsk { first: at, count } = &ask else {
+            panic!("{ask:?}");
+        };
+        let entries = (*at..*at + u64::from(*count))
+            .map(|b| {
+                let mut d = m.digest_of(b).unwrap();
+                if b == 3 || b == 5 {
+                    d.inputs[0] ^= 1;
+                }
+                d
+            })
+            .collect();
+        Message::Digests {
+            first: *at,
+            entries,
+        }
+    };
+    let mut seen = deliver(&mut m, &mut disk, 1, reply);
+    let mut asked_headers = Vec::new();
+    for _ in 0..80 {
+        let mut actions = tick_read(&mut m, &mut disk);
+        seen.extend(actions.clone());
+        while !actions.is_empty() {
+            let mut next = Vec::new();
+            for action in &actions {
+                if let Action::Send { to: 1, message } = action {
+                    if let Message::HeadsAsk { windows } = message {
+                        asked_headers.push(windows.clone());
+                    }
+                    if let Some(reply) = answer(&m, &peer, message) {
+                        let got = deliver(&mut m, &mut disk, 1, reply);
+                        let served = serve(&mut m, &disk, &got);
+                        next.extend(got);
+                        next.extend(settle(&mut m, &mut disk, served));
+                    }
+                }
+            }
+            seen.extend(next.clone());
+            actions = next;
+        }
+        if windows.iter().all(|w| void_in_record(&m, *w)) {
+            break;
+        }
+    }
+    assert!(
+        windows.iter().all(|w| void_in_record(&m, *w)),
+        "{asked_headers:?}"
+    );
+    let blocks = |w: &Vec<u64>| w.iter().map(|w| (w - first) / 2).collect::<BTreeSet<u64>>();
+    assert!(
+        asked_headers.iter().all(|w| blocks(w).len() == 1),
+        "{asked_headers:?}"
+    );
+    let revisions: Vec<(u64, u64)> = seen
+        .iter()
+        .filter_map(|a| match a {
+            Action::Publish(Notice::Revised { from, to, .. }) => Some((*from, *to)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        revisions
+            .iter()
+            .filter(|(f, t)| *f <= first + 6 && first + 11 <= *t)
+            .count()
+            == 1,
+        "{revisions:?}"
+    );
 }

@@ -8,8 +8,8 @@ use super::check::LOG_CEILING;
 use super::plan::{Fault, Flip, Plan, Target};
 use super::rng::{mix, mix_all};
 use crate::machine::{
-    header_of, Action, Auth, Bugs, Config, Cover, Engine, Event, File, LaneKind, Machine, Message,
-    Notice, Phase, Proof, SignedHeader, KEEP_WINDOWS,
+    header_of, Action, AuditStats, Auth, Bugs, Config, Cover, Engine, Event, File, LaneKind,
+    Machine, Message, Notice, Phase, Proof, SignedHeader, KEEP_WINDOWS,
 };
 use oa_record::{CheckpointBody, Hash, SHADOW_MATCHES};
 use std::collections::{BTreeMap, VecDeque};
@@ -119,6 +119,10 @@ pub struct Record {
     /// records, the largest record it held, and whether it ever held more records than windows.
     pub log_pending: Vec<(usize, usize, bool)>,
     pub log_read: Vec<u64>,
+    /// For each node, over every life: what its audits did (`AuditStats`), and the most bytes
+    /// its block digests took.
+    pub audit: Vec<AuditStats>,
+    pub digest_bytes: Vec<usize>,
     /// The first time each node was handed each signed value of a member: (member, window,
     /// hash of the leaves, count of them, receiver) to the time. A value is a summary, or one of
     /// the headers or the summary a proof holds; a copy handed on again, by anyone, keeps the
@@ -237,6 +241,9 @@ struct NodeRt<E: Engine> {
     last_sync_done: u64,
     syncs: BTreeMap<u64, (u64, u64)>,
     compute_on: bool,
+    /// What the audits of the lives that ended did, and of the one that runs.
+    audit_base: AuditStats,
+    audit_live: AuditStats,
 }
 
 // A7.2: cold enum, size guard waived: one per event in the queue
@@ -319,6 +326,32 @@ pub struct World<'a, S: Scenario> {
     auth: Arc<SimAuth>,
 }
 
+/// What the trace hash takes of a message: its window, size or count, and its kind.
+fn trace_of<I>(message: &Message<I>) -> u64 {
+    match message {
+        Message::Checkpoint { body, cover, .. } => {
+            body.window.number
+                ^ u64::from(body.state.first().copied().unwrap_or(0))
+                ^ (cover.weight() << 20)
+        }
+        Message::Relay { body, .. } => body.window.number ^ 1,
+        Message::Summary { summary, .. } => summary.window ^ 2,
+        Message::Request { window, .. } => window ^ 3,
+        Message::Report { window, .. } => window ^ 4,
+        Message::Void { window, .. } => window ^ 5,
+        Message::Probe { windows } => windows.first().copied().unwrap_or(0) ^ 6,
+        Message::Points { entries } => entries.first().map_or(0, |e| e.0) ^ 7,
+        Message::HeadsAsk { windows } => windows.first().copied().unwrap_or(0) ^ 8,
+        Message::Heads { entries } => entries.len() as u64 ^ 9,
+        Message::DigestAsk { first, .. } => first ^ 10,
+        Message::Digests { first, entries } => first ^ entries.len() as u64 ^ 11,
+        Message::ClaimsAsk { block } => block ^ 12,
+        Message::ClaimHeads { block, entries } => block ^ entries.len() as u64 ^ 13,
+        Message::ClaimAsk { window, .. } => window ^ 14,
+        Message::ClaimGive { body, .. } => body.window.number ^ 15,
+    }
+}
+
 fn active(now: u64, from: u64, to: u64) -> bool {
     now >= from && now < to
 }
@@ -336,6 +369,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 last_sync_done: 0,
                 syncs: BTreeMap::new(),
                 compute_on: false,
+                audit_base: AuditStats::default(),
+                audit_live: AuditStats::default(),
             })
             .collect();
         Self {
@@ -351,6 +386,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 log_held: vec![(0, 0, 0); plan.members],
                 log_pending: vec![(0, 0, false); plan.members],
                 log_read: vec![0; plan.members],
+                audit: vec![AuditStats::default(); plan.members],
+                digest_bytes: vec![0; plan.members],
                 ..Record::default()
             },
             revoked: Vec::new(),
@@ -606,6 +643,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 self.hash.num(80 + node as u64);
                 if let Some(rt) = self.nodes.get_mut(node) {
                     rt.machine = None;
+                    rt.audit_base = rt.audit_base.plus(rt.audit_live);
+                    rt.audit_live = AuditStats::default();
                     rt.life += 1;
                     rt.syncs.clear();
                 }
@@ -675,6 +714,8 @@ impl<'a, S: Scenario> World<'a, S> {
             return;
         }
         rt.machine = None;
+        rt.audit_base = rt.audit_base.plus(rt.audit_live);
+        rt.audit_live = AuditStats::default();
         rt.life += 1;
         rt.syncs.clear();
         rt.log.crash(keep_permille, torn);
@@ -793,6 +834,8 @@ impl<'a, S: Scenario> World<'a, S> {
         let replayed = machine.replayed_to();
         let (session, replay, revisions) = machine.log_held();
         let (frames, largest, windows) = machine.log_pending();
+        let audit = machine.audit_stats();
+        let digest_bytes = machine.digest_bytes();
         if let Some(most) = self.record.log_pending.get_mut(node) {
             most.0 = most.0.max(windows);
             most.1 = most.1.max(largest);
@@ -802,6 +845,15 @@ impl<'a, S: Scenario> World<'a, S> {
             most.0 = most.0.max(session);
             most.1 = most.1.max(replay);
             most.2 = most.2.max(revisions);
+        }
+        if let Some(rt) = self.nodes.get_mut(node) {
+            rt.audit_live = audit;
+            if let Some(total) = self.record.audit.get_mut(node) {
+                *total = rt.audit_base.plus(audit);
+            }
+        }
+        if let Some(most) = self.record.digest_bytes.get_mut(node) {
+            *most = (*most).max(digest_bytes);
         }
         for action in actions {
             self.apply(node, action);
@@ -1001,22 +1053,7 @@ impl<'a, S: Scenario> World<'a, S> {
             }
         }
         self.hash.num(from as u64 * 8 + to as u64);
-        self.hash.num(match &message {
-            Message::Checkpoint { body, cover, .. } => {
-                body.window.number
-                    ^ u64::from(body.state.first().copied().unwrap_or(0))
-                    ^ (cover.weight() << 20)
-            }
-            Message::Relay { body, .. } => body.window.number ^ 1,
-            Message::Summary { summary, .. } => summary.window ^ 2,
-            Message::Request { window, .. } => window ^ 3,
-            Message::Report { window, .. } => window ^ 4,
-            Message::Void { window, .. } => window ^ 5,
-            Message::Probe { windows } => windows.first().copied().unwrap_or(0) ^ 6,
-            Message::Points { entries } => entries.first().map_or(0, |e| e.0) ^ 7,
-            Message::HeadsAsk { windows } => windows.first().copied().unwrap_or(0) ^ 8,
-            Message::Heads { entries } => entries.len() as u64 ^ 9,
-        });
+        self.hash.num(trace_of(&message));
         let mut delay = 5 + mix_all(&[seed, from as u64, to as u64, seq]) % 15;
         let mut copies = 1u32;
         for fault in &self.plan.faults {

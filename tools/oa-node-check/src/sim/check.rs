@@ -30,14 +30,17 @@
 //!   that brought it nothing, for the same member.
 //! - (m) While a member floods, the healthy nodes hold the same member set and checkpoint of each
 //!   window within a stated bound of its being ready, and a compute fault is named.
+//! - (q) A member that gave two healthy nodes different claims of one window while they could not
+//!   talk, until the claims left their memory, is said to have equivocated by a healthy node within
+//!   `audit_bound_ms` of the nodes talking again (OA-NOD-040 to 043).
 
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
 use crate::machine::store::{frames, Reader, FRAME_OVERHEAD};
 use crate::machine::{
     frame_window, summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS,
-    DEEP_TICKS, REPLAY_BLOCKS, SESSION_BLOCKS, SESSION_READS, TAG_ADOPT, TAG_BATCH, TAG_REVISE,
-    TICK_MS,
+    DEEP_TICKS, REPLAY_BLOCKS, SEARCH_STEP_TICKS, SESSION_BLOCKS, SESSION_READS, TAG_ADOPT,
+    TAG_BATCH, TAG_REVISE, TICK_MS,
 };
 use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
@@ -97,7 +100,7 @@ pub const REQUIRED_WINDOWS: u64 = (FEED_END_MS / (WINDOW_NS as u64 / 1_000_000))
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per failure
 pub struct Failure {
-    /// The check, `'a'` to `'p'`.
+    /// The check, `'a'` to `'q'`.
     pub check: char,
     pub text: String,
 }
@@ -170,6 +173,17 @@ pub struct Stats {
     pub flood_since_ready_ms: u64,
     /// Times a node said a member ran out of its budget (`Notice::Budget`).
     pub budget_notices: u64,
+    /// Members that gave two healthy nodes different claims that were cut off from each other
+    /// until the claims left their memory, and that check (q) asked a healthy node to say after
+    /// the heal; the longest from the heal to the first saying, in virtual ms; and the audits of
+    /// the run: those that ended, the bytes they sent and took in, and the most bytes the block
+    /// digests of one node took.
+    pub audited: u64,
+    pub audit_said_ms: u64,
+    pub audits: u64,
+    pub audit_sent_bytes: u64,
+    pub audit_received_bytes: u64,
+    pub digest_bytes: usize,
 }
 
 fn fail(out: &mut Vec<Failure>, check: char, text: String) {
@@ -424,6 +438,17 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
     check_p(
         scenario.first_window(),
         plan.keep_windows(scenario.keep_windows()),
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
+    check_q(
+        (
+            scenario.first_window(),
+            plan.keep_windows(scenario.keep_windows()),
+        ),
+        plan,
         &f,
         record,
         &mut out,
@@ -909,6 +934,11 @@ fn check_d(record: &Record, out: &mut Vec<Failure>) {
     }
 }
 
+/// Ticks the audit takes for one block whose claims differ: the ask for its heads, the peer's
+/// read of its log and the answer, the node's read of its own, the ask for the whole claim and its
+/// answer, each read of a range being one more tick for the sim's disk, and a tick between steps.
+pub const AUDIT_BLOCK_TICKS: u64 = 8;
+
 /// How long two nodes must be able to talk for a claim one holds to reach the other: a claim is
 /// passed on each tick, a batch at a time, and asked for again when it is not answered.
 const TALK_MS: u64 = 10_000;
@@ -996,6 +1026,117 @@ fn check_e(
             stats.never_met += 1;
         }
     }
+}
+
+/// How long after two nodes that held different claims of a member can talk again (and after the
+/// claims left their memory) a healthy node says the member equivocated, in virtual ms, for nodes
+/// that keep `keep` windows, `gap` of them since they last talked: the time to talk (`TALK_MS`);
+/// the wait for the block of the claims to leave memory, a block being `keep` windows; one ask
+/// for digests and its answer; and for each block of the gap the ask for the heads of its claims
+/// (the peer reads its log to answer, the node reads its own), the ask for the whole claim and its
+/// answer, `AUDIT_BLOCK_TICKS` ticks, and a margin of three ticks and a second for the clocks.
+pub fn audit_bound_ms(keep: u64, gap: u64) -> u64 {
+    let window_ms = WINDOW_NS as u64 / 1_000_000;
+    let blocks = gap.div_ceil(keep.max(1)) + 1;
+    TALK_MS
+        + keep * window_ms
+        + (SEARCH_STEP_TICKS + 3 + AUDIT_BLOCK_TICKS * blocks) * TICK_MS
+        + 1_000
+}
+
+/// (q): a member that gave two healthy nodes different claims of one window while they could not
+/// talk, and that none of them exposed while it was in memory (check (e) counts it in
+/// `never_met`), is said to have equivocated by a healthy node within `audit_bound_ms` of the
+/// first time two of those nodes can talk for `TALK_MS` after the claims left their memory. A
+/// cut-off that lasts to the end of the run, or that ends too near it for the bound, asks
+/// nothing: the case the audit does not cover (OA-NOD-025, L11).
+fn check_q(
+    (first, keep): (u64, u64),
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
+    let window_ms = WINDOW_NS as u64 / 1_000_000;
+    for x in &f.equivocators {
+        let (mut met, mut heal): (bool, Option<(u64, u64)>) = (false, None);
+        for ((_, _, window), got) in record.received.iter().filter(|((from, _, _), _)| from == x) {
+            let Some(index) = window.checked_sub(first) else {
+                continue;
+            };
+            let kept_until = index
+                .saturating_add(1 + keep)
+                .saturating_mul(window_ms)
+                .min(END_MS);
+            let healthy: Vec<&Received> = got
+                .iter()
+                .filter(|(to, _, _, _)| f.healthy.contains(to))
+                .collect();
+            for (i, (t1, b1, c1, at1)) in healthy.iter().enumerate() {
+                for (t2, b2, c2, at2) in healthy.iter().skip(i + 1) {
+                    if t1 == t2 || b1 == b2 || c1 != c2 {
+                        continue;
+                    }
+                    let both = *at1.max(at2);
+                    met |= (both..kept_until.saturating_sub(TALK_MS))
+                        .step_by(1_000)
+                        .any(|t| can_talk(plan, *t1, *t2, t, t + TALK_MS));
+                    let from = both.max(kept_until);
+                    if let Some(t) = (from..END_MS)
+                        .step_by(1_000)
+                        .find(|t| can_talk(plan, *t1, *t2, *t, t + TALK_MS))
+                    {
+                        let gap = t.saturating_sub(both) / window_ms;
+                        if heal.is_none_or(|(h, _)| t < h) {
+                            heal = Some((t, gap));
+                        }
+                    }
+                }
+            }
+        }
+        let said = record
+            .notices
+            .iter()
+            .filter(|(_, node, n)| {
+                f.healthy.contains(node)
+                    && matches!(n, Notice::Equivocation { member, .. } if member == x)
+            })
+            .map(|(t, _, _)| *t)
+            .min();
+        let (false, Some((healed, gap))) = (met, heal) else {
+            continue;
+        };
+        let bound = healed + audit_bound_ms(keep, gap);
+        if bound > FEED_END_MS {
+            continue;
+        }
+        stats.audited += 1;
+        match said {
+            Some(t) => stats.audit_said_ms = stats.audit_said_ms.max(t.saturating_sub(healed)),
+            None => fail(out, 'q', format!("n{x} gave two healthy nodes different checkpoints of one window while they could not talk, and no healthy node said it equivocated within {} ms of the nodes talking again at {healed} ms", audit_bound_ms(keep, gap))),
+        }
+        if said.is_some_and(|t| t > bound) {
+            fail(out, 'q', format!("n{x} equivocated while two healthy nodes were cut off from each other; the first healthy node to say so did at {} ms, more than {} ms after the nodes talked again at {healed} ms", said.unwrap_or(0), audit_bound_ms(keep, gap)));
+        }
+    }
+    for (stat, total) in [
+        (
+            &mut stats.audits,
+            record.audit.iter().map(|a| a.audits).sum::<u64>(),
+        ),
+        (
+            &mut stats.audit_sent_bytes,
+            record.audit.iter().map(|a| a.sent).sum(),
+        ),
+        (
+            &mut stats.audit_received_bytes,
+            record.audit.iter().map(|a| a.received).sum(),
+        ),
+    ] {
+        *stat = total;
+    }
+    stats.digest_bytes = record.digest_bytes.iter().copied().max().unwrap_or(0);
 }
 
 /// Whether the read of its log that `node` made at `t` brought something, as the node itself

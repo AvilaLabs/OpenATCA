@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-043",
+  "function": "node_audit_inputs",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "For each block whose inputs digest differs a node hands the windows to the search at its scan step without the limit of 1,024 and 256 windows, asks for all of them before a replay begins, and one revision and one replay take all the proofs."
+}

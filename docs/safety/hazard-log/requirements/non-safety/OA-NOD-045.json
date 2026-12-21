@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-045",
+  "function": "node_audit_search_cover",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A search that a difference of records started and that an audit of the same peer covers is not started, and a replay does not begin while an audit has blocks asked of a peer that is answering."
+}

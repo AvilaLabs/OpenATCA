@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-040",
+  "function": "node_block_digests",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "A node keeps two 32-byte digests for each block of its log that has left memory, one of the inputs of its windows and one of the claims it holds of them, so a day of 270 blocks takes 17,280 bytes."
+}

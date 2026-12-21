@@ -492,6 +492,22 @@ most four at a time, a block giving way to another after 6 ticks, so a proof for
 does not wait for the next session. A search asks for headers a block at a time, so the peer reads one block for
 each ask. A replay just begun begins again for an older window, so the proofs of a burst cost one replay.
 
+Old claims and records by block digests. A node that hears a peer again after longer than its memory used to compare
+nothing of the time between: the claims of those windows had left memory, and a search covered at most 1,024 windows
+in 256 asks. Now a node keeps two 32-byte digests of each block of its log that has left memory, one of the inputs of
+its windows and one of the claims it logged of them (64 bytes a block, 17,280 bytes for a day of 270 blocks; 896 bytes
+at each node after 14 blocks in the long run), and audits a peer it heard again, one peer at a time (OA-NOD-040 to
+047). It asks for the digests of at most 270 blocks, then for the heads of the claims of each block whose claims
+differ, one block an ask, and for the whole claim where one member has two of a window with equal or crossing covers:
+the two are the proof, the node says the member equivocated and passes nothing on. For blocks whose inputs differ it
+hands the windows to the search at its scan step with no limit, asks them all, and replays once. A peer answers digests
+from memory and heads by a read of its log, one block a read, paid from the asker's answered-bytes bucket. The
+equivocation of the L11 plan (seed 7000302) is said 24 s after the two can talk and nobody said it before; check (q)
+holds every run to a bound and the planted bug `no-audit` fails it. The cut-off of 736 windows with the lie to the
+end of the run, which failed check (n) before, ends with one record. Not covered, and said in L11 of
+`docs/requirements/node-network.md`: a cut-off that lasts to the end of the run or longer than the seven days of digests a node keeps (1,890 blocks, 120,960 bytes), a claim a node did not log (its
+bucket was empty), and a peer never heard since the node started.
+
 Reports ahead of a node's clock. The engine refuses a whole cutoff that holds one report measured after the time the
 cutoff is stamped with, or that is not later than the last. A node whose clock is a tenth of a second behind would
 then lose its whole live picture while its comparison lane agreed with everyone. So what feeds a node keeps such a
@@ -629,7 +645,10 @@ operator turns that on.
   Traced, the three were faults of the node in the new step, and fresh sweeps after each round of fixes found eight
   more (OA-NOD-039 lists all eleven and the two that were the checks'). Then seeds 26,000,000 to 26,025,599 and
   27,000,000 to 27,025,599 with the toy engine passed every check, and 48 seeds from 27,000,000 with the regional
-  engine, in runs of six.
+  engine, in runs of six. With the audit by block digests (OA-NOD-040 to 047), seeds 28,000,000 to 28,025,599 with
+  the toy engine passed every check (four processes of 6,400), and so did 48 seeds from 28,000,000 with the regional
+  engine; an earlier build of it failed two of those toy seeds (28,012,215 and 28,015,118), traced to a search that
+  an audit covered without the audit being on, and fixed.
 - **Protocol model.** The log, checkpoint comparison, recovery and catch-up are modelled in TLA+
   (`docs/tla/NodeRecord.tla`) with weakened variants that must fail; the first stage's model is
   checked (section 6b). The sink cutover and retry protocols have no model yet; earlier bounded models

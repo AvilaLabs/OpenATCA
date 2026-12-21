@@ -150,7 +150,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   live lane;
   (d) no node publishes two different checkpoints for one window or record size;
   (e) a node that sends different checkpoints to different peers is exposed when two healthy receivers can talk for
-  10 s while both have the window in memory; the run summary prints how many never met in time (OA-NOD-025, L11);
+  10 s while both have the window in memory; the run summary prints how many never met in time, which check (q) holds to
+  the audit of OA-NOD-040 to 046 (OA-NOD-025, L11);
   (f) a restarted node is not trusted before twelve consecutive matches (the run that trusted it is the one counted,
   not the windows it adopted after), and is trusted by the end; one whose read of its log in a disturbance brought
   nothing, so that the next, `REREAD_MS` later, leaves too little of the run for twelve matches, is counted and not
@@ -214,13 +215,17 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   `SESSION_BLOCKS` times `B`, a replay at most `REPLAY_BLOCKS` times `B`, and the records of a revision not yet
   exchanged at most `F` for each window it replayed; it reads at most `SESSION_READS * B` (44 blocks, OA-NOD-037)
   for each session it held (and one more), and for each replay `B` for each `keep` windows of it and two more. The log read to start is
-  not counted: all of it is in memory until the first pruning. The planted bug `whole-log-read` is found by it.
+  not counted: all of it is in memory until the first pruning. The planted bug `whole-log-read` is found by it;
+  (q) a member that gave two healthy nodes different claims of one window, with the same cover, while the nodes could
+  not talk until the window had left both memories, is said to have equivocated by a healthy node within
+  `audit_bound_ms` of two of them being able to talk for 10 s again (OA-NOD-046). A cut-off that lasts to the end of
+  the run, or ends too near it for the bound, asks nothing. The planted bug `no-audit` is found by it.
 
   The plan may make one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
   node is still named within the stated bound. Checkpoints of different member sets are never compared as one.
   Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of twenty-one planted bugs in the machine, behind a switch used only by tests (publishing before the
+- **OA-NOD-021** Each of twenty-two planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
@@ -229,9 +234,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   majority is counted of, letting a revision follow another at once, not searching for a difference between two
   records older than memory, deciding a naming on half of the list, trusting a restarted node at its eleventh match,
   counting its twelve matches without the row, a replay that makes the first lane wait, a read of the whole log
-  for a session), is found by the checker within a stated number of seeds (4, 33, 115, 1, 16, 87, 1, 2, 64, 80
-  and 2 for the last eleven, from the plans of those seeds; the seed of `no-replay-budget` was 80 before the replay
-  went on in slices), and the same seeds pass without it.
+  for a session, not auditing a peer heard again after a silence longer than the memory), is found by the checker
+  within a stated number of seeds (4, 33, 115, 1, 16, 87, 1, 2, 64, 80 and 2 for the eleven before the last, from the
+  plans of those seeds; the seed of `no-replay-budget` was 80 before the replay went on in slices; `no-audit` is
+  found by check (q) at seed 7,000,302 of the sweep from 7,000,000 and by none of seeds 0 to 6,399, whose plans
+  do not cut two healthy nodes off from each other for longer than the memory with a member that equivocates), and
+  the same seeds pass without it.
   Tests: `tests/sim.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
@@ -418,10 +426,17 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   a copy of a value a healthy node already had does not move that start; a summary released 70 s after its
   window was ready passes, `a_summary_released_70_seconds_after_its_window_is_ready_passes_check_m_counted_from_the_release`);
   (L11) give two different checkpoints of one window to two nodes that cannot reach each other for as long as the
-  window is in memory (64 windows, 320 s): nothing compares the two claims after that, so nobody says it. Each node
-  has the claim it was given in its log, with the member's tag (unless the member had emptied its bucket of claims),
-  and the two logs side by side prove it. A claim
-  changes no record and no set, and a naming asks for more than half of the list whatever one member says.
+  window is in memory (64 windows, 320 s): the claims are compared only while their window is in memory, so
+  nothing compares them then. This is now found, not withdrawn: when the two talk again each has not heard the other
+  for longer than its memory, asks for its digests of the blocks of the gap, finds the block of the claims apart,
+  reads the claims of it from its log and a healthy node says the member equivocated within `audit_bound_ms`
+  (OA-NOD-040 to 047, check (q), `check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_claims`).
+  What stays of L11, and nobody says: a cut-off that lasts to the end of the run, or longer than the digests
+  are kept (seven days, `DIGEST_KEEP_BLOCKS`); two claims of
+  which one was not logged (a member that emptied its bucket of claims: only a claim that is within the bucket and
+  larger than the last is written); a peer a node never heard from since it started (it is not heard again, so
+  nothing is blind to it). A claim changes no record and no set, and a naming asks for more than half of the list
+  whatever one member says.
 
   What it cannot do, each with the check or test that shows it: make an honest member void or accused (check (a),
   12,800 seeds); put its words in another member's mouth (OA-NOD-026, `tests/machine.rs` and the forged relay of
@@ -686,16 +701,16 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   296,080 for a replay, with 126,060 of records waiting, of a log of 3.4 MB (12.7 MB in the longer one); bytes read
   in the run 4,354,048 at nodes 0 and 2 and 7,794,404 at node 1 (7,050,968 and 10,603,196 in the longer one: a
   session goes back to a block it let go when a proof wants it, OA-NOD-023, so it reads more than before).
-  With member 3 lying for the whole run the same plan passes every check in 20,000 s and fails check (n) in 5,000 s,
-  at window index 769 (as it does at origin/main 45175a6, there at index 1,089): the nodes are still on their way to
-  one record at the end. Traced: a session holds 4 blocks, 256 windows; nodes 0 and 2 revise those from blocks of
+  With member 3 lying for the whole run the same plan passed every check in 20,000 s and failed check (n) in 5,000 s
+  before the audit of OA-NOD-040, at window index 769 (as it did at origin/main 45175a6, there at index 1,089): the nodes
+  were still on their way to one record at the end. Traced: a session holds 4 blocks, 256 windows; nodes 0 and 2 revise those from blocks of
   the log in a few ticks, and node 1 replays its lane from the first window that changed to the present, 822 windows
   (411 s); it searches for nothing while it replays (a search compares its record before the replay with the peer's,
   OA-NOD-032), so the next 256 windows are found only after, and cost a replay of 915 windows, and the next one of
   449. Each step of 256 windows of a cut-off costs a replay of the rest of the lane, and the windows the liar signs
   twice after the heal, which no exchange of summaries finds (both covers hold member 3), wait for those steps too:
-  at 18,600 s of the longer run the nodes were still voiding windows of 9,000 s. The search by blocks of digests of
-  the claims held (L11), the step after this one, is meant to find every window apart in one exchange.
+  at 18,600 s of the longer run the nodes were still voiding windows of 9,000 s. The audit by block digests (OA-NOD-040
+  to 047) finds every window apart in one exchange, and the same plan passes in 5,000 s.
   The sweeps of seeds 24,000,000 to 24,025,599, then 25,000,000 to 25,051,199 and 26,000,000 to 26,025,599 found
   eleven faults, each now a seed of `tests/sim.rs` or a test of its own: a session read blocks in one direction only,
   so a proof for a window behind it waited for the next session (24,016,791); a search asked for the headers of more
@@ -714,3 +729,54 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   6,400 each) passed every check, and so did 48 seeds from 27,000,000 with the regional engine; 25,000,000 to
   25,051,199 passed on the build before the last three fixes. Plan 12514, which with the toy's 6 windows went back over the whole lane for a value older than memory,
   goes back to the snapshot near it (OA-NOD-038) and passes. Tests: `tests/sim.rs`, `tests/machine.rs`.
+- **OA-NOD-040** For each block of its log (`keep_windows` windows, counted from the first window) that has left memory a
+  node keeps two 32-byte digests: of the inputs of its windows (the hash of the points' input hashes, in window order)
+  and of the claims it holds of them (the hash of one entry for each tagged claim in its log, in window, member and
+  lane order, the node's own final claim counting as its own). That is `64 * blocks` bytes: a day of 17,280 windows with
+  64 kept is 270 blocks and 17,280 bytes (`BLOCK_DIGEST_BYTES`, `AUDIT_BLOCKS`). A node keeps the digests and the late sets of the last
+  `DIGEST_KEEP_BLOCKS` (7 * 270 = 1,890) blocks, 120,960 bytes, and lets go of older ones as blocks are made; a peer
+  asked for older ones answers from the oldest it holds, and the asker leaves the blocks before it as nothing found
+  and goes on without a wait. A claim taken in for a window already counted is kept in a set apart (at most
+  `LATE_CLAIMS_MAX`, 4,096 held, given back as blocks are let go) and folded in as the digest is asked for; a revision of a window changes the inputs digest of
+  its block. Only claims written to the log are counted, so two nodes that log the same claims hold the same digest,
+  and one differing claim changes the claims digest of its block and no other. Measured: 896 bytes at each node after 14 blocks in the run of 993 windows, 384 at most in 25,600 toy runs (seeds 28,000,000 to 28,025,599). Tests:
+  `tests/machine.rs`, `tests/sim.rs`, `src/machine/audit.rs` (the late entries).
+- **OA-NOD-041** A node that hears again from a peer it has not heard from for longer than its memory (`keep_windows`
+  windows, and at least `SILENT_TICKS`), or that restarts, notes the windows from the one it was at when it last heard
+  the peer (less two) to the one it is at now as not compared with it. When blocks of them have left memory it audits
+  them with that peer, one audit at a time and none during a search, by asking for its digests of at most 270 blocks.
+  An audit the peer answered ends, whatever it found, and what it covered is not asked again; the next is of the blocks
+  that left memory since. A peer that is heard and does not answer waits from `SEARCH_WAIT_TICKS` (80) ticks, doubling to
+  an hour, and one that was not heard is asked nothing. A node that never heard a peer before the cut-off is not
+  made blind to it. `Notice::Audit` says each audit that ended. Tests: `tests/machine.rs`.
+- **OA-NOD-042** For each block whose claims digest differs the node asks for the heads of the claims the peer's log
+  holds of it (member, lane, window, hash, tag and cover), one block an ask, and reads its own the same way. Where one
+  member has two claims of one window with equal covers or covers that cross, it asks for the whole claim and checks its
+  tag, shape and hash: the two are the proof that the member equivocated, and the node says `Notice::Equivocation`, writes
+  the second claim to its log and does not pass it on (peers refuse a claim of a window older than their memory). Heads
+  for a block that was not asked, or a claim that was not asked for, are left. Tests: `tests/machine.rs`.
+- **OA-NOD-043** For each block whose inputs digest differs, and for the blocks of the gap that have not left memory,
+  the node hands the windows to the search at its scan step (`Probe`, then `HeadsAsk`, one block an ask) with no limit of
+  1,024 and 256 windows. All the differing windows are asked, block by block, before a replay begins, so one revision
+  and one replay take all the proofs: a replay does not begin while the audit has blocks of the inputs asked of a peer
+  that answered within `SEARCH_STEP_TICKS`, nor, with proofs owed in more than one older block, while a peer is to be
+  audited. An audit whose peer is slow to answer gives way to a search. Tests: `tests/machine.rs` (`the_windows_of_a_block_whose_inputs_differ_go_to_the_search_and_one_revision_takes_all_the_proofs`), `tests/sim.rs`.
+- **OA-NOD-044** A peer answers digests from memory and the heads of a block by a read of the claim frames of its log, one
+  block a read, kept for 10 ticks for the ask of a whole claim, each answer paid from the asker's bucket of answered
+  bytes (`ANSWER_BURST_BYTES`), so an audit costs the peer what a search does. Bytes of an ask for digests 16, of an
+  ask for heads 8, for a claim 42; a digest 64; a head 50 and 4 for its cover and 20 for each of its runs. Measured:
+  in the run of 993 windows the nodes audited 3, 4, 3 and 0 times, sent 17,592, 41,928, 17,072 and 0 bytes and took in 505,748, 1,301,808, 507,372 and 0 (with member 3 giving two summaries to the end of the run: 22,704, 38,912, 20,680 and 0 sent, 510,472, 1,355,966, 474,992 and 0 taken in); in 25,600 toy runs a node sent 72,536 bytes at most in a run and took in 411,930. Tests: `tests/machine.rs`, `tests/sim.rs`.
+- **OA-NOD-045** A search that a difference of records started with a peer that an audit covers (one due or going on)
+  is not started, and an audit does not begin during a search; a replay does not begin while an audit has blocks of the
+  inputs asked of a peer that answers (`audit_holds`), and an audit waiting for a peer's log read does not hold the
+  node more than `SEARCH_STEP_TICKS` after the last answer. Tests: `tests/machine.rs`.
+- **OA-NOD-046** An equivocation made while two healthy nodes were cut off from each other for longer than their memory and then healed (the logs
+  they hold are what is audited; a cut-off that lasts to the end of the run is not covered) is said by a healthy node within `audit_bound_ms(keep, gap)` of two of them being able to talk for
+  10 s after the claims left their memory: the 10 s, the wait for the block of the claims to leave memory (`keep`
+  windows), one ask for digests (`SEARCH_STEP_TICKS` and three ticks), eight ticks (`AUDIT_BLOCK_TICKS`) for each block
+  of the gap (the ask for heads, the peer's read and answer, the node's own read, the ask for the claim and its answer)
+  and a second for the clocks. Check (q) holds every run to it, and the planted bug `no-audit` fails it. Measured:
+  the plan of the L11 test (seed 7000302) is said 24,049 ms after the two can talk, the bound being 78,000 ms; in 25,600 toy runs check (q) failed none. Tests: `tests/sim.rs`.
+- **OA-NOD-047** The cut-off of OA-NOD-039 with member 3 giving two summaries of every window to the end of the run and
+  not only to the heal ends with one record at the three healthy nodes in a run of 5,000 s (993 windows) and passes
+  every check; it failed check (n) there before the audit. Measured: nodes 0 to 3 replayed 0, 2, 0 and 0 times (the longest replay 829 windows) in the run to the heal, and 0, 56, 0 and 0 times (the longest 832 windows, most of the 56 of one window) with the lie to the end of the run. Tests: `tests/sim.rs`.

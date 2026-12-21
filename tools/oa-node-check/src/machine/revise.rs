@@ -109,6 +109,11 @@ impl<E: Engine> Machine<E> {
         if self.replay.is_some() {
             return self.replay_step();
         }
+        // A replay does not begin while an audit has blocks still asked: the proofs of all of
+        // them are taken in by one (`audit.rs`).
+        if self.audit_holds() {
+            return false;
+        }
         let next = self.next;
         let gone: Vec<u64> = self
             .stale
@@ -132,6 +137,13 @@ impl<E: Engine> Machine<E> {
             self.blocked.clear();
             return false;
         };
+        // Proofs are owed for windows in more than one block older than the first that is late
+        // here, and a peer is heard again that is to be audited: the replay begins when the audit
+        // has asked for all of them, from the oldest, and takes in everything after it, and not
+        // from this window, with a second replay of the lane for the older ones.
+        if self.audit_blind_open() && self.owed_blocks_before(first) > 1 {
+            return false;
+        }
         if self.last_revise_tick == self.ticks
             || (self.ticks < self.replay_ready && !self.cfg.bugs.has(Bug::NoReplayBudget))
         {
@@ -291,6 +303,7 @@ impl<E: Engine> Machine<E> {
             if let (Some(point), Ok(at)) = (d.point, usize::try_from(idx)) {
                 if let Some(held) = self.points.get_mut(at) {
                     *held = point;
+                    self.refresh_inputs_digest(*window);
                 }
             }
         }

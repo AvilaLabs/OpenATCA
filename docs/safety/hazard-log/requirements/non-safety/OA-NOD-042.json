@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-042",
+  "function": "node_audit_claims",
+  "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
+  "register_clause": "For each block whose claims digest differs a node asks for the claim headers and then the whole claim, and two tagged claims of one member and window with equal covers, or covers that cross, are the proof that the member equivocated: the node says it, logs the second claim and does not pass it on."
+}

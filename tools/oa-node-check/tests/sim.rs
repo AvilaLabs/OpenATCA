@@ -15,8 +15,8 @@ use oa_node_check::machine::{
     ABSENT_NS,
 };
 use oa_node_check::sim::check::{
-    flood_lag_ms, last_new_value, nominal_ready_ms, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
-    REQUIRED_WINDOWS,
+    audit_bound_ms, flood_lag_ms, last_new_value, nominal_ready_ms, CUT_OFF_LAG_MS, LOG_CEILING,
+    NAME_BOUND_MS, REQUIRED_WINDOWS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -66,11 +66,15 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // windows than the lane adopts in a tick moved to a second lane: its revisions are notices
     // of each slice and come at other times; seeds 0 and 1 have none of that size and are as they were.
     // It was re-pinned again when the log came to be read by blocks of windows, by ranges: its reads
-    // are of the ranges of a few blocks and not of the whole log.
+    // are of the ranges of a few blocks and not of the whole log. Seeds 1 and 2 were re-pinned
+    // when the nodes came to audit a peer they hear again after a silence longer than their
+    // memory (seed 1 after a cut-off of 62 s, seed 2 after crashes): the questions about digests
+    // and their answers are messages of the trace, and an audit is a notice of it. Seed 0, with no
+    // fault, has no audit and is as it was.
     let pinned: [(u64, u64); 3] = [
         (0, 0xe06f_d15a_b2db_4698),
-        (1, 0xc660_237d_0adc_28c1),
-        (2, 0xb494_40bc_a353_d92d),
+        (1, 0xedae_60cc_769f_b39f),
+        (2, 0x5e58_edfa_b494_732f),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -145,7 +149,7 @@ fn the_landing_gate_seeds_pass_every_check() {
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from
 /// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
-const FOUND: [(&str, u64, char, u64); 21] = [
+const FOUND: [(&str, u64, char, u64); 22] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
     ("skip-fetched-hash-check", 17, 'g', 40),
@@ -167,6 +171,7 @@ const FOUND: [(&str, u64, char, u64); 21] = [
     ("matches-not-in-a-row", 64, 'f', 400),
     ("first-lane-waits", 80, 'o', 400),
     ("whole-log-read", 2, 'p', 20),
+    ("no-audit", 7_000_302, 'q', 7_000_303),
 ];
 
 // REQ: OA-NOD-021
@@ -3194,7 +3199,7 @@ fn a_proof_that_comes_late_for_a_window_already_gone_back_over_does_not_put_a_se
     }
 }
 
-// REQ: OA-NOD-020
+// REQ: OA-NOD-020, OA-NOD-046
 #[test]
 fn check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_claims() {
     // Derivation: four members; n1 gives n0 and n3 different checkpoints from 39.7 s to 57.4 s,
@@ -3204,7 +3209,14 @@ fn check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_c
     // it, and the run says so in `never_met`. With the link whole from 60 s the two meet with the
     // claims of the later windows in memory (from 60 s to 85 s is more than the 10 s of
     // `TALK_MS`) and n1 is exposed. A planted machine that does not pass claims on is still
-    // failed by the check in that second run.
+    // failed by the check in that second run. In the first run (the link of n0 and n3 whole at
+    // 94.3 s) the two hold the claims in their logs and not in memory, and the audit by block
+    // digests (OA-NOD-040) finds them: when the link heals they have not heard each other for
+    // longer than their memory, ask for the digests of the blocks they did not compare, find the
+    // block of the window apart, read the claims of it from their logs and a healthy node says n1
+    // equivocated, within `audit_bound_ms` of the heal (check (q)). Without the audit
+    // (`Bug::NoAudit`) nobody says it and check (q) fails; L11 is narrowed to what the audit
+    // cannot cover, in `docs/requirements/node-network.md`.
     let plan = |heals: u64| {
         written(
             7000302,
@@ -3236,7 +3248,35 @@ fn check_e_asks_for_an_exposure_only_of_nodes_that_met_while_they_held_the_two_c
     };
     let apart = run_plan(&plan(94_291), Bugs::none()).unwrap();
     assert!(apart.failures.is_empty(), "{:?}", apart.failures);
-    assert_eq!((apart.stats.exposed, apart.stats.never_met), (0, 1));
+    assert_eq!((apart.stats.exposed, apart.stats.never_met), (1, 0));
+    assert_eq!(apart.stats.audited, 1);
+    let said = apart
+        .record
+        .notices
+        .iter()
+        .filter(|(_, n, notice)| {
+            *n != 1 && matches!(notice, Notice::Equivocation { member: 1, .. })
+        })
+        .map(|(t, _, _)| *t)
+        .min()
+        .unwrap();
+    let healed = 94_291;
+    assert!(
+        said > healed,
+        "said at {said} ms, before the link was whole"
+    );
+    assert!(
+        said - healed <= audit_bound_ms(6, 12),
+        "said {} ms after the heal",
+        said - healed
+    );
+    let unaudited = run_plan(&plan(94_291), Bugs::none().with(Bug::NoAudit)).unwrap();
+    assert_eq!((unaudited.stats.exposed, unaudited.stats.never_met), (0, 1));
+    assert!(
+        unaudited.failures.iter().any(|f| f.check == 'q'),
+        "{:?}",
+        unaudited.failures
+    );
     let met = run_plan(&plan(60_000), Bugs::none()).unwrap();
     assert!(met.failures.is_empty(), "{:?}", met.failures);
     assert_eq!((met.stats.exposed, met.stats.never_met), (1, 0));
@@ -3262,10 +3302,26 @@ fn long_cut_off_plan(run_ms: u64) -> Plan {
     plan
 }
 
+/// The same, with member 3 giving two summaries of every window to the end of the run, the cut-off
+/// and after it.
+fn long_cut_off_whole_run_plan(run_ms: u64) -> Plan {
+    let mut plan = long_cut_off_plan(run_ms);
+    for fault in &mut plan.faults {
+        if let Fault::TwoSummaries { to: end, .. } = fault {
+            *end = WHOLE_RUN;
+        }
+    }
+    plan
+}
+
 /// Runs the long cut-off, prints what it cost and returns what the checks need.
 fn run_long_cut_off(run_ms: u64) -> oa_node_check::sim::run::Outcome {
-    let plan = long_cut_off_plan(run_ms);
-    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    run_long_plan(&long_cut_off_plan(run_ms))
+}
+
+/// Runs a plan of the long cut-off, prints what it cost and returns what the checks need.
+fn run_long_plan(plan: &Plan) -> oa_node_check::sim::run::Outcome {
+    let outcome = run_plan(plan, Bugs::none()).unwrap();
     let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
     let windows = outcome.record.next.iter().map(|n| n - first).min().unwrap();
     let longest = outcome
@@ -3278,9 +3334,24 @@ fn run_long_cut_off(run_ms: u64) -> oa_node_check::sim::run::Outcome {
         })
         .max()
         .unwrap_or(0);
+    let replays: Vec<usize> = (0..4)
+        .map(|node| {
+            outcome
+                .record
+                .notices
+                .iter()
+                .filter(|(_, n, notice)| {
+                    *n == node
+                        && matches!(notice, Notice::Revised { replayed, .. } if *replayed > 0)
+                })
+                .count()
+        })
+        .collect();
     eprintln!(
-        "long run: {windows} windows, cut off 736; longest replay {longest} windows ({} ticks at 2 a tick); \
+        "long run: replays of each node {replays:?}; audits of each node {:?}; digest bytes of each node {:?}; {windows} windows, cut off 736; longest replay {longest} windows ({} ticks at 2 a tick); \
          most of the log held at once (session, replay, records) {:?}; bytes of the log read {:?}; log {:?}",
+        outcome.record.audit.iter().map(|a| (a.audits, a.sent, a.received)).collect::<Vec<_>>(),
+        outcome.record.digest_bytes,
         longest.div_ceil(2),
         outcome.record.log_held,
         outcome.record.log_read,
@@ -3367,6 +3438,34 @@ fn a_cut_off_of_736_windows_heals_in_slices_from_blocks_of_the_log_and_ends_with
             "n{n}: {session} {replay} {records} of {log}"
         );
     }
+}
+
+// REQ: OA-NOD-047
+#[test]
+fn a_cut_off_of_736_windows_with_a_member_that_keeps_giving_two_summaries_ends_with_one_record() {
+    // Derivation: the same run as the one above, with member 3 giving two summaries of every
+    // window to the end of the run and not only to the heal (`to: WHOLE_RUN`). The windows
+    // older than the memory of the two sides are not compared by anyone when the link heals, and
+    // the windows after the heal keep adding proofs against member 3 at the nodes that hold them:
+    // before the audit check (n) failed at 5,000 s (the nodes took in the proofs of the old
+    // windows one session after another, each with a replay of its own, and the new ones came as
+    // fast); the audit asks every block of the gap for its digests, hands all the windows that
+    // differ to the search, and the one replay takes all the proofs. Every check passes.
+    let outcome = run_long_plan(&long_cut_off_whole_run_plan(5_000_000));
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario { seed: 21, crowd: 0 }.first_window();
+    assert!(outcome.record.next.iter().all(|n| n - first >= 990));
+    // The node that was cut off audited each of the other two once at least, and the others it.
+    for node in 0..3 {
+        assert!(outcome.record.audit[node].audits > 0, "n{node}");
+    }
+    // Block digests of a node: two 32-byte hashes for each block of 64 windows that left memory.
+    let blocks = (outcome.record.next.iter().map(|n| n - first).min().unwrap() - 64) / 64;
+    assert!(outcome
+        .record
+        .digest_bytes
+        .iter()
+        .all(|b| *b as u64 <= 64 * (blocks + 1)));
 }
 
 // REQ: OA-NOD-039

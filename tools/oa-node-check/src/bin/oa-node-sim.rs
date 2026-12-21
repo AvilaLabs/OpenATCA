@@ -121,7 +121,7 @@ impl Runner {
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='p' {
+    for check in 'a'..='q' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -154,6 +154,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let (mut held, mut replayed, mut reads) = (0usize, 0u64, 0u64);
     let mut replay_lag = 0u64;
     let (mut log_held, mut log_read) = (0usize, 0u64);
+    let (mut audited, mut audit_said, mut audits) = (0u64, 0u64, 0u64);
+    let (mut audit_sent, mut audit_received, mut digest_bytes) = (0u64, 0u64, 0usize);
     // The longest time to one member set while a member floods: the lag, the seed, and the lag
     // counted from the window being ready.
     let (mut flood_lag, mut flood_seed, mut flood_ready) = (0u64, 0u64, 0u64);
@@ -188,6 +190,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         flood_ready = flood_ready.max(outcome.stats.flood_since_ready_ms);
         deep += outcome.stats.deep_sessions;
+        audited += outcome.stats.audited;
+        audit_said = audit_said.max(outcome.stats.audit_said_ms);
+        audits += outcome.stats.audits;
+        audit_sent = audit_sent.max(outcome.stats.audit_sent_bytes);
+        audit_received = audit_received.max(outcome.stats.audit_received_bytes);
+        digest_bytes = digest_bytes.max(outcome.stats.digest_bytes);
         budget_runs += u64::from(outcome.stats.budget_notices > 0);
         let Some(first_failure) = outcome.failures.first() else {
             continue;
@@ -207,7 +215,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     println!(
-        "seeds {count} from {first}: {failed} failed; namings demanded by check (b) {demanded} (not demanded, a difference said or named instead: {undecided}; wrong checkpoint after the window left memory: {late}; other inputs: {other_inputs}), excused for a log read that brought nothing {excused:?} (restarted nodes of check (f), runs of (i), windows of (m)), corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed} (not exposed, the two that held the claims never met while they held them: {never_met}), restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows adopted again in one tick {replayed}, longest adoption lag while a replay went on {replay_lag} ms, most of its log a node held at once {log_held} bytes, most of its log a node read in a run {log_read} bytes, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms (seed {flood_seed}; {flood_ready} ms counted from the window being ready), runs where a member ran out of its budget {budget_runs}, messages {messages}",
+        "seeds {count} from {first}: {failed} failed; namings demanded by check (b) {demanded} (not demanded, a difference said or named instead: {undecided}; wrong checkpoint after the window left memory: {late}; other inputs: {other_inputs}), excused for a log read that brought nothing {excused:?} (restarted nodes of check (f), runs of (i), windows of (m)), corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed} (not exposed, the two that held the claims never met while they held them: {never_met}), restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows adopted again in one tick {replayed}, longest adoption lag while a replay went on {replay_lag} ms, most of its log a node held at once {log_held} bytes, most of its log a node read in a run {log_read} bytes, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms (seed {flood_seed}; {flood_ready} ms counted from the window being ready), runs where a member ran out of its budget {budget_runs}, equivocators said after the heal of a cut-off that outlasted the memory {audited} (longest from the heal {audit_said} ms), audits {audits} (most bytes sent in a run {audit_sent}, taken in {audit_received}), most bytes of block digests of a node {digest_bytes}, messages {messages}",
         named.len(),
         named.get(named.len() / 2).copied().unwrap_or(0),
         named.last().copied().unwrap_or(0),

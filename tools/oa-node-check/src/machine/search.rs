@@ -57,7 +57,7 @@ pub const SEARCH_SCAN_WINDOWS: u64 = 1_024;
 /// The most windows a search asks the headers of.
 pub const SEARCH_HEADS_WINDOWS: usize = 256;
 /// Ticks after which a question that is not answered is asked again.
-const SEARCH_RESEND_TICKS: u64 = 3;
+pub(super) const SEARCH_RESEND_TICKS: u64 = 3;
 /// Ticks a question about the record (a probe) may go without an answer: a peer answers it from
 /// memory, at once.
 pub const SEARCH_STEP_TICKS: u64 = 10;
@@ -74,8 +74,8 @@ pub const ANSWER_BURST_BYTES: usize = 1 << 20;
 pub const ANSWER_REFILL_BYTES: usize = 2 * 1024;
 /// Bytes a point takes on the wire (window, size, root, inputs) and a header (member, window,
 /// count, inputs, tag).
-const POINT_BYTES: usize = 80;
-const HEADER_ENTRY_BYTES: usize = 56;
+pub(super) const POINT_BYTES: usize = 80;
+pub(super) const HEADER_ENTRY_BYTES: usize = 56;
 /// Ticks after the last answer of headers that the node waits for proofs a peer sent beside them,
 /// before it says whether the search found anything.
 const SETTLE_TICKS: u64 = 3;
@@ -131,6 +131,7 @@ impl<E: Engine> Machine<E> {
         };
         if let Some(held) = self.points.get_mut(at) {
             *held = point;
+            self.refresh_inputs_digest(body.window.number);
         } else if at == self.points.len() {
             self.points.push(point);
         }
@@ -159,7 +160,9 @@ impl<E: Engine> Machine<E> {
     /// The peer a search is going on with that needs the node's log read, and the windows of the
     /// next headers it asks that the node does not hold, if there are any.
     pub(super) fn search_wants_log(&self) -> Option<(usize, Vec<u64>)> {
-        let search = self.search.as_ref()?;
+        let Some(search) = self.search.as_ref() else {
+            return self.audit_wants_log();
+        };
         match &search.step {
             Step::Heads { found, at } => {
                 let missing: Vec<u64> = self
@@ -274,7 +277,7 @@ impl<E: Engine> Machine<E> {
     }
 
     /// Whether the peer sent anything in the last `ticks` ticks.
-    fn heard_within(&self, peer: usize, ticks: u64) -> bool {
+    pub(super) fn heard_within(&self, peer: usize, ticks: u64) -> bool {
         self.ticks
             .saturating_sub(self.last_heard.get(peer).copied().unwrap_or(0))
             <= ticks
@@ -282,6 +285,7 @@ impl<E: Engine> Machine<E> {
 
     fn search_settled(&self) -> bool {
         self.owed.is_empty()
+            && !self.audit_active()
             && !self.deep_reading
             && self.ticks >= self.replay_ready
             && self.replay.is_none()
@@ -314,6 +318,7 @@ impl<E: Engine> Machine<E> {
                 ticks.saturating_sub(*since) >= SEARCH_AFTER_TICKS
                     && self.heard_within(**peer, SEARCH_STEP_TICKS)
                     && *window < self.next
+                    && !self.audit_covers(**peer)
                     && self
                         .search_wait
                         .get(peer)
@@ -327,6 +332,8 @@ impl<E: Engine> Machine<E> {
         if let Some(at) = self.searched.get_mut(peer) {
             *at = ticks;
         }
+        // An audit whose peer is slow to answer gives way: it begins again when the search is over.
+        self.audit_yield();
         self.search = Some(Search {
             peer,
             moved: ticks,
@@ -363,7 +370,7 @@ impl<E: Engine> Machine<E> {
     /// The windows of the next ask for headers: those from `at` on that are in one block of the
     /// log, [`PROBE_WINDOWS`] at most. Each of the two nodes needs all of them in memory at once,
     /// and what a session holds is a few blocks: windows spread over more would never be.
-    fn heads_batch(&self, found: &[u64], at: usize) -> Vec<u64> {
+    pub(super) fn heads_batch(&self, found: &[u64], at: usize) -> Vec<u64> {
         let rest = found.get(at..).unwrap_or(&[]);
         let block = rest.first().map(|w| self.block_of(*w));
         rest.iter()
@@ -507,7 +514,7 @@ impl<E: Engine> Machine<E> {
     }
 
     /// Takes `cost` bytes of what a peer may make the node answer. False if it is not there.
-    fn answer_fits(&mut self, peer: usize, cost: usize) -> bool {
+    pub(super) fn answer_fits(&mut self, peer: usize, cost: usize) -> bool {
         match self.answer_budget.get_mut(peer) {
             Some(left) if *left >= cost => {
                 *left -= cost;
@@ -531,6 +538,9 @@ impl<E: Engine> Machine<E> {
 
     /// The peer of the search answers a probe.
     pub(super) fn on_points(&mut self, from: usize, entries: &[(u64, Point)]) {
+        if self.audit_points(from, entries) {
+            return;
+        }
         let Some(mut search) = self.search.take() else {
             return;
         };
@@ -687,32 +697,9 @@ impl<E: Engine> Machine<E> {
         self.send(from, Message::Heads { entries });
     }
 
-    /// The peer of the search answers the ask for headers: two different headers of one member
-    /// for one window are the proof that it signed two summaries.
-    pub(super) fn on_heads(&mut self, from: usize, entries: &[(usize, SignedHeader)]) {
-        let Some(mut search) = self.search.take() else {
-            return;
-        };
-        let Step::Heads { found, at } = search.step.clone() else {
-            self.search = Some(search);
-            return;
-        };
-        // An answer about other windows is to a question before this one, asked twice.
-        let stray = entries
-            .iter()
-            .any(|(_, signed)| !search.asked.contains(&signed.header.window));
-        if search.peer != from || search.asked.is_empty() || stray {
-            self.search = Some(search);
-            return;
-        }
-        let asked = std::mem::take(&mut search.asked);
-        if !asked.iter().all(|w| self.holds(*w)) {
-            // The node's own headers are not in memory: it reads its log first (`search_wants_log`).
-            search.asked = asked;
-            self.search = Some(search);
-            return;
-        }
-        search.moved = self.ticks;
+    /// Takes the headers a peer gave for the `asked` windows: two different headers of one member
+    /// for one window, with the member's tag on both, are the proof that it signed two summaries.
+    pub(super) fn heads_proofs(&mut self, entries: &[(usize, SignedHeader)], asked: &[u64]) {
         for (member, signed) in entries.iter().take(PROBE_WINDOWS * MAX_MEMBERS) {
             let window = signed.header.window;
             if *member >= self.cfg.members
@@ -737,6 +724,38 @@ impl<E: Engine> Machine<E> {
                 );
             }
         }
+    }
+
+    /// The peer of the search answers the ask for headers: two different headers of one member
+    /// for one window are the proof that it signed two summaries.
+    pub(super) fn on_heads(&mut self, from: usize, entries: &[(usize, SignedHeader)]) {
+        if self.audit_heads(from, entries) {
+            return;
+        }
+        let Some(mut search) = self.search.take() else {
+            return;
+        };
+        let Step::Heads { found, at } = search.step.clone() else {
+            self.search = Some(search);
+            return;
+        };
+        // An answer about other windows is to a question before this one, asked twice.
+        let stray = entries
+            .iter()
+            .any(|(_, signed)| !search.asked.contains(&signed.header.window));
+        if search.peer != from || search.asked.is_empty() || stray {
+            self.search = Some(search);
+            return;
+        }
+        let asked = std::mem::take(&mut search.asked);
+        if !asked.iter().all(|w| self.holds(*w)) {
+            // The node's own headers are not in memory: it reads its log first (`search_wants_log`).
+            search.asked = asked;
+            self.search = Some(search);
+            return;
+        }
+        search.moved = self.ticks;
+        self.heads_proofs(entries, &asked);
         let at = at + asked.len();
         if at < found.len() {
             search.step = Step::Heads { found, at };

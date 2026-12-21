@@ -45,6 +45,7 @@
 //!
 //! A snapshot of an engine is an in-memory copy, so a restart replays the node's own log.
 
+mod audit;
 pub mod auth;
 mod deep;
 pub mod engine;
@@ -54,6 +55,10 @@ mod search;
 pub mod store;
 pub mod types;
 
+pub use audit::{
+    claim_hash, AuditStats, AUDIT_BLOCKS, AUDIT_SLACK_WINDOWS, BLOCK_DIGEST_BYTES,
+    DIGEST_KEEP_BLOCKS, LATE_CLAIMS_MAX,
+};
 pub use auth::Auth;
 pub use engine::Engine;
 pub use index::frame_window;
@@ -63,8 +68,8 @@ pub use search::{
     SEARCH_WAIT_TICKS,
 };
 pub use types::{
-    Action, Cell, Cover, Event, File, LaneKind, Message, Notice, Phase, Point, Proof, Relation,
-    Run, Signed, SignedHeader, SummaryHeader, Tag,
+    Action, BlockDigest, Cell, ClaimHead, Cover, Event, File, LaneKind, Message, Notice, Phase,
+    Point, Proof, Relation, Run, Signed, SignedHeader, SummaryHeader, Tag,
 };
 
 use crate::lane::Summary;
@@ -267,6 +272,9 @@ pub enum Bug {
     /// A read of the log is of the whole log, a block after another, and not of the blocks asked
     /// about.
     WholeLogRead,
+    /// A node that hears again from a peer after a cut-off longer than its memory does not
+    /// audit the blocks that left memory meanwhile.
+    NoAudit,
 }
 
 /// A set of planted bugs.
@@ -749,6 +757,8 @@ pub struct Machine<E: Engine> {
     owed_futile: u32,
     /// Proofs the node made.
     proofs_made: u64,
+    /// What the node keeps and does to compare old blocks of its log with a peer's (`audit.rs`).
+    audit: audit::State,
 }
 
 /// The most bytes a signed header takes in a proof: a window (8), a count (4), a hash (32), a
@@ -797,6 +807,7 @@ impl<E: Engine> Machine<E> {
         let next = cfg.first_window;
         let genesis = engine.snapshot()?;
         let members = cfg.members;
+        let audit = audit::State::new(cfg.first_window, members);
         Ok(Self {
             cfg,
             engine,
@@ -882,6 +893,7 @@ impl<E: Engine> Machine<E> {
             owed: BTreeMap::new(),
             owed_futile: 0,
             proofs_made: 0,
+            audit,
         })
     }
 
@@ -1360,6 +1372,13 @@ impl<E: Engine> Machine<E> {
         }
         self.shadow_next = self.next;
         self.replayed_to = self.next;
+        if !fresh {
+            // What the peers did while the node was down it did not compare with them.
+            for peer in self.peers() {
+                self.audit_blind(peer, self.next);
+            }
+        }
+        self.audit.heard_all_at(self.next);
         for w in self.next..self.next.saturating_add(self.cfg.keep_windows) {
             if self.summaries.contains_key(&(w, self.cfg.id)) {
                 self.frozen_at.entry(w).or_insert(0);
@@ -1458,6 +1477,7 @@ impl<E: Engine> Machine<E> {
                 let Some((member, lane, claim)) = read else {
                     return false;
                 };
+                self.note_logged(member, lane, &claim);
                 self.keep_claim(member, lane, claim);
                 true
             }
@@ -1953,6 +1973,7 @@ impl<E: Engine> Machine<E> {
         if from >= self.cfg.members || from == self.cfg.id {
             return;
         }
+        self.audit_heard(from);
         if let Some(heard) = self.last_heard.get_mut(from) {
             *heard = self.ticks;
         }
@@ -1986,6 +2007,23 @@ impl<E: Engine> Machine<E> {
             Message::Points { entries } => self.on_points(from, &entries),
             Message::HeadsAsk { windows } => self.on_heads_ask(from, &windows),
             Message::Heads { entries } => self.on_heads(from, &entries),
+            Message::DigestAsk { first, count } => self.on_digest_ask(from, first, count),
+            Message::Digests { first, entries } => self.on_digests(from, first, &entries),
+            Message::ClaimsAsk { block } => self.on_claims_ask(from, block),
+            Message::ClaimHeads { block, entries } => self.on_claim_heads(from, block, entries),
+            Message::ClaimAsk {
+                member,
+                lane,
+                window,
+                hash,
+            } => self.on_claim_ask(from, (member, lane, window, hash)),
+            Message::ClaimGive {
+                member,
+                lane,
+                body,
+                cover,
+                tag,
+            } => self.on_claim_give(from, member, lane, Claim { body, cover, tag }),
             Message::Request { window, leaves } => self.on_request(from, window, &leaves),
             Message::Report { window, items } => self.on_report(window, items),
         }
@@ -2148,6 +2186,7 @@ impl<E: Engine> Machine<E> {
                     *budget -= cost;
                     self.write(File::Log, &w.0);
                     self.unsynced.push(Pending::Claim(from, lane, window));
+                    self.note_logged(from, lane, &claim);
                 }
                 _ => self.throttled += 1,
             }
@@ -2499,6 +2538,7 @@ impl<E: Engine> Machine<E> {
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         self.deep_step();
         self.search_tick();
+        self.audit_tick();
         if self.ticks % 4 == 0 {
             // Look again at what is held every few ticks, whatever has come meanwhile.
             self.dirty.extend(self.own.keys().copied());
@@ -2734,6 +2774,7 @@ impl<E: Engine> Machine<E> {
     fn prune(&mut self) {
         let floor = self.data_floor();
         self.kept_from = floor;
+        self.feed_digests();
         self.thin_snapshots();
         // A block that is on its way holds what its first ranges brought.
         let mut blocks: BTreeSet<u64> = self

@@ -402,6 +402,15 @@ pub enum Notice {
     Budget {
         member: usize,
     },
+    /// The audit with `peer` of the blocks `first` up to but not including `end` ended: in how
+    /// many the digests of the claims held differed, and in how many those of the inputs.
+    Audit {
+        peer: usize,
+        first: u64,
+        end: u64,
+        claims: u64,
+        inputs: u64,
+    },
 }
 
 /// What a member signs a summary or a checkpoint with: eight bytes, checked by the `Auth` the
@@ -459,6 +468,31 @@ pub struct Point {
     pub inputs: Hash,
 }
 
+/// The two digests the node keeps of a block of its log once the block has left memory: the hash
+/// of the inputs of each of its windows (one 32-byte hash each, from the points), and the hash of
+/// the tagged claims it holds of the windows (OA-NOD-040).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per block of the log
+pub struct BlockDigest {
+    pub inputs: Hash,
+    pub claims: Hash,
+}
+
+/// What a node says of one checkpoint it holds in its log, for the audit: whose, of which lane
+/// and window, the hash of the whole tagged claim, and the cover it was made with (what two claims
+/// of one member are told apart by: the same cover and another claim, or covers that cross, are
+/// two claims that contradict; one cover inside the other is a revision).
+#[derive(Clone, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per claim named in an answer
+pub struct ClaimHead {
+    pub member: usize,
+    pub lane: LaneKind,
+    pub window: u64,
+    pub hash: Hash,
+    pub tag: Tag,
+    pub cover: Cover,
+}
+
 /// Peer-to-peer messages. Summaries and checkpoints carry the tag of the member they are of, and
 /// whoever sends one on, a node checks the tag against the member before it keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -506,6 +540,34 @@ pub enum Message<T> {
     HeadsAsk { windows: Vec<u64> },
     /// The signed headers of the windows asked about, with the member each is of.
     Heads { entries: Vec<(usize, SignedHeader)> },
+    /// The audit: a request for the two digests of `count` blocks of the sender's log from block
+    /// `first` (at most `AUDIT_BLOCKS`).
+    DigestAsk { first: u64, count: u32 },
+    /// The digests of the blocks asked, from `first`, as many in a row as the sender has.
+    Digests {
+        first: u64,
+        entries: Vec<BlockDigest>,
+    },
+    /// The audit: a request for what the sender's log holds of the checkpoints of members in the
+    /// windows of one block.
+    ClaimsAsk { block: u64 },
+    /// What the log of the sender holds of them, one head for each tagged claim.
+    ClaimHeads { block: u64, entries: Vec<ClaimHead> },
+    /// The audit: a request for the whole claim a head named.
+    ClaimAsk {
+        member: usize,
+        lane: LaneKind,
+        window: u64,
+        hash: Hash,
+    },
+    /// The whole claim, as the member signed it.
+    ClaimGive {
+        member: usize,
+        lane: LaneKind,
+        body: CheckpointBody,
+        cover: Cover,
+        tag: Tag,
+    },
     /// A request for the reports with these leaf hashes.
     Request { window: u64, leaves: Vec<Hash> },
     /// Reports, each with the leaf hash it was given.
