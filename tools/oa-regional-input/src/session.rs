@@ -5,6 +5,7 @@
 //! the admitted prefix. Older source timestamps are retained for downstream stale-data rules.
 
 use crate::input::{EventKind, NormalizedEvent, RouteTexts, SourceKind};
+use oa_track::source_contract::{ReportKind, REPORT_KINDS};
 
 /// Shared critical-event limit for a receipt cutoff. Ground rows are classified by the runtime
 /// against live state before they enter the critical-event budget.
@@ -42,8 +43,14 @@ impl CutoffBudget {
 /// no other source can be refused for instead. A cutoff within the limit refuses nothing. The result
 /// depends only on the demands, never on the order the events arrived in.
 pub fn cutoff_allowance(demand: [usize; 5], limit: usize) -> [usize; 5] {
-    let mut allowed = [0usize; 5];
-    let mut open = [true; 5];
+    max_min_allowance(demand, limit)
+}
+
+/// [`cutoff_allowance`] for any number of claimants: the sensors that share what the surveillance
+/// source is allowed are divided the same way as the sources share the cutoff (OA-TRK-451).
+pub fn max_min_allowance<const N: usize>(demand: [usize; N], limit: usize) -> [usize; N] {
+    let mut allowed = [0usize; N];
+    let mut open = [true; N];
     let mut left = limit;
     loop {
         let wanting = open.iter().filter(|&&o| o).count();
@@ -299,6 +306,9 @@ pub struct SessionCursor {
     /// Events admitted from each source, and refused for the share of the others (OA-TRK-451).
     source_totals: [u64; 5],
     source_refused: [u64; 5],
+    /// The same for each account, surveillance divided by sensor ([`ACCOUNTS`]).
+    account_totals: [u64; ACCOUNTS],
+    account_refused: [u64; ACCOUNTS],
     budget: CutoffBudget,
     closed: bool,
 }
@@ -320,6 +330,8 @@ pub fn session_cursor_new() -> SessionCursor {
         max_events: Some(MAX_SESSION_EVENTS as u64),
         source_totals: [0; 5],
         source_refused: [0; 5],
+        account_totals: [0; ACCOUNTS],
+        account_refused: [0; ACCOUNTS],
         budget,
         closed: false,
     }
@@ -360,6 +372,8 @@ pub fn session_cursor_new_with_budget(
         max_events: Some(max_events as u64),
         source_totals: [0; 5],
         source_refused: [0; 5],
+        account_totals: [0; ACCOUNTS],
+        account_refused: [0; ACCOUNTS],
         budget,
         closed: false,
     })
@@ -382,6 +396,8 @@ pub fn session_cursor_new_continuous(budget: CutoffBudget) -> SessionCursor {
         max_events: None,
         source_totals: [0; 5],
         source_refused: [0; 5],
+        account_totals: [0; ACCOUNTS],
+        account_refused: [0; ACCOUNTS],
         budget,
         closed: false,
     }
@@ -403,22 +419,87 @@ pub fn session_source_refused(cursor: &SessionCursor) -> [u64; 5] {
     cursor.source_refused
 }
 
-/// Whether source `ix` may add an event to a cursor holding `total` events of which `counts` are
-/// each source's, under the cap `max`: it may while it is under its guaranteed share, and over it
-/// only while the share the others have not used is still free.
-fn within_source_share(total: u64, counts: &[u64; 5], ix: usize, max: u64) -> bool {
+/// Events each of the surveillance source's sensors had admitted, in [`ReportKind::index`] order.
+pub fn session_sensor_events(cursor: &SessionCursor) -> [u64; REPORT_KINDS] {
+    let mut out = [0; REPORT_KINDS];
+    for (slot, &c) in out.iter_mut().zip(&cursor.account_totals) {
+        *slot = c;
+    }
+    out
+}
+
+/// Events each of the surveillance source's sensors had refused for the guaranteed share of the
+/// others (included in [`session_source_refused`] for surveillance), in [`ReportKind::index`] order.
+pub fn session_sensor_refused(cursor: &SessionCursor) -> [u64; REPORT_KINDS] {
+    let mut out = [0; REPORT_KINDS];
+    for (slot, &c) in out.iter_mut().zip(&cursor.account_refused) {
+        *slot = c;
+    }
+    out
+}
+
+/// What account `ix` is guaranteed of a cursor's total `max`: a hundredth for flight, route, weather
+/// and adaptation, and for the surveillance source a hundredth in all, divided equally among its
+/// [`REPORT_KINDS`] sensors (so the guarantee of the source is what it was, and each sensor has its
+/// own part of it).
+fn account_share(ix: usize, max: u64) -> u64 {
     let share = max / SOURCE_SHARE_DIVISOR;
+    if ix < REPORT_KINDS {
+        share / REPORT_KINDS as u64
+    } else {
+        share
+    }
+}
+
+/// Whether account `ix` may add an event to a cursor holding `total` events of which `counts` are
+/// each account's, under the cap `max`: it may while it is under its guaranteed share, and over it
+/// only while the share the other accounts (the other sensors of surveillance among them) have not
+/// used is still free.
+fn within_source_share(total: u64, counts: &[u64; ACCOUNTS], ix: usize, max: u64) -> bool {
     let own = counts.get(ix).copied().unwrap_or(0);
-    if own < share {
+    if own < account_share(ix, max) {
         return true;
     }
     let reserved: u64 = counts
         .iter()
         .enumerate()
         .filter(|&(j, _)| j != ix)
-        .map(|(_, &c)| share.saturating_sub(c))
+        .map(|(j, &c)| account_share(j, max).saturating_sub(c))
         .sum();
     total.saturating_add(reserved) < max
+}
+
+/// The sensor of a surveillance event's report (OA-TRK-463): the sensor of the kind of source a
+/// position report came from. Any other surveillance event (ground, feed state, emergency status)
+/// carries no kind and counts as direct ADS-B's. `None` for an event of another source.
+pub fn event_sensor(event: &NormalizedEvent) -> Option<u16> {
+    if event.source != SourceKind::Surveillance {
+        return None;
+    }
+    Some(sensor_kind_of(event).sensor())
+}
+
+/// The kind of source of a surveillance event (see [`event_sensor`]).
+pub fn sensor_kind_of(event: &NormalizedEvent) -> ReportKind {
+    match event.kind {
+        EventKind::Position { accuracy, .. } => accuracy.kind,
+        _ => ReportKind::Direct,
+    }
+}
+
+/// Places in the table of accounts a cursor's total is shared by: the five sensors of the
+/// surveillance source first (by [`ReportKind::index`]), then flight, route, weather, adaptation.
+const ACCOUNTS: usize = REPORT_KINDS + 4;
+
+/// The account of an event: its sensor for surveillance, its source for the others.
+fn account_of(event: &NormalizedEvent) -> usize {
+    match event.source {
+        SourceKind::Surveillance => sensor_kind_of(event).index(),
+        SourceKind::Flight => REPORT_KINDS,
+        SourceKind::Route => REPORT_KINDS + 1,
+        SourceKind::Weather => REPORT_KINDS + 2,
+        SourceKind::Adaptation => REPORT_KINDS + 3,
+    }
 }
 
 /// The place of a source in the five-wide per-source tables.
@@ -501,9 +582,13 @@ pub fn push_event_with_text(
         return Err(SessionError::SessionFull);
     }
     let source_ix = source_index(event.source);
+    let account_ix = account_of(&event);
     if let Some(max) = cursor.max_events {
-        if !within_source_share(cursor.total_events, &cursor.source_totals, source_ix, max) {
+        if !within_source_share(cursor.total_events, &cursor.account_totals, account_ix, max) {
             if let Some(refused) = cursor.source_refused.get_mut(source_ix) {
+                *refused = refused.saturating_add(1);
+            }
+            if let Some(refused) = cursor.account_refused.get_mut(account_ix) {
                 *refused = refused.saturating_add(1);
             }
             return Err(SessionError::SourceShareFull);
@@ -589,6 +674,9 @@ pub fn push_event_with_text(
     cursor.source_clock_regressions = next_regressions.ok_or(SessionError::EventCountOverflow)?;
     cursor.total_events = next_total;
     if let Some(count) = cursor.source_totals.get_mut(source_ix) {
+        *count = count.saturating_add(1);
+    }
+    if let Some(count) = cursor.account_totals.get_mut(account_ix) {
         *count = count.saturating_add(1);
     }
     Ok(completed)
@@ -725,6 +813,7 @@ mod profile_limit_tests {
         MAX_EVENTS_PER_RECEIPT, MAX_RECORDED_PROFILE_EVENTS, RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT,
     };
     use crate::input::{EventKind, Identity, NormalizedEvent, SourceKind};
+    use oa_track::source_contract::ReportKind;
 
     fn same_receipt_event(sequence: u64) -> NormalizedEvent {
         event_at(sequence, 1_800_000_000_000_000_000)
@@ -1112,36 +1201,51 @@ mod profile_limit_tests {
         Ok(())
     }
 
-    // Derivation: a cursor of 1,000 events guarantees each source 10 (a hundredth). Surveillance
-    // alone is admitted while the other four sources' unused 40 stay free, so 960, then refused and
-    // counted as its own (`SourceShareFull`, the cursor unchanged); every other source then takes
-    // its 10 whatever surveillance sent and no more, and the cursor ends full at exactly 1,000.
-    // The event in the 1,001st place is the whole total's refusal (`SessionFull`), not a source's.
-    // REQ: OA-TRK-451
+    // Derivation: a cursor of 1,000 events guarantees each of flight, route, weather and
+    // adaptation 10 (a hundredth), and surveillance a hundredth in all, 2 for each of its five
+    // sensors. One sensor of surveillance alone is admitted while the other accounts' unused 48
+    // (four sensors of 2 and four sources of 10) stay free, so 952, then refused and counted as its
+    // own (`SourceShareFull`, the cursor unchanged); every other account then takes its guarantee
+    // whatever the flood sent and no more, and the cursor ends full at exactly 1,000: 952 and the
+    // other four sensors' 8 are surveillance's 960. The event in the 1,001st place is the whole
+    // total's refusal (`SessionFull`), not an account's.
+    // REQ: OA-TRK-451, OA-TRK-466
     #[test]
     #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     fn a_source_over_its_share_cannot_take_what_the_others_have_not_used() {
-        use super::{session_source_events, session_source_refused, source_index};
+        use super::{
+            session_sensor_events, session_sensor_refused, session_source_events,
+            session_source_refused, source_index,
+        };
         let mut cursor = session_cursor_new_with_limit(1_000).unwrap();
         let base = 1_800_000_000_000_000_000i64;
         let mut next = 0u64;
-        let mut push = |cursor: &mut super::SessionCursor, source: SourceKind, seq: u64| {
-            next += 1;
-            let mut e = event_at(seq, base + next as i64);
-            e.source = source;
-            push_event(cursor, e).map(|_| ())
-        };
+        let mut push =
+            |cursor: &mut super::SessionCursor, source: SourceKind, kind: ReportKind, seq: u64| {
+                next += 1;
+                let mut e = event_at(seq, base + next as i64);
+                e.source = source;
+                if let EventKind::Position { accuracy, .. } = &mut e.kind {
+                    accuracy.kind = kind;
+                }
+                push_event(cursor, e).map(|_| ())
+            };
         let mut seq = 0;
-        let mut surveillance = 0;
+        let mut direct = 0;
         loop {
             seq += 1;
-            match push(&mut cursor, SourceKind::Surveillance, seq) {
-                Ok(()) => surveillance += 1,
+            match push(
+                &mut cursor,
+                SourceKind::Surveillance,
+                ReportKind::Direct,
+                seq,
+            ) {
+                Ok(()) => direct += 1,
                 Err(SessionError::SourceShareFull) => break,
                 Err(other) => panic!("{other:?}"),
             }
         }
-        assert_eq!(surveillance, 960);
+        assert_eq!(direct, 952);
         assert_eq!(
             session_source_refused(&cursor)[source_index(SourceKind::Surveillance)],
             1
@@ -1156,26 +1260,125 @@ mod profile_limit_tests {
         .enumerate()
         {
             for k in 1..=10u64 {
-                assert_eq!(push(&mut cursor, source, k), Ok(()), "{source:?} {k}");
+                assert_eq!(
+                    push(&mut cursor, source, ReportKind::Direct, k),
+                    Ok(()),
+                    "{source:?} {k}"
+                );
             }
             // The eleventh is over its share and the rest is not free (the unused shares of the
-            // sources still to come); the last meets the whole total, which is full.
+            // accounts still to come).
+            assert_eq!(
+                push(&mut cursor, source, ReportKind::Direct, 51),
+                Err(SessionError::SourceShareFull),
+                "{n}"
+            );
+        }
+        for (n, kind) in [
+            ReportKind::Adsr,
+            ReportKind::Tisb,
+            ReportKind::Mlat,
+            ReportKind::Other,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for k in 1..=2u64 {
+                assert_eq!(
+                    push(
+                        &mut cursor,
+                        SourceKind::Surveillance,
+                        kind,
+                        2_000 + 10 * n as u64 + k
+                    ),
+                    Ok(()),
+                    "{kind:?} {k}"
+                );
+            }
+            // The third meets the unused guarantees of the sensors still to come, and the last
+            // meets the whole total, which is full.
             let expected = if n == 3 {
                 SessionError::SessionFull
             } else {
                 SessionError::SourceShareFull
             };
-            assert_eq!(push(&mut cursor, source, 51), Err(expected), "{n}");
+            assert_eq!(
+                push(
+                    &mut cursor,
+                    SourceKind::Surveillance,
+                    kind,
+                    2_000 + 10 * n as u64 + 3
+                ),
+                Err(expected),
+                "{kind:?}"
+            );
         }
         assert_eq!(session_total_events(&cursor), 1_000);
         let counts = session_source_events(&cursor);
         assert_eq!(counts, [960, 10, 10, 10, 10]);
+        assert_eq!(session_sensor_events(&cursor), [952, 2, 2, 2, 2]);
+        assert_eq!(session_sensor_refused(&cursor), [1, 1, 1, 1, 0]);
         let refused = session_source_refused(&cursor);
         assert_eq!(
             refused.iter().sum::<u64>(),
-            1 + 3,
-            "three of the last four were over their share; the last met the whole total"
+            1 + 4 + 3,
+            "the flood's one, the eleventh of the four others, and the third of three sensors; \
+             the last event met the whole total"
         );
+    }
+
+    // Derivation: a cursor of 10,000 events guarantees each surveillance sensor 20 (a hundredth of
+    // the total is 100, divided among five) and each other source 100. A flood of TIS-B reports
+    // alone is admitted while the unused guarantees of the four other sensors (80) and four other
+    // sources (400) stay free, so 9,520; the rest are refused and counted for TIS-B. Direct ADS-B,
+    // ADS-R and multilateration then each get every one of their 20, and flight its 100: one sensor
+    // flooding does not take what the others are guaranteed.
+    // REQ: OA-TRK-451, OA-TRK-466
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    fn one_sensor_flooding_leaves_every_other_sensor_its_share() {
+        use super::{session_sensor_events, session_sensor_refused};
+        let mut cursor = session_cursor_new_with_limit(10_000).unwrap();
+        let base = 1_800_000_000_000_000_000i64;
+        let mut seq = 0u64;
+        let mut push = |cursor: &mut super::SessionCursor, source: SourceKind, kind: ReportKind| {
+            seq += 1;
+            let mut e = event_at(seq, base + seq as i64);
+            e.source = source;
+            if let EventKind::Position { accuracy, .. } = &mut e.kind {
+                accuracy.kind = kind;
+            }
+            push_event(cursor, e).map(|_| ())
+        };
+        let mut tisb_in = 0u64;
+        let mut tisb_out = 0u64;
+        for _ in 0..20_000 {
+            match push(&mut cursor, SourceKind::Surveillance, ReportKind::Tisb) {
+                Ok(()) => tisb_in += 1,
+                Err(SessionError::SourceShareFull) => tisb_out += 1,
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        assert_eq!((tisb_in, tisb_out), (9_520, 10_480));
+        for kind in [ReportKind::Direct, ReportKind::Adsr, ReportKind::Mlat] {
+            for k in 0..20 {
+                assert_eq!(
+                    push(&mut cursor, SourceKind::Surveillance, kind),
+                    Ok(()),
+                    "{kind:?} {k}"
+                );
+            }
+        }
+        for k in 0..100 {
+            assert_eq!(
+                push(&mut cursor, SourceKind::Flight, ReportKind::Direct),
+                Ok(()),
+                "{k}"
+            );
+        }
+        // Direct ADS-B, ADS-R and multilateration lost nothing; TIS-B lost its excess.
+        assert_eq!(session_sensor_events(&cursor), [20, 20, 9_520, 20, 0]);
+        assert_eq!(session_sensor_refused(&cursor), [0, 0, 10_480, 0, 0]);
     }
 
     // Derivation: a cursor that runs until stopped has no total, so no share is held back, and a

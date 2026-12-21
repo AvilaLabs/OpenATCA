@@ -498,9 +498,42 @@ pub struct SensorCounts {
     pub mode_a_unusable: u64,
     /// Plots admitted without an altitude because the flight level was garbled or not validated.
     pub altitude_unusable: u64,
+    /// Of `plots`, those of a primary return only (I048/020 TYP single PSR): anonymous, tracked
+    /// as every anonymous plot is and counted apart (OA-TRK-469). Not a column of the text
+    /// tables, which keep the columns they have always had.
+    pub primary_only: u64,
 }
 
+/// The reasons a row is refused, in the order of [`SensorCounts::refusals`]: the source
+/// contract's names for the radar input (OA-TRK-461).
+pub const RADAR_REFUSAL_NAMES: &[&str] = &[
+    "unknown_source",
+    "missing_position",
+    "missing_time",
+    "out_of_range",
+    "outside_window",
+    "source_mismatch",
+    "not_one_record",
+    "malformed_blocks",
+    "other_category",
+];
+
 impl SensorCounts {
+    /// The refusal counts in the order of [`RADAR_REFUSAL_NAMES`].
+    pub fn refusals(&self) -> [u64; 9] {
+        [
+            self.unknown_source,
+            self.missing_position,
+            self.missing_time,
+            self.out_of_range,
+            self.outside_window,
+            self.source_mismatch,
+            self.not_one_record,
+            self.malformed_blocks,
+            self.other_category,
+        ]
+    }
+
     /// Rows refused, for any reason (not plots and not accepted service messages).
     pub fn refused(&self) -> u64 {
         self.rows.saturating_sub(self.accepted())
@@ -524,6 +557,18 @@ pub enum SensorFeed {
     Degraded,
     /// Its latest north marker is more than [`RADAR_LOSS_SCANS`] periods old.
     Lost,
+}
+
+impl From<SensorFeed> for oa_track::source_contract::SourceFeed {
+    fn from(f: SensorFeed) -> Self {
+        use oa_track::source_contract::SourceFeed;
+        match f {
+            SensorFeed::Unseen => SourceFeed::Unseen,
+            SensorFeed::Up => SourceFeed::Up,
+            SensorFeed::Degraded => SourceFeed::Degraded,
+            SensorFeed::Lost => SourceFeed::Lost,
+        }
+    }
 }
 
 impl SensorFeed {
@@ -650,6 +695,7 @@ fn admit_row_plot(
             counts.plots += 1;
             counts.mode_a_unusable += c.mode_a_unusable;
             counts.altitude_unusable += c.altitude_unusable;
+            counts.primary_only += c.primary_only;
             *address = plot.plot.addr;
             return true;
         }
@@ -1362,6 +1408,25 @@ impl<'a> RadarFrames<'a> {
             };
             self.feeds.push(state);
         }
+    }
+
+    /// The counts as the source contract states them (OA-TRK-461): each site's rows under its
+    /// table index as the sensor, admitted being the plots and the service messages. The rows that
+    /// name no site in the table are counted under `NO_SENSOR` as `unknown_source`.
+    pub fn contract_counts(&self) -> oa_track::source_contract::SourceCounts {
+        use oa_track::source_contract::{SourceCounts, NO_SENSOR};
+        let mut out = SourceCounts::new(RADAR_REFUSAL_NAMES);
+        for (sensor, c) in self.counts.iter().enumerate() {
+            if c.rows > 0 {
+                let id = u16::try_from(sensor).unwrap_or(NO_SENSOR);
+                out.add_tally(id, c.rows, c.accepted(), &c.refusals());
+            }
+        }
+        if self.unknown_sensor_rows > 0 {
+            let n = self.unknown_sensor_rows;
+            out.add_tally(NO_SENSOR, n, 0, &[n]);
+        }
+        out
     }
 
     /// The feed states set by [`Self::update_feeds`].

@@ -323,35 +323,42 @@
     phase candidates are not counted as before. The refused count is kept per source and the source's feed line on
     the scope reads `FEED <name> REJECTED - REPORT TO TECHNICIAN, COUNT <n>` for ten seconds after the cutoff (a worse
     state, slow or lost, keeps its own words). The refusal of the whole receipt remains behind it as the fail-closed
-    backstop, for an accounting that lets too many through.
+    backstop, for an accounting that lets too many through. Surveillance's share of the cutoff is divided among its
+    five sensors in the same way (`max_min_allowance`), so one sensor that floods the cutoff loses its own excess.
   - **Fusion addressed queue.** One source: position events carry no source identity (D1), so the queue cannot be
     divided by source; it is bounded as a whole and sheds in rotation (`pending_max`, OA-TRK-304).
   - **Quarantine.** Per source already: three queues of 128 (`oa-quarantine`, `MAX_PENDING_PER_SOURCE`).
   - **Flight table, route plans, operator queue.** One source each by construction (the flight source, the route source,
     the console): 8,192 flights, 8,192 current route plans, 8 queued operator requests.
   - **Session total of events** (100,000 for a default offline input, up to 10,000,000 in the recorded profile; a
-    continuous session has none). Each source is guaranteed a hundredth of the total (`SOURCE_SHARE_DIVISOR`) whatever
-    the others send; a source over its hundredth is admitted only while the unused hundredths of the other four stay
-    free, so a source that sends the whole of it loses only its own events, past 96 in every hundred, and every other
-    source still gets its hundredth. A refusal for a share is its own outcome (`SourceShareFull`): that one event is
-    dropped, the cursor is unchanged, the input goes on, and the loss is counted per source
-    (`session_source_refused`). Only the refusal of the whole total (`SessionFull`) ends the input. Where the loss is
-    shown: the staging report of the `oa-regional-session` binary has a line `source_share_refused`, the source and the
-    count, for each source that lost any; the session and recording paths (the offline session, the recorded
+    continuous session has none). Each account is guaranteed a hundredth of the total (`SOURCE_SHARE_DIVISOR`)
+    whatever the others send, and surveillance's hundredth is divided among its five sensors, a fifth each, the way
+    the tracker's pools are (OA-TRK-466): flight, route, weather and adaptation 10 of 1,000 each, and each of direct
+    ADS-B, ADS-R, TIS-B, multilateration and other 2. An account over its guarantee is admitted only while the
+    unused guarantees of the others stay free, so one sensor that sends the whole of it loses only its own events
+    (past 952 of 1,000, with the 48 held for the others), and every other sensor and source still gets its place.
+    A refusal for a share is its own outcome (`SourceShareFull`): that one event is dropped, the cursor is
+    unchanged, the input goes on, and the loss is counted per source (`session_source_refused`) and per sensor
+    (`session_sensor_refused`). Only the refusal of the whole total (`SessionFull`) ends the input. Where the loss is
+    shown: the staging report of the `oa-regional-session` binary has a line `source_share_refused`, the source and
+    the count, for each source that lost any; the session and recording paths (the offline session, the recorded
     hour with its preflight and its stream, and the recording parse that sets rows aside) drop the event and add it to
     the rows refused but not listed, which their runs report, without the split by source; the recording parse
-    without a set-aside list has nowhere to count it and still stops. Ours: a hundredth, not an equal fifth, because the sources differ
-    greatly in size (one surveillance feed is most of an hour) and a larger guarantee stops a single-source input
-    reaching its own cap; the share is a floor, and the rest of the total is lent, as the cutoff's is.
+    without a set-aside list has nowhere to count it and still stops. Events that carry no position (ground status,
+    feed state, emergency status) are counted under direct ADS-B: a stated limit. Ours: a hundredth, not an equal
+    fifth, because the sources differ greatly in size (one surveillance feed is most of an hour) and a larger
+    guarantee stops a single-source input reaching its own cap; the share is a floor, and the rest of the total is
+    lent, as the cutoff's is.
   - **Not divided, and why.** The radar rows file (8,388,608 rows), the radar sites file (4,096), the SCDS frames
     (4 MiB each) and the STDDS parser (64 unknown fields and 4,096 source ids per message) are limits on one file or one
     message from one source: there is no second source in the same limit to take from. Tracker updates made directly
     (`tracker_update`) are bounded by OA-TRK-450.
-  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands; the source shares of the
-    session total: 960 of 1,000 for a source alone, 10 for each of the others, one refusal counted for the source and
-    three for the later ones, the last meeting the whole total instead);
+  - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands; the source
+    shares of the session total: 952 of 1,000 for a sensor alone, 10 for each of the other four sources and 2 for each
+    of the other four sensors, one refusal counted for the sensor and for the source and three for the later ones, the
+    last meeting the whole total instead; `one_sensor_flooding_leaves_every_other_sensor_its_share`);
     `oa-regional-session` `main.rs` (a flood of 1,000 surveillance rows on a cap of 1,000 followed by an adaptation row:
-    the run completes with 961 events, the 40 refused are reported for surveillance and the adaptation row is admitted);
+    the run completes with 953 events, the 48 refused are reported for surveillance and the adaptation row is admitted);
     `oa-regional-session` `step_refusal_tests.rs` (a flood of 5,000 positions beside one route item takes 255 and 1, the
     feed reads rejected with 4,745, then live after ten seconds; one over the limit takes 256 and says 1).
 - **OA-TRK-434** The guard of OA-TRK-418 gives the same answer, and finds the same confirmed track,
@@ -1731,3 +1738,63 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     (`surveillance.rs`); `an_adsb_emergency_status_event_makes_the_alert_and_lapses_when_it_is_not_renewed`
     (`runtime/transaction_tests/alert_control_tests.rs`); the conflict levels in
     `a_same_time_conflict_keeps_the_highest_emergency_level_and_a_later_code_clears_it` (`tracker.rs`).
+- **OA-TRK-461** Every source says what became of each input before it is a `Measurement`: admitted, or refused with
+  one reason from the source's own named list, counted per sensor so that received equals admitted plus the sum of the
+  refusals, for each sensor and for the source (`SourceCounts`, `docs/core-api/SOURCE_CONTRACT.md`). A source keeps its
+  own counters under their own names and offers `contract_counts` beside them. The reason that applies is the first rule
+  the input fails, in the order of the list. An input that names no sensor in the source's table is counted under
+  `NO_SENSOR`, and the records of a refused block are taken back from the per-sensor counts as from the totals.
+  - **Tests.** `counts_balance_per_sensor_and_a_reason_past_the_last_is_still_counted` (`source_contract.rs`);
+    `the_records_of_a_refused_block_are_taken_back_from_the_per_sensor_counts` and
+    `a_record_of_a_source_not_in_the_table_is_counted_under_no_sensor` (`source_contract_cat048.rs`);
+    `a_row_naming_no_site_is_counted_under_no_sensor_and_the_totals_balance` (`radar_input_tests.rs`);
+    `a_plot_line_of_a_sensor_the_header_does_not_name_is_counted_under_no_sensor` (`oa-ppb` `source_contract.rs`).
+- **OA-TRK-462** One function, `conform` (`oa_track_core::source_contract`), checks a source against the contract, and
+  each source's tests call it: every exact input admitted with its time of applicability and sensor; every refusal
+  reason reached, refused with that reason and counted under it; the counts equal the verdicts, per sensor, over random
+  and real inputs; each bound admitted at its edge and refused one past it; a feed script that goes Unseen, Up, Degraded
+  or Lost, and Up (skipped only for a source with no feed state of its own). A source broken in one way fails it.
+  - **Tests.** `a_source_that_keeps_the_contract_passes_every_check`,
+    `a_source_that_forgets_to_count_a_refusal_is_caught`,
+    `a_wrong_time_of_applicability_a_missing_reason_and_a_flat_feed_script_are_caught` and
+    `a_source_with_no_feed_state_gives_no_script_and_every_other_check_still_runs` (`source_contract.rs`); the
+    conformance and broken-source tests of `source_contract_adsb.rs`, `source_contract_cat048.rs`,
+    `radar_input_tests.rs` and `oa-ppb` `source_contract.rs`.
+- **OA-TRK-463** No two sources share a sensor id, since the tracker's pools, budgets and duplicate check are per
+  sensor (OA-TRK-450). Radar sites keep the ids 0 to 4095 of their table; ADS-B reports have the id of their kind of
+  source: direct 4096, ADS-R 4097, TIS-B 4098, multilateration 4099, other 4100 (`ReportKind::sensor`). The id 65535
+  (`NO_SENSOR`) names an input of no sensor in a count and is never given to the tracker. The session no longer gives
+  every ADS-B report sensor 1, which a radar site 1 also had.
+  - **Tests.** `the_adsb_kinds_have_their_own_sensors_clear_of_every_radar_site` (`source_contract.rs`);
+    `each_kind_of_adsb_source_has_its_own_counts_and_feed_state` (`surveillance.rs`); the `KIND` row and log-byte tests of
+    `oa-regional-input` and `oa-regional-session` (`input_log_codec_tests.rs`).
+- **OA-TRK-464** A feed state is `Unseen`, `Up`, `Degraded` or `Lost` by a written rule per source (`FeedRule`,
+  `FeedTracker`): lost when nothing has been admitted for longer than the loss time; degraded when the last judged window
+  refused more than its share, or inputs arrive and none has been admitted; windows of fewer than the minimum are not
+  judged. Windows are judged when the next input arrives, never by a clock. The figures are ours (no standard states
+  them): ADS-B kinds lose at 60 s and degrade past 50 % of a 60 s window of at least 10 reports; the radar input's rule
+  is the one of OA-REG-067.
+  - **Tests.** `a_feed_with_inputs_and_none_admitted_is_degraded_then_lost` and the feed-script tests of
+    `source_contract.rs`; the feed script of `source_contract_adsb.rs`; `the_session_radar_input_keeps_the_contract_with_its_feed_states`.
+- **OA-TRK-465** Each source has one rule that sets the time of applicability `toa_ns` of what it admits and a window
+  outside which it refuses the input as `outside_window`: the ADS-B adapter takes the report's own time; the CAT048
+  decoder the record's time of day on the day nearest the caller's clock, inclusive of the window; the radar input 10 s
+  either side of the row's receipt; the playback reader the line's own time inside the run's window. A bound is exact: the
+  edge is admitted and one count past it refused.
+  - **Tests.** the `bounds` of the conformance tests of the CAT048 decoder (the last and first counts of a day, 100
+    counts either side of the clock), the radar input (10 s either side, to the second) and the playback reader.
+- **OA-TRK-466** The share of the session's events that surveillance is guaranteed is divided per sensor, as the
+  tracker's pools are: one sensor that floods loses only its own events, and every other sensor and source gets its
+  place (OA-TRK-451). A reason of loss is counted per sensor (`session_sensor_refused`).
+  - **Tests.** `one_sensor_flooding_leaves_every_other_sensor_its_share` and
+    `a_source_over_its_share_cannot_take_what_the_others_have_not_used` (`oa-regional-input` `session.rs`).
+- **OA-TRK-469** An anonymous plot of a primary return only (CAT048 I048/020 type single PSR, or a playback report of the
+  radar-only type) carries `M_PRIMARY_ONLY` on its measurement, counted per sensor (`primary_only`, of the plots), and
+  is tracked as every anonymous plot is: no association decision reads the flag, so a track with it and one without
+  are the same. The measurement stays 72 bytes.
+  - **Tests.** `a_primary_only_plot_reaches_the_tracker_flagged_and_any_other_plot_does_not` and
+    `a_primary_only_aircraft_is_tracked_anonymously_exactly_as_any_anonymous_aircraft_is` (`fusion/primary_only_tests.rs`);
+    `primary_only_records_are_counted_and_tracked_anonymously_as_any_other_anonymous_plot`,
+    `a_single_primary_detection_is_counted_as_primary_only_and_every_other_type_is_not` (`source_contract_cat048.rs`);
+    `primary_only_plots_are_counted_per_sensor_and_stay_inside_the_plot_count` (`radar_input_tests.rs`);
+    `a_radar_only_report_is_a_primary_return_and_the_others_are_not` (`oa-ppb`).

@@ -852,6 +852,7 @@ fn addressed_plot(t_ns: i64, addr: u32, az_deg: f64) -> RadarPlot {
         addr,
         label: addr,
         mode_a: NONE_CODE,
+        primary_only: false,
     }
 }
 
@@ -870,6 +871,7 @@ fn anonymous_plot(
         addr: NO_ADDR,
         label,
         mode_a: NONE_CODE,
+        primary_only: false,
     };
     let converted = plot_convert(geom, &SITE, &plot, &NO_BIAS, None, NO_ADDR)
         .map_err(|_| "anonymous radar fixture failed geometry conversion")?;

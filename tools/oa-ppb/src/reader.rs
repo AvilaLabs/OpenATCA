@@ -5,6 +5,7 @@
 use crate::header::{read_header, read_line, Header, HeaderError};
 use crate::row::{parse_row, Flagged, Kind, LineError, Report, Row};
 use oa_track::radar::{RadarPlot, NONE_ALT, NONE_CODE};
+use oa_track::source_contract::{SourceCounts, NO_SENSOR};
 use oa_track::NO_ADDR;
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -59,6 +60,8 @@ impl PpbPlot {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: self.mode_a,
+            // A radar-only report has no beacon part: a primary return (OA-TRK-469).
+            primary_only: self.report == report_code(Report::RadarOnly),
         }
     }
 }
@@ -139,6 +142,21 @@ pub struct SensorCounts {
     pub mode_c_valid: u64,
     pub mode_c_flag_not_v: u64,
     pub track_rows: u64,
+    /// Plot lines of this sensor read, whatever became of them (the source contract's received,
+    /// OA-TRK-461): `plot_lines_read == plots_used + the five refusals below + the two window
+    /// counts + ads_used + ads_no_icao + ads_no_position`, the last three for an ADS-B sensor.
+    pub plot_lines_read: u64,
+    /// Plot lines of this sensor outside the requested window, or in a sealed window: not read.
+    pub plots_outside_window: u64,
+    pub plots_sealed_window: u64,
+    pub plots_missing_range: u64,
+    pub plots_bad_range: u64,
+    pub plots_missing_azimuth: u64,
+    pub plots_bad_azimuth: u64,
+    /// For an ADS-B sensor: reports used, with no address, with no position.
+    pub ads_used: u64,
+    pub ads_no_icao: u64,
+    pub ads_no_position: u64,
 }
 
 /// Every count of a read. A line is in exactly one of `unreadable_*`, `status_or_other`,
@@ -167,7 +185,77 @@ pub struct ReadCounts {
     pub ads_used: u64,
     pub ads_no_icao: u64,
     pub ads_no_position: u64,
+    /// Plot lines of a sensor not in the header that were outside the window, or in a sealed
+    /// window (those read are in `set_aside_unknown_sensor`).
+    pub unknown_outside_window: u64,
+    pub unknown_sealed_window: u64,
     pub per_sensor: Vec<SensorCounts>,
+}
+
+/// The reasons a plot line is refused, in the order of [`ReadCounts::contract_counts`]'s counts:
+/// the source contract's names for this source (OA-TRK-461).
+pub const REFUSAL_NAMES: &[&str] = &[
+    "unknown_source",
+    "outside_window",
+    "sealed_window",
+    "missing_range",
+    "bad_range",
+    "missing_azimuth",
+    "bad_azimuth",
+    "missing_address",
+    "missing_position",
+];
+
+impl ReadCounts {
+    /// The plot lines as the source contract states them, per sensor: a radar's lines under the
+    /// sensor number the measurement run gives it (its index in the header, plus one), the lines of
+    /// the ADS-B sensors under [`crate::run::ADSB_SENSOR`], those of a sensor the header does not
+    /// name under `NO_SENSOR`. Track records and status lines are not plot lines.
+    pub fn contract_counts(&self, ads_sites: &[usize]) -> SourceCounts {
+        let mut out = SourceCounts::new(REFUSAL_NAMES);
+        for (site, c) in self.per_sensor.iter().enumerate() {
+            let sensor = if ads_sites.contains(&site) {
+                crate::run::ADSB_SENSOR
+            } else {
+                u16::try_from(site).map_or(NO_SENSOR, |s| s.saturating_add(1))
+            };
+            let refused = [
+                0,
+                c.plots_outside_window,
+                c.plots_sealed_window,
+                c.plots_missing_range,
+                c.plots_bad_range,
+                c.plots_missing_azimuth,
+                c.plots_bad_azimuth,
+                c.ads_no_icao,
+                c.ads_no_position,
+            ];
+            if c.plot_lines_read > 0 {
+                out.add_tally(
+                    sensor,
+                    c.plot_lines_read,
+                    c.plots_used + c.ads_used,
+                    &refused,
+                );
+            }
+        }
+        let unknown = self.set_aside_unknown_sensor
+            + self.unknown_outside_window
+            + self.unknown_sealed_window;
+        if unknown > 0 {
+            out.add_tally(
+                NO_SENSOR,
+                unknown,
+                0,
+                &[
+                    self.set_aside_unknown_sensor,
+                    self.unknown_outside_window,
+                    self.unknown_sealed_window,
+                ],
+            );
+        }
+        out
+    }
 }
 
 /// Everything kept from one file. A7.2: cold, one per run.
@@ -251,6 +339,13 @@ fn report_code(r: Report) -> u8 {
     }
 }
 
+/// Counts one more in the field `field` picks of sensor `site`'s counts.
+fn note(c: &mut ReadCounts, site: usize, field: impl FnOnce(&mut SensorCounts) -> &mut u64) {
+    if let Some(sc) = c.per_sensor.get_mut(site) {
+        *field(sc) += 1;
+    }
+}
+
 /// The reading state: the capture so far and the thinning memory.
 struct State<'a> {
     cap: Capture,
@@ -281,24 +376,31 @@ impl State<'_> {
                 });
             }
         }
+        if let Some(sc) = c.per_sensor.get_mut(site) {
+            sc.plot_lines_read += 1;
+        }
         if self.cap.ads_sites.contains(&site) {
-            self.ads_line(row);
+            self.ads_line(row, site);
             return;
         }
         let Some(range) = row.range_nm else {
             c.set_aside_missing_range += 1;
+            note(c, site, |sc| &mut sc.plots_missing_range);
             return;
         };
         if !(MIN_RANGE_NM..=MAX_RANGE_NM).contains(&range) {
             c.set_aside_bad_range += 1;
+            note(c, site, |sc| &mut sc.plots_bad_range);
             return;
         }
         let Some(acp) = row.acp else {
             c.set_aside_missing_azimuth += 1;
+            note(c, site, |sc| &mut sc.plots_missing_azimuth);
             return;
         };
         let Some(acp) = u16::try_from(acp).ok().filter(|a| *a < 4096) else {
             c.set_aside_bad_azimuth += 1;
+            note(c, site, |sc| &mut sc.plots_bad_azimuth);
             return;
         };
         let (Some(x), Some(y)) = (row.x_nm, row.y_nm) else {
@@ -335,16 +437,19 @@ impl State<'_> {
         });
     }
 
-    fn ads_line(&mut self, row: &Row<'_>) {
+    fn ads_line(&mut self, row: &Row<'_>, site: usize) {
         let c = &mut self.cap.counts;
         let Some(icao) = row.icao else {
             c.ads_no_icao += 1;
+            note(c, site, |sc| &mut sc.ads_no_icao);
             return;
         };
         let (Some(lat_deg), Some(lon_deg)) = (row.lat_deg, row.lon_deg) else {
             c.ads_no_position += 1;
+            note(c, site, |sc| &mut sc.ads_no_position);
             return;
         };
+        note(c, site, |sc| &mut sc.ads_used);
         let mut scratch = SensorCounts::default();
         let mode_a = mode_a_of(row.code, &mut scratch);
         let alt_ft = alt_of(row.mode_c, &mut scratch);
@@ -479,14 +584,44 @@ impl State<'_> {
                 return;
             }
         };
+        // The plot lines of a sensor, counted per sensor even when the window or the seal turns
+        // them away, so each is in the sensor's counts under one outcome.
+        let plot_site = (row.kind == Kind::Plot)
+            .then(|| {
+                self.cap
+                    .header
+                    .sensors
+                    .iter()
+                    .position(|s| s.name == row.sensor)
+            })
+            .flatten();
+        let c = &mut self.cap.counts;
         if self.opts.from_ns.is_some_and(|f| row.time_ns < f)
             || self.opts.to_ns.is_some_and(|t| row.time_ns >= t)
         {
             c.outside_window += 1;
+            if row.kind == Kind::Plot {
+                match plot_site {
+                    Some(site) => {
+                        note(c, site, |sc| &mut sc.plot_lines_read);
+                        note(c, site, |sc| &mut sc.plots_outside_window);
+                    }
+                    None => c.unknown_outside_window += 1,
+                }
+            }
             return;
         }
         if oa_sealed::in_sealed_window(row.time_ns) {
             c.sealed_window += 1;
+            if row.kind == Kind::Plot {
+                match plot_site {
+                    Some(site) => {
+                        note(c, site, |sc| &mut sc.plot_lines_read);
+                        note(c, site, |sc| &mut sc.plots_sealed_window);
+                    }
+                    None => c.unknown_sealed_window += 1,
+                }
+            }
             return;
         }
         if row.kind == Kind::Other {

@@ -8,11 +8,13 @@
 //! contributes nothing: the records read before the refusal inside that block are taken back.
 
 use oa_asterix::{visit_cat048_block, AsterixError, BlockSummary};
+use oa_track_core::source_contract::SourceCounts;
 
 pub use crate::core::cat048::{
-    alt_ft_of, az_deg_of, range_m_of, record_to_plot, Cat048Error, FlightLevelField, ModeAField,
-    RadarSiteTable, RecordCounts, RecordFields, SensorPlot, SessionWindow, SiteSpec,
-    MAX_RADAR_SITES, TOD_COUNTS_PER_DAY, TOD_COUNT_NS,
+    alt_ft_of, az_deg_of, range_m_of, record_to_plot, record_to_plot_counted, Cat048Error,
+    FlightLevelField, ModeAField, RadarSiteTable, RecordCounts, RecordFields, SensorPlot,
+    SessionWindow, SiteSpec, MAX_RADAR_SITES, REFUSAL_NAMES, TOD_COUNTS_PER_DAY, TOD_COUNT_NS,
+    TYP_PRIMARY_ONLY,
 };
 
 /// What one call did: the record counts (readable as fields of this value, `c.plots`) and the
@@ -47,16 +49,42 @@ pub fn cat048_to_plots(
     win: &SessionWindow,
     out: &mut [SensorPlot],
 ) -> Cat048Counts {
+    walk_blocks(bytes, sites, win, out, None)
+}
+
+/// [`cat048_to_plots`], also counting every record under its sensor in `per` (the source
+/// contract's counts, OA-TRK-461): the site's sensor number, or `NO_SENSOR` for a source not in
+/// the table. The records of a refused block are taken back from `per` as from the counts. This
+/// one allocates, for `per`'s rows and one copy of them per block.
+pub fn cat048_to_plots_counted(
+    bytes: &[u8],
+    sites: &RadarSiteTable,
+    win: &SessionWindow,
+    out: &mut [SensorPlot],
+    per: &mut SourceCounts,
+) -> Cat048Counts {
+    walk_blocks(bytes, sites, win, out, Some(per))
+}
+
+fn walk_blocks(
+    bytes: &[u8],
+    sites: &RadarSiteTable,
+    win: &SessionWindow,
+    out: &mut [SensorPlot],
+    mut per: Option<&mut SourceCounts>,
+) -> Cat048Counts {
     let mut c = Cat048Counts::default();
     let mut rest = bytes;
     while !rest.is_empty() {
         let at = bytes.len() - rest.len();
         let before = c.record;
+        let per_before = per.as_deref().cloned();
         let walked = visit_cat048_block(rest, at, |v| {
             let fields = RecordFields {
                 sac: v.source.sac,
                 sic: v.source.sic,
                 time_of_day: v.time_of_day,
+                typ: v.typ,
                 polar: v.polar.map(|p| (p.rho, p.theta)),
                 mode_a: v.mode3a.map(|m| ModeAField {
                     not_validated: m.not_validated,
@@ -70,7 +98,10 @@ pub fn cat048_to_plots(
                 }),
                 address: v.address,
             };
-            record_to_plot(&fields, sites, win, out, &mut c.record);
+            match per.as_deref_mut() {
+                Some(p) => record_to_plot_counted(&fields, sites, win, out, &mut c.record, p),
+                None => record_to_plot(&fields, sites, win, out, &mut c.record),
+            }
         });
         let used = match walked {
             Ok(BlockSummary::Cat048 { len, .. }) => len,
@@ -81,6 +112,9 @@ pub fn cat048_to_plots(
             Err(e) => {
                 // Nothing of a refused block counts: take back its records.
                 c.record = before;
+                if let (Some(p), Some(b)) = (per.as_deref_mut(), per_before) {
+                    *p = b;
+                }
                 c.malformed_blocks = 1;
                 c.malformed_bytes_unread = rest.len() as u64;
                 c.malformed = Some(e);

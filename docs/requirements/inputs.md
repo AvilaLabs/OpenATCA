@@ -1692,3 +1692,34 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   counter overflow, unknown reasons, and invalid identities are explicit errors. Exceeding the
   declared work or elapsed-time limit adds a named refusal reason and is counted; this pure core
   does not measure wall time or verify the caller's work accounting.
+- **OA-ADSB-180** The adapter from decoded reports to measurements (`oa_track::adsb`) admits each report or removes it
+  under the first rule it fails, and counts it under the kind of source it came from: `rows_in == passed + the sum of
+  removed` for each kind (`AdsbStats::by_kind`, `contract_counts`). The reasons are the first eight of oa-truth's
+  (`invalid`, `stale_flag`, `source_not_adsb`, `no_quality_in_age`, `nacp`, `nic`, `sil`, `version`), and the counts of
+  the kinds sum to the counts the adapter has always kept. The time of applicability is the report's own time.
+  - **Tests.** `the_adsb_adapter_in_quality_mode_passes_the_contract`,
+    `an_adapter_that_counts_under_the_wrong_kind_or_forgets_a_removal_fails_the_contract`,
+    `counts_balance_per_sensor_over_random_reports_in_both_modes` and
+    `the_real_five_minutes_balance_per_kind_and_the_conformance_holds_on_real_rows` (`source_contract_adsb.rs`, the
+    last on the committed five minutes of real reports).
+- **OA-ADSB-181** A report's kind is read once, from the readsb source type (`report_kind_of_source`): `adsb_icao`,
+  `adsb_icao_nt`, `adsb_other` and an absent column are direct ADS-B; `adsr_icao` and `adsr_other` ADS-R; `tisb_icao`,
+  `tisb_trackfile` and `tisb_other` TIS-B; `mlat` multilateration; any other type or a value past the table is other.
+  Each kind is its own sensor to the tracker (OA-TRK-463). The session carries the kind of a position event as the
+  optional trailing `KIND` group of a text row (never written for a direct report, so earlier rows are unchanged) and in
+  the bits of the accuracy flag byte of the input log (a direct report is the byte it was).
+  - **Tests.** `every_readsb_source_type_has_one_kind_and_each_kind_its_own_sensor` (`source_contract_adsb.rs`);
+    `a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written` (`input.rs`);
+    `the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte` (`input_log_codec_tests.rs`).
+- **OA-ADSB-182** In live mode a report of ADS-R, TIS-B or multilateration is tracked as before, with the low-quality
+  flag, its own sensor, its own counts and its own feed state. In quality mode (scoring, the scope replay) it is
+  removed, under the first rule it fails (`invalid` or `stale_flag` where those apply, else `source_not_adsb`) and
+  counted under its kind, so none is lost from the balance. No recorded output of either mode moves.
+  - **Tests.** `adsr_tisb_and_mlat_reports_are_tracked_in_live_mode_and_removed_with_their_own_count_in_quality_mode`
+    (`source_contract_adsb.rs`); the recorded real five minutes of the scope replay.
+- **OA-ADSB-183** Each kind of ADS-B source has a feed state by one rule (`ADSB_FEED_RULE`): lost when nothing of the kind
+  has been admitted for 60 s, degraded when more than half of the last 60 s window of at least 10 reports was refused;
+  the figures are ours, no standard sets them. The adapter keeps it by `AdsbFeeds`, and the session by kind
+  (`surveillance_adsb_kinds`), counting a report the tracker rejected as refused.
+  - **Tests.** the feed script of `the_adsb_adapter_in_quality_mode_passes_the_contract` (`source_contract_adsb.rs`);
+    `each_kind_of_adsb_source_has_its_own_counts_and_feed_state` (`surveillance.rs`).

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-466",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The share of the session's events guaranteed to surveillance could be taken by one kind of ADS-B source, such as a flood of one, so that the others' reports are refused. The share is divided per sensor as the tracker's pools are, so one sensor that floods loses only its own events."
+}

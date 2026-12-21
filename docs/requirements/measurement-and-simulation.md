@@ -297,6 +297,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   message type (1 north marker, 2 sector crossing, others kept as sent), time of day, sector number
   and antenna rotation period; its other items come back as the bytes put in. A record with the
   compound system status items I034/050 or I034/060 is refused, never half read.
+- **OA-AST-115** The non-allocating CAT048 walk gives the type (TYP, three bits) of I048/020 as `Cat048View::typ`, the
+  same value the decoder reads (0 no detection, 1 single PSR, 2 single SSR, 3 SSR and PSR, 4 Mode S all-call, 5 Mode S
+  roll-call, 6 all-call and PSR, 7 roll-call and PSR), and none for a record with no I048/020. A single PSR (1) is the primary-only plot of OA-TRK-469.
 - **OA-AST-027** The Reserved Expansion Field and the Special Purpose Field of CAT021, CAT048 and CAT062 are
   kept as raw bytes and round-trip, and a length past the record is refused.
 - **OA-AST-028** A CAT062 record written in a pre-standard layout (the Ed 0.17 UAP, the 100 datagrams of the

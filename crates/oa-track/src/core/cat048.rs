@@ -32,7 +32,10 @@ use crate::core::radar::{
     plot_check, site_check, RadarError, RadarPlot, RadarSite, NONE_ALT, NONE_CODE,
 };
 use crate::core::types::{NO_ADDR, TIME_LIMIT_NS};
+use oa_track_core::source_contract::{SourceCounts, NO_SENSOR};
 
+/// I048/020 TYP of a single primary detection (PSR, no beacon reply).
+pub const TYP_PRIMARY_ONLY: u8 = 1;
 /// Limit: sites in a table (about 120 radars cover the whole US; sensor numbers are `u16`).
 pub const MAX_RADAR_SITES: usize = 256;
 /// I048/140 counts in one day (2^7 per second).
@@ -190,6 +193,7 @@ impl SensorPlot {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         },
     };
 }
@@ -220,6 +224,9 @@ pub struct RecordCounts {
     pub mode_a_unusable: u64,
     /// Plots written without an altitude because the flight level was garbled or not validated.
     pub altitude_unusable: u64,
+    /// Of `plots`, those of a primary return only (I048/020 TYP single PSR): anonymous plots,
+    /// tracked as every anonymous plot is and counted apart (OA-TRK-469).
+    pub primary_only: u64,
 }
 
 /// I048/070 as decoded: the V and G bits and the 12-bit code. Plain data (A1).
@@ -245,6 +252,8 @@ pub struct RecordFields {
     pub sic: u8,
     /// I048/140, 1/128 s since midnight.
     pub time_of_day: Option<u32>,
+    /// I048/020 TYP (3 bits): 1 is a single primary detection, with no beacon reply.
+    pub typ: Option<u8>,
     /// I048/040 `(rho, theta)` in counts.
     pub polar: Option<(u16, u16)>,
     pub mode_a: Option<ModeAField>,
@@ -293,6 +302,8 @@ fn plot_of(
         addr: f.address.unwrap_or(NO_ADDR),
         label: NO_ADDR,
         mode_a,
+        // A single primary detection: no beacon reply, so no code and no address to trust.
+        primary_only: f.typ == Some(TYP_PRIMARY_ONLY),
     };
     plot_check(&plot).map_err(|_| Refused::Range)?;
     Ok((
@@ -328,8 +339,60 @@ pub fn record_to_plot(
                 c.plots += 1;
                 c.mode_a_unusable += u64::from(mode_a_bad);
                 c.altitude_unusable += u64::from(alt_bad);
+                c.primary_only += u64::from(sp.plot.primary_only);
             }
             None => c.output_full += 1,
         },
+    }
+}
+
+/// The reasons a record is refused, in the order of [`RecordCounts::refusals`] (the source
+/// contract's names, OA-TRK-461).
+pub const REFUSAL_NAMES: &[&str] = &[
+    "unknown_source",
+    "missing_position",
+    "missing_time",
+    "out_of_range",
+    "outside_window",
+    "output_full",
+];
+
+impl RecordCounts {
+    /// The refusal counts in the order of [`REFUSAL_NAMES`].
+    pub fn refusals(&self) -> [u64; 6] {
+        [
+            self.unknown_source,
+            self.missing_position,
+            self.missing_time,
+            self.out_of_range,
+            self.outside_window,
+            self.output_full,
+        ]
+    }
+}
+
+/// [`record_to_plot`], also counting the record under its sensor in `per`: the site's sensor
+/// number for a record of a site in the table, [`NO_SENSOR`] for one of a source not in it.
+/// `records == plots + each refusal` holds for every sensor of `per` as it does for `c`.
+pub fn record_to_plot_counted(
+    f: &RecordFields,
+    sites: &RadarSiteTable,
+    win: &SessionWindow,
+    out: &mut [SensorPlot],
+    c: &mut RecordCounts,
+    per: &mut SourceCounts,
+) {
+    let (plots, refused) = (c.plots, c.refusals());
+    record_to_plot(f, sites, win, out, c);
+    let sensor = sites.find(f.sac, f.sic).map_or(NO_SENSOR, |s| s.sensor);
+    if c.plots > plots {
+        per.note_admitted(sensor);
+    } else if let Some(reason) = c
+        .refusals()
+        .iter()
+        .zip(refused)
+        .position(|(now, before)| *now > before)
+    {
+        per.note_refused(sensor, reason);
     }
 }

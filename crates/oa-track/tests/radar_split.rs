@@ -225,6 +225,7 @@ fn plots_of(
                 addr: oa_track::NO_ADDR,
                 label,
                 mode_a: oa_track::radar::NONE_CODE,
+                primary_only: false,
             }
         })
         .collect()

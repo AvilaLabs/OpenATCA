@@ -41,7 +41,9 @@ use oa_scope_replay::rows::{Callsigns, RowStore};
 use oa_scope_replay::store::{
     callsigns_remove, callsigns_set, store_add_output, store_drop_unused, store_finish, store_reset,
 };
+use oa_track::adsb::AdsbFeeds;
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
+use oa_track::source_contract::{ReportKind, SourceCounts, SourceFeed, REPORT_KINDS};
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
     tracker_is_backed, tracker_last_update_ns, tracker_live_iter, tracker_new,
@@ -516,6 +518,9 @@ pub struct Surveillance {
     /// Per input source: events refused over its share of a cutoff since the start, and the receipt
     /// time of the last such cutoff (OA-TRK-451). The feed shows REJECTED for a while after.
     input_refused: [(u64, i64); 5],
+    /// Per kind of ADS-B source (direct, ADS-R, TIS-B, multilateration, other): the reports given
+    /// to the tracker, those it rejected, and the kind's feed state (OA-ADSB-181, OA-ADSB-183).
+    adsb_kinds: AdsbKindTally,
     track_down: bool,
     track_measurement_seen_ns: Option<i64>,
     /// The raw picture's table and the step-down decision (OA-DSP-146).
@@ -1300,6 +1305,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         seen: source.seen,
         down: source.down,
         input_refused: source.input_refused,
+        adsb_kinds: source.adsb_kinds.clone(),
         track_down: source.track_down,
         track_measurement_seen_ns: source.track_measurement_seen_ns,
         raw: source.raw.clone(),
@@ -2879,6 +2885,58 @@ pub fn surveillance_attach_radar(
     Ok(())
 }
 
+/// The reports of each kind of ADS-B source that reached the tracker and those it rejected, and
+/// the feed state of each kind (OA-ADSB-181, OA-ADSB-183). Plain counts (A1); A7.2: cold struct.
+#[derive(Clone, Debug, Default)]
+pub struct AdsbKindTally {
+    offered: [u64; REPORT_KINDS],
+    rejected: [u64; REPORT_KINDS],
+    feeds: AdsbFeeds,
+}
+
+/// The one reason the session gives for a report of a kind: the tracker rejected it.
+pub const SESSION_ADSB_REFUSAL_NAMES: &[&str] = &["tracker_rejected"];
+
+impl AdsbKindTally {
+    fn note(&mut self, kind: ReportKind, at_ns: i64, rejected: bool) {
+        if let Some(n) = self.offered.get_mut(kind.index()) {
+            *n = n.saturating_add(1);
+        }
+        if rejected {
+            if let Some(n) = self.rejected.get_mut(kind.index()) {
+                *n = n.saturating_add(1);
+            }
+        }
+        self.feeds.note(kind, at_ns, !rejected);
+    }
+
+    /// The counts as the source contract states them: each kind under its sensor, a report
+    /// admitted when the tracker did not reject it.
+    pub fn contract_counts(&self) -> SourceCounts {
+        let mut out = SourceCounts::new(SESSION_ADSB_REFUSAL_NAMES);
+        for kind in ReportKind::ALL {
+            let (n, r) = (
+                self.offered.get(kind.index()).copied().unwrap_or(0),
+                self.rejected.get(kind.index()).copied().unwrap_or(0),
+            );
+            if n > 0 {
+                out.add_tally(kind.sensor(), n, n.saturating_sub(r), &[r]);
+            }
+        }
+        out
+    }
+
+    /// The feed state of `kind` at `now_ns`.
+    pub fn feed(&self, kind: ReportKind, now_ns: i64) -> SourceFeed {
+        self.feeds.state(kind, now_ns)
+    }
+}
+
+/// The per-kind ADS-B counts and feed states of the session.
+pub fn surveillance_adsb_kinds(s: &Surveillance) -> &AdsbKindTally {
+    &s.adsb_kinds
+}
+
 /// What the position check publishes on this frame (OA-REG-105 to 107): the counts, the aircraft
 /// that carry the doubt mark and the interference areas. `None` without radar fusion.
 pub fn surveillance_adsb_check(s: &Surveillance) -> Option<crate::adsb_check::AdsbCheckFrame> {
@@ -2935,6 +2993,18 @@ pub fn surveillance_new_with_profile(
     surveillance_new_with_profile_and_ca(model, cfg, profile, None)
 }
 
+/// What the session reports of the conflict alert it runs: where its settings came from (a preset
+/// when one was given, with the SHA-256 of its bytes) and the volume and look-ahead in force.
+fn ca_run_settings(ca_config: &CaConfig, preset_sha256: Option<[u8; 32]>) -> CaRunSettings {
+    CaRunSettings {
+        source: preset_sha256.map_or(CaSource::Development, |_| CaSource::Preset),
+        default_h_m: ca_config.default_volume.h_m,
+        default_v_ft: ca_config.default_volume.v_ft,
+        look_ahead_ns: ca_config.look_ahead_ns,
+        preset_sha256,
+    }
+}
+
 /// As [`surveillance_new_with_profile`], with the conflict-alert volumes taken from an issued
 /// facility preset and the SHA-256 of its exact bytes. With `None` the session runs on the
 /// development settings and conflict alert publishes `Degraded(DevelopmentParameters)` whenever
@@ -2950,13 +3020,7 @@ pub fn surveillance_new_with_profile_and_ca(
     let tracker = tracker_new(&tracker_config).map_err(err)?;
     let scope = new_regional_scope(model, cfg, profile)?;
     let ca_config = regional_ca_config(profile, preset.map(|(p, _)| p));
-    let ca_run = CaRunSettings {
-        source: preset.map_or(CaSource::Development, |_| CaSource::Preset),
-        default_h_m: ca_config.default_volume.h_m,
-        default_v_ft: ca_config.default_volume.v_ft,
-        look_ahead_ns: ca_config.look_ahead_ns,
-        preset_sha256: preset.map(|(_, sha)| sha),
-    };
+    let ca_run = ca_run_settings(&ca_config, preset.map(|(_, sha)| sha));
     let ca = ca_new(&ca_config).map_err(err)?;
     Ok(Surveillance {
         tracker,
@@ -2976,6 +3040,7 @@ pub fn surveillance_new_with_profile_and_ca(
         seen: [None; 5],
         down: [false; 5],
         input_refused: [(0, 0); 5],
+        adsb_kinds: AdsbKindTally::default(),
         track_down: false,
         msaw: None,
         msaw_marker_budget: 0,
@@ -4555,7 +4620,9 @@ pub fn surveillance_event_backed(
                 vrate_fpm: vertical_rate_fpm.unwrap_or(NONE_I32),
                 addr: event.identity.aircraft_address,
                 alt_quant_ft: 25,
-                sensor: 1,
+                // The sensor of the report's kind of source (direct ADS-B, ADS-R, TIS-B,
+                // multilateration or other), so a source's pool and share are its own.
+                sensor: accuracy.kind.sensor(),
                 // The tracker keeps the newest observed code with its source time, does not
                 // clear it on a report without one, and drops it with the track. Absent is
                 // `NO_IDENT`, never a 0000 placeholder.
@@ -4607,7 +4674,7 @@ pub fn surveillance_event_backed(
                     sequence: event.sequence,
                 },
             )?;
-            if !queued || measurement_rejected(before, after) {
+            if note_kind_outcome(s, accuracy.kind, event, queued, (before, after)) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
             } else if (in_fusion && !injected)
                 || after.applied > before.applied
@@ -4842,6 +4909,20 @@ fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
         sequence: event.sequence,
     };
     advance_if_newer(s, address, order, GroundEvidence::Unknown);
+}
+
+/// Notes the outcome of a position report under its kind of ADS-B source (OA-ADSB-183) and says
+/// whether the tracker rejected it.
+fn note_kind_outcome(
+    s: &mut Surveillance,
+    kind: ReportKind,
+    event: &NormalizedEvent,
+    queued: bool,
+    (before, after): (TrackerStats, TrackerStats),
+) -> bool {
+    let rejected = !queued || measurement_rejected(before, after);
+    s.adsb_kinds.note(kind, event.receipt_ns, rejected);
+    rejected
 }
 
 fn measurement_rejected(before: TrackerStats, after: TrackerStats) -> bool {
@@ -13689,6 +13770,7 @@ mod tests {
             vel_lag_ms: 0,
             has_velocity: true,
             low_quality,
+            kind: oa_track::source_contract::ReportKind::Direct,
         }
     }
 
@@ -13767,6 +13849,92 @@ mod tests {
         // Derivation: sigma 4.086 m against 10 m is a ratio of 0.41; the filter posterior keeps
         // most of that ratio, so require it to be under 0.7.
         assert!(r95_nacp10 < 0.7 * r95_fixed, "{r95_nacp10} vs {r95_fixed}");
+        Ok(())
+    }
+
+    // Kills a session that keeps one count and one feed state for every kind of ADS-B source, or
+    // that gives all kinds the one sensor: each kind of report is counted under its own sensor in
+    // the tracker's measurement and under its own kind in the session, and a kind that stops
+    // reporting goes lost while the others stay up.
+    // REQ: OA-ADSB-181, OA-ADSB-183, OA-TRK-463
+    #[test]
+    fn each_kind_of_adsb_source_has_its_own_counts_and_feed_state() -> Result<(), String> {
+        use oa_track::source_contract::{ReportKind, SourceFeed};
+        let kinds = [
+            (0x111111, ReportKind::Direct),
+            (0x222222, ReportKind::Adsr),
+            (0x333333, ReportKind::Tisb),
+            (0x444444, ReportKind::Mlat),
+        ];
+        let mut s = new_surveillance();
+        let rows: Vec<(u32, crate::input::PositionAccuracy)> = kinds
+            .iter()
+            .map(|&(address, kind)| {
+                (
+                    address,
+                    crate::input::PositionAccuracy {
+                        kind,
+                        ..crate::input::PositionAccuracy::FIXED_10M
+                    },
+                )
+            })
+            .collect();
+        run_pair(&mut s, &rows, 1)?;
+        let tally = surveillance_adsb_kinds(&s);
+        let counts = tally.contract_counts();
+        assert!(counts.balanced());
+        // Two reports of each kind, none of the other, nothing of the fifth kind.
+        for (_, kind) in kinds {
+            let t = counts
+                .sensor(kind.sensor())
+                .ok_or("a kind is not counted")?;
+            assert_eq!((t.received, t.admitted), (2, 2), "{kind:?}");
+        }
+        assert!(counts.sensor(ReportKind::Other.sensor()).is_none());
+        // All four are up just after, and only the direct kind is up a minute and a half on, the
+        // others having sent nothing for longer than the loss time.
+        let up = 2 * SECOND_NS + 1;
+        for (_, kind) in kinds {
+            assert_eq!(tally.feed(kind, up), SourceFeed::Up, "{kind:?}");
+        }
+        assert_eq!(tally.feed(ReportKind::Other, up), SourceFeed::Unseen);
+        let late = 100 * SECOND_NS;
+        for (_, kind) in kinds {
+            assert_eq!(tally.feed(kind, late), SourceFeed::Lost, "{kind:?}");
+        }
+        // A report of one kind more is counted under that kind only, and renews its feed.
+        surveillance_begin(&mut s, 50 * SECOND_NS)?;
+        surveillance_finish(&mut s, None)?;
+        surveillance_begin(&mut s, 100 * SECOND_NS)?;
+        let mut event = position_accurate(
+            100 * SECOND_NS,
+            0x222222,
+            10_000,
+            crate::input::PositionAccuracy {
+                kind: ReportKind::Adsr,
+                ..crate::input::PositionAccuracy::FIXED_10M
+            },
+        );
+        event.receipt_ns = 100 * SECOND_NS;
+        surveillance_event(&mut s, &event)?;
+        let tally = surveillance_adsb_kinds(&s);
+        let counts = tally.contract_counts();
+        assert_eq!(
+            counts.sensor(ReportKind::Adsr.sensor()).unwrap().received,
+            3
+        );
+        assert_eq!(
+            counts.sensor(ReportKind::Direct.sensor()).unwrap().received,
+            2
+        );
+        assert_eq!(
+            tally.feed(ReportKind::Adsr, 100 * SECOND_NS),
+            SourceFeed::Up
+        );
+        assert_eq!(
+            tally.feed(ReportKind::Direct, 100 * SECOND_NS),
+            SourceFeed::Lost
+        );
         Ok(())
     }
 

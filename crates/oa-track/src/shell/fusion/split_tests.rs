@@ -72,6 +72,7 @@ fn plot_at(range_m: f64, az_deg: f64) -> RadarPlot {
         addr: NO_ADDR,
         label: 0,
         mode_a: NONE_CODE,
+        primary_only: false,
     }
 }
 

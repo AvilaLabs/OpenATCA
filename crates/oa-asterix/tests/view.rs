@@ -19,6 +19,7 @@ fn view_of(r: &Cat048) -> Cat048View {
     Cat048View {
         source: r.source,
         time_of_day: r.time_of_day,
+        typ: r.descriptor.as_ref().map(|d| d.typ),
         polar: r.polar,
         mode3a: r.mode3a,
         flight_level: r.flight_level,
@@ -378,4 +379,41 @@ fn the_walk_hands_out_each_field_and_counts_other_categories() {
     );
     // A category the decoder does not know is refused as the decoder refuses it.
     assert!(!same(&[99, 0, 4, 0x80], 0));
+}
+
+// REQ: OA-AST-115
+#[test]
+fn the_walk_hands_out_the_type_of_i048_020_and_none_for_a_record_without_it() {
+    for typ in 0..8u8 {
+        for ext in [vec![], vec![0x40]] {
+            let rec = Cat048 {
+                source: SourceId { sac: 7, sic: 9 },
+                time_of_day: Some(5),
+                descriptor: Some(Trd048 {
+                    typ,
+                    simulated: typ % 2 == 0,
+                    spi: typ % 3 == 0,
+                    ext,
+                    ..Trd048::default()
+                }),
+                polar: Some(Polar {
+                    rho: 2560,
+                    theta: 0,
+                }),
+                ..Cat048::default()
+            };
+            let bytes = encode_block(&Block::Cat048(vec![rec.clone()])).unwrap();
+            let (v, _) = walked(&bytes, 0).unwrap();
+            assert_eq!(v.len(), 1);
+            assert_eq!(v[0].typ, Some(typ), "typ {typ}");
+            assert!(same(&bytes, 0));
+        }
+    }
+    let rec = Cat048 {
+        source: SourceId { sac: 7, sic: 9 },
+        polar: Some(Polar { rho: 1, theta: 0 }),
+        ..Cat048::default()
+    };
+    let bytes = encode_block(&Block::Cat048(vec![rec])).unwrap();
+    assert_eq!(walked(&bytes, 0).unwrap().0[0].typ, None);
 }

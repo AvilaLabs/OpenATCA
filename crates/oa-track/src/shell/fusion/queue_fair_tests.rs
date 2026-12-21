@@ -240,6 +240,7 @@ fn plot(r: usize, i: usize, sec: usize, mode_a: u16) -> RadarPlot {
         addr: NO_ADDR,
         label: (r * PER_RADAR + i) as u32,
         mode_a,
+        primary_only: false,
     }
 }
 

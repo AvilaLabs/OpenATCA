@@ -170,7 +170,15 @@ fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
     }
     let theta = ((r.az_deg / CAT048_THETA_DEG).round() as u32 % 65_536) as u16;
     let ms_of_day = r.time_ns.div_euclid(1_000_000).rem_euclid(86_400_000) as u32;
-    let typ = if r.addr != NONE_ADDR { 5 } else { 2 };
+    // TYP 5 is a Mode S all-call/roll-call return, 2 a single SSR return (a code and no address),
+    // 1 a single PSR return: a plot with no code and no address is a primary return only.
+    let typ = if r.addr != NONE_ADDR {
+        5
+    } else if r.mode_a == NONE_CODE {
+        1
+    } else {
+        2
+    };
     let mut rec = Cat048 {
         source,
         time_of_day: Some(ms_to_time128(ms_of_day) % (86_400 * 128)),

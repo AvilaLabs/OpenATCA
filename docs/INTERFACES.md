@@ -58,6 +58,13 @@ system next to it, and it must not be taken down by one.
 - **IF-R6 Health is an output.** Every feed continuously reports rate, latency, sequence gaps,
   duplicates, reordering and agreement with independent sources, and alarms on trends before
   outright loss.
+- **IF-R7 Source contract.** Every surveillance source states, before its input becomes a
+  measurement, the bounds of each decoded field, one named reason for each refusal with the counts
+  kept per sensor and balanced (received equals admitted plus the refusals), a feed state
+  (unseen, up, degraded, lost) by a written rule, the one rule that sets the time of applicability
+  and the window outside which input is refused, and the sensor identity it gives the tracker. One
+  function checks each source against it. The contract and its table, one row per source, are in
+  [core-api/SOURCE_CONTRACT.md](core-api/SOURCE_CONTRACT.md).
 
 ## Before connecting to anything real
 

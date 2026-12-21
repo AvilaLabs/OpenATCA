@@ -69,6 +69,7 @@ fn plot_of_aircraft(t_ns: i64, addr: u32) -> RadarPlot {
         addr,
         label: NO_ADDR,
         mode_a: NONE_CODE,
+        primary_only: false,
     }
 }
 

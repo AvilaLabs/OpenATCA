@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-463",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "Two sources sharing a sensor id share the tracker's pool, budget and duplicate check, so a flood or a fault of one could take the places of the other, and ADS-B reports shared an id with a radar site. Each kind of ADS-B source has an id of its own, clear of every radar site, and an input of no sensor is counted under an id that is never given to the tracker."
+}

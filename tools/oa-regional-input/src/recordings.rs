@@ -2049,6 +2049,9 @@ fn accuracy_of(measurement: &oa_track::Measurement) -> Option<PositionAccuracy> 
         },
         has_velocity,
         low_quality: measurement.flags & oa_track::M_LOW_QUALITY != 0,
+        // The adapter gave the measurement the sensor of its kind of source.
+        kind: oa_track::source_contract::ReportKind::of_sensor(measurement.sensor)
+            .unwrap_or(oa_track::source_contract::ReportKind::Direct),
     };
     accuracy.is_valid().then_some(accuracy)
 }
@@ -3381,6 +3384,11 @@ fn append_position_payload(out: &mut String, event: &NormalizedEvent) -> Result<
     if let Some(code) = squawk {
         let digits = crate::input::squawk_octal_text(code).ok_or(AdapterError::InvalidField)?;
         write!(out, "\tSQUAWK\t{digits}").map_err(|_| AdapterError::CountOverflow)?;
+    }
+    // Direct ADS-B is the default and is never written, so a row of it is the row it always was.
+    if accuracy.kind != oa_track::source_contract::ReportKind::Direct {
+        write!(out, "\tKIND\t{}", crate::input::kind_text(accuracy.kind))
+            .map_err(|_| AdapterError::CountOverflow)?;
     }
     Ok(())
 }

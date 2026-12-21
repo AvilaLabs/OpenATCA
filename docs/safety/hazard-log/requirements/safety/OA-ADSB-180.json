@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-180",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The adapter could remove a report without a count, or count it under the wrong kind. Each report is admitted or removed under the first rule it fails and counted under its kind so that the counts balance for every kind, and the counts of the kinds sum to the counts the adapter has always kept."
+}

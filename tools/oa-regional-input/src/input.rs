@@ -5,6 +5,7 @@
 //! before parsing or storing data (RULESET C6, C7, E5, E6, E8).
 
 use oa_flight::FlightKey;
+use oa_track::source_contract::ReportKind;
 
 /// Maximum bytes in one protocol line, excluding its line ending.
 pub const MAX_EVENT_LINE_BYTES: usize = 768;
@@ -294,6 +295,11 @@ pub struct PositionAccuracy {
     /// The report fails the 14 CFR 91.227 bar (NACp under 8, NIC under 7, SIL under 3, version
     /// under 2, any of them unknown, or a source that is not ADS-B). It is tracked all the same.
     pub low_quality: bool,
+    /// The kind of source the report came from (direct ADS-B, ADS-R, TIS-B, multilateration or
+    /// other). It sets the sensor the tracker is told the report came from, so one kind cannot
+    /// crowd out the others' shares (OA-TRK-451, OA-TRK-463). Text rows without a `KIND` token
+    /// are direct ADS-B.
+    pub kind: ReportKind,
 }
 
 impl PositionAccuracy {
@@ -305,6 +311,7 @@ impl PositionAccuracy {
         vel_lag_ms: 0,
         has_velocity: true,
         low_quality: true,
+        kind: ReportKind::Direct,
     };
     /// A fixed 10 m and 2 m/s accuracy that passes the bar: for fixtures and tests that need a
     /// precise source. No recording or live path uses it.
@@ -314,6 +321,7 @@ impl PositionAccuracy {
         vel_lag_ms: 0,
         has_velocity: true,
         low_quality: false,
+        kind: ReportKind::Direct,
     };
 
     /// The smallest accepted position sigma, millimetres: 1 m, under the NACp 11 bound (3 m at
@@ -666,11 +674,13 @@ fn parse_position(
     }
     let mut squawk = None;
     if tail.first() == Some(&"SQUAWK") {
-        if tail.len() != 2 {
-            return Err(InputError::BadFieldCount);
-        }
         squawk = Some(parse_squawk(part(tail, 1)?)?);
-        tail = &[];
+        tail = tail.get(2..).unwrap_or(&[]);
+    }
+    if tail.first() == Some(&"KIND") {
+        // The source kind of the report; absent is direct ADS-B.
+        accuracy.kind = parse_kind(part(tail, 1)?)?;
+        tail = tail.get(2..).unwrap_or(&[]);
     }
     if !tail.is_empty() {
         return Err(InputError::BadFieldCount);
@@ -709,11 +719,27 @@ fn parse_accuracy_group(group: &[&str]) -> Result<PositionAccuracy, InputError> 
             "OK" => false,
             _ => return Err(InputError::InvalidInteger),
         },
+        kind: ReportKind::Direct,
     };
     if !accuracy.is_valid() {
         return Err(InputError::InvalidInteger);
     }
     Ok(accuracy)
+}
+
+/// The text of a source kind in a position row (`KIND adsr`): the kind's own name.
+pub fn kind_text(kind: ReportKind) -> &'static str {
+    kind.name()
+}
+
+/// Parses the name of a source kind other than direct ADS-B (`adsb` is the default and is never
+/// written, so it is refused here: one row, one spelling).
+fn parse_kind(text: &str) -> Result<ReportKind, InputError> {
+    ReportKind::ALL
+        .iter()
+        .copied()
+        .find(|k| *k != ReportKind::Direct && kind_text(*k) == text)
+        .ok_or(InputError::InvalidInteger)
 }
 
 /// The largest Mode 3/A code: four octal digits, `0o7777`.
@@ -942,7 +968,7 @@ fn parse_event_kind(
     texts: Option<&mut RouteTexts>,
 ) -> Result<EventKind, InputError> {
     let kind = match kind_name {
-        "POS" if matches!(parts.len(), 15 | 17 | 19 | 20 | 22 | 24) => {
+        "POS" if matches!(parts.len(), 15 | 17 | 19 | 20 | 22 | 24 | 26) => {
             parse_position(parts, altitude_out_of_range)?
         }
         "GROUND" if parts.len() == 9 => EventKind::Ground,
@@ -2043,6 +2069,51 @@ mod tests {
             *squawk = Some(0o7777 + 1);
         }
         assert!(serialize_recorded_events(&[event]).is_err());
+    }
+
+    // Derivation: the group is `KIND` and one of the four non-direct kinds, after any SQUAWK; a
+    // direct report never writes it (so every row written before kinds existed is the row it was),
+    // and `adsb` (the direct kind, which is never written) and any other word are refused.
+    // REQ: OA-TRK-463, OA-ADSB-181
+    #[test]
+    fn a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written() {
+        use oa_track::source_contract::ReportKind;
+        let acc = "\tACCURACY\t10000\t2000\t0\tOK";
+        let kind_of = |line: &str| match parse_event_line(line).map(|e| e.kind) {
+            Ok(crate::input::EventKind::Position { accuracy, .. }) => Some(accuracy.kind),
+            _ => None,
+        };
+        assert_eq!(
+            kind_of(&format!("{SQUAWK_POS}{acc}")),
+            Some(ReportKind::Direct)
+        );
+        for (text, kind) in [
+            ("adsr", ReportKind::Adsr),
+            ("tisb", ReportKind::Tisb),
+            ("mlat", ReportKind::Mlat),
+            ("other", ReportKind::Other),
+        ] {
+            let line = format!("{SQUAWK_POS}{acc}\tKIND\t{text}");
+            assert_eq!(kind_of(&line), Some(kind), "{text}");
+            // With a code before it, and serialized back the same.
+            let with_code = format!("{SQUAWK_POS}{acc}\tSQUAWK\t1200\tKIND\t{text}");
+            assert_eq!(kind_of(&with_code), Some(kind), "{text}");
+            let event = parse_event_line(&with_code).unwrap();
+            let row = serialize_recorded_events(&[event]).unwrap();
+            let row = row.lines().nth(1).unwrap();
+            assert!(row.ends_with(&format!("\tKIND\t{text}")), "{row}");
+            assert_eq!(parse_event_line(row).unwrap(), event);
+        }
+        for bad in ["adsb", "direct", "ADSR", "", "radar"] {
+            let line = format!("{SQUAWK_POS}{acc}\tKIND\t{bad}");
+            assert_eq!(kind_of(&line), None, "{bad:?}");
+        }
+        assert_eq!(kind_of(&format!("{SQUAWK_POS}{acc}\tKIND")), None);
+        assert_eq!(kind_of(&format!("{SQUAWK_POS}{acc}\tKIND\tadsr\tX")), None);
+        // A direct report writes no group at all.
+        let event = parse_event_line(&format!("{SQUAWK_POS}{acc}")).unwrap();
+        let row = serialize_recorded_events(&[event]).unwrap();
+        assert!(!row.contains("KIND"), "{row}");
     }
 
     // Derivation: `squawk_octal_text` pads to four octal digits and refuses above 4095.

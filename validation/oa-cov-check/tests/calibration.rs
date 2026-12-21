@@ -671,6 +671,7 @@ fn site_plots(
                 addr: NO_ADDR,
                 label: tj.addr,
                 mode_a: NONE_CODE,
+                primary_only: false,
             });
         }
     }

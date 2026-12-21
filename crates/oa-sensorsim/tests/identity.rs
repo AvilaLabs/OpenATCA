@@ -104,16 +104,17 @@ fn existing_profiles_keep_their_cat048_bytes() {
         }
     }
     // (plots, CAT048 bytes, digest) per profile, plain then with false and split rates raised;
-    // recorded before the realism effects were added.
+    // recorded before the realism effects were added; the digests were re-recorded when a plot with
+    // no code and no address began to be written as TYP 1 (a primary return), not TYP 2.
     assert_eq!(
         got,
         vec![
-            (731, 11_050, 5_791_435_042_436_821_545),
-            (794, 11_837, 9_370_365_981_753_215_304),
-            (731, 13_970, 18_371_293_774_144_013_929),
-            (794, 14_857, 12_158_467_790_790_150_116),
-            (731, 11_050, 4_825_976_178_228_434_645),
-            (794, 11_837, 1_671_631_333_808_920_080),
+            (731, 11_050, 1_940_635_025_257_518_249),
+            (794, 11_837, 5_802_093_406_948_142_632),
+            (731, 13_970, 3_367_619_769_053_298_377),
+            (794, 14_857, 5_642_286_793_154_317_636),
+            (731, 11_050, 4_350_414_432_545_685_525),
+            (794, 11_837, 1_479_269_618_272_467_248),
         ]
     );
 }

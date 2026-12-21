@@ -34,8 +34,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use oa_adsb::{
     reports_len, reports_row, squawk_code, Reports, Squawk, F_RATE_GEOM, NONE_I32, NONE_U16,
 };
+use oa_track_core::source_contract::{
+    FeedRule, FeedTracker, ReportKind, SourceCounts, SourceFeed, REPORT_KINDS,
+};
 use oa_truth::{
-    nacp_epu_m, quality_check, QualityState, TruthConfig, DEFAULT_CONFIG, REMOVE_KINDS, SIGMA95,
+    nacp_epu_m, quality_check, QualityState, TruthConfig, DEFAULT_CONFIG, REMOVE_KINDS,
+    REMOVE_NAMES, SIGMA95,
 };
 
 /// Canonical removal-reason index for a source report carrying the stale flag.
@@ -76,9 +80,8 @@ pub struct AdsbConfig {
     pub vel_sigma_mps: [f64; 5],
     /// Barometric altitude quantisation, feet.
     pub baro_quant_ft: u16,
-    /// Sensor identifier written to every measurement.
-    pub sensor: u16,
-    /// Whether quality removes a report.
+    /// Whether quality removes a report. The sensor of a measurement is never configured: it is
+    /// the kind of source the report came from ([`report_kind_of_source`]).
     pub admit: AdmitMode,
 }
 
@@ -89,7 +92,6 @@ pub const DEFAULT_ADSB_CONFIG: AdsbConfig = AdsbConfig {
     default_nacv: DEFAULT_NACV,
     vel_sigma_mps: NACV_VEL_SIGMA_MPS,
     baro_quant_ft: BARO_QUANT_FT,
-    sensor: 0,
     admit: AdmitMode::Quality,
 };
 
@@ -117,6 +119,83 @@ pub fn check_adsb_config(cfg: &AdsbConfig) -> Result<(), &'static str> {
         return Err("default_nacv");
     }
     Ok(())
+}
+
+/// The kind of source a report with readsb source type `source` came from, and so the sensor the
+/// tracker is told it came from (OA-TRK-463): `adsb_icao`, `adsb_icao_nt`, `adsb_other` and a
+/// file with no source column are direct ADS-B; `adsr_icao` and `adsr_other` are ADS-R;
+/// `tisb_icao`, `tisb_trackfile` and `tisb_other` are TIS-B; `mlat` is multilateration; any other
+/// type (ADS-C, Mode S, Mode A/C, other, unknown, or a value past the table) is [`ReportKind::Other`].
+pub fn report_kind_of_source(source: u8) -> ReportKind {
+    if source == oa_adsb::NONE_U8 {
+        return ReportKind::Direct;
+    }
+    match oa_adsb::SOURCE_NAMES.get(usize::from(source)).copied() {
+        Some("adsb_icao" | "adsb_icao_nt" | "adsb_other") => ReportKind::Direct,
+        Some("adsr_icao" | "adsr_other") => ReportKind::Adsr,
+        Some("tisb_icao" | "tisb_trackfile" | "tisb_other") => ReportKind::Tisb,
+        Some("mlat") => ReportKind::Mlat,
+        _ => ReportKind::Other,
+    }
+}
+
+/// The rule that moves the feed state of a kind of ADS-B source (OA-TRK-464): lost when nothing of
+/// the kind has been admitted for 60 s, degraded when more than half of the reports of the last
+/// 60 s window (at least 10 of them) were refused. The figures are ours: no standard sets them,
+/// and a window of a minute holds many reports of any kind in a busy region.
+pub const ADSB_FEED_RULE: FeedRule = FeedRule {
+    loss_ns: 60_000_000_000,
+    window_ns: 60_000_000_000,
+    degraded_percent: 50,
+    min_window: 10,
+};
+
+/// The feed state of each kind of ADS-B source ([`ADSB_FEED_RULE`]).
+#[derive(Clone, Debug)]
+pub struct AdsbFeeds {
+    tracker: FeedTracker,
+}
+
+impl Default for AdsbFeeds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdsbFeeds {
+    /// No kind seen.
+    pub fn new() -> Self {
+        AdsbFeeds {
+            tracker: FeedTracker::new(ADSB_FEED_RULE),
+        }
+    }
+
+    /// One report of `kind` arrived at `at_ns`, admitted by the adapter (and so given to the
+    /// tracker) or refused.
+    pub fn note(&mut self, kind: ReportKind, at_ns: i64, admitted: bool) {
+        self.tracker.note(kind.sensor(), at_ns, admitted);
+    }
+
+    /// The state of `kind` at `now_ns`.
+    pub fn state(&self, kind: ReportKind, now_ns: i64) -> SourceFeed {
+        self.tracker.state(kind.sensor(), now_ns)
+    }
+}
+
+/// The reasons the adapter removes a report: the first eight of oa-truth's
+/// (`invalid` to `version`). The rest (`duplicate_time`, `jump`, `short_leg`, the same-time group
+/// reasons) are truth building's own and are never counted here.
+pub const ADSB_REFUSAL_NAMES: &[&str] = REMOVE_NAMES.split_at(oa_truth::REM_VERSION + 1).0;
+
+/// What the adapter did for the reports of one kind of source ([`ReportKind`]). Every report is
+/// in `passed` or in exactly one count of `removed`: `rows_in == passed + sum(removed)`.
+/// Plain record (A1); A7.2: cold struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KindStats {
+    pub rows_in: u64,
+    pub passed: u64,
+    /// Removed, by oa-truth's reason (`oa_truth::REMOVE_NAMES`).
+    pub removed: [u64; REMOVE_KINDS],
 }
 
 /// What the adapter did. Plain record (A1); A7.2: cold struct.
@@ -147,6 +226,24 @@ pub struct AdsbStats {
     /// Reports whose squawk is present but not four octal digits: tracked without a code
     /// ([`NO_IDENT`]), never refused for it and never given a guessed one.
     pub squawk_invalid: u64,
+    /// The same counts for each kind of source, in [`ReportKind::index`] order: what ADS-R,
+    /// TIS-B and multilateration reports met is counted apart from direct ADS-B's, with the
+    /// reasons (a source that is not ADS-B is removed in quality mode as `source_not_adsb`).
+    pub by_kind: [KindStats; REPORT_KINDS],
+}
+
+impl AdsbStats {
+    /// The counts as the source contract states them (OA-TRK-461): one sensor for each kind of
+    /// source that sent a report, `received == admitted + the sum of the refusals` for each.
+    pub fn contract_counts(&self) -> SourceCounts {
+        let mut counts = SourceCounts::new(ADSB_REFUSAL_NAMES);
+        for kind in ReportKind::ALL {
+            if let Some(k) = self.by_kind.get(kind.index()).filter(|k| k.rows_in > 0) {
+                counts.add_tally(kind.sensor(), k.rows_in, k.passed, &k.removed);
+            }
+        }
+        counts
+    }
 }
 
 struct QualityCacheEntry {
@@ -328,86 +425,121 @@ pub fn adsb_measurements_with_cache_indexed(
     };
     let mut out = Vec::with_capacity(n);
     for &(t, i) in &order {
-        let Some(row) = reports_row(reports, i as usize) else {
-            if let Some(c) = stats.removed.first_mut() {
-                *c += 1;
-            }
-            continue;
-        };
-        let (v, capacity_refused, order_refused) = quality.update(row.icao, &row, t, &cfg.gates);
-        if capacity_refused {
-            stats.quality_state_capacity_refused += 1;
+        let kind = report_kind_of_source(
+            reports
+                .source
+                .get(i as usize)
+                .copied()
+                .unwrap_or(oa_adsb::NONE_U8),
+        );
+        let removed_before = stats.removed;
+        let passed_before = stats.passed;
+        if let Some(m) = adapt_report(reports, i as usize, t, kind, cfg, quality, &mut stats) {
+            out.push((i as usize, m));
         }
-        if order_refused {
-            stats.quality_state_order_refused += 1;
-        }
-        let Some(position) = admit_position(cfg, &row, &v, &mut stats) else {
-            continue;
-        };
-        let mut m = Measurement {
-            toa_ns: t,
-            pos_cov_m2: [position.var, 0.0, position.var],
-            vel_cov_m2s2: [0.0; 3],
-            vel_east_mps: 0.0,
-            vel_north_mps: 0.0,
-            lat_e7: row.lat_e7,
-            lon_e7: row.lon_e7,
-            alt_ft: NONE_ALT,
-            vrate_fpm: NONE_ALT,
-            addr: row.icao,
-            alt_quant_ft: 0,
-            sensor: cfg.sensor,
-            ident: match squawk_code(row.squawk) {
-                Squawk::Code(code) => code,
-                Squawk::Absent => NO_IDENT,
-                Squawk::Invalid => {
-                    stats.squawk_invalid += 1;
-                    NO_IDENT
-                }
-            },
-            flags: if position.low_quality {
-                M_LOW_QUALITY
-            } else {
-                0
-            },
-            category: row.category,
-            vel_lag_s: 0.0,
-        };
-        if row.gs_dkt != NONE_U16 && row.track_ddeg != NONE_U16 {
-            let sigma = velocity_sigma(cfg, v.nacv, &mut stats);
-            if let Some(sv) = sigma {
-                let speed = f64::from(row.gs_dkt) * 0.1 * MPS_PER_KT;
-                let ang = (f64::from(row.track_ddeg) * 0.1).to_radians();
-                let (sa, ca) = oa_math::sin_cos(ang);
-                m.vel_east_mps = (speed * sa) as f32;
-                m.vel_north_mps = (speed * ca) as f32;
-                let vv = (sv * sv) as f32;
-                m.vel_cov_m2s2 = [vv, 0.0, vv];
-                m.flags |= M_HAS_VEL;
-                m.vel_lag_s = VEL_LAG_S as f32;
-                stats.with_velocity += 1;
-            } else {
-                stats.velocity_refused += 1;
+        if let Some(k) = stats.by_kind.get_mut(kind.index()) {
+            k.rows_in += 1;
+            k.passed += stats.passed - passed_before;
+            for ((slot, now), was) in k
+                .removed
+                .iter_mut()
+                .zip(&stats.removed)
+                .zip(&removed_before)
+            {
+                *slot += now - was;
             }
         }
-        if row.baro_alt_ft != NONE_I32 {
-            m.alt_ft = row.baro_alt_ft;
-            m.alt_quant_ft = cfg.baro_quant_ft;
-            stats.with_altitude += 1;
-            if row.flags & F_RATE_GEOM == 0 && row.vrate_fpm != NONE_I32 {
-                m.vrate_fpm = row.vrate_fpm;
-                stats.with_vrate += 1;
-            }
-        } else if row.geom_alt_ft != NONE_I32 {
-            // No barometric altitude: pass the geometric one, flagged, so the interface is
-            // exercised and the tracker counts what it does not use.
-            m.alt_ft = row.geom_alt_ft;
-            m.flags |= M_ALT_GEOMETRIC;
-        }
-        stats.passed += 1;
-        out.push((i as usize, m));
     }
     (out, stats)
+}
+
+/// One report as a measurement of its kind's sensor, or `None` if it is removed (counted in
+/// `stats`).
+fn adapt_report(
+    reports: &Reports,
+    i: usize,
+    t: i64,
+    kind: ReportKind,
+    cfg: &AdsbConfig,
+    quality: &mut AdsbQualityCache,
+    stats: &mut AdsbStats,
+) -> Option<Measurement> {
+    let Some(row) = reports_row(reports, i) else {
+        if let Some(c) = stats.removed.first_mut() {
+            *c += 1;
+        }
+        return None;
+    };
+    let (v, capacity_refused, order_refused) = quality.update(row.icao, &row, t, &cfg.gates);
+    if capacity_refused {
+        stats.quality_state_capacity_refused += 1;
+    }
+    if order_refused {
+        stats.quality_state_order_refused += 1;
+    }
+    let position = admit_position(cfg, &row, &v, stats)?;
+    let mut m = Measurement {
+        toa_ns: t,
+        pos_cov_m2: [position.var, 0.0, position.var],
+        vel_cov_m2s2: [0.0; 3],
+        vel_east_mps: 0.0,
+        vel_north_mps: 0.0,
+        lat_e7: row.lat_e7,
+        lon_e7: row.lon_e7,
+        alt_ft: NONE_ALT,
+        vrate_fpm: NONE_ALT,
+        addr: row.icao,
+        alt_quant_ft: 0,
+        sensor: kind.sensor(),
+        ident: match squawk_code(row.squawk) {
+            Squawk::Code(code) => code,
+            Squawk::Absent => NO_IDENT,
+            Squawk::Invalid => {
+                stats.squawk_invalid += 1;
+                NO_IDENT
+            }
+        },
+        flags: if position.low_quality {
+            M_LOW_QUALITY
+        } else {
+            0
+        },
+        category: row.category,
+        vel_lag_s: 0.0,
+    };
+    if row.gs_dkt != NONE_U16 && row.track_ddeg != NONE_U16 {
+        let sigma = velocity_sigma(cfg, v.nacv, stats);
+        if let Some(sv) = sigma {
+            let speed = f64::from(row.gs_dkt) * 0.1 * MPS_PER_KT;
+            let ang = (f64::from(row.track_ddeg) * 0.1).to_radians();
+            let (sa, ca) = oa_math::sin_cos(ang);
+            m.vel_east_mps = (speed * sa) as f32;
+            m.vel_north_mps = (speed * ca) as f32;
+            let vv = (sv * sv) as f32;
+            m.vel_cov_m2s2 = [vv, 0.0, vv];
+            m.flags |= M_HAS_VEL;
+            m.vel_lag_s = VEL_LAG_S as f32;
+            stats.with_velocity += 1;
+        } else {
+            stats.velocity_refused += 1;
+        }
+    }
+    if row.baro_alt_ft != NONE_I32 {
+        m.alt_ft = row.baro_alt_ft;
+        m.alt_quant_ft = cfg.baro_quant_ft;
+        stats.with_altitude += 1;
+        if row.flags & F_RATE_GEOM == 0 && row.vrate_fpm != NONE_I32 {
+            m.vrate_fpm = row.vrate_fpm;
+            stats.with_vrate += 1;
+        }
+    } else if row.geom_alt_ft != NONE_I32 {
+        // No barometric altitude: pass the geometric one, flagged, so the interface is
+        // exercised and the tracker counts what it does not use.
+        m.alt_ft = row.geom_alt_ft;
+        m.flags |= M_ALT_GEOMETRIC;
+    }
+    stats.passed += 1;
+    Some(m)
 }
 
 /// What admission decided about one report's position.

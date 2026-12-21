@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-465",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A report with a wrong time of applicability, or one far from the session's clock, could be used as if it were current. Each source has one rule that sets the time of applicability and a window outside which the input is refused and counted, with its bounds exact at the edge."
+}

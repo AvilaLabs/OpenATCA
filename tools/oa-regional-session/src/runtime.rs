@@ -28,6 +28,7 @@ use oa_quarantine::{
     InputOutcome, InputSource, QuarantineEvent, QuarantineQueue, ReasonFlags, SourceStats,
     REASON_INPUT_INVALID, REASON_RESOURCE_LIMIT, REASON_SURVEILLANCE_INVALID,
 };
+use oa_track::source_contract::REPORT_KINDS;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
@@ -7253,7 +7254,21 @@ fn trim_to_source_shares(
         return None;
     }
     let allowed = crate::session::cutoff_allowance(demand, limit);
+    // What the surveillance source is allowed is divided the same way among its sensors, so a flood
+    // from one kind of source (a TIS-B storm, say) loses its own excess and the others keep theirs.
+    let surveillance = crate::session::source_index(crate::input::SourceKind::Surveillance);
+    let mut sensor_demand = [0usize; REPORT_KINDS];
+    for event in batch.events.iter().filter(|e| !is_phase_candidate(e)) {
+        if event.source == crate::input::SourceKind::Surveillance {
+            *sensor_demand.get_mut(crate::session::sensor_kind_of(event).index())? += 1;
+        }
+    }
+    let sensor_allowed = crate::session::max_min_allowance(
+        sensor_demand,
+        allowed.get(surveillance).copied().unwrap_or(0),
+    );
     let mut kept_per = [0usize; 5];
+    let mut sensor_kept = [0usize; REPORT_KINDS];
     let mut refused = [0u64; 5];
     let mut events = Vec::with_capacity(batch.events.len());
     for event in &batch.events {
@@ -7267,7 +7282,18 @@ fn trim_to_source_shares(
         else {
             return None;
         };
-        if *kept < *allow {
+        let sensor_ok = if event.source == crate::input::SourceKind::Surveillance {
+            let k = crate::session::sensor_kind_of(event).index();
+            let (Some(kept), Some(allow)) = (sensor_kept.get_mut(k), sensor_allowed.get(k)) else {
+                return None;
+            };
+            let ok = *kept < *allow;
+            *kept += usize::from(ok);
+            ok
+        } else {
+            true
+        };
+        if sensor_ok && *kept < *allow {
             *kept += 1;
             events.push(*event);
         } else {

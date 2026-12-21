@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-462",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A source could keep the contract in its documents and not in its counts. One function checks each source against its own exact cases, each of its refusal reasons, its bounds at the edge and one past, random and real input and a feed script, and a source broken in one way fails it."
+}

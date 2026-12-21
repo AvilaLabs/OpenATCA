@@ -2009,12 +2009,14 @@ mod tests {
         }
     }
 
-    // Derivation: a cursor of 1,000 events guarantees each source a hundredth, 10; a surveillance
-    // flood of 1,000 rows is admitted while the other four sources' unused 40 stay free, so 960
-    // are admitted and 40 are refused as that source's own. The adaptation row after them is under
-    // its share, so it is admitted and the run completes: 961 events in all, the 40 counted by
-    // source in the report. The refusal of the whole total would have ended the run at row 961.
-    // REQ: OA-TRK-451
+    // Derivation: a cursor of 1,000 events guarantees flight, route, weather and adaptation a
+    // hundredth each, 10, and each of surveillance's five sensors a fifth of a hundredth, 2; a
+    // flood of 1,000 rows of one sensor (direct ADS-B) is admitted while the other accounts' unused
+    // 48 stay free (four sources of 10, four sensors of 2), so 952 are admitted and 48 are refused
+    // as that source's own. The adaptation row after them is under its share, so it is admitted and
+    // the run completes: 953 events in all, the 48 counted by source in the report. The refusal of
+    // the whole total would have ended the run at row 953.
+    // REQ: OA-TRK-451, OA-TRK-466
     #[test]
     fn a_surveillance_flood_past_its_share_leaves_the_rows_after_it_and_is_counted_by_source() {
         const POS: &str = "v1\t{receipt}\t{source}\t{sequence}\tSURVEILLANCE\t00000000000000000000000000003344\tABCDEF\tZAU1\tPOS\t410000000\t-870000000\t-\t123\t-456\t0";
@@ -2041,8 +2043,8 @@ mod tests {
         )
         .expect("the run completes");
         let admitted: u64 = frames.iter().map(|f| u64::from(f.input_events)).sum();
-        assert_eq!(admitted, 961);
-        assert_eq!(aside.share_refused, [40, 0, 0, 0, 0]);
+        assert_eq!(admitted, 953);
+        assert_eq!(aside.share_refused, [48, 0, 0, 0, 0]);
         assert!(aside.rows.is_empty() && aside.unlisted == 0);
         assert_eq!(
             frames.last().map(|f| f.source_events),
@@ -2053,7 +2055,7 @@ mod tests {
         super::write_report(&dir, &frames, 0, &aside).expect("report");
         let report = std::fs::read_to_string(dir.join("session-report.tsv")).expect("read");
         assert!(
-            report.contains("source_share_refused\tsurveillance\t40\n"),
+            report.contains("source_share_refused\tsurveillance\t48\n"),
             "{report}"
         );
         assert!(

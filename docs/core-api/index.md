@@ -54,6 +54,8 @@ none.
 - **Dependencies:** the `oa-*` crates it uses. A public package must not depend on `oa-sealed`,
   scoring or simulation crates.
 - **Vectors:** language-neutral test vectors for each profile, which every binding must pass.
+- **For a source of measurements:** the [source contract](SOURCE_CONTRACT.md): bounds, named
+  refusals counted per sensor, feed state, time of applicability and sensor identity.
 
 ## What Stable requires
 

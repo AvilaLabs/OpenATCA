@@ -34,6 +34,7 @@ fn plot(time_ns: i64, range_m: f64) -> RadarPlot {
         addr: NO_ADDR,
         label: NO_ADDR,
         mode_a: NONE_CODE,
+        primary_only: false,
     }
 }
 

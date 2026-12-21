@@ -659,6 +659,7 @@ mod tests {
                     addr: NO_ADDR,
                     label: NO_ADDR,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 };
                 let converted =
                     plot_convert(&geom, &site, &plot, &NO_BIAS, Some((8_000.0, 25.0)), 1).unwrap();

@@ -96,6 +96,11 @@ pub const M_RADAR_PLOT: u8 = 8;
 /// begun by such a report is in no source's pool and is confirmed without a token
 /// (OA-TRK-450); the bit says nothing about the position and is not hashed into any row.
 pub const M_CORROBORATED: u8 = 16;
+/// [`Measurement::flags`]: the measurement is a radar plot of a primary return only (I048/020 TYP
+/// PSR: the radar saw an echo and no beacon reply), so it names no aircraft and carries no code.
+/// Anonymous and keyed as any radar plot is; the bit says only how the plot was detected and is
+/// not hashed into any row (OA-TRK-469).
+pub const M_PRIMARY_ONLY: u8 = 32;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.
@@ -127,7 +132,8 @@ pub struct Measurement {
     pub sensor: u16,
     /// Identity (Mode A) code, or [`NO_IDENT`].
     pub ident: u16,
-    /// [`M_HAS_VEL`], [`M_ALT_GEOMETRIC`] and [`M_LOW_QUALITY`].
+    /// [`M_HAS_VEL`], [`M_ALT_GEOMETRIC`], [`M_LOW_QUALITY`], [`M_RADAR_PLOT`], [`M_CORROBORATED`]
+    /// and [`M_PRIMARY_ONLY`].
     pub flags: u8,
     /// ADS-B emitter category byte (`"A3"` is 0xA3), 0 if not known or not ADS-B. The tracker
     /// trusts a cap-raising one only after it persists (`oa_adsb_model::category_observe`).

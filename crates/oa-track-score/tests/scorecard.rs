@@ -179,6 +179,7 @@ fn simulate_plots(
                         addr: p.addr[k],
                         label: p.truth_addr[k],
                         mode_a: p.mode_a[k],
+                        primary_only: false,
                     }
                 })
                 .collect()

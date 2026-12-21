@@ -508,7 +508,12 @@ fn cat048_decodes_back_to_the_plots() {
             }
             let d = rec.descriptor.unwrap();
             assert!(d.simulated);
-            assert_eq!(d.typ, if plots.addr[i] == NONE_ADDR { 2 } else { 5 });
+            let typ = match (plots.addr[i] == NONE_ADDR, plots.mode_a[i] == NONE_CODE) {
+                (false, _) => 5,
+                (true, false) => 2,
+                (true, true) => 1,
+            };
+            assert_eq!(d.typ, typ);
             i += 1;
         }
     }

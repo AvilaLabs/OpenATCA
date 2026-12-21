@@ -74,6 +74,7 @@ fn plot(k: i64, dy: f64, alt_ft: i32, code: u16) -> RadarPlot {
         addr: NO_ADDR,
         label: NO_ADDR,
         mode_a: code,
+        primary_only: false,
     }
 }
 

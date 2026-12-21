@@ -168,6 +168,8 @@ pub struct Cat048View {
     pub source: SourceId,
     /// I048/140, 1/128 s since midnight.
     pub time_of_day: Option<u32>,
+    /// I048/020 TYP, three bits (see [`Trd048::typ`]): 1 is a single primary detection.
+    pub typ: Option<u8>,
     /// I048/040.
     pub polar: Option<Polar>,
     /// I048/070.
@@ -192,6 +194,7 @@ pub(crate) fn view_item(v: &mut Cat048View, frn: u8, b: &[u8]) -> Result<(), Err
             }
         }
         2 => v.time_of_day = Some(fixed(b, 3)?),
+        3 => v.typ = Some(first(b)? >> 5),
         4 => {
             let w = fixed(b, 4)?;
             v.polar = Some(Polar {

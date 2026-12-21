@@ -140,6 +140,7 @@ pub fn site_plots(
                 addr: NO_ADDR,
                 label: fi as u32,
                 mode_a: NONE_CODE,
+                primary_only: false,
             });
         }
     }

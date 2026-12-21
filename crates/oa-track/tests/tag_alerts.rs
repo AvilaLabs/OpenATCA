@@ -144,6 +144,7 @@ fn plots_of(
                 },
                 label,
                 mode_a: oa_track::radar::NONE_CODE,
+                primary_only: false,
             }
         })
         .collect()

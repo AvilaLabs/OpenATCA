@@ -1381,3 +1381,380 @@ fn a_plot_is_kept_up_to_exactly_two_scans_old() {
     assert_eq!(kept, [2, 3]);
     assert_eq!(f.reports_dropped(), 0);
 }
+
+// ---- the source contract (OA-TRK-461 to OA-TRK-465, OA-TRK-469) ----
+
+use oa_track::source_contract::{
+    conform, Admission, Bound, Cases, ContractSource, FeedStep, SourceCounts, SourceFeed, Verdict,
+    NO_SENSOR,
+};
+
+const SEC: i64 = 1_000_000_000;
+
+/// A one-record CAT048 block with the parts left out or set as asked: time of day (`None` leaves
+/// I048/140 out), range counts (`None` leaves I048/040 out), I048/020 TYP, flight level count.
+fn custom(
+    sac: u8,
+    sic: u8,
+    time_ns: Option<i64>,
+    rho: Option<u16>,
+    typ: Option<u8>,
+    raw_fl: Option<i16>,
+) -> Vec<u8> {
+    let rec = Cat048 {
+        source: SourceId { sac, sic },
+        time_of_day: time_ns.map(|t| {
+            let ms = u32::try_from(t.div_euclid(1_000_000).rem_euclid(86_400_000)).unwrap();
+            oa_asterix::ms_to_time128(ms) % (86_400 * 128)
+        }),
+        descriptor: typ.map(|typ| Trd048 {
+            typ,
+            simulated: true,
+            ..Trd048::default()
+        }),
+        polar: rho.map(|rho| Polar { rho, theta: 1000 }),
+        flight_level: raw_fl.map(|raw| FlightLevel048 {
+            not_validated: false,
+            garbled: false,
+            raw,
+        }),
+        ..Cat048::default()
+    };
+    encode_block(&Block::Cat048(vec![rec])).unwrap()
+}
+
+/// The radar input as the contract drives it: each row is checked as the session checks it (one
+/// at a time, by the one row decoder), and the counts and the feed state are those the frames
+/// table keeps, read from a table built over the rows offered so far.
+struct RadarSource {
+    table: String,
+    rows: Vec<RadarRow>,
+}
+
+impl RadarSource {
+    fn new() -> Self {
+        RadarSource {
+            table: sites_text(&[A, B, C]),
+            rows: Vec::new(),
+        }
+    }
+
+    /// The frames over the rows so far, every row admitted, handed to `f`.
+    fn frames<T>(&self, now_ns: i64, f: impl FnOnce(&RadarFrames) -> T) -> T {
+        let lines: Vec<String> = self.rows.iter().map(serialize_row).collect();
+        let side = frames_of(&self.table, &lines);
+        let mut frames = RadarFrames::new(&side);
+        frames.admit(now_ns);
+        frames.update_feeds(now_ns);
+        f(&frames)
+    }
+}
+
+impl ContractSource for RadarSource {
+    type Input = RadarRow;
+
+    fn names(&self) -> &'static [&'static str] {
+        RADAR_REFUSAL_NAMES
+    }
+
+    fn offer(&mut self, r: &RadarRow) -> Verdict {
+        self.rows.push(r.clone());
+        let sites = sites();
+        let Some(sensor) = sites.sensor(r.sac, r.sic) else {
+            return Verdict::Refused {
+                sensor: NO_SENSOR,
+                reason: 0,
+            };
+        };
+        let sensor = u16::try_from(sensor).unwrap();
+        let mut c = SensorCounts::default();
+        if admit_row(&sites, r, &mut c) {
+            // The time of applicability is the record's time of day, on the day nearest the
+            // row's receipt.
+            let tod = match oa_asterix::decode_block(&r.block).unwrap().0 {
+                Block::Cat048(v) => v[0].time_of_day,
+                Block::Cat034(v) => v[0].time_of_day,
+                _ => None,
+            }
+            .unwrap();
+            let window = SessionWindow::new(r.receipt_ns, RADAR_TIME_WINDOW_NS).unwrap();
+            Verdict::Admitted(Admission {
+                toa_ns: window.resolve(tod).unwrap(),
+                sensor,
+            })
+        } else {
+            let reason = c.refusals().iter().position(|&n| n > 0).unwrap();
+            Verdict::Refused { sensor, reason }
+        }
+    }
+
+    fn counts(&self) -> SourceCounts {
+        self.frames(i64::MAX, |f| f.contract_counts())
+    }
+
+    fn feed(&self, sensor: u16, now_ns: i64) -> SourceFeed {
+        self.frames(now_ns, |f| {
+            f.feeds()
+                .get(usize::from(sensor))
+                .map_or(SourceFeed::Unseen, |&s| s.into())
+        })
+    }
+}
+
+fn adm(toa_ns: i64, sensor: u16) -> Admission {
+    Admission { toa_ns, sensor }
+}
+
+const R_UNKNOWN: usize = 0;
+const R_NO_POSITION: usize = 1;
+const R_NO_TIME: usize = 2;
+const R_OUT_OF_RANGE: usize = 3;
+const R_OUTSIDE_WINDOW: usize = 4;
+const R_MISMATCH: usize = 5;
+const R_NOT_ONE: usize = 6;
+const R_MALFORMED: usize = 7;
+const R_OTHER_CATEGORY: usize = 8;
+
+/// Rows of site 1/0 (sensor 0) at `T0 + 60 s`.
+fn plot_row(t: i64, b: Vec<u8>) -> RadarRow {
+    row(t, 1, 0, b)
+}
+
+fn contract_cases(random: Vec<RadarRow>) -> Cases<RadarRow> {
+    let t = T0 + 60 * SEC;
+    let plot = |time: Option<i64>, rho: Option<u16>, typ: Option<u8>, fl: Option<i16>| {
+        plot_row(t, custom(1, 0, time, rho, typ, fl))
+    };
+    let two = {
+        let b1 = block(1, 0, t, 2000, None);
+        let mut v = vec![48u8, 0, 0];
+        v.extend_from_slice(&b1[3..]);
+        v.extend_from_slice(&b1[3..]);
+        let len = u16::try_from(v.len()).unwrap();
+        v[1..3].copy_from_slice(&len.to_be_bytes());
+        v
+    };
+    let other = encode_block(&Block::Cat062(vec![oa_asterix::cat062::Cat062::default()])).unwrap();
+    let ok = |time: i64, rho: u16| plot(Some(time), Some(rho), Some(2), None);
+    Cases {
+        exact: vec![
+            (ok(t, 2000), adm(t, 0)),
+            (
+                row(t, 1, 1, block(1, 1, t - SEC, 2000, Some((0o1200, false)))),
+                adm(t - SEC, 1),
+            ),
+            (row(t, 2, 0, marker(2, 0, t, 1)), adm(t, 2)),
+            (row(t, 1, 0, marker(1, 0, t, 2)), adm(t, 0)),
+            (row(t, 1, 0, marker(1, 0, t, 9)), adm(t, 0)),
+        ],
+        refusals: vec![
+            (row(t, 1, 0, block(1, 9, t, 2000, None)), R_UNKNOWN),
+            (plot(Some(t), None, Some(2), None), R_NO_POSITION),
+            (plot(None, Some(2000), Some(2), None), R_NO_TIME),
+            (ok(t, 69), R_OUT_OF_RANGE),
+            (ok(t + 11 * SEC, 2000), R_OUTSIDE_WINDOW),
+            (row(t, 1, 0, block(1, 1, t, 2000, None)), R_MISMATCH),
+            (plot_row(t, two), R_NOT_ONE),
+            (plot_row(t, vec![48, 0, 9, 1, 2, 3]), R_MALFORMED),
+            (plot_row(t, other), R_OTHER_CATEGORY),
+        ],
+        random,
+        bounds: vec![
+            Bound {
+                name: "range, 500 m",
+                edge: ok(t, 70),
+                edge_admits: adm(t, 0),
+                past: ok(t, 69),
+                past_refuses: R_OUT_OF_RANGE,
+            },
+            Bound {
+                name: "window, ten seconds after the receipt",
+                edge: ok(t + 10 * SEC, 2000),
+                edge_admits: adm(t + 10 * SEC, 0),
+                past: ok(t + 11 * SEC, 2000),
+                past_refuses: R_OUTSIDE_WINDOW,
+            },
+            Bound {
+                name: "window, ten seconds before the receipt",
+                edge: ok(t - 10 * SEC, 2000),
+                edge_admits: adm(t - 10 * SEC, 0),
+                past: ok(t - 11 * SEC, 2000),
+                past_refuses: R_OUTSIDE_WINDOW,
+            },
+            Bound {
+                name: "altitude, 100,000 ft",
+                edge: plot(Some(t), Some(2000), Some(2), Some(4000)),
+                edge_admits: adm(t, 0),
+                past: plot(Some(t), Some(2000), Some(2), Some(4001)),
+                past_refuses: R_OUT_OF_RANGE,
+            },
+        ],
+        feed: feed_script(),
+    }
+}
+
+/// Sensor 0 (a 12 s radar): unseen, up on its first marker, lost 36 s and a moment after the last,
+/// up on the next marker, degraded when a judged window of its plots was refused, up when a
+/// later window was good.
+fn feed_script() -> Vec<FeedStep<RadarRow>> {
+    let at = |s: i64| T0 + s * SEC;
+    let mark = |s: i64| row(at(s), 1, 0, marker(1, 0, at(s), 1));
+    let bad = |s: i64| row(at(s), 1, 0, vec![48, 0, 9, 1, 2, 3]);
+    let good = |s: i64| row(at(s), 1, 0, block(1, 0, at(s), 2000, None));
+    let step = |offer: Vec<RadarRow>, now: i64, expect: SourceFeed| FeedStep {
+        offer,
+        now_ns: at(now),
+        sensor: 0,
+        expect,
+    };
+    // Windows are 120 s from the first row (0 s): window 0 is 0 to 120 s, window 1 is 120 to 240 s.
+    let mut window0 = vec![mark(100), mark(112)];
+    window0.extend((101..113).map(bad));
+    let mut window1 = vec![mark(124), mark(136), mark(148)];
+    window1.extend((125..137).map(good));
+    window1.extend([mark(160), mark(172), mark(184), mark(196), mark(208)]);
+    window1.extend([mark(220), mark(232), mark(244)]);
+    // Rows are in the order of their receipts.
+    window0.sort_by_key(|r| r.receipt_ns);
+    window1.sort_by_key(|r| r.receipt_ns);
+    vec![
+        step(vec![], 0, SourceFeed::Unseen),
+        step(vec![mark(0)], 1, SourceFeed::Up),
+        step(vec![], 36, SourceFeed::Up),
+        step(vec![], 37, SourceFeed::Lost),
+        step(window0, 119, SourceFeed::Up),
+        step(vec![], 125, SourceFeed::Degraded),
+        step(window1, 245, SourceFeed::Up),
+    ]
+}
+
+/// A small generator, so the random rows are the same on every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 24
+    }
+}
+
+/// `n` rows in the order of their receipts, of every kind a feed can send: plots of the three
+/// sites with the parts missing or out of bounds, markers and other service messages, rows that
+/// name no site or another site than the block, malformed and foreign blocks.
+fn random_rows(n: usize) -> Vec<RadarRow> {
+    let mut g = Lcg(0x0048_0034);
+    let mut at = T0 + 100 * SEC;
+    let sites = [(1u8, 0u8), (1, 1), (2, 0), (9, 9)];
+    (0..n)
+        .map(|_| {
+            at += (g.next() % 3) as i64 * SEC / 2;
+            let (sac, sic) = sites[(g.next() % 4) as usize];
+            let kind = g.next() % 14;
+            let skew = (g.next() % 24) as i64 * SEC - 12 * SEC;
+            let rho = (g.next() % 3000) as u16;
+            let block = match kind {
+                0 => marker(sac, sic, at + skew, 1),
+                1 => marker(sac, sic, at + skew, 2),
+                2 => marker(sac, sic, at + skew, (g.next() % 12) as u8 + 3),
+                3 => custom(sac, sic, Some(at), None, Some(2), None),
+                4 => custom(sac, sic, None, Some(rho), Some(2), None),
+                5 => custom(sac, (sic + 1) % 2, Some(at), Some(rho), Some(2), None),
+                6 => vec![48, 0, 9, 1, 2, 3],
+                7 => {
+                    let b = custom(sac, sic, Some(at), Some(rho), Some(1), None);
+                    b[..b.len() - 1].to_vec()
+                }
+                8 => encode_block(&Block::Cat062(vec![oa_asterix::cat062::Cat062::default()]))
+                    .unwrap(),
+                9 => custom(sac, sic, Some(at + skew), Some(rho), Some(1), Some(1200)),
+                _ => custom(
+                    sac,
+                    sic,
+                    Some(at + skew / 2),
+                    Some(rho),
+                    Some((g.next() % 8) as u8),
+                    Some((g.next() % 8192) as i16 - 4096),
+                ),
+            };
+            row(at, sac, sic, block)
+        })
+        .collect()
+}
+
+// REQ: OA-TRK-461, OA-TRK-462, OA-TRK-464, OA-TRK-465
+#[test]
+fn the_session_radar_input_keeps_the_contract_with_its_feed_states() {
+    conform(RadarSource::new, &contract_cases(random_rows(4_000))).unwrap();
+}
+
+// REQ: OA-TRK-462
+#[test]
+fn a_radar_input_that_loses_a_marker_from_its_feed_fails_the_contract() {
+    // The same source with its feed rule changed to lose a sensor one period too soon.
+    struct Early(RadarSource);
+    impl ContractSource for Early {
+        type Input = RadarRow;
+        fn names(&self) -> &'static [&'static str] {
+            RADAR_REFUSAL_NAMES
+        }
+        fn offer(&mut self, r: &RadarRow) -> Verdict {
+            self.0.offer(r)
+        }
+        fn counts(&self) -> SourceCounts {
+            self.0.counts()
+        }
+        fn feed(&self, sensor: u16, now_ns: i64) -> SourceFeed {
+            self.0.feed(sensor, now_ns + 12 * SEC)
+        }
+    }
+    let err = conform(|| Early(RadarSource::new()), &contract_cases(Vec::new())).unwrap_err();
+    assert_eq!(err.check(), "feed", "{err:?}");
+}
+
+// REQ: OA-TRK-461
+#[test]
+fn a_row_naming_no_site_is_counted_under_no_sensor_and_the_totals_balance() {
+    let mut s = RadarSource::new();
+    let t = T0 + 5 * SEC;
+    s.offer(&row(t, 9, 9, block(9, 9, t, 2000, None)));
+    s.offer(&row(t, 1, 0, block(1, 0, t, 2000, None)));
+    let c = s.counts();
+    assert!(c.balanced());
+    assert_eq!(c.refused_named(NO_SENSOR, "unknown_source"), 1);
+    assert_eq!(c.sensor(0).unwrap().admitted, 1);
+    assert_eq!(c.totals(), (2, 1, 1));
+}
+
+// REQ: OA-TRK-469
+#[test]
+fn primary_only_plots_are_counted_per_sensor_and_stay_inside_the_plot_count() {
+    let s = sites();
+    let t = T0 + 60 * SEC;
+    let mut a = SensorCounts::default();
+    let mut b = SensorCounts::default();
+    let plot = |sac, sic, typ| {
+        row(
+            t,
+            sac,
+            sic,
+            custom(sac, sic, Some(t), Some(2000), Some(typ), None),
+        )
+    };
+    for (sac, sic, typ) in [(1, 0, 1), (1, 0, 1), (1, 0, 2), (1, 0, 5)] {
+        assert!(admit_row(&s, &plot(sac, sic, typ), &mut a));
+    }
+    for (sac, sic, typ) in [(1, 1, 1), (1, 1, 3)] {
+        assert!(admit_row(&s, &plot(sac, sic, typ), &mut b));
+    }
+    assert_eq!((a.plots, a.primary_only), (4, 2));
+    assert_eq!((b.plots, b.primary_only), (2, 1));
+    // The text columns are the ones they always were: the count is not among them.
+    assert!(!COUNT_COLUMNS.contains("primary"));
+    assert_eq!(
+        COUNT_COLUMNS.split('\t').count(),
+        count_fields(&a).split('\t').count()
+    );
+}

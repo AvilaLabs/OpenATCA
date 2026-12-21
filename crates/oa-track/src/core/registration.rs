@@ -1185,6 +1185,7 @@ mod tests {
                     addr: u32::MAX,
                     label: u32::MAX,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 };
                 let z = reg_residual(&g, &SITE, &plot, lat, lon, h, [25.0, 0.0, 25.0], 100.0);
                 reg_update(&mut st, t, &z);
@@ -1485,6 +1486,7 @@ mod tests {
             addr: u32::MAX,
             label: u32::MAX,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let tight = reg_residual(&g, &SITE, &plot, lat, lon, h, [16.0, 0.0, 16.0], 25.0);
         let loose = reg_residual(&g, &SITE, &plot, lat, lon, h, [2_500.0, 0.0, 2_500.0], 25.0);
@@ -1575,6 +1577,7 @@ mod tests {
             addr: 1,
             label: 1,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         // Position covariance east-east 400, east-north 50, north-north 900, height 100 m^2.
         let z = reg_residual(&g, &site, &plot, lat, lon, h, [400.0, 50.0, 900.0], 100.0);
@@ -1614,6 +1617,7 @@ mod tests {
             addr: 1,
             label: 1,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let res = |a: f64| reg_residual(&g, &SITE, &plot(a), lat, lon, h, [1.0; 3], 1.0).az_deg;
         assert!((res(az + 359.5) - -0.5).abs() < 1e-9);
@@ -2083,6 +2087,7 @@ mod tests {
             addr: 1,
             label: 1,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let (ee, en, nn, vh) = (400.0, 300.0, 900.0, 100.0);
         let z = reg_residual(&g, &SITE, &plot, lat, lon, h, [ee, en, nn], vh);

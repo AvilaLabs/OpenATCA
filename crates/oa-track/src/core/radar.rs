@@ -168,8 +168,12 @@ pub struct RadarPlot {
     pub label: u32,
     /// Mode A code, or [`NONE_CODE`]. Never assigns a plot (LS-609); copied to the measurement.
     pub mode_a: u16,
+    /// The radar saw a primary return only (I048/020 TYP single PSR): no beacon reply, so no
+    /// address and no code. Carried to the measurement as `M_PRIMARY_ONLY`; the plot is tracked
+    /// as any anonymous plot (OA-TRK-469). Never read by an association decision.
+    pub primary_only: bool,
 }
-// Budget: 8 + 8 + 8 + 4 + 4 + 4 + 2 = 38 packed; 40 with alignment.
+// Budget: 8 + 8 + 8 + 4 + 4 + 4 + 2 + 1 = 39 packed; 40 with alignment.
 const _: () = assert!(core::mem::size_of::<RadarPlot>() == 40);
 
 /// A radar's registration correction and its uncertainty: the bias estimate to subtract and its
@@ -656,7 +660,12 @@ pub(crate) fn plot_convert_prepared(
         } else {
             p.mode_a
         },
-        flags: crate::core::types::M_RADAR_PLOT,
+        flags: crate::core::types::M_RADAR_PLOT
+            | if p.primary_only {
+                crate::core::types::M_PRIMARY_ONLY
+            } else {
+                0
+            },
         category: 0,
         vel_lag_s: 0.0,
     };
@@ -738,6 +747,7 @@ mod tests {
                 addr: NO_ADDR,
                 label: NO_ADDR,
                 mode_a: NONE_CODE,
+                primary_only: false,
             };
             let c = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
             assert_eq!(
@@ -1045,6 +1055,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: 0o1200,
+            primary_only: false,
         };
         let c = plot_convert(&g, &s, &p, &NO_BIAS, None, 5).unwrap();
         let hh = f64::from(p.alt_ft) * FT_M;
@@ -1089,6 +1100,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: 0o1200,
+            primary_only: false,
         };
         let c = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
         assert_eq!(c.m.alt_ft, 30_000);
@@ -1128,6 +1140,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: 0o4321,
+            primary_only: false,
         };
         let prepared = plot_prepare(&SITE, &p, &bias).unwrap();
         for (height, key) in [((1_200.0, 17.0), 41), ((11_300.0, 260.0), 42)] {
@@ -1159,6 +1172,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let plain = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
         let b = Bias {
@@ -1220,6 +1234,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         for bad in [
             RadarPlot {
@@ -1430,6 +1445,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let by_alt = plot_convert(&g, &SITE, &p, &NO_BIAS, None, 5).unwrap();
         let sigma = f64::from(SITE.alt_quantum_ft) * FT_M / 12.0f64.sqrt();

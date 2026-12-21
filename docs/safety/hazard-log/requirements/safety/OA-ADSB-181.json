@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-181",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A report of ADS-R, TIS-B or multilateration read as direct ADS-B would take the pool and the share of the direct source. The kind is read once from the source type, each kind is its own sensor, and the session carries the kind in its rows and its log without changing the bytes of a direct report."
+}

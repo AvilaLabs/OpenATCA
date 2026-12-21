@@ -11,6 +11,7 @@ use crate::input::{
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
 use oa_flight::FlightKey;
+use oa_track::source_contract::ReportKind;
 
 /// Why a record body did not decode.
 // A7.2: cold enum, size guard waived; one per refused record.
@@ -478,21 +479,32 @@ pub(crate) fn decode_intent(dec: &mut Dec<'_>) -> Result<Intent, CodecError> {
     })
 }
 
-fn encode_accuracy(enc: &mut Enc, accuracy: &PositionAccuracy) {
+pub(crate) fn encode_accuracy(enc: &mut Enc, accuracy: &PositionAccuracy) {
     enc.u32(accuracy.pos_sigma_mm);
     enc.u32(accuracy.vel_sigma_mmps);
     enc.u32(accuracy.vel_lag_ms);
     enc.bool(accuracy.has_velocity);
-    enc.bool(accuracy.low_quality);
+    // One byte, as before: bit 0 is the low-quality flag and the bits above are the source kind, so
+    // a report of direct ADS-B is encoded exactly as it was before kinds existed.
+    enc.u8(u8::from(accuracy.low_quality) | ((accuracy.kind.index() as u8) << 1));
 }
 
-fn decode_accuracy(dec: &mut Dec<'_>) -> Result<PositionAccuracy, CodecError> {
+pub(crate) fn decode_accuracy(dec: &mut Dec<'_>) -> Result<PositionAccuracy, CodecError> {
+    let pos_sigma_mm = dec.u32()?;
+    let vel_sigma_mmps = dec.u32()?;
+    let vel_lag_ms = dec.u32()?;
+    let has_velocity = dec.bool()?;
+    // Bit 0 is the low-quality flag, the bits above are the source kind (see `encode_accuracy`).
+    let flags = dec.u8()?;
+    let kind = ReportKind::from_index(flags >> 1)
+        .ok_or(CodecError::UnknownTag("source kind", flags >> 1))?;
     Ok(PositionAccuracy {
-        pos_sigma_mm: dec.u32()?,
-        vel_sigma_mmps: dec.u32()?,
-        vel_lag_ms: dec.u32()?,
-        has_velocity: dec.bool()?,
-        low_quality: dec.bool()?,
+        pos_sigma_mm,
+        vel_sigma_mmps,
+        vel_lag_ms,
+        has_velocity,
+        low_quality: flags & 1 != 0,
+        kind,
     })
 }
 

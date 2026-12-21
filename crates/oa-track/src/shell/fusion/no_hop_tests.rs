@@ -89,6 +89,7 @@ fn plot_at(x: f64, y: f64, t_ns: i64, code: u16) -> RadarPlot {
         addr: NO_ADDR,
         label: NO_ADDR,
         mode_a: code,
+        primary_only: false,
     }
 }
 

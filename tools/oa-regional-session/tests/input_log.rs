@@ -521,6 +521,7 @@ fn other_kinds() -> Vec<oa_regional_session::EventKind> {
                 vel_lag_ms: 2,
                 has_velocity: true,
                 low_quality: true,
+                kind: oa_track::source_contract::ReportKind::Direct,
             },
             squawk: Some(0o7700),
         },

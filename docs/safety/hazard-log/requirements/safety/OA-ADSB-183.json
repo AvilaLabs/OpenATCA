@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-183",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "One kind of ADS-B source that stops, or whose reports are mostly refused, could hide behind the others that still deliver. Each kind has a feed state by one written rule, noted when its reports arrive."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-461",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "An input that is neither used nor counted could be lost without a trace, so a source could drop real reports and no count would show it. Each source states for every input whether it was admitted or refused with one named reason, counted per sensor so the counts balance, and the same view of the counts is read the same way for every source."
+}

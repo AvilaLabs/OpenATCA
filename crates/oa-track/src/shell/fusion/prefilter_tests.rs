@@ -194,6 +194,7 @@ fn fusion_with_tracks(slants: &[f64], no_alt: bool) -> Fusion {
         addr: NO_ADDR,
         label: 0,
         mode_a: NONE_CODE,
+        primary_only: false,
     });
     f
 }
@@ -249,6 +250,7 @@ fn the_reach_of_a_radar_is_its_farthest_plot_plus_the_registration_limit() {
         addr: NO_ADDR,
         label: 0,
         mode_a: NONE_CODE,
+        primary_only: false,
     };
     let near = p;
     p.range_m = 5_000.0;

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-464",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A feed that has stopped, or whose input is mostly refused, could be read as a working feed. Each sensor has a written feed state, unseen, up, degraded or lost, from a rule per source that is judged when input arrives and never by a clock, so a silent sensor cannot hide behind the others."
+}

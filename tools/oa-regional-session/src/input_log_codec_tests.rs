@@ -11,9 +11,9 @@ use crate::input::{
     MAX_LABEL_BYTES, MAX_ROUTE_FIXES,
 };
 use crate::input_log_codec::{
-    decode_batch, decode_event as decode_event_into, decode_identity, decode_intent, decode_stamp,
-    encode_batch, encode_event as encode_event_with, encode_identity, encode_intent, encode_stamp,
-    CodecError, Dec, Enc,
+    decode_accuracy, decode_batch, decode_event as decode_event_into, decode_identity,
+    decode_intent, decode_stamp, encode_accuracy, encode_batch, encode_event as encode_event_with,
+    encode_identity, encode_intent, encode_stamp, CodecError, Dec, Enc,
 };
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
@@ -521,7 +521,51 @@ fn accuracy(low: bool) -> PositionAccuracy {
         vel_lag_ms: 120,
         has_velocity: true,
         low_quality: low,
+        kind: oa_track::source_contract::ReportKind::Direct,
     }
+}
+
+// REQ: OA-TRK-463, OA-ADSB-181
+#[test]
+fn the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte() {
+    use oa_track::source_contract::ReportKind;
+    for kind in ReportKind::ALL {
+        for low in [false, true] {
+            let value = PositionAccuracy {
+                kind,
+                ..accuracy(low)
+            };
+            let flags = u8::from(low) | ((kind.index() as u8) << 1);
+            let expect = B::default()
+                .u32(1500)
+                .u32(250)
+                .u32(120)
+                .u8(1)
+                .u8(flags)
+                .done();
+            check(&value, &expect, encode_accuracy, decode_accuracy);
+        }
+    }
+    // A direct report is the one byte it always was: 0 or 1.
+    let mut e = Enc::new();
+    encode_accuracy(&mut e, &accuracy(false));
+    assert_eq!(e.bytes.last(), Some(&0));
+    let mut e = Enc::new();
+    encode_accuracy(&mut e, &accuracy(true));
+    assert_eq!(e.bytes.last(), Some(&1));
+    // A kind past the last is refused, not read as another.
+    let bad = B::default()
+        .u32(1500)
+        .u32(250)
+        .u32(120)
+        .u8(1)
+        .u8(5 << 1)
+        .done();
+    refuses(
+        &bad,
+        decode_accuracy,
+        CodecError::UnknownTag("source kind", 5),
+    );
 }
 
 fn position(present: bool) -> (EventKind, Vec<u8>) {

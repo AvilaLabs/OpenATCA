@@ -6684,6 +6684,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let missing_height = plot_convert(&geom, &SITE, &plot, &NO_BIAS, None, NO_ADDR)
             .expect_err("height is intentionally absent");
@@ -6733,6 +6734,7 @@ mod tests {
                     addr: if mode_s { l.label } else { NO_ADDR },
                     label: l.label,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 });
             }
         }
@@ -7427,6 +7429,7 @@ mod tests {
                 addr: NO_ADDR,
                 label: NO_ADDR,
                 mode_a: NONE_CODE,
+                primary_only: false,
             });
         }
         plots.sort_by_key(|p| p.time_ns);
@@ -7472,6 +7475,7 @@ mod tests {
             addr: NO_ADDR,
             label: 0xBAD,
             mode_a: 0o1200,
+            primary_only: false,
         };
         plots.push(stray);
         plots.sort_by_key(|p| p.time_ns);
@@ -8400,6 +8404,7 @@ mod tests {
             addr: 0xA00001,
             label: 0xBAD,
             mode_a: NONE_CODE,
+            primary_only: false,
         });
         plots.sort_by_key(|p| p.time_ns);
         let mut f = make_fusion(|_| {});
@@ -8435,6 +8440,7 @@ mod tests {
             addr,
             label: addr,
             mode_a: NONE_CODE,
+            primary_only: false,
         }
     }
 
@@ -8650,6 +8656,7 @@ mod tests {
                         addr: NO_ADDR,
                         label,
                         mode_a: NONE_CODE,
+                        primary_only: false,
                     }
                 })
                 .collect();
@@ -8789,6 +8796,7 @@ mod tests {
                     addr: NO_ADDR,
                     label: i as u32,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 }
             })
             .collect()
@@ -8966,6 +8974,7 @@ mod tests {
                         addr: NO_ADDR,
                         label: 9_000 + k as u32,
                         mode_a: NONE_CODE,
+                        primary_only: false,
                     });
                 }
                 fusion_plots(&mut f, r, &plots);
@@ -9291,6 +9300,7 @@ mod tests {
                         addr: if i % 2 == 0 { m.addr } else { NO_ADDR },
                         label: m.addr,
                         mode_a: NONE_CODE,
+                        primary_only: false,
                     },
                 ));
             }
@@ -9348,6 +9358,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         }
     }
 
@@ -9451,6 +9462,7 @@ mod tests {
                 addr: NO_ADDR,
                 label: NO_ADDR,
                 mode_a: NONE_CODE,
+                primary_only: false,
             })
             .collect();
         let mut f = make_fusion(|_| {});
@@ -9532,6 +9544,7 @@ mod tests {
             addr: plot_addr,
             label: plot_addr,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         fusion_plots(&mut f, 0, &[plot]);
         fusion_adsb(&mut f, &target);
@@ -9621,6 +9634,7 @@ mod tests {
             addr: plot_addr,
             label: plot_addr,
             mode_a: NONE_CODE,
+            primary_only: false,
         });
         if let Some(span) = f.spans.get_mut(0) {
             *span = SourceSpan {
@@ -9713,6 +9727,7 @@ mod tests {
                     addr,
                     label: 1,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 });
             }
         }
@@ -10017,6 +10032,7 @@ mod tests {
             addr: NO_ADDR,
             label: 1,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         let hard = RadarPlot {
             time_ns: 10 * NS_PER_S,
@@ -10274,6 +10290,7 @@ mod tests {
                     addr: NO_ADDR,
                     label: i as u32,
                     mode_a: NONE_CODE,
+                    primary_only: false,
                 },
             })
             .collect();
@@ -10557,6 +10574,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a: NONE_CODE,
+            primary_only: false,
         };
         fusion_plots(&mut f, 0, &[bad]);
         fusion_plots(&mut f, 3, &[bad]);
@@ -10689,6 +10707,7 @@ mod tests {
                     addr: NO_ADDR,
                     mode_a: NONE_CODE,
                     label: 7,
+                    primary_only: false,
                 },
                 &NO_BIAS,
                 None,
@@ -10728,6 +10747,7 @@ mod tests {
                 addr,
                 mode_a: NONE_CODE,
                 label: 7,
+                primary_only: false,
             };
             let mut geometry = p;
             geometry.addr = NO_ADDR;
@@ -10756,6 +10776,7 @@ mod tests {
                 addr,
                 mode_a: NONE_CODE,
                 label: 7,
+                primary_only: false,
             };
             let mut geometry = p;
             geometry.addr = NO_ADDR;
@@ -10791,6 +10812,7 @@ mod tests {
                 addr: NO_ADDR,
                 mode_a: NONE_CODE,
                 label: 7,
+                primary_only: false,
             };
             let m = plot_convert(&geom, &SITE, &p, &NO_BIAS, None, addr)
                 .unwrap()
@@ -11163,6 +11185,7 @@ mod tests {
                             addr: NO_ADDR,
                             label: 9_000 + k as u32,
                             mode_a: NONE_CODE,
+                            primary_only: false,
                         });
                     }
                     fusion_plots(&mut f, r, &plots);
@@ -11253,6 +11276,7 @@ mod tests {
                             addr: NO_ADDR,
                             label,
                             mode_a: NONE_CODE,
+                            primary_only: false,
                         });
                     }
                     plots.sort_by_key(|p| p.time_ns);
@@ -11482,6 +11506,7 @@ mod tests {
                             addr: NO_ADDR,
                             label: 9_000 + k as u32,
                             mode_a: NONE_CODE,
+                            primary_only: false,
                         });
                     }
                 }
@@ -12472,6 +12497,7 @@ mod tests {
             addr: NO_ADDR,
             label: NO_ADDR,
             mode_a,
+            primary_only: false,
         }
     }
 
@@ -12560,6 +12586,8 @@ mod no_hop_tests;
 mod prefault_tests;
 #[cfg(test)]
 mod prefilter_tests;
+#[cfg(test)]
+mod primary_only_tests;
 #[cfg(test)]
 mod queue_fair_tests;
 #[cfg(test)]

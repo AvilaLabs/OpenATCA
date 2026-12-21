@@ -184,7 +184,7 @@ fn a_seed_gives_the_same_trace_hash_with_the_real_engine_on_every_run() {
     );
 }
 
-const PINNED_TRACE: u64 = 0x1f01_3617_3eb6_9273;
+const PINNED_TRACE: u64 = 0x6026_e543_9cd8_094d;
 
 // REQ: OA-NOD-034
 #[test]

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-115",
+  "function": "synthetic_truth_and_offline_scoring",
+  "rationale": "Decoding only: the type is carried to the plot adapter, where OA-TRK-469 states what is done with it.",
+  "register_clause": "The non-allocating CAT048 walk gives the type (TYP, three bits) of I048/020 as `Cat048View::typ`, the same value the decoder reads, and none for a record with no I048/020. A single PSR (1) is the primary-only plot of OA-TRK-469."
+}

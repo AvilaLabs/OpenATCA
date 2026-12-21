@@ -858,6 +858,7 @@ mod tests {
             addr: 0,
             label: 0,
             mode_a: NONE_CODE,
+            primary_only: false,
         }
     }
 

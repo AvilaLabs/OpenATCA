@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-182",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A relayed or multilateration report could be mistaken for a direct one, or be lost without a count. In live mode it is tracked as before with the low-quality flag and its own counts; in quality mode it is removed under a named reason and counted under its kind."
+}

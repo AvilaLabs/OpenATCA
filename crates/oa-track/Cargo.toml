@@ -33,6 +33,8 @@ oa-sensorsim = { path = "../oa-sensorsim" }
 oa-ca = { path = "../oa-ca" }
 oa-msaw = { path = "../oa-msaw" }
 oa-safety = { path = "../oa-safety" }
+# Test-only: reads the committed real ADS-B excerpt for the source-contract test.
+oa-feed = { path = "../oa-feed" }
 
 [package.metadata.openatca]
 class = "split"

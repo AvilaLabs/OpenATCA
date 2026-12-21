@@ -15,16 +15,30 @@
     "OA-TRK-449",
     "OA-TRK-450",
     "OA-TRK-451",
+    "OA-TRK-461",
+    "OA-TRK-462",
+    "OA-TRK-463",
+    "OA-TRK-464",
+    "OA-TRK-465",
+    "OA-TRK-466",
+    "OA-ADSB-180",
+    "OA-ADSB-181",
+    "OA-ADSB-182",
+    "OA-ADSB-183",
     "OA-CA-073"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/tracking.md",
-      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451"
+      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451, OA-TRK-461 to OA-TRK-466"
     },
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DSP-131, OA-DSP-173"
+    },
+    {
+      "document": "docs/requirements/inputs.md",
+      "locator": "OA-ADSB-180 to OA-ADSB-183"
     }
   ],
   "verification_refs": [
@@ -317,6 +331,171 @@
       "requirement_id": "OA-TRK-451",
       "file": "tools/oa-regional-session/src/runtime/transaction_tests/step_refusal_tests.rs",
       "test_name": "the_receipt_group_boundary_admits_exactly_its_limit_of_critical_items"
+    },
+    {
+      "requirement_id": "OA-TRK-461",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "counts_balance_per_sensor_and_a_reason_past_the_last_is_still_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-461",
+      "file": "crates/oa-track/tests/source_contract_cat048.rs",
+      "test_name": "a_record_of_a_source_not_in_the_table_is_counted_under_no_sensor"
+    },
+    {
+      "requirement_id": "OA-TRK-461",
+      "file": "crates/oa-track/tests/source_contract_cat048.rs",
+      "test_name": "the_records_of_a_refused_block_are_taken_back_from_the_per_sensor_counts"
+    },
+    {
+      "requirement_id": "OA-TRK-461",
+      "file": "tools/oa-ppb/tests/source_contract.rs",
+      "test_name": "a_plot_line_of_a_sensor_the_header_does_not_name_is_counted_under_no_sensor"
+    },
+    {
+      "requirement_id": "OA-TRK-461",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_row_naming_no_site_is_counted_under_no_sensor_and_the_totals_balance"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "a_source_that_forgets_to_count_a_refusal_is_caught"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "a_source_with_no_feed_state_gives_no_script_and_every_other_check_still_runs"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "a_wrong_time_of_applicability_a_missing_reason_and_a_flat_feed_script_are_caught"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "an_adapter_that_counts_under_the_wrong_kind_or_forgets_a_removal_fails_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "crates/oa-track/tests/source_contract_cat048.rs",
+      "test_name": "a_source_that_forgets_to_count_a_refusal_fails_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "tools/oa-ppb/tests/source_contract.rs",
+      "test_name": "a_reader_that_counts_a_line_under_the_wrong_sensor_fails_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-462",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "a_radar_input_that_loses_a_marker_from_its_feed_fails_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-463",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "the_adsb_kinds_have_their_own_sensors_clear_of_every_radar_site"
+    },
+    {
+      "requirement_id": "OA-TRK-463",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written"
+    },
+    {
+      "requirement_id": "OA-TRK-463",
+      "file": "tools/oa-regional-session/src/input_log_codec_tests.rs",
+      "test_name": "the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte"
+    },
+    {
+      "requirement_id": "OA-TRK-463",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "each_kind_of_adsb_source_has_its_own_counts_and_feed_state"
+    },
+    {
+      "requirement_id": "OA-TRK-464",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "a_feed_with_inputs_and_none_admitted_is_degraded_then_lost"
+    },
+    {
+      "requirement_id": "OA-TRK-464",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "the_adsb_adapter_in_quality_mode_passes_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-464",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "the_session_radar_input_keeps_the_contract_with_its_feed_states"
+    },
+    {
+      "requirement_id": "OA-TRK-465",
+      "file": "crates/oa-track/tests/source_contract_cat048.rs",
+      "test_name": "the_cat048_adapter_keeps_the_contract_on_exact_refused_bound_and_random_records"
+    },
+    {
+      "requirement_id": "OA-TRK-465",
+      "file": "tools/oa-ppb/tests/source_contract.rs",
+      "test_name": "the_playback_reader_keeps_the_contract_on_exact_refused_bound_and_random_lines"
+    },
+    {
+      "requirement_id": "OA-TRK-465",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "the_session_radar_input_keeps_the_contract_with_its_feed_states"
+    },
+    {
+      "requirement_id": "OA-TRK-466",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "a_source_over_its_share_cannot_take_what_the_others_have_not_used"
+    },
+    {
+      "requirement_id": "OA-TRK-466",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "one_sensor_flooding_leaves_every_other_sensor_its_share"
+    },
+    {
+      "requirement_id": "OA-ADSB-180",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "counts_balance_per_sensor_over_random_reports_in_both_modes"
+    },
+    {
+      "requirement_id": "OA-ADSB-180",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "the_adsb_adapter_in_quality_mode_passes_the_contract"
+    },
+    {
+      "requirement_id": "OA-ADSB-180",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "the_real_five_minutes_balance_per_kind_and_the_conformance_holds_on_real_rows"
+    },
+    {
+      "requirement_id": "OA-ADSB-181",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "every_readsb_source_type_has_one_kind_and_each_kind_its_own_sensor"
+    },
+    {
+      "requirement_id": "OA-ADSB-181",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written"
+    },
+    {
+      "requirement_id": "OA-ADSB-181",
+      "file": "tools/oa-regional-session/src/input_log_codec_tests.rs",
+      "test_name": "the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte"
+    },
+    {
+      "requirement_id": "OA-ADSB-182",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "adsr_tisb_and_mlat_reports_are_tracked_in_live_mode_and_removed_with_their_own_count_in_quality_mode"
+    },
+    {
+      "requirement_id": "OA-ADSB-183",
+      "file": "crates/oa-track/tests/source_contract_adsb.rs",
+      "test_name": "the_adsb_adapter_in_quality_mode_passes_the_contract"
+    },
+    {
+      "requirement_id": "OA-ADSB-183",
+      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "test_name": "each_kind_of_adsb_source_has_its_own_counts_and_feed_state"
     },
     {
       "requirement_id": "OA-TRK-450",

@@ -2992,6 +2992,7 @@ fn radar_processing_loss_appears_on_a_fresh_scope() {
         addr: PLOT_NO_ADDR,
         label: A,
         mode_a: NONE_CODE,
+        primary_only: false,
     };
     fusion_plots(&mut fusion, 0, &[plot]);
     fusion_advance(&mut fusion, EPOCH, &mut rows);

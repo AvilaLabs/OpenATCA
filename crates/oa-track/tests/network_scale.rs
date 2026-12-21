@@ -332,6 +332,7 @@ fn real_grid(n_sites: usize) -> Option<RealPlots> {
                     } else {
                         u16::from_str_radix(c[6], 8).unwrap()
                     },
+                    primary_only: false,
                 },
             ));
         }
@@ -530,6 +531,7 @@ fn plot_at(
         addr: NO_ADDR,
         label,
         mode_a: code,
+        primary_only: false,
     }
 }
 
