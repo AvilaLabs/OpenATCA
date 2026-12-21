@@ -32,7 +32,8 @@
 //!    scoring label through the run and nothing reads it.
 //! 2. **Application, in time order.** The bucket's ADS-B measurements and assigned plots are
 //!    applied to the tracker by time of applicability.
-//! 3. **Registration.** A plot assigned to a reference track (latest ADS-B NACp at least 9,
+//! 3. **Registration.** A plot assigned to a reference track (latest report direct ADS-B that
+//!    passes its quality fields with NACp at least 9, three such reports since any other kind,
 //!    predicted position standard deviation small, ADS-B update recent) gives a range and azimuth
 //!    residual (`registration.rs`) to that radar's estimator.
 //! 4. **Initiation.** Plots no track took (and not held) join radar-only candidates by a
@@ -125,9 +126,10 @@ use crate::shell::tracker::{
 use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
 use crate::types::{
     output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
-    TrackOutput, TrackerConfig, TrackerStats, MAX_AIRCRAFT_ADDRESS, M_CORROBORATED, NONE_I32,
-    NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
+    TrackOutput, TrackerConfig, TrackerStats, MAX_AIRCRAFT_ADDRESS, M_CORROBORATED, M_LOW_QUALITY,
+    NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
 };
+use oa_track_core::source_contract::ReportKind;
 
 /// Association rule of the run: exact global nearest neighbour, or the plain nearest neighbour
 /// of the baseline.
@@ -827,6 +829,9 @@ const ENDED_KEYS_MAX: usize = 8;
 struct KeyInfo {
     last_adsb_ns: i64,
     adsb_n: u32,
+    /// Direct ADS-B reports that passed their own quality fields, which registration asks for
+    /// (saturating).
+    direct_n: u8,
     high_integrity: bool,
     /// Plots in a row refused for a different discrete code while the track was ADS-B silent.
     code_mismatch: u8,
@@ -2595,7 +2600,7 @@ fn reg_eligible(f: &Fusion, key: u32, row: &OutRow, plot: &RadarPlot) -> bool {
     };
     let c = cov_f64(row.pos_cov_m2);
     k.high_integrity
-        && k.adsb_n >= REG_MIN_ADSB_UPDATES
+        && u32::from(k.direct_n) >= REG_MIN_ADSB_UPDATES
         && plot.time_ns.saturating_sub(k.last_adsb_ns) <= REG_MAX_ADSB_AGE_NS
         && row.flags & O_HAS_ALT != 0
         && c[0].max(c[2]).max(0.0).sqrt() <= REG_MAX_TRACK_SIGMA_M
@@ -4392,8 +4397,17 @@ fn forensic_log_push(l: &mut AssocForensics, row: ForensicRow, physical_sensor_i
     true
 }
 
+/// Whether a report is direct ADS-B. A sensor that names no kind of report is taken as direct: the
+/// session states a kind for every report it gives.
+fn is_direct(m: &Measurement) -> bool {
+    ReportKind::of_sensor(m.sensor).is_none_or(|k| k == ReportKind::Direct)
+}
+
 /// An ADS-B measurement's bookkeeping, at the time it is applied.
 fn note_adsb(f: &mut Fusion, m: &Measurement) {
+    // Only direct ADS-B that passes its own quality fields may be a registration reference: not a
+    // rebroadcast and not multilateration, whatever accuracy it states.
+    let reference = is_direct(m) && m.flags & M_LOW_QUALITY == 0;
     let sigma_ok = {
         let thr = oa_truth::nacp_epu_m(REG_MIN_NACP) / oa_truth::SIGMA95;
         let c = cov_f64(m.pos_cov_m2);
@@ -4412,14 +4426,21 @@ fn note_adsb(f: &mut Fusion, m: &Measurement) {
     let mut e = f.keyinfo.get(&m.addr).copied().unwrap_or(KeyInfo {
         last_adsb_ns: i64::MIN,
         adsb_n: 0,
+        direct_n: 0,
         high_integrity: false,
         code_mismatch: 0,
     });
     e.last_adsb_ns = m.toa_ns;
+    e.direct_n = if is_direct(m) {
+        e.direct_n.saturating_add(u8::from(reference))
+    } else {
+        // The track's position now holds a report that is not direct: the count starts again.
+        0
+    };
     e.adsb_n = e.adsb_n.saturating_add(1);
     // A report ends the run of mismatching plots (OA-TRK-440).
     e.code_mismatch = 0;
-    e.high_integrity = sigma_ok;
+    e.high_integrity = reference && sigma_ok;
     if !f.keyinfo.insert(m.addr, e) {
         f.stats.keyinfo_overflow += 1;
     }
@@ -8170,6 +8191,16 @@ mod tests {
         // The same plot and row are read when the reference is eligible ...
         assert!(reg_eligible(&on, key, &row, &near));
         assert!(refusal_counts(&on, key, &row, &near));
+        // (three direct reports are needed, however many reports of every kind there were)
+        let whole = on.keyinfo.get(&key).copied().unwrap();
+        assert!(whole.adsb_n > REG_MIN_ADSB_UPDATES);
+        let short = KeyInfo {
+            direct_n: u8::try_from(REG_MIN_ADSB_UPDATES).unwrap() - 1,
+            ..whole
+        };
+        assert!(on.keyinfo.insert(key, short));
+        assert!(!reg_eligible(&on, key, &row, &near));
+        assert!(on.keyinfo.insert(key, whole));
         // ... and not when it is not: an ADS-B report too old, no altitude, an address with no
         // reference, or a plot too near the radar. The run of refused residuals stays at nothing.
         let old = RadarPlot {
@@ -9899,6 +9930,79 @@ mod tests {
         );
         let s = fusion_tracker_stats(&f);
         assert_eq!((s.applied, s.duplicates), (2, 1));
+    }
+
+    // A report of another kind starts the count of direct reports again, because the track's
+    // position then holds it; a direct report that fails its quality fields only does not count.
+    // REQ: OA-TRK-087
+    #[test]
+    fn a_report_that_is_not_direct_starts_the_count_of_direct_reports_again() {
+        let direct = (ReportKind::Direct.sensor(), 0);
+        let low = (ReportKind::Direct.sensor(), M_LOW_QUALITY);
+        let run = |reports: &[(u16, u8)]| {
+            let mut f = make_fusion(|_| {});
+            let mut out = output_new(1 << 16);
+            let a = 0xA00005;
+            for (t, &(sensor, flags)) in (1i64..).zip(reports) {
+                fusion_adsb(
+                    &mut f,
+                    &Measurement {
+                        sensor,
+                        flags: adsb_fix(a, 0).flags | flags,
+                        ..adsb_fix(a, t * NS_PER_S)
+                    },
+                );
+            }
+            fusion_advance(&mut f, 20 * NS_PER_S, &mut out);
+            f.keyinfo.get(&a).map(|k| (k.high_integrity, k.direct_n))
+        };
+        for kind in [ReportKind::Wam, ReportKind::Tisb, ReportKind::Adsr] {
+            let other = (kind.sensor(), 0);
+            let last_other = run(&[direct, direct, direct, other]);
+            assert_eq!(last_other, Some((false, 0)), "{kind:?}");
+            let two_since = run(&[direct, direct, direct, other, direct, direct]);
+            assert_eq!(two_since, Some((true, 2)), "{kind:?}");
+        }
+        let kept = run(&[direct, direct, low, direct]);
+        assert_eq!(kept, Some((true, 3)));
+    }
+
+    // Only direct ADS-B that passes its own quality fields makes a registration reference: not
+    // multilateration or a rebroadcast, however small the accuracy they state, and not a direct
+    // report that fails the bar.
+    // REQ: OA-TRK-087
+    #[test]
+    fn only_direct_adsb_that_passes_its_quality_fields_can_be_a_registration_reference() {
+        let run = |sensor: u16, flags: u8| {
+            let mut f = make_fusion(|_| {});
+            let mut out = output_new(1 << 16);
+            let a = 0xA00005;
+            for t in 1..=4 {
+                fusion_adsb(
+                    &mut f,
+                    &Measurement {
+                        sensor,
+                        flags: adsb_fix(a, 0).flags | flags,
+                        ..adsb_fix(a, t * NS_PER_S)
+                    },
+                );
+            }
+            fusion_advance(&mut f, 10 * NS_PER_S, &mut out);
+            let k = f.keyinfo.get(&a).copied().unwrap();
+            assert_eq!(k.adsb_n, 4);
+            (k.high_integrity, k.direct_n)
+        };
+        assert_eq!(run(ReportKind::Direct.sensor(), 0), (true, 4));
+        for kind in [
+            ReportKind::Wam,
+            ReportKind::Mlat,
+            ReportKind::Tisb,
+            ReportKind::Adsr,
+            ReportKind::Other,
+        ] {
+            assert_eq!(run(kind.sensor(), 0), (false, 0), "{kind:?}");
+        }
+        assert_eq!(run(ReportKind::Direct.sensor(), M_LOW_QUALITY), (false, 0));
     }
 
     // REQ: OA-TRK-084

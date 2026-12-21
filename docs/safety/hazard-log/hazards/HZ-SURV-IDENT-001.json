@@ -21,16 +21,22 @@
     "OA-TRK-464",
     "OA-TRK-465",
     "OA-TRK-466",
+    "OA-TRK-470",
+    "OA-TRK-471",
+    "OA-TRK-472",
+    "OA-TRK-473",
+    "OA-TRK-474",
     "OA-ADSB-180",
     "OA-ADSB-181",
     "OA-ADSB-182",
     "OA-ADSB-183",
+    "OA-ADSB-184",
     "OA-CA-073"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/tracking.md",
-      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451, OA-TRK-461 to OA-TRK-466"
+      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451, OA-TRK-461 to OA-TRK-466, OA-TRK-470 to OA-TRK-474"
     },
     {
       "document": "docs/requirements/display.md",
@@ -38,7 +44,7 @@
     },
     {
       "document": "docs/requirements/inputs.md",
-      "locator": "OA-ADSB-180 to OA-ADSB-183"
+      "locator": "OA-ADSB-180 to OA-ADSB-184"
     }
   ],
   "verification_refs": [
@@ -496,6 +502,101 @@
       "requirement_id": "OA-ADSB-183",
       "file": "tools/oa-regional-session/src/surveillance.rs",
       "test_name": "each_kind_of_adsb_source_has_its_own_counts_and_feed_state"
+    },
+    {
+      "requirement_id": "OA-TRK-470",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_wam_source_keeps_the_contract_on_exact_refused_bound_random_and_feed_inputs"
+    },
+    {
+      "requirement_id": "OA-TRK-470",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "a_report_becomes_a_measurement_of_the_wam_sensor_with_the_fields_its_items_state"
+    },
+    {
+      "requirement_id": "OA-TRK-470",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_items_a_measurement_does_not_read_are_skipped_by_their_length_and_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-470",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_simulated_wam_stream_over_the_real_traffic_balances_per_sensor_and_conforms"
+    },
+    {
+      "requirement_id": "OA-TRK-471",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_wam_source_keeps_the_contract_on_exact_refused_bound_random_and_feed_inputs"
+    },
+    {
+      "requirement_id": "OA-TRK-471",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "a_record_of_a_system_not_in_the_table_is_counted_under_no_sensor"
+    },
+    {
+      "requirement_id": "OA-TRK-471",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_records_of_a_refused_block_are_taken_back_from_the_counts_and_the_feed"
+    },
+    {
+      "requirement_id": "OA-TRK-471",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "a_source_that_forgets_a_refusal_or_the_silence_of_a_system_fails_the_contract"
+    },
+    {
+      "requirement_id": "OA-TRK-472",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "a_report_never_claims_better_than_its_system_and_a_height_stands_in_for_a_lost_level"
+    },
+    {
+      "requirement_id": "OA-TRK-472",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_system_table_refuses_what_it_cannot_hold"
+    },
+    {
+      "requirement_id": "OA-TRK-472",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_wam_source_keeps_the_contract_on_exact_refused_bound_random_and_feed_inputs"
+    },
+    {
+      "requirement_id": "OA-TRK-473",
+      "file": "crates/oa-track-core/src/source_contract.rs",
+      "test_name": "the_adsb_kinds_have_their_own_sensors_clear_of_every_radar_site"
+    },
+    {
+      "requirement_id": "OA-TRK-473",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "one_sensor_flooding_leaves_every_other_sensor_its_share"
+    },
+    {
+      "requirement_id": "OA-TRK-473",
+      "file": "tools/oa-regional-input/src/session.rs",
+      "test_name": "a_source_over_its_share_cannot_take_what_the_others_have_not_used"
+    },
+    {
+      "requirement_id": "OA-TRK-473",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written"
+    },
+    {
+      "requirement_id": "OA-TRK-474",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "the_wam_source_keeps_the_contract_on_exact_refused_bound_random_and_feed_inputs"
+    },
+    {
+      "requirement_id": "OA-TRK-474",
+      "file": "crates/oa-track/tests/source_contract_wam.rs",
+      "test_name": "a_system_with_reports_and_no_status_cannot_vouch_for_itself_and_two_systems_combine"
+    },
+    {
+      "requirement_id": "OA-ADSB-184",
+      "file": "tools/oa-regional-input/src/input.rs",
+      "test_name": "a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written"
+    },
+    {
+      "requirement_id": "OA-ADSB-184",
+      "file": "tools/oa-regional-session/src/input_log_codec_tests.rs",
+      "test_name": "the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte"
     },
     {
       "requirement_id": "OA-TRK-450",

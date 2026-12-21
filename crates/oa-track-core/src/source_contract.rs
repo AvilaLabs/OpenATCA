@@ -11,7 +11,8 @@
 //! **Sensor identities.** Radar sites are numbered from 0 by their place in the site table (at
 //! most 4,096 sites). ADS-B reports take an identity by the kind of source that sent them
 //! ([`ReportKind`]), from [`SENSOR_ADSB_BASE`] up, so no report shares an identity (and with it a
-//! pool, a confirmation bucket or a share) with a radar.
+//! pool, a confirmation bucket or a share) with a radar. Multilateration target reports of a
+//! wide area multilateration system (CAT020) are the last kind, [`ReportKind::Wam`].
 
 use alloc::vec::Vec;
 
@@ -23,11 +24,13 @@ pub const NO_SENSOR: u16 = u16::MAX;
 /// from 0, so every identity from here up is clear of them.
 pub const SENSOR_ADSB_BASE: u16 = 4096;
 
-/// How many kinds of ADS-B source there are.
-pub const REPORT_KINDS: usize = 5;
+/// How many kinds of position-report source there are (the ADS-B kinds and the multilateration
+/// system).
+pub const REPORT_KINDS: usize = 6;
 
-/// The kind of source an ADS-B report came from, read from the readsb source byte
-/// (`oa_track::report_kind_of_source`). Each kind is its own sensor to the tracker.
+/// The kind of source a position report came from: for an ADS-B report, read from the readsb
+/// source byte (`oa_track::report_kind_of_source`); a multilateration system's report (CAT020)
+/// is [`ReportKind::Wam`]. Each kind is its own sensor to the tracker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReportKind {
     /// Received from the aircraft's own ADS-B transmission (`adsb_icao`, `adsb_icao_nt`,
@@ -41,6 +44,9 @@ pub enum ReportKind {
     Mlat = 3,
     /// Any other source type (ADS-C, Mode S, Mode A/C, other, unknown): tracked, never as ADS-B.
     Other = 4,
+    /// A wide area multilateration system's target report (CAT020), with its own status
+    /// messages (CAT019) for the feed state.
+    Wam = 5,
 }
 
 impl ReportKind {
@@ -51,6 +57,7 @@ impl ReportKind {
         ReportKind::Tisb,
         ReportKind::Mlat,
         ReportKind::Other,
+        ReportKind::Wam,
     ];
 
     /// The place of the kind in a table of kinds.
@@ -66,6 +73,7 @@ impl ReportKind {
             2 => Some(ReportKind::Tisb),
             3 => Some(ReportKind::Mlat),
             4 => Some(ReportKind::Other),
+            5 => Some(ReportKind::Wam),
             _ => None,
         }
     }
@@ -80,7 +88,7 @@ impl ReportKind {
         if sensor < SENSOR_ADSB_BASE {
             return None;
         }
-        // The difference is below 5 or the index is refused.
+        // The difference is below 6 or the index is refused.
         let d = sensor - SENSOR_ADSB_BASE;
         if d > 255 {
             return None;
@@ -96,6 +104,7 @@ impl ReportKind {
             ReportKind::Tisb => "tisb",
             ReportKind::Mlat => "mlat",
             ReportKind::Other => "other",
+            ReportKind::Wam => "wam",
         }
     }
 }
@@ -940,7 +949,7 @@ mod tests {
         assert!(!c.balanced());
     }
 
-    // REQ: OA-TRK-463
+    // REQ: OA-TRK-463, OA-TRK-473
     #[test]
     fn the_adsb_kinds_have_their_own_sensors_clear_of_every_radar_site() {
         let mut seen = Vec::new();
@@ -953,8 +962,8 @@ mod tests {
             seen.push(kind.sensor());
         }
         assert_eq!(ReportKind::of_sensor(SENSOR_ADSB_BASE - 1), None);
-        assert_eq!(ReportKind::of_sensor(SENSOR_ADSB_BASE + 5), None);
-        assert_eq!(ReportKind::from_index(5), None);
+        assert_eq!(ReportKind::of_sensor(SENSOR_ADSB_BASE + 6), None);
+        assert_eq!(ReportKind::from_index(6), None);
         assert_eq!(SENSOR_ADSB_BASE, 4096);
     }
 

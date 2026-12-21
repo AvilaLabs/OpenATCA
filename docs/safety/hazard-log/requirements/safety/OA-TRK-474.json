@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-474",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A multilateration system that goes quiet, reports itself down or degraded, or has most of its reports refused would otherwise be read as a source that is up. Its feed state is stated from its status messages by a written rule, so the loss or degrading of the source is visible."
+}

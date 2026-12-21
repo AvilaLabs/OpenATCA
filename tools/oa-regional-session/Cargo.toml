@@ -148,4 +148,6 @@ oa-regional-input = { path = "../oa-regional-input", features = ["test-support"]
 # The unskipped probe path, the reference the skipping probe is compared with on generated pairs.
 oa-ca = { path = "../../crates/oa-ca", features = ["probe-oracle"] }
 oa-truth = { path = "../../crates/oa-truth" }
+# The multilateration simulator, for the end-to-end test of the WAM input (OA-TRK-475).
+oa-sensorsim = { path = "../../crates/oa-sensorsim" }
 # F1a: construct a valid in-memory terrain grid for the provider open-table refusal regression.

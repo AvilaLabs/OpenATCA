@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-471",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A multilateration record that is neither used nor counted could be lost without a trace. Each is admitted or refused under one named reason, counted per sensor so the counts balance, and the records of a block the decoder refused are taken back, so no count includes what was not read."
+}

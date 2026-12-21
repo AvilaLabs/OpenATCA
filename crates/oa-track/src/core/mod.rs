@@ -16,3 +16,4 @@ pub mod radar_split;
 pub mod registration;
 pub mod scoring;
 pub mod types;
+pub mod wam;

@@ -321,7 +321,9 @@ fn every_readsb_source_type_has_one_kind_and_each_kind_its_own_sensor() {
         );
     }
     let sensors: std::collections::BTreeSet<u16> = m.iter().map(|m| m.sensor).collect();
-    assert_eq!(sensors.len(), REPORT_KINDS);
+    // The readsb source types name five kinds; the sixth, multilateration by WAM, comes from CAT020.
+    assert_eq!(sensors.len(), REPORT_KINDS - 1);
+    assert!(!sensors.contains(&ReportKind::Wam.sensor()));
     assert_eq!(stats.passed, rows.len() as u64);
 }
 

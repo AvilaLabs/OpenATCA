@@ -691,6 +691,7 @@ fn note_adsb(f: &mut Fusion, key: u32, t_ns: i64) {
         KeyInfo {
             last_adsb_ns: t_ns,
             adsb_n: 3,
+            direct_n: 0,
             high_integrity: true,
             code_mismatch: 0,
         },
@@ -1562,6 +1563,7 @@ fn an_address_with_no_adsb_report_counted_is_not_fresh() {
         KeyInfo {
             last_adsb_ns: 12 * NS,
             adsb_n: 0,
+            direct_n: 0,
             high_integrity: false,
             code_mismatch: 0,
         },

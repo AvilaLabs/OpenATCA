@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-121",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "The simulator writes a multilateration system (`oa_sensorsim::wam`, opt-in `--wam` of `oa-sensorsim`): CAT020 reports at the system's update period for each aircraft in its coverage, with the stated position error and detection rates, and CAT019 periodic status messages at the status period, in one stream in time order, the same bytes for the same seed. The CAT048 outputs and their pinned digests are untouched. An aircraft with no ICAO address is reported without one. A site value out of range is refused.",
+  "rationale": "The simulator writes test input; no operational path reads it."
+}

@@ -262,3 +262,28 @@ fn an_addressed_plot_refused_as_too_far_is_recorded_as_not_taken() {
     b.network_fusion_owned_bytes = 0;
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
 }
+
+// Only a direct ADS-B report is checked against the radars: a multilateration, rebroadcast or
+// other report reaches the tracker and is not recorded.
+// REQ: OA-TRK-452
+#[test]
+fn a_report_that_is_not_direct_adsb_is_not_recorded() {
+    use oa_track_core::source_contract::ReportKind;
+    let (mut f, mut out) = fusion(4096);
+    for (i, kind) in ReportKind::ALL.into_iter().enumerate() {
+        let m = Measurement {
+            sensor: kind.sensor(),
+            ..report(ADDR + i as u32, SEC)
+        };
+        fusion_adsb(&mut f, &m);
+    }
+    fusion_advance(&mut f, 3 * SEC, &mut out);
+    let recorded: Vec<u16> = fusion_check_events(&f)
+        .iter()
+        .filter_map(|e| match e {
+            CheckEvent::Adsb(m) => Some(m.sensor),
+            CheckEvent::Plot { .. } => None,
+        })
+        .collect();
+    assert_eq!(recorded, [ReportKind::Direct.sensor()]);
+}

@@ -16,6 +16,9 @@
 //! * [`realism`]: opt-in real-radar behaviour (fades in runs, range and blind-spot detection,
 //!   clustered clutter, ghosts, garbled replies, registration drift, timing jitter), a field of
 //!   the profile and off in the sourced ones.
+//! * [`wam`]: a wide area multilateration system over the same truth: position reports at a fixed
+//!   update period with Gaussian position errors, written as CAT020 target reports with CAT019
+//!   periodic status messages (an output kind of its own, written only when asked for).
 //! * [`prng`]: xoshiro256** seeded by SplitMix64, with the published test vectors.
 //! * [`geom`]: WGS-84 radar frame and line of sight.
 //! * [`grid`]: a generated hex grid of en-route (and optionally terminal) radars over the
@@ -30,5 +33,6 @@ pub mod prng;
 pub mod profile;
 pub mod radar;
 pub mod realism;
+pub mod wam;
 
 pub use error::SimError;

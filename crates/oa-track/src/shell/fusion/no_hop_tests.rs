@@ -534,6 +534,7 @@ fn only_a_key_below_the_radar_base_with_an_ads_b_report_is_an_address_track() {
         KeyInfo {
             last_adsb_ns: t0,
             adsb_n: 1,
+            direct_n: 0,
             high_integrity: false,
             code_mismatch: 0,
         },
@@ -556,6 +557,7 @@ fn only_a_key_below_the_radar_base_with_an_ads_b_report_is_an_address_track() {
         KeyInfo {
             last_adsb_ns: 0,
             adsb_n: 0,
+            direct_n: 0,
             high_integrity: false,
             code_mismatch: 0,
         },
@@ -706,6 +708,7 @@ fn the_silent_mark_is_set_at_exactly_fifteen_seconds_and_not_a_nanosecond_before
         KeyInfo {
             last_adsb_ns: 0,
             adsb_n: 0,
+            direct_n: 0,
             high_integrity: false,
             code_mismatch: 0,
         },

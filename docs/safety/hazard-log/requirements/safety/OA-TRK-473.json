@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-473",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "Multilateration reports share the session's events with every other source. The kind has its own sensor and its own share, so a flood of one cannot take the places of the others, and the reports of the kind reach the tracker as a sensor of their own and not as another's."
+}

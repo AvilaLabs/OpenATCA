@@ -51,6 +51,8 @@ fn every_item_kind_is_walked_from_its_table_and_kept_raw() {
         let bytes = blk(cat, &[raw_record(&items)]);
         let (b, _) = decode_block(&bytes).unwrap();
         let raw = match &b {
+            Block::Cat019(r) => r[0].raw.clone(),
+            Block::Cat020(r) => r[0].raw.clone(),
             Block::Cat021(r) => r[0].raw.clone(),
             Block::Cat034(r) => r[0].raw.clone(),
             Block::Cat048(r) => r[0].raw.clone(),

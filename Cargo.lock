@@ -629,6 +629,7 @@ dependencies = [
  "oa-scope-replay",
  "oa-sealed",
  "oa-sector-plan",
+ "oa-sensorsim",
  "oa-sha256",
  "oa-sha256-ni",
  "oa-terminal-aids",

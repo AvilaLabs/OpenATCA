@@ -21,7 +21,7 @@ pub enum ErrorKind {
     EmptyBlock,
     /// The block holds more than [`crate::MAX_RECORDS_PER_BLOCK`] records.
     TooManyRecords,
-    /// The category is not 021, 048 or 062.
+    /// The category is not one the crate carries (019, 020, 021, 034, 048, 062).
     UnsupportedCategory,
     /// A record whose FSPEC sets no bit.
     EmptyFspec,

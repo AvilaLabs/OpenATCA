@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-118",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "The items of a CAT020 record that a measurement does not read (the velocity I020/202, the vehicle fleet, the pre-programmed message, the contributing receivers, the Reserved Expansion and Special Purpose Fields and the others of the UAP) are skipped by their length from the UAP, kept as raw bytes in FRN order and written back as they came; none is refused for being unread.",
+  "rationale": "Items a measurement does not read are kept as bytes and written back; nothing decides on them."
+}

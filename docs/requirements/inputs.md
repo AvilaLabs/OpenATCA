@@ -1723,3 +1723,9 @@ raw bytes. The decisions where the specification leaves room are listed in the `
   (`surveillance_adsb_kinds`), counting a report the tracker rejected as refused.
   - **Tests.** the feed script of `the_adsb_adapter_in_quality_mode_passes_the_contract` (`source_contract_adsb.rs`);
     `each_kind_of_adsb_source_has_its_own_counts_and_feed_state` (`surveillance.rs`).
+- **OA-ADSB-184** A session position event of the multilateration kind is read from a text row that ends `KIND<TAB>wam` and
+  is written back the same, and is carried in the input log in the kind bits of the accuracy byte, so a replay gives the
+  tracker the same sensor as the live run. The kinds of earlier recordings are the bytes they were (none moves), and a
+  kind past the sixth is refused, not read as another.
+  - **Tests.** `a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written` (`input.rs`);
+    `the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte` (`input_log_codec_tests.rs`).

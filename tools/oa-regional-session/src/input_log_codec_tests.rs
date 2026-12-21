@@ -525,7 +525,7 @@ fn accuracy(low: bool) -> PositionAccuracy {
     }
 }
 
-// REQ: OA-TRK-463, OA-ADSB-181
+// REQ: OA-TRK-463, OA-TRK-473, OA-ADSB-181, OA-ADSB-184
 #[test]
 fn the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte() {
     use oa_track::source_contract::ReportKind;
@@ -559,12 +559,12 @@ fn the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_b
         .u32(250)
         .u32(120)
         .u8(1)
-        .u8(5 << 1)
+        .u8(6 << 1)
         .done();
     refuses(
         &bad,
         decode_accuracy,
-        CodecError::UnknownTag("source kind", 5),
+        CodecError::UnknownTag("source kind", 6),
     );
 }
 

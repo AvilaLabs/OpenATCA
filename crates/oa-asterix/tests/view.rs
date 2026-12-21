@@ -39,6 +39,22 @@ fn oracle(buf: &[u8], base: usize) -> Outcome {
                 BlockSummary::Cat048 { len, records: n },
             )
         }
+        Block::Cat019(v) => (
+            Vec::new(),
+            BlockSummary::Other {
+                cat: 19,
+                len,
+                records: v.len(),
+            },
+        ),
+        Block::Cat020(v) => (
+            Vec::new(),
+            BlockSummary::Other {
+                cat: 20,
+                len,
+                records: v.len(),
+            },
+        ),
         Block::Cat021(v) => (
             Vec::new(),
             BlockSummary::Other {

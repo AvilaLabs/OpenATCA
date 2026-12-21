@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-120",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "A CAT019 record is refused when the message type is missing (the mandatory item with the source), an unused FRN (11, 12) is set, a time of day is short of its three octets, a repetition factor is zero, the remote sensor list runs past the record, a spare bit of I019/550 is set, a chain never ends, or an explicit length is one; the encoder refuses a time of day past 24 bits and a NOGO past two bits. Each is broken once.",
+  "rationale": "Refusals of the decoder only; the source that reads it carries the safety assessment under OA-TRK-471."
+}

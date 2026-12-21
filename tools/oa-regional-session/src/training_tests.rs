@@ -1120,10 +1120,20 @@ fn the_pilot_model_is_a_product_package_and_the_session_links_no_measurement_too
     let pilot = include_str!("../../../crates/oa-pilot-sim/Cargo.toml");
     assert!(pilot.contains("role = \"product\""), "{pilot}");
     assert!(!pilot.contains("role = \"demo\""));
-    let session = include_str!("../Cargo.toml");
-    assert!(session.contains("oa-pilot-sim = "));
+    // What a product program links: every dependency table but the one for tests.
+    let mut linked = false;
+    let session: Vec<&str> = include_str!("../Cargo.toml")
+        .lines()
+        .filter(|line| {
+            if line.starts_with('[') {
+                linked = line.contains("dependencies") && !line.contains("dev-dependencies");
+            }
+            linked && !line.starts_with('#')
+        })
+        .collect();
+    assert!(session.iter().any(|l| l.starts_with("oa-pilot-sim = ")));
     // The simulator is built here, not taken from the measurement tool.
-    assert!(!session.contains("oa-sensorsim"));
+    assert!(!session.iter().any(|l| l.contains("oa-sensorsim")));
 }
 
 // REQ: OA-TRN-010

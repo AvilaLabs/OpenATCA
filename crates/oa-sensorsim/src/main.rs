@@ -14,6 +14,14 @@
 //! `sites.tsv`. It takes `--seed`, `--profile`, `--split-dr-m`, `--split-daz-deg`, `--terminals`
 //! (also lay the terminal sites) and `--minutes N` (simulate only the first N minutes of the clip).
 //!
+//! `--wam` also simulates a wide area multilateration system at the same reference point over the
+//! same truth and writes `<name>.wam`, CAT020 target reports with CAT019 periodic status messages
+//! in time order (the radar outputs are unchanged). It needs `--wam-sigma-m V` (position error on
+//! each axis, one sigma) and `--wam-pd V` (probability a covered aircraft is reported in a cycle),
+//! and takes `--wam-period-s V` (update period, default 1), `--wam-status-s V` (status period,
+//! default 4) and `--wam-sic N` (default 2; the radar is SAC 0, SIC 1). The coverage is the
+//! radar's `--coverage-nm`.
+//!
 //! The biases, coverage and split geometry have no sourced value and so no default (docs/
 //! BENCHMARKS.md 3.1 "Gaps"); every run must state them. `--profile realistic_mssr` turns the
 //! opt-in realism effects on (crate README). Sites: `terminal` is the O'Hare
@@ -39,7 +47,8 @@ use oa_sensorsim::profile::{
     profile_by_name, EARTH_K_STANDARD, MSSR_EUROCONTROL_1997, SCAN_EN_ROUTE_S, SCAN_TERMINAL_S,
 };
 use oa_sensorsim::radar::{simulate_radar, RadarSite};
-use oa_truth::{build_truth, DEFAULT_CONFIG};
+use oa_sensorsim::wam::{simulate_wam, to_wam_stream, WamSite};
+use oa_truth::{build_truth, Truth, DEFAULT_CONFIG};
 
 fn usage() -> &'static str {
     "usage: oa-sensorsim <clip.oaf> <out-dir> --site terminal|enroute|custom --bias-range-m V \
@@ -198,6 +207,59 @@ fn run_grid(
     Ok(())
 }
 
+/// What the `--wam` system takes from the radar's site and profile.
+struct WamAt {
+    lat_deg: f64,
+    lon_deg: f64,
+    height_m: f64,
+    coverage_range_m: f64,
+    pd_mode_a: f64,
+    pd_alt: f64,
+}
+
+/// Simulates the `--wam` system over `truth` and writes it to `path`.
+fn write_wam(
+    args: &[String],
+    at: &WamAt,
+    truth: &Truth,
+    seed: u64,
+    (first, last): (i64, i64),
+    path: &Path,
+) -> Result<(), String> {
+    let wam = WamSite {
+        lat_deg: at.lat_deg,
+        lon_deg: at.lon_deg,
+        height_m: at.height_m,
+        coverage_range_m: at.coverage_range_m,
+        update_period_s: num(args, "--wam-period-s")?.unwrap_or(1.0),
+        status_period_s: num(args, "--wam-status-s")?.unwrap_or(4.0),
+        epoch_ns: first,
+        sigma_m: need(args, "--wam-sigma-m")?,
+        pd: need(args, "--wam-pd")?,
+        pd_mode_a: at.pd_mode_a,
+        pd_alt: at.pd_alt,
+        sac: 0,
+        sic: flag(args, "--wam-sic")
+            .map(|s| s.parse().map_err(|_| "--wam-sic: not 0 to 255".to_string()))
+            .transpose()?
+            .unwrap_or(2),
+    };
+    let (reports, ws) =
+        simulate_wam(truth, &wam, seed, first, last + 1).map_err(|e| e.to_string())?;
+    let stream = to_wam_stream(&reports, &wam, (first, last + 1)).map_err(|e| e.to_string())?;
+    fs::write(path, &stream).map_err(|e| e.to_string())?;
+    println!(
+        "wam: {} reports of {} cycles ({} out of range, {} missed, {} no truth), {} bytes CAT020 and CAT019",
+        ws.reports,
+        ws.cycles,
+        ws.out_of_range,
+        ws.missed,
+        ws.no_truth,
+        stream.len()
+    );
+    Ok(())
+}
+
 fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(clip), Some(out_dir)) = (args.first(), args.get(1)) else {
@@ -318,6 +380,24 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
         100.0 * st.detected as f64 / st.in_coverage.max(1) as f64,
         st.missed
     );
+    if args.iter().any(|a| a == "--wam") {
+        let at_reference = WamAt {
+            lat_deg: lat,
+            lon_deg: lon,
+            height_m: h_ft * FT_M,
+            coverage_range_m: site.coverage_range_m,
+            pd_mode_a: profile.pd_mode_a,
+            pd_alt: profile.pd_alt,
+        };
+        write_wam(
+            &args,
+            &at_reference,
+            &truth,
+            seed,
+            (first, last),
+            &base.join(format!("{name}.wam")),
+        )?;
+    }
     println!(
         "time: simulate {sim_s:.1} s, total {:.1} s",
         t_total.elapsed().as_secs_f64()

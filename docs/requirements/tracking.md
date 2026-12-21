@@ -324,7 +324,7 @@
     the scope reads `FEED <name> REJECTED - REPORT TO TECHNICIAN, COUNT <n>` for ten seconds after the cutoff (a worse
     state, slow or lost, keeps its own words). The refusal of the whole receipt remains behind it as the fail-closed
     backstop, for an accounting that lets too many through. Surveillance's share of the cutoff is divided among its
-    five sensors in the same way (`max_min_allowance`), so one sensor that floods the cutoff loses its own excess.
+    six sensors in the same way (`max_min_allowance`), so one sensor that floods the cutoff loses its own excess.
   - **Fusion addressed queue.** One source: position events carry no source identity (D1), so the queue cannot be
     divided by source; it is bounded as a whole and sheds in rotation (`pending_max`, OA-TRK-304).
   - **Quarantine.** Per source already: three queues of 128 (`oa-quarantine`, `MAX_PENDING_PER_SOURCE`).
@@ -332,9 +332,9 @@
     the console): 8,192 flights, 8,192 current route plans, 8 queued operator requests.
   - **Session total of events** (100,000 for a default offline input, up to 10,000,000 in the recorded profile; a
     continuous session has none). Each account is guaranteed a hundredth of the total (`SOURCE_SHARE_DIVISOR`)
-    whatever the others send, and surveillance's hundredth is divided among its five sensors, a fifth each, the way
-    the tracker's pools are (OA-TRK-466): flight, route, weather and adaptation 10 of 1,000 each, and each of direct
-    ADS-B, ADS-R, TIS-B, multilateration and other 2. An account over its guarantee is admitted only while the
+    whatever the others send, and surveillance's hundredth is divided among its six sensors, the remainder to the
+    first of them, the way the tracker's pools are (OA-TRK-466): flight, route, weather and adaptation 10 of 1,000 each,
+    direct ADS-B, ADS-R, TIS-B and multilateration 2 each, other and WAM multilateration 1 each. An account over its guarantee is admitted only while the
     unused guarantees of the others stay free, so one sensor that sends the whole of it loses only its own events
     (past 952 of 1,000, with the 48 held for the others), and every other sensor and source still gets its place.
     A refusal for a share is its own outcome (`SourceShareFull`): that one event is dropped, the cursor is
@@ -354,8 +354,8 @@
     message from one source: there is no second source in the same limit to take from. Tracker updates made directly
     (`tracker_update`) are bounded by OA-TRK-450.
   - **Tests.** `oa-regional-input` `session.rs` (`cutoff_allowance` at its edges and over 20,000 random demands; the source
-    shares of the session total: 952 of 1,000 for a sensor alone, 10 for each of the other four sources and 2 for each
-    of the other four sensors, one refusal counted for the sensor and for the source and three for the later ones, the
+    shares of the session total: 952 of 1,000 for a sensor alone, 10 for each of the other four sources and 2 or 1 for
+    each of the other five sensors, one refusal counted for the sensor and for the source and four for the later ones, the
     last meeting the whole total instead; `one_sensor_flooding_leaves_every_other_sensor_its_share`);
     `oa-regional-session` `main.rs` (a flood of 1,000 surveillance rows on a cap of 1,000 followed by an adaptation row:
     the run completes with 953 events, the 48 refused are reported for surveillance and the adaptation row is admitted);
@@ -1048,7 +1048,14 @@
   association's limit is not below the tracker's capacity, and a tracker configured for more than the
   limit is refused when the fusion layer is made.
 - **OA-TRK-087** A report the tracker did not take (a repeat, or one refused for its covariance) does not
-  count toward a track's eligibility as a registration reference.
+  count toward a track's eligibility as a registration reference. Neither does a report that is not direct ADS-B
+  (multilateration, ADS-R, TIS-B or other, whatever accuracy it states), nor a direct report that fails its own quality
+  fields (`M_LOW_QUALITY`): a track is eligible on three direct reports that pass them, counted since the last report of
+  any other kind, and only while the latest report applied to it is one.
+  - **Residual risk.** The reference is the track's position, in which a report of another kind keeps a small weight after
+    three direct ones.
+  - **Tests.** `a_report_that_is_not_direct_starts_the_count_of_direct_reports_again` and
+    `only_direct_adsb_that_passes_its_quality_fields_can_be_a_registration_reference` (`fusion.rs`).
 - **OA-TRK-088** A bucket already processed is not processed again: inputs for it that arrive after the
   advance past it are counted late and dropped, so batching the calls does not change what is
   associated. An advance closes every bucket before its time, whether or not the bucket held an
@@ -1238,7 +1245,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   or if there is none the oldest stale suspect, which is counted. The lower address goes first in a tie. A suspect
   that is not stale is never replaced: with nothing else to replace, the new aircraft is refused and counted.
 - **OA-TRK-452** A fusion with the record turned on (`fusion_enable_check_events`, off by default) copies what it
-  applies into one table reserved at that time: each ADS-B report that reaches the tracker, taken or not, and each
+  applies into one table reserved at that time: each direct ADS-B report that reaches the tracker, taken or not (a
+  multilateration, rebroadcast or other report is not an aircraft's own statement of where it is and is not recorded;
+  `a_report_that_is_not_direct_adsb_is_not_recorded`), and each
   radar plot assigned to an address-keyed track (`HOW_HARD` or `HOW_ASSOC`, with `HOW_UNAPPLIED` added when the
   tracker did not take it, which includes an addressed plot the fusion's own gate refused as too far from the track),
   in the order and at the time the fusion applies them. A plot of a radar-only track is not recorded. The caller
@@ -1798,3 +1807,76 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `a_single_primary_detection_is_counted_as_primary_only_and_every_other_type_is_not` (`source_contract_cat048.rs`);
     `primary_only_plots_are_counted_per_sensor_and_stay_inside_the_plot_count` (`radar_input_tests.rs`);
     `a_radar_only_report_is_a_primary_return_and_the_others_are_not` (`oa-ppb`).
+- **OA-TRK-470** The multilateration source (`oa_track::wam`) turns a CAT020 report into a `Measurement` of the sensor
+  `ReportKind::Wam` (4101) when it states a position (I020/041; a report with only a Cartesian position is refused),
+  a time of day inside the caller's window and an aircraft address (a report with none, as a Mode A-only target, is
+  refused and counted). The altitude is the flight level of I020/090 when it is valid and not garbled (25 ft steps), else
+  the geometric height of I020/105 (6.25 ft, flagged `M_ALT_GEOMETRIC`), else none; the Mode 3/A code is kept when its
+  validated and garbled bits are clear; no velocity is taken; the measurement carries `M_LOW_QUALITY`, as every report
+  that is not direct ADS-B does. A report of a field monitor or a test target (RAB, TST) is a reference, not an
+  aircraft, and is refused; so is a simulated target (I020/020 SIM) and a ghost (I020/170 GHO), each under its own
+  name. The I020/030 codes for a multipath reply (1), a phantom SSR plot (10) and a duplicated or illegal address
+  (16) are counted per system over every report of it (`WamFeeds::warnings`) and refuse nothing. The reports of a
+  system whose last stated NOGO is 2 are refused; those of a system lost by silence are admitted, and its feed state
+  says it is lost. Items the measurement does not read are counted, never refused. The simulator's own stream marks
+  every report simulated, so the source refuses it as it stands; the tests offer it without the mark.
+  - **Tests.** `the_wam_source_keeps_the_contract_on_exact_refused_bound_random_and_feed_inputs`,
+    `a_report_becomes_a_measurement_of_the_wam_sensor_with_the_fields_its_items_state`,
+    `the_items_a_measurement_does_not_read_are_skipped_by_their_length_and_counted` and
+    `the_simulated_wam_stream_over_the_real_traffic_balances_per_sensor_and_conforms`,
+    `simulated_and_ghost_targets_are_refused_and_warnings_are_counted_per_system` and
+    `negative_levels_and_heights_and_the_time_of_day_are_read_from_their_octets` (`source_contract_wam.rs`).
+- **OA-TRK-471** Every CAT020 and CAT019 record is admitted or refused with one reason from the source's list. A report
+  is refused for the first it fails of `unknown_source`, `reference_target`, `simulated_target`, `ghost_target`,
+  `system_nogo`, `missing_position`, `missing_time`, `missing_address` (no I020/220, or address 0), `out_of_range`,
+  `outside_window` and `after_receipt` (a time of applicability later than the receipt, which the radar input refuses
+  too); a status message for the first of `unknown_source`, `missing_time`, `out_of_range`, `outside_window`,
+  `after_receipt` (applied, it would make every true status until its time a stale one), `bad_status` (a message type outside 1 to 3, or the undefined NOGO value) and `stale_status` (a time older than the
+  newest message applied for its system, which then changes nothing). The count is kept per sensor and balances
+  (OA-TRK-461); a record of a system not in the table is counted under `NO_SENSOR`; the records of a refused block are
+  taken back from the counts and from the feed state as from the totals. A refused CAT019 or CAT020 block whose length
+  is sound loses only itself and the blocks after it are read; when its first record names a system of the table the
+  block is counted as one record of it, `malformed_block`, against its counts and its feed. Any other refused block
+  ends the pass. A block of another category is counted and not read.
+  - **Tests.** the conformance test of OA-TRK-470; `a_record_of_a_system_not_in_the_table_is_counted_under_no_sensor`,
+    `the_records_of_a_refused_block_are_taken_back_from_the_counts_and_the_feed`,
+    `a_bad_block_of_sound_length_loses_only_itself`,
+    `an_old_status_is_ignored_and_a_nogo_system_gives_no_reports` and
+    `a_source_that_forgets_a_refusal_or_the_silence_of_a_system_fails_the_contract` (`source_contract_wam.rs`).
+- **OA-TRK-472** A multilateration report never claims a better position than its system: each axis variance of the
+  measurement is the larger of the report's stated standard deviation (I020/500) and the system's own sigma
+  (1 m to 50 km, stated in the system table), squared. A time of day past a day, a flight level or geometric height
+  outside -2,000 ft to 100,000 ft, and a window edge are exact: the edge is admitted and one count past it refused. The
+  table holds at most 64 systems, refuses a duplicate source, a sigma out of its range and a status period of zero.
+  - **Tests.** `a_report_never_claims_better_than_its_system_and_a_height_stands_in_for_a_lost_level` and
+    `the_system_table_refuses_what_it_cannot_hold` (`source_contract_wam.rs`); the `bounds` of the conformance test.
+- **OA-TRK-473** Multilateration is its own kind of source, the sixth, with its own sensor id 4101, counts and share:
+  the share of the session total that surveillance is guaranteed (OA-TRK-466), a hundredth, is divided among six
+  sensors (it was five), the remainder one each to the first of them, so the source keeps the whole hundredth, the five
+  sensors there were keep at least one wherever they had one (totals from 500), and one sensor that floods still loses
+  only its own events. The kind is named `wam` in a
+  text row (`KIND`) and is in the bits of the accuracy byte of the input log (index 5).
+  - **Tests.** `the_adsb_kinds_have_their_own_sensors_clear_of_every_radar_site` (`source_contract.rs`),
+    `one_sensor_flooding_leaves_every_other_sensor_its_share` and
+    `a_source_over_its_share_cannot_take_what_the_others_have_not_used` and
+    `the_sensors_share_the_whole_hundredth_and_none_loses_its_place_at_a_small_cap` (`oa-regional-input` `session.rs`),
+    `a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written` (`input.rs`) and
+    `the_source_kind_is_the_bits_above_the_low_quality_bit_and_direct_is_the_old_byte` (`input_log_codec_tests.rs`).
+- **OA-TRK-474** Each multilateration system has a feed state from its CAT019 status messages (`WamFeeds`): unseen before
+  its first message or report; lost when no status message has come for more than three status periods, or its
+  NOGO says the system is not operational (2); degraded when NOGO says degraded (1), or overload, time source invalid
+  or a failed test target is set, or more than half of the last 10 s window of at least 10 reports was refused (field
+  monitor and test target reports, normal traffic, are not judged), or
+  reports have come and no status message has; up otherwise. The sensor is lost when every system is, degraded
+  when any is lost or degraded, and up otherwise. The loss time (three periods) and the window figures are ours: the
+  specification states none.
+  - **Tests.** the feed script of the conformance test of OA-TRK-470;
+    `a_system_with_reports_and_no_status_cannot_vouch_for_itself_and_two_systems_combine`,
+    `reference_targets_do_not_count_toward_the_refused_share` and
+    `an_old_status_is_ignored_and_a_nogo_system_gives_no_reports` (`source_contract_wam.rs`).
+- **OA-TRK-475** A session with no other source tracks its aircraft from multilateration alone: the simulator's CAT020
+  and CAT019 bytes for a system, the simulated mark cleared, are read by `WamInput`, which gives each admitted report as a position event of the
+  multilateration kind (the flight level as altitude when there is one, no velocity, the larger axis sigma as its
+  accuracy), and the session ends with one confirmed track for each aircraft, every report counted under sensor 4101.
+  `WamInput` is not wired: no recorded or live input of a run reads CAT020 or CAT019, and only tests call it.
+  - **Tests.** `a_session_with_only_wam_tracks_its_aircraft` (`wam_input_tests.rs` of `oa-regional-session`).

@@ -72,7 +72,9 @@ fn row_fields(row: &OaAsterixRecord) -> u64 {
 fn check_projection(reference: &Block, row: &OaAsterixRecord, case: &str, index: usize) {
     match reference {
         // The C surface does not carry CAT034: the decoder refuses it before a row exists.
-        Block::Cat034(_) => panic!("{case}: CAT034 is not projected"),
+        Block::Cat019(_) | Block::Cat020(_) | Block::Cat034(_) => {
+            panic!("{case}: CAT019, CAT020 and CAT034 are not projected")
+        }
         Block::Cat021(records) => {
             let source = records.get(index).expect("CAT021 record");
             assert_eq!(
@@ -204,6 +206,8 @@ fn unused_row() -> OaAsterixRecord {
 fn raw_frn_mask(reference: &Block, index: usize) -> u64 {
     let raw = match reference {
         Block::Cat021(records) => records.get(index).map(|record| record.raw.as_slice()),
+        Block::Cat019(records) => records.get(index).map(|record| record.raw.as_slice()),
+        Block::Cat020(records) => records.get(index).map(|record| record.raw.as_slice()),
         Block::Cat034(records) => records.get(index).map(|record| record.raw.as_slice()),
         Block::Cat048(records) => records.get(index).map(|record| record.raw.as_slice()),
         Block::Cat062(records) => records.get(index).map(|record| record.raw.as_slice()),

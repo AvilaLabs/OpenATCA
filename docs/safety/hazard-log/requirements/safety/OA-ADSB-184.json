@@ -1,0 +1,6 @@
+{
+  "id": "OA-ADSB-184",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A report of the multilateration kind that lost its kind in a text row or the input log would be replayed as another sensor, so a replay would give the tracker different pools than the live run. The kind is carried in both, and a kind past the table is refused."
+}

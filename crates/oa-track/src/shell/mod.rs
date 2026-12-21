@@ -7,3 +7,4 @@ pub mod cat048;
 pub mod footprint;
 pub mod fusion;
 pub(crate) mod tracker;
+pub mod wam;

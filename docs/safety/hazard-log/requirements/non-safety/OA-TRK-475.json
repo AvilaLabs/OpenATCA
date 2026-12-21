@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-475",
+  "function": "plot_to_track_association_and_identity",
+  "register_clause": "A session with no other source tracks its aircraft from multilateration alone: the simulator's CAT020 and CAT019 bytes for a system, the simulated mark cleared, are read by `WamInput`, which gives each admitted report as a position event of the multilateration kind (the flight level as altitude when there is one, no velocity, the larger axis sigma as its accuracy), and the session ends with one confirmed track for each aircraft, every report counted under sensor 4101. `WamInput` is not wired: no recorded or live input of a run reads CAT020 or CAT019, and only tests call it.",
+  "rationale": "The test that a session with only multilateration tracks its aircraft; the rules it exercises carry their own assessment under OA-TRK-470 to OA-TRK-474."
+}

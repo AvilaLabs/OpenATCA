@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-470",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A multilateration report could be read into the wrong aircraft, position or altitude, or one that is a field monitor or a test target could be tracked as traffic. Each field is read once under a stated rule, a report that lacks its position, time or address is refused and counted, and a reference target is never given to the tracker."
+}

@@ -34,6 +34,7 @@ them, `contract_counts`, so that every source is held to the same five statement
 | CAT048 decoder (`oa_track::cat048`, one record to one plot) | Time of day under 11,059,200 counts of 1/128 s; range 500 m (70 counts) to 600 km; azimuth 0 to one turn; flight level -2,000 to 100,000 ft (-80 to 4,000 counts of 25 ft); address 24 bits | `unknown_source`, `missing_position`, `missing_time`, `out_of_range`, `outside_window`, `output_full` | None of its own: a block carries no clock. The session radar input row holds the radar's feed state | `toa_ns` is the record's time of day on the day nearest the caller's clock; the caller's window is inclusive (`SessionWindow`) | The site's sensor number in the caller's site table; a record naming a SAC/SIC not in the table is counted under `NO_SENSOR` |
 | Session radar input (`radar_input`, one CAT048 or CAT034 block per row) | The rows of the CAT048 decoder, and one record per block from the row's own SAC/SIC | `unknown_source`, `missing_position`, `missing_time`, `out_of_range`, `outside_window`, `source_mismatch`, `not_one_record`, `malformed_blocks`, `other_category`. Admitted: plots and CAT034 service messages | Lost when no north marker (CAT034 type 1) has come for more than 3 scan periods; degraded while up when the last 10-scan window refused more than 50 % of at least 10 plot rows; unseen before the first row. Ours, `RADAR_LOSS_SCANS`, `DEGRADED_*` | `toa_ns` is the record's time of day on the day nearest the row's receipt; window 10 s either side of the receipt (`RADAR_TIME_WINDOW_NS`). Receipts may not go back, and a sealed timestamp stops the session | The site's index in the sites table (0 to 4095); a row naming no site is counted under `NO_SENSOR` |
 | Playback reader (`oa-ppb`, STARS plot lines) | Range 0.3 to 324 NM; azimuth count 0 to 4095 (ACP, 4096 to the circle); for the ADS-B sensor an address and a position | `unknown_source`, `outside_window`, `sealed_window`, `missing_range`, `bad_range`, `missing_azimuth`, `bad_azimuth`, `missing_address`, `missing_position` | None: a playback file is read whole with no clock | `toa_ns` is the line's own time; the window is the run's `from` (inclusive) and `to` (exclusive), then the sealed window | A radar sensor is its index in the file's header plus one; the file's ADS-B channel is 1000 (`ADSB_SENSOR`); a sensor the header does not name is counted under `NO_SENSOR` |
+| Multilateration source (`oa_track::wam`, CAT020 reports and CAT019 status messages) | Time of day under 11,059,200 counts; latitude within 90 degrees and longitude within 180 degrees (I020/041 only; Cartesian-only is not a position); flight level or geometric height from -2,000 to 100,000 ft; address 24 bits; system sigma 1 m to 50 km; at most 64 systems | `unknown_source`, `reference_target` (RAB or TST), `missing_position`, `missing_time`, `missing_address`, `out_of_range`, `outside_window`, `bad_status` (NOGO undefined). Admitted: reports (a `Measurement`) and status messages | Per system, from its status messages: lost when none has come for more than 3 status periods or NOGO says not operational; degraded on NOGO degraded, overload, time source invalid, a failed test target, more than 50 % of a 10 s window of at least 10 reports refused, or reports with no status yet; up otherwise. The sensor is lost when every system is, degraded when any is. Ours: no standard sets them (`WAM_REPORT_RULE`, the three periods) | `toa_ns` is the record's time of day on the day nearest the caller's clock; the caller's window is inclusive (`SessionWindow`) | One sensor for every system, 4101 (`ReportKind::Wam`); a record naming a SAC/SIC not in the system table is counted under `NO_SENSOR` |
 | Session ADS-B events (`surveillance`, one position event) | The event is decoded by the input layer | `tracker_rejected` | As the ADS-B adapter row, noted at the event's receipt | `toa_ns` is the event's source time | By kind carried in the event, the ids of the ADS-B adapter row |
 
 STDDS (the SWIM terminal data feed) is not in the contract: its parser builds no `Measurement`. It
@@ -58,6 +59,7 @@ replay) a report of any kind but direct ADS-B is refused, under the first qualit
 | 4098 | TIS-B |
 | 4099 | Multilateration |
 | 4100 | Other (ADS-C, Mode S, Mode A/C, an unknown or out-of-table source type) |
+| 4101 | Multilateration, WAM (CAT020 reports from one or more systems) |
 | 65535 (`NO_SENSOR`) | Counts only: an input that names no sensor in the table. Never given to the tracker |
 
 Before this contract every ADS-B report was given sensor 1, which a radar site 1 also had, so a
@@ -69,7 +71,7 @@ with no source column are direct; `adsr_icao`, `adsr_other` ADS-R; `tisb_icao`, 
 ## Shares of the session total per sensor
 
 The share of the session total that the surveillance source is guaranteed (a hundredth) is divided
-among the five sensors of ADS-B kinds, a fifth each, the way the tracker pools are divided; the other
+among the six sensors of the report kinds, a sixth each (it was a fifth each of five before the multilateration kind), the way the tracker pools are divided; the other
 four sources (flight, route, weather, adaptation) keep a hundredth each. One sensor that floods loses
 its own events only, and the others keep their places (OA-TRK-466). Position events carry their
 kind; the events with no position (ground status, feed state, emergency status) are counted
@@ -107,13 +109,38 @@ carry a variant of the source broken in one way that must fail.
 | CAT048 decoder | `crates/oa-track/tests/source_contract_cat048.rs` |
 | Session radar input | `tools/oa-regional-session/src/radar_input_tests.rs` |
 | Playback reader | `tools/oa-ppb/tests/source_contract.rs` |
+| Multilateration source | `crates/oa-track/tests/source_contract_wam.rs` |
+| Multilateration input of the session | `tools/oa-regional-session/src/wam_input_tests.rs` |
 | The driver itself | `crates/oa-track-core/src/source_contract.rs` |
+
+## Multilateration
+
+CAT020 target reports and CAT019 system status messages (`oa_asterix::cat020`, `oa_asterix::cat019`,
+written from the public Ed 1.8 and Ed 1.3 definitions; the I020/030 code values were checked against the Ed 1.11
+page) are read by `oa_track::wam`. A report that
+states a position, a time and an aircraft address becomes a `Measurement` of sensor 4101 with the
+low-quality flag and no velocity; the flight level, or failing it the geometric height, is its
+altitude; its position variance is never under the system's own sigma (stated in the table of
+systems). A report of a field monitor or test target is a reference, not traffic, and is refused,
+as are a simulated target, a ghost, a report of a system that says NOGO, address 0 and a time after
+the receipt. A status message older than the newest applied is ignored; a refused block of sound
+length loses only itself; warning codes are counted per system (OA-TRK-470, OA-TRK-471).
+
+**Not wired.** No recorded or live input of a run reads CAT020 or CAT019; only tests call the
+session's `WamInput`, which gives each admitted report as a position event of the
+kind `wam` (`KIND wam` in a text row, index 5 in the input log). The session's own feed state of the
+kind is the one of the other kinds (60 s of silence), counted at the tracker; the system's state
+from its status messages is the source's (`WamFeeds`).
 
 ## Not in the contract yet
 
-- CAT019 (multilateration system status) and CAT020 (multilateration target reports): no codec. A
-  multilateration report reaches the tracker today only through the readsb archive (`mlat`).
-- The FAA ADS-B service feed: no reader.
+- The playback reader's ADS-B channel stays one sensor (1000): `docs/PPB_FORMAT.md` gives it no kind (the
+  file's ADS-B source, `ADS` or `ADB`, has report type `Non-radar` and no field says direct, ADS-R, TIS-B or
+  multilateration), so no kind is read from it.
+- The FAA ADS-B service feed: no reader. No public specification of the feed was found; the FAA's
+  certified ADS-B data given to investigators is CSV and KML files, a format with no stated bounds
+  or fields known here, and the service's interface requirements document is not public. A reader
+  waits for a specification.
 - ADS-B inputs whose source time is later than the frame that carried them (`adsb_source_ahead_refused`)
   are counted at the recordings layer, which has no sensor; they are not in the per-sensor counts.
 - Rows an archive scan rejects (`shape`, `time`, `position`, `flags`, `oa_adsb::REJECT_NAMES`) are

@@ -96,7 +96,7 @@ fn a_marker_comes_before_the_plots_of_its_revolution_and_only_the_window_has_mar
         .map(|b| match b {
             Block::Cat034(r) => format!("marker@{}", r[0].time_of_day.unwrap()),
             Block::Cat048(r) => format!("plots:{}", r.len()),
-            Block::Cat021(_) | Block::Cat062(_) => panic!(),
+            Block::Cat019(_) | Block::Cat020(_) | Block::Cat021(_) | Block::Cat062(_) => panic!(),
         })
         .collect();
     let at = |k: i64| {

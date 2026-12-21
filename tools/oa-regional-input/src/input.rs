@@ -2101,7 +2101,7 @@ mod tests {
     // Derivation: the group is `KIND` and one of the four non-direct kinds, after any SQUAWK; a
     // direct report never writes it (so every row written before kinds existed is the row it was),
     // and `adsb` (the direct kind, which is never written) and any other word are refused.
-    // REQ: OA-TRK-463, OA-ADSB-181
+    // REQ: OA-TRK-463, OA-TRK-473, OA-ADSB-181, OA-ADSB-184
     #[test]
     fn a_kind_group_names_a_source_other_than_direct_and_direct_is_never_written() {
         use oa_track::source_contract::ReportKind;
@@ -2119,6 +2119,7 @@ mod tests {
             ("tisb", ReportKind::Tisb),
             ("mlat", ReportKind::Mlat),
             ("other", ReportKind::Other),
+            ("wam", ReportKind::Wam),
         ] {
             let line = format!("{SQUAWK_POS}{acc}\tKIND\t{text}");
             assert_eq!(kind_of(&line), Some(kind), "{text}");

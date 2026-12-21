@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-472",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A report that claims a better position than its system can give would pull a track toward a point that is more certain than it is. The variance never goes under the system's own, a bound is exact at its edge, and the table of systems has a size and a range for each value."
+}

@@ -2021,9 +2021,10 @@ mod tests {
     }
 
     // Derivation: a cursor of 1,000 events guarantees flight, route, weather and adaptation a
-    // hundredth each, 10, and each of surveillance's five sensors a fifth of a hundredth, 2; a
-    // flood of 1,000 rows of one sensor (direct ADS-B) is admitted while the other accounts' unused
-    // 48 stay free (four sources of 10, four sensors of 2), so 952 are admitted and 48 are refused
+    // hundredth each, 10, and surveillance a hundredth in all over its six sensors, 2 for each of
+    // the first four and 1 for the last two; a flood of 1,000 rows of one sensor (direct ADS-B) is
+    // admitted while the other accounts' unused 48 stay free (four sources of 10, three sensors of
+    // 2 and two of 1), so 952 are admitted and 48 are refused
     // as that source's own. The adaptation row after them is under its share, so it is admitted and
     // the run completes: 953 events in all, the 48 counted by source in the report. The refusal of
     // the whole total would have ended the run at row 953.

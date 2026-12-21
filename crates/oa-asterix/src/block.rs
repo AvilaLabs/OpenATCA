@@ -2,6 +2,8 @@
 //! Core (pure). The first stage ([`crate::wire::parse_block`]) validates the framing and every
 //! item; the second types the items the tracker needs and keeps the rest as raw bytes.
 
+use crate::cat019::{self, Cat019};
+use crate::cat020::{self, Cat020};
 use crate::cat021::{self, Cat021};
 use crate::cat034::{self, Cat034};
 use crate::cat048::{self, Cat048};
@@ -18,6 +20,8 @@ use crate::wire::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub enum Block {
+    Cat019(Vec<Cat019>),
+    Cat020(Vec<Cat020>),
     Cat021(Vec<Cat021>),
     Cat034(Vec<Cat034>),
     Cat048(Vec<Cat048>),
@@ -54,11 +58,15 @@ fn type_block(
             kind: ErrorKind::UnsupportedCategory,
         });
     };
+    let mut r19 = Vec::new();
+    let mut r20 = Vec::new();
     let mut r21 = Vec::new();
     let mut r34 = Vec::new();
     let mut r48 = Vec::new();
     let mut r62 = Vec::new();
     for (ri, rec) in raw.records.iter().enumerate() {
+        let mut c19 = Cat019::default();
+        let mut c20 = Cat020::default();
         let mut c21 = Cat021::default();
         let mut c34 = Cat034::default();
         let mut c48 = Cat048::default();
@@ -80,6 +88,8 @@ fn type_block(
                 )
             };
             let typed = match cat {
+                19 => cat019::decode_item(&mut c19, s.frn, bytes),
+                20 => cat020::decode_item(&mut c20, s.frn, bytes),
                 21 => cat021::decode_item(&mut c21, s.frn, bytes),
                 34 => cat034::decode_item(&mut c34, s.frn, bytes),
                 48 => cat048::decode_item(&mut c48, s.frn, bytes),
@@ -99,6 +109,14 @@ fn type_block(
             }
         }
         match cat {
+            19 => {
+                c19.raw = raws;
+                r19.push(c19);
+            }
+            20 => {
+                c20.raw = raws;
+                r20.push(c20);
+            }
             21 => {
                 cat021::check_edition(&c21, ed)
                     .map_err(|(frn, k)| at(cat, ri, frn, uap, base, k))?;
@@ -120,6 +138,8 @@ fn type_block(
         }
     }
     Ok(match cat {
+        19 => Block::Cat019(r19),
+        20 => Block::Cat020(r20),
         21 => Block::Cat021(r21),
         34 => Block::Cat034(r34),
         48 => Block::Cat048(r48),
@@ -262,6 +282,8 @@ pub fn encode_block(block: &Block) -> Result<Vec<u8>, AsterixError> {
 /// (see [`cat021::check_edition`]) is refused.
 pub fn encode_block_with(block: &Block, ed: Cat021Edition) -> Result<Vec<u8>, AsterixError> {
     let (cat, n) = match block {
+        Block::Cat019(r) => (19, r.len()),
+        Block::Cat020(r) => (20, r.len()),
         Block::Cat021(r) => (21, r.len()),
         Block::Cat034(r) => (34, r.len()),
         Block::Cat048(r) => (48, r.len()),
@@ -294,6 +316,14 @@ pub fn encode_block_with(block: &Block, ed: Cat021Edition) -> Result<Vec<u8>, As
     let mut body = Vec::new();
     for i in 0..n {
         let (typed, raws): (Result<Items, ItemError>, &[RawItem]) = match block {
+            Block::Cat019(r) => match r.get(i) {
+                Some(x) => (cat019::encode_items(x), &x.raw),
+                None => continue,
+            },
+            Block::Cat020(r) => match r.get(i) {
+                Some(x) => (cat020::encode_items(x), &x.raw),
+                None => continue,
+            },
             Block::Cat021(r) => match r.get(i) {
                 Some(x) => {
                     cat021::check_edition(x, ed)

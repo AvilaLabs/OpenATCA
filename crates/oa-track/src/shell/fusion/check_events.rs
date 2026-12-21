@@ -1,7 +1,7 @@
 //! The record of what the fusion applied, for a check that compares the two sources (OA-TRK-452).
 //!
 //! Off unless [`fusion_enable_check_events`] is called, and then it only copies: it reads and
-//! changes no decision, no counter and no output row of the fusion. Each ADS-B report the tracker
+//! changes no decision, no counter and no output row of the fusion. Each direct ADS-B report the tracker
 //! took, and each radar plot the fusion assigned to an address-keyed track (or refused as too far
 //! from the track its Mode S address names), is appended in the order
 //! and at the time the fusion applied it, to a table reserved once. A caller drains it with
@@ -14,7 +14,7 @@ use super::*;
 /// start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CheckEvent {
-    /// An ADS-B report that reached the tracker, taken or not, at its own time.
+    /// A direct ADS-B report that reached the tracker, taken or not, at its own time.
     Adsb(Measurement),
     /// A radar plot assigned to the address-keyed track `key`, with how it was assigned
     /// ([`HOW_HARD`] or [`HOW_ASSOC`], with [`HOW_UNAPPLIED`] added when the tracker did not take
@@ -95,8 +95,12 @@ fn push(f: &mut Fusion, event: CheckEvent) {
     }
 }
 
-/// An ADS-B report that reached the tracker.
+/// A direct ADS-B report that reached the tracker. A rebroadcast or a multilateration report is
+/// not an aircraft's own statement of where it is, so it is not checked against the radars.
 pub(super) fn note_adsb_applied(f: &mut Fusion, m: &Measurement) {
+    if !is_direct(m) {
+        return;
+    }
     push(f, CheckEvent::Adsb(*m));
 }
 

@@ -440,12 +440,14 @@ pub fn session_sensor_refused(cursor: &SessionCursor) -> [u64; REPORT_KINDS] {
 
 /// What account `ix` is guaranteed of a cursor's total `max`: a hundredth for flight, route, weather
 /// and adaptation, and for the surveillance source a hundredth in all, divided equally among its
-/// [`REPORT_KINDS`] sensors (so the guarantee of the source is what it was, and each sensor has its
-/// own part of it).
+/// [`REPORT_KINDS`] sensors, the remainder one each to the first of them (so the guarantee of the
+/// source is what it was, and each sensor has its own part of it).
 fn account_share(ix: usize, max: u64) -> u64 {
     let share = max / SOURCE_SHARE_DIVISOR;
     if ix < REPORT_KINDS {
-        share / REPORT_KINDS as u64
+        // The hundredth whole: the remainder of the division goes to the first sensors.
+        let sensors = REPORT_KINDS as u64;
+        share / sensors + u64::from((ix as u64) < share % sensors)
     } else {
         share
     }
@@ -487,7 +489,7 @@ pub fn sensor_kind_of(event: &NormalizedEvent) -> ReportKind {
     }
 }
 
-/// Places in the table of accounts a cursor's total is shared by: the five sensors of the
+/// Places in the table of accounts a cursor's total is shared by: the six sensors of the
 /// surveillance source first (by [`ReportKind::index`]), then flight, route, weather, adaptation.
 const ACCOUNTS: usize = REPORT_KINDS + 4;
 
@@ -1202,14 +1204,15 @@ mod profile_limit_tests {
     }
 
     // Derivation: a cursor of 1,000 events guarantees each of flight, route, weather and
-    // adaptation 10 (a hundredth), and surveillance a hundredth in all, 2 for each of its five
-    // sensors. One sensor of surveillance alone is admitted while the other accounts' unused 48
-    // (four sensors of 2 and four sources of 10) stay free, so 952, then refused and counted as its
-    // own (`SourceShareFull`, the cursor unchanged); every other account then takes its guarantee
+    // adaptation 10 (a hundredth), and surveillance a hundredth in all over its six sensors: 2 for
+    // each of the first four and 1 for the last two (ten over six is one, with four over). One
+    // sensor of surveillance alone is admitted while the other accounts' unused 48 (three sensors of
+    // 2, two of 1 and four sources of 10) stay free, so 952, then refused and counted as its own
+    // (`SourceShareFull`, the cursor unchanged); every other account then takes its guarantee
     // whatever the flood sent and no more, and the cursor ends full at exactly 1,000: 952 and the
-    // other four sensors' 8 are surveillance's 960. The event in the 1,001st place is the whole
+    // other five sensors' 8 are surveillance's 960. The event in the 1,001st place is the whole
     // total's refusal (`SessionFull`), not an account's.
-    // REQ: OA-TRK-451, OA-TRK-466
+    // REQ: OA-TRK-451, OA-TRK-466, OA-TRK-473
     #[test]
     #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     fn a_source_over_its_share_cannot_take_what_the_others_have_not_used() {
@@ -1279,11 +1282,13 @@ mod profile_limit_tests {
             ReportKind::Tisb,
             ReportKind::Mlat,
             ReportKind::Other,
+            ReportKind::Wam,
         ]
         .into_iter()
         .enumerate()
         {
-            for k in 1..=2u64 {
+            let guaranteed = if n < 3 { 2 } else { 1 };
+            for k in 1..=guaranteed {
                 assert_eq!(
                     push(
                         &mut cursor,
@@ -1295,9 +1300,9 @@ mod profile_limit_tests {
                     "{kind:?} {k}"
                 );
             }
-            // The third meets the unused guarantees of the sensors still to come, and the last
+            // One past its guarantee meets the unused guarantees of the sensors still to come, and the last
             // meets the whole total, which is full.
-            let expected = if n == 3 {
+            let expected = if n == 4 {
                 SessionError::SessionFull
             } else {
                 SessionError::SourceShareFull
@@ -1307,7 +1312,7 @@ mod profile_limit_tests {
                     &mut cursor,
                     SourceKind::Surveillance,
                     kind,
-                    2_000 + 10 * n as u64 + 3
+                    2_000 + 10 * n as u64 + guaranteed + 1
                 ),
                 Err(expected),
                 "{kind:?}"
@@ -1316,24 +1321,24 @@ mod profile_limit_tests {
         assert_eq!(session_total_events(&cursor), 1_000);
         let counts = session_source_events(&cursor);
         assert_eq!(counts, [960, 10, 10, 10, 10]);
-        assert_eq!(session_sensor_events(&cursor), [952, 2, 2, 2, 2]);
-        assert_eq!(session_sensor_refused(&cursor), [1, 1, 1, 1, 0]);
+        assert_eq!(session_sensor_events(&cursor), [952, 2, 2, 2, 1, 1]);
+        assert_eq!(session_sensor_refused(&cursor), [1, 1, 1, 1, 1, 0]);
         let refused = session_source_refused(&cursor);
         assert_eq!(
             refused.iter().sum::<u64>(),
-            1 + 4 + 3,
-            "the flood's one, the eleventh of the four others, and the third of three sensors; \
+            1 + 4 + 4,
+            "the flood's one, the eleventh of the four others, and one each of four sensors; \
              the last event met the whole total"
         );
     }
 
-    // Derivation: a cursor of 10,000 events guarantees each surveillance sensor 20 (a hundredth of
-    // the total is 100, divided among five) and each other source 100. A flood of TIS-B reports
-    // alone is admitted while the unused guarantees of the four other sensors (80) and four other
-    // sources (400) stay free, so 9,520; the rest are refused and counted for TIS-B. Direct ADS-B,
-    // ADS-R and multilateration then each get every one of their 20, and flight its 100: one sensor
-    // flooding does not take what the others are guaranteed.
-    // REQ: OA-TRK-451, OA-TRK-466
+    // Derivation: a cursor of 10,000 events guarantees surveillance 100 over its six sensors, 17
+    // for each of the first four and 16 for the last two, and each other source 100. A flood of
+    // TIS-B reports alone is admitted while the unused guarantees of the five other sensors (83)
+    // and four other sources (400) stay free, so 9,517; the rest are refused and counted for
+    // TIS-B. Direct ADS-B, ADS-R and multilateration then each get every one of their 17, and
+    // flight its 100: one sensor flooding does not take what the others are guaranteed.
+    // REQ: OA-TRK-451, OA-TRK-466, OA-TRK-473
     #[test]
     #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     fn one_sensor_flooding_leaves_every_other_sensor_its_share() {
@@ -1359,9 +1364,9 @@ mod profile_limit_tests {
                 Err(other) => panic!("{other:?}"),
             }
         }
-        assert_eq!((tisb_in, tisb_out), (9_520, 10_480));
+        assert_eq!((tisb_in, tisb_out), (9_517, 10_483));
         for kind in [ReportKind::Direct, ReportKind::Adsr, ReportKind::Mlat] {
-            for k in 0..20 {
+            for k in 0..17 {
                 assert_eq!(
                     push(&mut cursor, SourceKind::Surveillance, kind),
                     Ok(()),
@@ -1377,8 +1382,23 @@ mod profile_limit_tests {
             );
         }
         // Direct ADS-B, ADS-R and multilateration lost nothing; TIS-B lost its excess.
-        assert_eq!(session_sensor_events(&cursor), [20, 20, 9_520, 20, 0]);
-        assert_eq!(session_sensor_refused(&cursor), [0, 0, 10_480, 0, 0]);
+        assert_eq!(session_sensor_events(&cursor), [17, 17, 9_517, 17, 0, 0]);
+        assert_eq!(session_sensor_refused(&cursor), [0, 0, 10_483, 0, 0, 0]);
+    }
+
+    // The six sensors' guarantees are surveillance's whole hundredth at every cap, and each of the
+    // first five has at least one wherever a fifth of the hundredth was at least one (caps from 500).
+    // REQ: OA-TRK-451, OA-TRK-466, OA-TRK-473
+    #[test]
+    fn the_sensors_share_the_whole_hundredth_and_none_loses_its_place_at_a_small_cap() {
+        use super::{account_share, REPORT_KINDS};
+        for cap in 0..=2_000u64 {
+            let shares: Vec<u64> = (0..REPORT_KINDS).map(|ix| account_share(ix, cap)).collect();
+            assert_eq!(shares.iter().sum::<u64>(), cap / 100, "{cap}");
+            if cap >= 500 {
+                assert!(shares.iter().take(5).all(|&s| s >= 1), "{cap} {shares:?}");
+            }
+        }
     }
 
     // Derivation: a cursor that runs until stopped has no total, so no share is held back, and a

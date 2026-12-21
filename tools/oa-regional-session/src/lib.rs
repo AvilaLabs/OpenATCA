@@ -176,6 +176,9 @@ pub mod wait_split;
 pub mod wake_session;
 #[cfg(test)]
 mod wake_session_tests;
+pub mod wam_input;
+#[cfg(test)]
+mod wam_input_tests;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,

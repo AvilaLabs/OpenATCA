@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-117",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "A CAT020 record is refused, with its item, byte and reason, when the data source is missing, a spare bit is set, a value is short of its octets, an extension chain never ends (32 octets), a repetition factor is zero, a compound item is empty or names a subitem the category does not define, a character has no letter in the six-bit code, an explicit length is one or runs past the record, or the FSPEC is empty or ends in a zero octet. A bound is admitted at its edge and refused one past it: latitude 90 degrees, longitude 180 degrees, the 24-bit address, the 12-bit track number and the 24-bit Cartesian coordinates at their extremes. An identification of six zero octets is kept raw, as in OA-AST-026.",
+  "rationale": "Refusals of the decoder only; the source that reads it carries the safety assessment under OA-TRK-471."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-AST-116",
+  "function": "synthetic_truth_and_offline_scoring",
+  "register_clause": "CAT020 (multilateration target reports, Part 14, read from the Ed 1.8 definition) decodes and encodes the data source (I020/010), the target report descriptor (I020/020, with its extension octets), the time of day (I020/140), the position in WGS-84 (I020/041, 180/2^25 degrees, bound to 90 and 180 degrees), the Cartesian position (I020/042), the track number (I020/161), the track status (I020/170), the Mode 3/A code (I020/070), the flight level (I020/090), the aircraft address (I020/220), the aircraft identification (I020/245), the geometric height (I020/105, 6.25 ft) and the DOP, the position standard deviation and the geometric height standard deviation of I020/500. A value that does not fit its element is refused on encode.",
+  "rationale": "Decoding only: what the tracker does with a multilateration report is stated under OA-TRK-470 to OA-TRK-474, which carry the safety assessment."
+}

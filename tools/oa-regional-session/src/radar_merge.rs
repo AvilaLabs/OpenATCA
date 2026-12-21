@@ -178,6 +178,16 @@ fn place_records(
                     report.other_category_records += r.len() as u64;
                     continue;
                 }
+                Block::Cat019(r) => {
+                    report.records += r.len() as u64;
+                    report.other_category_records += r.len() as u64;
+                    continue;
+                }
+                Block::Cat020(r) => {
+                    report.records += r.len() as u64;
+                    report.other_category_records += r.len() as u64;
+                    continue;
+                }
                 Block::Cat062(r) => {
                     report.records += r.len() as u64;
                     report.other_category_records += r.len() as u64;

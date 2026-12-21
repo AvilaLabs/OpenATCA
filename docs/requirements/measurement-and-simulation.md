@@ -300,6 +300,56 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-AST-115** The non-allocating CAT048 walk gives the type (TYP, three bits) of I048/020 as `Cat048View::typ`, the
   same value the decoder reads (0 no detection, 1 single PSR, 2 single SSR, 3 SSR and PSR, 4 Mode S all-call, 5 Mode S
   roll-call, 6 all-call and PSR, 7 roll-call and PSR), and none for a record with no I048/020. A single PSR (1) is the primary-only plot of OA-TRK-469.
+- **OA-AST-116** CAT020 (multilateration target reports, Part 14, read from the Ed 1.8 definition) decodes and encodes
+  the data source (I020/010), the target report descriptor (I020/020, with its extension octets), the time of day
+  (I020/140), the position in WGS-84 (I020/041, 180/2^25 degrees, bound to 90 and 180 degrees), the Cartesian position
+  (I020/042), the track number (I020/161), the track status (I020/170), the Mode 3/A code (I020/070), the flight level
+  (I020/090), the aircraft address (I020/220), the aircraft identification (I020/245), the geometric height (I020/105,
+  6.25 ft) and the DOP, the position standard deviation and the geometric height standard deviation of I020/500. A
+  value that does not fit its element is refused on encode.
+  - **Tests.** `a_hand_built_report_decodes_to_its_values_and_encodes_back`,
+    `the_cartesian_position_the_dop_and_the_height_deviation_decode_from_written_bytes`,
+    `the_encoder_refuses_a_value_that_does_not_fit_its_element` and
+    `a_record_with_every_typed_item_at_its_extremes_round_trips` (`cat020.rs`, bytes written out by hand).
+- **OA-AST-117** A CAT020 record is refused, with its item, byte and reason, when the data source is missing, a spare bit
+  is set, a value is short of its octets, an extension chain never ends (32 octets), a repetition factor is zero, a
+  compound item is empty or names a subitem the category does not define, a character has no letter in the six-bit
+  code, an explicit length is one or runs past the record, or the FSPEC is empty or ends in a zero octet. A bound is
+  admitted at its edge and refused one past it: latitude 90 degrees, longitude 180 degrees, the 24-bit address, the
+  12-bit track number and the 24-bit Cartesian coordinates at their extremes. An identification of six zero octets is
+  kept raw, as in OA-AST-026.
+  - **Tests.** `each_cat020_rule_is_broken_once`, `the_bounds_are_admitted_at_their_edge_and_refused_one_past` and
+    `a_sensor_with_a_zero_identification_keeps_it_raw_and_a_test_target_says_so` (`cat020.rs`).
+- **OA-AST-118** The items of a CAT020 record that a measurement does not read (the velocity I020/202, the vehicle
+  fleet, the pre-programmed message, the contributing receivers, the Reserved Expansion and Special Purpose Fields and
+  the others of the UAP) are skipped by their length from the UAP, kept as raw bytes in FRN order and written back as
+  they came; none is refused for being unread.
+  - **Tests.** `the_other_items_are_skipped_by_their_length_kept_raw_and_round_trip` (`cat020.rs`).
+- **OA-AST-119** CAT019 (multilateration system status messages, Part 18, Ed 1.3) decodes and encodes the data source
+  (I019/010), the message type (I019/000: 1 start of update cycle, 2 periodic status, 3 event-triggered status, others
+  kept as sent), the time of day (I019/140) and the system status (I019/550: NOGO, OVL, TSV, TTF); the other items
+  (I019/551, 552, 553, 600, 610, 620, the Reserved Expansion and Special Purpose Fields) are skipped by their length and
+  come back as the bytes put in. NOGO is carried as sent, including its undefined value.
+  - **Tests.** `a_hand_built_status_message_decodes_to_its_values_and_encodes_back`,
+    `a_status_with_every_flag_and_a_longer_remote_sensor_list_round_trips` and
+    `every_message_type_and_nogo_code_is_carried_as_sent` (`cat019.rs`).
+- **OA-AST-120** A CAT019 record is refused when the message type is missing (the mandatory item with the source), an
+  unused FRN (11, 12) is set, a time of day is short of its three octets, a repetition factor is zero, the remote sensor
+  list runs past the record, a spare bit of I019/550 is set, a chain never ends, or an explicit length is one; the
+  encoder refuses a time of day past 24 bits and a NOGO past two bits. Each is broken once.
+  - **Tests.** `each_cat019_rule_is_broken_once` (`cat019.rs`).
+- **OA-AST-121** The simulator writes a multilateration system (`oa_sensorsim::wam`, opt-in `--wam` of `oa-sensorsim`):
+  CAT020 reports at the system's update period for each aircraft in its coverage, with the stated position error and
+  detection rates, and CAT019 periodic status messages at the status period, in one stream in time order, the same
+  bytes for the same seed. The CAT048 outputs and their pinned digests are untouched. An aircraft with no ICAO address is
+  reported without one. A site value out of range is refused.
+  - **Tests.** `every_covered_aircraft_is_reported_every_cycle_and_the_far_one_never`,
+    `the_position_error_has_the_stated_sigma_and_the_detection_rate_the_stated_pd`,
+    `the_stream_is_cat020_reports_and_cat019_status_in_time_order_and_decodes`,
+    `a_system_over_empty_sky_still_sends_its_status_messages`,
+    `the_same_seed_gives_the_same_bytes_and_another_seed_other_ones_and_the_digest_is_pinned` and
+    `a_site_value_out_of_range_is_refused_and_an_aircraft_with_no_address_is_reported_without_one` (`wam.rs` of
+    `oa-sensorsim`).
 - **OA-AST-027** The Reserved Expansion Field and the Special Purpose Field of CAT021, CAT048 and CAT062 are
   kept as raw bytes and round-trip, and a length past the record is refused.
 - **OA-AST-028** A CAT062 record written in a pre-standard layout (the Ed 0.17 UAP, the 100 datagrams of the

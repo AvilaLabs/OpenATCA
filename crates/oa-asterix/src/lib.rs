@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
-//! oa-asterix: encoder and decoder for EUROCONTROL ASTERIX categories 021 (ADS-B target
+//! oa-asterix: encoder and decoder for EUROCONTROL ASTERIX categories 019 (multilateration system
+//! status, the items [`cat019`] lists), 020 (multilateration target reports), 021 (ADS-B target
 //! reports), 034 (monoradar service messages, the items [`cat034`] lists), 048 (monoradar target reports) and 062 (system track data), written from the
-//! specifications: Part 1 Ed 3.1 (general structure), CAT021 Ed 2.7 (and Ed 2.4, see
+//! specifications: Part 1 Ed 3.1 (general structure), CAT019 Ed 1.3, CAT020 Ed 1.8, CAT021 Ed 2.7 (and Ed 2.4, see
 //! [`Cat021Edition`]), CAT048 Ed 1.32, CAT062
 //! Ed 1.21. All of it is core, pure functions of bytes and values (B1); there is no shell.
 //!
@@ -10,7 +11,7 @@
 //! * Generic core, [`wire`] and [`uap`]: data block framing, the FSPEC and the item kinds
 //!   (fixed, extended, repetitive, explicit, compound, plus the SP and RE fields), driven by
 //!   one constant table per category. Adding an item is adding a table row.
-//! * Typed layer, [`cat021`], [`cat048`], [`cat062`]: the items the tracker needs decoded into
+//! * Typed layer, [`cat019`], [`cat020`], [`cat021`], [`cat048`], [`cat062`]: the items the tracker needs decoded into
 //!   plain records of raw LSB counts ([`units`] names each LSB and cites the section); every
 //!   other item is kept as raw bytes and round-trips. [`block`] ties both layers together.
 //!
@@ -41,6 +42,8 @@
 //! decoder returns them in that order.
 
 pub mod block;
+pub mod cat019;
+pub mod cat020;
 pub mod cat021;
 pub mod cat034;
 pub mod cat048;

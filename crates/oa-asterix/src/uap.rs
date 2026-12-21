@@ -3,7 +3,7 @@
 //! [`Kind`] and the spare bits it must keep at zero. No code per item: [`crate::wire`] walks any
 //! item from its description.
 //!
-//! Sources: CAT021 Ed 2.7 section 5.3 (Table 1) and Ed 2.4 section 5.3 (Table 2) and 5.2.x, CAT048 Ed 1.32 section 5.3.1
+//! Sources: CAT019 Ed 1.3 and CAT020 Ed 1.8 (the public definitions), CAT021 Ed 2.7 section 5.3 (Table 1) and Ed 2.4 section 5.3 (Table 2) and 5.2.x, CAT048 Ed 1.32 section 5.3.1
 //! (Table 2) and 5.2.x, CAT062 Ed 1.21 section 5.3 (Table 1) and 5.2.x. Item numbers in doc
 //! comments are those of the category (I021/130 is "130" in CAT021).
 //!
@@ -251,6 +251,74 @@ pub static UAP_034: Uap = Uap {
     ],
 };
 
+/// CAT019 Ed 1.3, section 5.3 (14 slots): the items of the multilateration system status
+/// message. FRN 11 and 12 are not used. I019/550 has three spare bits.
+pub static UAP_019: Uap = Uap {
+    cat: 19,
+    mandatory: &[1, 2],
+    slots: &[
+        item(10, fixed(2)),
+        item(0, fixed(1)),
+        item(140, fixed(3)),
+        // 5.2.4: NOGO (two bits), OVL, TSV, TTF, then three spare bits.
+        item(550, fixed_s(1, &[sp(0, 0x07)])),
+        item(551, fixed(1)),
+        // 5.2.6: remote sensor status, repetitive, two octets each.
+        item(552, rep(2)),
+        item(553, ext(1, NO_SPARE)),
+        item(600, fixed(8)),
+        item(610, fixed(2)),
+        item(620, fixed(1)),
+        Slot::Unused,
+        Slot::Unused,
+        Slot::Re,
+        Slot::Sp,
+    ],
+};
+
+/// CAT020 Ed 1.8, Table 1 (28 slots; the item layouts are those of the public definition, see
+/// [`crate::cat020`]).
+pub static UAP_020: Uap = Uap {
+    cat: 20,
+    mandatory: MANDATORY,
+    slots: &[
+        item(10, fixed(2)),
+        // 5.2.3: the descriptor and its first extent are fully assigned.
+        item(20, ext(1, NO_SPARE)),
+        item(140, fixed(3)),
+        item(41, fixed(8)),
+        item(42, fixed(6)),
+        item(161, fixed_s(2, &[sp(0, 0xF0)])),
+        // 5.2.7: the first extent has GHO and seven bits that are spare or its FX.
+        item(170, ext(1, &[sp(1, 0x7E)])),
+        item(70, fixed_s(2, &[sp(0, 0x10)])),
+        item(202, fixed(4)),
+        item(90, fixed(2)),
+        // 5.2.11: Mode C (two octets, spare bits 14/13 of the first) and its confidence.
+        item(100, fixed_s(4, &[sp(0, 0x30)])),
+        item(220, fixed(3)),
+        // 5.2.14: STI (two bits) and six spare bits, then eight six-bit characters.
+        item(245, fixed_s(7, &[sp(0, 0x3F)])),
+        item(110, fixed(2)),
+        item(105, fixed(2)),
+        item(210, fixed(2)),
+        item(300, fixed(1)),
+        item(310, fixed(1)),
+        // 5.2.19: DOP of position 6 octets, standard deviation of position 6, standard
+        // deviation of geometric height 2.
+        item(500, compound(&[fixed(6), fixed(6), fixed(2)])),
+        item(400, rep(1)),
+        item(250, rep(8)),
+        item(230, fixed(2)),
+        item(260, fixed(7)),
+        item(30, ext(1, NO_SPARE)),
+        item(55, fixed(1)),
+        item(50, fixed_s(2, &[sp(0, 0x10)])),
+        Slot::Re,
+        Slot::Sp,
+    ],
+};
+
 /// CAT048 Ed 1.32, Table 2 (28 slots).
 pub static UAP_048: Uap = Uap {
     cat: 48,
@@ -468,6 +536,8 @@ pub fn uap_for(cat: u8) -> Option<&'static Uap> {
 /// edition here), `None` for categories this crate does not carry.
 pub fn uap_for_edition(cat: u8, ed: Cat021Edition) -> Option<&'static Uap> {
     match cat {
+        19 => Some(&UAP_019),
+        20 => Some(&UAP_020),
         21 => Some(uap_021(ed)),
         34 => Some(&UAP_034),
         48 => Some(&UAP_048),
