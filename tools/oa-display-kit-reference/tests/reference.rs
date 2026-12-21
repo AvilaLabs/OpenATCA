@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 21] = [
+const SCENARIOS: [&str; 22] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -52,6 +52,7 @@ const SCENARIOS: [&str; 21] = [
     "entry_round_trip",
     "mode_c_intruder",
     "os_faults",
+    "power_shed",
     "quiet",
     "silence_after_first_frame",
     "silence_frame_limit",
@@ -276,6 +277,49 @@ fn the_os_faults_scenario_stands_each_host_fault_with_its_words_and_message() {
     assert!(words(4, 1)
         .0
         .starts_with("HOST CLOCK STEPPED BACK 7200.0 S"));
+}
+
+// REQ: OA-DIF-051
+#[test]
+fn the_power_shed_scenario_stands_each_state_of_the_shed_with_its_words_and_message() {
+    // The shed work (kind 25): clear, on battery with 45 minutes, with under one, with no figure,
+    // mains back, the late notice standing for four frames (the status from the fourth), and the
+    // notice cleared with the probe back.
+    let scenarios = load_dir(&committed()).unwrap();
+    let frames: Vec<dif::PresentationFrame> = scenarios
+        .iter()
+        .filter(|s| s.name == "power_shed")
+        .flat_map(|s| s.steps.iter())
+        .filter_map(|step| match step {
+            Step::Frame { bytes, .. } => dif::decode(bytes).ok().map(|(f, _)| f),
+            Step::Enter(_) | Step::Wait(_) => None,
+        })
+        .collect();
+    assert_eq!(frames.len(), 9);
+    let words = |at: usize| {
+        frames[at]
+            .statuses
+            .iter()
+            .find(|s| s.kind == dif::STATUS_SHED && s.flags == dif::FLAG_REQUIRED)
+            .map(|s| (s.subject, s.text.as_str().to_owned(), s.msg))
+    };
+    assert_eq!(words(0), None);
+    assert_eq!(
+        words(1),
+        Some((
+            0,
+            "ON BATTERY 45 MIN, SHED: STATS ADSB QUAR PROBE".to_owned(),
+            743
+        ))
+    );
+    assert_eq!(words(2).unwrap().2, 746);
+    assert_eq!(words(3).unwrap().2, 744);
+    // The late frames: nothing said while only the ranks no controller sees are shed.
+    for at in 4..7 {
+        assert_eq!(words(at), None, "frame {at}");
+    }
+    assert_eq!(words(7), Some((1, "SHED: PROBE".to_owned(), 745)));
+    assert_eq!(words(8), None);
 }
 
 /// The events of each frame of the scenario `name`, as (kind, phase, stop reason).

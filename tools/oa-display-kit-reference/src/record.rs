@@ -1133,6 +1133,63 @@ fn os_faults(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The scenario of the shed work (row w5-13, `docs/design/POWER_SHED.md`): the power the input log
+/// gives the session and the late frames, as it publishes them as kind 25. The seconds are
+/// consecutive, so the late frames shed a rank each frame as the engine does: the status is
+/// written from the fourth, which sheds the probe, and the first three say nothing.
+fn power_shed(b: &mut Builder) -> Result<Files, String> {
+    use oa_regional_session::frame_work::{Power, MAINS};
+    use oa_regional_session::host_faults::{HostNotice, CLASS_LATE};
+    use oa_regional_session::runtime::{regional_set_host_notice, regional_set_power};
+    let mut w = Writer::new(
+        "power_shed",
+        "the work the engine sheds, as the session publishes it (kind 25): all clear; on battery with 45 minutes left; with under a minute left; with no runtime known; on mains again with the late notice standing, which says nothing for its first three frames (the ranks it sheds are not seen) and names the probe from the fourth; the late notice cleared and the probe back",
+    );
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: AIRCRAFT,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime = new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?;
+    for second in 1..FIRST_SECOND {
+        faulted_second(&mut runtime, &load, second, [false; 5], None)?;
+    }
+    let battery = |runtime_left_s| Power {
+        on_mains: false,
+        runtime_left_s,
+    };
+    for (at, (power, late)) in [
+        (MAINS, None),
+        (battery(2_700), None),
+        (battery(30), None),
+        (battery(0), None),
+        (MAINS, Some(400)),
+        (MAINS, None),
+        (MAINS, None),
+        (MAINS, None),
+        (MAINS, Some(0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        regional_set_power(&mut runtime, power);
+        if let Some(value) = late {
+            regional_set_host_notice(
+                &mut runtime,
+                HostNotice {
+                    class: CLASS_LATE,
+                    value,
+                },
+            )?;
+        }
+        let second = FIRST_SECOND + u32::try_from(at).map_err(|e| e.to_string())?;
+        let frame = faulted_second(&mut runtime, &load, second, [false; 5], None)?;
+        let frame = b.adopt(frame);
+        w.frame(&encode(&frame)?, "");
+    }
+    Ok(w.finish())
+}
+
 /// The limit the engine gives (`DEFAULT_FROZEN_LIMIT_NS`) in the frames of the scene, and the one
 /// a frame of the silence scenarios gives in place of it.
 const FRAME_LIMIT_MS: i64 = 2_000;
@@ -1273,6 +1330,8 @@ pub fn record() -> Result<Files, String> {
         silence_short_gap,
         silence_after_first_frame,
         silence_frame_limit,
+        // After every scenario recorded before it, so those keep their frame numbers.
+        power_shed,
     ] {
         files.extend(make(&mut builder)?);
     }

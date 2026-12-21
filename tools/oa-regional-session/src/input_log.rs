@@ -161,6 +161,14 @@ pub enum LogInput {
         class: u8,
         value: i64,
     },
+    /// The power the host runs on, written when it changes (a mains loss or return, or the minutes
+    /// of battery left changing) before the cutoff whose frame first shows it. While `on_mains` is
+    /// false the frame skips every non-safety piece of its work and says so (OA-REG-117 to
+    /// OA-REG-124). `runtime_left_s` is 0 when the host does not say.
+    Power {
+        on_mains: bool,
+        runtime_left_s: u32,
+    },
     /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
     EnableMsaw {
         cutoff_ms: i64,
@@ -539,7 +547,8 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
     })
 }
 
-/// The kinds that carry an entry's record through the outbox (OA-REG-116).
+/// The kinds that carry an entry's record through the outbox (OA-REG-116), and the host's power
+/// (OA-REG-121).
 fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
     Ok(match input {
         LogInput::DeferEntries => 45,
@@ -559,6 +568,14 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
         LogInput::EntryApply { ticket } => {
             enc.u64(*ticket);
             48
+        }
+        LogInput::Power {
+            on_mains,
+            runtime_left_s,
+        } => {
+            enc.u8(u8::from(*on_mains));
+            enc.u32(*runtime_left_s);
+            49
         }
         _ => return Err(CodecError::BadValue("input kind")),
     })
@@ -742,6 +759,14 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
                 bytes: dec.rest(len)?.to_vec(),
             }
         }
+        49 => LogInput::Power {
+            on_mains: match dec.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(CodecError::BadValue("power state")),
+            },
+            runtime_left_s: dec.u32()?,
+        },
         45 => LogInput::DeferEntries,
         46 => LogInput::ChainFlush {
             records: dec.u32()?,
@@ -1465,6 +1490,22 @@ fn step_evidence(
     }
 }
 
+/// Takes the host's power state (OA-REG-121).
+fn apply_power(runtime: &mut RegionalRuntime, on_mains: bool, runtime_left_s: u32) -> Applied {
+    crate::runtime::regional_set_power(
+        runtime,
+        crate::frame_work::Power {
+            on_mains,
+            runtime_left_s,
+        },
+    );
+    done_evidence(Ok(if on_mains {
+        "power mains".to_owned()
+    } else {
+        format!("power battery {runtime_left_s} s")
+    }))
+}
+
 /// Applies one input that needs nothing beside the runtime (audit and manifest inputs are
 /// refused). Kept for sessions and tests that use none.
 pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
@@ -1527,6 +1568,10 @@ pub fn apply_with(
             )
             .map(|()| format!("host notice {class} {value}")),
         ),
+        LogInput::Power {
+            on_mains,
+            runtime_left_s,
+        } => apply_power(runtime, *on_mains, *runtime_left_s),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),

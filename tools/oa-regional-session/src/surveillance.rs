@@ -612,6 +612,9 @@ pub struct Surveillance {
     /// How reported rates and the gaps between reports run in the feed (row w2-62), measured only,
     /// boxed: the histograms are 10 KiB.
     rate_stats: Box<crate::rate_stats::RateStats>,
+    /// Which pieces of the frame's work are shed, and what each frame skipped (row w5-13). It
+    /// lives here so the pieces inside the frame finish ask the same state the shell's records set.
+    work: crate::frame_work::FrameWorkState,
     altitude_out_of_range: u64,
     vertical_rate_out_of_range: u64,
     /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
@@ -1351,6 +1354,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         fast_rates: source.fast_rates.clone(),
         feed_interval: source.feed_interval.clone(),
         rate_stats: source.rate_stats.clone(),
+        work: source.work,
         altitude_out_of_range: source.altitude_out_of_range,
         vertical_rate_out_of_range: source.vertical_rate_out_of_range,
         outage_tracks: source.outage_tracks.clone(),
@@ -2415,8 +2419,12 @@ fn note_baro_evidence(
         if source_ns > known.source_ns() {
             let before = known.own.newest_ns();
             let before_fpm = known.own.reported_fpm_within(before, 0);
-            s.rate_stats
-                .note_pair(before, before_fpm, source_ns, reported_rate_fpm);
+            // The histograms are a measurement only; the pair is read from state the next line
+            // changes, so it is taken here or not at all.
+            if s.work.admit(crate::frame_work::FrameWork::RateStats) {
+                s.rate_stats
+                    .note_pair(before, before_fpm, source_ns, reported_rate_fpm);
+            }
             known.own.note(source_ns, alt_ft, reported_rate_fpm);
             if known.rate_agrees() == Some(false) {
                 s.rate_disagrees = s.rate_disagrees.saturating_add(1);
@@ -2975,6 +2983,7 @@ pub fn surveillance_new_with_profile_and_ca(
         fast_rates: BTreeMap::new(),
         feed_interval: Box::default(),
         rate_stats: Box::default(),
+        work: crate::frame_work::FrameWorkState::default(),
         altitude_out_of_range: 0,
         vertical_rate_out_of_range: 0,
         outage_tracks: None,
@@ -4700,6 +4709,16 @@ pub fn rate_stats(s: &Surveillance) -> &crate::rate_stats::RateStats {
     &s.rate_stats
 }
 
+/// The shed state of the session's frame work (row w5-13).
+pub fn surveillance_work(s: &mut Surveillance) -> &mut crate::frame_work::FrameWorkState {
+    &mut s.work
+}
+
+/// The shed state, read.
+pub fn surveillance_work_ref(s: &Surveillance) -> &crate::frame_work::FrameWorkState {
+    &s.work
+}
+
 /// The expected report interval of the surveillance feed now, nanoseconds (zero while the window
 /// holds too few gaps and the configured interval stands), and the seconds in which the hold to 1 to
 /// 15 s changed it (row w2-62). Counters read from the session, not fields of the frame, whose
@@ -5497,6 +5516,7 @@ fn prepare_current_frame_rows(
     let rows_mark = stage_clock::enter(Stage::PrepareRows);
     // A frame that cannot be built leaves no ground column from the one before.
     s.ground.col.clear();
+    s.work.admit(crate::frame_work::FrameWork::Tracking);
     let rows = build_current_frame_rows(s, time_ns);
     stage_clock::leave(rows_mark);
     rows
@@ -6265,6 +6285,7 @@ fn msaw_stage(
     rows: &[oa_msaw::MsawTrack],
 ) -> Option<Result<crate::msaw_bridge::RegionalMsawFrame, String>> {
     let service = s.msaw.as_mut()?;
+    s.work.admit(crate::frame_work::FrameWork::Msaw);
     let mark = stage_clock::enter(Stage::Msaw);
     let cycle = crate::msaw_bridge::regional_msaw_cycle(
         service,
@@ -6343,9 +6364,11 @@ fn track_nets(
     String,
 > {
     sweep_aircraft_inhibits(s, tracks, time_ns);
+    s.work.admit(crate::frame_work::FrameWork::Emergencies);
     note_emergencies(s, tracks, time_ns);
     let msaw = msaw_stage(s, time_ns, msaw_rows);
     let msaw = msaw.transpose()?;
+    s.work.admit(crate::frame_work::FrameWork::ConflictAlert);
     let ca_mark = stage_clock::enter(Stage::ConflictAlert);
     if let Some(joined) = plan_joined {
         let tracker = match &s.fusion {
@@ -6370,13 +6393,15 @@ fn track_nets(
     );
     stage_clock::leave(ca_mark);
     end_pairs_without_alert(s, tracks, time_ns);
-    if let Some(ledger) = s.ca_onsets.as_mut() {
-        ledger.observe(
-            time_ns,
-            ca_open(&s.ca),
-            &s.alerts.items,
-            ca.stats.rows_lost_upstream > 0,
-        );
+    if s.ca_onsets.is_some() && s.work.admit(crate::frame_work::FrameWork::CaOnset) {
+        if let Some(ledger) = s.ca_onsets.as_mut() {
+            ledger.observe(
+                time_ns,
+                ca_open(&s.ca),
+                &s.alerts.items,
+                ca.stats.rows_lost_upstream > 0,
+            );
+        }
     }
     degrade_for_development_settings(s, time_ns, ca.report)?;
     Ok((msaw, ca))
@@ -6441,6 +6466,7 @@ fn run_frame_products(
     } else {
         None
     };
+    s.work.admit(crate::frame_work::FrameWork::AlertMarks);
     let mut altitude_marks = match traffic_block_policies.as_deref() {
         Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
         None => {
@@ -6990,6 +7016,7 @@ fn fill_scope_rows(
 /// the conflict pairs a controller suppressed. What the engine publishes in the presentation frame
 /// is read from these; nothing here draws.
 fn prepare_published(s: &mut Surveillance, context: &ScopeRenderContext<'_>) -> Result<(), String> {
+    s.work.admit(crate::frame_work::FrameWork::ScopeBuild);
     let build_mark = stage_clock::enter(Stage::ScopeBuild);
     let mut store = std::mem::take(&mut s.scope_rows);
     store_reset(&mut store);
@@ -8397,6 +8424,8 @@ fn surveillance_finish_with_policy(
     } = prepared;
     // The 3 NM verdicts: a track in a 3 NM area that is not eligible is marked for conflict alert
     // and counted for the strip (OA-CA-070, OA-DSP-140).
+    s.work
+        .admit(crate::frame_work::FrameWork::SeparationClassify);
     s.separation.classify(&mut ca_rows);
     if include_surveillance {
         s.notice_isr = s.separation.isr_tracks();

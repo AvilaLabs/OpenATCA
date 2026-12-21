@@ -27,6 +27,7 @@ fn main() {
             terrain_volumes: options.terrain_volumes.as_deref(),
             controllers: options.controllers.as_deref(),
             preferences: options.preferences.as_deref(),
+            power_status: options.power_status.as_deref(),
             scope: options.scope,
         };
         match options.mode {

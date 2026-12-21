@@ -798,6 +798,7 @@ fn assemble(
         super::automation_status_label(frame.automation),
     );
     host_statuses(p, rt, input.time_ns);
+    shed_statuses(p, rt);
     lists(p, rt, frame);
     entries(p, rt, frame);
     scope_facts(p, &rt.surveillance, &input);
@@ -1870,6 +1871,15 @@ fn host_statuses(p: &mut Presentation, rt: &mut RegionalRuntime, time_ns: i64) {
             &text,
         );
     }
+}
+
+/// What the engine has shed of the non-safety work, as a status of kind 25 while it is shed
+/// (OA-REG-120, OA-DIF-049). Nothing is written, and nothing allocated, in a frame that sheds none.
+fn shed_statuses(p: &mut Presentation, rt: &RegionalRuntime) {
+    let Some((subject, text)) = surv::surveillance_work_ref(&rt.surveillance).status() else {
+        return;
+    };
+    push_status(p, dif::STATUS_SHED, subject, dif::FLAG_REQUIRED, &text);
 }
 
 fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &str) {

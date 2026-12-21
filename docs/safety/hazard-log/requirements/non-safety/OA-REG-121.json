@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-121",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The reading of the host's power only decides when records are written; the engine acts on the logged record, so a wrong reading changes what non-safety work is skipped and nothing a safety piece produces.",
+  "register_clause": "The shell reads the host's power from a directory in the layout of `/sys/class/power_supply` (`--power-status DIR`), and writes one `Power` record (tag 49) before the cutoff whose frame first shows a change; a host on mains at the start writes none."
+}

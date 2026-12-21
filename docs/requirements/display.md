@@ -2749,3 +2749,22 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   fails; a run with no wait is not checkable. The stream carries the clock and the question as kit message kinds.
   - **Tests.** `crates/oa-display-kit/tests/silence.rs`, `crates/oa-display-kit/tests/scenarios.rs`,
     `crates/oa-display-stream/tests/stream.rs`, `tools/oa-display-kit-reference/tests/silence.rs`.
+
+- **OA-DIF-049** The work the engine has shed is published in one status kind, 25 (`STATUS_SHED`), required, with no next
+  step: subject 0 the host is on battery (messages 743, 744, 746) and subject 1 late frames have shed the conflict probe
+  (745, from the late frame that sheds it). It is written only while such work is shed, so a frame from an engine that sheds nothing is the bytes it always was,
+  and it changes no other status, alert or track of the frame.
+  - **Tests.** `tools/oa-display-kit-reference/tests/power_shed.rs`.
+
+- **OA-DIF-050** The reference display shows the status of kind 25 as a line of the safety banner and reports it as
+  presented, as it does the status of kind 24, and with the engine's own report no required item is left unshown.
+  - **Tests.** `tools/oa-display-kit-reference/tests/power_shed.rs`.
+
+- **OA-DIF-051** The kit gains the `power_shed` scenario, recorded from the session: all clear, on battery with 45 minutes
+  left, with under a minute, with no figure, the late notice standing (no status for its first three frames, then the probe named), and the probe back. The frame numbers
+  of the other scenarios are unchanged.
+  - **Tests.** `tools/oa-display-kit-reference/tests/reference.rs`.
+
+- **OA-DIF-052** Each text of the status is a row of the message table (743 to 746) and its number is found by the
+  template of the row; no text of it fits two rows.
+  - **Tests.** `tools/oa-regional-session/src/presentation_tests.rs` (`each_text_of_the_status_is_a_numbered_message_and_no_other`).

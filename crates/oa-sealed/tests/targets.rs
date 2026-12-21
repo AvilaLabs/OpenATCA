@@ -352,7 +352,9 @@ const ALLOW: &str = "seal-allow:";
 // Conformance kit (w2-73): five reads of the committed synthetic scenarios, +5.
 // Console archive writer (w5-05): its append to the frames log and the journal's log, which the ring
 // and the journal made before and now both go through, +1; a test's listing of the frame files it wrote, +1.
-const ALLOW_COUNT: usize = 179;
+// Power shed (w5-13): the listing of the host's power supply directory, +1; its files are read through
+// the sealed open.
+const ALLOW_COUNT: usize = 180;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

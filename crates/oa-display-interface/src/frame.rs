@@ -423,6 +423,12 @@ pub const STATUS_BACKUP_TRACKING: u8 = 23;
 /// against their deadline, by the amount in the text. Written only while the condition stands, so a
 /// frame from a host with none is the bytes it always was.
 pub const STATUS_HOST_FAULT: u8 = 24;
+/// The engine has shed work that is not safety work (`docs/design/POWER_SHED.md`). `subject` 0: the
+/// host is on battery, the text gives the minutes left when the host says them and names what is
+/// shed; 1: the engine's late frames have shed the first ranks of that work, the text names them.
+/// Every alert, every track and every safety net is unchanged by it. Written only while work is
+/// shed, so a frame from an engine that sheds none is the bytes it always was.
+pub const STATUS_SHED: u8 = 25;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

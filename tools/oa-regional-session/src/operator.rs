@@ -206,6 +206,9 @@ pub struct ConsoleOptions {
     pub controllers: Option<PathBuf>,
     /// The file the controllers' scope preferences are kept in; needs the registry.
     pub preferences: Option<PathBuf>,
+    /// `--power-status DIR`: the directory the host's power is read from, in the layout of
+    /// `/sys/class/power_supply` (OA-REG-121); a device session without it reads that one.
+    pub power_status: Option<PathBuf>,
     /// The scope's size in pixels (`--scope-size WxH`), 1200x604 to the display's own; none is the
     /// display's own size on a device and 1200x604 elsewhere (OA-REG-089).
     pub scope: Option<(u32, u32)>,
@@ -225,6 +228,9 @@ pub struct ConsoleFiles<'a> {
     pub terrain_volumes: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
     pub preferences: Option<&'a Path>,
+    /// Where the host's power is read from; a script session reads none without it and a device
+    /// session reads `/sys/class/power_supply` (OA-REG-121).
+    pub power_status: Option<&'a Path>,
     /// The scope's size, as [`ConsoleOptions::scope`]. A replay takes the size its run had.
     pub scope: Option<(u32, u32)>,
 }
@@ -257,6 +263,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
     let mut acquisition_file = None;
     let (mut controllers, mut preferences) = (None, None);
+    let mut power_status = None;
     let mut scope = None;
     let mut scalar_sha256 = false;
     let mut index = 0usize;
@@ -328,6 +335,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             }
             "--controllers" if controllers.is_none() => controllers = Some(path(&mut index)?),
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
+            "--power-status" if power_status.is_none() => power_status = Some(path(&mut index)?),
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
@@ -385,6 +393,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         terrain_volumes,
         controllers,
         preferences,
+        power_status,
         scope,
         scalar_sha256,
     })
@@ -1274,6 +1283,9 @@ struct SessionRunner {
     /// The watch on the host's clocks and on how late each frame is (OA-REG-110, OA-REG-111): the
     /// facts it finds are written to the input log before the cutoff whose frame shows them.
     host: crate::host_faults::HostWatch,
+    /// The watch on the host's power, when the session reads it (OA-REG-121): a change is written
+    /// to the input log before the cutoff whose frame shows it.
+    power: Option<crate::power_status::PowerWatch>,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
     refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
@@ -2327,6 +2339,12 @@ impl SessionRunner {
             wall_ms: clocks.wall_ms,
             monotonic_ns: clocks.monotonic_ns,
         };
+        if let Some(power) = self.power.as_mut().and_then(|watch| watch.before_cutoff()) {
+            self.strict(&LogInput::Power {
+                on_mains: power.on_mains,
+                runtime_left_s: power.runtime_left_s,
+            })?;
+        }
         for notice in self.host.before_cutoff(stamp).into_iter().flatten() {
             self.strict(&LogInput::HostNotice {
                 class: notice.class,
@@ -4497,6 +4515,7 @@ fn init_runner_with_holds(
         report_buf: Vec::with_capacity(REPORT_BUFFER),
         wall_start: start,
         host: crate::host_faults::HostWatch::new(),
+        power: None,
         input_loss_unresolved: false,
         refusal_writer: None,
         refusal_next_told: 1,
@@ -5381,6 +5400,9 @@ pub fn run_script_session_with_files(
         },
     )?;
     runner.set_aside = set_aside;
+    runner.power = files
+        .power_status
+        .map(|dir| crate::power_status::PowerWatch::new(dir.to_path_buf()));
     // A script runs as fast as it is driven and has no picture to keep live: a full queue of the
     // archive writer is waited out, as the input log's is, and no frame file is lost to speed.
     runner.archive.set_unpaced();
@@ -5760,6 +5782,12 @@ pub fn run_device_session_with_files(
         }
     };
     runner.set_aside = set_aside;
+    runner.power = Some(crate::power_status::PowerWatch::new(
+        files.power_status.map_or_else(
+            || PathBuf::from(crate::power_status::DEFAULT_DIR),
+            Path::to_path_buf,
+        ),
+    ));
     // Include every post-acquisition initialization path in explicit cleanup; Drop is only
     // a fallback and cannot report a failed restore to the dedicated owner process.
     let operation = (|| {

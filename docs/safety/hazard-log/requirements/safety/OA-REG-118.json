@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-118",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "On battery a conflict alert, MSAW or any other net must come out exactly as on mains; only the listed non-safety work is skipped, and the drill shows the safety outputs identical. Filed under HZ-DISPLAY-004 because shedding exists to keep the frame on time and guards every net, not the conflict alert alone: the hazard is a frame that is late, or that lacks an alert the engine would have raised."
+}

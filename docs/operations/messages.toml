@@ -9376,6 +9376,62 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-743"
+text = " MIN, SHED: "
+template = "ON BATTERY {minutes} MIN, SHED: {names}"
+condition = "the host reports it is on battery with a minute or more left; the engine skips every piece of non-safety work, and the text gives the whole minutes left and the short names of what is skipped (STATS, ADSB, QUAR, PROBE); it stands while the host is on battery"
+next_action = "none: not a failure; the alerts and the picture are unchanged and the work comes back by itself"
+source = "tools/oa-regional-session/src/frame_work.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-744"
+text = "ON BATTERY, RUNTIME UNKNOWN, SHED: "
+template = "ON BATTERY, RUNTIME UNKNOWN, SHED: {names}"
+condition = "the host reports it is on battery and does not say how long is left; the engine skips every piece of non-safety work and the text names what is skipped; it stands while the host is on battery"
+next_action = "none: not a failure; the alerts and the picture are unchanged and the work comes back by itself"
+source = "tools/oa-regional-session/src/frame_work.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-745"
+text = "SHED: "
+template = "SHED: {names}"
+condition = "the engine's frames are late and it has skipped every rank of its non-safety work, down to the conflict probe, which a controller can see go (the first ranks are shed one more for each late frame and are not stated); the text names the probe, and the ranks come back one a frame once the late notice is cleared"
+next_action = "none: not a failure; the alerts and the picture are unchanged and the work comes back by itself"
+source = "tools/oa-regional-session/src/frame_work.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-746"
+text = "ON BATTERY, UNDER 1 MIN, SHED: "
+template = "ON BATTERY, UNDER 1 MIN, SHED: {names}"
+condition = "the host reports it is on battery with less than a minute left; the engine skips every piece of non-safety work and the text names what is skipped; it stands while the host is on battery"
+next_action = "none: not a failure; the alerts and the picture are unchanged and the work comes back by itself"
+source = "tools/oa-regional-session/src/frame_work.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
 id = "MSG-704"
 text = "operator queue could not release the entry that waits for its record; REPORT TO TECHNICIAN"
 condition = "the command queue could not give up the entry that waits for its record on the chain (an internal fault)"

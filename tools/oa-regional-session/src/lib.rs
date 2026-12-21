@@ -55,6 +55,7 @@ pub mod final_monitor;
 pub mod flight;
 #[cfg(test)]
 mod frame_buffer_tests;
+pub mod frame_work;
 pub mod hold_console;
 pub mod holds;
 #[cfg(test)]
@@ -123,6 +124,7 @@ mod plan_confirm_tests;
 pub mod plan_join;
 #[cfg(test)]
 mod plan_join_tests;
+pub mod power_status;
 pub mod probe_cycle;
 mod probe_grid;
 mod probe_segments;

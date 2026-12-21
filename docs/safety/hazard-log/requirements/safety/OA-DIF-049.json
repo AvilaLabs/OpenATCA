@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-049",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The shed status is required and appears only while work is shed; it must not move or hide any other status, alert or track."
+}

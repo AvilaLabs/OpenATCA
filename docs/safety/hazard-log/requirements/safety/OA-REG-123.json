@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-123",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Non-safety work run after the safety work cannot delay a net inside the frame; the two pieces that cannot move are named, and the test fails if a third begins early. Filed under HZ-DISPLAY-004 because shedding exists to keep the frame on time and guards every net, not the conflict alert alone: the hazard is a frame that is late, or that lacks an alert the engine would have raised."
+}

@@ -1,0 +1,12 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: power_shed
+exercises: the work the engine sheds, as the session publishes it (kind 25): all clear; on battery with 45 minutes left; with under a minute left; with no runtime known; on mains again with the late notice standing, which says nothing for its first three frames (the ranks it sheds are not seen) and names the probe from the fourth; the late notice cleared and the probe back
+frame: power_shed_1.hex
+frame: power_shed_2.hex
+frame: power_shed_3.hex
+frame: power_shed_4.hex
+frame: power_shed_5.hex
+frame: power_shed_6.hex
+frame: power_shed_7.hex
+frame: power_shed_8.hex
+frame: power_shed_9.hex

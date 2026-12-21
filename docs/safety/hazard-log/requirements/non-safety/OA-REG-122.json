@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-122",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The per-frame record of skipped pieces is a count kept for the technician and the drill; no output of a net reads it.",
+  "register_clause": "Each frame records the pieces it skipped, as a set and a running count per piece, kept out of the evidence text; a replay of the input log gives the same set in the same frame."
+}

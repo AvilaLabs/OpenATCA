@@ -2064,3 +2064,66 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the console's sign-in row with the deferral on is in `src/operator_loop_tests.rs`. Design:
     `docs/design/OS_FAULTS.md` section 6.
 
+
+- **OA-REG-117** Every piece of work of a frame, and of the shell round it, is an entry of one list, `FrameWork`
+  (`frame_work.rs`), and is safety or non-safety there and nowhere else. Safety: refusals and source shares, applying
+  events, feed and notice statuses, tracking, the separation verdicts, the conflict alert, MSAW, the area proximity net
+  (not provided), the approach path monitor, CRDA, the wake cue, the mode C intruder alert, altitude and route marks,
+  emergency codes, aural events, the flight rows, controller views and flight data, the special use area clock, the
+  view commands (a controller changes range and centre on battery), the scope build, the frame assembly, the input log and the frame archive. Non-safety, in the order they are shed: the
+  measurement and statistics (rate histograms, tracker counters, the conflict alert onset ledger, the scale and identity
+  measurements), the description of the ADS-B check, the description of the inputs set aside, and
+  the conflict probe. A piece in neither list is safety. Each piece begins by asking the list (`admit`), which gives
+  safety pieces always and a non-safety piece unless it is shed.
+  - **Tests.** `src/frame_work_tests.rs` (`every_piece_is_in_the_list_once_and_has_one_class`, `a_piece_that_runs_runs_only_after_the_list_was_asked`).
+
+- **OA-REG-118** While the input log's last `Power` record says the host is on battery, every non-safety piece is
+  skipped and no safety piece is: the tracks, flags, alerts, terrain warnings, feeds, flight rows and statuses (kind 25
+  apart) of a frame are those of the same input on mains. The first frame after a record that says mains restores
+  every piece. Nothing a skipped piece would have changed is read by a safety piece.
+  - **Tests.** `tests/power_shed.rs` (`a_power_loss_and_return_change_no_safety_output_and_only_the_non_safety_work_comes_and_goes`),
+    `src/frame_work_tests.rs`, `src/runtime.rs` (`on_battery_a_refused_item_is_still_refused_and_queued_and_only_its_description_is_shed`).
+
+- **OA-REG-119** A late frame (the `HostNotice` of class 3 that stands, OA-REG-111) sheds the non-safety work by rank:
+  the first frame it stands in sheds rank 0 (statistics), each further frame one rank more (the ADS-B description, the
+  inputs-set-aside description, the probe) to all four. Once the notice is cleared (three frames on
+  time in a row) one rank is restored at each frame. The state is a function of the records and the count of frames,
+  so a replay of the log sheds the same ranks at the same frames. No safety output changes with it.
+  - **Tests.** `tests/power_shed.rs` (`late_frames_shed_the_ranks_in_order_and_change_no_safety_output`),
+    `src/frame_work_tests.rs` (`late_frames_shed_one_more_rank_each_and_the_ranks_come_back_one_a_frame_once_it_is_cleared`).
+
+- **OA-REG-120** While work is shed the frame carries one status of kind 25 (OA-DIF-049): on battery, `ON BATTERY {n}
+  MIN, SHED: {names}` (message 743; `ON BATTERY, UNDER 1 MIN, SHED:` 746 under a minute; `ON BATTERY, RUNTIME UNKNOWN,
+  SHED:` 744 when the host gives no figure), and on mains with late frames `SHED: PROBE` (745), written only from the late frame
+  that sheds the probe, the one piece a controller can see go: the ranks before it are shed without a status line, and
+  stay in the frame's skip set and counts. On battery the names are all the ranks in order (`STATS ADSB QUAR PROBE`).
+  A frame that shows nothing shed carries none.
+  - **Tests.** `src/frame_work_tests.rs` (`the_status_names_the_ranks_shed_and_the_minutes_left`),
+    `tools/oa-display-kit-reference/tests/power_shed.rs`.
+
+- **OA-REG-121** The shell reads the host's power from a directory in the layout of `/sys/class/power_supply` (`--power-status
+  DIR`; a device session reads that one without it): a `Mains` or `UPS` entry with `online` says whether mains is there, a
+  `Battery` or `UPS` entry gives the runtime from `time_to_empty_now` or `energy_now` over `power_now`, in whole minutes. A
+  directory with no such entry means mains and says nothing. A change (mains lost or returned, or the minutes left
+  changing) is one `Power` record (tag 49) written before the cutoff whose frame first shows it; a host on mains at the
+  start writes none.
+  - **Tests.** `src/power_status_tests.rs`, `tests/operator_power.rs`.
+
+- **OA-REG-122** Each frame records the pieces it skipped, as a set (`RegionalFrame::shed`) and a running count of the
+  frames each piece was skipped in, kept out of the evidence text. A replay of the input log gives the same set in the
+  same frame and the same state digest.
+  - **Tests.** `tests/power_shed.rs` (`a_replay_of_the_log_skips_the_same_pieces_in_the_same_frames`).
+
+- **OA-REG-123** Within a frame the non-safety work runs after the safety work, except four pieces that cannot without
+  changing an output: the rate histograms (`note_baro_evidence`, fed from state the next statement changes) and the
+  onset ledger are taken as the events are applied and the nets run, the description of an input set aside is made
+  as the refusal is routed, and the conflict probe runs before the frame assembly, which reads its cycle
+  (`presentation.rs`, `probe_alerts`). The description of the ADS-B check is made after the last safety piece. A
+  test names the pieces that begin early and fails on any other.
+  - **Tests.** `tests/power_shed.rs` (`the_non_safety_work_that_runs_in_a_frame_runs_after_the_safety_work_but_for_the_two_that_cannot`).
+
+- **OA-REG-124** The drill runs one recorded input twice, on mains and with a power loss and return, and shows every
+  safety output identical, the non-safety output absent exactly while on battery, and the time of every safety stage
+  on battery not above the time on mains by the rule of `tools/check_time_budgets.py` (a stage fails at a median ratio
+  of 1.25 with every round at 1.10 or over when it is 5 percent of the step, and 1.40 and 1.20 from 1 percent).
+  - **Tests.** `tests/power_shed.rs` (`the_safety_stages_on_battery_take_no_more_time_than_on_mains_by_the_budget_rule`).

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-050",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The display must show and report the status of kind 25 as presented; a required status unshown is a failed frame."
+}

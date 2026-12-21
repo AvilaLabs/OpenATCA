@@ -805,3 +805,22 @@ fn an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_hol
         (1, 3, "000050 EMERGENCY 7700")
     );
 }
+
+// REQ: OA-DIF-052
+#[test]
+fn each_text_of_the_status_is_a_numbered_message_and_no_other() {
+    let table = MessageTable::parse(MESSAGES);
+    for (text, number) in [
+        ("ON BATTERY 90 MIN, SHED: STATS VIEW ADSB QUAR PROBE", 743),
+        ("ON BATTERY 1 MIN, SHED: STATS", 743),
+        ("ON BATTERY, RUNTIME UNKNOWN, SHED: STATS VIEW", 744),
+        ("SHED: STATS", 745),
+        ("SHED: STATS VIEW ADSB QUAR PROBE", 745),
+        (
+            "ON BATTERY, UNDER 1 MIN, SHED: STATS VIEW ADSB QUAR PROBE",
+            746,
+        ),
+    ] {
+        assert_eq!(table.number(text), number, "{text}");
+    }
+}

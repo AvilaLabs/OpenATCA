@@ -25,7 +25,17 @@
     "OA-REG-110",
     "OA-REG-111",
     "OA-REG-112",
-    "OA-REG-114"
+    "OA-REG-114",
+    "OA-REG-120",
+    "OA-DIF-049",
+    "OA-DIF-050",
+    "OA-DIF-051",
+    "OA-DIF-052",
+    "OA-REG-117",
+    "OA-REG-118",
+    "OA-REG-119",
+    "OA-REG-123",
+    "OA-REG-124"
   ],
   "source_refs": [
     {
@@ -47,6 +57,22 @@
     {
       "document": "docs/requirements/regional-session.md",
       "locator": "OA-REG-109 through OA-REG-112, OA-REG-114"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-049 through OA-DIF-052"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-120"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-117 through OA-REG-119, OA-REG-123 and OA-REG-124"
+    },
+    {
+      "document": "docs/design/POWER_SHED.md",
+      "locator": "the list of frame work and the order of a frame"
     }
   ],
   "verification_refs": [
@@ -574,6 +600,76 @@
       "requirement_id": "OA-DIF-048",
       "file": "tools/oa-display-kit-reference/tests/silence.rs",
       "test_name": "the_reference_display_passes_the_three_silence_checks_on_the_silence_scenarios_alone_and_together"
+    },
+    {
+      "requirement_id": "OA-DIF-049",
+      "file": "tools/oa-display-kit-reference/tests/power_shed.rs",
+      "test_name": "the_status_changes_no_other_status_and_none_is_written_while_nothing_is_shed"
+    },
+    {
+      "requirement_id": "OA-DIF-050",
+      "file": "tools/oa-display-kit-reference/tests/power_shed.rs",
+      "test_name": "a_host_on_battery_is_published_with_the_minutes_left_and_what_is_shed"
+    },
+    {
+      "requirement_id": "OA-DIF-051",
+      "file": "tools/oa-display-kit-reference/tests/reference.rs",
+      "test_name": "the_power_shed_scenario_stands_each_state_of_the_shed_with_its_words_and_message"
+    },
+    {
+      "requirement_id": "OA-DIF-052",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "each_text_of_the_status_is_a_numbered_message_and_no_other"
+    },
+    {
+      "requirement_id": "OA-REG-120",
+      "file": "tools/oa-display-kit-reference/tests/power_shed.rs",
+      "test_name": "late_frames_say_nothing_until_the_probe_is_shed_and_the_status_goes_when_it_is_back"
+    },
+    {
+      "requirement_id": "OA-REG-120",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "the_status_names_the_ranks_shed_and_the_minutes_left"
+    },
+    {
+      "requirement_id": "OA-REG-117",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "every_piece_is_in_the_list_once_and_has_one_class"
+    },
+    {
+      "requirement_id": "OA-REG-117",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "a_piece_that_runs_runs_only_after_the_list_was_asked"
+    },
+    {
+      "requirement_id": "OA-REG-118",
+      "file": "tools/oa-regional-session/tests/power_shed.rs",
+      "test_name": "a_power_loss_and_return_change_no_safety_output_and_only_the_non_safety_work_comes_and_goes"
+    },
+    {
+      "requirement_id": "OA-REG-118",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "on_mains_nothing_is_skipped_and_on_battery_every_non_safety_piece_and_no_safety_piece_is"
+    },
+    {
+      "requirement_id": "OA-REG-119",
+      "file": "tools/oa-regional-session/tests/power_shed.rs",
+      "test_name": "late_frames_shed_the_ranks_in_order_and_change_no_safety_output"
+    },
+    {
+      "requirement_id": "OA-REG-119",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "late_frames_shed_one_more_rank_each_and_the_ranks_come_back_one_a_frame_once_it_is_cleared"
+    },
+    {
+      "requirement_id": "OA-REG-123",
+      "file": "tools/oa-regional-session/tests/power_shed.rs",
+      "test_name": "the_non_safety_work_that_runs_in_a_frame_runs_after_the_safety_work_but_for_the_two_that_cannot"
+    },
+    {
+      "requirement_id": "OA-REG-124",
+      "file": "tools/oa-regional-session/tests/power_shed.rs",
+      "test_name": "the_safety_stages_on_battery_take_no_more_time_than_on_mains_by_the_budget_rule"
     }
   ],
   "proof_refs": []

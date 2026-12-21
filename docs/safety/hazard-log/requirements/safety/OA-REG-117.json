@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-117",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The one list is what keeps shedding off every net: a piece of work is shed only if it is listed non-safety, and an unlisted piece counts as safety, so no net can be shed by omission. Filed under HZ-DISPLAY-004 because shedding exists to keep the frame on time and guards every net, not the conflict alert alone: the hazard is a frame that is late, or that lacks an alert the engine would have raised."
+}

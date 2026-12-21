@@ -1566,6 +1566,10 @@ pub struct RegionalFrame {
     /// interference areas (OA-REG-105 to 107). `Some` only in a run with radar fusion, and kept
     /// out of the evidence text, so a run without fusion prints what it always did.
     pub adsb_check: Option<crate::adsb_check::AdsbCheckFrame>,
+    /// What this frame skipped of the non-safety work, and how many frames each piece has been
+    /// skipped in (row w5-13). Kept out of the evidence text, so the digests over it are those of
+    /// a frame that skipped nothing.
+    pub shed: crate::frame_work::FrameShed,
 }
 
 impl RegionalFrame {
@@ -1617,6 +1621,7 @@ impl core::fmt::Debug for RegionalFrame {
             nam_abi_refused_after_transfer: _,
             // Published beside the evidence text, as the probe's list is (OA-REG-105).
             adsb_check: _,
+            shed: _,
         } = self;
         let mut out = f.debug_struct("RegionalFrame");
         out.field("sequence", sequence)
@@ -3282,6 +3287,7 @@ fn regional_view_with(
         reason: reason.to_owned(),
         audited: false,
     };
+    work_admit(runtime, crate::frame_work::FrameWork::LiveView);
     let outcome = surveillance::surveillance_resolve_view(&runtime.surveillance, &command.request);
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
     let Some((result, row)) = with_chain(runtime, |_, audit, pending| {
@@ -3882,6 +3888,7 @@ pub fn regional_view(
             audited: false,
         });
     }
+    work_admit(runtime, crate::frame_work::FrameWork::LiveView);
     let Some(mut audit) = runtime.entry_audit.take() else {
         return Err(ViewRefusal {
             reason: "no audit chain for this session".to_owned(),
@@ -5804,6 +5811,7 @@ fn execute(
     let source_only_phase = !batch.events.is_empty() && batch.events.iter().all(is_phase_candidate);
     let mut pending_unmatched_phases = 0u64;
     let mut pending_stale_phases = 0u64;
+    work_admit(runtime, crate::frame_work::FrameWork::ApplyEvents);
     let apply_mark = stage_clock::enter(Stage::ApplyEvents);
     for event in &batch.events {
         let item_started = Instant::now();
@@ -6031,7 +6039,11 @@ fn execute(
                 processing_started,
                 item_started,
             )?;
-            quarantine_records.push(record);
+            // The description of the set-aside item is the non-safety part; the quarantine queue
+            // it was routed to, and the line on the strip, are not.
+            if work_admit(runtime, crate::frame_work::FrameWork::QuarantineRecords) {
+                quarantine_records.push(record);
+            }
             refused_lines.push(refused_item_line(event, reasons));
             record_live_end(runtime, event, None, reasons);
             if let Some(fence) = fence {
@@ -6079,6 +6091,7 @@ fn execute(
         flight::flight_commit_order(&mut order_cursor, event);
     }
     stage_clock::leave(apply_mark);
+    work_admit(runtime, crate::frame_work::FrameWork::FrameSetup);
     let setup_mark = stage_clock::enter(Stage::FrameSetup);
     prepared
         .finalize_audit()
@@ -6143,6 +6156,7 @@ fn execute(
     // redraw (`present_runtime_controls`), so the frame finish takes none. Per-flight snapshots
     // below preserve every owner; no arbitrary 'first' flight is promoted to selection.
     let track_health_period_ns = surveillance::SECOND_NS;
+    work_admit(runtime, crate::frame_work::FrameWork::FeedStatuses);
     let current_feeds = surveillance::feed_statuses_with_track_period(
         &runtime.surveillance,
         batch.receipt_ns,
@@ -6549,6 +6563,7 @@ fn execute(
     );
     let mut flight_correlation = FlightCorrelationSummary::default();
     let mut gate_rows: Vec<(u32, u8)> = Vec::new();
+    work_admit(runtime, crate::frame_work::FrameWork::FlightRows);
     let rows_mark = stage_clock::enter(Stage::FlightRows);
     for (index, observed) in surveillance.tracks.iter().enumerate() {
         let current = current_flight_views
@@ -6716,6 +6731,7 @@ fn execute(
         runtime.test_fail_view_build = false;
         return Err("test fault: controller views refused".into());
     }
+    work_admit(runtime, crate::frame_work::FrameWork::ControllerViews);
     let views_mark = stage_clock::enter(Stage::ControllerViews);
     // An aircraft the controller dropped is shown with no flight, but its selection still names
     // the flight it was dropped from, so that a start can name it: the rows carry that flight for
@@ -6742,6 +6758,7 @@ fn execute(
     buffers.corroborated = corroborated_views;
     runtime.frame_buffers = Some(buffers);
     stage_clock::leave(views_mark);
+    work_admit(runtime, crate::frame_work::FrameWork::FlightData);
     let data_mark = stage_clock::enter(Stage::FlightData);
     runtime.observed.clone_from(&surveillance.tracks);
     if runtime.known_flights.len() > MAX_FLIGHT_DATA_VIEW_WORK {
@@ -6790,12 +6807,15 @@ fn execute(
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
     stage_clock::leave(data_mark);
+    work_admit(runtime, crate::frame_work::FrameWork::FinalMonitor);
     let monitor_mark = stage_clock::enter(Stage::FinalMonitor);
     runtime.final_monitor_display = runtime.final_monitor.evaluate_with_ground(
         &surveillance,
         surveillance::surveillance_ground(&runtime.surveillance),
     );
+    work_admit(runtime, crate::frame_work::FrameWork::SuaStatus);
     let sua_expired = advance_sua(runtime, surveillance.time_ns)?;
+    work_admit(runtime, crate::frame_work::FrameWork::Crda);
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(
             &surveillance,
@@ -6803,6 +6823,7 @@ fn execute(
         );
         surveillance::surveillance_set_crda(&mut runtime.surveillance, crda.frame());
     }
+    work_admit(runtime, crate::frame_work::FrameWork::WakeCue);
     if let Some(wake) = runtime.wake.as_deref_mut() {
         // The type of each flight comes from the flight table alone (OA-FLT-072), asked for
         // directly so the cue runs in every automation mode.
@@ -6821,6 +6842,7 @@ fn execute(
         wake.put_types(types);
         surveillance::surveillance_set_wake(&mut runtime.surveillance, wake.frame());
     }
+    work_admit(runtime, crate::frame_work::FrameWork::ModeCIntruder);
     if let Some(mci) = runtime.mci.as_deref_mut() {
         // The alert reads the tracker's rows whatever the automation mode shows, and asks the
         // flight table itself which tracks have a flight (without the display's policy, which
@@ -6864,8 +6886,11 @@ fn execute(
         );
     }
     stage_clock::leave(monitor_mark);
+    // The probe is a planning tool, not a net, and the first rank to go that costs the nets time:
+    // shed, its cycle is not run and the frame carries none (the banner keeps what the last cycle
+    // said of the pairs it could not evaluate).
     let probe_mark = stage_clock::enter(Stage::ConflictProbe);
-    let conflict_probe = {
+    let conflict_probe = if work_admit(runtime, crate::frame_work::FrameWork::ConflictProbe) {
         let mut workspace = runtime
             .probe_workspace
             .lock()
@@ -6886,6 +6911,8 @@ fn execute(
             ),
             &mut workspace,
         )
+    } else {
+        Ok(None)
     };
     stage_clock::leave(probe_mark);
     let conflict_probe = conflict_probe?;
@@ -6897,6 +6924,7 @@ fn execute(
     }
     // What the banner says of the probe is the engine's to state before the frame is assembled.
     set_runtime_presentation_inputs(runtime);
+    work_admit(runtime, crate::frame_work::FrameWork::FrameAssembly);
     let assembly_mark = stage_clock::enter(Stage::FrameAssembly);
     let mut frame = RegionalFrame {
         sequence: runtime.frame_sequence,
@@ -6936,7 +6964,9 @@ fn execute(
         },
         final_monitor: runtime.final_monitor_display.checkpoint()?,
         sua_expired,
-        adsb_check: surveillance::surveillance_adsb_check(&runtime.surveillance),
+        // Described after everything the frame is made of, from the check's own state.
+        adsb_check: None,
+        shed: crate::frame_work::FrameShed::NONE,
     };
     // The engine publishes the update, the display decodes it and draws the base of the scope from
     // that and nothing else, and the controls are drawn over it (OA-DIF-006).
@@ -6961,6 +6991,10 @@ fn execute(
         stage_clock::leave(present_mark);
         surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
     }
+    if work_admit(runtime, crate::frame_work::FrameWork::AdsbCheck) {
+        frame.adsb_check = surveillance::surveillance_adsb_check(&runtime.surveillance);
+    }
+    frame.shed = surveillance::surveillance_work_ref(&runtime.surveillance).frame_record();
     Ok(ExecutedCutoff {
         frame: Some(frame),
         audit,
@@ -7155,6 +7189,12 @@ pub fn regional_step_with_performance_optional(
     regional_step_inner(runtime, batch, Some(performance))
 }
 
+/// Asks the one list whether to run `work` now (row w5-13): every piece of a frame's work is begun
+/// through it, and a non-safety piece the shed skips is counted and left in the frame's record.
+fn work_admit(runtime: &mut RegionalRuntime, work: crate::frame_work::FrameWork) -> bool {
+    surveillance::surveillance_work(&mut runtime.surveillance).admit(work)
+}
+
 fn regional_step_inner(
     runtime: &mut RegionalRuntime,
     batch: &ReceiptBatch,
@@ -7163,12 +7203,16 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
+    // The shed of this frame is fixed here, from the records the log gave before the cutoff.
+    surveillance::surveillance_work(&mut runtime.surveillance).begin_frame();
+    work_admit(runtime, crate::frame_work::FrameWork::SourceShares);
     // A source over its share of the cutoff loses only its own excess (OA-TRK-451).
     let trimmed = trim_to_source_shares(runtime, batch);
     let (batch, refused) = match &trimmed {
         Some((kept, refused)) => (kept, Some(*refused)),
         None => (batch, None),
     };
+    work_admit(runtime, crate::frame_work::FrameWork::Refusals);
     let plan_mark = stage_clock::enter(Stage::Plan);
     let plan = refuse_before_mutation(runtime, batch, performance);
     stage_clock::leave(plan_mark);
@@ -7853,7 +7897,26 @@ pub fn regional_set_host_notice(
     runtime: &mut RegionalRuntime,
     notice: crate::host_faults::HostNotice,
 ) -> Result<(), String> {
-    runtime.host_faults.apply(notice)
+    runtime.host_faults.apply(notice)?;
+    // Late frames also shed the non-safety work, rank by rank (row w5-13).
+    if notice.class == crate::host_faults::CLASS_LATE {
+        surveillance::surveillance_work(&mut runtime.surveillance)
+            .set_late(crate::frame_work::late_standing(notice.value));
+    }
+    Ok(())
+}
+
+/// The shed state of the session's frame work: what is shed now and the order the last frame's
+/// pieces began in. For the shell, which begins its own pieces through it, and the drills.
+pub fn regional_frame_work(runtime: &RegionalRuntime) -> &crate::frame_work::FrameWorkState {
+    surveillance::surveillance_work_ref(&runtime.surveillance)
+}
+
+/// Takes the host's power state from the input log: on mains, or on battery with the runtime the
+/// host says is left (0 when it says none). While on battery every non-safety piece of the frame's
+/// work is skipped and the frame says so (OA-REG-117 to OA-REG-124).
+pub fn regional_set_power(runtime: &mut RegionalRuntime, power: crate::frame_work::Power) {
+    surveillance::surveillance_work(&mut runtime.surveillance).set_power(power);
 }
 
 /// The report of the reference display on the draw just made, as the bytes of
@@ -9140,6 +9203,53 @@ mod transaction_tests {
             flight::flight_driver_report(&engine.flights).retirements_consumed,
             0
         );
+    }
+
+    // REQ: OA-REG-118
+    #[test]
+    fn on_battery_a_refused_item_is_still_refused_and_queued_and_only_its_description_is_shed() {
+        let line = |n: u32| {
+            format!("v1\t{n}000000000\t{n}000000000\t{n}\tFLIGHT\t0000000000000000000000000000000{n}\tABC10{n}\tZAU1\tFLIGHT\tPLAN\tPLAN0000000{n}\t2")
+        };
+        let mut results = Vec::new();
+        for on_mains in [true, false] {
+            let mut engine = runtime_with_flight_capacity(1);
+            regional_set_power(
+                &mut engine,
+                crate::frame_work::Power {
+                    on_mains,
+                    runtime_left_s: 600,
+                },
+            );
+            step_event_line(&mut engine, &line(1));
+            let (_, frame) = step_event_line(&mut engine, &line(2));
+            results.push((
+                frame.quarantine.records.len(),
+                frame.quarantine.source_stats,
+                flight::flight_driver_report(&engine.flights).flights,
+                engine.known_flights.len(),
+                frame
+                    .shed
+                    .was_skipped(crate::frame_work::FrameWork::QuarantineRecords),
+                engine
+                    .presentation_frame()
+                    .unwrap()
+                    .statuses
+                    .iter()
+                    .filter(|s| s.kind != oa_display_interface::STATUS_SHED)
+                    .map(|s| (s.kind, s.subject, s.text.as_str().to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+        }
+        let (mains, battery) = (results.first().unwrap(), results.get(1).unwrap());
+        assert_eq!((mains.0, mains.4), (1, false));
+        assert_eq!((battery.0, battery.4), (0, true));
+        // The refusal is the same: the queue holds the item, the flight table is as it was.
+        assert_eq!(mains.1, battery.1);
+        assert_eq!((mains.2, mains.3), (battery.2, battery.3));
+        assert_eq!((mains.2, mains.3), (1, 1));
+        // The strip says the same of the refusal (apart from the shed status).
+        assert_eq!(mains.5, battery.5);
     }
 
     // Kills the preflight mutation that retained terminal core rows in the key ledger until
