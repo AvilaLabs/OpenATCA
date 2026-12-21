@@ -357,6 +357,14 @@ queued-record draining and a fresh key-state snapshot succeed. VT release clears
 selection, and queued commands. All input is suppressed while KMS is inactive; reacquire drains the
 device queue and records held keys as state only, never as commands.
 
+A session can be a training session (`docs/design/TRAINING.md`). `--training SCENARIO` in place of
+`--input` starts one: the traffic is simulated from the scenario file (`examples/training-scenario.tsv`),
+every frame says TRAINING on the scope, and `HEADING n`, `SPEED n` and `RESUME` are told to the simulated
+pilot of the selected flight, who answers after 5 s. A handoff offered is accepted by the neighbouring
+position 10 s on. The mode is chosen at the start and never changes while the session runs. A training
+session refuses any live input, any output to a live consumer and any live node-network link, and a live
+session refuses simulated input and the words of the pilot, each with its reason and counted.
+
 The device mode requires a 1200×604-or-larger KMS mode and displays the fixed view at native pixel
 size with black letterbox borders. It uses one owner thread and finite VT/input waits. Every
 session is capped at 100,000 input-loop polls, 4,096 actions, and 30 minutes; irrelevant device

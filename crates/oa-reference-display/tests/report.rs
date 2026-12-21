@@ -529,3 +529,26 @@ fn an_emergency_the_adsb_status_states_is_shown_beside_a_target_with_any_code() 
         ]
     );
 }
+
+// REQ: OA-DSP-193
+#[test]
+fn a_training_status_is_a_banner_line_and_is_presented_with_the_banner_full_behind_it() {
+    let mut f = frame();
+    let scratch = DisplayScratch::new(0, false);
+    let lines = oa_display::core::safety::MAX_BANNER_LINES;
+    // The word of a training session is first, so it is a line of the banner like the status of
+    // kind 24, drawn before the lines behind it.
+    f.statuses.push(status(dif::STATUS_TRAINING, "TRAINING"));
+    for _ in 1..lines {
+        f.statuses.push(status(dif::STATUS_FEED, "FEED X LOST"));
+    }
+    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    assert_eq!(got, vec![YES; lines]);
+    let report = report_of(&f, &scratch, &[], &[]);
+    assert_eq!(report.items[0].class, dif::STATUS_TRAINING);
+    // The line behind a full banner is the one cut, and the display says so.
+    f.statuses.push(status(dif::STATUS_FEED, "FEED Y LOST"));
+    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    assert!(got[..lines].iter().all(|o| *o == YES));
+    assert_eq!(got[lines], not(dif::REASON_LIST_FULL));
+}

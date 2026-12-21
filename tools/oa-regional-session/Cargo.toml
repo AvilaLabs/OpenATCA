@@ -61,6 +61,8 @@ oa-msaw = { path = "../../crates/oa-msaw" }
 oa-runway = { path = "../../crates/oa-runway" }
 # The converging-runway ghost geometry.
 oa-terminal-aids = { path = "../../crates/oa-terminal-aids" }
+# The simulated pilot of a training session: it flies the aircraft the simulator makes (row w6-09).
+oa-pilot-sim = { path = "../../crates/oa-pilot-sim" }
 # Existing MSAW configuration and METAR parser.
 oa-awc = { path = "../../crates/oa-awc" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.

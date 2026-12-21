@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-011",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "A replay of a training log is held to the same evidence as any replay; the mode in it is OA-REG-125.",
+  "register_clause": "A replay of a training log is a training session and gives the same frames."
+}

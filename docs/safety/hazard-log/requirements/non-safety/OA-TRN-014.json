@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-014",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The neighbouring position's acceptance exists only in a training session.",
+  "register_clause": "A handoff offered is accepted by the neighbour 10 s later."
+}

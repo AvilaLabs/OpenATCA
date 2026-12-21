@@ -9877,10 +9877,98 @@ no_action = true
 held = false
 technician = false
 
+[[message]]
+id = "MSG-759"
+text = "TRAINING REFUSES LIVE INPUT: "
+template = "TRAINING REFUSES LIVE INPUT: {name}"
+condition = "a training session was started with a live input source (an --input recording); the start is refused, the refusal is counted and nothing starts"
+next_action = "correct the options and start again: a training session takes its scenario only"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-760"
+text = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: "
+template = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: {name}"
+condition = "an output of a training run (its run directory exported as a bundle, or the shared preferences file) was to go to a consumer that takes it as live; it is refused and counted"
+next_action = "correct the options and start again: a training run is kept in its own directory"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-761"
+text = "TRAINING REFUSES A LIVE NODE LINK: "
+template = "TRAINING REFUSES A LIVE NODE LINK: {name}"
+condition = "a link to the node network (a spare following the log) was asked for a training run; it is refused and counted"
+next_action = "correct the options and start again: a training log is not followed by a live node"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-762"
+text = "A LIVE SESSION REFUSES SIMULATED INPUT: "
+template = "A LIVE SESSION REFUSES SIMULATED INPUT: {name}"
+condition = "a live session was started on a recording the simulator wrote (a line of it says SIMULATED); the start is refused, the refusal is counted and nothing starts"
+next_action = "correct the options and start again: give a live recording, or start a training session on a scenario"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-763"
+text = "TRAINING"
+condition = "the session is a training session, chosen when it started and not changed while it runs; every frame says it as the first status, so the scope says TRAINING on every frame"
+next_action = "none: not a failure; the traffic on the scope is simulated and the session ends only by its own close"
+source = "tools/oa-regional-session/src/training.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-764"
+text = "TRAINING ENTRY IN A LIVE SESSION: "
+template = "TRAINING ENTRY IN A LIVE SESSION: {word}"
+condition = "a word of the pilot (HEADING, SPEED, RESUME) was typed in a live session; it is refused by name and counted, and nothing is sent to the engine"
+next_action = "none: the entry is refused and the session goes on"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/operator.rs"
 text = "session.oalog"
 why = "the fixed name of the input log a device session writes in its output directory when --input-log names none"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "training.oalog"
+why = "the fixed name of the input log a device training session writes in its output directory when --input-log names none, apart from the live session's"
 
 [[label]]
 source = "tools/oa-regional-session/src/operator.rs"

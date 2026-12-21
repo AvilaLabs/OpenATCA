@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-706 texts, 638 of them failures or refusals: 188 already named a next action, 398 changed to name one (240 of them say REPORT TO TECHNICIAN), 51 need none, 1 are held (their text is not changed yet, see the why of each row).
+712 texts, 643 of them failures or refusals: 192 already named a next action, 398 changed to name one (240 of them say REPORT TO TECHNICIAN), 52 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -715,3 +715,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-733 | `the manifest did not finish within {} s ({} did not answer)` | the manifest write did not return within the close's reserve | REPORT TO TECHNICIAN (the close is incomplete line says so) | `tools/oa-regional-session/src/operator.rs` |
 | MSG-734 | `{said}; REPORT TO TECHNICIAN` | the close ended incomplete and the terminal says which step did not answer | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-735 | `the entries are already deferred; the second deferral is refused and changes nothing` | a second input that defers the entries came when they were already deferred, live or in a replay; the first deferral and all that is held or waiting stand | none; the refusal is the answer | `tools/oa-regional-session/src/entry_pending.rs` |
+| MSG-759 | `TRAINING REFUSES LIVE INPUT: {name}` | a training session was started with a live input source (an --input recording); the start is refused, the refusal is counted and nothing starts | correct the options and start again: a training session takes its scenario only | `tools/oa-regional-session/src/training.rs` |
+| MSG-760 | `TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: {name}` | an output of a training run (its run directory exported as a bundle, or the shared preferences file) was to go to a consumer that takes it as live; it is refused and counted | correct the options and start again: a training run is kept in its own directory | `tools/oa-regional-session/src/training.rs` |
+| MSG-761 | `TRAINING REFUSES A LIVE NODE LINK: {name}` | a link to the node network (a spare following the log) was asked for a training run; it is refused and counted | correct the options and start again: a training log is not followed by a live node | `tools/oa-regional-session/src/training.rs` |
+| MSG-762 | `A LIVE SESSION REFUSES SIMULATED INPUT: {name}` | a live session was started on a recording the simulator wrote (a line of it says SIMULATED); the start is refused, the refusal is counted and nothing starts | correct the options and start again: give a live recording, or start a training session on a scenario | `tools/oa-regional-session/src/training.rs` |
+| MSG-763 | `TRAINING` | the session is a training session, chosen when it started and not changed while it runs; every frame says it as the first status, so the scope says TRAINING on every frame | none: not a failure; the traffic on the scope is simulated and the session ends only by its own close | `tools/oa-regional-session/src/training.rs` |
+| MSG-764 | `TRAINING ENTRY IN A LIVE SESSION: {word}` | a word of the pilot (HEADING, SPEED, RESUME) was typed in a live session; it is refused by name and counted, and nothing is sent to the engine | none: the entry is refused and the session goes on | `tools/oa-regional-session/src/training.rs` |

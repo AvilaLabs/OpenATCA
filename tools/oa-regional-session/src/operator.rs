@@ -123,6 +123,11 @@ pub enum Action {
     Sua(crate::sua::SuaAction),
     /// A track entry, a departure release, or an auto-acquisition area on or off (OA-TRK-455).
     Track(crate::track_control::TrackAction),
+    /// What the pilot of the selected training aircraft is told (OA-TRN-012). A training session
+    /// takes it; a live session refuses it by name. It has no form as a display's request.
+    /// A line that starts with a pilot's word and is not one (`HEADING 0`) keeps the word, so
+    /// that it is taken or refused as a pilot's word is.
+    Pilot(crate::training::PilotWord),
     Quit,
 }
 
@@ -212,6 +217,9 @@ pub struct ConsoleOptions {
     /// The scope's size in pixels (`--scope-size WxH`), 1200x604 to the display's own; none is the
     /// display's own size on a device and 1200x604 elsewhere (OA-REG-089).
     pub scope: Option<(u32, u32)>,
+    /// `--training FILE`: the session is a training session on the scenario in `FILE`, with
+    /// simulated traffic and no `--input` (OA-TRN-001, OA-REG-125).
+    pub training: Option<PathBuf>,
     /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
     /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
     /// hash is on the portable rounds already.
@@ -233,6 +241,9 @@ pub struct ConsoleFiles<'a> {
     pub power_status: Option<&'a Path>,
     /// The scope's size, as [`ConsoleOptions::scope`]. A replay takes the size its run had.
     pub scope: Option<(u32, u32)>,
+    /// The scenario of a training session, as [`ConsoleOptions::training`]; the run's `input` is
+    /// then not read.
+    pub training: Option<&'a Path>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -246,6 +257,33 @@ pub struct NativeConsoleConfig<'a> {
 
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
+
+/// A training session takes simulated input only and writes nothing a live session reads: any
+/// `--input` is a live source and `--preferences` a file the live sessions share, each refused by
+/// the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
+fn admit_training_start(input: Option<&Path>, preferences: Option<&Path>) -> Result<(), String> {
+    let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
+    let input_name = input.map(|p| format!("--input {}", p.display()));
+    let mut links = vec![crate::training::Link::Input {
+        source: crate::training::InputSource::Simulated,
+        name: "--training",
+    }];
+    if let Some(name) = &input_name {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name,
+        });
+    }
+    if let Some(name) = &preferences_name {
+        links.push(crate::training::Link::Output {
+            to: crate::training::OutputTo::Live,
+            name,
+        });
+    }
+    crate::training::LinkGuard::new(crate::training::SessionMode::Training)
+        .admit_all(&links)
+        .map_err(|refused| crate::training::refusals_text(&refused))
+}
 
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
@@ -265,6 +303,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut controllers, mut preferences) = (None, None);
     let mut power_status = None;
     let mut scope = None;
+    let mut training = None;
     let mut scalar_sha256 = false;
     let mut index = 0usize;
     while index < args.len() {
@@ -337,6 +376,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
             "--power-status" if power_status.is_none() => power_status = Some(path(&mut index)?),
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
+            "--training" if training.is_none() => training = Some(path(&mut index)?),
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
@@ -355,21 +395,18 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             || drm.is_some()
             || tty.is_some()
             || connector.is_some()
-            || input_device.is_some())
+            || input_device.is_some()
+            || training.is_some())
     {
         return Err("--replay-log takes only a model source and --check-evidence".into());
     }
-    if check_evidence.is_some() && !replaying {
-        return Err("--check-evidence needs --replay-log".into());
-    }
-    let (input, output) = if replaying {
-        (PathBuf::new(), PathBuf::new())
-    } else {
-        (
-            input.ok_or("--input is required")?,
-            output.ok_or("--out is required")?,
-        )
-    };
+    let (input, output) = session_paths(
+        (input, output),
+        preferences.as_deref(),
+        training.is_some(),
+        replaying,
+        check_evidence.is_some(),
+    )?;
     let model = resolve_model(model, issued_package, issued_manifest_pin, processor_id)?;
     let mode = console_mode(
         (replay_log, check_evidence, script),
@@ -395,7 +432,35 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         preferences,
         power_status,
         scope,
+        training,
         scalar_sha256,
+    })
+}
+
+/// The recording and the output directory the options name. A replay has neither; a training
+/// session has no recording, and is first checked against everything it must not be given.
+fn session_paths(
+    (input, output): (Option<PathBuf>, Option<PathBuf>),
+    preferences: Option<&Path>,
+    training: bool,
+    replaying: bool,
+    check_evidence: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    if training {
+        admit_training_start(input.as_deref(), preferences)?;
+    }
+    if check_evidence && !replaying {
+        return Err("--check-evidence needs --replay-log".into());
+    }
+    Ok(if replaying {
+        (PathBuf::new(), PathBuf::new())
+    } else if training {
+        (PathBuf::new(), output.ok_or("--out is required")?)
+    } else {
+        (
+            input.ok_or("--input is required")?,
+            output.ok_or("--out is required")?,
+        )
     })
 }
 
@@ -616,6 +681,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::track_control::parse_track(&fields) {
         return parsed.map(Action::Track);
     }
+    if let Some(word) = crate::training::read_pilot(&fields) {
+        return Ok(Action::Pilot(word));
+    }
     if let ["PREVIEW", entry @ ..] = fields.as_slice() {
         return match parse_action(&entry.join(" "))? {
             Action::Intent(intent) => Ok(Action::Preview(intent)),
@@ -757,7 +825,7 @@ fn parse_recording_with(
     if bytes.len() > MAX_RECORDING_BYTES {
         return Err("recording exceeds 16 MiB; use a shorter recording".into());
     }
-    let bytes = crate::input::set_aside_non_utf8(bytes);
+    let bytes = crate::training::live_recording_bytes(bytes, "--input")?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "recording is not UTF-8")?;
     if text.lines().next() != Some("OA-RS\t1") {
         return Err("expected OA-RS header; check that the file is a recording".into());
@@ -1261,6 +1329,10 @@ struct SessionRunner {
     queue: Vec<PendingCommand>,
     /// The flight of the last accepted entry, so `UNDO` can name it without a new selection.
     last_entry: Option<PendingCommand>,
+    /// The action numbers under which the simulated neighbour's acceptances were queued, each the
+    /// `NEXT` that made them, which no entry of the controller has: they are not the
+    /// controller's last entry (OA-TRN-014).
+    neighbour_ordinals: Vec<u64>,
     /// Results of recent entries with the recorded time they were shown at; shown for 5 s.
     recent_results: Vec<(i64, String)>,
     current_frame: Option<RegionalFrame>,
@@ -1323,6 +1395,11 @@ struct SessionRunner {
     /// could not do: frames, rows of `frames.log`, the journal's log, preferences. The first, and
     /// each doubling.
     archive_told: [u64; 4],
+    /// The simulator of a training session; none in a live one (OA-TRN-002).
+    trainer: Option<crate::training::Trainer>,
+    /// The check that keeps training and live traffic apart, and its refusals so far
+    /// (OA-TRN-005, OA-REG-127).
+    links: crate::training::LinkGuard,
     /// Where the input log is, when the session has one: the manifest names it and its hash.
     log_path: Option<PathBuf>,
     /// The time the display's report is given as having taken, in place of the clock's: `None`
@@ -1742,7 +1819,8 @@ impl SessionRunner {
             if result == ENTRY_MESSAGES.undone {
                 self.last_entry = None;
             } else if result == ENTRY_MESSAGES.accepted {
-                self.last_entry = Some(waiting.command);
+                self.note_last_entry(waiting.command);
+                self.train_note(&waiting.command);
             }
             let ordinal = waiting.command.ordinal;
             self.runtime.note_console_entry(ordinal, state, &text);
@@ -2114,6 +2192,11 @@ impl SessionRunner {
     /// One entry the grammar has read, made as the request it is: the console's own claim and the
     /// next number as its display sequence.
     fn action(&mut self, action: Action, stamp: ClockStamp) -> Result<bool, String> {
+        // A word of the pilot is not an entry of the controller's chain: it is made to the
+        // simulated pilot of a training session, and a live session refuses it.
+        if let Action::Pilot(entry) = action {
+            return self.pilot_entry(entry, stamp);
+        }
         let (position, principal) = self.console_claim();
         let request = crate::entry_request::request_for(
             &action,
@@ -2128,8 +2211,16 @@ impl SessionRunner {
     /// it writes to the journal and how many redraws it makes are measured, so the room the gate
     /// leaves is never less than the largest entry seen.
     fn request(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
+        self.measured(|runner| runner.entry(request, stamp))
+    }
+
+    /// Makes an entry and keeps the most journal bytes and redraws one has used.
+    fn measured(
+        &mut self,
+        entry: impl FnOnce(&mut Self) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let before = (self.journal.end(), self.console_redraws.used());
-        let quit = self.entry(request, stamp)?;
+        let quit = entry(self)?;
         let used = (
             self.journal.end().saturating_sub(before.0),
             self.console_redraws.used().saturating_sub(before.1),
@@ -2252,6 +2343,8 @@ impl SessionRunner {
             Action::View(action) => self.view_action(action, ordinal, stamp)?,
             Action::Sua(action) => self.sua_action(action, ordinal, stamp)?,
             Action::Track(action) => self.track_action(action, ordinal, stamp)?,
+            // Never made from a request: a pilot word is taken before the request is made.
+            Action::Pilot(_) => self.refusal(ordinal, oa_display::console::UNKNOWN_ENTRY)?,
             Action::Quit => {
                 // Typed at the console, a QUIT that cannot end the session is refused on the
                 // console row and the session goes on; the end-of-session checks stay fatal.
@@ -2270,6 +2363,15 @@ impl SessionRunner {
                         ),
                     )?;
                 }
+                if self.links.total() > 0 {
+                    let [input, output, node, simulated, entry] = self.links.counts();
+                    operator_journal_push(
+                        &mut self.journal,
+                        format!(
+                            "TRAINING_REFUSALS\t{input}\t{output}\t{node}\t{simulated}\t{entry}\n"
+                        ),
+                    )?;
+                }
                 operator_journal_push(
                     &mut self.journal,
                     format!(
@@ -2283,7 +2385,131 @@ impl SessionRunner {
         Ok(false)
     }
 
+    /// Builds the next cutoff of a training session's traffic when the console reaches it, and
+    /// queues the acceptances that the neighbouring positions are due to make by it (OA-TRN-003,
+    /// OA-TRN-014). A live session has no trainer and nothing changes.
+    fn supply_training(&mut self) -> Result<(), String> {
+        let Some(trainer) = self.trainer.as_mut() else {
+            return Ok(());
+        };
+        if self.next_batch < self.batches.len() || self.next_batch >= MAX_FRAMES {
+            return Ok(());
+        }
+        if let Some(frame) = self.current_frame.as_ref() {
+            let room = MAX_OPERATOR_QUEUE.saturating_sub(self.queue.len());
+            let view_sequence = u32::try_from(frame.sequence).unwrap_or(u32::MAX);
+            let due = trainer.due_acceptances(
+                &frame.controller_views,
+                view_sequence,
+                self.next_action,
+                room,
+            );
+            if !due.is_empty() {
+                self.neighbour_ordinals.push(self.next_action);
+            }
+            self.queue.extend(due);
+        }
+        self.batches.push(trainer.next_batch()?);
+        Ok(())
+    }
+
+    /// The simulated pilots and neighbouring positions answer the entries the frame accepted, and
+    /// what the pilots said is shown on the console row with the entries' own results.
+    fn train_responds(
+        &mut self,
+        queued: &[PendingCommand],
+        dispatches: &[crate::commands::Dispatch],
+        frame_ns: i64,
+    ) {
+        let Some(trainer) = self.trainer.as_mut() else {
+            return;
+        };
+        for command in crate::training::accepted_entries(queued, dispatches) {
+            trainer.note_entry(command.identity.aircraft_address, command.request.intent);
+        }
+        for line in trainer.take_said() {
+            self.recent_results.push((frame_ns, line));
+        }
+    }
+
+    /// An entry accepted after its record was on disk is answered as one accepted in its frame.
+    fn train_note(&mut self, command: &PendingCommand) {
+        if let Some(trainer) = self.trainer.as_mut() {
+            trainer.note_entry(command.identity.aircraft_address, command.request.intent);
+        }
+    }
+
+    /// A word of the pilot for the selected flight (OA-TRN-012, OA-REG-128): the pilot of a
+    /// training session is told it and answers after its delay; a live session refuses it by name
+    /// and counts the refusal. It passes the limits every entry passes (OA-REG-082).
+    fn pilot_entry(
+        &mut self,
+        word: crate::training::PilotWord,
+        stamp: ClockStamp,
+    ) -> Result<bool, String> {
+        if let Some(limit) = self.entry_limit(false) {
+            self.runtime
+                .bind_display_seq(self.next_action, self.next_action.saturating_add(1));
+            self.refuse_at_limit(limit)?;
+            return Ok(false);
+        }
+        self.measured(|runner| runner.pilot_told(word, stamp))
+    }
+
+    fn pilot_told(
+        &mut self,
+        word: crate::training::PilotWord,
+        stamp: ClockStamp,
+    ) -> Result<bool, String> {
+        let ordinal = self
+            .next_action
+            .checked_add(1)
+            .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
+        self.next_action = ordinal;
+        self.runtime.bind_display_seq(ordinal, ordinal);
+        let cutoff = self
+            .current_frame
+            .as_ref()
+            .map_or(0, |frame| frame.surveillance.time_ns);
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "ACTION\t{ordinal}\t{}\t{}\t{cutoff}\t{word:?}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        if let Err(refused) = self.links.admit_entry(crate::training::pilot_word(word)) {
+            self.refusal(ordinal, &refused.text)?;
+            return Ok(false);
+        }
+        let entry = match word {
+            Ok(entry) => entry,
+            Err(word) => {
+                self.refusal(ordinal, &crate::training::pilot_reason(word))?;
+                return Ok(false);
+            }
+        };
+        let Some(selected) = self.selected else {
+            self.refusal(
+                ordinal,
+                "NOT SENDABLE: SELECT one bound current flight before commanding",
+            )?;
+            return Ok(false);
+        };
+        // A session that admitted the entry is in training, and a training session has its
+        // trainer: with none there is nothing to tell the word to.
+        let Some(trainer) = self.trainer.as_mut() else {
+            return Ok(false);
+        };
+        match trainer.pilot_entry(selected.view.address, entry) {
+            Ok(text) => self.update_overlay(&text, ordinal, stamp)?,
+            Err(reason) => self.refusal(ordinal, &reason)?,
+        }
+        Ok(false)
+    }
+
     fn advance(&mut self, ordinal: u64) -> Result<(), String> {
+        self.supply_training()?;
         let Some(recorded) = self.batches.get(self.next_batch).cloned() else {
             self.refusal(ordinal, "no recorded receipt group remains; enter QUIT")?;
             return Ok(());
@@ -2376,6 +2602,11 @@ impl SessionRunner {
             &frame.controller_dispatches,
             frame.surveillance.time_ns,
         )?;
+        self.train_responds(
+            &queued,
+            &frame.controller_dispatches,
+            frame.surveillance.time_ns,
+        );
         // An INACTIVE that expired asks the controller to enter the area again: each says so on the
         // console row, from the redraws kept for refusals.
         for line in &frame.sua_expired {
@@ -3885,11 +4116,23 @@ impl SessionRunner {
         let Some(last) = self.last_entry else {
             return self.refusal(ordinal, ENTRY_MESSAGES.undo_nothing);
         };
+        // A training session's engine keeps no record of an acceptance (OA-TRN-014), so the one
+        // the controller made is answered here as a live session's engine answers it.
+        if self.trainer.is_some() && matches!(last.request.intent, Intent::AcceptHandoff(_)) {
+            return self.refusal(ordinal, ENTRY_MESSAGES.undo_handoff_back);
+        }
         self.select(last.identity.aircraft_address, ordinal)?;
         if self.selected.is_none_or(|s| s.identity != last.identity) {
             return self.refusal(ordinal, ENTRY_MESSAGES.undo_changed);
         }
         self.queue_checked(Intent::UndoLast, ordinal, stamp)
+    }
+
+    /// An accepted entry is the one `UNDO` reverses, unless the simulated neighbour made it.
+    fn note_last_entry(&mut self, command: PendingCommand) {
+        if !self.neighbour_ordinals.contains(&command.ordinal) {
+            self.last_entry = Some(command);
+        }
     }
 
     /// Keep each entry's result for 5 recorded seconds and remember the last accepted entry.
@@ -3939,7 +4182,7 @@ impl SessionRunner {
             if dispatch.result == ENTRY_MESSAGES.undone {
                 self.last_entry = None;
             } else if dispatch.result == ENTRY_MESSAGES.accepted {
-                self.last_entry = Some(*command);
+                self.note_last_entry(*command);
             }
             self.recent_results.push((frame_ns, text));
         }
@@ -4299,6 +4542,8 @@ struct Loaded<'a> {
     /// The session's loop settles its entries (the device session's): the deferral is logged once,
     /// after the entry chain is set and before the first cutoff and any entry (OA-REG-116).
     defer_entries: bool,
+    /// The session is a training session: its mode is the first record of its log (OA-TRN-001).
+    training: bool,
 }
 
 impl Loaded<'_> {
@@ -4449,7 +4694,17 @@ fn init_runner_with_holds(
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let executable_sha = crate::cli::hash_guarded(&current, MAX_EXECUTABLE_BYTES)?;
     fs::create_dir(output).map_err(|e| format!("create new output: {e}"))?;
-    let settings = format!("OA_OPERATED_SETTINGS\t1\nmode\tRECORDED_REPLAY\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", oa_sha256_ni::path().name());
+    let mode = if loaded.training {
+        crate::training::SessionMode::Training
+    } else {
+        crate::training::SessionMode::Live
+    };
+    let mut settings = format!("OA_OPERATED_SETTINGS\t1\nmode\t{}\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", mode.word(), oa_sha256_ni::path().name());
+    if loaded.training {
+        // A training run says what its traffic is, so nothing that reads its files takes it for
+        // a live recording (OA-TRN-010).
+        settings.push_str("traffic\tSIMULATED\n");
+    }
     let settings_sha256 = oa_sha256::sha256(settings.as_bytes());
     write_new(&output.join("settings.tsv"), settings.as_bytes())?;
     let start = Instant::now();
@@ -4467,6 +4722,19 @@ fn init_runner_with_holds(
             Ok::<_, String>(log)
         })
         .transpose()?;
+    if loaded.training {
+        // The mode is the first record of the log, taken before any other input and before the
+        // first cutoff (OA-TRN-001, OA-REG-125).
+        match log.as_mut() {
+            Some(log) => {
+                log.apply_strict(&mut runtime, &LogInput::Training)?;
+            }
+            None => crate::runtime::regional_set_session_mode(
+                &mut runtime,
+                crate::training::SessionMode::Training,
+            )?,
+        }
+    }
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
     if loaded.defer_entries {
         // Logged by the session itself and not a setting: there is no way to start a session whose
@@ -4494,6 +4762,7 @@ fn init_runner_with_holds(
         signin: signin.map(SignInConsole::new),
         queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
         last_entry: None,
+        neighbour_ordinals: Vec::new(),
         recent_results: Vec::new(),
         current_frame: None,
         journal: {
@@ -4524,6 +4793,12 @@ fn init_runner_with_holds(
         recording: Vec::new(),
         waiting_entries: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
         waiting_controls: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
+        trainer: None,
+        links: crate::training::LinkGuard::new(if loaded.training {
+            crate::training::SessionMode::Training
+        } else {
+            crate::training::SessionMode::Live
+        }),
         log_path: input_log.map(Path::to_path_buf),
         report_latency_ns: None,
         close_unanswered: Vec::new(),
@@ -4546,6 +4821,8 @@ fn init_runner_with_holds(
 
 /// The input log a device session writes in its output directory when `--input-log` names none.
 pub const DEVICE_LOG_FILE: &str = "session.oalog";
+/// The same for a training session, under a name of its own so no one takes it for a live log.
+pub const TRAINING_LOG_FILE: &str = "training.oalog";
 
 /// The names [`SessionRunner::close_unanswered`] gives the files the close did not hear from.
 const REFUSAL_RECORD_FILE: &str = "refusal record";
@@ -4580,6 +4857,8 @@ struct CloseIdentity {
     script_sha: [u8; 32],
     settings_sha: [u8; 32],
     log_path: Option<PathBuf>,
+    /// Whether the session was live or in training, which the manifest states.
+    mode: crate::training::SessionMode,
 }
 
 impl CloseIdentity {
@@ -4597,6 +4876,7 @@ impl CloseIdentity {
             script_sha,
             settings_sha: runner.settings_sha256,
             log_path: runner.log_path.clone(),
+            mode: runner.links.mode(),
         }
     }
 }
@@ -4988,7 +5268,8 @@ fn incomplete_manifest(
     given_up_after: std::time::Duration,
 ) -> String {
     let mut text = format!(
-        "OA_OPERATED_MANIFEST\t1\nmode\tRECORDED_REPLAY\ninput_sha256\t{}\nmodel_sha256\t{}\nexecutable_sha256\t{}\nsettings\tsettings.tsv\t{}\nscript_sha256\t{}\n",
+        "OA_OPERATED_MANIFEST\t1\nmode\t{}\ninput_sha256\t{}\nmodel_sha256\t{}\nexecutable_sha256\t{}\nsettings\tsettings.tsv\t{}\nscript_sha256\t{}\n",
+        identity.mode.word(),
         oa_sha256::to_hex(&identity.input_sha),
         oa_sha256::to_hex(&identity.model_sha),
         oa_sha256::to_hex(&identity.executable_sha),
@@ -5053,7 +5334,8 @@ fn close_output(
         &runner.output.join("operator.tsv"),
         operator_journal_bytes(&runner.journal),
     )?;
-    let mut manifest = format!("OA_OPERATED_MANIFEST\t1\nmode\tRECORDED_REPLAY\ninput_sha256\t{}\nmodel_sha256\t{}\nexecutable_sha256\t{}\nsettings\tsettings.tsv\t{}\noperator_journal\toperator.tsv\t{}\nprocessor_report\tprocessor-report.tsv\t{}\nscript_sha256\t{}\n",
+    let mut manifest = format!("OA_OPERATED_MANIFEST\t1\nmode\t{}\ninput_sha256\t{}\nmodel_sha256\t{}\nexecutable_sha256\t{}\nsettings\tsettings.tsv\t{}\noperator_journal\toperator.tsv\t{}\nprocessor_report\tprocessor-report.tsv\t{}\nscript_sha256\t{}\n",
+        identity.mode.word(),
         oa_sha256::to_hex(&input_sha), oa_sha256::to_hex(&model_sha), oa_sha256::to_hex(&executable_sha),
         oa_sha256::to_hex(&runner.settings_sha256),
         oa_sha256::to_hex(&oa_sha256::sha256(operator_journal_bytes(&runner.journal))),
@@ -5195,6 +5477,48 @@ fn write_processor_report(path: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err("processor report exceeds 1 MiB bound; REPORT TO TECHNICIAN".into());
     }
     write_new(path, bytes)
+}
+
+/// What a session reads at its start: its recording and the rows set aside from it, or the
+/// scenario of a training session and its simulator.
+struct StartInput {
+    sha256: [u8; 32],
+    batches: Vec<RecordedBatch>,
+    set_aside: SetAsideRows,
+    trainer: Option<crate::training::Trainer>,
+}
+
+/// Reads the input of a session and declares it to the check that keeps training and live
+/// traffic apart (OA-TRN-005, OA-TRN-008): a training session reads its scenario and no
+/// recording, and a live session refuses a recording the simulator wrote, each with a reason.
+fn start_input(input: &Path, files: &ConsoleFiles<'_>) -> Result<StartInput, String> {
+    if let Some(scenario) = files.training {
+        // A recording given with a scenario is a live input in training: refused, never read. So
+        // is a preferences file, which training would write and a live session then take.
+        let given = Some(input).filter(|p| !p.as_os_str().is_empty());
+        admit_training_start(given, files.preferences)?;
+        let bytes = crate::cli::read_guarded(scenario, crate::training::MAX_SCENARIO_BYTES)
+            .map_err(|e| format!("{}: {e}", scenario.display()))?;
+        let parsed = crate::training::parse_scenario(&bytes)
+            .map_err(|e| format!("{}: {e}", scenario.display()))?;
+        return Ok(StartInput {
+            sha256: oa_sha256::sha256(&bytes),
+            batches: Vec::new(),
+            set_aside: SetAsideRows::default(),
+            trainer: Some(crate::training::Trainer::new(&parsed)),
+        });
+    }
+    let bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
+    // The file is named in the refusal; the parse below refuses the same bytes without a name.
+    crate::training::live_recording_bytes(&bytes, &format!("--input {}", input.display()))?;
+    let mut set_aside = SetAsideRows::default();
+    let batches = parse_recording_set_aside(&bytes, &mut set_aside)?;
+    Ok(StartInput {
+        sha256: oa_sha256::sha256(&bytes),
+        batches,
+        set_aside,
+        trainer: None,
+    })
 }
 
 /// Headless recorded-session runner. Logical frames and pixels are deterministic; receipt-time
@@ -5375,17 +5699,15 @@ pub fn run_script_session_with_files(
     let acquisition = load_acquisition(files.acquisition_file)?;
     let terrain_volumes = load_terrain_volumes(files.terrain_volumes)?;
     let signin = load_signin(files)?;
-    let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
-    let input_sha = oa_sha256::sha256(&input_bytes);
-    let mut set_aside = SetAsideRows::default();
-    let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
+    let started = start_input(input, files)?;
+    let input_sha = started.sha256;
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes).map_err(|e| format!("{}: {e}", script.display()))?;
     let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
         output,
         model_source,
-        batches,
+        started.batches,
         input_log,
         holds,
         Loaded {
@@ -5397,9 +5719,11 @@ pub fn run_script_session_with_files(
             signin: signin.as_ref(),
             scope: files.scope,
             defer_entries: false,
+            training: started.trainer.is_some(),
         },
     )?;
-    runner.set_aside = set_aside;
+    runner.set_aside = started.set_aside;
+    runner.trainer = started.trainer;
     runner.power = files
         .power_status
         .map(|dir| crate::power_status::PowerWatch::new(dir.to_path_buf()));
@@ -5631,6 +5955,11 @@ fn submit_line(
     stamp: ClockStamp,
 ) -> Result<bool, String> {
     let command = core::mem::take(line);
+    // The words of the pilot are told to the simulated pilot, not made a request of the engine.
+    let words: Vec<&str> = command.split_ascii_whitespace().collect();
+    if let Some(word) = crate::training::read_pilot(&words) {
+        return runner.pilot_entry(word, stamp);
+    }
     // The reference console reads the typed line with the grammar into a request and makes that
     // request; an empty line is the bare Enter key, the second entry that confirms a pending take.
     let (position, principal) = runner.console_claim();
@@ -5731,15 +6060,19 @@ pub fn run_device_session_with_files(
     if idle_limit_seconds == 0 || idle_limit_seconds > NATIVE_IDLE_LIMIT_SECONDS {
         return Err("native idle limit must be 1..=300 seconds".into());
     }
-    let input_bytes = crate::cli::read_guarded(input, MAX_RECORDING_BYTES)?;
-    let input_sha = oa_sha256::sha256(&input_bytes);
-    let mut set_aside = SetAsideRows::default();
-    let batches = parse_recording_set_aside(&input_bytes, &mut set_aside)?;
+    let started = start_input(input, files)?;
+    let input_sha = started.sha256;
     // A session with a controller in front of it always has an input log, for the entries are
     // recorded off its loop and settled by it: with none named it writes one in its output
     // directory, under a fixed name, and says so. If the log cannot be created the session does
     // not start (see `init_runner_with_holds`).
-    let log_path = input_log.map_or_else(|| output.join(DEVICE_LOG_FILE), Path::to_path_buf);
+    // A training session's own name keeps its log apart from a live session's (OA-TRN-010).
+    let default_log = if started.trainer.is_some() {
+        TRAINING_LOG_FILE
+    } else {
+        DEVICE_LOG_FILE
+    };
+    let log_path = input_log.map_or_else(|| output.join(default_log), Path::to_path_buf);
     if input_log.is_none() {
         eprintln!(
             "oa-regional-console: no --input-log named; the input log is {} (--input-log names another place)",
@@ -5757,10 +6090,10 @@ pub fn run_device_session_with_files(
             return Err(error);
         }
     };
-    let started = init_runner_with_holds(
+    let init = init_runner_with_holds(
         output,
         model_source,
-        batches,
+        started.batches,
         Some(&log_path),
         holds,
         Loaded {
@@ -5772,16 +6105,18 @@ pub fn run_device_session_with_files(
             signin: signin.as_ref(),
             scope: Some(scope),
             defer_entries: true,
+            training: started.trainer.is_some(),
         },
     );
-    let (mut runner, model_sha, executable_sha) = match started {
-        Ok(started) => started,
+    let (mut runner, model_sha, executable_sha) = match init {
+        Ok(init) => init,
         Err(error) => {
             let _ = display.close();
             return Err(error);
         }
     };
-    runner.set_aside = set_aside;
+    runner.set_aside = started.set_aside;
+    runner.trainer = started.trainer;
     runner.power = Some(crate::power_status::PowerWatch::new(
         files.power_status.map_or_else(
             || PathBuf::from(crate::power_status::DEFAULT_DIR),
@@ -6261,6 +6596,7 @@ pub fn replay_input_log_with_files(
         signin: signin.as_ref(),
         scope: files.scope,
         defer_entries: false,
+        training: false,
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;
     crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
@@ -6790,6 +7126,141 @@ mod entry_console_tests {
         assert!(option(&["--scope-size", "1200x604", "--scope-size", "1200x604"]).is_err());
     }
 
+    // REQ: OA-REG-127, OA-TRN-001, OA-TRN-005
+    #[test]
+    fn the_options_of_a_training_session_are_read_and_a_live_input_in_it_is_refused() {
+        let parse =
+            |args: &[&str]| parse_args(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        let started = parse(&[
+            "--training",
+            "t.tsv",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .unwrap();
+        assert_eq!(started.training, Some(PathBuf::from("t.tsv")));
+        assert_eq!(started.output, PathBuf::from("o"));
+        // A live start has none.
+        let live = parse(&[
+            "--input",
+            "i",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .unwrap();
+        assert_eq!(live.training, None);
+        // Preferences are a file the live sessions share: refused in training.
+        let refused = parse(&[
+            "--training",
+            "t.tsv",
+            "--controllers",
+            "c.tsv",
+            "--preferences",
+            "p.tsv",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .err()
+        .expect("a live preferences file in training is refused");
+        assert!(
+            refused.contains(
+                "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: --preferences p.tsv; 1 REFUSED"
+            ),
+            "{refused}"
+        );
+        // A live input in training is refused with its reason and the count, and nothing starts.
+        let refused = parse(&[
+            "--training",
+            "t.tsv",
+            "--input",
+            "feed.tsv",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .err()
+        .expect("a live input in training is refused");
+        assert!(
+            refused.contains("TRAINING REFUSES LIVE INPUT: --input feed.tsv; 1 REFUSED"),
+            "{refused}"
+        );
+        // The order of the options does not matter to the check.
+        assert!(parse(&[
+            "--input",
+            "feed.tsv",
+            "--training",
+            "t.tsv",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .is_err());
+        // A scenario twice, and a replay with a scenario, are not a session.
+        assert!(parse(&[
+            "--training",
+            "a",
+            "--training",
+            "b",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s"
+        ])
+        .is_err());
+        assert!(parse(&["--replay-log", "l", "--training", "t", "--synthetic-model"]).is_err());
+        // A training start still names its output.
+        assert!(parse(&["--training", "t.tsv", "--synthetic-model", "--script", "s"]).is_err());
+    }
+
+    // REQ: OA-REG-128, OA-TRN-012
+    #[test]
+    fn a_pilot_word_is_an_action_of_the_script_and_has_no_request() {
+        assert!(matches!(
+            parse_action("HEADING 270"),
+            Ok(Action::Pilot(Ok(oa_display::console::PilotEntry::Heading(
+                270
+            ))))
+        ));
+        assert!(matches!(
+            parse_action("SPEED 250"),
+            Ok(Action::Pilot(Ok(oa_display::console::PilotEntry::Speed(
+                250
+            ))))
+        ));
+        assert!(matches!(
+            parse_action("RESUME"),
+            Ok(Action::Pilot(Ok(oa_display::console::PilotEntry::Resume)))
+        ));
+        // Past a bound it is still a pilot's word, which the session refuses as one.
+        assert!(matches!(
+            parse_action("HEADING 0"),
+            Ok(Action::Pilot(Err("HEADING")))
+        ));
+        assert!(matches!(
+            parse_action("SPEED 501"),
+            Ok(Action::Pilot(Err("SPEED")))
+        ));
+        // It has no form on the wire: a request made of it is no kind.
+        let pilot = Action::Pilot(Ok(oa_display::console::PilotEntry::Resume));
+        let request = crate::entry_request::request_for(&pilot, 1, 0, [0; 8]);
+        assert_eq!((request.kind, request.args.len()), (0, 0));
+        assert!(crate::entry_request::checked_request_bytes(&pilot, 1).is_err());
+    }
+
     // The console's scope size on a display: its own size, 8192 a side at most, the smaller
     // chosen size when it fits, and 1200x604 at least.
     // REQ: OA-REG-089
@@ -7241,13 +7712,18 @@ mod entry_console_tests {
     // REQ: OA-DSP-117
     // REQ: OA-DEMO-004
     #[test]
-    fn the_console_does_not_know_the_demos_pilot_words() {
-        for line in ["HEADING 270", "SPEED 250", "RESUME"] {
+    fn the_console_reads_the_pilot_words_for_training_and_a_lower_case_word_is_unknown() {
+        // The three words are the simulated pilot's (OA-TRN-012): the grammar reads them, a live
+        // session refuses each with its reason and counts it, and none has a form on the wire.
+        for line in ["heading 270", "speed 250", "resume"] {
             assert_eq!(
                 parse_action(line),
                 Err("unknown or malformed console action".to_owned()),
                 "{line}"
             );
+        }
+        for line in ["HEADING 270", "SPEED 250", "RESUME"] {
+            assert!(matches!(parse_action(line), Ok(Action::Pilot(_))), "{line}");
         }
     }
 
@@ -8294,6 +8770,61 @@ mod entry_console_tests {
         assert!(have <= bytes);
         operator_journal_push(&mut runner.journal, "X".repeat(bytes - have)).unwrap();
         assert_eq!(operator_journal_bytes(&runner.journal).len(), bytes);
+    }
+
+    /// Makes a runner a training one, with a training aircraft at the address of ABC101.
+    fn train(runner: &mut SessionRunner) {
+        let address = runner.selected.expect("a selected flight").view.address;
+        let scenario = crate::training::parse_scenario(
+            format!(
+                "OA-TRAINING\t1\nAIRCRAFT\tABC101\t{address:06X}\t410000000\t-870000000\t12000\t250\t90\t1\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        runner.links = crate::training::LinkGuard::new(crate::training::SessionMode::Training);
+        runner.trainer = Some(crate::training::Trainer::new(&scenario));
+    }
+
+    // Derivation: words of the pilot typed with no frame between them make redraws like any
+    // entry. From 8,000 used, the gate of OA-REG-082 takes entries while 8,048 or fewer are used
+    // and refuses the rest, whatever their number, so 300 words leave the session running; 64
+    // frames on, the window is empty and the controller's entry is taken.
+    // REQ: OA-REG-128, OA-REG-082
+    #[test]
+    fn pilot_words_past_the_entry_limit_are_refused_and_never_end_the_session() {
+        for training in [false, true] {
+            let (mut runner, output) = ready(&format!("limit-pilot-{training}"));
+            if training {
+                run(&mut runner, 0, "SELECT ABC101");
+                train(&mut runner);
+            }
+            runner.console_redraws.set_used(8_000);
+            for _ in 0..300 {
+                run(&mut runner, 0, "HEADING 180");
+            }
+            let [presentation, journal] = runner.limits.refused();
+            assert!(presentation > 200 && journal == 0, "{presentation}");
+            assert!(runner.console_redraws.used() < 8_192);
+            let frame = runner.console_redraws.frame();
+            runner.console_redraws.advance_to(frame + 64);
+            run(&mut runner, 0, "ACTOR 1");
+            assert_eq!(runner.actor, Some(1));
+            assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+            let _ = fs::remove_dir_all(output);
+        }
+    }
+
+    // REQ: OA-REG-128, OA-REG-082
+    #[test]
+    fn a_pilot_word_with_the_journal_full_is_refused_and_the_session_goes_on() {
+        let (mut runner, output) = ready("limit-pilot-journal");
+        pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
+        run(&mut runner, 0, "HEADING 180");
+        run(&mut runner, 0, "HEADING 0");
+        assert_eq!(runner.limits.refused(), [0, 2]);
+        assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let _ = fs::remove_dir_all(output);
     }
 
     // Derivation: a numbered entry has a u64 ordinal and no limit on how many a session makes

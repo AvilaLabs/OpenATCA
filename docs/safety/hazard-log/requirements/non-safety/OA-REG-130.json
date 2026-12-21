@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-130",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The manifest, journal and log name of a training run are records for the technician.",
+  "register_clause": "A training run's settings, manifest, journal row and log name state the mode."
+}

@@ -67,6 +67,10 @@ pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery,
         match reader.next_record() {
             Ok(Some(_)) => records += 1,
             Ok(None) => break None,
+            // A training record out of place is not a torn end to cut off: the log is refused.
+            Err(fault) if fault.reason == crate::input_log::TRAINING_NOT_FIRST => {
+                return Err(fault)
+            }
             Err(fault) => break Some(format!("record {}: {}", fault.record, fault.reason)),
         }
     };
@@ -112,6 +116,22 @@ pub fn resume(
     runtime: &mut crate::runtime::RegionalRuntime,
 ) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
     use crate::input_log::LogInput;
+    // The restart is of a live run: the log of a training run is simulated input (OA-TRN-008),
+    // refused before anything is written beside it.
+    let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);
+    crate::input_log_file::open_log(old)?
+        .take(crate::training::LOG_HEAD_BYTES as u64)
+        .read_to_end(&mut head)
+        .map_err(|error| format!("read the head of the log: {error}"))?;
+    if crate::training::log_head_is_training(&head) {
+        return Err(crate::training::refused_link(
+            crate::training::SessionMode::Live,
+            &crate::training::Link::Input {
+                source: crate::training::InputSource::Simulated,
+                name: &old.display().to_string(),
+            },
+        ));
+    }
     let recovery = recover_log_file(old)?;
     let adaptation = crate::runtime::regional_adaptation_sha256(runtime);
     let source = crate::input_log_file::open_log(&beside(old, "recovered"))?;

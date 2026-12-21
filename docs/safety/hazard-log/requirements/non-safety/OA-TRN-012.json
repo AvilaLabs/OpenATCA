@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-012",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The pilot's response to a typed word exists only in a training session and moves only simulated aircraft.",
+  "register_clause": "A word of the pilot is told to the pilot of the selected aircraft, who acts after 5 s."
+}

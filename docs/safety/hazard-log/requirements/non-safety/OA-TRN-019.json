@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-019",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "A dependency rule of the build, not a function of the running engine.",
+  "register_clause": "The training mode adds no dependency and links no package that measures, tests or demonstrates."
+}

@@ -618,6 +618,7 @@ dependencies = [
  "oa-msaw",
  "oa-mva",
  "oa-nam",
+ "oa-pilot-sim",
  "oa-quarantine",
  "oa-reference-display",
  "oa-regional-input",

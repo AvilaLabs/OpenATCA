@@ -255,17 +255,17 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
     ),
     (
         "operator.rs",
-        "run_device_session_with_files",
+        "run_script_session_with_files",
         1,
-        When::Close,
-        "the recording read before the first frame; the journal is written by the close",
+        When::Elsewhere,
+        "a script session reads its script before it runs; it has no controller in front of it, and its journal is written by the close",
     ),
     (
         "operator.rs",
-        "run_script_session_with_files",
+        "start_input",
         2,
-        When::Elsewhere,
-        "a script session reads its files before it runs; it has no controller in front of it, and its journal is written by the close",
+        When::Start,
+        "the recording (or, in training, the scenario) read before the first frame, by both kinds of session",
     ),
     (
         "operator.rs",
@@ -444,7 +444,9 @@ fn the_device_session_defers_its_entries_and_always_has_a_log_and_a_script_does_
     let device = function_text("run_device_session_with_files");
     assert!(device.contains("defer_entries: true"));
     assert!(device.contains("Some(&log_path)"));
-    assert!(device.contains("output.join(DEVICE_LOG_FILE)"));
+    // The fixed name is the live log's, or the training log's name when the session trains.
+    assert!(device.contains("DEVICE_LOG_FILE"));
+    assert!(device.contains("output.join(default_log)"));
     assert!(!device.contains("defer_entries: false"));
     let script = function_text("run_script_session_with_files");
     assert!(script.contains("defer_entries: false"));

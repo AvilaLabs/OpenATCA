@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-195",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The display side of every-frame is held by OA-TRN-004 and OA-REG-126; this states the live frame has none.",
+  "register_clause": "Every frame of a training session carries the status and a live one has none."
+}

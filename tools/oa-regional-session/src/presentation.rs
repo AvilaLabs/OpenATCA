@@ -791,6 +791,8 @@ fn assemble(
         &mut p.frame.aural,
     );
     p.starts.finish();
+    // The word of a training session comes first, so it is the first line of the banner.
+    training_status(p, rt);
     statuses(
         p,
         &rt.surveillance,
@@ -1869,6 +1871,20 @@ fn host_statuses(p: &mut Presentation, rt: &mut RegionalRuntime, time_ns: i64) {
             subject,
             dif::FLAG_REQUIRED,
             &text,
+        );
+    }
+}
+
+/// The word TRAINING as a status of kind 26 in every frame of a training session (OA-REG-126,
+/// OA-TRN-004). A live session writes nothing, so its frames are the bytes they always were.
+fn training_status(p: &mut Presentation, rt: &RegionalRuntime) {
+    if rt.session.mode().is_training() {
+        push_status(
+            p,
+            dif::STATUS_TRAINING,
+            0,
+            dif::FLAG_REQUIRED,
+            crate::training::TRAINING_TEXT,
         );
     }
 }

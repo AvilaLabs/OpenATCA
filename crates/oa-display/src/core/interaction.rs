@@ -246,6 +246,9 @@ pub struct InteractionState {
     selected_view_sequence: u32,
     selected_identity: Option<FlightIdentity>,
     selection_kind: SelectionKind,
+    /// An accepted handoff acceptance leaves the undo record as it stood (a training session). It
+    /// sits in the padding before the next column.
+    accept_keeps_undo: bool,
     last_view_sequence: u32,
     has_view_sequence: bool,
     last_input_sequence: u32,
@@ -303,6 +306,7 @@ pub const fn interaction_new() -> InteractionState {
         queue_prior: [Prior::None; COMMAND_CAPACITY],
         queue_len: 0,
         undo: None,
+        accept_keeps_undo: false,
         take: None,
     }
 }
@@ -574,7 +578,7 @@ pub fn complete_oldest(
     let n = usize::from(state.queue_len);
     let completed = state.queue_input_sequence.first().copied().unwrap_or(0);
     if outcome == CommandOutcome::Accepted {
-        if let Some(head) = next_intent(state) {
+        if let Some(head) = next_intent(state).filter(|head| spends_undo(state, head.intent)) {
             // An accepted undo spends the record: an entry is undone once.
             state.undo = (head.intent != Intent::UndoLast).then_some(UndoRecord {
                 identity: head.identity,
@@ -599,6 +603,18 @@ pub fn complete_oldest(
     state.last_outcome = outcome;
     state.last_refusal = 0;
     InteractionResult::Applied
+}
+
+/// Whether an accepted `intent` replaces the undo record.
+fn spends_undo(state: &InteractionState, intent: Intent) -> bool {
+    !(state.accept_keeps_undo && matches!(intent, Intent::AcceptHandoff(_)))
+}
+
+/// From now an accepted handoff acceptance leaves the record of the last entry as it stands. A
+/// training session sets this: its acceptances are a simulated neighbour's, not the controller's
+/// (OA-TRN-014), and the controller's `UNDO` still reverses the controller's own entry.
+pub fn keep_undo_through_accept(state: &mut InteractionState) {
+    state.accept_keeps_undo = true;
 }
 
 /// Takes the oldest queued command out of the queue without an outcome: the entry it stood for
@@ -634,7 +650,7 @@ pub fn complete_detached(
     if outcome == CommandOutcome::None || outcome == CommandOutcome::Pending {
         return refuse(state, Refusal::NoPendingCommand);
     }
-    if outcome == CommandOutcome::Accepted {
+    if outcome == CommandOutcome::Accepted && spends_undo(state, command.intent) {
         state.undo = (command.intent != Intent::UndoLast).then_some(UndoRecord {
             identity: command.identity,
             intent: command.intent,

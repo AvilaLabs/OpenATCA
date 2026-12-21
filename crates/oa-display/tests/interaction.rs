@@ -1055,3 +1055,36 @@ fn completing_a_detached_command_gives_its_outcome_and_leaves_the_undo_record_on
         "a refused entry leaves the earlier undo as it was"
     );
 }
+
+// A training session's acceptances are a simulated neighbour's: with the flag set, an accepted
+// acceptance leaves the record of the last entry, completed at once or after its record; without
+// it, the acceptance is the last entry, as it always was.
+// REQ: OA-TRN-014
+#[test]
+fn an_accept_kept_from_the_undo_record_leaves_the_entry_before_it() {
+    let key = identity(0x445566, 5);
+    let views = [view(key, 2)];
+    for keeps in [false, true] {
+        let mut state = interaction_new();
+        if keeps {
+            keep_undo_through_accept(&mut state);
+        }
+        select_target(&mut state, &views, 1, key.aircraft_address, 2, Some(key));
+        enqueue_intent(
+            &mut state,
+            &views,
+            2,
+            7,
+            900,
+            Intent::SetAssignedAltitude(9_000),
+        );
+        complete_oldest(&mut state, 7, CommandOutcome::Accepted);
+        enqueue_intent(&mut state, &views, 3, 8, 901, Intent::AcceptHandoff(31));
+        let accept = next_intent(&state).unwrap();
+        complete_oldest(&mut state, 8, CommandOutcome::Accepted);
+        let expected = if keeps { 7 } else { 8 };
+        assert_eq!(undo_record(&state).unwrap().input_sequence, expected);
+        complete_detached(&mut state, accept, CommandOutcome::Accepted);
+        assert_eq!(undo_record(&state).unwrap().input_sequence, expected);
+    }
+}

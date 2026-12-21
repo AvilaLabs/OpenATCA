@@ -12,7 +12,7 @@
 //! the first record that differs and names the digest. Wall time is measured by the caller and
 //! never hashed (RULESET B6).
 
-use crate::input_log::{replay_stream, Evidence, InputSide, LogFault};
+use crate::input_log::{replay_stream, Evidence, InputSide, LogFault, StreamReader};
 use crate::input_log_file::{create_new, fault_text, STOP_MARK, UNLOGGED_MARK};
 use crate::input_log_recover::recover_prefix;
 use crate::runtime::{
@@ -292,6 +292,59 @@ fn named(fault: &LogFault, log: &Path, runtime: &RegionalRuntime) -> String {
     }
 }
 
+/// The longest a spare following a live log waits for the log's first record to be whole.
+const FIRST_RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A file read from a place of its own, which leaves the file's cursor where it was.
+struct At<'a> {
+    file: &'a std::fs::File,
+    offset: u64,
+}
+
+impl Read for At<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = std::os::unix::fs::FileExt::read_at(self.file, buf, self.offset)?;
+        self.offset = self.offset.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+/// Whether the first record of the log in `file` is the mode of a training session, judged on the
+/// whole, verified record. A live log whose first record is still being written is read again until
+/// it is whole, for [`FIRST_RECORD_WAIT`] at most. A finished log without one, and a log with any
+/// other fault, is left to the replay to name.
+fn first_record_is_training(file: &std::fs::File, mode: Mode) -> Result<bool, String> {
+    let start = std::time::Instant::now();
+    loop {
+        let mut adaptation = [0u8; 32];
+        let whole_header =
+            std::os::unix::fs::FileExt::read_exact_at(file, &mut adaptation, ADAPTATION_AT as u64)
+                .is_ok();
+        let first = whole_header.then(|| {
+            StreamReader::new(At { file, offset: 0 }, &adaptation)
+                .and_then(|mut reader| reader.next_record())
+        });
+        let waiting = match &first {
+            None | Some(Ok(None)) => true,
+            Some(Err(fault)) => fault.reason.starts_with("truncated"),
+            Some(Ok(Some(_))) => false,
+        };
+        if !waiting || mode != Mode::Live {
+            return Ok(matches!(
+                first,
+                Some(Ok(Some((_, crate::input_log::LogInput::Training))))
+            ));
+        }
+        if start.elapsed() >= FIRST_RECORD_WAIT {
+            return Err(
+                "the first record of the log is not whole; nothing was rebuilt; start the spare again"
+                    .into(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Rebuilds `runtime` from the log at `log` to its last whole record, against the evidence file
 /// at `evidence`, and returns what it reached. `lines`, when given, is a new file that gets
 /// `record<TAB>line` for every record applied, for a comparison of two rebuilds. An error names
@@ -304,6 +357,17 @@ pub fn rebuild(
     lines: Option<&Path>,
 ) -> Result<Rebuilt, String> {
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
+    // A spare following the log is a link to the node network, which a training run refuses
+    // (OA-TRN-007): the log says its mode in its first record, so nothing is judged, and nothing
+    // applied, until that record is whole.
+    if first_record_is_training(&file, mode)? {
+        return Err(crate::training::refused_link(
+            crate::training::SessionMode::Training,
+            &crate::training::Link::Node {
+                name: &log.display().to_string(),
+            },
+        ));
+    }
     let live = crate::input_log_file::open_evidence(evidence)?;
     let mut out = lines
         .map(|path| create_new(path).map(std::io::BufWriter::new))

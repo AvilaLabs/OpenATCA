@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-129",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The answers of a training session enter the engine as ordinary commands already covered by the entry requirements.",
+  "register_clause": "The neighbour's acceptance enters the queue as an ordinary command and is logged."
+}

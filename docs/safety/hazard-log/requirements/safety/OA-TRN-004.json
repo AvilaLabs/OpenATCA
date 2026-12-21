@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-004",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The controller is told by the scope itself, in every frame, that the traffic is simulated; a frame without it is the one that could be taken for live."
+}

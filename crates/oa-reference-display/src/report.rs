@@ -231,6 +231,7 @@ const fn banner_kind(kind: u8) -> bool {
             | dif::STATUS_BACKUP_TRACKING
             | dif::STATUS_HOST_FAULT
             | dif::STATUS_SHED
+            | dif::STATUS_TRAINING
             | dif::STATUS_DISPLAY_NOT_PRESENTING
             | dif::STATUS_REQUIRED_NOT_PRESENTED
     )

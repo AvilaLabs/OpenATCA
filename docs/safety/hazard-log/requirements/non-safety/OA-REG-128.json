@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-128",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The words of the pilot have no form as a request of the engine; the live refusal is OA-TRN-016.",
+  "register_clause": "The pilot's words are read before the grammar that makes a request, and have no request."
+}

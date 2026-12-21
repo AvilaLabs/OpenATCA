@@ -1,0 +1,7 @@
+OA-TRAINING	1
+# One AIRCRAFT line for each aircraft, fields separated by tabs:
+# callsign, address (hexadecimal), latitude and longitude in 1e-7 degrees, altitude in feet,
+# speed in knots, heading in degrees, and the position (1 or 2) that holds the flight.
+AIRCRAFT	TRN101	ABC101	410000000	-870000000	10000	250	90	1
+AIRCRAFT	TRN102	ABC102	410500000	-868000000	12000	280	270	1
+AIRCRAFT	TRN103	ABC103	409000000	-871000000	24000	320	45	2

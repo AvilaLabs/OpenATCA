@@ -29,6 +29,7 @@ fn main() {
             preferences: options.preferences.as_deref(),
             power_status: options.power_status.as_deref(),
             scope: options.scope,
+            training: options.training.as_deref(),
         };
         match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {

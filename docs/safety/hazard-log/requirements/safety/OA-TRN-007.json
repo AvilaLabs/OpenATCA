@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-007",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A spare node following the log of a training run would take simulated traffic as the live session's."
+}

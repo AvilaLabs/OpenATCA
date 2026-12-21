@@ -484,7 +484,7 @@ pub enum InputError {
     RadarBadRow,
     /// A radar row over the protocol's line limit.
     RadarRowTooLong,
-    /// A line of the file that is not valid UTF-8 (see [`set_aside_non_utf8`]).
+    /// A line of the file that is not valid UTF-8 (see [`recording_bytes`]).
     NotUtf8,
 }
 // A7.2: cold enum, size guard waived; one parser result.
@@ -1111,15 +1111,42 @@ pub fn parse_event_line_into(
     parse_event_line_counted_into(line, Some(texts)).map(|(event, _)| event)
 }
 
-/// The line [`set_aside_non_utf8`] puts where a line that is not UTF-8 stood. It is one NUL byte,
+/// The line [`recording_bytes`] puts where a line that is not UTF-8 stood. It is one NUL byte,
 /// so the text is never longer than the bytes; no row parses from it.
 pub const NON_UTF8_ROW: &str = "\0";
+
+/// The start of the line only the training simulator writes in a recording (OA-TRN-008).
+const SIMULATED_LINE: &[u8] = b"SIMULATED";
+
+/// Whether the recording `bytes` says the simulator wrote any of it: some line of it begins
+/// `SIMULATED`. The simulator puts `SIMULATED<TAB>1` second; every line is looked at, so that a
+/// copy with other line ends, or one with simulated rows appended to a live recording, is not taken
+/// as live.
+pub fn recording_is_simulated(bytes: &[u8]) -> bool {
+    bytes
+        .split(|b| *b == b'\n')
+        .any(|line| line.starts_with(SIMULATED_LINE))
+}
+
+/// The recording holds a line the simulator wrote, so no row of it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SimulatedRecording;
+
+/// The one step every reader of a recording takes from its bytes to its rows (OA-TRN-008): a
+/// recording with a `SIMULATED` line anywhere is refused whole, before any row, and otherwise the
+/// bytes are given with every line that is not valid UTF-8 replaced (see `set_aside_non_utf8`).
+pub fn recording_bytes(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, SimulatedRecording> {
+    if recording_is_simulated(bytes) {
+        return Err(SimulatedRecording);
+    }
+    Ok(set_aside_non_utf8(bytes))
+}
 
 /// The input's bytes with every line that is not valid UTF-8 replaced by [`NON_UTF8_ROW`], so the
 /// reader sets it aside by its line number like any row that does not parse. The other lines, the
 /// line breaks and the line numbers are unchanged; input that is all valid UTF-8 is returned as
 /// it is.
-pub fn set_aside_non_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+fn set_aside_non_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     if core::str::from_utf8(bytes).is_ok() {
         return std::borrow::Cow::Borrowed(bytes);
     }

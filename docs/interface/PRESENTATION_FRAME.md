@@ -228,7 +228,7 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
-separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work. Statuses appear in rank order; a display draws them in that order and
+separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
@@ -245,6 +245,8 @@ publishes no frame, no status comes, and the display's own rule of section 8 app
 Kind 24 is written by the engine only while a condition of the host it runs on stands, so a frame from a host with none is the bytes it always was (`docs/design/OS_FAULTS.md`): subject 0 says the engine was restarted and the picture was absent for the time in the text (message 700), subject 1 that the host clock stepped forward or back by the amount in the text, so the wall times of the log are not reliable from then (701), and subject 2 that the engine's frames are late against their deadline, by the amount in the text (702). Each text tells the controller to report to the technician.
 
 Kind 25 is written by the engine only while it has shed work, so a frame from an engine that sheds nothing is the bytes it always was (`docs/design/POWER_SHED.md`): subject 0 says the host is on battery, with the minutes the host says are left, or that it gives no figure (messages 743, 746 and 744), and subject 1 that late frames have shed the conflict probe (745), written only from the late frame that sheds it, since the ranks before it are not seen. On battery the text names what is shed, in order of its shedding, as `STATS ADSB QUAR PROBE`; for late frames it is `SHED: PROBE`. It is required and gives no next step: no alert, track or other status of the frame changes with it.
+
+Kind 26 is written by the engine in every frame of a training session and in no other (`docs/design/TRAINING.md`): subject 0, the text `TRAINING` (message 763), required, no next step. It is the first status of the frame, so a display that draws the statuses in order draws it first; no alert, track or other status of the frame changes with it, and a frame of a live session is the bytes it always was.
 
 ### 3.5 List row (section 5), 32 bytes plus text
 

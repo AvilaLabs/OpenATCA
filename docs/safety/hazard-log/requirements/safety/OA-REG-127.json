@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-127",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The console's start refuses a live input in training and a simulated one in a live session, every reason told, before anything starts."
+}

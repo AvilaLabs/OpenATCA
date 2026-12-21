@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-008",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A live session started on a recording the simulator wrote would show simulated traffic with no word to say so."
+}

@@ -824,3 +824,35 @@ fn each_text_of_the_status_is_a_numbered_message_and_no_other() {
         assert_eq!(table.number(text), number, "{text}");
     }
 }
+
+// REQ: OA-DSP-196
+#[test]
+fn the_training_text_is_a_numbered_message_and_no_other_text_is() {
+    let table = MessageTable::parse(MESSAGES);
+    assert_eq!(table.number("TRAINING"), 763);
+    assert_eq!(table.number("TRAINING "), 0);
+    assert_eq!(table.number("TRAINING 1"), 0);
+    assert_eq!(table.number("training"), 0);
+    assert_eq!(table.number(crate::training::TRAINING_TEXT), 763);
+    // The refusals have numbers of their own, with the name as their template's field.
+    assert_eq!(
+        table.number("TRAINING REFUSES LIVE INPUT: --input a.tsv"),
+        759
+    );
+    assert_eq!(
+        table.number("TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: bundle export"),
+        760
+    );
+    assert_eq!(
+        table.number("TRAINING REFUSES A LIVE NODE LINK: spare"),
+        761
+    );
+    assert_eq!(
+        table.number("A LIVE SESSION REFUSES SIMULATED INPUT: --input a.tsv"),
+        762
+    );
+    assert_eq!(
+        table.number("TRAINING ENTRY IN A LIVE SESSION: HEADING"),
+        764
+    );
+}

@@ -2768,3 +2768,26 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-052** Each text of the status is a row of the message table (743 to 746) and its number is found by the
   template of the row; no text of it fits two rows.
   - **Tests.** `tools/oa-regional-session/src/presentation_tests.rs` (`each_text_of_the_status_is_a_numbered_message_and_no_other`).
+
+- **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
+  the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's
+  (message 763).
+  - **Source.** Ours. The status banner is the one OA-DIF-050 describes.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `crates/oa-reference-display/tests/report.rs` (`a_training_status_is_a_banner_line_and_is_presented_with_the_banner_full_behind_it`).
+
+- **OA-DSP-194** The reference display reports the status of kind 26 as presented when it drew it, and the engine's
+  report taken for the frame leaves no required item unshown.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `tools/oa-display-kit-reference/tests/training.rs` (`the_display_draws_and_reports_the_training_status_in_every_frame`).
+
+- **OA-DSP-195** Every frame of a training session reaches the display with the status in it, from the first frame to the
+  last, and a frame of a live session has none; the status does not move any other status, alert or track.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-display-kit-reference/tests/training.rs` (`a_live_frame_has_no_such_status_and_the_display_reports_none`),
+    `tools/oa-regional-session/tests/operator_training.rs`.
+
+- **OA-DSP-196** The text of the status is a row of the message table (763) and no other row has it.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/presentation_tests.rs` (`the_training_text_is_a_numbered_message_and_no_other_text_is`).

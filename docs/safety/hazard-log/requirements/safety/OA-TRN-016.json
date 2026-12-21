@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-016",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A word of the pilot in a live session would be taken for an entry that moves an aircraft; it is refused by name and never reaches the engine."
+}

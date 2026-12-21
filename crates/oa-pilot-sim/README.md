@@ -1,6 +1,7 @@
 # oa-pilot-sim
 
-The simulated pilot of the web demo (OA-DEMO-008). A core crate (`no_std`, no `unsafe`, no allocation, no clock, no
+The simulated pilot of the web demo (OA-DEMO-008) and of the session's training mode (OA-TRN-002; the package is a
+product package since that row, so the session may link it). A core crate (`no_std`, no `unsafe`, no allocation, no clock, no
 I/O), classes B1 and B7 of `docs/RULESET.md`. The demo engine (`oa-demo-engine`) takes an aircraft off its recording
 when the controller clears it and flies it with a `Pilot`, one 1 s step at a time.
 

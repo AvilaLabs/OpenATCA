@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-002",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The simulator makes traffic for the training session only; a live session has none, and a fault in it would show as wrong simulated traffic, which the TRAINING word already says is not live.",
+  "register_clause": "The traffic of a training session comes from the simulator and a scenario file of at most 16 KiB."
+}

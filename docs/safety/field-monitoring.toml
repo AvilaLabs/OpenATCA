@@ -234,6 +234,14 @@ id = "HZ-DISPLAY-004"
   basis = "ours"
   why = "No requirement states a rate; the bound is the queue's configured depth and a display's own pace is not known until a display is built."
   next = "Read the counts against the first display built on the stream and set the figure from its pace."
+  [[hazard.indicator]]
+  means = "Connections the training check refused, by kind: a live input, an output to a live consumer or a node link in training, simulated input or a word of the pilot in a live session."
+  names = ["counts"]
+  kind = "fn"
+  file = "tools/oa-regional-session/src/training.rs"
+  target = "Any count above zero is a refusal the technician is told of on the terminal and in the operator journal at the close (TRAINING_REFUSALS); a session that ends with none has made none."
+  basis = "requirement"
+  source = "OA-TRN-009"
 
 [[hazard]]
 id = "HZ-DISPLAY-005"

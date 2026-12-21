@@ -429,6 +429,11 @@ pub const STATUS_HOST_FAULT: u8 = 24;
 /// Every alert, every track and every safety net is unchanged by it. Written only while work is
 /// shed, so a frame from an engine that sheds none is the bytes it always was.
 pub const STATUS_SHED: u8 = 25;
+/// The session is a training session: its traffic is simulated and nothing it shows is live
+/// (`docs/design/TRAINING.md`). `subject` 0, the text TRAINING, required, no next step. Written
+/// in every frame of a training session and in no other, so a frame from a live session is the
+/// bytes it always was.
+pub const STATUS_TRAINING: u8 = 26;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

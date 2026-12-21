@@ -330,3 +330,93 @@ fn the_record_lines_are_the_live_evidence_and_two_rebuilds_write_the_same() {
     assert!(again.is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A log whose first record is the mode of a training session, written in `dir`.
+fn training_log(dir: &Path) -> PathBuf {
+    let mut session = crate::input_log::LoggedSession::new(
+        runtime(LoadVariant::Conus),
+        Vec::new(),
+        1_000,
+        1 << 24,
+    )
+    .unwrap();
+    session
+        .apply(&crate::input_log::LogInput::Training)
+        .unwrap();
+    let log = dir.join("training.oalog");
+    std::fs::write(&log, session.into_log().into_inner()).unwrap();
+    log
+}
+
+// REQ: OA-TRN-007
+#[test]
+fn a_spare_does_not_follow_a_training_log_and_says_why_and_a_live_log_is_followed() {
+    let (dir, live) = written("training-link");
+    let log = training_log(&dir);
+    let refused = rebuild_of(&log, Mode::Finished).unwrap_err();
+    assert!(
+        refused.starts_with("TRAINING REFUSES A LIVE NODE LINK: "),
+        "{refused}"
+    );
+    assert!(
+        refused.ends_with("1 REFUSED; correct the options and start again"),
+        "{refused}"
+    );
+    // Refused before the evidence is looked for, so the missing evidence file is not the reason.
+    assert!(!evidence_path(&log).exists());
+    // The live log of the same directory is followed as it was.
+    assert!(rebuild_of(&live, Mode::Finished).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the log of a training run is written in two parts, 45 bytes and then, 200 ms later,
+// the rest. 45 bytes are the header and part of the first record, too few to say what it is. The
+// spare waits for the whole record and then refuses the link; judged on the first part it would
+// have taken the log for a live one and applied the record.
+// REQ: OA-TRN-007, OA-REG-104
+#[test]
+fn a_spare_waits_for_the_first_record_of_a_live_log_before_it_judges_it() {
+    let (dir, _) = written("training-wait");
+    let log = training_log(&dir);
+    let bytes = bytes_of(&log).unwrap();
+    std::fs::write(&log, &bytes[..45]).unwrap();
+    std::fs::write(evidence_path(&log), "").unwrap();
+    let rest = {
+        let (log, bytes) = (log.clone(), bytes.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            // seal-allow: test appends to the log it wrote in its temp dir
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(log)
+                .unwrap()
+                .write_all(&bytes[45..])
+                .unwrap();
+        })
+    };
+    let refused = rebuild_of(&log, Mode::Live).unwrap_err();
+    rest.join().unwrap();
+    assert!(
+        refused.starts_with("TRAINING REFUSES A LIVE NODE LINK: "),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a live log whose first record is never finished is not judged: after the wait the
+// spare says so and applies nothing.
+// REQ: OA-TRN-007, OA-REG-104
+#[test]
+fn a_spare_gives_up_on_a_live_log_whose_first_record_is_never_whole() {
+    let (dir, _) = written("training-never");
+    let log = training_log(&dir);
+    let bytes = bytes_of(&log).unwrap();
+    std::fs::write(&log, &bytes[..45]).unwrap();
+    std::fs::write(evidence_path(&log), "").unwrap();
+    let refused = rebuild_of(&log, Mode::Live).unwrap_err();
+    assert!(
+        refused.contains("first record of the log is not whole"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

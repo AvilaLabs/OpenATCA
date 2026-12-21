@@ -169,6 +169,10 @@ pub enum LogInput {
         on_mains: bool,
         runtime_left_s: u32,
     },
+    /// The session is a training session (tag 50): the first record of its log. The runtime takes
+    /// the mode once, before its first cutoff, and every frame says TRAINING from then on
+    /// (OA-TRN-001, OA-REG-125). A live session writes none.
+    Training,
     /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
     EnableMsaw {
         cutoff_ms: i64,
@@ -577,6 +581,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             enc.u32(*runtime_left_s);
             49
         }
+        LogInput::Training => crate::training::TRAINING_RECORD_KIND,
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -768,6 +773,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             runtime_left_s: dec.u32()?,
         },
         45 => LogInput::DeferEntries,
+        crate::training::TRAINING_RECORD_KIND => LogInput::Training,
         46 => LogInput::ChainFlush {
             records: dec.u32()?,
             lost: dec.u64()?,
@@ -1056,6 +1062,10 @@ pub struct StreamReader<R: std::io::Read> {
     consumed: u64,
 }
 
+/// Why a log with a training record anywhere but first is refused.
+pub const TRAINING_NOT_FIRST: &str =
+    "a training record is not the first record of the log; the log is refused";
+
 /// A reader over bytes already in memory.
 pub type LogReader<'a> = StreamReader<&'a [u8]>;
 
@@ -1176,6 +1186,11 @@ impl<R: std::io::Read> StreamReader<R> {
         let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
         let input = decode_input(kind, body)
             .map_err(|error| fault(at, format!("record body: {}", error.text())))?;
+        // The mode of a training session is the first record of its log or it is nowhere
+        // (OA-TRN-001): every reader of a log comes through here, so none takes one later.
+        if at != 0 && matches!(input, LogInput::Training) {
+            return Err(fault(at, TRAINING_NOT_FIRST));
+        }
         self.next_sequence += 1;
         self.tail = digest;
         self.consumed = self.consumed.saturating_add(used as u64);
@@ -1455,6 +1470,14 @@ fn apply_entry_flow(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied 
     }
 }
 
+/// The first record of a training session's log: the session is a training session (OA-TRN-001).
+fn apply_training(runtime: &mut RegionalRuntime) -> Applied {
+    done_evidence(
+        crate::runtime::regional_set_session_mode(runtime, crate::training::SessionMode::Training)
+            .map(|()| "session training".into()),
+    )
+}
+
 fn done_evidence(result: Result<String, String>) -> Applied {
     let evidence = match result {
         Ok(text) => Evidence::Done(text),
@@ -1572,6 +1595,7 @@ pub fn apply_with(
             on_mains,
             runtime_left_s,
         } => apply_power(runtime, *on_mains, *runtime_left_s),
+        LogInput::Training => apply_training(runtime),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
@@ -2971,6 +2995,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::EnableSyntheticMsaw
             | LogInput::EnableMsaw { .. }
             | LogInput::EnableRouteConform(_)
+            | LogInput::Training
     )
 }
 

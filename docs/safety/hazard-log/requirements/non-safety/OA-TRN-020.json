@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-020",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "A statement that the engine does the same work in both modes; the nets are covered by their own requirements.",
+  "register_clause": "A training frame differs from a live frame of the same traffic by the one status."
+}

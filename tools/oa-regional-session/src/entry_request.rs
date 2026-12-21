@@ -153,6 +153,9 @@ pub fn request_for(
             ],
         ),
         Action::Track(t) => track_parts(&t.op),
+        // A word of the pilot has no form as a display's request: kind 0 is no kind, and the
+        // request is refused by name if one is ever made of it.
+        Action::Pilot(_) => (0, vec![]),
         Action::Quit => (k::QUIT, vec![]),
     };
     EntryRequest {

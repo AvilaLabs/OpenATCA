@@ -498,7 +498,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   (`input_log_recover`) cuts it, and the rebuild ends at the record before it, naming the bytes cut; the evidence
   file may be ahead of the log (those lines are counted, not compared) or behind it (the records past its last
   complete line are applied and counted as not verified, with the last verified frame reported). A whole record
-  that does not verify (a flipped byte) is a fault in either mode and is never taken for a torn end. Any
+  that does not verify (a flipped byte) is a fault in either mode and is never taken for a torn end. The rebuild judges the log's
+  first record whole before it applies anything: a training run's log is refused (OA-TRN-007), and with `--live` a first
+  record not yet whole is read again for 5 s at most, then refused with nothing rebuilt. Any
   difference ends the rebuild at the first record that differs, prints `spare rebuild MISMATCH:` and the record
   and the digest that differ (`record 3: the state digest of the frame differs`, with both values), or the
   log's fault (`log refused at record N: ...`), on the error stream and exits 1; a log written for another
@@ -2127,3 +2129,54 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   on battery not above the time on mains by the rule of `tools/check_time_budgets.py` (a stage fails at a median ratio
   of 1.25 with every round at 1.10 or over when it is 5 percent of the step, and 1.40 and 1.20 from 1 percent).
   - **Tests.** `tests/power_shed.rs` (`the_safety_stages_on_battery_take_no_more_time_than_on_mains_by_the_budget_rule`).
+
+- **OA-REG-125** The session's mode (OA-TRN-001) is the first record of the input log, `Training` (tag 50, a setup record
+  with no body), and the runtime takes it before its first cutoff, once: a second `Training`, or one after a cutoff, is
+  refused and the session stands in the mode it had. A replay sets the mode from the log. A log with no such record is
+  live, and every log written before it is. The log reader refuses a log with the record anywhere but first (OA-TRN-001).
+  - **Source.** Ours.
+  - **Residual risk.** A tool that skips setup records reads a training log as a live one; none of the repository's does.
+    A log whose record was removed and its chain made again is a live log to every reader.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `src/training_tests.rs` (`a_session_is_live_until_a_mode_is_chosen_and_the_mode_is_chosen_once`,
+    `a_mode_is_not_chosen_once_the_first_cutoff_was_taken`), `src/training_tests.rs`
+    (`a_training_record_is_tag_50_with_no_body_and_is_read_back`,
+    `the_mode_in_the_log_is_in_the_first_frame_and_a_replay_of_the_log_is_in_it_too`), `tests/operator_training.rs`.
+
+- **OA-REG-126** In a training session every frame carries the status of kind 26 first, before every other status; in a
+  live session no frame carries it (`docs/interface/PRESENTATION_FRAME.md` gives its place in the interface, OA-DSP-193 to 196 the
+  display's).
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `src/training_tests.rs` (`a_training_session_says_training_first_and_a_live_one_says_nothing`),
+    `tests/operator_training.rs`.
+
+- **OA-REG-127** The console's start refuses a combination the mode does not take, with every reason at once, and the
+  session does not start: `--training` with `--input` is a live input in training (OA-TRN-005), and `--training` with
+  `--replay-log` is not a session (a replay takes its mode from the log). `--training` with `--preferences` is an output to
+  a live consumer (OA-TRN-006). A live start refuses a recording the simulator wrote (OA-TRN-008).
+  Refusals are counted and told on the terminal.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `src/operator.rs` (`the_options_of_a_training_session_are_read_and_a_live_input_in_it_is_refused`),
+    `tests/operator_training.rs`.
+
+- **OA-REG-128** The words of the pilot are read by the console whether typed at a script or at the device, before the
+  grammar that makes a request of the engine, and have no form as a request: a training session tells them to the
+  pilot of the selected flight (OA-TRN-012), and a live session refuses them by name and counts them (OA-TRN-016). They
+  pass the gate of OA-REG-082 as every entry does, and a line past a word's bounds is taken as that word.
+  - **Source.** Ours.
+  - **Tests.** `src/operator.rs` (`a_pilot_word_is_an_action_of_the_script_and_has_no_request`),
+    `tests/operator_training.rs`.
+
+- **OA-REG-129** A training session's answers (OA-TRN-013, OA-TRN-014) are made by the console between cutoffs, and the
+  neighbouring position's acceptance enters the queue as an ordinary command at the cutoff that reaches its time: it is
+  recorded in the input log like a controller's, and a replay of the log reproduces it without the simulator.
+  - **Source.** Ours.
+  - **Tests.** `tests/operator_training.rs` (`the_neighbour_accepts_a_handoff_ten_seconds_after_it_is_offered_and_the_log_replays_it`).
+
+- **OA-REG-130** A training session's settings and manifest say `mode TRAINING` and `traffic SIMULATED`, its journal
+  carries a `TRAINING_REFUSALS` row with the counts of OA-TRN-009 when any refusal was made, and its device log is named
+  `training.oalog`. A live session's say `RECORDED_REPLAY` as they always did.
+  - **Source.** Ours.
+  - **Tests.** `tests/operator_training.rs` (`a_training_run_is_recorded_apart_from_a_live_one`).

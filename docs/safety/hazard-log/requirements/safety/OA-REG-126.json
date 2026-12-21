@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-126",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The status of the mode is the first status of every frame of a training session and in none of a live one."
+}

@@ -613,6 +613,8 @@ fn open_bundle(
         }
         held.push(bytes);
     }
+    // Verify, import and replay all open a bundle here: none takes a training run for a live one.
+    refuse_training_log(&dir.join(FILE_LOG), "bundle")?;
     let [adaptation, settings, build] = <[Vec<u8>; 3]>::try_from(held)
         .map_err(|_| "the small files of the bundle were not all read".to_owned())?;
     let settings = Settings::parse(
@@ -768,6 +770,27 @@ pub fn export(run: &Path, out: &Path) -> Result<Receipt, String> {
     made
 }
 
+/// A bundle goes to a consumer that takes it as a live run: the log of a training run is refused
+/// (OA-TRN-006), by the mode its first record states, for `what` is being done with it.
+fn refuse_training_log(log: &Path, what: &str) -> Result<(), String> {
+    let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);
+    open_log(log)
+        .map_err(|error| format!("{FILE_LOG}: {error}"))?
+        .take(crate::training::LOG_HEAD_BYTES as u64)
+        .read_to_end(&mut head)
+        .map_err(|error| format!("{FILE_LOG}: read failed: {error}"))?;
+    if crate::training::log_head_is_training(&head) {
+        return Err(crate::training::refused_link(
+            crate::training::SessionMode::Training,
+            &crate::training::Link::Output {
+                to: crate::training::OutputTo::Live,
+                name: what,
+            },
+        ));
+    }
+    Ok(())
+}
+
 fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
     let sources = [
         FILE_ADAPTATION,
@@ -783,6 +806,7 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
         copy.sync_all()
             .map_err(|error| format!("{name}: sync failed: {error}"))?;
     }
+    refuse_training_log(&out.join(FILE_LOG), "bundle export")?;
     let adaptation = files.first().map_or([0; 32], |(digest, _)| *digest);
     let records = count_records(open_log(&out.join(FILE_LOG))?, &adaptation)?;
     let scan = scan_evidence(open_evidence(&out.join(FILE_EVIDENCE))?)?;

@@ -20,6 +20,7 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Display | [docs/requirements/display.md](docs/requirements/display.md) |
 | Regional session | [docs/requirements/regional-session.md](docs/requirements/regional-session.md) |
 | Measurement and simulation | [docs/requirements/measurement-and-simulation.md](docs/requirements/measurement-and-simulation.md) |
+| Training mode | [docs/requirements/training.md](docs/requirements/training.md) |
 | Core API | [docs/requirements/core-api.md](docs/requirements/core-api.md) |
 | Operations | [docs/requirements/operations.md](docs/requirements/operations.md) |
 | Migration | [docs/requirements/migration.md](docs/requirements/migration.md) |

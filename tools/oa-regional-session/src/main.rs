@@ -966,7 +966,8 @@ fn parse_input_counted(
     altitude_out_of_range: &mut u64,
     aside: &mut oa_regional_session::operator::SetAsideRows,
 ) -> Result<Vec<FrameEvidence>, CliError> {
-    let bytes = oa_regional_session::input::set_aside_non_utf8(bytes);
+    let bytes = oa_regional_session::training::live_recording_bytes(bytes, "--input")
+        .map_err(CliError::Runtime)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| CliError::InvalidUtf8)?;
     let mut lines = text.split('\n');
     match lines.next() {
@@ -1857,6 +1858,16 @@ mod tests {
                 denominator: 0,
             },
         }
+    }
+
+    // REQ: OA-TRN-008
+    #[test]
+    fn the_evidence_run_refuses_a_recording_with_a_simulated_line() {
+        let error = parse_input(b"OA-RS\t1\nSIMULATED\t1\n").expect_err("refused");
+        assert!(
+            format!("{error:?}").contains("A LIVE SESSION REFUSES SIMULATED INPUT: --input"),
+            "{error:?}"
+        );
     }
 
     // REQ: OA-REG-019

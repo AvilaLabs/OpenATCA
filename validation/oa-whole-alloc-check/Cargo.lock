@@ -276,6 +276,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-pilot-sim"
+version = "0.0.1"
+dependencies = [
+ "oa-geo",
+ "oa-math",
+]
+
+[[package]]
 name = "oa-quarantine"
 version = "0.0.1"
 dependencies = [
@@ -373,6 +381,7 @@ dependencies = [
  "oa-msaw",
  "oa-mva",
  "oa-nam",
+ "oa-pilot-sim",
  "oa-quarantine",
  "oa-reference-display",
  "oa-regional-input",

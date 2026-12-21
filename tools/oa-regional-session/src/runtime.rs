@@ -624,6 +624,9 @@ pub struct RegionalRuntime {
     log_behind: Option<u32>,
     /// The facts about the host the log gave: a restart, a clock step, late frames (OA-REG-109).
     host_faults: crate::host_faults::HostFaults,
+    /// Whether the session is live or in training, chosen once before its first cutoff
+    /// (OA-TRN-001).
+    session: crate::training::SessionState,
     views: Vec<oa_display::interaction::TargetView>,
     observed: Vec<crate::surveillance::ObservedTrack>,
     /// The per-cutoff buffers, kept between cutoffs (RULESET C3); created by the first cutoff,
@@ -989,6 +992,7 @@ impl RegionalRuntime {
             log_stopped: self.log_stopped,
             log_behind: self.log_behind,
             host_faults: self.host_faults,
+            session: self.session,
             views: crate::checkpoint::clone_vec(&self.views, self.views.capacity())?,
             observed: crate::checkpoint::clone_vec(&self.observed, self.observed.capacity())?,
             frame_buffers: None,
@@ -5581,6 +5585,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         log_stopped: None,
         log_behind: None,
         host_faults: crate::host_faults::HostFaults::default(),
+        session: crate::training::SessionState::default(),
         views: Vec::with_capacity(profile.max_flights),
         observed: Vec::with_capacity(profile.surveillance.max_tracks),
         frame_buffers: None,
@@ -7204,6 +7209,8 @@ fn regional_step_inner(
     if runtime.failed {
         return Err("session failed; reconstruct from the admitted input prefix".into());
     }
+    // The first cutoff fixes the session's mode as it stands: live unless the log chose training.
+    runtime.session.start_running();
     // The shed of this frame is fixed here, from the records the log gave before the cutoff.
     surveillance::surveillance_work(&mut runtime.surveillance).begin_frame();
     work_admit(runtime, crate::frame_work::FrameWork::SourceShares);
@@ -7930,6 +7937,24 @@ pub fn regional_set_host_notice(
             .set_late(crate::frame_work::late_standing(notice.value));
     }
     Ok(())
+}
+
+/// Chooses the session's mode from the input log, once, before the first cutoff (OA-TRN-001).
+/// A second choice, or one after the first cutoff, is refused and changes nothing.
+pub fn regional_set_session_mode(
+    runtime: &mut RegionalRuntime,
+    mode: crate::training::SessionMode,
+) -> Result<(), String> {
+    runtime.session.choose(mode)?;
+    if mode.is_training() {
+        oa_display::interaction::keep_undo_through_accept(&mut runtime.interaction);
+    }
+    Ok(())
+}
+
+/// The mode the session is in; live until the log chooses training.
+pub fn regional_session_mode(runtime: &RegionalRuntime) -> crate::training::SessionMode {
+    runtime.session.mode()
 }
 
 /// The shed state of the session's frame work: what is shed now and the order the last frame's

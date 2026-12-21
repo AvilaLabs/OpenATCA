@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-018",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The recording kept of simulated traffic is a bound on the training run's own record.",
+  "register_clause": "The simulator keeps at most 8 MiB of its traffic."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-009",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The counts of refusals are kept for the technician; no output of a net reads them. The refusal itself is OA-TRN-005 to 008.",
+  "register_clause": "Every refusal is counted by kind, every refusal of a list is told, and the counts are journalled."
+}

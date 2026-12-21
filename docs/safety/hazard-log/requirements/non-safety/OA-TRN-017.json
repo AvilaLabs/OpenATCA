@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-017",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The scenario file is read only for a training session and is refused by line when wrong.",
+  "register_clause": "A scenario is refused by line and field, each bound exact."
+}

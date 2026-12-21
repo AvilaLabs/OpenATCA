@@ -354,7 +354,9 @@ const ALLOW: &str = "seal-allow:";
 // and the journal made before and now both go through, +1; a test's listing of the frame files it wrote, +1.
 // Power shed (w5-13): the listing of the host's power supply directory, +1; its files are read through
 // the sealed open.
-const ALLOW_COUNT: usize = 180;
+// Training mode (w6-09): a test's walk over this crate's own sources, +2; a test's append to the log it
+// wrote, +1.
+const ALLOW_COUNT: usize = 183;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

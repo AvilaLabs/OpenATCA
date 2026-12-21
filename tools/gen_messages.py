@@ -79,6 +79,7 @@ SOURCES = {
     S + "entry_pump.rs": ("const",),
     S + "host_faults.rs": ("const",),
     S + "frame_work.rs": ("const",),
+    S + "training.rs": ("const",),
     S + "memory_guard.rs": ("const",),
     "crates/oa-audit-log/src/shell/mod.rs": ("const",),
     S + "commands.rs": ("err", "bare"),

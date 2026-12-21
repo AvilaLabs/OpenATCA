@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-003",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The cutoffs of simulated traffic are a function of the scenario and the entries; no safety output reads them in a live session.",
+  "register_clause": "The simulator makes one cutoff for each console step, starting at 1 s, never by its own clock."
+}

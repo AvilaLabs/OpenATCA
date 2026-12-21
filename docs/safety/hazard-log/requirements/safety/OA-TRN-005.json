@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-005",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A live input reaching a training session would mix real traffic with simulated traffic under the word TRAINING."
+}

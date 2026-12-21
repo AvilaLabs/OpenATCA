@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRN-015",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The pilot's refusals concern simulated aircraft only.",
+  "register_clause": "A pilot that cannot take a clearance says so at once."
+}

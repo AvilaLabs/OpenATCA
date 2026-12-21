@@ -1420,7 +1420,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
 struct SessionRequest<'a> {
     bytes: &'a [u8],
     /// `bytes` with each line that is not UTF-8 put aside (see
-    /// [`crate::input::set_aside_non_utf8`]); the rows are read from this, the size and the
+    /// [`crate::training::live_recording_bytes`]); the rows are read from this, the size and the
     /// digest are of `bytes`.
     lines: &'a [u8],
     output: &'a Path,
@@ -3163,7 +3163,7 @@ pub fn run_session_with_radar(
     options: RegionalSessionOptions,
     quarantine_release: Option<&QuarantineReleaseOptions>,
 ) -> Result<(), String> {
-    let lines = crate::input::set_aside_non_utf8(input.bytes);
+    let lines = crate::training::live_recording_bytes(input.bytes, "--input")?;
     let request = SessionRequest {
         bytes: input.bytes,
         lines: &lines,

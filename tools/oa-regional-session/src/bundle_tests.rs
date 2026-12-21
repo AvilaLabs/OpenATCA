@@ -1312,3 +1312,85 @@ fn an_import_refuses_a_bundle_without_a_signature_the_verifier_accepts() {
     assert!(signed(&dir).is_err());
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
+
+// REQ: OA-TRN-006
+#[test]
+fn the_log_of_a_training_run_is_not_exported_for_a_live_consumer_and_leaves_nothing() {
+    let run = run_dir("export-training");
+    let mut session = crate::input_log::LoggedSession::new(
+        crate::scale_run::new_runtime(
+            crate::scale_run::centre_for(LoadVariant::Conus),
+            crate::scale_run::profile_for(true),
+            false,
+        )
+        .unwrap(),
+        Vec::new(),
+        1_000,
+        1 << 24,
+    )
+    .unwrap();
+    session
+        .apply(&crate::input_log::LogInput::Training)
+        .unwrap();
+    std::fs::write(run.join(RUN_LOG), session.into_log().into_inner()).unwrap();
+    let out = run.join("bundle");
+    let refused = export(&run, &out).unwrap_err();
+    assert_eq!(
+        refused,
+        "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: bundle export; 1 REFUSED; correct the options and start again"
+    );
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&run);
+}
+
+// A training record anywhere but first refuses the run's log at export; a bundle whose log is a
+// training run's (made by hand, since no export makes one) is refused by verify and replay, which
+// import goes through.
+// REQ: OA-TRN-006, OA-TRN-001
+#[test]
+fn a_training_log_is_not_verified_replayed_or_exported_out_of_place() {
+    let logged = |inputs: &[crate::input_log::LogInput]| {
+        let mut session = crate::input_log::LoggedSession::new(
+            crate::scale_run::new_runtime(
+                crate::scale_run::centre_for(LoadVariant::Conus),
+                crate::scale_run::profile_for(true),
+                false,
+            )
+            .unwrap(),
+            Vec::new(),
+            1_000,
+            1 << 24,
+        )
+        .unwrap();
+        for input in inputs {
+            session.apply(input).unwrap();
+        }
+        session.into_log().into_inner()
+    };
+    let run = run_dir("export-misplaced");
+    let misplaced = logged(&[
+        crate::input_log::LogInput::RefuseUnlisted { rows: 0 },
+        crate::input_log::LogInput::Training,
+    ]);
+    std::fs::write(run.join(RUN_LOG), &misplaced).unwrap();
+    let out = run.join("bundle");
+    let refused = export(&run, &out).unwrap_err();
+    assert!(
+        refused.contains(crate::input_log::TRAINING_NOT_FIRST),
+        "{refused}"
+    );
+    assert!(!out.exists());
+    let _ = std::fs::remove_dir_all(&run);
+
+    let (dir, _) = bundle("training-by-hand");
+    std::fs::write(
+        dir.join(FILE_LOG),
+        logged(&[crate::input_log::LogInput::Training]),
+    )
+    .unwrap();
+    refresh(&dir);
+    let expected = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: bundle; 1 REFUSED; correct the options and start again";
+    assert_eq!(verify(&dir, None, own()).unwrap_err(), expected);
+    assert_eq!(replay(&dir, None, own()).unwrap_err(), expected);
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}

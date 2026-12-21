@@ -521,7 +521,9 @@ This check is a library. No product binary runs it yet, and it has been run only
   360 and stores 360 as 0; `SPEED` takes one to three digits from 100 to 500 knots; `RESUME` takes no argument. A sign,
   a decimal point, a letter, a second field, a value out of range or a lower-case word is refused with the text
   `HEADING requires 1 to 360 degrees`, `SPEED requires 100 to 500 knots`, `RESUME takes no argument` or, for a lower-case
-  word, `unknown or malformed console action`. The console refuses all three words as unknown.
+  word, `unknown or malformed console action`. The console reads all three words only for the simulated pilot of a
+  training session (OA-TRN-012); a live session refuses each with `TRAINING ENTRY IN A LIVE SESSION` and its word, and
+  none has a form on the wire.
   - **Tests.** `crates/oa-display/src/core/console.rs`.
 - **OA-DEMO-005** The traffic the web demo ships is the public cut of the pinned adsb.lol hour and nothing FAA-derived
   (`validation/demo-cut/`). `.github/scripts/demo_cut.py` makes it from the unpacked hour with the same bytes every run:
