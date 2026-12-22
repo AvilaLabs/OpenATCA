@@ -14,6 +14,7 @@
 use oa_ca::{CaConfig, CaTrack};
 use oa_geo::{wgs84, LatLon};
 
+use crate::radar_fusion::count_name;
 use crate::radar_input::{feed_state, RadarReport, RadarSites, SensorFeed};
 use oa_display::core::safety::{FeedState, FeedStatus};
 
@@ -226,12 +227,17 @@ impl SeparationMode {
         feed_state(*marker, site.period_ns, now_ns) == SensorFeed::Lost
     }
 
-    /// The radars that are lost at `now_ns`, each as a feed that is lost: the radar's name and the
-    /// age of its latest north marker (a marker in the future of the frame is at age 0). Gives
-    /// them to `out`, at most `limit`, in table order.
-    pub fn push_lost(&self, out: &mut Vec<FeedStatus>, limit: usize, now_ns: i64) {
-        let lost = (0..self.sites.len()).filter(|&sensor| self.is_lost(sensor, now_ns));
-        for sensor in lost.take(limit) {
+    /// Names the lost radars on at most `lines` feed lines. When they are more than the lines, the
+    /// last line counts those not named, with the age of the longest lost of them.
+    pub fn push_lost(&self, out: &mut Vec<FeedStatus>, lines: usize, now_ns: i64) {
+        let lost = self.lost_count(now_ns);
+        if lines == 0 || lost == 0 {
+            return;
+        }
+        let named = if lost <= lines { lost } else { lines - 1 };
+        let mut left_age_ms = 0;
+        let sensors = (0..self.sites.len()).filter(|&sensor| self.is_lost(sensor, now_ns));
+        for (i, sensor) in sensors.enumerate() {
             let (Some(site), Some(Some(marker))) =
                 (self.sites.get(sensor), self.markers.get(sensor))
             else {
@@ -239,10 +245,21 @@ impl SeparationMode {
             };
             let age_ms =
                 (now_ns.saturating_sub(*marker).max(0) / 1_000_000).min(i64::from(u32::MAX));
+            let age_ms = u32::try_from(age_ms).unwrap_or(u32::MAX);
+            if i < named {
+                out.push(FeedStatus {
+                    name: site.label,
+                    state: FeedState::Lost { age_ms },
+                });
+            } else {
+                left_age_ms = left_age_ms.max(age_ms);
+            }
+        }
+        if lost > named {
             out.push(FeedStatus {
-                name: site.label,
+                name: count_name(named > 0, lost - named, "RAD"),
                 state: FeedState::Lost {
-                    age_ms: u32::try_from(age_ms).unwrap_or(u32::MAX),
+                    age_ms: left_age_ms,
                 },
             });
         }

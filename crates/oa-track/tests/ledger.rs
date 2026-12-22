@@ -48,6 +48,8 @@ fn adsb_fusion() -> (Fusion, TrackOutput) {
         &[SITE],
     ));
     cfg.registration = false;
+    // A report of a closed bucket is late at once, so the ledger's late count has a case here.
+    cfg.late_bound_ns = 0;
     let f = fusion_new(&cfg, &[SITE]).unwrap();
     (f, output_new(cfg.tracker.out_capacity))
 }

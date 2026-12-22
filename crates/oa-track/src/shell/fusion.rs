@@ -54,6 +54,7 @@
 //! slots each, made at start); the tracker allocates nothing after construction.
 
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
 
@@ -88,15 +89,17 @@ use crate::fusion_params::{
     CAND_IX_MAX, CAND_MAX_ACCEL_MPS2, CAND_MAX_SPEED_MPS, CAND_MAX_VRATE_FPS, CAND_ORDER_WORDS,
     CAND_SLACK_M, COARSE_M, COARSE_STD_M, GATE_H_CHI2, GATE_MANEUVER_MAX_DT_S, GATE_MANEUVER_MPS2,
     GATE_TOTAL_CHI2, GATE_VRATE_SIGMA_FPM, GATE_V_CHI2, HARD_GATE_CHI2, HOLD_MAX_RUN, INIT_CELL_M,
-    INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, MAX_ASSOC_ORDER_WORK,
+    INIT_STD_M, INIT_WIDE_MAX, KEY_RADAR_BASE, KEY_TABLE_SLOTS, LATE_BOUND_NS,
+    LATE_TURN_RATE_RAD_S, LATE_WORK_MAX, LATE_WORK_PER_REPORT, MAX_ASSOC_ORDER_WORK,
     MAX_ASSOC_TRACKS, MAX_BUCKET_PAIRS, MAX_BUCKET_PLOTS, MAX_BUCKET_POLAR_WORK, MAX_BUCKET_TESTS,
     MAX_CANDIDATES, MAX_INIT_WORK, MAX_NETWORK_RADARS, MAX_PENDING, MAX_RADARS,
     MAX_RADAR_NETWORK_UNITS, MAX_SOLVE_TRACKS, MAX_TRACK_RECS, NETWORK_BUCKET_PAIRS_MAX,
     NETWORK_PENDING_MAX, NETWORK_PLOT_SCAN_SLOTS, NETWORK_RADAR_PLOTS_MAX, NETWORK_REG_HISTORY_MAX,
-    RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX, REG_HISTORY_MAX,
-    REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M, REG_MIN_ADSB_UPDATES,
-    REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS, REG_REF_SLOTS, REG_REF_SLOTS_MAX,
-    RESCUED_COST_FRACTION, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
+    NETWORK_SEEN_PLOT_SETS, RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX,
+    REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M,
+    REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS,
+    REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, SEEN_PLOT_SETS, SEEN_WAYS,
+    SHED_SCAN_MAX, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -115,12 +118,12 @@ use crate::registration::{
 };
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
-    tracker_flush, tracker_has_key, tracker_is_confirmed, tracker_live_iter, tracker_new,
-    tracker_note_radar_disagreement, tracker_observed_ident, tracker_predict_checked,
-    tracker_predict_for_association, tracker_predict_for_association_if_altitude,
-    tracker_radar_latched, tracker_set_adsb_silent, tracker_set_code_conflict,
-    tracker_set_expected_interval, tracker_set_radars_split, tracker_stats, tracker_update,
-    Tracker,
+    tracker_flush, tracker_forecast_before, tracker_has_key, tracker_is_confirmed,
+    tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
+    tracker_predict_checked, tracker_predict_for_association,
+    tracker_predict_for_association_if_altitude, tracker_radar_latched, tracker_set_adsb_silent,
+    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
+    tracker_stats, tracker_update, Tracker,
 };
 #[cfg(test)]
 use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
@@ -171,6 +174,8 @@ const D_DEFERRED: u8 = 5;
 /// A plot the association gave to a track and the tracker rejected as a jump: noted only to the
 /// radars-split detector's rejected-plot evidence of that track, as a held plot is.
 const D_UNAPPLIED: u8 = 6;
+/// A late plot of a scan older than one of its radar that the track has: not applied, not a loss.
+const D_SUPERSEDED: u8 = 7;
 
 /// Why the fusion layer refused its configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +206,9 @@ pub struct FusionConfig {
     pub tracker: TrackerConfig,
     /// Bucket length, ns.
     pub bucket_ns: i64,
+    /// How old a report of a processed bucket may be and still be used ([`LATE_BOUND_NS`]), never
+    /// more than the tracker's out-of-order window; 0 drops every such report.
+    pub late_bound_ns: i64,
     /// Estimate and apply radar registration.
     pub registration: bool,
     /// [`ASSOC_GNN`] or [`ASSOC_NEAREST`].
@@ -228,6 +236,7 @@ pub fn fusion_config(tracker: TrackerConfig) -> FusionConfig {
     FusionConfig {
         tracker,
         bucket_ns: BUCKET_NS,
+        late_bound_ns: LATE_BOUND_NS,
         registration: true,
         assoc: ASSOC_GNN,
         hold_ambiguous: true,
@@ -500,6 +509,32 @@ pub struct FusionStats {
     pub plots_offer_refused: u64,
     /// Plots timed in a closed bucket and dropped as late.
     pub plots_late: u64,
+    /// Per source ordinal: the plots given to the fusion, and those of them dropped as late.
+    pub plots_in_radar: RadarStatsArray<u64, MAX_NETWORK_RADARS>,
+    pub plots_lost_radar: RadarStatsArray<u64, MAX_NETWORK_RADARS>,
+    /// Reports of a processed bucket that were young enough to be used (OA-TRK-088).
+    pub adsb_reopened: u64,
+    pub plots_reopened: u64,
+    /// ADS-B reports and plots older than everything their track's history holds, because it
+    /// holds newer ones: superseded, not a loss. Plots also per source ordinal.
+    pub adsb_superseded: u64,
+    pub plots_superseded: u64,
+    pub plots_superseded_radar: RadarStatsArray<u64, MAX_NETWORK_RADARS>,
+    /// ADS-B reports and plots the tracker refused as older than its own time window.
+    pub adsb_past_window: u64,
+    pub plots_past_window: u64,
+    /// The most work one advance spent on buckets already processed, and the reports it left
+    /// for the next advance when that reached [`LATE_WORK_MAX`].
+    pub late_work_peak: u64,
+    pub late_work_waits: u64,
+    /// ADS-B reports the tracker had no room to start a track for.
+    pub adsb_refused_room: u64,
+    /// Plots of a processed bucket that were exact copies of a plot already processed (the same
+    /// radar, time, range and azimuth), in all and per source ordinal: not used and not lost.
+    pub plots_duplicate: u64,
+    pub plots_duplicate_radar: RadarStatsArray<u64, MAX_NETWORK_RADARS>,
+    /// Late plots not applied because the track already had this radar's plot of the scan.
+    pub plots_second_of_scan: u64,
     /// Plots decided to be applied, and lost because the bucket's event list was full.
     pub plots_scratch_lost: u64,
     /// The plots of a bucket by the decision made for them: applied to a track, held,
@@ -509,6 +544,7 @@ pub struct FusionStats {
     pub plots_decided_refused: u64,
     pub plots_decided_mismatch: u64,
     pub plots_decided_deferred: u64,
+    pub plots_decided_superseded: u64,
     pub plots_decided_unassigned: u64,
     /// Plots that carry a decision of no known kind.
     pub plots_decided_unknown: u64,
@@ -1116,6 +1152,13 @@ pub struct Fusion {
     /// Plot freshness maps; network profile keeps one unchanged-capacity map per physical source,
     /// while legacy keeps its original single global map.
     plot_scan: Vec<FixedMap<(u32, u16), i64>>,
+    /// The forecasts made from a track's history, and the work limit of an advance on processed
+    /// buckets ([`LATE_WORK_MAX`]; a test sets it). One thread runs a fusion; the count is atomic only
+    /// so that a snapshot that holds a fusion can be shared between threads.
+    history_forecasts: AtomicU64,
+    late_work_max: u64,
+    /// The plots processed lately, to know an exact copy.
+    seen_plots: SeenPlots,
     /// The earliest bucket of any pending input; `i64::MAX` with none (so a call that finds
     /// nothing ready is constant time, not a scan of a long queue).
     pend_min_bucket: i64,
@@ -1178,8 +1221,11 @@ pub struct Fusion {
     /// Records kept at most (a field so a test can lower it).
     track_rec_max: usize,
     scratch: TrackOutput,
-    /// Newest bucket processed; `i64::MIN` before the first.
+    /// Newest bucket processed; `i64::MIN` before the first. While a bucket is processed, that
+    /// bucket.
     done_bucket: i64,
+    /// The bucket being processed was closed before these reports of it arrived (OA-TRK-088).
+    late: bool,
     /// The record of what was applied, for the ADS-B position check; `None` unless a caller turned
     /// it on ([`fusion_enable_check_events`]).
     check_events: Option<Box<check_events::CheckEvents>>,
@@ -1322,6 +1368,13 @@ fn fusion_new_profile(
         reg_history_max,
         radar_plots_max,
         pending_max,
+        history_forecasts: AtomicU64::new(0),
+        late_work_max: LATE_WORK_MAX,
+        seen_plots: seen_new(if network_profile {
+            NETWORK_SEEN_PLOT_SETS
+        } else {
+            SEEN_PLOT_SETS
+        }),
         pairs_max,
         reg_pub_ns: sites.iter().map(|_| i64::MIN).collect(),
         pend_adsb: Vec::with_capacity(pending_max),
@@ -1428,6 +1481,7 @@ fn fusion_new_profile(
         track_rec_max: MAX_TRACK_RECS,
         scratch: output_new(SCRATCH_ROWS),
         done_bucket: i64::MIN,
+        late: false,
         check_events: None,
     };
     fusion.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(&fusion);
@@ -1471,6 +1525,8 @@ fn touch_spare<T>(v: &mut Vec<T>, acc: &mut (usize, usize)) {
 pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
     let mut acc = (0usize, 0usize);
     touch_spare(&mut f.pend_adsb, &mut acc);
+    touch_spare(&mut f.seen_plots.slots, &mut acc);
+    touch_spare(&mut f.seen_plots.next, &mut acc);
     touch_spare(&mut f.pend_plots, &mut acc);
     touch_spare(&mut f.seq_adsb, &mut acc);
     touch_spare(&mut f.seq_plots, &mut acc);
@@ -1562,6 +1618,8 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
         add::<Option<(u32, TrackSplit)>>(&mut total, split_slots);
         add::<u32>(&mut total, split.flagged.capacity());
     }
+    add::<u64>(&mut total, f.seen_plots.slots.capacity());
+    add::<u8>(&mut total, f.seen_plots.next.capacity());
     add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
     add::<Option<((u32, u16), i64)>>(
         &mut total,
@@ -1746,6 +1804,7 @@ pub fn fusion_plots_unaccounted(f: &Fusion) -> u64 {
         st.plots_decided_refused,
         st.plots_decided_mismatch,
         st.plots_decided_deferred,
+        st.plots_decided_superseded,
         st.plots_decided_unassigned,
         st.plots_decided_unknown,
     ]
@@ -1757,6 +1816,7 @@ pub fn fusion_plots_unaccounted(f: &Fusion) -> u64 {
         st.pending_plot_protected_refused,
         st.pending_plot_displaced,
         st.plots_late,
+        st.plots_duplicate,
         st.bucket_plot_overflow,
         decided,
         f.pend_plots.len() as u64,
@@ -2033,7 +2093,7 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
     }
     if f.pend_adsb.len() >= f.pending_max {
         let emergency = is_emergency_code(m.ident);
-        let r = shed(&mut f.pend_adsb, &mut f.shed_adsb, m, &|w| {
+        let (r, _) = shed(&mut f.pend_adsb, &mut f.shed_adsb, m, &|w| {
             is_emergency_code(w.ident)
         });
         let st = &mut f.stats;
@@ -2118,7 +2178,13 @@ fn shed_victim<T>(queue: &[T], start: usize, emergency: &dyn Fn(&T) -> bool) -> 
 /// while an ordinary input within [`SHED_SCAN_MAX`] places can be, and a new one takes such a
 /// place even where the rotation would refuse it. A report carries the Mode A code only;
 /// whether an aircraft has an active alert is known above this layer, so it is not used here.
-fn shed<T: Copy>(queue: &mut [T], st: &mut Shed, new: &T, emergency: &dyn Fn(&T) -> bool) -> Shed1 {
+/// Also gives the input displaced, when one was.
+fn shed<T: Copy>(
+    queue: &mut [T],
+    st: &mut Shed,
+    new: &T,
+    emergency: &dyn Fn(&T) -> bool,
+) -> (Shed1, Option<T>) {
     st.now = st.now.saturating_add(1);
     let len = queue.len();
     let circle = len
@@ -2131,17 +2197,17 @@ fn shed<T: Copy>(queue: &mut [T], st: &mut Shed, new: &T, emergency: &dyn Fn(&T)
         shed_victim(queue, at, emergency)
     } else {
         // This input's turn to be refused.
-        return Shed1::Refused;
+        return (Shed1::Refused, None);
     };
     let Some(i) = victim else {
-        return Shed1::Protected;
+        return (Shed1::Protected, None);
     };
     match queue.get_mut(i) {
         Some(slot) => {
-            *slot = *new;
-            Shed1::Displaced(i)
+            let old = std::mem::replace(slot, *new);
+            (Shed1::Displaced(i), Some(old))
         }
-        None => Shed1::Protected,
+        None => (Shed1::Protected, None),
     }
 }
 
@@ -2153,19 +2219,25 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
     }
     for p in plots {
         f.stats.plots_in += 1;
+        if let Some(n) = f.stats.plots_in_radar.get_mut(radar) {
+            *n = n.saturating_add(1);
+        }
         if plot_check(p).is_err() || scan_of(f, radar, p.time_ns).is_none() {
             f.stats.plots_refused += 1;
             f.stats.plots_offer_refused += 1;
+            note_lost_radar(&mut f.stats, r, 1);
             continue;
         }
         let pend = PendPlot { radar: r, plot: *p };
         if f.pend_plots.len() >= f.pending_max {
             let emergency = is_emergency_code(p.mode_a);
-            let res = shed(&mut f.pend_plots, &mut f.shed_plots, &pend, &|w| {
+            let (res, old) = shed(&mut f.pend_plots, &mut f.shed_plots, &pend, &|w| {
                 is_emergency_code(w.plot.mode_a)
             });
             let st = &mut f.stats;
             st.pending_overflow += 1;
+            // The radar whose plot is lost: that of the one displaced, else of the new one.
+            note_lost_radar(st, old.map_or(r, |w: PendPlot| w.radar), 1);
             match res {
                 Shed1::Displaced(_) => st.pending_plot_displaced += 1,
                 Shed1::Refused => st.pending_plot_refused += 1,
@@ -2305,12 +2377,27 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         .chain(f.pend_plots.iter().map(|p| bucket_of(f, p.plot.time_ns)))
         .min()
         .unwrap_or(i64::MAX);
-    // Time order, ties in arrival order (the place in the queue is the last key).
-    sort_a.sort_unstable_by_key(|(q, m)| (m.toa_ns, *q));
-    sort_p.sort_unstable_by_key(|(q, p)| (p.plot.time_ns, p.radar, *q));
+    // Time order, ties in arrival order (the place in the queue is the last key). Reports of
+    // buckets already processed are tied by what they say first, so that the order they arrived in
+    // within one cutoff does not show.
+    let closed = f.done_bucket;
+    sort_a.sort_unstable_by_key(|(q, m)| {
+        let said = (m.toa_ns.div_euclid(b) <= closed).then_some(said_by_report(m));
+        (m.toa_ns, said, *q)
+    });
+    emergency_first(&mut sort_a);
+    sort_p.sort_unstable_by_key(|(q, p)| {
+        let said = (p.plot.time_ns.div_euclid(b) <= closed).then_some(said_by_plot(&p.plot));
+        (p.plot.time_ns, p.radar, said, *q)
+    });
+    // The oldest time of a processed bucket still used: measured back from the end of the newest.
+    let bound = f.cfg.late_bound_ns.min(f.cfg.tracker.ooo_window_ns).max(0);
+    let closed_end = closed.saturating_add(1).saturating_mul(b);
+    let oldest = closed_end.saturating_sub(bound);
     ready_a.extend(sort_a.iter().map(|(_, m)| *m));
     ready_p.extend(sort_p.iter().map(|(_, p)| *p));
     let (mut ai, mut pi) = (0usize, 0usize);
+    let start_work = work_mark(f);
     while ai < ready_a.len() || pi < ready_p.len() {
         let ba = ready_a.get(ai).map(|m| bucket_of(f, m.toa_ns));
         let bp = ready_p.get(pi).map(|p| bucket_of(f, p.plot.time_ns));
@@ -2333,21 +2420,37 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
                 .iter()
                 .take_while(|p| bucket_of(f, p.plot.time_ns) == bucket)
                 .count();
-        let adsb = ready_a.get(ai..a_end).unwrap_or(&[]);
-        let plots = ready_p.get(pi..p_end).unwrap_or(&[]);
-        ai = a_end;
-        pi = p_end;
-        if bucket <= f.done_bucket {
-            f.stats.late += (adsb.len() + plots.len()) as u64;
-            f.stats.adsb_late += adsb.len() as u64;
-            f.stats.plots_late += plots.len() as u64;
-            if let Some(st) = f.split.as_mut() {
-                st.rejects.ignored_late =
-                    st.rejects.ignored_late.saturating_add(plots.len() as u64);
+        let late = bucket <= closed;
+        // Late buckets come first, oldest first. Past the advance's work on them, the rest wait.
+        if late && work_mark(f).saturating_sub(start_work) >= f.late_work_max {
+            let adsb = ready_a.get(ai..a_end).unwrap_or(&[]);
+            let plots = ready_p.get(pi..p_end).unwrap_or(&[]);
+            // A wait that has passed the bound ends here, counted.
+            let (adsb, plots) = drop_too_old(f, adsb, plots, oldest);
+            if !adsb.is_empty() || !plots.is_empty() {
+                wait_for_next_advance(f, bucket, adsb, plots);
             }
+            ai = a_end;
+            pi = p_end;
             continue;
         }
+        let in_bucket = ready_p.get_mut(pi..p_end).unwrap_or(&mut []);
+        let kept = drop_copies(&mut f.stats, &mut f.seen_plots, in_bucket, late);
+        let mut adsb = ready_a.get(ai..a_end).unwrap_or(&[]);
+        let mut plots = ready_p.get(pi..pi + kept).unwrap_or(&[]);
+        ai = a_end;
+        pi = p_end;
+        if late {
+            (adsb, plots) = drop_too_old(f, adsb, plots, oldest);
+            if adsb.is_empty() && plots.is_empty() {
+                continue;
+            }
+            f.stats.adsb_reopened = f.stats.adsb_reopened.saturating_add(adsb.len() as u64);
+            f.stats.plots_reopened = f.stats.plots_reopened.saturating_add(plots.len() as u64);
+        }
+        let newest_done = f.done_bucket;
         f.done_bucket = bucket;
+        f.late = late;
         addr_adopt::adopt_new_bucket(f);
         process_bucket(f, adsb, plots, out);
         let now = adsb
@@ -2357,12 +2460,398 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
             .chain(plots.last().map(|p| p.plot.time_ns))
             .max()
             .unwrap_or(i64::MIN);
-        addr_adopt::retire_ready(f, now);
+        // A late bucket's plots are older than the states they are judged against.
+        addr_adopt::retire_ready(f, if late { closed_end - 1 } else { now });
+        f.done_bucket = newest_done.max(bucket);
+        f.late = false;
+        if late {
+            let spent = work_mark(f).saturating_sub(start_work);
+            f.stats.late_work_peak = f.stats.late_work_peak.max(spent);
+        }
     }
     f.sort_a = sort_a;
     f.sort_p = sort_p;
     f.ready_a = ready_a;
     f.ready_p = ready_p;
+}
+
+/// Everything a report says beside its time, as a key: who and where, then the squawk, the
+/// velocity, the flags and the rest. Of two reports of one aircraft and time the
+/// tracker keeps the first, so an emergency code goes first.
+fn said_by_report(m: &Measurement) -> impl Ord {
+    (
+        (m.addr, !is_emergency_code(m.ident)),
+        (m.sensor, m.lat_e7, m.lon_e7, m.alt_ft),
+        (m.ident, m.flags, m.vrate_fpm, m.category, m.alt_quant_ft),
+        (
+            m.vel_east_mps.to_bits(),
+            m.vel_north_mps.to_bits(),
+            m.vel_lag_s.to_bits(),
+            m.pos_cov_m2.map(f32::to_bits),
+            m.vel_cov_m2s2.map(f32::to_bits),
+        ),
+    )
+}
+
+/// Of two reports of one aircraft and time the tracker keeps the first: moves an emergency code
+/// before such a report that arrived ahead of it, whatever the order of arrival. Nothing else
+/// moves. The first [`SHED_SCAN_MAX`] emergency reports of an advance are looked at.
+fn emergency_first(sorted: &mut [(u32, Measurement)]) {
+    let mut at = 0;
+    for _ in 0..SHED_SCAN_MAX {
+        let Some(found) = sorted
+            .get(at..)
+            .and_then(|rest| rest.iter().position(|(_, m)| is_emergency_code(m.ident)))
+        else {
+            return;
+        };
+        let e = at + found;
+        at = e + 1;
+        let Some(&(_, urgent)) = sorted.get(e) else {
+            return;
+        };
+        let other = sorted
+            .get(..e)
+            .unwrap_or(&[])
+            .iter()
+            .rposition(|(_, m)| m.toa_ns != urgent.toa_ns)
+            .map_or(0, |last_earlier| last_earlier + 1);
+        let first = (other..e).find(|&k| {
+            sorted
+                .get(k)
+                .is_some_and(|(_, m)| m.addr == urgent.addr && !is_emergency_code(m.ident))
+        });
+        if let Some(k) = first {
+            sorted.swap(k, e);
+        }
+    }
+}
+
+/// [`said_by_report`] for a plot.
+fn said_by_plot(p: &RadarPlot) -> impl Ord {
+    (
+        (p.addr, p.range_m.to_bits(), p.az_deg.to_bits(), p.alt_ft),
+        (p.mode_a, p.label, p.primary_only),
+    )
+}
+
+/// Leaves out, and counts as late, the reports of a processed bucket timed before `oldest`; the
+/// lists are in time order.
+fn drop_too_old<'a>(
+    f: &mut Fusion,
+    adsb: &'a [Measurement],
+    plots: &'a [PendPlot],
+    oldest: i64,
+) -> (&'a [Measurement], &'a [PendPlot]) {
+    let na = adsb.iter().take_while(|m| m.toa_ns < oldest).count();
+    let np = plots.iter().take_while(|p| p.plot.time_ns < oldest).count();
+    let (old_a, adsb) = adsb.split_at(na);
+    let (old_p, plots) = plots.split_at(np);
+    f.stats.late = f
+        .stats
+        .late
+        .saturating_add((old_a.len() + old_p.len()) as u64);
+    f.stats.adsb_late = f.stats.adsb_late.saturating_add(old_a.len() as u64);
+    f.stats.plots_late = f.stats.plots_late.saturating_add(old_p.len() as u64);
+    if let Some(st) = f.split.as_mut() {
+        st.rejects.ignored_late = st.rejects.ignored_late.saturating_add(old_p.len() as u64);
+    }
+    for p in old_p {
+        note_lost_radar(&mut f.stats, p.radar, 1);
+    }
+    (adsb, plots)
+}
+
+/// The measurements the tracker has refused for want of history, as older than its time window,
+/// and for want of room.
+#[derive(Clone, Copy)]
+struct Refusals {
+    history: u64,
+    window: u64,
+    room: u64,
+}
+
+fn refusals(t: &Tracker) -> Refusals {
+    let st = tracker_stats(t);
+    Refusals {
+        history: st.late_ring,
+        window: st.late_window,
+        room: st.capacity_refused + st.pool_refused,
+    }
+}
+
+/// Gives an ADS-B report to the tracker, and counts one refused as older than what it holds.
+fn apply_address_report(f: &mut Fusion, m: &Measurement, out: &mut TrackOutput) {
+    let before = refusals(&f.tracker);
+    addr_adopt::apply_report(f, m, out);
+    let after = refusals(&f.tracker);
+    let st = &mut f.stats;
+    st.adsb_superseded = st
+        .adsb_superseded
+        .saturating_add(after.history.saturating_sub(before.history));
+    st.adsb_past_window = st
+        .adsb_past_window
+        .saturating_add(after.window.saturating_sub(before.window));
+    st.adsb_refused_room = st
+        .adsb_refused_room
+        .saturating_add(after.room.saturating_sub(before.room));
+}
+
+/// The forecast of the track `key` for `at_ns`, as a plot or report of the bucket being processed
+/// is to be compared with it. A late bucket can be older than measurements the track has already
+/// taken: the track is then forecast from the state it had before the bucket, which is what the
+/// same report on time was compared with. Where its history does not reach that far, its newest
+/// state is moved back ([`forecast_coarse`]).
+fn forecast_at(f: &Fusion, key: u32, at_ns: i64) -> Result<(OutRow, bool, i64), PredictError> {
+    let newest = tracker_predict_checked(&f.tracker, key, at_ns)?;
+    let start = f.done_bucket.saturating_mul(f.cfg.bucket_ns);
+    if !f.late || newest.2 < start {
+        return Ok(newest);
+    }
+    let made = f.history_forecasts.load(Ordering::Relaxed);
+    f.history_forecasts
+        .store(made.saturating_add(1), Ordering::Relaxed);
+    match tracker_forecast_before(&f.tracker, key, start, at_ns)? {
+        Some(before) => Ok(before),
+        None => Ok(moved_back(newest, at_ns)),
+    }
+}
+
+/// [`forecast_at`] without the history, for the wide search that only finds which tracks a plot
+/// may be compared with: in a late bucket the newest state is moved back.
+fn forecast_coarse(f: &Fusion, key: u32, at_ns: i64) -> Result<(OutRow, bool, i64), PredictError> {
+    let newest = tracker_predict_checked(&f.tracker, key, at_ns)?;
+    Ok(if f.late {
+        moved_back(newest, at_ns)
+    } else {
+        newest
+    })
+}
+
+/// A forecast newer than `at_ns` taken back to it along its own velocity and climb rate, its
+/// position variance widened by the turn it may have made in that time.
+fn moved_back(forecast: (OutRow, bool, i64), at_ns: i64) -> (OutRow, bool, i64) {
+    let (mut row, confirmed, last) = forecast;
+    if row.t_ns > at_ns {
+        let dt_s = row.t_ns.saturating_sub(at_ns) as f64 / 1.0e9;
+        let lat = f64::from(row.lat_e7) / 1.0e7;
+        let cos_lat = oa_math::max_f64(oa_math::sin_cos(lat.to_radians()).1, 0.01);
+        let (vn, ve) = (f64::from(row.vel_north_mps), f64::from(row.vel_east_mps));
+        let north = vn * dt_s / M_PER_DEG_LAT;
+        let east = ve * dt_s / (M_PER_DEG_LAT * cos_lat);
+        row.lat_e7 = row.lat_e7.saturating_sub((north * 1.0e7) as i32);
+        row.lon_e7 = row.lon_e7.saturating_sub((east * 1.0e7) as i32);
+        if row.vrate_fpm.is_finite() {
+            row.alt_ft -= (f64::from(row.vrate_fpm) / 60.0 * dt_s) as f32;
+        }
+        let turned = 0.5 * oa_math::hypot(vn, ve) * LATE_TURN_RATE_RAD_S * dt_s * dt_s;
+        if turned.is_finite() {
+            row.pos_cov_m2[0] += (turned * turned) as f32;
+            row.pos_cov_m2[2] += (turned * turned) as f32;
+        }
+        row.t_ns = at_ns;
+    }
+    (row, confirmed, last)
+}
+
+/// The time of the track's last update as a pair's distances take it: in a late bucket an update
+/// after the plot counts as the same interval before it.
+fn update_for_pair(f: &Fusion, plot_ns: i64, last_ns: i64) -> i64 {
+    if f.late && last_ns > plot_ns {
+        plot_ns.saturating_sub(last_ns.saturating_sub(plot_ns))
+    } else {
+        last_ns
+    }
+}
+
+/// Whether a late plot of radar `radar` at `t_ns` is not to be applied to the track `key` because
+/// the track has this radar's plot of that scan, or a later one: one plot of a radar for a track in
+/// a scan, and no plot twice (OA-TRK-088).
+fn second_of_scan(f: &Fusion, key: u32, radar: usize, t_ns: i64) -> bool {
+    if !f.late {
+        return false;
+    }
+    let map_index = if f.network_profile { radar } else { 0 };
+    let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let Some(site) = f.sites.get(radar) else {
+        return false;
+    };
+    f.plot_scan
+        .get(map_index)
+        .and_then(|m| m.get(&(key, r8)))
+        .is_some_and(|&last| t_ns.saturating_sub(last) <= site.period_ns / 2)
+}
+
+/// In a late bucket, whether `key` has already taken another plot of `radar` of the same second
+/// as `t_ns`, in an earlier pass. A plot of exactly the same time is the same plot again.
+fn served_this_second(f: &Fusion, key: u32, radar: usize, t_ns: i64) -> bool {
+    if !f.late {
+        return false;
+    }
+    let map_index = if f.network_profile { radar } else { 0 };
+    let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
+    f.plot_scan
+        .get(map_index)
+        .and_then(|m| m.get(&(key, r8)))
+        .is_some_and(|&last| {
+            last != t_ns && last.div_euclid(f.cfg.bucket_ns) == t_ns.div_euclid(f.cfg.bucket_ns)
+        })
+}
+
+/// Counts a late plot the track `key` takes no more of this scan, and gives its decision:
+/// superseded when the track holds a plot of this radar's later scan, else a second plot of the
+/// scan, which is deferred.
+fn refuse_second_of_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) -> u8 {
+    let map_index = if f.network_profile { radar } else { 0 };
+    let r8 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let last = f.plot_scan.get(map_index).and_then(|m| m.get(&(key, r8)));
+    let half = f.sites.get(radar).map_or(0, |site| site.period_ns / 2);
+    if last.is_some_and(|&last| last.saturating_sub(t_ns) > half) {
+        note_plot_superseded(&mut f.stats, radar);
+        D_SUPERSEDED
+    } else {
+        f.stats.plots_second_of_scan = f.stats.plots_second_of_scan.saturating_add(1);
+        D_DEFERRED
+    }
+}
+
+/// Counts `n` plots of source `radar` that the fusion did not use for a reason that is not the
+/// aircraft's own: late, older than the tracker's history, over a capacity, deferred, a second plot
+/// of a scan, or refused (OA-REG-098).
+fn note_lost_radar(st: &mut FusionStats, radar: u16, n: u64) {
+    if let Some(lost) = st.plots_lost_radar.get_mut(usize::from(radar)) {
+        *lost = lost.saturating_add(n);
+    }
+}
+
+/// Counts what became of a plot the tracker refused between `before` and `after`: superseded
+/// when its history holds only newer measurements, lost otherwise.
+fn note_plot_refusals(st: &mut FusionStats, radar: usize, before: Refusals, after: Refusals) {
+    if after.history > before.history {
+        note_plot_superseded(st, radar);
+    }
+    let late = after.window > before.window;
+    if late {
+        st.plots_past_window = st.plots_past_window.saturating_add(1);
+    }
+    if late || after.room > before.room {
+        note_lost_radar(st, u16::try_from(radar).unwrap_or(u16::MAX), 1);
+    }
+}
+
+/// The plots processed lately, to know an exact copy of one: a table of [`SEEN_WAYS`] hashes a
+/// set, the oldest of a full set making room.
+struct SeenPlots {
+    slots: Vec<u64>,
+    next: Vec<u8>,
+}
+
+fn seen_new(sets: usize) -> SeenPlots {
+    SeenPlots {
+        slots: vec![0; sets.saturating_mul(SEEN_WAYS)],
+        next: vec![0; sets],
+    }
+}
+
+/// Notes the plot; true when the table already held it.
+fn seen_note(s: &mut SeenPlots, p: &PendPlot) -> bool {
+    let mut hash = 0u64;
+    for word in [
+        u64::from(p.radar),
+        p.plot.time_ns as u64,
+        p.plot.range_m.to_bits(),
+        p.plot.az_deg.to_bits(),
+    ] {
+        // The SplitMix64 finaliser, chained over the words.
+        hash = (hash ^ word).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        hash = (hash ^ (hash >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        hash = (hash ^ (hash >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        hash ^= hash >> 31;
+    }
+    let hash = hash.max(1);
+    let sets = s.next.len().max(1);
+    let set = (hash % sets as u64) as usize;
+    let Some(ways) = s.slots.get_mut(set * SEEN_WAYS..(set + 1) * SEEN_WAYS) else {
+        return false;
+    };
+    if ways.contains(&hash) {
+        return true;
+    }
+    if let Some(next) = s.next.get_mut(set) {
+        if let Some(way) = ways.get_mut(usize::from(*next)) {
+            *way = hash;
+        }
+        *next = ((usize::from(*next) + 1) % SEEN_WAYS) as u8;
+    }
+    false
+}
+
+/// The work done so far, in the units of [`LATE_WORK_MAX`].
+fn work_mark(f: &Fusion) -> u64 {
+    let st = &f.stats;
+    let made = f.history_forecasts.load(Ordering::Relaxed);
+    let reports = st.processed.saturating_add(made);
+    [
+        st.coarse_visits,
+        st.pairs_tested,
+        st.init_work,
+        st.polar_index_work,
+        reports.saturating_mul(LATE_WORK_PER_REPORT),
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add)
+}
+
+/// Puts the reports of a processed bucket back to wait for the next advance, which takes them
+/// while they are still young enough.
+fn wait_for_next_advance(f: &mut Fusion, bucket: i64, adsb: &[Measurement], plots: &[PendPlot]) {
+    for m in adsb {
+        f.pend_adsb.push(*m);
+        f.seq_adsb.push(f.next_adsb);
+        f.next_adsb = f.next_adsb.saturating_add(1);
+    }
+    for p in plots {
+        f.pend_plots.push(*p);
+        f.seq_plots.push(f.next_plots);
+        f.next_plots = f.next_plots.saturating_add(1);
+    }
+    f.pend_min_bucket = f.pend_min_bucket.min(bucket);
+    f.stats.late_work_waits = f
+        .stats
+        .late_work_waits
+        .saturating_add((adsb.len() + plots.len()) as u64);
+}
+
+/// Sets the work an advance may spend on processed buckets ([`LATE_WORK_MAX`]), for a test that
+/// makes buckets wait.
+pub fn fusion_set_late_work_max(f: &mut Fusion, max: u64) {
+    f.late_work_max = max;
+}
+
+/// Notes each plot of a bucket as processed. In a late bucket an exact copy of one already
+/// processed is counted and left out; the plots kept move to the front. Gives how many.
+fn drop_copies(
+    st: &mut FusionStats,
+    seen: &mut SeenPlots,
+    plots: &mut [PendPlot],
+    late: bool,
+) -> usize {
+    let mut kept = 0;
+    for i in 0..plots.len() {
+        let Some(&p) = plots.get(i) else { break };
+        if seen_note(seen, &p) && late {
+            st.plots_duplicate = st.plots_duplicate.saturating_add(1);
+            if let Some(n) = st.plots_duplicate_radar.get_mut(usize::from(p.radar)) {
+                *n = n.saturating_add(1);
+            }
+            continue;
+        }
+        if let Some(slot) = plots.get_mut(kept) {
+            *slot = p;
+        }
+        kept += 1;
+    }
+    kept
 }
 
 // ---- one bucket -----------------------------------------------------------------------
@@ -2551,7 +3040,7 @@ fn tracks_at_within(
                 }
             }
         }
-        let row = match tracker_predict_checked(&f.tracker, key, at_ns) {
+        let row = match forecast_coarse(f, key, at_ns) {
             Ok((row, true, last)) => (row, last),
             Ok((_, false, _)) | Err(PredictError::NoTrack) => continue,
             Err(PredictError::Numerical | PredictError::Unrepresentable) => {
@@ -2601,7 +3090,8 @@ fn reg_eligible(f: &Fusion, key: u32, row: &OutRow, plot: &RadarPlot) -> bool {
     let c = cov_f64(row.pos_cov_m2);
     k.high_integrity
         && u32::from(k.direct_n) >= REG_MIN_ADSB_UPDATES
-        && plot.time_ns.saturating_sub(k.last_adsb_ns) <= REG_MAX_ADSB_AGE_NS
+        // A late plot can be older than the newest report.
+        && plot.time_ns.saturating_sub(k.last_adsb_ns).saturating_abs() <= REG_MAX_ADSB_AGE_NS
         && row.flags & O_HAS_ALT != 0
         && c[0].max(c[2]).max(0.0).sqrt() <= REG_MAX_TRACK_SIGMA_M
         && plot.range_m >= REG_MIN_RANGE_M
@@ -2853,7 +3343,7 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             );
             continue;
         }
-        let (row, last_ns) = match tracker_predict_checked(&f.tracker, p.addr, p.time_ns) {
+        let (row, last_ns) = match forecast_at(f, p.addr, p.time_ns) {
             Ok((row, true, last_ns)) => (row, last_ns),
             Ok((_, false, _)) | Err(PredictError::NoTrack) => {
                 f.stats.hard_no_track += 1;
@@ -2962,7 +3452,13 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
                 continue;
             }
         };
-        let pc = pair_cost(&row, &c, p, s.alt_quantum_ft, last_ns);
+        let pc = pair_cost(
+            &row,
+            &c,
+            p,
+            s.alt_quantum_ft,
+            update_for_pair(f, p.time_ns, last_ns),
+        );
         let cost = pc.dh_gate + pc.dv_gate;
         if cost.is_nan() || cost > HARD_GATE_CHI2 {
             f.stats.hard_mismatch += 1;
@@ -3081,6 +3577,16 @@ fn assoc_prepare(f: &mut Fusion, radar: usize, polar_remaining: &mut usize) -> O
             continue;
         }
         taken.push(*key);
+        if let Some(p) = plots
+            .get(*j)
+            .filter(|p| second_of_scan(f, *key, radar, p.time_ns))
+        {
+            let kind = refuse_second_of_scan(f, *key, radar, p.time_ns);
+            if let Some(slot) = dec.get_mut(*j) {
+                slot.kind = kind;
+            }
+            continue;
+        }
         f.hold_run.remove(&(*key, r8));
         if let Some(slot) = dec.get_mut(*j) {
             *slot = *d;
@@ -3386,7 +3892,10 @@ fn assoc_plot(
             ra.capped = true;
             break;
         }
-        let forecast = if p.alt_ft == NONE_ALT {
+        let forecast = if f.late {
+            // The altitude shortcut reads the newest state, not the state at the plot's time.
+            forecast_at(f, t.key, p.time_ns).map(|(row, _, last)| Some((row, last)))
+        } else if p.alt_ft == NONE_ALT {
             tracker_predict_for_association(&f.tracker, t.key, p.time_ns).map(Some)
         } else {
             // Each coarse visit also covers this fixed-size vertical check. Its inputs use the
@@ -3447,11 +3956,23 @@ fn assoc_plot(
         if f.cfg.association_diagnostics {
             ra.exact_checks = ra.exact_checks.saturating_add(1);
         }
-        let pc = pair_cost(&row, &conv, p, s.alt_quantum_ft, last_ns);
+        let since = update_for_pair(f, p.time_ns, last_ns);
+        let pc = pair_cost(&row, &conv, p, s.alt_quantum_ft, since);
         if pc.dh_gate <= GATE_H_CHI2
             && pc.dv_gate <= GATE_V_CHI2
             && pc.dh_gate + pc.dv_gate <= GATE_TOTAL_CHI2
         {
+            // In a late bucket a track that took another plot of the radar of this second, at
+            // another time and in an earlier pass, is left out before the assignment, so the plot
+            // goes to the tracks still open to it. A radar sees an aircraft once a turn, so with
+            // no other track the plot may start a candidate, as two on time may. A plot of the
+            // same time stays with the track and is deferred.
+            if served_this_second(f, t.key, ra.radar, p.time_ns) {
+                if let Some(d) = ra.dec.get_mut(j) {
+                    d.key = t.key;
+                }
+                continue;
+            }
             if refuse_gated_pair(f, t.key, p, &conv.m, &pc, (last_ns, s.period_ns, t.sigma)) {
                 continue;
             }
@@ -3514,7 +4035,14 @@ fn refuse_gated_pair(
     let dt_ns = p.time_ns.saturating_sub(last_ns);
     // A plot farther from the position of the last update than an aircraft can have flown since,
     // before or after it, is another object's.
-    if let Ok((last, _)) = tracker_predict_for_association(&f.tracker, key, last_ns) {
+    // In a late bucket the tracker's newest state can be long after `last_ns`, so the position
+    // then is read from the track's history.
+    let last = if f.late {
+        forecast_at(f, key, last_ns).map(|(row, _, _)| row)
+    } else {
+        tracker_predict_for_association(&f.tracker, key, last_ns).map(|(row, _)| row)
+    };
+    if let Ok(last) = last {
         let frame = frame_new(
             f64::from(last.lat_e7) / 1.0e7,
             f64::from(last.lon_e7) / 1.0e7,
@@ -3872,8 +4400,10 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
                 f.stats.anon_plots_ungated = f.stats.anon_plots_ungated.saturating_add(1);
             } else {
                 f.stats.unassigned += 1;
-                // The nearest track, for the detector's evidence of a second object.
-                if let Some(plot) = plots.get(j).filter(|_| f.split.is_some()) {
+                // The nearest track, for the detector's evidence of a second object: in a late
+                // bucket the track served this second, when the plot lies in its gate.
+                let served = dec.get(j).is_some_and(|d| d.key != NO_ADDR);
+                if let Some(plot) = plots.get(j).filter(|_| !served && f.split.is_some()) {
                     let key =
                         nearest_track(f, &tracks, &pairs, a, plot, (&bias, &s), &mut searched);
                     if let (Some(key), Some(d)) = (key, dec.get_mut(j)) {
@@ -3924,7 +4454,21 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         if ambiguous {
             addr_adopt::note_ambiguous(f, p.time_ns, a, k as usize, &pairs, &infos);
         }
+        // One plot of a radar for a track in a scan: a late one of a scan it has is not applied.
+        if second_of_scan(f, key, radar, p.time_ns) {
+            let kind = refuse_second_of_scan(f, key, radar, p.time_ns);
+            if let Some(d) = dec.get_mut(j) {
+                d.kind = kind;
+            }
+            continue;
+        }
         let hold_run = f.hold_run.get(&(key, r8)).map_or(0, |h| h.run);
+        // Late plots of one scan count once toward the run of held plots.
+        let held_this_scan = f.late
+            && f.hold_run.get(&(key, r8)).is_some_and(|h| {
+                let apart = f.done_bucket.abs_diff(h.bucket);
+                apart.saturating_mul(f.cfg.bucket_ns as u64) < s.period_ns as u64 / 2
+            });
         let mut held = false;
         let mut forced = false;
         let mut action = FORENSIC_APPLIED;
@@ -3935,8 +4479,10 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
         // that release a held plot sooner were measured and rejected: each swapped or hid more
         // aircraft in the close-pair sweep.
         if hold && ambiguous {
-            if hold_run < HOLD_MAX_RUN {
-                hold_note(f, key, r8, hold_run + 1);
+            if hold_run < HOLD_MAX_RUN || held_this_scan {
+                if !held_this_scan {
+                    hold_note(f, key, r8, hold_run + 1);
+                }
                 f.stats.held += 1;
                 if let Some(d) = dec.get_mut(j) {
                     d.kind = D_HELD;
@@ -4190,7 +4736,7 @@ fn snapshot_tracks(f: &mut Fusion) {
             ecef: None,
             sigma_m: 0.0,
         };
-        if let Ok((row, true, _)) = tracker_predict_checked(&f.tracker, key, at_ns) {
+        if let Ok((row, true, _)) = forecast_coarse(f, key, at_ns) {
             if row.flags & O_HAS_ALT != 0 {
                 let (lat, lon) = (f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
                 let c = cov_f64(row.pos_cov_m2);
@@ -4430,6 +4976,12 @@ fn note_adsb(f: &mut Fusion, m: &Measurement) {
         high_integrity: false,
         code_mismatch: 0,
     });
+    if m.toa_ns < e.last_adsb_ns {
+        // A report older than one already applied says nothing newer about the track.
+        e.adsb_n = e.adsb_n.saturating_add(1);
+        f.keyinfo.insert(m.addr, e);
+        return;
+    }
     e.last_adsb_ns = m.toa_ns;
     e.direct_n = if is_direct(m) {
         e.direct_n.saturating_add(u8::from(reference))
@@ -4467,12 +5019,15 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
         && (f.ended_n == ENDED_KEYS_MAX || f.ended.iter().take(f.ended_n).any(|&k| k == dj.key))
     {
         f.stats.plots_stale_key += 1;
+        note_lost_radar(&mut f.stats, radar as u16, 1);
         return;
     }
     let before = tracker_stats(&f.tracker);
     let mark = tracker_report_mark(before);
     let (before, jumps) = (before.applied, before.jump_rejected);
+    let refused = refusals(&f.tracker);
     tracker_update(&mut f.tracker, &dj.m, out);
+    note_plot_refusals(&mut f.stats, radar, refused, refusals(&f.tracker));
     let after = tracker_stats(&f.tracker);
     let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
     note_ending(
@@ -4523,6 +5078,7 @@ fn group_plots_by_source(f: &mut Fusion, plots: &[PendPlot]) {
             taken_total += 1;
         } else {
             f.stats.bucket_plot_overflow += 1;
+            note_lost_radar(&mut f.stats, p.radar, 1);
             if let Some(n) = f
                 .stats
                 .bucket_plot_overflow_radar
@@ -4572,12 +5128,24 @@ fn drill_drops(f: &mut Fusion) -> bool {
     f.drill_seen % u64::from(f.drill_every) == 0
 }
 
+/// Plots and candidates refused at initiation for want of room or work.
+fn initiation_refusals(st: &FusionStats) -> u64 {
+    st.init_plots_refused
+        .saturating_add(st.cand_capacity)
+        .saturating_add(st.track_refused)
+}
+
 /// Counts the bucket's plots by the decision made for each: one kind each, so a plot with no
 /// decision slot shows in the ledger as a plot that is in none ([`fusion_plots_unaccounted`]).
 fn tally_decisions(f: &mut Fusion) {
     let st = &mut f.stats;
     for d in &f.bucket_dec {
         tally_kind(st, d.kind);
+    }
+    for (radar, span) in f.spans.iter().enumerate() {
+        let (_, decisions) = source_lists(span, &f.bucket_plots, &f.bucket_dec);
+        let deferred = decisions.iter().filter(|d| d.kind == D_DEFERRED).count() as u64;
+        note_lost_radar(st, u16::try_from(radar).unwrap_or(u16::MAX), deferred);
     }
 }
 
@@ -4589,6 +5157,7 @@ fn tally_kind(st: &mut FusionStats, kind: u8) {
         D_REFUSED => &mut st.plots_decided_refused,
         D_MISMATCH => &mut st.plots_decided_mismatch,
         D_DEFERRED => &mut st.plots_decided_deferred,
+        D_SUPERSEDED => &mut st.plots_decided_superseded,
         D_UNASSIGNED => &mut st.plots_decided_unassigned,
         _ => &mut st.plots_decided_unknown,
     };
@@ -4670,6 +5239,9 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 };
                 let lost = !push_within(&mut evs, ev);
                 note_event_lost(&mut f.stats, &mut full, lost, src);
+                if lost && src == 1 {
+                    note_lost_radar(&mut f.stats, u16::try_from(r).unwrap_or(u16::MAX), 1);
+                }
             }
         }
     }
@@ -4694,7 +5266,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 check_events::note_adsb_applied(f, m);
                 let mark = tracker_report_mark(tracker_stats(&f.tracker));
                 let before = tracker_stats(&f.tracker).applied;
-                addr_adopt::apply_report(f, m, out);
+                apply_address_report(f, m, out);
                 note_ending(
                     &mut f.stats.adsb_applied,
                     &mut f.stats.adsb_unexplained,
@@ -4730,26 +5302,12 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
     }
     f.evs = evs;
     // Registration, then initiation, per radar.
-    #[cfg(test)]
-    {
-        f.init_work_left = f.init_work_max;
-    }
-    #[cfg(not(test))]
-    {
-        f.init_work_left = MAX_INIT_WORK;
-    }
+    reset_init_work(f);
     // Initiation work is bounded per eight-source unit. Shares are divided fairly among the
     // active sources in that unit; the aggregate profile ceiling is `MAX_INIT_WORK * units`.
     for unit_start in (0..f.spans.len()).step_by(MAX_RADARS) {
         let unit_end = unit_start.saturating_add(MAX_RADARS).min(f.spans.len());
-        #[cfg(test)]
-        {
-            f.init_work_left = f.init_work_max;
-        }
-        #[cfg(not(test))]
-        {
-            f.init_work_left = MAX_INIT_WORK;
-        }
+        reset_init_work(f);
         let Some(unit_spans) = f.spans.get(unit_start..unit_end) else {
             refuse_initiation_unit(f, unit_start, unit_end);
             continue;
@@ -4772,13 +5330,28 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
                 let share = f.init_work_left.checked_div(radars_left).unwrap_or(0);
                 let held_for_later_radars = f.init_work_left - share;
                 f.init_work_left = share;
+                let refused = initiation_refusals(&f.stats);
                 initiate(f, r, rs_plots, rs_dec, out);
+                let refused = initiation_refusals(&f.stats).saturating_sub(refused);
+                note_lost_radar(&mut f.stats, u16::try_from(r).unwrap_or(u16::MAX), refused);
                 f.init_work_left += held_for_later_radars;
                 radars_left = radars_left.saturating_sub(1);
             }
         }
         f.bucket_plots = pool_plots;
         f.bucket_dec = pool_dec;
+    }
+}
+
+/// The initiation work of one unit: [`MAX_INIT_WORK`], or what a test set.
+fn reset_init_work(f: &mut Fusion) {
+    #[cfg(test)]
+    {
+        f.init_work_left = f.init_work_max;
+    }
+    #[cfg(not(test))]
+    {
+        f.init_work_left = MAX_INIT_WORK;
     }
 }
 
@@ -5176,7 +5749,13 @@ fn plot_offset_from(
     } else {
         NO_BIAS
     };
-    let (row, _) = tracker_predict_for_association(&f.tracker, key, p.time_ns).ok()?;
+    let row = if f.late {
+        forecast_at(f, key, p.time_ns).ok()?.0
+    } else {
+        tracker_predict_for_association(&f.tracker, key, p.time_ns)
+            .ok()?
+            .0
+    };
     let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
     Some(plot_offset(&row, &conv.m))
 }
@@ -5624,19 +6203,26 @@ fn scan_at(sites: &[RadarSite], radar: usize, t_ns: i64) -> Option<i64> {
     Some(since.div_euclid(p))
 }
 
-/// Normalised cost of a plot joining a candidate: the distance from the candidate's straight-line
-/// (or, with one hit, stationary) prediction over the gate radius, squared, scaled so the gate is
-/// [`GATE_TOTAL_CHI2`]; `None` outside it.
+/// Normalised cost of a plot joining a candidate: a plot of a later scan than the candidate's last
+/// that [`cand_gate`] passes.
 fn cand_cost(c: &Cand, m: &Measurement, plot_scan: i64) -> Option<f64> {
-    if plot_scan <= c.last_scan {
+    if plot_scan <= c.last_scan || c.n == 0 {
         return None;
     }
+    let last = c.meas.get(usize::from(c.n) - 1)?;
+    if m.toa_ns <= last.toa_ns {
+        return None;
+    }
+    cand_gate(c, m)
+}
+
+/// The distance of `m` from the candidate's straight-line (or, with one hit, stationary) position
+/// at its time, before or after its last plot, over the gate radius, squared, scaled so the gate
+/// is [`GATE_TOTAL_CHI2`]; `None` outside it.
+fn cand_gate(c: &Cand, m: &Measurement) -> Option<f64> {
     let n = usize::from(c.n);
     let last = c.meas.get(n.checked_sub(1)?)?;
     let dt = m.toa_ns.saturating_sub(last.toa_ns) as f64 / 1.0e9;
-    if dt <= 0.0 {
-        return None;
-    }
     let frame = frame_new(
         f64::from(last.lat_e7) / 1.0e7,
         f64::from(last.lon_e7) / 1.0e7,
@@ -5665,7 +6251,7 @@ fn cand_cost(c: &Cand, m: &Measurement, plot_scan: i64) -> Option<f64> {
             CAND_SLACK_M + 0.5 * CAND_MAX_ACCEL_MPS2 * dt * dt,
         )
     } else {
-        ((0.0, 0.0), CAND_SLACK_M + CAND_MAX_SPEED_MPS * dt)
+        ((0.0, 0.0), CAND_SLACK_M + CAND_MAX_SPEED_MPS * dt.abs())
     };
     let radius = radius + noise(m.pos_cov_m2) + noise(last.pos_cov_m2);
     let d = oa_math::hypot(x - pred.0, y - pred.1);
@@ -5674,7 +6260,7 @@ fn cand_cost(c: &Cand, m: &Measurement, plot_scan: i64) -> Option<f64> {
     }
     if last.alt_ft != NONE_I32 && m.alt_ft != NONE_I32 {
         let dz = f64::from(m.alt_ft - last.alt_ft).abs();
-        if dz > CAND_MAX_VRATE_FPS * dt + CAND_ALT_SLACK_FT {
+        if dz > CAND_MAX_VRATE_FPS * dt.abs() + CAND_ALT_SLACK_FT {
             return None;
         }
     }
@@ -5688,6 +6274,39 @@ fn add_hit(c: &mut Cand, m: Measurement, label: u32, scan: i64) {
         *lab = label;
         c.n += 1;
         c.last_scan = scan;
+    }
+}
+
+/// Whether the late plot `m`, of an older scan than a candidate of `radar` already holds, lies
+/// where that candidate was then: it is superseded by the newer plot, and starts no second
+/// candidate beside it. Also true when the bucket's initiation work has no room left to look.
+fn behind_a_candidate(
+    f: &mut Fusion,
+    radar: usize,
+    cand_ix: &[usize],
+    m: &Measurement,
+    scan: i64,
+) -> bool {
+    if !charge_init_work(f, cand_ix.len()) {
+        f.stats.init_plots_refused += 1;
+        mark_init_capped(f, radar);
+        note_lost_radar(&mut f.stats, u16::try_from(radar).unwrap_or(u16::MAX), 1);
+        return true;
+    }
+    let behind = cand_ix
+        .iter()
+        .filter_map(|&i| f.cands.get(i))
+        .any(|c| scan < c.last_scan && cand_gate(c, m).is_some());
+    if behind {
+        note_plot_superseded(&mut f.stats, radar);
+    }
+    behind
+}
+
+fn note_plot_superseded(st: &mut FusionStats, radar: usize) {
+    st.plots_superseded = st.plots_superseded.saturating_add(1);
+    if let Some(n) = st.plots_superseded_radar.get_mut(radar) {
+        *n = n.saturating_add(1);
     }
 }
 
@@ -6310,7 +6929,11 @@ fn initiate_candidates(
         }
         // Starts a candidate if it has an altitude to convert at.
         match plot_convert(g, s, p, &bias, None, NO_ADDR) {
-            Ok(c) => start_candidate(f, radar, NO_ADDR, c.m, p.label, scan),
+            Ok(c) => {
+                if !(f.late && behind_a_candidate(f, radar, &cand_ix, &c.m, scan)) {
+                    start_candidate(f, radar, NO_ADDR, c.m, p.label, scan);
+                }
+            }
             Err(error) => {
                 count_conversion_refusal(&mut f.stats.anonymous_init_conversion_refusals, error);
                 f.stats.cand_no_height += 1;
@@ -6557,7 +7180,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         (key, Some(serial))
     };
     let n = usize::from(c.n);
-    let before = tracker_stats(&f.tracker).capacity_refused;
+    let before = refusals(&f.tracker).room;
     // The plots are replayed into a scratch table and only rows at or after the confirming
     // plot go to the real output: nothing, not even a retroactive tick, precedes the decision.
     let decision_ns = c.meas.get(n.saturating_sub(1)).map_or(0, |m| m.toa_ns);
@@ -6569,7 +7192,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         m.addr = key;
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
     }
-    let capacity_refused = tracker_stats(&f.tracker).capacity_refused > before;
+    let capacity_refused = refusals(&f.tracker).room > before;
     if !tracker_has_key(&f.tracker, key) {
         if capacity_refused {
             f.stats.track_refused += 1;
@@ -9396,7 +10019,8 @@ mod tests {
     // REQ: OA-TRK-088
     #[test]
     fn an_empty_advance_closes_its_buckets_so_a_plot_in_them_is_late() {
-        let mut f = make_fusion(|_| {});
+        // With no late bound a closed bucket takes nothing more.
+        let mut f = make_fusion(|c| c.late_bound_ns = 0);
         let mut out = output_new(1 << 16);
         fusion_advance(&mut f, 10 * NS_PER_S, &mut out);
         fusion_plots(&mut f, 0, &[stray_plot(9_500_000_000)]);
@@ -9410,7 +10034,7 @@ mod tests {
     // REQ: OA-TRK-088
     #[test]
     fn an_empty_advance_closes_its_buckets_on_a_tracker_with_active_tracks() {
-        let mut f = make_fusion(|_| {});
+        let mut f = make_fusion(|c| c.late_bound_ns = 0);
         let mut out = output_new(1 << 18);
         for k in 0..20i64 {
             fusion_adsb(&mut f, &adsb_fix(0xA00001, k * NS_PER_S));
@@ -9886,7 +10510,7 @@ mod tests {
             label: 0xA00001,
         }]);
         let plots = plots_of(&lines, 4, 3, true);
-        let mut f = make_fusion(|_| {});
+        let mut f = make_fusion(|c| c.late_bound_ns = 0);
         let mut out = output_new(1 << 16);
         let p = plots[1];
         fusion_plots(&mut f, 0, &[p]);
@@ -12682,6 +13306,8 @@ pub use addr_adopt::{
 mod addr_adopt_tests;
 #[cfg(test)]
 mod check_events_tests;
+#[cfg(test)]
+mod late_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]

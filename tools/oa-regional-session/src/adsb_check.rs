@@ -552,6 +552,10 @@ impl AdsbCheck {
                 let Some(slot) = self.held.get_mut(i) else {
                     return;
                 };
+                // A report that arrives after a newer one of the aircraft does not replace it.
+                if report.time_ns < slot.report.time_ns {
+                    return;
+                }
                 // What the radars said of the aircraft outlives the report.
                 let held = Held {
                     seen: slot.seen,
@@ -939,6 +943,24 @@ mod tests {
         assert_eq!(p.azimuth_sigma_rad, 0.08_f64.to_radians());
         assert_eq!((p.range_bias_bound_m, p.azimuth_bias_bound_rad), (0.0, 0.0));
         assert_eq!(p.site_height_m, 200.0);
+    }
+
+    // REQ: OA-REG-098
+    #[test]
+    fn a_report_older_than_the_one_held_does_not_replace_it() {
+        let mut c = check();
+        c.feed(
+            &[adsb(report(5, 10 * S, 0.1)), adsb(report(5, 9 * S, 0.1))],
+            0,
+        );
+        assert_eq!(c.counts.reports_seen, 2);
+        assert_eq!(c.counts.reports_held, 1);
+        assert_eq!(
+            c.counts.reports_no_plot_in_window, 0,
+            "the newer report stands"
+        );
+        c.feed(&[adsb(report(5, 11 * S, 0.1))], 0);
+        assert_eq!(c.counts.reports_no_plot_in_window, 1);
     }
 
     // The radius is the sigma times 2.4477; the unknown-accuracy sigma and a negative time give none.

@@ -305,7 +305,7 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
         if k == NO_ADDR {
             continue;
         }
-        let Ok((row, true, _)) = tracker_predict_checked(&f.tracker, k, m.toa_ns) else {
+        let Ok((row, true, _)) = forecast_at(f, k, m.toa_ns) else {
             continue;
         };
         if !inside_gate(&row, m) {
@@ -327,7 +327,7 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
     // A tentative track in the gate may be the aircraft too: it blocks, unless its code or
     // altitude say it is another.
     for k in tracker_tentative_iter(&f.tracker).take(MAX_ASSOC_TRACKS) {
-        let Ok((row, _, _)) = tracker_predict_checked(&f.tracker, k, m.toa_ns) else {
+        let Ok((row, _, _)) = forecast_at(f, k, m.toa_ns) else {
             continue;
         };
         if !inside_gate(&row, m) {

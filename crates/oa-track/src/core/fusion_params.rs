@@ -15,6 +15,14 @@ use crate::core::params::NS_PER_S;
 /// different azimuth sectors, so they compete for the same track only at the edges of a bucket.
 /// Set from the scan periods and the tracker's out-of-order window.
 pub const BUCKET_NS: i64 = NS_PER_S;
+/// How old a report timed in a bucket already processed may be and still be used, ns (10 s,
+/// OA-TRK-088): the age is its time's distance behind the end of the newest processed bucket. It is
+/// the tracker's own out-of-order window ([`crate::core::params::OOO_WINDOW_NS`], the shortest the
+/// fusion's tracker ever has), so a used report is never refused by the tracker's clock.
+pub const LATE_BOUND_NS: i64 = crate::core::params::OOO_WINDOW_NS;
+/// The turn a track may have made in the time it is moved back, radians a second, when its history
+/// does not reach that far. GUESS: the standard rate, 3 degrees a second.
+pub const LATE_TURN_RATE_RAD_S: f64 = 3.0 * core::f64::consts::PI / 180.0;
 /// Limit: events held waiting for their bucket (ADS-B measurements and plots each), 1 Mi.
 pub const MAX_PENDING: usize = 1 << 20;
 
@@ -278,6 +286,18 @@ pub const NETWORK_PENDING_MAX: usize = 16_384;
 /// longer than that leaves the new ordinary report refused, so a flood of 7700 costs a bounded
 /// scan for each report (a few thousand queued emergencies cannot make a loss cost a whole queue).
 pub const SHED_SCAN_MAX: usize = 64;
+/// Work an advance may spend on buckets it has already processed before the rest wait for the
+/// next one (OA-TRK-088): tracks visited, pairs tested, initiation and index work, and
+/// [`LATE_WORK_PER_REPORT`] a report and a forecast from a track's history. One bucket may run
+/// past it. GUESS: 10,000 aircraft with 3 s plots and ADS-B 2 s late spend 4.4 million an
+/// advance, 9.1 million with every address new.
+pub const LATE_WORK_MAX: u64 = 12_000_000;
+pub const LATE_WORK_PER_REPORT: u64 = 12;
+/// Sets of the table of processed plots that knows an exact copy (4 plots a set): 131,072 plots
+/// in the network profile, where the busiest measured 10 s hold about 30,000, and 16,384 else.
+pub const NETWORK_SEEN_PLOT_SETS: usize = 1 << 15;
+pub const SEEN_PLOT_SETS: usize = 1 << 12;
+pub const SEEN_WAYS: usize = 4;
 /// Gated pairs one source forms in one bucket in the network profile, 256. The same run: the most
 /// pairs any one source formed in one 1 s bucket was 83 (81 at 120 sites; at most 52 plots), so
 /// 2 x 83 = 166, rounded up to the power of two 256. Pairs beyond it are not formed and the

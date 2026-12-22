@@ -11,6 +11,7 @@ use oa_asterix::{encode_block, ms_to_time128, Block, Mode3a, SourceId};
 use oa_display::core::safety::{FeedState, FeedStatus};
 use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::radar::{polar_of, radar_geom};
+use std::collections::BTreeSet;
 
 /// Altitude evidence with no reported rate.
 fn baro_evidence(source_ns: i64, alt_ft: i32) -> BaroEvidence {
@@ -91,7 +92,9 @@ fn plot_row_at(
 }
 
 /// The plots of the two radars of `count` aircraft over `seconds`, in receipt order. Radar A
-/// scans on the 5 s grid and B 2.5 s after it. Each aircraft is `(lat offset, lon offset, eastward)`.
+/// scans on the 5 s grid from 1 s and B on the same instants from 6 s. Each aircraft is
+/// `(lat offset, lon offset, eastward)`. The times between seconds are left out: a plot received
+/// with its own time between two frames arrives after its second.
 fn plots(
     sites: &RadarSites,
     seconds: i64,
@@ -113,6 +116,9 @@ fn plots_at(
     for tenth in (10..=seconds * 10).step_by(25) {
         for (site, code) in codes.iter().enumerate() {
             let t = tenth + if site == 1 { 25 } else { 0 };
+            if t % 10 != 0 {
+                continue;
+            }
             let t_ns = t * 100_000_000;
             for &(dlat, dlon, east) in aircraft {
                 let second = t as f64 / 10.0;
@@ -258,8 +264,10 @@ fn an_aircraft_seen_by_ads_b_and_two_radars_is_one_track_under_its_address() {
     let last = frames.last().unwrap();
     assert_eq!(keys(last), [ADDRESS]);
     let radar = surveillance_radar(&s).unwrap();
-    assert!(radar.plots_in() > 20, "{}", radar.plots_in());
-    assert!(radar.counts().plots > 20);
+    // Two radars, a plot every 5 s for 40 s, none of them late.
+    assert!(radar.plots_in() >= 14, "{}", radar.plots_in());
+    assert!(radar.counts().plots >= 14);
+    assert_eq!(radar.stats().plots_late, 0);
 }
 
 // REQ: OA-REG-098
@@ -326,7 +334,7 @@ fn a_conflict_is_alerted_alike_for_address_keyed_and_radar_keyed_tracks() {
     assert_eq!(open_a.ca_open.len(), open_b.ca_open.len());
     // Not delayed by the key: each alert opens in the frame its two tracks first both have a row,
     // under both keys. The radar-only tracks first have rows 9 s after the ADS-B ones (the radars'
-    // plots at 1, 3.5, 6, 8.5 and 11 s against two ADS-B reports, 1 s apart): that is the
+    // plots at 1, 6 and 11 s against two ADS-B reports, 1 s apart): that is the
     // initiation delay of the tracks, which the alert adds nothing to.
     let second = |frames: &[SurveillanceFrame], pick: &dyn Fn(&SurveillanceFrame) -> bool| {
         frames.iter().position(pick).unwrap() as i64 + 1
@@ -882,12 +890,14 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     // bytes more than before the ADS-B position check (OA-TRK-452): the pointer of the fusion's
     // record of what it applied, which the record's own table (reported with the check) is not
     // part of.
-    assert_eq!(off, 67_336_437);
+    // With late reports used (OA-TRK-088) it is 1,098,920 bytes more: mostly the table that knows an
+    // exact copy of a plot, then the per-source counters of what was lost.
+    assert_eq!(off, 68_435_357);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 432_036_957);
+    assert_eq!(on, 433_135_877);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);
@@ -2357,4 +2367,544 @@ fn the_pair_of_two_aircraft_on_code_1200_is_left_out_on_the_radar_path_and_the_f
     let mut s = radar_session(false);
     let frames = run_pair_with(&mut s, &rows, true, Some(&[0x333333]), vfr);
     assert!(!alerts(&frames));
+}
+
+// ---- realistic arrival times (OA-REG-098) ---------------------------------------------
+
+const MS: i64 = 1_000_000;
+
+/// Radar A scans in 4.8 s (terminal), B in 12 s (en route).
+fn timed_sites() -> RadarSites {
+    let text = format!(
+        "{SITES_HEADER}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t4.8\t200\t0.000\t0.00000\n1\t1\tB\t41.50000\t-86.20000\t30.0\t12\t200\t0.000\t0.00000\n"
+    );
+    parse_sites(text.as_bytes()).expect("test site table")
+}
+
+/// A fixed spread of values in `0..n`, so that the arrival times are the same in every run.
+fn spread(a: i64, b: i64, c: i64, n: i64) -> i64 {
+    let x = (a as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add((b as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
+        .wrapping_add((c as u64).wrapping_mul(0x1656_67B1_9E37_79F9));
+    ((x >> 29) % n as u64) as i64
+}
+
+/// The latency of each kind of report, milliseconds: the least and the most.
+#[derive(Clone, Copy)]
+struct Latency {
+    radar_ms: (i64, i64),
+    adsb_ms: (i64, i64),
+}
+
+const REALISTIC: Latency = Latency {
+    radar_ms: (300, 2500),
+    adsb_ms: (100, 1000),
+};
+
+const TIMED_AIRCRAFT: i64 = 12;
+
+fn timed_address(i: i64) -> u32 {
+    0xA00000 + u32::try_from(i).unwrap()
+}
+
+/// The north offset of aircraft `i`, degrees: 9 km apart, so nothing is ambiguous.
+fn timed_lat(i: i64) -> f64 {
+    -0.4 + 0.08 * i as f64
+}
+
+fn after(latency: (i64, i64), draw: (i64, i64, i64)) -> i64 {
+    latency.0 + spread(draw.0, draw.1, draw.2, latency.1 - latency.0 + 1)
+}
+
+/// The radar rows of the timed traffic from 5 s to `seconds`, by receipt: each aircraft once a
+/// scan of each radar, at its own instant of the scan.
+fn timed_rows(sites: &RadarSites, seconds: i64, latency: Latency) -> Vec<RadarRow> {
+    let mut rows = Vec::new();
+    for (site, period_ms) in [(0usize, 4_800i64), (1, 12_000)] {
+        for scan in 0..=seconds * 1000 / period_ms {
+            for i in 0..TIMED_AIRCRAFT {
+                let t_ms = scan * period_ms + spread(i, site as i64, 7, period_ms);
+                if t_ms < 5_000 {
+                    continue;
+                }
+                let (lat, lon) = at(t_ms as f64 / 1000.0, timed_lat(i), 0.0);
+                let mut row = plot_row_at(sites, site, t_ms * MS, (lat, lon), None, 400);
+                row.receipt_ns = (t_ms + after(latency.radar_ms, (i, scan, site as i64))) * MS;
+                rows.push(row);
+            }
+        }
+    }
+    rows.sort_by_key(|row| row.receipt_ns);
+    rows
+}
+
+/// One report a second of each aircraft from 1 s to `seconds`, by receipt.
+fn timed_reports(seconds: i64, latency: Latency) -> Vec<NormalizedEvent> {
+    let mut events = Vec::new();
+    for second in 1..seconds {
+        for i in 0..TIMED_AIRCRAFT {
+            let t_ms = second * 1000 + spread(i, second, 3, 1000);
+            let mut event = adsb_event(
+                second,
+                timed_address(i),
+                at(t_ms as f64 / 1000.0, timed_lat(i), 0.0),
+                (SPEED_MPS * 1000.0) as i32,
+            );
+            event.source_ns = t_ms * MS;
+            event.input_receipt_ns = (t_ms + after(latency.adsb_ms, (i, second, 5))) * MS;
+            // The session takes an input at the cutoff that follows its arrival.
+            event.receipt_ns = (event.input_receipt_ns + SECOND_NS - 1) / SECOND_NS * SECOND_NS;
+            events.push(event);
+        }
+    }
+    events.sort_by_key(|e| (e.receipt_ns, e.identity.aircraft_address));
+    for (n, event) in events.iter_mut().enumerate() {
+        event.sequence = n as u64 + 1;
+    }
+    events
+}
+
+/// Runs `seconds` frames, giving each what had arrived by its time, and calls `each` after it.
+fn timed_run(
+    s: &mut Surveillance,
+    seconds: i64,
+    latency: Latency,
+    mut each: impl FnMut(&Surveillance, i64),
+) {
+    let rows = timed_rows(&timed_sites(), seconds, latency);
+    let reports = timed_reports(seconds, latency);
+    let (mut row, mut report) = (0, 0);
+    for second in 1..=seconds {
+        let t = second * SECOND_NS;
+        surveillance_begin(s, t).expect("begin");
+        let end = row + rows[row..].iter().take_while(|r| r.receipt_ns <= t).count();
+        surveillance_offer_radar(s, &rows[row..end]);
+        row = end;
+        while let Some(event) = reports.get(report).filter(|e| e.receipt_ns <= t) {
+            surveillance_event(s, event).expect("position");
+            report += 1;
+        }
+        surveillance_finish(s, None).expect("frame");
+        each(s, t);
+    }
+}
+
+fn timed_session() -> Surveillance {
+    let mut s = new_surveillance();
+    surveillance_attach_radar(
+        &mut s,
+        &timed_sites(),
+        [7; 32],
+        RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .expect("attach radar");
+    s
+}
+
+/// The names of the feed lines that say coverage is limited.
+fn limited(s: &Surveillance, time_ns: i64) -> Vec<String> {
+    feed_statuses_with_track_period(s, time_ns, SECOND_NS)
+        .expect("feeds")
+        .iter()
+        .filter(|f| f.state == FeedState::CoverageLimited)
+        .map(|f| {
+            String::from_utf8_lossy(&f.name)
+                .trim_end_matches('\0')
+                .to_string()
+        })
+        .collect()
+}
+
+// REQ: OA-REG-098
+#[test]
+fn reports_that_arrive_with_realistic_latency_are_applied() {
+    let mut s = timed_session();
+    let mut lines = BTreeSet::new();
+    timed_run(&mut s, 120, REALISTIC, |s, t| {
+        lines.extend(limited(s, t));
+    });
+    let radar = surveillance_radar(&s).unwrap();
+    let st = radar.stats();
+    let tracker = oa_track::tracker_stats(radar.tracker());
+    let share = |applied: u64, offered: u64| applied as f64 / offered as f64;
+    let (plots, adsb) = (
+        share(st.plots_applied, st.plots_in),
+        share(st.adsb_applied, st.adsb_in),
+    );
+    let figures = format!(
+        "plots applied {}/{} ({:.1} %), ADS-B applied {}/{} ({:.1} %), late plots {}, late \
+         ADS-B {}, past the tracker's ring {} and window {}, lines {lines:?}",
+        st.plots_applied,
+        st.plots_in,
+        100.0 * plots,
+        st.adsb_applied,
+        st.adsb_in,
+        100.0 * adsb,
+        st.plots_late,
+        st.adsb_late,
+        tracker.late_ring,
+        tracker.late_window,
+    );
+    println!("{figures}");
+    assert!(st.plots_in > 300 && st.adsb_in > 1000, "{figures}");
+    // Every plot is of a reporting aircraft: a late one starts no second track beside it.
+    assert_eq!(st.cand_confirmed, 0, "{figures}");
+    assert!(plots >= 0.99 && adsb >= 0.99, "{figures}");
+    assert_eq!(tracker.late_ring + tracker.late_window, 0, "{figures}");
+    assert!(lines.is_empty(), "{figures}");
+}
+
+// REQ: OA-REG-098
+#[test]
+fn a_source_whose_reports_are_dropped_late_is_named_on_the_feed_lines() {
+    let late = |latency| {
+        let mut s = timed_session();
+        let mut lines = BTreeSet::new();
+        timed_run(&mut s, 60, latency, |s, t| {
+            lines.extend(limited(s, t));
+        });
+        lines.into_iter().collect::<Vec<_>>()
+    };
+    let beyond = (30_000, 31_000);
+    // Inside the input's 10 s time window and past the fusion's late bound.
+    assert_eq!(
+        late(Latency {
+            radar_ms: (9_200, 9_800),
+            adsb_ms: (0, 0),
+        }),
+        ["A", "B"]
+    );
+    // Refused by the input's time window.
+    assert_eq!(
+        late(Latency {
+            radar_ms: beyond,
+            adsb_ms: (0, 0),
+        }),
+        ["A", "B"]
+    );
+    assert_eq!(
+        late(Latency {
+            // Not 0: a time of day rounded past the receipt is refused.
+            radar_ms: (10, 10),
+            adsb_ms: beyond,
+        }),
+        ["ADSB"]
+    );
+    assert!(late(Latency {
+        // Not 0: a time of day rounded past the receipt is refused.
+        radar_ms: (10, 10),
+        adsb_ms: (0, 0),
+    })
+    .is_empty());
+}
+
+/// [`timed_sites`] with scan periods of radar A and B as `periods` says, which the plots do not
+/// follow: they come every 4.8 s and 12 s as before.
+fn session_with_periods(periods: [&str; 2]) -> Surveillance {
+    let [a, b] = periods;
+    let text = format!(
+        "{SITES_HEADER}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t{a}\t200\t0.000\t0.00000\n1\t1\tB\t41.50000\t-86.20000\t30.0\t{b}\t200\t0.000\t0.00000\n"
+    );
+    let mut s = new_surveillance();
+    surveillance_attach_radar(
+        &mut s,
+        &parse_sites(text.as_bytes()).expect("test site table"),
+        [7; 32],
+        RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .expect("attach radar");
+    s
+}
+
+// A radar whose table period is twice its real one or more loses half its plots, as second plots
+// of a scan, and is named.
+// REQ: OA-REG-098
+#[test]
+fn a_radar_whose_table_period_is_twice_its_real_one_is_named() {
+    for (periods, want) in [
+        (["9.6", "12"], &["A"][..]),
+        (["12", "26"], &["A", "B"][..]),
+        (["4.8", "12"], &[][..]),
+    ] {
+        let mut s = session_with_periods(periods);
+        let mut lines = BTreeSet::new();
+        timed_run(&mut s, 120, REALISTIC, |s, t| {
+            lines.extend(limited(s, t));
+        });
+        assert_eq!(lines.into_iter().collect::<Vec<_>>(), want, "{periods:?}");
+    }
+}
+
+/// Five radars in a row, for the frames whose feed lines do not all fit.
+fn five_named_sites() -> RadarSites {
+    let mut text = format!("{SITES_HEADER}\n");
+    for (i, name) in ["A", "B", "C", "D", "E"].iter().enumerate() {
+        text.push_str(&format!(
+            "1\t{i}\t{name}\t4{i}.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n"
+        ));
+    }
+    parse_sites(text.as_bytes()).expect("test site table")
+}
+
+// Every number of lost radars, of sources losing reports and of registration notices together:
+// each of them is named or counted on a line of its own kind, the counts add up, and every kind
+// with something to say has a line.
+// REQ: OA-REG-098
+#[test]
+fn every_lost_radar_losing_source_and_notice_is_named_or_counted() {
+    for lost in 0..=5usize {
+        let mut s = new_surveillance();
+        surveillance_attach_radar(
+            &mut s,
+            &five_named_sites(),
+            [7; 32],
+            RadarFusionOptions { registration: true },
+        )
+        .expect("attach radar");
+        for second in 1..=60 {
+            surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+            if second == 1 {
+                for sensor in 0..lost {
+                    s.separation.note_marker(sensor, SECOND_NS);
+                }
+            }
+            surveillance_finish(&mut s, None).expect("frame");
+        }
+        for (losing, notices) in (0..=5usize).flat_map(|a| (0..=5usize).map(move |b| (a, b))) {
+            let radar = s.fusion.as_mut().unwrap();
+            radar.test_losing(losing);
+            radar.test_notices = (0..notices)
+                .map(|r| notice(r, FeedState::RegistrationSuspect { events: 1 }))
+                .collect();
+            let feeds =
+                feed_statuses_with_track_period(&s, 60 * SECOND_NS, SECOND_NS).expect("feeds");
+            let case = format!("lost {lost}, losing {losing}, notices {notices}");
+            assert!(feeds.len() <= oa_display::core::safety::MAX_FEEDS, "{case}");
+            // Named, and counted, of each kind.
+            let mut shown = [(0usize, 0usize); 3];
+            let mut names = Vec::new();
+            for f in &feeds[5..] {
+                let name = String::from_utf8_lossy(&f.name)
+                    .trim_end_matches('\0')
+                    .to_string();
+                let count = name
+                    .trim_start_matches('+')
+                    .split_once(' ')
+                    .map(|(n, _)| n.parse::<usize>().expect("a count"));
+                let kind = match f.state {
+                    FeedState::Lost { .. } => 0,
+                    FeedState::CoverageLimited => 1,
+                    FeedState::RegistrationSuspect { .. } => 2,
+                    FeedState::RegistrationMore { radars } => {
+                        shown[2].1 += usize::try_from(radars).unwrap();
+                        continue;
+                    }
+                    _ => 3,
+                };
+                assert!(kind < 3, "{case}: {:?}", f.state);
+                match count {
+                    Some(n) => shown[kind].1 += n,
+                    None => {
+                        shown[kind].0 += 1;
+                        names.push((kind, name));
+                    }
+                }
+            }
+            for ((named, counted), want) in shown.iter().zip([lost, losing, notices]) {
+                assert_eq!(named + counted, want, "{case}: {feeds:?}");
+            }
+            // With one kind alone, as many as fit are named.
+            if losing == 0 && notices == 0 {
+                assert_eq!(shown[0].0, if lost <= 3 { lost } else { 2 }, "{case}");
+            }
+            // The first of a kind are the ones named.
+            for (kind, first) in [(0, "A"), (1, "ADSB")] {
+                assert!(
+                    names
+                        .iter()
+                        .find(|(k, _)| *k == kind)
+                        .is_none_or(|(_, n)| n == first),
+                    "{case}: {names:?}"
+                );
+            }
+        }
+    }
+}
+
+// The first traffic of these tests, each radar a plot every 2.5 s against a declared 5 s period:
+// radar A's first track and radar B's reach their third hit in the same second, and neither sees
+// the other's just born (the rows are w2-60's, one track for one aircraft).
+// REQ: OA-REG-098
+#[test]
+fn two_radars_that_confirm_in_one_second_make_two_tracks_of_one_aircraft() {
+    let sites = sites();
+    let mut rows = Vec::new();
+    for tenth in (10..=900).step_by(25) {
+        for site in 0..2 {
+            let t = tenth + if site == 1 { 25 } else { 0 };
+            let second = t as f64 / 10.0;
+            let at = at(second, 0.0, 0.0);
+            rows.push(plot_row_at(&sites, site, t * 100_000_000, at, None, 400));
+        }
+    }
+    rows.sort_by_key(|row| row.receipt_ns);
+    let mut s = radar_session(false);
+    let frames = run(&mut s, 90, &rows, &[]);
+    let tracks: Vec<usize> = frames.iter().map(|f| f.tracks.len()).collect();
+    let first_two = tracks.iter().position(|&n| n == 2);
+    let last_two = tracks.iter().rposition(|&n| n == 2);
+    // Both from the 11th frame to the 41st, about half a minute, and then one.
+    assert_eq!((first_two, last_two), (Some(10), Some(40)), "{tracks:?}");
+}
+
+// Thirty seconds with nothing and then all of it at once: what is too old is left out, and both
+// radars and the ADS-B feed are named.
+// REQ: OA-REG-098
+#[test]
+fn a_burst_after_a_gap_leaves_nothing_out_without_a_line() {
+    let sites = sites();
+    let mut s = radar_session(false);
+    let mut lines = BTreeSet::new();
+    let now = 31 * SECOND_NS;
+    for second in 1..=45 {
+        let t = second * SECOND_NS;
+        surveillance_begin(&mut s, t).expect("begin");
+        if t == now {
+            let mut rows = Vec::new();
+            for sent in 1..=30 {
+                for site in 0..2 {
+                    let at = at(sent as f64, 0.0, 0.0);
+                    let mut row = plot_row_at(&sites, site, sent * SECOND_NS, at, None, 400);
+                    row.receipt_ns = now;
+                    rows.push(row);
+                }
+                let mut event = adsb_event(sent, ADDRESS, at(sent as f64, 0.0, 0.0), 0);
+                event.input_receipt_ns = now;
+                event.receipt_ns = now;
+                surveillance_event(&mut s, &event).expect("position");
+            }
+            surveillance_offer_radar(&mut s, &rows);
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+        lines.extend(limited(&s, t));
+    }
+    assert_eq!(
+        lines.into_iter().collect::<Vec<_>>(),
+        ["A", "ADSB", "B"],
+        "every source that lost reports"
+    );
+    let st = s.fusion.as_ref().expect("fusion").stats();
+    // Every report is either processed at its own time or counted as too old.
+    assert_eq!(st.adsb_late + st.adsb_reopened, 30, "{st:?}");
+    assert!(st.adsb_late >= 19, "{st:?}");
+}
+
+/// Runs `seconds` with each radar row received at its receipt stamp and an ADS-B report each
+/// second, `age` seconds old, and returns the most sources named as losing reports on any frame.
+fn most_losing(s: &mut Surveillance, seconds: i64, mut rows: Vec<RadarRow>, age: i64) -> usize {
+    rows.sort_by_key(|row| row.receipt_ns);
+    let (mut next, mut most) = (0, 0);
+    for second in 1..=seconds {
+        let t = second * SECOND_NS;
+        surveillance_begin(s, t).expect("begin");
+        let end = rows.iter().take_while(|r| r.receipt_ns <= t).count();
+        surveillance_offer_radar(s, &rows[next..end]);
+        next = end;
+        if second > age {
+            let mut event = adsb_event(
+                second,
+                ADDRESS,
+                at((second - age) as f64, 0.0, 0.0),
+                (SPEED_MPS * 1000.0) as i32,
+            );
+            event.source_ns = t - age * SECOND_NS;
+            surveillance_event(s, &event).expect("position");
+        }
+        surveillance_finish(s, None).expect("frame");
+        most = most.max(s.fusion.as_ref().expect("radar").losing_count());
+    }
+    most
+}
+
+/// The rows of the two radars, each received `delay` seconds after its time.
+fn delayed_rows(sites: &RadarSites, delay: impl Fn(usize) -> i64) -> Vec<RadarRow> {
+    let mut rows = plots(sites, 90, &[(0.0, 0.0, 1.0)], [None, None]);
+    for (k, row) in rows.iter_mut().enumerate() {
+        row.receipt_ns += delay(k) * SECOND_NS;
+    }
+    rows
+}
+
+// A feed that sends every plot twice, the second copy a frame after the first, loses nothing.
+// REQ: OA-REG-098
+#[test]
+fn a_feed_that_sends_every_plot_twice_names_no_source() {
+    let sites = sites();
+    let mut rows = delayed_rows(&sites, |_| 0);
+    rows.extend(delayed_rows(&sites, |_| 1));
+    let mut s = radar_session(false);
+    assert_eq!(most_losing(&mut s, 90, rows, 0), 0);
+    let st = s.fusion.as_ref().expect("radar").stats();
+    assert!(st.plots_duplicate > 20, "{st:?}");
+}
+
+// Ordinary latency from the first second, and a radar whose plots begin in the middle of the run.
+// REQ: OA-REG-098
+#[test]
+fn ordinary_latency_at_start_up_and_a_radar_added_later_name_no_source() {
+    let sites = sites();
+    for first_of_b in [0, 45] {
+        let mut rows = delayed_rows(&sites, |k| 1 + i64::from(k % 3 == 0));
+        rows.retain(|row| row.sic != 1 || row.receipt_ns >= first_of_b * SECOND_NS);
+        let mut s = radar_session(false);
+        assert_eq!(most_losing(&mut s, 90, rows, 2), 0, "B from {first_of_b}");
+    }
+}
+
+/// Seven seconds of both radars' rows held and then sent at once.
+fn held_and_sent_at_once(sites: &RadarSites) -> Vec<RadarRow> {
+    let mut rows = delayed_rows(sites, |_| 0);
+    for row in &mut rows {
+        if (20 * SECOND_NS..27 * SECOND_NS).contains(&row.receipt_ns) {
+            row.receipt_ns = 27 * SECOND_NS;
+        }
+    }
+    rows
+}
+
+// With the work limit low enough that processed seconds wait, nothing inside the 10 s is dropped
+// and no source is named; a wait that passes 10 s is a loss, and its source is named.
+// REQ: OA-REG-098
+#[test]
+fn seconds_that_wait_for_the_work_limit_are_not_dropped_and_a_wait_past_the_bound_is_named() {
+    let sites = sites();
+    let run = |max: Option<u64>| {
+        let mut s = radar_session(false);
+        if let Some(max) = max {
+            surveillance_late_work_max(&mut s, max);
+        }
+        let losing = most_losing(&mut s, 60, held_and_sent_at_once(&sites), 0);
+        (losing, *s.fusion.as_ref().expect("radar").stats())
+    };
+    let (_, free) = run(None);
+    let (losing, held) = run(Some(1));
+    assert!(held.late_work_waits > 0, "{held:?}");
+    assert_eq!((losing, held.plots_late, held.plots_past_window), (0, 0, 0));
+    assert_eq!(
+        held.plots_applied + held.plots_superseded,
+        free.plots_applied + free.plots_superseded
+    );
+    // Nothing of a processed second is ever taken: every row, two seconds late, waits past the
+    // bound.
+    let mut s = radar_session(false);
+    surveillance_late_work_max(&mut s, 0);
+    let losing = most_losing(&mut s, 90, delayed_rows(&sites, |_| 2), 0);
+    let never = *s.fusion.as_ref().expect("radar").stats();
+    assert!(never.plots_late > 5, "{never:?}");
+    assert!(losing >= 1, "{never:?}");
 }

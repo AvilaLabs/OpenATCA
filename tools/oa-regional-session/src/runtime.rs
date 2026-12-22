@@ -5650,6 +5650,20 @@ pub fn regional_quarantine_front(
         .map_err(|error| format!("quarantine front: {error:?}"))
 }
 
+/// The counters of the session's radar fusion, for a test.
+#[cfg(test)]
+pub(crate) fn regional_fusion_stats(
+    runtime: &RegionalRuntime,
+) -> Option<oa_track::fusion::FusionStats> {
+    surveillance::surveillance_fusion_stats(&runtime.surveillance)
+}
+
+/// Lowers the radar fusion's work limit on processed buckets, for a test.
+#[cfg(test)]
+pub(crate) fn regional_late_work_max(runtime: &mut RegionalRuntime, max: u64) {
+    surveillance::surveillance_late_work_max(&mut runtime.surveillance, max);
+}
+
 /// The conflict-alert settings the session runs on: facility preset or development settings.
 pub fn regional_ca_run_settings(runtime: &RegionalRuntime) -> surveillance::CaRunSettings {
     surveillance::surveillance_ca_run_settings(&runtime.surveillance)

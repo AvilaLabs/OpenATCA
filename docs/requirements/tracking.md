@@ -1056,10 +1056,62 @@
     three direct ones.
   - **Tests.** `a_report_that_is_not_direct_starts_the_count_of_direct_reports_again` and
     `only_direct_adsb_that_passes_its_quality_fields_can_be_a_registration_reference` (`fusion.rs`).
-- **OA-TRK-088** A bucket already processed is not processed again: inputs for it that arrive after the
-  advance past it are counted late and dropped, so batching the calls does not change what is
-  associated. An advance closes every bucket before its time, whether or not the bucket held an
-  input.
+- **OA-TRK-088** A report is used when it arrives, at its own time, and no delay is added for it. An advance closes
+  every bucket before its time, whether or not the bucket held an input. A report that arrives for a closed bucket and
+  is timed no more than 10 s before the end of the newest processed bucket (and never more than the tracker's
+  out-of-order window) is processed in the advance it arrives in: buckets in time order, a plot compared with each track
+  at the plot's time, and applied through the tracker's out-of-order path. An older one is counted late and dropped.
+  Where the track has taken something newer than the plot's bucket, the plot is compared with the track as it stood
+  before that bucket, forecast to the plot's time, which is what the plot on time was compared with. Where the track's
+  history does not reach that far, its newest state is moved back along its velocity and climb rate and its position
+  uncertainty widened by a turn of 3 degrees a second over that time.
+  - **What a closed bucket kept.** In a late bucket a track that has taken another plot of the radar of the same
+    second, at another time and in an earlier advance, is left out of that plot's gates before the assignment. A radar
+    sees an aircraft once a turn, so a plot that no other track takes is treated as two on time are: it may start a
+    candidate. A plot that reaches a track which has the radar's plot of that scan (less than half a scan from it,
+    before or after) is not applied, one plot of a radar for a track in a scan: it is deferred and starts no
+    track. A plot of an older scan than one the track has is superseded, not lost. An exact copy of a plot already
+    processed (the same radar, time, range and azimuth) is counted a duplicate and left out. A late plot of an older
+    scan than a candidate of its radar holds, lying where that candidate then was, is superseded and starts no second
+    candidate. Late plots of one scan count once toward a run of held plots. A candidate takes one hit a scan, as
+    before. A report older than one already applied does not move back what the fusion keeps about the track.
+  - **Limit of solving a second in several passes.** A pass commits on the plots it has. Of two aircraft 0.1 NM or less
+    apart, the first pass can give its one plot to the other's track. With a second return of one aircraft in separate
+    advances, short-lived radar-only tracks can come and go more often than with both on time, but no more are live
+    at once. Such a track can raise a conflict alert against its own aircraft, as one from two returns on time can.
+  - **Limit of latency that varies.** A candidate expires when its radar's processed scans pass its window. Where the
+    latency of one radar varies by more than a scan, an aircraft's next plot can still be on the way then, and the
+    plot starts the candidate again. Fifty aircraft without ADS-B, one radar of 4.8 s, 180 s, 20 runs of each spread:
+    up to 4.7 s of spread every aircraft is one candidate and one track; at 6 s 4 runs start 1 or 2 candidates too
+    many, at 8 s 18 runs up to 9, at 10 s all 20 up to 18. None of the extra ones is confirmed, and no aircraft is
+    left without a track. A radar of 12 s shows none up to 10 s.
+  - **Work of one advance**: buckets processed again are taken oldest first until they have cost 12 million units of work
+    (tracks visited, pairs tested, initiation and index work, 12 a report or forecast from history). The rest wait in
+    the input queue and are taken in the next advance, oldest first, while still inside the 10 s; a wait that passes
+    the 10 s is counted as late. They share the queue's room with new reports, so a queue that fills sheds by its
+    own rule, counted. Buckets not processed before are never held back. The waiting itself is not shown to the
+    controller; the losses it leads to are (OA-REG-098).
+  - **Superseded.** A plot or report older than everything its track's history holds (because 12 newer measurements are
+    in, or the track began or restarted later) is not applied, starts no track, and is counted superseded by source. It
+    is not a loss. Measured with 2 to 24
+    radars on one aircraft and 0.3 to 2.5 s of latency, none is superseded or lost, and the position error at each
+    frame is worse than with the same plots on time, because the newest of them are not yet in: 81 to 83 m on time
+    against up to 115 m with 2 radars, 61 against 92 with 4, 47 against 76 with 8, 34 against 62 with 16 and 29
+    against 53 with 24. A deeper history would not change that and would cost 72 bytes a track for each entry.
+  - **Arrival.** The result may depend on the advance a report arrives in. It does not depend on how the calls were
+    batched for the same arrivals, and the same arrivals give the same bytes. It does not depend on the order, inside
+    one advance, of the reports of closed buckets, which are ordered by all they say (time, position, squawk, velocity,
+    flags), an emergency code first, so that of two such reports of one aircraft and time the emergency code is the
+    one kept; reports of the bucket the advance closes keep their order of arrival where their times are equal, except that an
+    emergency code goes before another report of the same aircraft and time (the first 64 emergency reports of an
+    advance). Reports
+    given in time order are processed as before, bit for bit.
+  - **Passes.** One advance processes each bucket once: at most the ten closed buckets inside the 10 s, in time order,
+    then the buckets it closes.
+  - **Limits.** A track's history holds its last 12 measurements: of a track that takes more than 12 in 10 s, a plot
+    older than all of them is paired by the newest state moved back and is then superseded. The one-plot-a-scan rule reads the plot-scan notes of a radar (2,048 a source in the network profile); a
+    note refused for want of room is counted (`plot_scan_full`) and a late second plot of that track is not seen as
+    one.
 - **OA-TRK-150** A report of a track whose newest report gives no ground speed (no category, a radar-only
   track) is judged against the filter's own estimated ground speed once the track has two updates, not
   against the 2,000 kt ceiling of "no category": a track steadily flying 300 kt is restarted by a report

@@ -26,7 +26,7 @@ use oa_track_core::tracker_held_code;
 const NS: i64 = 1_000_000_000;
 
 /// A fusion with the adoption turned on, as its consumer would.
-fn make_fusion(mutate: impl Fn(&mut FusionConfig)) -> Fusion {
+pub(super) fn make_fusion(mutate: impl Fn(&mut FusionConfig)) -> Fusion {
     let mut f = make_fusion_off(mutate);
     fusion_set_addr_adopt(&mut f, true);
     f
@@ -34,7 +34,7 @@ fn make_fusion(mutate: impl Fn(&mut FusionConfig)) -> Fusion {
 const ADDR: u32 = 0xA1_2345;
 const CODE: u16 = 0o4321;
 
-fn live_keys(f: &Fusion) -> Vec<u32> {
+pub(super) fn live_keys(f: &Fusion) -> Vec<u32> {
     tracker_live(&f.tracker)
         .into_iter()
         .map(|(k, _)| k)
@@ -54,7 +54,7 @@ fn place(t_s: f64, dy: f64) -> (f64, f64) {
     (40_000.0 + 100.0 * t_s, 20_000.0 + dy)
 }
 
-fn lat_lon(x: f64, y: f64) -> (f64, f64) {
+pub(super) fn lat_lon(x: f64, y: f64) -> (f64, f64) {
     let frame = oa_geo::aeqd::frame_new(SITE.lat_deg, SITE.lon_deg);
     oa_geo::aeqd::unproject(&frame, x, y).unwrap()
 }
@@ -79,7 +79,7 @@ fn plot(k: i64, dy: f64, alt_ft: i32, code: u16) -> RadarPlot {
 }
 
 /// An ADS-B report at `t_s`, `dy` metres north of the line, of `addr`.
-fn report(addr: u32, t_s: f64, dy: f64, alt_ft: i32, code: u16) -> Measurement {
+pub(super) fn report(addr: u32, t_s: f64, dy: f64, alt_ft: i32, code: u16) -> Measurement {
     let (x, y) = place(t_s, dy);
     let (lat, lon) = lat_lon(x, y);
     Measurement {
@@ -131,7 +131,7 @@ fn run(f: &mut Fusion, plots: &[RadarPlot], adsb: &[Measurement]) -> TrackOutput
 }
 
 /// Radar scans 0..=`last` of the aircraft, with the radar's code and altitude.
-fn scans(last: i64, dy: f64, alt_ft: i32, code: u16) -> Vec<RadarPlot> {
+pub(super) fn scans(last: i64, dy: f64, alt_ft: i32, code: u16) -> Vec<RadarPlot> {
     (0..=last).map(|k| plot(k, dy, alt_ft, code)).collect()
 }
 

@@ -54,6 +54,19 @@ pub const ALT_QUANTUM_FT: u16 = 100;
 /// One second, the fusion's bucket, nanoseconds.
 const BUCKET_NS: i64 = 1_000_000_000;
 
+/// A source is shown as losing reports when at least [`LOSS_MIN_LOST`] of those it gave in the
+/// window were not used, and they are more than this share of them (OA-REG-098).
+pub const LOSS_SHARE_PERCENT: u64 = 5;
+/// The fewest lost reports on which that share is judged.
+pub const LOSS_MIN_LOST: u64 = 5;
+/// A source with few reports is shown too: this many in the window, and more than half of them lost.
+pub const LOSS_SPARSE_MIN_REPORTS: u64 = 3;
+/// The window is the last whole span of this length and the one now running, so 15 to 30 s; two
+/// scans of a 12 s radar fit in it.
+const LOSS_HALF_NS: i64 = 15 * BUCKET_NS;
+/// A source that has been shown stays shown until this long, a whole window, without the condition.
+const LOSS_HOLD_NS: i64 = 2 * LOSS_HALF_NS;
+
 /// Settings of a run's radar fusion. Plain data (A1); A7.2: cold struct (one per session).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RadarFusionOptions {
@@ -85,8 +98,65 @@ pub struct LedgerStep {
     pub drill_dropped: u64,
 }
 
+/// One source's reports offered and lost: the totals as last read, the span now running and the one
+/// before it. Plain data (A1); A7.2: cold struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LossSource {
+    /// A radar's rows refused for their record's time before the fusion was given them: offered
+    /// and lost.
+    refused: u64,
+    seen: (u64, u64),
+    now: (u64, u64),
+    before: (u64, u64),
+    /// The last frame at which the condition held.
+    held_ns: Option<i64>,
+    shown: bool,
+}
+
+impl LossSource {
+    /// Takes the source's totals `(offered, lost)` as they are now, and judges at `now_ns`.
+    fn take(&mut self, total: (u64, u64), now_ns: i64) {
+        let (offered, lost) = (
+            total.0.saturating_add(self.refused),
+            total.1.saturating_add(self.refused),
+        );
+        self.now.0 = self
+            .now
+            .0
+            .saturating_add(offered.saturating_sub(self.seen.0));
+        self.now.1 = self.now.1.saturating_add(lost.saturating_sub(self.seen.1));
+        self.seen = (offered, lost);
+        if self.condition() {
+            self.held_ns = Some(now_ns);
+        }
+        self.shown = self
+            .held_ns
+            .is_some_and(|held| now_ns.saturating_sub(held) < LOSS_HOLD_NS);
+    }
+
+    /// Whether the window's reports are being lost.
+    fn condition(&self) -> bool {
+        let offered = self.now.0.saturating_add(self.before.0);
+        let lost = self.now.1.saturating_add(self.before.1);
+        // Wide products: the counts themselves saturate.
+        let share = lost >= LOSS_MIN_LOST
+            && u128::from(lost) * 100 > u128::from(offered) * u128::from(LOSS_SHARE_PERCENT);
+        let sparse =
+            offered >= LOSS_SPARSE_MIN_REPORTS && u128::from(lost) * 2 > u128::from(offered);
+        share || sparse
+    }
+}
+
+/// The lost share of every source (OA-REG-098): ADS-B first, then the radars in the order of the
+/// site table. Made at start.
+struct LossWatch {
+    sources: Vec<LossSource>,
+    since_ns: i64,
+}
+
 /// The fusion and what it needs to read radar rows. A7.2: cold struct (one per session).
 pub struct SessionRadar {
+    losses: LossWatch,
     /// The ledger as last read, so a read gives what is new.
     ledger_seen: LedgerStep,
     fusion: Fusion,
@@ -99,6 +169,21 @@ pub struct SessionRadar {
     /// Notices a test puts where the registration state would have raised them.
     #[cfg(test)]
     pub(crate) test_notices: Vec<FeedStatus>,
+}
+
+/// The name of a line that counts `more` of a `kind` not named: `+3 SRC` after named ones,
+/// `3 SRCS` alone (`RAD` for radars lost).
+pub(crate) fn count_name(after_named: bool, more: usize, kind: &str) -> [u8; 8] {
+    let text = if after_named {
+        format!("+{} {kind}", more.min(999))
+    } else {
+        format!("{} {kind}S", more.min(999))
+    };
+    let mut name = [0u8; 8];
+    for (to, from) in name.iter_mut().zip(text.bytes()) {
+        *to = from;
+    }
+    name
 }
 
 /// The site as the session's profile has it: the sensor profile's errors, range quantum and
@@ -151,6 +236,10 @@ impl SessionRadar {
             fusion_new_network(&config, &list).map_err(|e| format!("radar fusion: {e}"))?;
         fusion_set_addr_adopt(&mut fusion, true);
         Ok(Self {
+            losses: LossWatch {
+                sources: vec![LossSource::default(); sites.rows().len() + 1],
+                since_ns: i64::MIN,
+            },
             ledger_seen: LedgerStep::default(),
             fusion,
             sites: sites.clone(),
@@ -221,7 +310,15 @@ impl SessionRadar {
                         self.counts.not_plots += 1;
                     }
                 }
-                _ => self.counts.not_plots += 1,
+                _ => {
+                    self.counts.not_plots += 1;
+                    // Refused for the record's time (too far from the receipt, or after it).
+                    let ahead = c.plots == 1
+                        && out.first().is_some_and(|p| p.plot.time_ns > row.receipt_ns);
+                    if c.outside_window > 0 || ahead {
+                        self.note_refused(row.sac, row.sic);
+                    }
+                }
             }
         }
     }
@@ -230,10 +327,115 @@ impl SessionRadar {
     /// inputs of a one-second bucket when the bucket is complete and runs its tracker to the last
     /// instant before the boundary, so to have the inputs timed in the frame's own second applied
     /// and a row stamped at the frame (the session reads only rows stamped at its frame time) it
-    /// is advanced to the end of that second. Plots timed after their receipt are refused in
+    /// is advanced to the end of that second. A report that arrives after its second was processed
+    /// is used at its own time while it is no older than the fusion's late bound (OA-TRK-088), so
+    /// no delay is added to the picture. Plots timed after their receipt are refused in
     /// [`Self::offer`], so nothing later than the frame is ever applied.
     pub fn advance(&mut self, until_ns: i64, out: &mut TrackOutput) {
         fusion_advance(&mut self.fusion, until_ns.saturating_add(BUCKET_NS), out);
+        self.watch_losses(until_ns);
+    }
+
+    /// Counts a row of the radar `sac`/`sic` that was refused before the fusion was given it.
+    fn note_refused(&mut self, sac: u8, sic: u8) {
+        let radar = self
+            .sites
+            .rows()
+            .iter()
+            .position(|r| r.sac == sac && r.sic == sic);
+        if let Some(s) = radar.and_then(|r| self.losses.sources.get_mut(r + 1)) {
+            s.refused = s.refused.saturating_add(1);
+        }
+    }
+
+    /// Reads each source's totals after the frame's advance.
+    fn watch_losses(&mut self, now_ns: i64) {
+        let st = fusion_stats(&self.fusion);
+        if self.losses.since_ns == i64::MIN {
+            self.losses.since_ns = now_ns;
+        } else if now_ns.saturating_sub(self.losses.since_ns) >= LOSS_HALF_NS {
+            self.losses.since_ns = now_ns;
+            for s in &mut self.losses.sources {
+                s.before = std::mem::take(&mut s.now);
+            }
+        }
+        // Every way an ADS-B report is left unused that is not the aircraft's own.
+        let adsb_lost = [
+            st.adsb_late,
+            st.adsb_past_window,
+            st.adsb_refused_room,
+            st.pending_displaced,
+            st.pending_refused,
+            st.pending_protected_refused,
+            st.adsb_scratch_lost,
+        ]
+        .into_iter()
+        .fold(0u64, u64::saturating_add);
+        for (i, s) in self.losses.sources.iter_mut().enumerate() {
+            let total = match i.checked_sub(1) {
+                None => (st.adsb_in, adsb_lost),
+                Some(radar) => (
+                    // Copies are not reports given.
+                    st.plots_in_radar
+                        .get(radar)
+                        .copied()
+                        .unwrap_or(0)
+                        .saturating_sub(st.plots_duplicate_radar.get(radar).copied().unwrap_or(0)),
+                    st.plots_lost_radar.get(radar).copied().unwrap_or(0),
+                ),
+            };
+            s.take(total, now_ns);
+        }
+    }
+
+    /// How many sources are shown as losing reports.
+    pub fn losing_count(&self) -> usize {
+        self.losses.sources.iter().filter(|s| s.shown).count()
+    }
+
+    /// Names the sources that are losing reports on at most `lines` feed lines: ADS-B first, then
+    /// the radars by the site's name. When they are more than the lines, the last line counts
+    /// those not named.
+    pub fn push_losing(&self, out: &mut Vec<FeedStatus>, lines: usize) {
+        let state = oa_display::core::safety::FeedState::CoverageLimited;
+        let losing = self.losing_count();
+        if losing == 0 || lines == 0 {
+            return;
+        }
+        let named = if losing <= lines { losing } else { lines - 1 };
+        for (i, _) in self
+            .losses
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.shown)
+            .take(named)
+        {
+            let name = i
+                .checked_sub(1)
+                .map_or(*b"ADSB\0\0\0\0", |radar| self.sites.label(radar));
+            out.push(FeedStatus { name, state });
+        }
+        if losing > named {
+            out.push(FeedStatus {
+                name: count_name(named > 0, losing - named, "SRC"),
+                state,
+            });
+        }
+    }
+
+    /// Shows the first `n` sources as losing reports, for a test of the feed lines.
+    #[cfg(test)]
+    pub(crate) fn test_losing(&mut self, n: usize) {
+        for (i, s) in self.losses.sources.iter_mut().enumerate() {
+            s.shown = i < n;
+        }
+    }
+
+    /// Lowers the fusion's work limit on processed buckets, for a test.
+    #[cfg(test)]
+    pub(crate) fn test_late_work_max(&mut self, max: u64) {
+        oa_track::fusion::fusion_set_late_work_max(&mut self.fusion, max);
     }
 
     /// The fusion's tracker, which the session reads as it read its own.
@@ -470,5 +672,61 @@ mod ledger_sum_tests {
         };
         assert_eq!(plots_unexplained(&st, 11), 19);
         assert_eq!(plots_unexplained(&st, 0), 8);
+    }
+}
+
+#[cfg(test)]
+mod loss_rule_tests {
+    use super::*;
+
+    const S: i64 = 1_000_000_000;
+
+    fn shown(offered: u64, lost: u64) -> bool {
+        let mut s = LossSource::default();
+        s.take((offered, lost), S);
+        s.shown
+    }
+
+    // At least five lost and more than five in a hundred; or at least three reports and more than
+    // half of them lost.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_source_is_shown_at_the_share_and_count_the_rule_states() {
+        assert!(!shown(100, 5));
+        assert!(shown(99, 5));
+        assert!(shown(100, 6));
+        assert!(!shown(50, 4));
+        assert!(shown(3, 2));
+        assert!(!shown(2, 2));
+        assert!(!shown(4, 2));
+        assert!(shown(5, 3));
+    }
+
+    // A line once shown stays until a whole window without the condition.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_line_shown_stays_until_a_whole_window_without_the_condition() {
+        let mut s = LossSource::default();
+        s.take((10, 6), S);
+        assert!(s.shown);
+        for (later_ns, want) in [(S, true), (29 * S, true), (30 * S, false)] {
+            (s.now, s.before) = ((0, 0), (0, 0));
+            s.take(s.seen, S + later_ns);
+            assert_eq!(s.shown, want, "{later_ns}");
+        }
+    }
+
+    // Totals at the top of their range do not wrap.
+    // REQ: OA-REG-098
+    #[test]
+    fn the_counts_saturate() {
+        let mut s = LossSource {
+            refused: u64::MAX,
+            ..LossSource::default()
+        };
+        s.take((u64::MAX, u64::MAX), S);
+        (s.seen, s.before) = ((0, 0), s.now);
+        s.take((u64::MAX, u64::MAX), 2 * S);
+        assert!(s.shown);
     }
 }

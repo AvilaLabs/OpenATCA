@@ -672,3 +672,91 @@ fn a_radar_whose_markers_stop_is_lost_from_the_rows_and_a_replay_shows_the_same(
     }
     assert_eq!(replayed, seen);
 }
+
+/// The inputs of a run in which every plot reaches the session 1 to 3 s after its time and every
+/// ADS-B report 2 s after its own, so the fusion takes them all into seconds it has processed.
+fn late_inputs(sites: &RadarSites) -> Vec<LogInput> {
+    let mut held: Vec<(i64, RadarRow)> = Vec::new();
+    for tenth in (10..=400_i64).step_by(25) {
+        for site in 0..2 {
+            let t = tenth + i64::from(site == 1) * 7;
+            let at = t / 10 + 1 + t % 3;
+            let mut row = plot_row(sites, usize::from(site == 1), t * 100_000_000);
+            row.receipt_ns = at * S;
+            held.push((at, row));
+        }
+    }
+    let mut inputs = key_change_inputs(sites, 3, 0o1234);
+    inputs.retain(|input| !matches!(input, LogInput::Radar(_)));
+    for input in &mut inputs {
+        if let LogInput::Step { batch, .. } = input {
+            for event in &mut batch.events {
+                let sent = batch.receipt_ns - 2 * S;
+                event.source_ns = sent;
+                let (lat, lon) = aircraft_at(sent as f64 / 1e9);
+                if let EventKind::Position {
+                    latitude_e7,
+                    longitude_e7,
+                    ..
+                } = &mut event.kind
+                {
+                    *latitude_e7 = (lat * 1e7).round() as i32;
+                    *longitude_e7 = (lon * 1e7).round() as i32;
+                }
+            }
+        }
+    }
+    let mut with_rows = Vec::new();
+    for input in inputs {
+        if let LogInput::Step { batch, .. } = &input {
+            let second = batch.receipt_ns / S;
+            let rows: Vec<RadarRow> = held
+                .iter()
+                .filter(|(at, _)| *at == second)
+                .map(|(_, row)| row.clone())
+                .collect();
+            if !rows.is_empty() {
+                with_rows.push(LogInput::Radar(rows));
+            }
+        }
+        with_rows.push(input);
+    }
+    with_rows
+}
+
+// A run whose radar plots and ADS-B reports arrive late is rebuilt from its log alone: the same
+// evidence, frame digests and all, for every input.
+// REQ: OA-REG-098
+#[test]
+fn a_run_with_late_plots_and_reports_replays_from_its_log() {
+    let sites = two_sites();
+    // As the session runs, and with a work limit that makes processed seconds wait.
+    for limit in [None, Some(1)] {
+        late_replay(&sites, limit);
+    }
+}
+
+fn late_replay(sites: &RadarSites, limit: Option<u64>) {
+    let runtime = || {
+        let mut runtime = radar_runtime_two_sites();
+        if let Some(max) = limit {
+            crate::runtime::regional_late_work_max(&mut runtime, max);
+        }
+        runtime
+    };
+    let mut live = LoggedSession::new(runtime(), Vec::new(), 10_000, 1 << 26).unwrap();
+    let evidence: Vec<Evidence> = late_inputs(sites)
+        .iter()
+        .map(|input| live.apply(input).unwrap().evidence)
+        .collect();
+    let stats = crate::runtime::regional_fusion_stats(&live.runtime).unwrap();
+    assert!(
+        stats.plots_reopened > 10 && stats.adsb_reopened > 10 && stats.plots_applied > 10,
+        "{stats:?}"
+    );
+    assert_eq!(stats.late_work_waits > 0, limit.is_some(), "{stats:?}");
+    let bytes = live.into_log().into_inner();
+    let mut fresh = runtime();
+    let replayed = replay_log_with(&mut fresh, &mut InputSide::none(), &bytes).unwrap();
+    assert_eq!(replayed, evidence);
+}

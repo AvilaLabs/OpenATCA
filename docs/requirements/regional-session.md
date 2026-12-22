@@ -627,9 +627,31 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tracks.** An ADS-B report goes to the fusion and an aircraft seen by ADS-B and radar is one track under its
     address. An aircraft seen by radar alone is one track under a radar key (`KEY_RADAR_BASE`, 0x40000000, above every
     address). The session's tracker becomes a one-track stub and its tables are released. The fusion applies the inputs
-    of a one-second bucket when the bucket is complete, so each frame advances it to the end of its own second, and a
-    plot timed after its own receipt is refused (counted, not applied). The radars-split detector is on, as
-    OA-TRK-431 has it by default; registration is off unless asked (hazard-log entry REG-ON-CARD-REGRESSIONS).
+    of a one-second bucket when the bucket is complete, so each frame advances it to the end of its own second. A report
+    that arrives after its second (a radar plot takes 0.3 to 2.5 s) is used at its own time while it is no more than 10
+    s old (OA-TRK-088), so the picture is not delayed; a plot timed after its own receipt is refused (counted, not
+    applied). The radars-split detector is on, as OA-TRK-431 has it by default; registration is off unless asked
+    (hazard-log entry REG-ON-CARD-REGRESSIONS).
+  - **Reports lost.** A source is named on the feed lines (`COVERAGE LIMITED - REPORT TO TECHNICIAN`), `ADSB` for the
+    ADS-B reports and the site's name for a radar, when of the reports it gave in the last 15 to 30 s at least 5 were
+    not used and they are more than 5%, or at least 3 were given and more than half were not used (a slow radar with few
+    aircraft). The line stays until 30 s without either condition. A report not used is one lost for a reason that is
+    not the aircraft's own: late, over the plots a second or the queue,
+    deferred (the pairs or the work a second allows), a second plot of a scan (a radar whose table period is twice its
+    real one or more loses half its plots), not used to start a track for want of room, or a radar row whose record's
+    time is outside the radar input's window or after its receipt. A plot held as ambiguous, matching no track or
+    refused by the geometry is not such a loss,
+    and neither is an exact copy or a superseded report (OA-TRK-088).
+  - **Limits of the naming.** A source whose reports always come after 12 newer ones of the same aircraft (a radar 8 s
+    behind, over aircraft that ADS-B and three other radars see) has them all superseded and is not named. A radar whose
+    clock is less than 10 s slow is not named: its plots are used at the time it states, so they are placed behind the
+    aircraft.
+  - **Order of the feed lines.** After the five feeds, what the controller must know first: a radar lost (no data from
+    it), then a source losing reports (the picture is incomplete), then registration (positions may be offset). Every
+    kind with something to say has a line; lines left over go to the earlier kinds. A kind with more than its lines
+    uses the last to count those it does not name (`N RADS` or `+N RAD` lost, with the age of the longest lost;
+    `N SRCS` or `+N SRC` losing reports; the registration count line its radars), so every one is named or counted
+    on a line of its own kind.
   - **Ledger.** Every report the fusion takes in, ADS-B or plot, ends in exactly one counted disposition (OA-DSP-146):
     `FusionStats` counts, for an ADS-B report, a refusal when offered, a displacement, a closed bucket, a full event
     list and the tracker's own counters, and for a plot a refusal when offered, a displacement, a closed bucket, the

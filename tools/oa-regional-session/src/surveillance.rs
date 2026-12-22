@@ -9197,29 +9197,69 @@ pub(crate) fn feed_statuses_with_track_period(
         };
         feeds.push(FeedStatus { name, state });
     }
-    // A radar that has lost its north markers is a feed that is lost, named by the radar's site: the
-    // first of the lines after the five feeds, ahead of the registration notices.
+    // The lines after the five feeds, by what the controller must know first: a radar that has
+    // lost its north markers (no data at all), then a source losing reports (the picture is
+    // incomplete), then registration (positions may be offset). Each kind names its own or counts
+    // them (OA-REG-098). The scope draws at most `MAX_FEEDS` feed lines.
     let room = oa_display::core::safety::MAX_FEEDS.saturating_sub(feeds.len());
-    s.separation.push_lost(&mut feeds, room, time_ns);
+    let (losing, noticed) = s
+        .fusion
+        .as_ref()
+        .map_or((0, 0), |r| (r.losing_count(), r.notice_count()));
+    let [lost_lines, losing_lines, notice_lines] =
+        line_shares([s.separation.lost_count(time_ns), losing, noticed], room);
+    s.separation.push_lost(&mut feeds, lost_lines, time_ns);
     if let Some(radar) = &s.fusion {
-        // The scope draws at most `MAX_FEEDS` feed lines; the notices take the room the five
-        // feeds leave (suspect radars first). When there are more notices than room the last
-        // line counts the radars it leaves out, so none is dropped without a count (OA-DSP-144).
-        let room = oa_display::core::safety::MAX_FEEDS.saturating_sub(feeds.len());
-        let count = radar.notice_count();
-        if count <= room {
-            radar.push_notices(&mut feeds, room);
-        } else if room > 0 {
-            radar.push_notices(&mut feeds, room - 1);
+        radar.push_losing(&mut feeds, losing_lines);
+        // Suspect radars first; when there are more notices than lines the last one counts the
+        // radars it leaves out, so none is dropped without a count (OA-DSP-144).
+        if noticed <= notice_lines {
+            radar.push_notices(&mut feeds, notice_lines);
+        } else if notice_lines > 0 {
+            radar.push_notices(&mut feeds, notice_lines - 1);
             feeds.push(FeedStatus {
                 name: *b"REG\0\0\0\0\0",
                 state: FeedState::RegistrationMore {
-                    radars: (count - (room - 1)) as u64,
+                    radars: (noticed - (notice_lines - 1)) as u64,
                 },
             });
         }
     }
     Ok(feeds)
+}
+
+/// How many of `room` lines each kind of notice gets, `want` of each, in the order of what must be
+/// known first: every kind with something to say gets one, then the rest go to the earlier kinds.
+fn line_shares(want: [usize; 3], mut room: usize) -> [usize; 3] {
+    let mut got = [0; 3];
+    for (lines, want) in got.iter_mut().zip(want) {
+        if want > 0 && room > 0 {
+            *lines = 1;
+            room -= 1;
+        }
+    }
+    for (lines, want) in got.iter_mut().zip(want) {
+        if *lines > 0 {
+            let more = want.saturating_sub(*lines).min(room);
+            *lines += more;
+            room -= more;
+        }
+    }
+    got
+}
+
+/// The counters of the radar fusion, for a test.
+#[cfg(test)]
+pub(crate) fn surveillance_fusion_stats(s: &Surveillance) -> Option<oa_track::fusion::FusionStats> {
+    s.fusion.as_ref().map(|r| *r.stats())
+}
+
+/// Lowers the radar fusion's work limit on processed buckets, for a test.
+#[cfg(test)]
+pub(crate) fn surveillance_late_work_max(s: &mut Surveillance, max: u64) {
+    if let Some(radar) = &mut s.fusion {
+        radar.test_late_work_max(max);
+    }
 }
 
 /// Pixels are borrowed only while the completed immutable frame is being published by the shell.

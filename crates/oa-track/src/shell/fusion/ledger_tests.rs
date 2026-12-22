@@ -59,6 +59,7 @@ fn each_decision_kind_adds_one_to_its_own_count_only() {
         D_DEFERRED,
         D_UNASSIGNED,
         D_UNAPPLIED,
+        D_SUPERSEDED,
     ];
     for (i, kind) in kinds.into_iter().enumerate() {
         let mut st = FusionStats::default();
@@ -72,8 +73,9 @@ fn each_decision_kind_adds_one_to_its_own_count_only() {
             st.plots_decided_deferred,
             st.plots_decided_unassigned,
             st.plots_decided_unknown,
+            st.plots_decided_superseded,
         ];
-        let mut want = [0u64; 7];
+        let mut want = [0u64; 8];
         want[i] = 2;
         assert_eq!(counts, want, "kind {kind}");
     }

@@ -3282,6 +3282,43 @@ pub fn tracker_predict_checked(
     tracker_forecast(t, key, at_ns).map(|(row, confirmed, last, _)| (row, confirmed, last))
 }
 
+/// The track keyed `key` as it stood when only its measurements before `before_ns` had been
+/// applied, forecast to `at_ns`: what a caller that asked then was given. The row, whether the
+/// track is confirmed (now), and the time of the newest measurement in that state. `None` when
+/// the track's history does not reach back that far (its ring holds [`RING_DEPTH`] measurements).
+/// Read only; it replays at most that many measurements on a copy.
+pub fn tracker_forecast_before(
+    t: &Tracker,
+    key: u32,
+    before_ns: i64,
+    at_ns: i64,
+) -> Result<Option<(OutRow, bool, i64)>, PredictError> {
+    let slot = lookup(t, key).ok_or(PredictError::NoTrack)?;
+    if col(&t.state, slot, FREE) == FREE {
+        return Err(PredictError::NoTrack);
+    }
+    let len = ring_len(t, slot);
+    let time_of = |k: usize| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement()).toa_ns;
+    let Some(k) = (0..len).rev().find(|&k| time_of(k) < before_ns) else {
+        return Ok(None);
+    };
+    let f = if k + 1 == len {
+        col(&t.cur, slot, blank_filter())
+    } else {
+        ring_state(t, slot, k).ok_or(PredictError::Numerical)?
+    };
+    let mut row = filter_output_checked(&f, at_ns.max(f.t_ns))?;
+    row.addr = key;
+    if identity_unconfirmed(key) {
+        row.flags |= O_IDENTITY_UNCONFIRMED;
+    }
+    Ok(Some((
+        row,
+        col(&t.state, slot, FREE) == CONFIRMED,
+        time_of(k),
+    )))
+}
+
 /// Forecasts only the row fields radar association reads. This avoids presentation-only velocity
 /// covariance and move-display work while preserving the exact position and altitude gate inputs.
 #[doc(hidden)]
@@ -4784,6 +4821,101 @@ mod tests {
                 .map(|k| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement()))
                 .collect(),
         }
+    }
+
+    /// The row and last time a tracker fed only `ms` gives for `at_ns`.
+    fn fed(ms: &[Measurement], at_ns: i64) -> (String, i64) {
+        let t = run(&cfg(1, 0), ms);
+        let (row, _, last) = tracker_predict_checked(&t, ADDR, at_ns).unwrap();
+        (format!("{row:?}"), last)
+    }
+
+    fn before(t: &Tracker, key: u32, before_ns: i64, at_ns: i64) -> Option<(String, i64)> {
+        tracker_forecast_before(t, key, before_ns, at_ns)
+            .unwrap()
+            .map(|(row, _, last)| (format!("{row:?}"), last))
+    }
+
+    // The state before a time is the one the tracker had when only the earlier reports were in,
+    // also once the ring has wrapped; past what the ring holds there is none.
+    // REQ: OA-TRK-088
+    #[test]
+    fn the_forecast_before_a_time_is_the_state_of_that_time_also_after_the_ring_wraps() {
+        let ms: Vec<Measurement> = (0..20).map(|k| at(k, 1_000 * k as i32, 100.0)).collect();
+        let t = run(&cfg(1, 0), &ms);
+        let held = 20 - RING_DEPTH;
+        for k in held + 1..=19 {
+            let when = ms[k].toa_ns;
+            assert_eq!(
+                before(&t, ADDR, when, when),
+                Some(fed(&ms[..k], when)),
+                "before report {k}"
+            );
+        }
+        assert_eq!(before(&t, ADDR, ms[held].toa_ns, ms[held].toa_ns), None);
+    }
+
+    // A young track has nothing before its first report.
+    // REQ: OA-TRK-088
+    #[test]
+    fn the_forecast_before_the_first_report_of_a_young_track_is_none() {
+        let ms: Vec<Measurement> = (0..3).map(|k| at(k, 1_000 * k as i32, 100.0)).collect();
+        let t = run(&cfg(1, 0), &ms);
+        assert_eq!(before(&t, ADDR, ms[0].toa_ns, ms[0].toa_ns), None);
+        assert_eq!(
+            before(&t, ADDR, ms[1].toa_ns, ms[1].toa_ns),
+            Some(fed(&ms[..1], ms[1].toa_ns))
+        );
+        assert_eq!(
+            tracker_forecast_before(&t, ADDR + 1, ms[2].toa_ns, ms[2].toa_ns).err(),
+            Some(PredictError::NoTrack)
+        );
+    }
+
+    // A track that restarted holds nothing from before the restart.
+    // REQ: OA-TRK-088
+    #[test]
+    fn the_forecast_before_a_restart_is_none() {
+        let mut ms: Vec<Measurement> = (0..5).map(|k| at(k, 1_000 * k as i32, 100.0)).collect();
+        // Far off, report after report, until the track restarts there.
+        ms.extend(
+            (0..i64::from(crate::params::RESYNC_AFTER))
+                .map(|k| at(5 + k, 50_000_000 + 1_000 * k as i32, 100.0)),
+        );
+        let t = run(&cfg(1, 0), &ms);
+        assert_eq!(tracker_stats(&t).resyncs, 1);
+        let restart = ms.last().unwrap().toa_ns;
+        assert_eq!(before(&t, ADDR, restart, restart), None);
+    }
+
+    // A renamed track keeps its history under the new key.
+    // REQ: OA-TRK-088
+    #[test]
+    fn the_forecast_before_a_time_follows_a_renamed_track() {
+        let ms: Vec<Measurement> = (0..6)
+            .map(|k| Measurement {
+                addr: RADAR_KEY_BASE,
+                ..at(k, 1_000 * k as i32, 100.0)
+            })
+            .collect();
+        let mut t = run(&cfg(1, 0), &ms);
+        let when = ms[4].toa_ns;
+        let was = tracker_forecast_before(&t, RADAR_KEY_BASE, when, when)
+            .unwrap()
+            .unwrap();
+        assert!(tracker_rekey(&mut t, RADAR_KEY_BASE, ADDR));
+        let (row, confirmed, last) = tracker_forecast_before(&t, ADDR, when, when)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.addr, ADDR);
+        assert_eq!(
+            (row.lat_e7, row.lon_e7, confirmed, last),
+            (was.0.lat_e7, was.0.lon_e7, was.1, was.2)
+        );
+        assert_eq!(
+            tracker_forecast_before(&t, RADAR_KEY_BASE, when, when).err(),
+            Some(PredictError::NoTrack)
+        );
     }
 
     fn run(c: &TrackerConfig, ms: &[Measurement]) -> Tracker {
