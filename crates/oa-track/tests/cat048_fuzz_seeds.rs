@@ -92,5 +92,5 @@ fn every_committed_seed_is_accepted_refused_or_malformed_as_named() {
             panic!("{name}: a seed is named ok-, refused- or bad-");
         }
     }
-    assert_eq!((ok, refused, bad), (9, 8, 4));
+    assert_eq!((ok, refused, bad), (10, 8, 4));
 }

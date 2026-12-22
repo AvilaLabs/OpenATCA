@@ -181,7 +181,7 @@ pub fn decode_block(buf: &[u8]) -> Result<(Block, usize), AsterixError> {
 pub enum BlockSummary {
     /// A CAT048 block of `records` records, `len` octets.
     Cat048 { len: usize, records: usize },
-    /// A block of another category the decoder knows (021 or 062): its framing is valid, its
+    /// A block of any other category the decoder knows: its framing is valid, its
     /// `records` are counted and its items are not decoded.
     Other { cat: u8, len: usize, records: usize },
 }

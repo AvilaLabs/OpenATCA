@@ -135,6 +135,7 @@ jobs:
             target
           key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
       - name: Build the scale load
+        id: scale-build
         run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
       - name: Peak memory at 10,000 aircraft is under the limit
         run: |
@@ -148,6 +149,8 @@ jobs:
             exit 1
           fi
       - name: "Disaster floor: 10,000 aircraft on one core in 64 MB (row w5-12)"
+        # Its own requirement: it runs whatever the limit above said, as long as the program was built.
+        if: ${{ !cancelled() && steps.scale-build.outcome == 'success' }}
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/floor.out"

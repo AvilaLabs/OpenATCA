@@ -88,8 +88,8 @@ fn walked(buf: &[u8], base: usize) -> Outcome {
     Ok((v, s))
 }
 
-/// Same answer from both; returns whether the block was accepted. A CAT021/062 block is the one
-/// documented difference: the walk checks its framing only, so only its framing refusals match.
+/// Same answer from both; returns whether the block was accepted. A block of another category is
+/// the one documented difference: the walk checks its framing only, so only its framing refusals match.
 fn same(buf: &[u8], base: usize) -> bool {
     let (o, w) = (oracle(buf, base), walked(buf, base));
     match (&o, &w) {
@@ -101,7 +101,7 @@ fn same(buf: &[u8], base: usize) -> bool {
             assert_eq!(a, b, "{buf:02X?}");
             false
         }
-        // Category 021 or 062 whose items do not type: not a CAT048 refusal.
+        // Another category whose items do not type: not a CAT048 refusal.
         (Err(a), Ok((v, BlockSummary::Other { .. }))) => {
             assert!(v.is_empty() && a.cat != 48, "{buf:02X?}: {a:?}");
             false
@@ -393,6 +393,15 @@ fn the_walk_hands_out_each_field_and_counts_other_categories() {
             records: 3
         }
     );
+    // A CAT020 record whose latitude is past the pole: the decoder refuses the item, the walk frames it.
+    let c20 = [20, 0, 14, 0x90, 7, 9, 0x7F, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+    let refused = decode_block_at(&c20, 0).unwrap_err();
+    assert_eq!((refused.cat, refused.item), (20, 41));
+    assert!(!same(&c20, 0));
+    assert!(matches!(
+        walked(&c20, 0),
+        Ok((_, BlockSummary::Other { cat: 20, .. }))
+    ));
     // A category the decoder does not know is refused as the decoder refuses it.
     assert!(!same(&[99, 0, 4, 0x80], 0));
 }

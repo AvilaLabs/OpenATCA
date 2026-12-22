@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use oa_asterix::{decode_block_at, visit_cat048_block, Block};
+use oa_asterix::{decode_block_at, visit_cat048_block, Block, BlockSummary};
 use oa_track::cat048::{
     cat048_to_plots, RadarSiteTable, SensorPlot, SessionWindow, SiteSpec, MAX_RADAR_SITES,
 };
@@ -49,7 +49,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     // The non-allocating walk against the allocating decoder: the same fields and the same
-    // error (a CAT021 or CAT062 block is only framed by the walk, not typed).
+    // error. A block of any other category is framed by the walk and not typed, so the walk may accept
+    // one whose items the decoder refuses; it must then say which category it was.
     match decode_block_at(body, 0) {
         Ok((Block::Cat048(recs), _)) => {
             let mut i = 0;
@@ -67,10 +68,12 @@ fuzz_target!(|data: &[u8]| {
             });
             assert!(walked.is_ok() && i == recs.len());
         }
-        Err(e) if !matches!(e.cat, 21 | 62) => {
-            assert_eq!(visit_cat048_block(body, 0, |_| {}).err(), Some(e));
-        }
-        _ => {}
+        Err(e) => match visit_cat048_block(body, 0, |_| {}) {
+            Err(walked) => assert_eq!(walked, e),
+            Ok(BlockSummary::Other { cat, .. }) => assert!(cat == e.cat && cat != 48),
+            Ok(walked) => panic!("the decoder refused {e:?}, the walk gave {walked:?}"),
+        },
+        Ok(_) => {}
     }
     let mut out = [SensorPlot::EMPTY; 64];
     let c = cat048_to_plots(body, &table, &win, &mut out);
