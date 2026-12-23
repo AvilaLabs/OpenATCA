@@ -776,3 +776,95 @@ fn a_session_with_a_controller_gives_its_frame_ring_the_archive_writer() {
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
     let _ = fs::remove_dir_all(&output);
 }
+
+/// The answers in the console's journal to the entries on the marks, the words of their record and
+/// the rows that say one is being recorded aside.
+fn mark_rows(runner: &SessionRunner) -> Vec<String> {
+    journal_rows(runner, "CA_CONTROL")
+        .into_iter()
+        .map(|row| {
+            let row = row.to_ascii_uppercase();
+            let end = [" AUDIT ", " RECORDING"]
+                .into_iter()
+                .filter_map(|word| row.find(word))
+                .min();
+            row.get(..end.unwrap_or(row.len())).unwrap_or("").to_owned()
+        })
+        .filter(|row| row.contains(" ACCEPTED") || row.contains(" REFUSED"))
+        .collect()
+}
+
+// Derivation: the same entries at a console whose records are written in the step and at one that
+// defers them. The reply to each says the mark's number and its aircraft: a mark, a detail, an end
+// refused since another aircraft is selected, a detail set back and an end, the last two after
+// they waited for their record in the second. A plan given to a mark of a name says that no other
+// mark was made.
+// REQ: OA-CA-095, OA-REG-116
+#[test]
+fn the_reply_to_an_entry_on_a_mark_names_its_aircraft_with_deferral_on_and_off() {
+    for defer in [false, true] {
+        let log = std::env::temp_dir().join(format!(
+            "oa-loop-mark-reply-{defer}-{}.oalog",
+            std::process::id()
+        ));
+        let (mut runner, output) = runner_with(&format!("mark-reply-{defer}"), &log, 12, defer);
+        for line in [
+            "EMERGENCY",
+            "EMERGENCY_FUEL 1 30",
+            "SELECT ABC102",
+            "EMERGENCY_END 1 LANDED",
+            "EMERGENCY_CLEAR 1 FUEL",
+            "EMERGENCY_END 1 ABC101 LANDED",
+        ] {
+            run_line(&mut runner, line);
+            settled(&mut runner);
+        }
+        assert_eq!(
+            mark_rows(&runner),
+            [
+                "EMERGENCY ACCEPTED EMERGENCY E1 ABC101".to_owned(),
+                "EMERGENCY_FUEL 1 ACCEPTED EMERGENCY E1 ABC101".to_owned(),
+                format!(
+                    "EMERGENCY_END 1 REFUSED EMERGENCY E1 ABC101: {}",
+                    crate::emergency_marks::WRONG_AIRCRAFT.to_ascii_uppercase()
+                ),
+                "EMERGENCY_CLEAR 1 ACCEPTED EMERGENCY E1 ABC101".to_owned(),
+                "EMERGENCY_END 1 ACCEPTED EMERGENCY E1 ABC101".to_owned(),
+            ],
+            "deferred {defer}"
+        );
+        drop(runner);
+        let _ = fs::remove_dir_all(&output);
+        let _ = fs::remove_file(&log);
+    }
+}
+
+// Derivation: an end waits for its record, and another position marks the aircraft again before it
+// has taken effect. The row that said the end was being recorded says that it was refused, and of
+// which mark and aircraft.
+// REQ: OA-CA-095, OA-REG-116
+#[test]
+fn an_end_refused_while_it_waits_names_the_aircraft() {
+    let log = std::env::temp_dir().join(format!("oa-loop-mark-lost-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("mark-lost", &log, 12, true);
+    run_line(&mut runner, "EMERGENCY");
+    settled(&mut runner);
+    // The record of the end does not reach the disk until the other position has made its entry.
+    let disk = crate::step_io::arm_held_after(&output, "audit-write", 0);
+    run_line(&mut runner, "EMERGENCY_END 1 LANDED");
+    run_line(&mut runner, "ACTOR 2");
+    run_line(&mut runner, "SELECT ABC101");
+    run_line(&mut runner, "EMERGENCY");
+    disk.release();
+    settled(&mut runner);
+    let rows = mark_rows(&runner);
+    assert!(
+        rows.iter().any(|row| row.starts_with(
+            "EMERGENCY_END 1 REFUSED EMERGENCY E1 ABC101: A LATER ENTRY CANCELLED IT"
+        )),
+        "{rows:#?}"
+    );
+    drop(runner);
+    let _ = fs::remove_dir_all(&output);
+    let _ = fs::remove_file(&log);
+}

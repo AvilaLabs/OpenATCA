@@ -166,6 +166,45 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
         addr: 0x00ac_0000,
         code: 0o7700,
     });
+    requests.push(AlertControlRequest::Remove {
+        kind: AlertControlKind::EmergencyMark,
+        id: 7,
+    });
+    requests.push(AlertControlRequest::EmergencyMark { key: 0x00ac_0000 });
+    requests.push(AlertControlRequest::EmergencyEnd {
+        id: 7,
+        selected: None,
+        named: Some(*b"UAL101\0\0"),
+    });
+    requests.push(AlertControlRequest::EmergencyClear {
+        id: 7,
+        field: crate::emergency_marks::DetailField::Nature,
+    });
+    requests.push(AlertControlRequest::EmergencyMove {
+        id: 7,
+        key: 0x00ac_0000,
+    });
+    requests.push(AlertControlRequest::EmergencyChecked { ids: vec![7] });
+    requests.push(AlertControlRequest::EmergencyFlight {
+        plan: *b"PLAN00000001",
+        callsign: *b"UAL101\0\0",
+    });
+    requests.push(AlertControlRequest::EmergencyPassed {
+        id: 7,
+        callsign: [0; 8],
+    });
+    let text = crate::emergency_marks::DetailText::new(b"SMOKE").unwrap();
+    for detail in [
+        crate::emergency_marks::Detail::Nature(text),
+        crate::emergency_marks::Detail::Wishes(text),
+        crate::emergency_marks::Detail::FuelMinutes(45),
+        crate::emergency_marks::Detail::Persons(3),
+        crate::emergency_marks::Detail::Type(
+            crate::emergency_marks::TypeName::new(b"B738").unwrap(),
+        ),
+    ] {
+        requests.push(AlertControlRequest::EmergencyDetail { id: 7, detail });
+    }
     let roles = [
         (None, 0),
         (Some(Role::Monitor), 1),
@@ -195,12 +234,12 @@ fn every_alert_command_and_claimed_role_round_trips_through_the_log_codec() {
                 Err(CodecError::UnknownTag("claimed role", 4))
             );
             bytes[21] = role_byte;
-            bytes[22] = 9;
+            bytes[22] = 17;
             assert_eq!(
                 decode_alert_command(&mut Dec::new(&bytes)),
-                Err(CodecError::UnknownTag("control request", 9))
+                Err(CodecError::UnknownTag("control request", 17))
             );
-            assert!(tag <= 8);
+            assert!(tag <= 16);
         }
     }
 }

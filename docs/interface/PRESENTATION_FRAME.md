@@ -38,7 +38,7 @@ A frame is a 128-byte header followed by sections.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OADF` |
 | 4 | 2 | major | interface major version, 1 |
-| 6 | 2 | minor | interface minor version: 1, or 2 when the frame has the aural section (3.13) |
+| 6 | 2 | minor | interface minor version: 1, 2 when the frame has the aural section (3.13), or 3 when it has the emergency section (3.14) |
 | 8 | 4 | frame_len | length of the whole frame in bytes, header included |
 | 12 | 4 | section_count | number of sections that follow |
 | 16 | 8 | sequence | the engine's update number; one more each frame |
@@ -81,6 +81,8 @@ zero are written as a section with count 0.
 | 9 | picture facts (minor 1) | no |
 | 10 | overlays (minor 1) | no |
 | 11 | aural events (minor 2, written only while there is one) | no |
+| 12 | not used: the conformance kit sends it as a section of an unknown tag | |
+| 13 | marked emergencies (minor 3, written only while there is one) | no |
 
 ## 3. Records
 
@@ -228,7 +230,7 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 reduced separation, not required (subject 0 the count of tracks not eligible for it, subject 1 the basis in use and the
-declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training. Statuses appear in rank order; a display draws them in that order and
+declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training, 27 emergency not passed, 28 emergency check aircraft. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
@@ -245,6 +247,8 @@ publishes no frame, no status comes, and the display's own rule of section 8 app
 Kind 24 is written by the engine only while a condition of the host it runs on stands, so a frame from a host with none is the bytes it always was (`docs/design/OS_FAULTS.md`): subject 0 says the engine was restarted and the picture was absent for the time in the text (message 700), subject 1 that the host clock stepped forward or back by the amount in the text, so the wall times of the log are not reliable from then (701), and subject 2 that the engine's frames are late against their deadline, by the amount in the text (702). Each text tells the controller to report to the technician.
 
 Kind 25 is written by the engine only while it has shed work, so a frame from an engine that sheds nothing is the bytes it always was (`docs/design/POWER_SHED.md`): subject 0 says the host is on battery, with the minutes the host says are left, or that it gives no figure (messages 743, 746 and 744), and subject 1 that late frames have shed the conflict probe (745), written only from the late frame that sheds it, since the ranks before it are not seen. On battery the text names what is shed, in order of its shedding, as `STATS ADSB QUAR PROBE`; for late frames it is `SHED: PROBE`. It is required and gives no next step: no alert, track or other status of the frame changes with it.
+
+Kind 27 is written from the offer of a flight with a marked emergency (3.14) to a unit that is not of this facility, and still after that unit takes it, until the sending position enters that it has passed the emergency by voice, the flight is back or the mark ends, one for each flight due, under that flight's callsign whatever the mark is now called (`(PASS LIST FULL)` where the 32 places are taken): the link between facilities does not carry the mark or its details, so the text names the emergency, the unit and the sending position and controller, `EMERGENCY E1 ABC101 NOT SENT TO ZKC: SECTOR1 ALPHA PASS IT BY VOICE`. Kind 28 is written while something of a mark is to be checked: it came off its track (`E1 OFF TRACK 1204Z: FIND AIRCRAFT`, with `, WAITS FOR REPORT` before the colon while flag bit 7 of its record says so; several in one line with their count and every number it holds, those that wait after `WAIT FOR REPORT`, `subject` the first), its label changed or was dropped (`E1 NOW DAL202, WAS ABC101: CHECK AIRCRAFT`, or `E1 NOW ABC101 AGAIN: CHECK AIRCRAFT` where a flight of the same callsign is tied again), it went on a track by itself (`FOUND AGAIN` or `ON TRACK`), or it points to the same aircraft as another (`SAME AS E2`). For both, `subject` is the emergency's number (255 past it), required, no next step.
 
 Kind 26 is written by the engine in every frame of a training session and in no other (`docs/design/TRAINING.md`): subject 0, the text `TRAINING` (message 763), required, no next step. It is the first status of the frame, so a display that draws the statuses in order draws it first; no alert, track or other status of the frame changes with it, and a frame of a live session is the bytes it always was.
 
@@ -329,7 +333,7 @@ After its text an alert record of minor 1 has 3 bytes: `doubt` (1 when the pair 
 doubt), `tie` (1 when the alert ties with the one before it in the engine's order, so that a display
 may put the pairs it cannot draw first within the tie) and `state` (the mark the alert gives its
 aircraft: 0 none, 1 caution, 2 warning, 3 protection lost; on the emergency net, the sources that state it:
-bit 0 the transponder's Mode 3/A code, bit 1 the ADS-B emergency status).
+bit 0 the transponder's Mode 3/A code, bit 1 the ADS-B emergency status, bit 2 a controller's mark, 3.14). An alert of a mark whose aircraft is on no track has `key_a` 0x80000000 plus the emergency's number and `mark_a` 0.
 
 ### 3.10 Inhibit areas (section 8, optional, minor 1)
 
@@ -402,6 +406,40 @@ A frame is refused for a kind of 0, a grade above 3, a phase above 3, a stop rea
 of 0 on a stop or other than 0 on a phase that is not a stop. The sounds due come in the order of the alerts
 and the stops after them in the order of the identities. A stop is written once. There are at most as many sounds due as alerts in the
 frame, and as many stops as sounds due in the frame before.
+
+### 3.14 Marked emergencies (section 13, optional, minor 3)
+
+One record for each emergency a controller has marked and not ended, in the order of their numbers
+(OA-CA-094 to 100). A frame with none has no section 13, so a session in which nothing is marked writes the
+bytes it always did. More than 32 records are refused. The alert of each is in section 3 on net 10, so a display that skips this section still
+shows the emergency; this section adds what a controller was told.
+
+| Size | Field | Meaning |
+|---|---|---|
+| 4 | id | the emergency's number, from 1, never given again; 0 is refused |
+| 1 | flags | bit 0 of a flight, bit 1 on a track the tracker holds, bit 2 the position is stated, bit 3 the selected aircraft, bit 4 the label changed or was dropped and is not checked, bit 5 handed to another facility and not yet passed by voice, bit 6 the frame shows no surveillance (withheld or raw), so the track is not shown, bit 7 with `found_ns`: that is the first track the mark has had, not one found again; without it and with no track: the mark waits, five minutes at the most, for a report of the track `key` that says what the aircraft is called, and goes on it when that is the callsign its own had said, or that of its flight where it had said none |
+| 4 | key | the track's key; on no track, the one held track it may be, for a controller to move the mark to, else 0 |
+| 4 | alert_key | `key_a` of its net 10 alert |
+| 16 | gufi | the flight tied to the aircraft, all zero when none |
+| 8 | callsign | zero padded; zeros when none is known |
+| 8 | marked_by | the position that stated it |
+| 8 | marked_ns | when (i64) |
+| 4, 4, 8 | lat_e7, lon_e7, position_ns | the last position and its time; i64 minimum when none; a point outside the globe is refused |
+| 4 | alt_ft | the altitude there, feet (i32) |
+| 8 | was | with flag bit 4, the callsign before the change; else zeros |
+| 8 | found_ns | when a mark with no track went on one by itself, until checked; else i64 minimum |
+| 1 | possible | with no track, the live tracks with its address or flight, none of which could be taken for it |
+| 8 | to | with flag bit 5, the facility a flight of the mark is handed to; else zeros |
+| 8 | pass | with flag bit 5, the callsign of that flight, the one to pass, whatever `callsign` now says; else zeros |
+| 1 | more_passes | how many more flights of the mark are still to be passed |
+| 1 | plans | with no flight, how many flight plans have the name entered, none said to be it; else 0 |
+| 8, 8, text | aircraft type: at_ns, by, text | as stated, else the flight's (`by` zeros, `at_ns` i64 minimum) |
+| 8, 8, text | nature: at_ns, by, text | the nature as stated; empty text is not obtained |
+| 8, 8, text | pilot's desires | the same |
+| 4, 8, 8 | fuel: value, at_ns, by | minutes of fuel as stated at `at_ns`, not counted down; 0xFFFFFFFF is not obtained; above 1440 is refused |
+| 4, 8, 8 | persons: value, at_ns, by | persons on board; 0xFFFFFFFF is not obtained; above 999 is refused |
+
+A display shows NOT OBTAINED for what is not stated.
 
 ## 4. Message numbers
 

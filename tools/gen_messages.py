@@ -97,6 +97,8 @@ SOURCES = {
     S + "liveview.rs": ("refusal", "err", "bare"),
     S + "alert_control.rs": ("refusal", "err", "arm", "bare"),
     S + "ca_console.rs": ("err", "const"),
+    S + "emergency_marks.rs": ("const",),
+    S + "emergency_console.rs": ("err", "const"),
     S + "hold_console.rs": ("err",),
     S + "entry_request.rs": ("const",),
     S + "sector_console.rs": ("err",),

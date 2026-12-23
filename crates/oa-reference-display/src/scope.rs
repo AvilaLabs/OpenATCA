@@ -89,6 +89,8 @@ pub struct DisplayScratch {
     /// The places (in the frame's aural section) of the sounding events whose marker the last draw
     /// put on the screen.
     pub aural_shown: Vec<u16>,
+    /// The alert keys of the marked emergencies the last draw gave a row.
+    pub emergencies_listed: Vec<u32>,
     /// The weather rectangles of the frame being drawn, those of them that have a place, and the
     /// room the display was given to draw (0: it draws no weather, OA-DSP-192).
     pub wx_cells: Vec<oa_display::core::weather::WxCell>,
@@ -157,6 +159,7 @@ impl DisplayScratch {
             cues_drawn: 0,
             loss_row: String::with_capacity(if scope { 512 } else { 0 }),
             aural_shown: Vec::with_capacity(if scope { 64 } else { 0 }),
+            emergencies_listed: Vec::new(),
             wx_cells: Vec::new(),
             wx_boxes: Vec::new(),
             wx_room: 0,
@@ -204,6 +207,7 @@ impl DisplayScratch {
             cues_drawn: 0,
             loss_row: String::with_capacity(self.loss_row.capacity()),
             aural_shown: Vec::with_capacity(self.aural_shown.capacity()),
+            emergencies_listed: Vec::with_capacity(self.emergencies_listed.capacity()),
             wx_cells: Vec::with_capacity(self.wx_cells.capacity()),
             wx_boxes: Vec::with_capacity(self.wx_boxes.capacity()),
             wx_room: self.wx_room,
@@ -377,6 +381,32 @@ fn alerts_of<'a>(
 
 // ---- the base ----
 
+/// The banner line a status of `kind` is drawn as, `None` for a kind the banner does not draw.
+/// The one table of them: the report reads it too.
+pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
+    Some(match kind {
+        dif::STATUS_FROZEN => PictureLineKind::Frozen,
+        dif::STATUS_TIME_INCONSISTENT => PictureLineKind::TimeInconsistent,
+        dif::STATUS_RECORD_INCOMPLETE => PictureLineKind::Record,
+        dif::STATUS_NET => PictureLineKind::Net,
+        dif::STATUS_NET_ALSO => PictureLineKind::NetAlso,
+        dif::STATUS_PROBE_DEGRADED => PictureLineKind::ProbeDegraded,
+        dif::STATUS_PROBE_SUA => PictureLineKind::ProbeSua,
+        dif::STATUS_FEED
+        | dif::STATUS_FLIGHT_DATA_LOST
+        | dif::STATUS_BACKUP_TRACKING
+        | dif::STATUS_HOST_FAULT
+        | dif::STATUS_SHED
+        | dif::STATUS_TRAINING
+        | dif::STATUS_EMERGENCY_NOT_PASSED
+        | dif::STATUS_EMERGENCY_CHECK => PictureLineKind::Feed,
+        dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
+            PictureLineKind::NotPresenting
+        }
+        _ => return None,
+    })
+}
+
 /// The banner lines the engine published, in its ranking, how many there are, and the `NOT
 /// PROVIDED` status with the number of functions it names.
 fn banner_lines(
@@ -393,28 +423,12 @@ fn banner_lines(
     let mut line_count = 0usize;
     let mut not_provided = None;
     for status in &frame.statuses {
-        let kind = match status.kind {
-            dif::STATUS_FROZEN => PictureLineKind::Frozen,
-            dif::STATUS_TIME_INCONSISTENT => PictureLineKind::TimeInconsistent,
-            dif::STATUS_RECORD_INCOMPLETE => PictureLineKind::Record,
-            dif::STATUS_NET => PictureLineKind::Net,
-            dif::STATUS_NET_ALSO => PictureLineKind::NetAlso,
-            dif::STATUS_PROBE_DEGRADED => PictureLineKind::ProbeDegraded,
-            dif::STATUS_PROBE_SUA => PictureLineKind::ProbeSua,
-            dif::STATUS_FEED
-            | dif::STATUS_FLIGHT_DATA_LOST
-            | dif::STATUS_BACKUP_TRACKING
-            | dif::STATUS_HOST_FAULT
-            | dif::STATUS_SHED
-            | dif::STATUS_TRAINING => PictureLineKind::Feed,
-            dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
-                PictureLineKind::NotPresenting
-            }
-            dif::STATUS_NOT_PROVIDED => {
-                not_provided = Some((status.text.as_str(), status.subject.count_ones()));
-                continue;
-            }
-            _ => continue,
+        if status.kind == dif::STATUS_NOT_PROVIDED {
+            not_provided = Some((status.text.as_str(), status.subject.count_ones()));
+            continue;
+        }
+        let Some(kind) = banner_line(status.kind) else {
+            continue;
         };
         if let Some(slot) = lines.get_mut(line_count) {
             *slot = PictureLine {
@@ -924,15 +938,15 @@ fn scene_from(
     );
     scene.pointouts.sort_unstable_by_key(|entry| entry.address);
     scene.pointouts.dedup_by_key(|entry| entry.address);
-    // The emergency an ADS-B status states, drawn as the word of its code beside the aircraft whose
-    // own code does not (or does not so strongly) state it; the alert's `key_b` is the one that
-    // stands.
+    // The emergency an ADS-B status or a controller's mark states, drawn as the word of its code
+    // beside the aircraft whose own code does not (or does not so strongly) state it; the alert's
+    // `key_b` is the one that stands.
     scene.emergencies.clear();
     scene.emergencies.extend(
         alerts_of(frame, dif::NET_EMERGENCY_CODE)
-            .filter(|(_, a)| a.state & dif::EMERGENCY_SOURCE_ADSB != 0)
+            .filter(|(_, a)| a.state & WORD_NOT_SQUAWKED != 0)
             .filter_map(|(_, a)| {
-                let code = u16::try_from(a.key_b).ok()?;
+                let code = word_code(frame, a)?;
                 oa_display::core::traffic::emergency_word(
                     code,
                     oa_display::core::traffic::IDENT_OBSERVED,
@@ -943,11 +957,55 @@ fn scene_from(
                 })
             }),
     );
-    scene
-        .emergencies
-        .sort_unstable_by_key(|entry| entry.address);
-    scene.emergencies.dedup_by_key(|entry| entry.address);
+    one_word_each(&mut scene.emergencies);
 }
+
+/// One word for each aircraft, the one that says most, in whatever order the alerts came.
+fn one_word_each(words: &mut Vec<oa_display::core::traffic::BlockEmergency>) {
+    words.sort_unstable_by_key(|entry| (entry.address, word_rank(entry.code), entry.code));
+    words.dedup_by_key(|entry| entry.address);
+}
+
+/// The order of two emergency words of one aircraft: both a general emergency and another, then
+/// a general emergency, then the rest.
+fn word_rank(code: u16) -> u8 {
+    use oa_display::core::traffic::{
+        SQUAWK_EMERGENCY, SQUAWK_GENERAL_AND_LINK, SQUAWK_GENERAL_AND_RADIO,
+    };
+    match code {
+        SQUAWK_GENERAL_AND_RADIO | SQUAWK_GENERAL_AND_LINK => 0,
+        SQUAWK_EMERGENCY => 1,
+        _ => 2,
+    }
+}
+
+/// The code whose word an emergency alert draws: its own, or, for a marked emergency of an
+/// aircraft that also has a radio failure or a lost link, the word of both (OA-CA-096).
+fn word_code(frame: &dif::PresentationFrame, a: &dif::AlertRecord) -> Option<u16> {
+    use oa_display::core::traffic::{
+        SQUAWK_EMERGENCY, SQUAWK_GENERAL_AND_LINK, SQUAWK_GENERAL_AND_RADIO, SQUAWK_RADIO_FAILURE,
+        SQUAWK_UAS_LOST_LINK,
+    };
+    let code = u16::try_from(a.key_b).ok()?;
+    if code != SQUAWK_EMERGENCY || a.state & dif::EMERGENCY_SOURCE_CONTROLLER == 0 {
+        return Some(code);
+    }
+    let beside = |lost: u16| {
+        alerts_of(frame, dif::NET_EMERGENCY_CODE)
+            .any(|(_, other)| other.key_a == a.key_a && other.key_b == u32::from(lost))
+    };
+    Some(if beside(SQUAWK_RADIO_FAILURE) {
+        SQUAWK_GENERAL_AND_RADIO
+    } else if beside(SQUAWK_UAS_LOST_LINK) {
+        SQUAWK_GENERAL_AND_LINK
+    } else {
+        code
+    })
+}
+
+/// The sources of an emergency alert whose word the track's own code does not draw.
+pub(crate) const WORD_NOT_SQUAWKED: u8 =
+    dif::EMERGENCY_SOURCE_ADSB | dif::EMERGENCY_SOURCE_CONTROLLER;
 
 // ---- the conflict alerts ----
 
@@ -1328,4 +1386,27 @@ fn draw_terrain_list(
         .map_err(err)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod word_tests {
+    // Derivation: an aircraft with a general emergency and a radio failure, its two words given
+    // either way round: the word of both is the one kept.
+    // REQ: OA-CA-096
+    #[test]
+    fn of_two_words_for_one_aircraft_the_word_of_both_is_kept() {
+        use oa_display::core::traffic::{
+            BlockEmergency, SQUAWK_GENERAL_AND_RADIO, SQUAWK_RADIO_FAILURE,
+        };
+        let word = |code| BlockEmergency { address: 1, code };
+        for codes in [
+            [SQUAWK_RADIO_FAILURE, SQUAWK_GENERAL_AND_RADIO],
+            [SQUAWK_GENERAL_AND_RADIO, SQUAWK_RADIO_FAILURE],
+        ] {
+            let mut words = codes.map(word).to_vec();
+            super::one_word_each(&mut words);
+            let kept: Vec<u16> = words.iter().map(|w| w.code).collect();
+            assert_eq!(kept, [SQUAWK_GENERAL_AND_RADIO]);
+        }
+    }
 }

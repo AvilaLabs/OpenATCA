@@ -179,6 +179,19 @@ pub mod kind {
     pub const TRACK_TAG: u16 = 125;
     pub const TRACK_TAG_AT: u16 = 126;
     pub const ACQ_AREA: u16 = 130;
+    pub const EMERGENCY_MARK: u16 = 131;
+    pub const EMERGENCY_END: u16 = 132;
+    pub const EMERGENCY_NATURE: u16 = 133;
+    pub const EMERGENCY_WISHES: u16 = 134;
+    pub const EMERGENCY_FUEL: u16 = 135;
+    pub const EMERGENCY_PERSONS: u16 = 136;
+    pub const EMERGENCY_MOVE: u16 = 137;
+    pub const EMERGENCY_CHECKED: u16 = 138;
+    pub const EMERGENCY_PASSED: u16 = 139;
+    pub const EMERGENCY_TYPE: u16 = 140;
+    pub const EMERGENCY_CLEAR: u16 = 141;
+    pub const EMERGENCY_LIST: u16 = 142;
+    pub const EMERGENCY_FLIGHT: u16 = 143;
 }
 
 use ArgKind::{Anchor, Name, Point, Text as TextArg, I32, U32, U64, U8};
@@ -226,6 +239,29 @@ pub const fn schema(kind: u16) -> Option<Schema> {
         TERRAIN_ALL => fixed(&CONTROL),
         CA_REMOVE => fixed(&[U64, U8, TextArg, U8, U32]),
         EMERGENCY_ACK => fixed(&[U64, U8, TextArg, U32, U32]),
+        // No argument names the selected aircraft, or for the list its first page; one names the
+        // track of that key, or the page.
+        EMERGENCY_MARK | EMERGENCY_LIST => Schema {
+            fixed: &[],
+            run: Some((U32, 0, 1)),
+        },
+        EMERGENCY_END | EMERGENCY_NATURE | EMERGENCY_WISHES | EMERGENCY_TYPE | EMERGENCY_CLEAR => {
+            fixed(&[U32, TextArg])
+        }
+        EMERGENCY_MOVE => fixed(&[U32]),
+        EMERGENCY_CHECKED => Schema {
+            fixed: &[U32],
+            run: Some((ArgKind::U32, 0, 31)),
+        },
+        EMERGENCY_PASSED => Schema {
+            fixed: &[U32],
+            run: Some((ArgKind::Name, 0, 1)),
+        },
+        EMERGENCY_FUEL | EMERGENCY_PERSONS => fixed(&[U32, U32]),
+        EMERGENCY_FLIGHT => Schema {
+            fixed: &[Name],
+            run: Some((ArgKind::Text, 0, 1)),
+        },
         SECTORS_MOVE | SECTORS_PLAN => Schema {
             fixed: &[Name],
             run: Some((Name, 1, 128)),

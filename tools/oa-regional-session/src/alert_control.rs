@@ -15,6 +15,7 @@
 //! * Every control has a finite window starting at the command time and ends by itself; each can
 //!   be removed earlier by id, which is audited the same way.
 
+use crate::emergency_marks::{Detail, DetailField, EmergencyTable, Facts};
 use crate::entry_held::{Append, Record, Sink};
 use crate::surveillance::SECOND_NS;
 use oa_audit_core::{Action, Checkpoint, Event, PrincipalRegistry};
@@ -69,6 +70,8 @@ pub enum AlertControlKind {
     TerrainAll,
     /// The sound of one aircraft's emergency-code alert (row w2-69).
     Emergency,
+    /// A marked emergency and its details (OA-CA-094).
+    EmergencyMark,
 }
 
 impl AlertControlKind {
@@ -81,6 +84,7 @@ impl AlertControlKind {
             Self::TerrainAircraft => "terrain-aircraft",
             Self::TerrainAll => "terrain-all",
             Self::Emergency => "emergency",
+            Self::EmergencyMark => "emergency-mark",
         }
     }
 }
@@ -120,8 +124,137 @@ pub enum AlertControlRequest {
     /// or 7400): its sound stops, its alert and words stay. It ends when the alert does, so the
     /// aircraft under another code sounds again. JO 7110.65BB gives no such entry; ours.
     EmergencyAcknowledge { addr: u32, code: u16 },
+    /// Mark an emergency a controller states (JO 7110.65BB 10-2-5 a) on the aircraft of the track
+    /// `key`. It is acknowledged by its entry and stays until [`Self::EmergencyEnd`].
+    EmergencyMark { key: u32 },
+    /// Mark an emergency a controller states on the flight called `callsign`, which need not be
+    /// on any track.
+    EmergencyFlight {
+        callsign: [u8; 8],
+        /// The plan number that tells two flights of one name apart, all zero for none.
+        plan: [u8; 12],
+    },
+    /// End the marked emergency `id`, for the command's reason: the only thing that does. It must
+    /// be on the `selected` aircraft, or `named` by its callsign or key.
+    EmergencyEnd {
+        id: u32,
+        selected: Option<u32>,
+        named: Option<[u8; 8]>,
+    },
+    /// State one detail of the marked emergency `id` (10-2-1).
+    EmergencyDetail { id: u32, detail: Detail },
+    /// Set one detail of the marked emergency `id` back to not obtained.
+    EmergencyClear { id: u32, field: DetailField },
+    /// Move the marked emergency `id` to the aircraft of the track `key`.
+    EmergencyMove { id: u32, key: u32 },
+    /// The controller has checked the aircraft of the marked emergency `id`.
+    EmergencyChecked { ids: Vec<u32> },
+    /// The sending position has passed the marked emergency `id` to the other facility by voice.
+    EmergencyPassed { id: u32, callsign: [u8; 8] },
     /// End the control `id` of `kind` now.
     Remove { kind: AlertControlKind, id: u32 },
+}
+
+impl AlertControlRequest {
+    /// The number of the marked emergency a command names.
+    pub(crate) fn emergency_id(&self) -> Option<u32> {
+        match self {
+            Self::EmergencyEnd { id, .. }
+            | Self::EmergencyDetail { id, .. }
+            | Self::EmergencyClear { id, .. }
+            | Self::EmergencyMove { id, .. }
+            | Self::EmergencyPassed { id, .. } => Some(*id),
+            Self::EmergencyChecked { ids } => ids.first().copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether the command takes effect at its own input, whatever the disk does (OA-REG-116): it
+    /// adds a warning, keeps one or brings one back. Every other waits for its record. `on` is the
+    /// track the marked emergency it names is on.
+    pub(crate) fn at_once(&self, on: Option<u32>) -> bool {
+        match self {
+            Self::Remove { .. }
+            | Self::EmergencyMark { .. }
+            | Self::EmergencyFlight { .. }
+            | Self::EmergencyDetail { .. }
+            | Self::EmergencyChecked { .. } => true,
+            // A mark on no track is put on one; one on another aircraft is taken off it.
+            Self::EmergencyMove { key, .. } => on.is_none_or(|on| on == *key),
+            Self::PairSuppress { .. }
+            | Self::GroupSuppress { .. }
+            | Self::AreaInhibit { .. }
+            | Self::TerrainVolume { .. }
+            | Self::TerrainAircraft { .. }
+            | Self::TerrainAll
+            | Self::EmergencyAcknowledge { .. }
+            | Self::EmergencyEnd { .. }
+            | Self::EmergencyClear { .. }
+            | Self::EmergencyPassed { .. } => false,
+        }
+    }
+
+    /// Whether `later`, entered after this command and at once, says the opposite of it, so that
+    /// this one, still held, must not take effect after it. `about` is what `later` is about: the
+    /// aircraft of the acknowledgment it removes, or the marked emergencies it is about; none for
+    /// a control that is not in force.
+    pub(crate) fn undone_by(&self, later: &Self, about: &[u32]) -> bool {
+        use AlertControlKind as Kind;
+        match later {
+            Self::Remove { kind, .. } => match kind {
+                // A group or an area can cover a pair, so a removal of any is against them all.
+                Kind::Pair | Kind::Group | Kind::Area => matches!(
+                    self,
+                    Self::PairSuppress { .. }
+                        | Self::GroupSuppress { .. }
+                        | Self::AreaInhibit { .. }
+                ),
+                // The whole function covers a volume and an aircraft.
+                Kind::Terrain | Kind::TerrainAircraft | Kind::TerrainAll => matches!(
+                    self,
+                    Self::TerrainVolume { .. } | Self::TerrainAircraft { .. } | Self::TerrainAll
+                ),
+                Kind::Emergency => match self {
+                    Self::EmergencyAcknowledge { addr, .. } => {
+                        about.is_empty() || about.contains(addr)
+                    }
+                    _ => false,
+                },
+                Kind::EmergencyMark => false,
+            },
+            // What is said of a mark keeps it, and one detail said again is not then cleared. A
+            // pass by voice was made whatever is said after it.
+            Self::EmergencyMark { .. }
+            | Self::EmergencyFlight { .. }
+            | Self::EmergencyMove { .. } => match self {
+                Self::EmergencyEnd { id, .. } | Self::EmergencyMove { id, .. } => {
+                    about.contains(id)
+                }
+                _ => false,
+            },
+            Self::EmergencyDetail { id: of, detail } => match self {
+                Self::EmergencyEnd { id, .. } => id == of,
+                Self::EmergencyClear { id, field } => id == of && *field == detail.field(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether the command acts on the table of marked emergencies.
+    pub(crate) fn of_emergency_mark(&self) -> bool {
+        matches!(
+            self,
+            Self::EmergencyMark { .. }
+                | Self::EmergencyFlight { .. }
+                | Self::EmergencyEnd { .. }
+                | Self::EmergencyDetail { .. }
+                | Self::EmergencyClear { .. }
+                | Self::EmergencyMove { .. }
+                | Self::EmergencyChecked { .. }
+                | Self::EmergencyPassed { .. }
+        )
+    }
 }
 
 /// One operator command: who, when, why, what.
@@ -836,6 +969,16 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
                 "addr\t{addr:06X}\ncode\t{code:04o}\nstart_ns\t{now_ns}\nend\talert gone"
             ),
         },
+        AlertControlRequest::EmergencyMark { .. }
+        | AlertControlRequest::EmergencyFlight { .. }
+        | AlertControlRequest::EmergencyEnd { .. }
+        | AlertControlRequest::EmergencyDetail { .. }
+        | AlertControlRequest::EmergencyClear { .. }
+        | AlertControlRequest::EmergencyMove { .. }
+        | AlertControlRequest::EmergencyChecked { .. }
+        | AlertControlRequest::EmergencyPassed { .. } => {
+            planned_emergency(&cmd.request, cmd.principal, now_ns)
+        }
         AlertControlRequest::TerrainAll => Planned {
             kind: AlertControlKind::TerrainAll,
             op: "create",
@@ -1196,40 +1339,61 @@ fn apply(
         AlertControlRequest::EmergencyAcknowledge { .. } => {
             apply_emergency(trial, listed.emergencies, policy, cmd, author, now_ns)
         }
-        AlertControlRequest::Remove { kind, id } => {
-            if let Some(actual) = removal_mismatch(trial, *kind, *id, now_ns) {
-                return Err(format!(
-                    "control {id} is a {actual} control, not a {} control; give the control's own kind",
-                    kind.word()
-                ));
-            }
-            let result = match kind {
-                AlertControlKind::Area
-                | AlertControlKind::Terrain
-                | AlertControlKind::TerrainAircraft
-                | AlertControlKind::TerrainAll
-                | AlertControlKind::Emergency => inhibit_remove(trial, *id, author, now_ns),
-                AlertControlKind::Pair | AlertControlKind::Group => {
-                    alert_control_remove(trial, *id, author, now_ns)
-                }
-            };
-            match result {
-                Ok(()) => Ok(Applied {
-                    id: *id,
-                    removed: true,
-                    start_ns: now_ns,
-                    end_ns: now_ns,
-                }),
-                Err(RemoveError::NotFound) => {
-                    Err("no such control in force; check the id".to_owned())
-                }
-                Err(RemoveError::EventLogFull) => {
-                    Err("the inhibit event log is full; REPORT TO TECHNICIAN".to_owned())
-                }
-                Err(RemoveError::BadAuthor) => {
-                    Err("a principal is required; REPORT TO TECHNICIAN".to_owned())
-                }
-            }
+        // Taken on the table of marks by [`apply_mark`], never on this one.
+        AlertControlRequest::EmergencyMark { .. }
+        | AlertControlRequest::EmergencyFlight { .. }
+        | AlertControlRequest::EmergencyEnd { .. }
+        | AlertControlRequest::EmergencyDetail { .. }
+        | AlertControlRequest::EmergencyClear { .. }
+        | AlertControlRequest::EmergencyMove { .. }
+        | AlertControlRequest::EmergencyChecked { .. }
+        | AlertControlRequest::EmergencyPassed { .. } => {
+            Err("not an alert control; REPORT TO TECHNICIAN".to_owned())
+        }
+        AlertControlRequest::Remove { kind, id } => apply_remove(trial, *kind, *id, author, now_ns),
+    }
+}
+
+/// Ends the control `id` of `kind` now.
+fn apply_remove(
+    trial: &mut InhibitTable,
+    kind: AlertControlKind,
+    id: u32,
+    author: &str,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    if let Some(actual) = removal_mismatch(trial, kind, id, now_ns) {
+        return Err(format!(
+            "control {id} is a {actual} control, not a {} control; give the control's own kind",
+            kind.word()
+        ));
+    }
+    let result = match kind {
+        AlertControlKind::Area
+        | AlertControlKind::Terrain
+        | AlertControlKind::TerrainAircraft
+        | AlertControlKind::TerrainAll
+        | AlertControlKind::Emergency => inhibit_remove(trial, id, author, now_ns),
+        AlertControlKind::EmergencyMark => {
+            return Err("end a marked emergency with EMERGENCY_END".to_owned())
+        }
+        AlertControlKind::Pair | AlertControlKind::Group => {
+            alert_control_remove(trial, id, author, now_ns)
+        }
+    };
+    match result {
+        Ok(()) => Ok(Applied {
+            id,
+            removed: true,
+            start_ns: now_ns,
+            end_ns: now_ns,
+        }),
+        Err(RemoveError::NotFound) => Err("no such control in force; check the id".to_owned()),
+        Err(RemoveError::EventLogFull) => {
+            Err("the inhibit event log is full; REPORT TO TECHNICIAN".to_owned())
+        }
+        Err(RemoveError::BadAuthor) => {
+            Err("a principal is required; REPORT TO TECHNICIAN".to_owned())
         }
     }
 }
@@ -1311,6 +1475,154 @@ fn removal_mismatch(
         (AlertControlKind::Terrain, None) if area_net == Some(NetId::ConflictAlert) => Some("area"),
         _ => None,
     }
+}
+
+/// The record's words of a command on the marked emergencies. What the table says of the aircraft
+/// is added by [`EmergencyTable::record_words`].
+fn planned_emergency(request: &AlertControlRequest, principal: u64, now_ns: i64) -> Planned {
+    let at = |id: u32| format!("emergency\t{id}\nat_ns\t{now_ns}");
+    let (op, target, detail) = match request {
+        AlertControlRequest::EmergencyMark { key } => (
+            "create",
+            format!("EMERGENCY track {key:06X}"),
+            format!("aircraft\ttrack {key:06X}\nstart_ns\t{now_ns}\nend\ta controller's"),
+        ),
+        AlertControlRequest::EmergencyFlight { callsign, plan } => {
+            let name = crate::emergency_marks::name_text(callsign);
+            let entered = match crate::emergency_marks::name_text(plan) {
+                "" => "none",
+                plan => plan,
+            };
+            (
+                "create",
+                format!("EMERGENCY flight {name}"),
+                format!(
+                    "aircraft\tflight {name}\nplan_entered\t{entered}\nstart_ns\t{now_ns}\nend\ta controller's"
+                ),
+            )
+        }
+        AlertControlRequest::EmergencyEnd { id, .. } => {
+            ("remove", format!("EMERGENCY-END {id}"), at(*id))
+        }
+        AlertControlRequest::EmergencyDetail { id, detail } => (
+            "state",
+            format!("EMERGENCY-DETAIL {id} {}", detail.word()),
+            format!(
+                "emergency\t{id}\n{}\t{}\nat_ns\t{now_ns}",
+                detail.word(),
+                detail.value_text()
+            ),
+        ),
+        AlertControlRequest::EmergencyClear { id, field } => (
+            "state",
+            format!("EMERGENCY-CLEAR {id} {}", field.word()),
+            at(*id),
+        ),
+        AlertControlRequest::EmergencyMove { id, key } => (
+            "state",
+            format!("EMERGENCY-MOVE {id} track {key:06X}"),
+            at(*id),
+        ),
+        AlertControlRequest::EmergencyChecked { ids } => {
+            // The target holds 96 bytes and the details every number, whatever they are.
+            let first = ids.first().copied().unwrap_or(0);
+            let target = match ids.len() {
+                0 | 1 => format!("EMERGENCY-CHECKED {first}"),
+                n => format!("EMERGENCY-CHECKED n={n} first={first}"),
+            };
+            ("state", target, format!("at_ns\t{now_ns}"))
+        }
+        AlertControlRequest::EmergencyPassed { id, .. } => (
+            "state",
+            format!("EMERGENCY-PASSED {id}"),
+            // The position that says it, by name.
+            format!(
+                "{}\nby\t{}",
+                at(*id),
+                crate::emergency_marks::name_text(&position_name(principal))
+            ),
+        ),
+        _ => ("state", String::new(), String::new()),
+    };
+    Planned {
+        kind: AlertControlKind::EmergencyMark,
+        op,
+        target,
+        detail,
+    }
+}
+
+/// A command on the marked emergencies, taken on a copy of their table. The position that states
+/// it is the principal's: a console entry's principal is its unit number.
+fn apply_mark(
+    trial: &mut EmergencyTable,
+    facts: &Facts<'_>,
+    cmd: &AlertControlCommand,
+    now_ns: i64,
+) -> Result<Applied, String> {
+    let by = position_name(cmd.principal);
+    let done = |id: u32, removed: bool| Applied {
+        id,
+        removed,
+        start_ns: now_ns,
+        end_ns: if removed {
+            now_ns
+        } else {
+            oa_safety::inhibit::OPEN_END
+        },
+    };
+    let kept = |id: u32| done(id, false);
+    let said = str::to_owned;
+    match &cmd.request {
+        AlertControlRequest::EmergencyMark { key } => trial.mark(*key, by, now_ns, facts).map(kept),
+        AlertControlRequest::EmergencyFlight { callsign, .. } => {
+            trial.mark_flight(*callsign, by, now_ns, facts).map(kept)
+        }
+        AlertControlRequest::EmergencyEnd {
+            id,
+            selected,
+            named,
+        } => {
+            let word = named.as_ref().map(|n| crate::emergency_marks::name_text(n));
+            trial
+                .end(*id, *selected, word)
+                .map(|()| done(*id, true))
+                .map_err(said)
+        }
+        AlertControlRequest::EmergencyDetail { id, detail } => trial
+            .state(*id, *detail, by, now_ns)
+            .map(|()| kept(*id))
+            .map_err(said),
+        AlertControlRequest::EmergencyClear { id, field } => {
+            trial.clear(*id, *field).map(|()| kept(*id)).map_err(said)
+        }
+        AlertControlRequest::EmergencyMove { id, key } => {
+            trial.move_to(*id, *key, facts).map(|()| kept(*id))
+        }
+        AlertControlRequest::EmergencyChecked { ids } => {
+            let first = ids.first().copied().unwrap_or(0);
+            trial.checked(ids, now_ns).map(|()| kept(first))
+        }
+        AlertControlRequest::EmergencyPassed { id, callsign } => {
+            trial.passed(*id, *callsign, by).map(|()| kept(*id))
+        }
+        _ => Err("not an emergency mark command; REPORT TO TECHNICIAN".to_owned()),
+    }
+}
+
+/// The name of the position of the principal: the unit's, or the principal's number.
+pub(crate) fn position_name(principal: u64) -> [u8; 8] {
+    let unit = usize::try_from(principal.wrapping_sub(1))
+        .ok()
+        .and_then(|at| crate::commands::UNITS.get(at));
+    if let Some(name) = unit {
+        return *name;
+    }
+    let mut name = [0; 8];
+    for (to, from) in name.iter_mut().zip(format!("P{principal}").bytes()) {
+        *to = from;
+    }
+    name
 }
 
 fn audit_event(
@@ -1566,6 +1878,7 @@ fn audit_pair_end(
 /// session has moved on and they would be made against a later clock.
 pub(crate) fn run(
     inhibits: &mut InhibitTable,
+    marks: (&mut EmergencyTable, &Facts<'_>),
     ended: &mut EndedControls,
     listed: &Listed<'_>,
     audit: &mut AlertControlAudit,
@@ -1596,7 +1909,9 @@ pub(crate) fn run(
         ));
     }
     let author = format!("P{}", cmd.principal);
-    let planned = plan(cmd, listed.open, now_ns);
+    let mut planned = plan(cmd, listed.open, now_ns);
+    let by = position_name(cmd.principal);
+    planned.detail += &marks.0.record_words(&cmd.request, by, marks.1);
     let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
         Err(format!(
             "the principal's role is {role:?}, not the {claimed:?} claimed; REPORT TO TECHNICIAN"
@@ -1609,14 +1924,25 @@ pub(crate) fn run(
         Err(format!(
             "only the facility manager (configure role) may inhibit all terrain warning; role is {role:?}"
         ))
+    } else if let Some(why) = sink
+        .admitted()
+        .and_then(|text| marks.0.renamed(&cmd.request, text))
+    {
+        // The controller named the aircraft, or read its name, before the label changed.
+        Err(why)
     } else if !sink.skips_clock() && clock_ns.is_some_and(|clock| now_ns < clock) {
         Err(BEFORE_CLOCK.to_owned())
     } else {
         // Note what ended before the command's own expiry pass would drop it unseen.
         housekeeping(inhibits, ended, now_ns);
         let mut trial = Box::new(inhibits.clone());
-        match apply(&mut trial, listed, policy, cmd, &author, now_ns) {
-            Ok(applied) => Ok((applied, trial)),
+        let mut trial_marks = cmd.request.of_emergency_mark().then(|| marks.0.clone());
+        let tried = match trial_marks.as_mut() {
+            Some(trial) => apply_mark(trial, marks.1, cmd, now_ns),
+            None => apply(&mut trial, listed, policy, cmd, &author, now_ns),
+        };
+        match tried {
+            Ok(applied) => Ok((applied, trial, trial_marks)),
             Err(reason) => {
                 // A refusal is counted in the table the library keeps; keep that count.
                 *inhibits = *trial;
@@ -1625,7 +1951,7 @@ pub(crate) fn run(
         }
     };
     match outcome {
-        Ok((applied, trial)) => {
+        Ok((applied, trial, trial_marks)) => {
             let event =
                 audit_event(cmd.principal, role, &planned, cmd, Ok(&applied)).map_err(refuse)?;
             let audit_sequence = match sink.append(audit, event, Record::Command) {
@@ -1654,6 +1980,9 @@ pub(crate) fn run(
                 }
             };
             *inhibits = *trial;
+            if let Some(table) = trial_marks {
+                *marks.0 = table;
+            }
             housekeeping_quiet(inhibits, ended, now_ns);
             Ok(Ran::Done(AlertControlReceipt {
                 kind: planned.kind,
@@ -1687,6 +2016,7 @@ pub(crate) fn queue_refusal(
     audit: &mut AlertControlAudit,
     pending: &mut crate::entry_pending::PendingEntries,
     cmd: &AlertControlCommand,
+    of: &str,
     reason: &str,
 ) -> String {
     let text = format!("REFUSED: {}", reason.to_ascii_uppercase());
@@ -1700,7 +2030,8 @@ pub(crate) fn queue_refusal(
     let Ok(now_ns) = i64::try_from(cmd.time_ns) else {
         return text;
     };
-    let planned = plan(cmd, &[], now_ns);
+    let mut planned = plan(cmd, &[], now_ns);
+    planned.detail += of;
     if let Ok(event) = audit_event(cmd.principal, role, &planned, cmd, Err(reason)) {
         let mut sink = Sink::new(pending, crate::entry_held::Mode::End);
         let _ = sink.append(audit, event, Record::Refusal);

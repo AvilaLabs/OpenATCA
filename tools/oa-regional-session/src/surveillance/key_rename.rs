@@ -420,6 +420,7 @@ pub(super) fn rename_key(s: &mut Surveillance, record: &AdoptRecord, frame_ns: i
         }
     }
     s.loss.rename_key(old, new);
+    s.emergency_marks.rename(old, new);
     if let Some(ledger) = s.ca_onsets.as_mut() {
         ledger.rename_key(old, new);
     }

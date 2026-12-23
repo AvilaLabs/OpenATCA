@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 22] = [
+const SCENARIOS: [&str; 28] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -49,6 +49,12 @@ const SCENARIOS: [&str; 22] = [
     "aural_terrain_and_intruder",
     "conflict_mixed",
     "degraded",
+    "emergency_7700_then_mark",
+    "emergency_details_handoff",
+    "emergency_mark_end_squawking",
+    "emergency_mark_no_code",
+    "emergency_mark_then_7700",
+    "emergency_mark_track_lost",
     "entry_round_trip",
     "mode_c_intruder",
     "os_faults",

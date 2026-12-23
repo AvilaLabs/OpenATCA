@@ -1,0 +1,6 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: emergency_mark_then_7700
+exercises: a marked aircraft then squawks 7700: the same emergency, one alert whose sources grow, and no sound
+frame: emergency_mark_then_7700_1.hex
+frame: emergency_mark_then_7700_2.hex
+frame: emergency_mark_then_7700_3.hex

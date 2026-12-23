@@ -1,0 +1,6 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: emergency_mark_end_squawking
+exercises: a mark is ended while the aircraft still squawks 7700, never acknowledged: the section and its row go, the squawked emergency stands and sounds
+frame: emergency_mark_end_squawking_1.hex
+frame: emergency_mark_end_squawking_2.hex
+frame: emergency_mark_end_squawking_3.hex

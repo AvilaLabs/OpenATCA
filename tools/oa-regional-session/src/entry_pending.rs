@@ -100,7 +100,8 @@ pub struct DispatchBody {
 /// each family adds a case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeldCommand {
-    /// A conflict-alert or terrain-warning control (suppress, inhibit, acknowledge).
+    /// A conflict-alert or terrain-warning control (suppress, inhibit, acknowledge), or a command
+    /// on the marked emergencies.
     Alert(crate::alert_control::AlertControlCommand),
     /// A hold entry, amendment, EFC change or cancel.
     Hold(crate::holds::HoldCommand),
@@ -121,6 +122,8 @@ pub enum HeldCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldTable {
     Alerts,
+    /// The marked emergencies.
+    Marks,
     Holds,
     Sectors,
     Sua,
@@ -153,6 +156,7 @@ impl Subject {
 impl HeldCommand {
     pub fn table(&self) -> HeldTable {
         match self {
+            Self::Alert(command) if command.request.of_emergency_mark() => HeldTable::Marks,
             Self::Alert(_) => HeldTable::Alerts,
             Self::Hold(_) => HeldTable::Holds,
             Self::Sector(_) => HeldTable::Sectors,
@@ -190,11 +194,11 @@ impl HeldCommand {
         }
     }
 
-    /// What the command is about. For alert control it is the whole table: a group or an area can
-    /// cover a pair, so a removal anywhere can undo a suppression held anywhere.
+    /// What the command is about. Two alert controls are told apart further by what they ask
+    /// ([`HeldCommand::undone_by`]).
     pub fn subject(&self) -> Subject {
         match self {
-            Self::Alert(_) => Subject::whole(HeldTable::Alerts),
+            Self::Alert(_) => Subject::whole(self.table()),
             // Every hold command waits for its record, so nothing refuses one by subject; the
             // whole table is the safe answer.
             Self::Hold(_) => Subject::whole(HeldTable::Holds),
@@ -214,6 +218,18 @@ impl HeldCommand {
                 table: HeldTable::Sua,
                 key: crate::sua::subject_key(&command.request.id),
             },
+        }
+    }
+
+    /// Whether `later`, entered after this command and taking effect at once, may undo it or be
+    /// undone by it. `about` is what an alert control is about
+    /// ([`crate::alert_control::AlertControlRequest::undone_by`]).
+    pub(crate) fn undone_by(&self, later: &Self, about: &[u32]) -> bool {
+        match (self, later) {
+            (Self::Alert(held), Self::Alert(later)) => {
+                held.request.undone_by(&later.request, about)
+            }
+            _ => self.subject().meets(later.subject()),
         }
     }
 }
@@ -372,6 +388,11 @@ impl Queued {
             details,
             details_len: u16::try_from(n).unwrap_or(u16::MAX),
         })
+    }
+
+    /// The details text of the record.
+    pub(crate) fn details_text(&self) -> &str {
+        core::str::from_utf8(self.details.as_slice()).unwrap_or("")
     }
 
     /// Whether the text is held in a box of its own.
@@ -792,14 +813,19 @@ impl PendingEntries {
         self.has_room(1) && self.notices.len() < MAX_PENDING_ENTRIES
     }
 
-    /// The tickets of the held commands whose subject meets `subject`, oldest first; with
-    /// `principal`, only those that position entered.
-    pub(crate) fn held_on(&self, subject: Subject, principal: Option<u64>) -> Vec<u64> {
+    /// The tickets of the held commands that `later`, which takes effect at once and is about
+    /// `about`, is against, oldest first; with `principal`, only those that position entered.
+    pub(crate) fn held_against(
+        &self,
+        later: &HeldCommand,
+        about: &[u32],
+        principal: Option<u64>,
+    ) -> Vec<u64> {
         self.rows
             .iter()
             .filter(|row| match &row.body {
                 Body::Held(held) => {
-                    held.command.subject().meets(subject)
+                    held.command.undone_by(later, about)
                         && principal.is_none_or(|unit| held.command.principal() == unit)
                 }
                 Body::Dispatch(_) => false,
@@ -892,6 +918,15 @@ impl PendingEntries {
             }
         }
         self.queue_engine(row).is_some()
+    }
+
+    /// Gives the newest notice the text `text`, where it still has the one it was queued with: what
+    /// the entry came to was not known then.
+    pub(crate) fn retell(&mut self, queued: &str, text: &str) {
+        if let Some(notice) = self.notices.last_mut().filter(|n| n.text == queued) {
+            notice.text.clear();
+            notice.text.extend(text.chars().take(NOTICE_TEXT_MAX));
+        }
     }
 
     /// Takes the notice of `ticket` out of the table, if it is one: its row was flushed.

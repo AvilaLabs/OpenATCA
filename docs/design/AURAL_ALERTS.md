@@ -51,7 +51,7 @@ alert's start: the same key the alert list of the frame uses).
 | 1 | Conflict alert | 0 | JO 7110.65BB 5-13-1 (ERAM), 5-14-6 (STARS) | Not public for ERAM or STARS (see above). Community: vNAS/CRC STARS manual, a recurring tone until a click acknowledges it. | 1, 2, 3: advisory, caution, warning (`oa_ca::grade::Grade`, OA-CA-074), the alert's own | The first frame the alert is listed unacknowledged and its pair is not diverging | The controller suppresses the pair, or inhibits it (area, volume, group or function), or the alert closes, or the pair diverges | Silent while the pair is diverging; stops once when it begins to |
 | 2 | Terrain (MSAW) warning | 1 | JO 7110.65BB 5-13-2 (E-MSAW), 5-14-7 (STARS MSAW inhibit) | Not public for ERAM or STARS. CRC has no MSAW. | 3 for a warning or a protection loss, 2 for a caution | The first frame the alert is listed unacknowledged | The controller inhibits the aircraft's terrain alert (acknowledges it), or the alert closes | None: a terrain alert is one aircraft's and has no pair |
 | 3 | Mode C intruder alert | 2 | JO 7110.65BB 5-13-1 (ERAM), 5-14-6 (STARS); parameters JO 7210.3EE 12-6-7 and 12-6-12 (thresholds not public) | Not public for ERAM or STARS | 0: the net has no grades | The first frame the alert is listed unacknowledged and its pair is not diverging | The controller suppresses the pair (`CA_SUPPRESS`, OA-CA-085), or the alert closes, or the pair diverges | Silent while the pair is diverging; stops once when it begins to |
-| 4 | Emergency code | 10 | JO 7110.65BB 5-2-3 (7700), 5-2-4 (7600), 5-2-5 and 10-2-6 (7500), 5-2-6 (7400). The order names the words the data block shows in place of the code (below); 10-2-5 says ERAM blinks an emergency indicator for 7700 | Not public for ERAM or STARS. The order says nothing of a sound. | 0: the net has no grades | The first frame the alert is listed: the track's held Mode 3/A code, or its ADS-B emergency status, states the emergency | The code (and the status) leaves the emergency value, or the track is lost: alert closed; or a controller acknowledges the aircraft's alert (`EmergencyAcknowledge`, audited), which stops the sound only | None: an emergency code is one aircraft's and has no pair |
+| 4 | Emergency code | 10 | JO 7110.65BB 5-2-3 (7700), 5-2-4 (7600), 5-2-5 and 10-2-6 (7500), 5-2-6 (7400). The order names the words the data block shows in place of the code (below); 10-2-5 says ERAM blinks an emergency indicator for 7700 | Not public for ERAM or STARS. The order says nothing of a sound. | 0: the net has no grades | The first frame the alert is listed: the track's held Mode 3/A code, or its ADS-B emergency status, states the emergency. A controller's mark states it too and counts as acknowledged, so it makes no sound (OA-CA-096) | The code (and the status) leaves the emergency value, or the track is lost: alert closed; or a controller acknowledges the aircraft's alert (`EmergencyAcknowledge`, audited), which stops the sound only | None: an emergency code is one aircraft's and has no pair |
 
 The nets are the interface's: `NET_CONFLICT_ALERT` 0, `NET_TERRAIN` 1, `NET_MODE_C_INTRUDER` 2 and
 `NET_EMERGENCY_CODE` 10 (`docs/interface/PRESENTATION_FRAME.md`).
@@ -97,6 +97,14 @@ not ERAM's or STARS's screen, which is not public. The words ERAM and STARS give
 alert is for. The display also draws its own word of the code beside the symbol (`HIJK`, `RDOF`, `EMRG`, `LLNK`;
 `oa_display::core::traffic::emergency_word`, OA-DSP-084), and the reference display reports the alert as shown only
 when it drew that word.
+
+**A controller's mark (ours, OA-CA-094 to 100).** A pilot may declare an emergency by voice and squawk nothing
+(JO 7110.65BB 10-1-1 c, 10-2-5 a). A controller marks it; the mark is a third source that ranks as a general
+emergency and lowers no other. It is entered by the person who would acknowledge it, so it is listed
+acknowledged and makes no sound, and an alert already sounding for 7700 stops; a code or status that raises a
+higher emergency is a new alert and sounds. Ending a mark leaves what the code and status state, unacknowledged
+unless a controller acknowledged it by command. A mark quiets a general emergency only: radio failure or lost link
+keeps its own alert and sound beside it.
 
 **Source and state.** Two independent sources state an emergency (`oa_track_core::emergency`, OA-TRK-460):
 

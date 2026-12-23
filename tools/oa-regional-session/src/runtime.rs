@@ -2816,6 +2816,203 @@ pub(crate) fn regional_pair_is_mci(runtime: &RegionalRuntime, a: u32, b: u32) ->
     surveillance::surveillance_pair_is_mci(&runtime.surveillance, a, b)
 }
 
+/// The flight tied to each track a mark or the command can be about, into the room the session
+/// keeps for them: the corroborated views the nets read, and where the frame shows no
+/// surveillance, what the flight table and the tracker say.
+fn mark_links(
+    runtime: &mut RegionalRuntime,
+    also: Option<u32>,
+) -> Vec<crate::emergency_marks::Link> {
+    let mut links = surveillance::surveillance_take_mark_links(&mut runtime.surveillance);
+    links.clear();
+    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
+    if surveillance::surveillance_unshown(&runtime.surveillance) {
+        flight::flight_mark_links(
+            &runtime.flights,
+            runtime.centre,
+            &surveillance::surveillance_tags(&runtime.surveillance),
+            &|key, gufi| {
+                (marks.wants(key, also) || marks.of_flight(gufi))
+                    .then(|| surveillance::surveillance_held_callsign(&runtime.surveillance, key))
+                    .flatten()
+            },
+            &mut links,
+        );
+    } else if let Some(buffers) = runtime.frame_buffers.as_ref() {
+        links.extend(buffers.current.iter().filter_map(|row| {
+            let view = buffers.corroborated.get(usize::try_from(row.view?).ok()?)?;
+            if !marks.wants(row.address, also) && !marks.of_flight(view.gufi) {
+                return None;
+            }
+            Some(crate::emergency_marks::Link {
+                key: row.address,
+                gufi: view.gufi,
+                callsign: view.callsign,
+            })
+        }));
+    }
+    links
+}
+
+/// Whether the tracker holds a track of `key` while the frame shows no surveillance.
+pub(crate) fn regional_held_unshown(runtime: &RegionalRuntime, key: u32) -> bool {
+    surveillance::surveillance_held_unshown(&runtime.surveillance, key)
+}
+
+/// The callsign of another aircraft that reads as the key `key`: a word an entry cannot take for
+/// either.
+pub(crate) fn regional_callsign_of_key_word(runtime: &RegionalRuntime, key: u32) -> Option<String> {
+    let tracked = surveillance::surveillance_held_callsigns(&runtime.surveillance).find_map(
+        |(address, name)| {
+            let name = crate::emergency_marks::name_text(&name);
+            (address != key && u32::from_str_radix(name, 16).ok() == Some(key))
+                .then(|| name.to_owned())
+        },
+    );
+    tracked.or_else(|| {
+        let word = format!("{key:06X}");
+        let word = word.trim_start_matches('0');
+        flight::flight_called_elsewhere(&runtime.flights, runtime.centre, word, key)
+            .then(|| word.to_owned())
+    })
+}
+
+/// The callsign or key of the aircraft of the marked emergency `id`.
+pub(crate) fn regional_emergency_name(runtime: &RegionalRuntime, id: u32) -> Option<String> {
+    surveillance::surveillance_emergency_marks(&runtime.surveillance)
+        .get(id)
+        .map(crate::emergency_marks::MarkedEmergency::name)
+}
+
+/// The number of the last emergency marked, 0 for none yet.
+pub(crate) fn regional_last_emergency(runtime: &RegionalRuntime) -> u32 {
+    surveillance::surveillance_emergency_marks(&runtime.surveillance).last_id()
+}
+
+/// The words that name the marked emergency `id` in a reply: `EMERGENCY E3 UAL101`. `before` is
+/// its aircraft before the command, for one the command ended.
+pub(crate) fn regional_emergency_words(
+    runtime: &RegionalRuntime,
+    id: u32,
+    before: Option<&str>,
+) -> String {
+    let name = regional_emergency_name(runtime, id);
+    let name = name.as_deref().or(before).unwrap_or_default();
+    format!("EMERGENCY E{id} {name}").trim_end().to_owned()
+}
+
+/// The key of the track the marked emergency `id` is on.
+pub(crate) fn regional_emergency_on(runtime: &RegionalRuntime, id: u32) -> Option<u32> {
+    surveillance::surveillance_emergency_marks(&runtime.surveillance)
+        .get(id)
+        .and_then(|mark| mark.on)
+}
+
+/// The relief briefing's line of each marked emergency (OA-CA-100).
+fn regional_emergency_briefs(runtime: &RegionalRuntime) -> Vec<String> {
+    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
+    let says = |key| surveillance::surveillance_held_callsign(&runtime.surveillance, key);
+    marks
+        .rows()
+        .iter()
+        .map(|mark| crate::emergency_marks::brief_line(marks, mark, &says))
+        .collect()
+}
+
+/// Page `page` of every marked emergency held, as a console row (OA-CA-098).
+pub(crate) fn regional_emergency_page(runtime: &RegionalRuntime, page: u32) -> String {
+    crate::emergency_marks::list_page(
+        surveillance::surveillance_emergency_marks(&runtime.surveillance).rows(),
+        page,
+    )
+}
+
+/// Before a command on the marked emergencies, gives the session what the newest frame says of
+/// the tracks it can be about and their flights, whether that frame shows them or not.
+fn set_mark_view(
+    runtime: &mut RegionalRuntime,
+    command: &crate::alert_control::AlertControlCommand,
+) {
+    if command.request.of_emergency_mark() {
+        use crate::alert_control::AlertControlRequest as Request;
+        let also = match command.request {
+            Request::EmergencyMark { key } | Request::EmergencyMove { key, .. } => Some(key),
+            _ => None,
+        };
+        let links = mark_links(runtime, also);
+        let at_ns = surveillance::surveillance_clock_ns(&runtime.surveillance).unwrap_or(0);
+        surveillance::surveillance_set_mark_view(&mut runtime.surveillance, at_ns, links, also);
+        if let crate::alert_control::AlertControlRequest::EmergencyFlight { callsign, plan } =
+            &command.request
+        {
+            let name = crate::emergency_marks::name_text(callsign);
+            let found = flight::flights_called(&runtime.flights, runtime.centre, name);
+            let called = crate::emergency_marks::flight_called(plan, &found);
+            surveillance::surveillance_set_mark_called(&mut runtime.surveillance, called);
+        }
+    }
+}
+
+/// Brings the marked emergencies up to the frame just made: their tracks, labels and handoffs.
+fn follow_emergencies(runtime: &mut RegionalRuntime, now_ns: i64) {
+    if surveillance::surveillance_emergency_marks(&runtime.surveillance).is_empty() {
+        return;
+    }
+    let links = mark_links(runtime, None);
+    let (flights, centre) = (&runtime.flights, runtime.centre);
+    let sectors = runtime.sectors.as_deref();
+    let local = |unit: [u8; 8]| {
+        commands::UNITS.contains(&unit) || sectors.is_some_and(|s| s.is_sector(&unit))
+    };
+    let closed = |gufi: u128| {
+        !flight::flight_control_facts(flights, gufi, centre)
+            .is_some_and(|f| matches!(f.plan_state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
+    };
+    let handoff = |gufi: u128, marked_by: [u8; 8]| {
+        use crate::emergency_marks::Handoff;
+        let Some(view) = flight::flight_view_for_gufi_quiet(flights, gufi, centre) else {
+            return Handoff::Unknown;
+        };
+        let offered = matches!(
+            view.handoff_state,
+            oa_flight::HO_OFFERED | oa_flight::HO_ACCEPTED
+        ) && view.handoff_to != [0; 8]
+            && !local(view.handoff_to);
+        if !offered {
+            return match view.owner_unit {
+                owner if local(owner) => Handoff::Kept(owner),
+                owner if owner != [0; 8] => Handoff::Outside { to: owner },
+                _ => Handoff::Unknown,
+            };
+        }
+        // The sending position: the one the handoff is from, else the owner, else the one that
+        // marked the emergency.
+        let sender = [view.handoff_from, view.owner_unit]
+            .into_iter()
+            .find(|u| *u != [0; 8] && local(*u))
+            .unwrap_or(marked_by);
+        Handoff::Away {
+            to: view.handoff_to,
+            sender,
+        }
+    };
+    let called = |gufi: u128| {
+        flight::flight_view_for_gufi_quiet(flights, gufi, centre)
+            .map_or([0; 8], |view| view.callsign)
+    };
+    let marked = surveillance::MarkFlights {
+        closed: &closed,
+        handoff: &handoff,
+        called: &called,
+    };
+    surveillance::surveillance_follow_emergencies(
+        &mut runtime.surveillance,
+        now_ns,
+        links,
+        &marked,
+    );
+}
+
 /// Takes one operator conflict-alert control command on the session: a pair or group suppression,
 /// an area inhibit, or the removal of one. The command names its principal, is appended to the
 /// audit log before it takes effect, and a command the facility policy refuses is refused with its
@@ -2831,6 +3028,7 @@ pub fn regional_alert_control(
             audited: false,
         });
     }
+    set_mark_view(runtime, command);
     surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
 }
 
@@ -2921,12 +3119,18 @@ pub(crate) fn run_held(
 ) -> (HeldPass, Option<crate::entry_pending::Queued>) {
     match command {
         commands::HeldCommand::Alert(command) => {
+            let named = command.request.emergency_id();
+            let before = named.and_then(|id| regional_emergency_name(runtime, id));
             let (result, row) = regional_alert_with(runtime, command, mode);
             let pass = held_pass(
                 result,
                 |refusal| &refusal.reason,
                 |receipt| {
-                    let text = format!("ACCEPTED {} AUDIT {}", receipt.id, receipt.audit_sequence);
+                    let what = match command.request.of_emergency_mark() {
+                        true => regional_emergency_words(runtime, receipt.id, before.as_deref()),
+                        false => receipt.id.to_string(),
+                    };
+                    let text = format!("ACCEPTED {what} AUDIT {}", receipt.audit_sequence);
                     HeldPass::Done(text, None)
                 },
             );
@@ -3036,6 +3240,7 @@ fn regional_alert_with(
         reason: reason.into(),
         audited: false,
     };
+    set_mark_view(runtime, command);
     with_chain(runtime, |runtime, audit, pending| {
         let mut sink = crate::entry_held::Sink::new(pending, mode);
         let result = surveillance::surveillance_alert_control_with(
@@ -3334,6 +3539,8 @@ pub(crate) struct Words<'a, F> {
     pub refuse: &'a dyn Fn(&str) -> F,
     /// What a session that failed says.
     pub failed: &'a str,
+    /// The marked emergency a refusal says is held already, `None` for any other refusal.
+    pub held: &'a dyn Fn(&F) -> Option<u32>,
 }
 
 /// Admits `command` of a family into a session that defers its entry records (OA-REG-116). With
@@ -3362,12 +3569,13 @@ pub(crate) fn admit_deferred<R, F>(
         return refused("no audit chain for this session");
     }
     if let Some(notice) = at_once {
+        let about = alert_about(runtime, command);
         let (result, _) = pass(runtime, Mode::Taken { notice });
         return match result {
             Ok(Pass::Done(receipt)) => {
                 // It took effect: a command entered before it that still waits was checked
                 // against a table it has changed, and is refused.
-                supersede_held(runtime, command.subject(), AtOnce::TookEffect);
+                supersede_held(runtime, command, &about, AtOnce::TookEffect);
                 Admitted::Done(Ok(receipt))
             }
             Ok(Pass::Queued) => refused("command queued with no ticket; REPORT TO TECHNICIAN"),
@@ -3375,11 +3583,11 @@ pub(crate) fn admit_deferred<R, F>(
                 // The command was refused: it did not change the table, so what is held is not
                 // stale, but the controller who entered it wanted the opposite of what the same
                 // position still holds.
-                supersede_held(
-                    runtime,
-                    command.subject(),
-                    AtOnce::Refused(command.principal()),
-                );
+                let came_to = AtOnce::Refused {
+                    unit: command.principal(),
+                    held: (words.held)(&refusal),
+                };
+                supersede_held(runtime, command, &about, came_to);
                 Admitted::Done(Err(refusal))
             }
         };
@@ -3441,22 +3649,42 @@ pub(crate) fn admit_deferred<R, F>(
     }
 }
 
+/// What the alert control `command` is about, for the entries held before it; empty for a command
+/// of another family.
+fn alert_about(runtime: &mut RegionalRuntime, command: &commands::HeldCommand) -> Vec<u32> {
+    let commands::HeldCommand::Alert(command) = command else {
+        return Vec::new();
+    };
+    set_mark_view(runtime, command);
+    surveillance::surveillance_alert_about(&runtime.surveillance, &command.request)
+}
+
 /// [`regional_ca_control`] for a session that defers its entry records (OA-REG-116). A command
-/// that brings a warning back (the removal of a suppression, inhibit or acknowledgment) takes
-/// effect now whatever the disk does; any other waits for its record. See [`admit_deferred`].
+/// that adds a warning, keeps one or brings one back takes effect now whatever the disk does; any
+/// other waits for its record ([`crate::alert_control::AlertControlRequest::at_once`]). See
+/// [`admit_deferred`].
 pub fn regional_ca_control_deferred(
     runtime: &mut RegionalRuntime,
     command: &crate::alert_control::AlertControlCommand,
 ) -> CaTaken {
     use crate::alert_control::{AlertControlRefusal, AlertControlRequest};
-    let at_once = match &command.request {
-        AlertControlRequest::Remove { kind, id } => Some(format!(
-            "CA-REMOVE {} id={id} TAKEN EFFECT, {}",
-            kind.word(),
+    let named = command.request.emergency_id();
+    let on = named.and_then(|id| regional_emergency_on(runtime, id));
+    let of_mark = command.request.of_emergency_mark();
+    let lost = |what: &str| {
+        format!(
+            "{what} TAKEN EFFECT, {}",
             crate::entry_held::NOT_RECORDED_TAKEN
-        )),
-        _ => None,
+        )
     };
+    let at_once = command.request.at_once(on).then(|| match &command.request {
+        AlertControlRequest::Remove { kind, id } => {
+            lost(&format!("CA-REMOVE {} id={id}", kind.word()))
+        }
+        // The mark and its aircraft are named once they are known.
+        _ => lost("EMERGENCY ENTRY"),
+    });
+    let queued_as = at_once.clone().filter(|_| of_mark);
     let refuse = |reason: &str| AlertControlRefusal {
         reason: reason.into(),
         audited: false,
@@ -3464,6 +3692,7 @@ pub fn regional_ca_control_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before alert control",
+        held: &|refusal| crate::emergency_marks::held_already(&refusal.reason),
     };
     match admit_deferred(
         runtime,
@@ -3472,7 +3701,15 @@ pub fn regional_ca_control_deferred(
         &words,
         &|runtime, mode| regional_alert_with(runtime, command, mode),
     ) {
-        Admitted::Done(result) => CaTaken::Done(result),
+        Admitted::Done(result) => {
+            if let (Some(queued_as), Ok(receipt)) = (queued_as, &result) {
+                let what = regional_emergency_words(runtime, receipt.id, None);
+                if let Some(pending) = runtime.pending_entries.as_mut() {
+                    pending.retell(&queued_as, &lost(&format!("{what} ENTRY")));
+                }
+            }
+            CaTaken::Done(result)
+        }
         Admitted::Waiting(ticket) => CaTaken::Waiting(ticket),
     }
 }
@@ -3490,6 +3727,7 @@ pub(crate) fn regional_hold_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a hold entry",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -3518,6 +3756,7 @@ pub(crate) fn regional_sector_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a sector entry",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -3550,6 +3789,7 @@ pub(crate) fn regional_sua_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a special use area change",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -3573,6 +3813,7 @@ pub(crate) fn regional_view_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a view change",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -3641,6 +3882,7 @@ pub(crate) fn regional_signin_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a sign-in",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -4070,6 +4312,7 @@ pub fn regional_relief_facts(
     let ca_running = !withheld(frame.ca_product) && !frame.surveillance_withheld;
     let terrain_running = !withheld(frame.msaw_product) && !frame.surveillance_withheld;
     Ok(ReliefFacts {
+        emergencies: regional_emergency_briefs(runtime),
         as_of_ns: frame.time_ns,
         unit,
         outgoing,
@@ -4713,6 +4956,7 @@ pub(crate) fn regional_track_deferred(
     let words = Words {
         refuse: &refuse,
         failed: "session failed; reconstruct before a track entry",
+        held: &|_| None,
     };
     admit_deferred(
         runtime,
@@ -6907,6 +7151,7 @@ fn execute(
     work_admit(runtime, crate::frame_work::FrameWork::FlightData);
     let data_mark = stage_clock::enter(Stage::FlightData);
     runtime.observed.clone_from(&surveillance.tracks);
+    follow_emergencies(runtime, batch.receipt_ns);
     if runtime.known_flights.len() > MAX_FLIGHT_DATA_VIEW_WORK {
         return Err("flight-data view work budget exceeded before frame assembly".into());
     }
@@ -7939,7 +8184,8 @@ pub fn regional_refuse_entry_result(
         return Err(format!("entry {ticket} is not a held command"));
     };
     let table = held.command.table();
-    let text = crate::entry_held::refuse_held(audit, pending, &held, reason);
+    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
+    let text = crate::entry_held::refuse_held(audit, pending, &held, Some(marks), reason);
     plan_held_next(runtime, table);
     Ok(text)
 }
@@ -7987,6 +8233,9 @@ fn plan_held_next(runtime: &mut RegionalRuntime, table: commands::HeldTable) {
                 audit,
                 pending,
                 &held,
+                Some(surveillance::surveillance_emergency_marks(
+                    &runtime.surveillance,
+                )),
                 crate::entry_pending::OUTBOX_FULL,
             ))
         };
@@ -8022,35 +8271,55 @@ enum AtOnce {
     /// It took effect: every command held before it on its subject was checked against a table it
     /// has changed, and is refused.
     TookEffect,
-    /// It was refused, and the controller who entered it said the opposite of what that position
-    /// still holds: those held commands, and no other position's, are refused.
-    Refused(u64),
+    /// It was refused, and the controller who entered it, the position `unit`, said the opposite
+    /// of what that position still holds: those held commands, and no other position's, are
+    /// refused. One refused because the mark `held` is on the aircraft already is against any
+    /// position's end or move of that mark too, or the aircraft would be left with none.
+    Refused { unit: u64, held: Option<u32> },
 }
 
-/// An at-once command has been decided: the held commands entered before it on its subject,
-/// planned or not, are refused here, inside the same logged input, as `came_to` says, and the one
-/// held behind them is checked now.
-fn supersede_held(runtime: &mut RegionalRuntime, subject: commands::Subject, came_to: AtOnce) {
+/// The at-once command `later` has been decided: the held commands entered before it that it is
+/// against ([`commands::HeldCommand::undone_by`]), planned or not, are refused here, inside the
+/// same logged input, as `came_to` says, and the one held behind them is checked now.
+fn supersede_held(
+    runtime: &mut RegionalRuntime,
+    later: &commands::HeldCommand,
+    about: &[u32],
+    came_to: AtOnce,
+) {
     let (Some(audit), Some(pending)) = (
         runtime.entry_audit.as_mut(),
         runtime.pending_entries.as_mut(),
     ) else {
         return;
     };
-    let (principal, reason) = match came_to {
-        AtOnce::TookEffect => (None, crate::entry_held::LATER_ENTRY_FIRST),
-        AtOnce::Refused(unit) => (Some(unit), crate::entry_held::LATER_ENTRY_CANCELLED),
+    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
+    let (against, reason) = match came_to {
+        AtOnce::TookEffect => (
+            pending.held_against(later, about, None),
+            crate::entry_held::LATER_ENTRY_FIRST,
+        ),
+        AtOnce::Refused { unit, held } => {
+            let mut against = pending.held_against(later, about, Some(unit));
+            if let Some(held) = held {
+                against.extend(pending.held_against(later, &[held], None));
+                // Oldest first, each once.
+                against.sort_unstable();
+                against.dedup();
+            }
+            (against, crate::entry_held::LATER_ENTRY_CANCELLED)
+        }
     };
-    for ticket in pending.held_on(subject, principal) {
+    for ticket in against {
         let Some(entry) = pending.remove_refused(ticket, reason) else {
             continue;
         };
         if let commands::Body::Held(held) = entry.body {
-            let text = crate::entry_held::refuse_held(audit, pending, &held, reason);
+            let text = crate::entry_held::refuse_held(audit, pending, &held, Some(marks), reason);
             pending.note_display(ticket, text);
         }
     }
-    plan_held_next(runtime, subject.table);
+    plan_held_next(runtime, later.table());
 }
 
 /// What entries and notices came to that the input that resolved them did not say: a record lost
@@ -8252,6 +8521,12 @@ pub(crate) fn regional_radar_keys(runtime: &RegionalRuntime) -> Vec<u32> {
             .map(|(key, _)| key)
             .collect()
     })
+}
+
+/// The keys of the tracks the session's tracker holds, in the tracker's order.
+#[cfg(test)]
+pub(crate) fn regional_track_keys(runtime: &RegionalRuntime) -> Vec<u32> {
+    surveillance::surveillance_track_keys(&runtime.surveillance)
 }
 
 /// Every key change the session applied to its per-key state (OA-REG-100), and the count the

@@ -17,15 +17,17 @@
 //! profile allocates nothing (OA-REG-081). Class: shell, a child of `runtime` for its private
 //! tables.
 
-use super::{RegionalFrame, RegionalRuntime};
+use super::{regional_signin_holder, RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
 use crate::emergency_alerts;
+use crate::emergency_marks::name_text;
+use crate::emergency_marks::{DetailText, Stated};
 use crate::surveillance::{self as surv, CaPairState, ObservedTrack, Surveillance};
 use oa_display::core::ownership::{OwnershipLine, OwnershipStatus};
 use oa_display::core::safety::{BannerKind, StatusLines};
 use oa_display_interface as dif;
 use oa_display_interface::{Capacity, PresentationFrame, Text};
-use oa_track_core::emergency::{Emergency, EmergencyState};
+use oa_track_core::emergency::{emergency_of_code, with_stated, Emergency, EmergencyState};
 use std::fmt::Write;
 
 /// The messages of `docs/operations/messages.toml`, compiled in: the number of each text.
@@ -243,9 +245,8 @@ pub(crate) struct Presentation {
     clamped: Vec<u32>,
     /// The open terrain alerts in the list's order.
     terrain: Vec<surv::MsawListEntry>,
-    /// The tracks whose emergency state is not none this frame: the address, the combined state and
-    /// the emergency the held code alone states (for the words).
-    emergencies: Vec<(u32, EmergencyState, Emergency, bool)>,
+    /// The emergency alerts of this frame.
+    emergencies: Vec<EmergencyRow>,
     starts: StartBook,
     /// What sounded in the last frame, from which the aural events of this one are made.
     aural: AuralBook,
@@ -806,6 +807,8 @@ fn assemble(
     );
     host_statuses(p, rt, input.time_ns);
     shed_statuses(p, rt);
+    emergency_statuses(p, rt);
+    emergency_records(p, rt, frame);
     lists(p, rt, frame);
     entries(p, rt, frame);
     scope_facts(p, &rt.surveillance, &input);
@@ -1524,6 +1527,31 @@ fn alerts(
     rank_alerts(p);
 }
 
+/// One emergency alert to be listed: a track whose emergency state is not none, or a marked
+/// emergency that is on no track of the frame.
+// A7.2: cold struct, size guard waived; one per emergency of a frame.
+#[derive(Clone, Copy)]
+struct EmergencyRow {
+    /// The track's key, or [`dif::EMERGENCY_UNATTACHED_KEY`] with the mark's number.
+    key: u32,
+    state: EmergencyState,
+    /// The emergency the held code alone states, for the words.
+    held: Emergency,
+    /// [`ROW_ACKNOWLEDGED`] and [`ROW_MARKED`].
+    flags: u8,
+}
+
+const ROW_ACKNOWLEDGED: u8 = 1;
+/// The row is the mark's own: it says who marked it.
+const ROW_MARKED: u8 = 2;
+
+fn row_flags(acknowledged: bool, marked: bool) -> u8 {
+    (u8::from(acknowledged) * ROW_ACKNOWLEDGED) | (u8::from(marked) * ROW_MARKED)
+}
+
+// One row is reserved for every track the session can hold: a mark's words are read from the mark.
+const _: () = assert!(core::mem::size_of::<EmergencyRow>() == 8);
+
 /// The emergency-code alerts, one for each confirmed track whose held Mode 3/A code states an
 /// emergency (7400, 7500, 7600, 7700) or whose ADS-B emergency status does, in address order
 /// (OA-CA-086). The raw picture has no tracker to hold a code and states none. The status is the
@@ -1531,45 +1559,136 @@ fn alerts(
 /// recent (`surveillance_adsb_emergency`); the two sources are combined by
 /// `oa_track_core::emergency::combine`.
 fn emergency_alerts(p: &mut Presentation, s: &mut Surveillance, input: &ScopeIn<'_>) {
-    if surv::surveillance_raw_drawn(s) {
+    let raw = surv::surveillance_raw_drawn(s);
+    if raw && surv::surveillance_emergency_marks(s).is_empty() {
         return;
     }
     p.emergencies.clear();
-    for track in input.tracks {
-        if let Some((state, held)) =
-            surv::surveillance_emergency_of(s, track.address, input.time_ns)
-        {
+    for track in input.tracks.iter().filter(|_| !raw) {
+        let code_or_status = surv::surveillance_emergency_of(s, track.address, input.time_ns);
+        let (held_code, status) =
+            surv::surveillance_emergency_parts(s, track.address, input.time_ns);
+        let mark = surv::surveillance_emergency_marks(s).on(track.address);
+        let marked = mark.is_some();
+        let Some((state, held, acknowledged)) =
+            emergency_alerts::standing(code_or_status, mark.is_some(), |code| {
+                surv::surveillance_emergency_acknowledged(s, track.address, code)
+            })
+        else {
+            continue;
+        };
+        p.emergencies.push(EmergencyRow {
+            key: track.address,
+            state,
+            held,
+            flags: row_flags(acknowledged, marked),
+        });
+        // A mark absorbs no radio failure or lost link: its own alert stays beside the mark's.
+        let unheard = emergency_alerts::unheard(held_code, status)
+            .filter(|_| mark.is_some() && state.kind == Emergency::General);
+        if let Some((state, held)) = unheard {
             let acknowledged =
                 surv::surveillance_emergency_acknowledged(s, track.address, state.kind.code());
-            p.emergencies
-                .push((track.address, state, held, acknowledged));
+            p.emergencies.push(EmergencyRow {
+                key: track.address,
+                state,
+                held,
+                flags: row_flags(acknowledged, false),
+            });
+        }
+    }
+    // A mark on no track is still an emergency, listed with its number for its key (OA-CA-097).
+    for mark in surv::surveillance_emergency_marks(s).rows() {
+        let on_scope = !raw
+            && mark
+                .on
+                .is_some_and(|k| input.tracks.iter().any(|t| t.address == k));
+        if on_scope {
+            continue;
+        }
+        if let Some(state) = with_stated(None, true) {
+            p.emergencies.push(EmergencyRow {
+                key: dif::EMERGENCY_UNATTACHED_KEY | mark.id,
+                state,
+                held: Emergency::None,
+                flags: row_flags(true, true),
+            });
+        }
+        // The radio failure or lost link last heard from it stays, as last known.
+        let code = emergency_of_code(mark.unheard);
+        if let Some((state, held)) = emergency_alerts::unheard(code, Emergency::None) {
+            p.emergencies.push(EmergencyRow {
+                key: dif::EMERGENCY_UNATTACHED_KEY | mark.id,
+                state,
+                held,
+                flags: row_flags(true, false),
+            });
         }
     }
     if p.emergencies.is_empty() {
         return;
     }
-    let names = surv::surveillance_ca_names(s, input.tracks);
-    emergency_rows(p, names, input.time_ns);
+    let (names, marks) = surv::surveillance_ca_names_and_marks(s, input.tracks);
+    emergency_rows(p, names, marks, input.time_ns);
 }
 
-/// The alerts of `p.emergencies`, appended to the frame in address order. One a controller has
+/// The alerts of `p.emergencies`, appended to the frame in key order. One a controller has
 /// acknowledged is listed acknowledged: its sound stops and the alert and its words stay.
-fn emergency_rows(p: &mut Presentation, names: &surv::CaNames, now: i64) {
+fn emergency_rows(
+    p: &mut Presentation,
+    names: &surv::CaNames,
+    marks: &crate::emergency_marks::EmergencyTable,
+    now: i64,
+) {
     let first = p.frame.alerts.len();
     let mut rows = std::mem::take(&mut p.emergencies);
-    for &(address, state, held, acknowledged) in &rows {
+    for &EmergencyRow {
+        key,
+        state,
+        held,
+        flags,
+    } in &rows
+    {
         let code = u32::from(state.kind.code());
-        let mut a = alert(dif::NET_EMERGENCY_CODE, address, code, 0);
+        let mut a = alert(dif::NET_EMERGENCY_CODE, key, code, 0);
         a.start_ns = p.starts.start(a.net, a.key_a, a.key_b, 0, now);
-        a.mark_a = address;
+        let unattached = key & dif::EMERGENCY_UNATTACHED_KEY != 0;
+        a.mark_a = if unattached { 0 } else { key };
         a.state = emergency_alerts::alert_sources(state);
-        if acknowledged {
+        if flags & ROW_ACKNOWLEDGED != 0 {
             a.ack = dif::ACK_ACKNOWLEDGED;
         }
         let mut row = Text::EMPTY;
-        let who = surv::ca_identity_label(names, address);
-        let words = emergency_alerts::alert_words(state, held);
-        if write!(row, "{} {}", oa_display::core::text::text_str(&who), words).is_err() {
+        let mut number = Text::EMPTY;
+        let held_who;
+        let mark = if unattached {
+            marks.get(key & !dif::EMERGENCY_UNATTACHED_KEY)
+        } else {
+            marks.on(key)
+        };
+        let callsign = mark.map_or([0; 8], |m| m.callsign);
+        let who = if unattached && callsign == [0; 8] {
+            // No callsign and no track: the mark's number names it.
+            if write!(number, "E{}", key & !dif::EMERGENCY_UNATTACHED_KEY).is_err() {
+                p.clipped_texts += 1;
+            }
+            number.as_str()
+        } else {
+            held_who = if unattached {
+                oa_display::core::alert_markers::identity_label(&callsign, 0)
+            } else {
+                surv::ca_identity_label(names, key)
+            };
+            oa_display::core::text::text_str(&held_who)
+        };
+        let position = mark
+            .filter(|_| flags & ROW_MARKED != 0)
+            .and_then(|m| emergency_alerts::stated_position(state, held, &m.marked_by));
+        let written = match position {
+            Some(by) => write!(row, "{who} {} {by}", emergency_alerts::STATED_WORDS),
+            None => write!(row, "{who} {}", emergency_alerts::alert_words(state, held)),
+        };
+        if written.is_err() {
             p.clipped_texts += 1;
         }
         a.msg = p.messages.number(row.as_str());
@@ -1579,6 +1698,194 @@ fn emergency_rows(p: &mut Presentation, names: &surv::CaNames, now: i64) {
     rows.clear();
     p.emergencies = rows;
     sort_net(p, first, |a| (0, a.key_a));
+}
+
+/// Section 13: the marked emergencies with their details, in the order of their numbers.
+fn emergency_records(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
+    let marks = surv::surveillance_emergency_marks(&rt.surveillance);
+    let withheld = frame.surveillance.surveillance_withheld;
+    let selected = frame.controller_selected_address.filter(|a| *a != 0);
+    for mark in marks.rows() {
+        let on = mark.on;
+        // The alert is under the track's key only where the frame shows the track.
+        let shown = on.filter(|k| frame.surveillance.tracks.iter().any(|t| t.address == *k));
+        let is_selected = selected.is_some_and(|address| {
+            on == Some(address)
+                || frame
+                    .flight_data
+                    .iter()
+                    .any(|v| v.address == address && Some(v.gufi) == mark.flight)
+        });
+        // The first pass still due, and how many more.
+        let mut due = marks.due().filter(|p| p.mark == mark.id);
+        let voice = due.next();
+        let more = u8::try_from(due.count()).unwrap_or(u8::MAX);
+        let flags = [
+            (mark.flight.is_some(), dif::EMERGENCY_OF_FLIGHT),
+            (on.is_some(), dif::EMERGENCY_ON_TRACK),
+            (mark.position.known(), dif::EMERGENCY_HAS_POSITION),
+            (withheld, dif::EMERGENCY_WITHHELD),
+            (is_selected, dif::EMERGENCY_SELECTED),
+            (mark.was.is_some(), dif::EMERGENCY_LABEL_CHANGED),
+            (voice.is_some(), dif::EMERGENCY_VOICE_DUE),
+            (
+                mark.first && mark.found_ns.is_some(),
+                dif::EMERGENCY_FIRST_TRACK,
+            ),
+            (
+                on.is_none() && mark.waits && mark.found_ns.is_none(),
+                dif::EMERGENCY_WAITS,
+            ),
+        ]
+        .iter()
+        .filter(|(set, _)| *set)
+        .fold(0, |bits, (_, bit)| bits | bit);
+        let unstated = dif::EmergencyText {
+            at_ns: i64::MIN,
+            ..dif::EmergencyText::default()
+        };
+        let text = |stated: Option<Stated<DetailText>>| {
+            stated.map_or(unstated, |s| dif::EmergencyText {
+                at_ns: s.at_ns,
+                by: s.by,
+                text: Text::from_str_clipped(s.value.as_str()).0,
+            })
+        };
+        let number = |stated: Option<Stated<u32>>| {
+            stated.map_or(
+                dif::EmergencyNumber {
+                    value: dif::NOT_OBTAINED,
+                    at_ns: i64::MIN,
+                    by: [0; 8],
+                },
+                |s| dif::EmergencyNumber {
+                    value: s.value,
+                    at_ns: s.at_ns,
+                    by: s.by,
+                },
+            )
+        };
+        let aircraft_type = mark.aircraft_type.map_or_else(
+            || {
+                let held = mark
+                    .flight
+                    .and_then(|gufi| crate::flight::flight_aircraft_type(&rt.flights, gufi));
+                held.map_or(unstated, |code| dif::EmergencyText {
+                    text: Text::from_str_clipped(crate::emergency_marks::name_text(&code)).0,
+                    ..unstated
+                })
+            },
+            |s| dif::EmergencyText {
+                at_ns: s.at_ns,
+                by: s.by,
+                text: Text::from_str_clipped(s.value.as_str()).0,
+            },
+        );
+        p.frame.emergencies.push(dif::EmergencyRecord {
+            id: mark.id,
+            flags,
+            // Off a track, the one it may be.
+            key: on.or(mark.may_be).unwrap_or(0),
+            alert_key: shown.unwrap_or(dif::EMERGENCY_UNATTACHED_KEY | mark.id),
+            gufi: mark.flight.map_or([0; 16], u128::to_be_bytes),
+            callsign: mark.callsign,
+            marked_by: mark.marked_by,
+            marked_ns: mark.marked_ns,
+            lat_e7: mark.position.lat_e7,
+            lon_e7: mark.position.lon_e7,
+            position_ns: mark.position.at_ns,
+            alt_ft: mark.position.alt_ft,
+            was: mark.was.unwrap_or([0; 8]),
+            found_ns: mark.found_ns.unwrap_or(i64::MIN),
+            possible: if on.is_some() { 0 } else { mark.possible },
+            to: voice.map_or([0; 8], |p| p.to),
+            pass: voice.map_or([0; 8], |p| p.callsign),
+            more_passes: more,
+            plans: mark.plans,
+            aircraft_type,
+            nature: text(mark.nature),
+            wishes: text(mark.wishes),
+            fuel_minutes: number(mark.fuel),
+            persons: number(mark.persons),
+        });
+    }
+}
+
+/// What a controller is told of a marked emergency in the status lines: a flight handed to another
+/// facility, which the link does not give the mark or the details, so that the sending position
+/// and controller pass them by voice (OA-CA-099); and a changed or dropped label, so that the
+/// aircraft is checked; and a mark off its track, several of those in one line (OA-CA-097).
+fn emergency_statuses(p: &mut Presentation, rt: &RegionalRuntime) {
+    let marks = surv::surveillance_emergency_marks(&rt.surveillance);
+    let mut off = String::new();
+    let together = marks.write_off_tracks(&mut off);
+    if let Some(first) = together {
+        let subject = u8::try_from(first).unwrap_or(u8::MAX);
+        push_status(
+            p,
+            dif::STATUS_EMERGENCY_CHECK,
+            subject,
+            dif::FLAG_REQUIRED,
+            &off,
+        );
+    }
+    for pass in marks.due() {
+        let subject = u8::try_from(pass.mark).unwrap_or(u8::MAX);
+        let controller = crate::commands::UNITS
+            .iter()
+            .position(|u| *u == pass.sender)
+            .and_then(|at| u32::try_from(at + 1).ok())
+            .and_then(|unit| regional_signin_holder(rt, unit));
+        let holder = controller.unwrap_or([0; 8]);
+        let (space, holder) = match name_text(&holder) {
+            "" => ("", ""),
+            name => (" ", name),
+        };
+        let callsign = match name_text(&pass.callsign) {
+            "" => "NO CALLSIGN",
+            name => name,
+        };
+        let full = if marks.is_unheld(pass) {
+            " (PASS LIST FULL)"
+        } else {
+            ""
+        };
+        let mut text = Text::EMPTY;
+        if write!(
+            text,
+            "EMERGENCY E{} {callsign} NOT SENT TO {}: {}{space}{holder} PASS IT BY VOICE{full}",
+            pass.mark,
+            name_text(&pass.to),
+            name_text(&pass.sender),
+        )
+        .is_err()
+        {
+            p.clipped_texts += 1;
+        }
+        push_status(
+            p,
+            dif::STATUS_EMERGENCY_NOT_PASSED,
+            subject,
+            dif::FLAG_REQUIRED,
+            text.as_str(),
+        );
+    }
+    for mark in marks.rows() {
+        let subject = u8::try_from(mark.id).unwrap_or(u8::MAX);
+        let mut notice = Text::EMPTY;
+        // A change of label that was still up is said on its own line, off with the others or
+        // not.
+        let grouped = together.is_some() && mark.off_ns.is_some() && mark.was.is_none();
+        if !grouped && mark.write_notice(&mut notice) {
+            push_status(
+                p,
+                dif::STATUS_EMERGENCY_CHECK,
+                subject,
+                dif::FLAG_REQUIRED,
+                notice.as_str(),
+            );
+        }
+    }
 }
 
 /// The alerts of the conflict alert and terrain nets: the first the scope has. The marks the scope

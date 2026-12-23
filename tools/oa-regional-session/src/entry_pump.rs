@@ -374,6 +374,9 @@ impl<W: Write> SessionLog<W> {
             };
             self.apply_settling(runtime, &input);
         }
+        // How far into the file the rows found so far reach: this session appended none of them, so
+        // nothing else says where the next one starts.
+        let mut reached = None;
         loop {
             let Some(pending) = crate::runtime::regional_pending_entries(runtime) else {
                 return;
@@ -392,13 +395,14 @@ impl<W: Write> SessionLog<W> {
                     break;
                 }
                 let landed = found
-                    .then(|| crate::entry_audit::landed_next(&path, at, &row.event()))
+                    .then(|| crate::entry_audit::landed_next(&path, at, reached, &row.event()))
                     .flatten();
                 found = landed.is_some();
-                if let Some(checkpoint) = landed {
-                    at = checkpoint;
+                if let Some(verified) = landed {
+                    at = verified.checkpoint;
+                    reached = landed;
                 }
-                receipts.push(landed);
+                receipts.push(landed.map(|verified| verified.checkpoint));
             }
             if receipts.is_empty() {
                 break;

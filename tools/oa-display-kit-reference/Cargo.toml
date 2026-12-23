@@ -16,6 +16,10 @@ workspace = true
 [dependencies]
 # The kit: the trait the reference display implements here, and the program that checks it.
 oa-display-kit = { path = "../../crates/oa-display-kit" }
+# The chain the recorded emergency entries are audited on.
+oa-audit-core = { path = "../../crates/oa-audit-core" }
+# The selection those entries are made with.
+oa-display = { path = "../../crates/oa-display", default-features = false }
 # The frame, the report and the request, which the adapter reads and writes.
 oa-display-interface = { path = "../../crates/oa-display-interface" }
 # The reference display as the kit's display under test.

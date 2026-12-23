@@ -141,6 +141,7 @@ fn kind_word(kind: AlertControlKind) -> &'static str {
         AlertControlKind::TerrainAircraft => "terrain-aircraft",
         AlertControlKind::TerrainAll => "terrain-all",
         AlertControlKind::Emergency => "emergency",
+        AlertControlKind::EmergencyMark => "emergency-mark",
     }
 }
 

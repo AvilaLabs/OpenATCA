@@ -908,6 +908,11 @@ impl TrackControl {
         self.tags.get(at).map(|t| t.gufi)
     }
 
+    /// Each target the controller tagged, with its flight.
+    pub(crate) fn tag_pairs(&self) -> impl Iterator<Item = (u32, u128)> + '_ {
+        self.tags.iter().map(|t| (t.key, t.gufi))
+    }
+
     /// Whether the controller tagged the target.
     pub fn has_tag(&self, key: u32) -> bool {
         !self.tags.is_empty() && self.tag_of(key).is_some()

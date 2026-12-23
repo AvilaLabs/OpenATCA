@@ -343,6 +343,181 @@ fn with_radar_a_callsign_that_changes_is_held_when_it_is_repeated() {
     assert_eq!(said[8..16], [ual, None, dal, dal, dal, dal, None, dal]);
 }
 
+/// A report of [`ADDRESS`] at `second`, `east_deg` east of its path, that says `callsign`.
+fn calling(second: i64, east_deg: f64, callsign: Option<&[u8; 8]>) -> NormalizedEvent {
+    let place = at(second as f64, 0.0, east_deg);
+    let mut event = adsb_event(second, ADDRESS, place, (SPEED_MPS * 1000.0) as i32);
+    if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+        *track_callsign = callsign.copied();
+    }
+    event
+}
+
+// Derivation: an aircraft that says UAL101 for 20 s, and from 21 s reports of the same address
+// from 0.3 degree (25 km) east that say DAL202. The tracker refuses the first few as jumps and
+// then restarts the filter there. In that frame what the old filter's aircraft was called is gone,
+// as in a session without radar, whose tracker says when it restarted; from the next report on the
+// track is called DAL202, with no frame in which the two are in conflict.
+// REQ: OA-REG-098
+#[test]
+fn with_radar_a_restarted_filter_takes_the_callsign_with_it_at_once() {
+    let mut s = radar_session(false);
+    let mut restarted = None;
+    for second in 1..=40 {
+        surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+        let event = if second <= 20 {
+            calling(second, 0.0, Some(b"UAL101\0\0"))
+        } else {
+            calling(second, 0.3, Some(b"DAL202\0\0"))
+        };
+        surveillance_event(&mut s, &event).expect("position");
+        surveillance_finish(&mut s, None).expect("frame");
+        let held = s.track_callsigns.get(&ADDRESS).map(|h| h.callsign);
+        if restarted.is_none() && tracker_stats(s.trk()).resyncs > 0 {
+            restarted = Some(second);
+            assert_eq!(held, None, "in the frame of the restart, at {second} s");
+            assert!(is_unread(&s, ADDRESS), "at {second} s");
+        }
+        let right = match restarted {
+            None if second >= 5 => Some(*b"UAL101\0\0"),
+            Some(at) if second > at => Some(*b"DAL202\0\0"),
+            _ => continue,
+        };
+        assert_eq!(held, right, "at {second} s");
+    }
+    assert!(restarted.is_some_and(|at| at > 21), "{restarted:?}");
+}
+
+// Derivation: the reports of one frame, a tenth of a second apart: the first from the aircraft that
+// says UAL101, then `far` from 25 km away that say DAL202. While the tracker refuses those the track
+// is UAL101. With the one that restarts the filter the newest report applied is still the first, and
+// it was applied to the filter before: the track has no callsign and waits for its next report. With
+// one more, that one is applied and gives DAL202.
+// REQ: OA-REG-098
+#[test]
+fn with_radar_a_report_applied_before_the_restart_in_its_frame_is_not_read() {
+    let mut restarted_last = 0;
+    for far in 0..=8 {
+        let mut s = radar_session(false);
+        let give = |s: &mut Surveillance, tenth: i64, event: NormalizedEvent| {
+            let mut event = event;
+            event.source_ns = tenth * SECOND_NS / 10;
+            // Received at the frame it is given in, which is the next whole second.
+            event.receipt_ns = (tenth + 9) / 10 * SECOND_NS;
+            event.input_receipt_ns = event.receipt_ns;
+            event.sequence = u64::try_from(tenth).unwrap();
+            surveillance_event(s, &event).expect("position");
+        };
+        for second in 1..=20 {
+            surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+            give(
+                &mut s,
+                second * 10,
+                calling(second, 0.0, Some(b"UAL101\0\0")),
+            );
+            surveillance_finish(&mut s, None).expect("frame");
+        }
+        surveillance_begin(&mut s, 21 * SECOND_NS).expect("begin");
+        give(&mut s, 201, calling(20, 0.0, Some(b"UAL101\0\0")));
+        for k in 0..far {
+            give(&mut s, 202 + k, calling(20, 0.3, Some(b"DAL202\0\0")));
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+        let held = s.track_callsigns.get(&ADDRESS).map(|h| h.callsign);
+        let restarted = tracker_stats(s.trk()).resyncs > 0;
+        let newest = surveillance_radar(&s).unwrap().last_adsb_ns(ADDRESS);
+        let first_is_newest = newest == Some(201 * SECOND_NS / 10);
+        let right = match (restarted, first_is_newest) {
+            (false, _) => Some(*b"UAL101\0\0"),
+            (true, true) => None,
+            (true, false) => Some(*b"DAL202\0\0"),
+        };
+        assert_eq!(held, right, "{far} from the other place");
+        if held.is_none() {
+            restarted_last += 1;
+            assert!(is_unread(&s, ADDRESS), "{far} from the other place");
+        }
+    }
+    assert!(restarted_last > 0, "no frame ended with the restart");
+}
+
+// Derivation: two reports in one second with room for one change in the fusion's record: one did not
+// fit, and it could have been a restart. No callsign held stands after that frame, and the track
+// waits for its next report, which gives it with the record whole again.
+// REQ: OA-REG-098
+#[test]
+fn with_radar_no_callsign_stands_when_the_fusions_record_lost_a_change() {
+    let mut s = radar_session(false);
+    for second in 1..=12 {
+        surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+        let room = if second == 11 {
+            1
+        } else {
+            crate::adsb_check::EVENT_ROOM
+        };
+        s.fusion.as_mut().expect("radar").enable_applied(room);
+        let mut early = calling(second, 0.0, Some(b"UAL101\0\0"));
+        early.source_ns -= SECOND_NS / 2;
+        early.sequence -= 1;
+        for event in [early, calling(second, 0.0, Some(b"UAL101\0\0"))] {
+            surveillance_event(&mut s, &event).expect("position");
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+        let held = s.track_callsigns.get(&ADDRESS).map(|h| h.callsign);
+        let scope =
+            oa_scope_replay::rows::callsign_at(&s.scope_callsigns, ADDRESS, second * SECOND_NS);
+        if second >= 5 {
+            let right = (second != 11).then_some(*b"UAL101\0\0");
+            assert_eq!(held, right, "at {second} s");
+            assert_eq!(scope.callsign != [0; 8], held.is_some(), "at {second} s");
+            assert_eq!(is_unread(&s, ADDRESS), held.is_none(), "at {second} s");
+        }
+    }
+}
+
+/// What the aircraft is called at the end, and whether that waits for its next report, when each
+/// second brings two reports of its address and time: one on its path that says UAL101 and one
+/// `east_deg` east of it that says `other`, with the code 7700 when `coded`.
+fn told_twice(east_deg: f64, other: Option<&[u8; 8]>, coded: bool) -> (Option<[u8; 8]>, bool) {
+    let mut s = radar_session(false);
+    for second in 1..=20 {
+        surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+        let mut twin = calling(second, east_deg, other);
+        twin.sequence += 1;
+        if let (true, EventKind::Position { squawk, .. }) = (coded, &mut twin.kind) {
+            *squawk = Some(0o7700);
+        }
+        for event in [calling(second, 0.0, Some(b"UAL101\0\0")), twin] {
+            surveillance_event(&mut s, &event).expect("position");
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+    }
+    let held = s.track_callsigns.get(&ADDRESS);
+    let now = held.filter(|h| h.source_ns == 20 * SECOND_NS);
+    (now.map(|h| h.callsign), is_unread(&s, ADDRESS))
+}
+
+// Derivation: of two reports of one address and time the tracker takes the one it is given first
+// and ignores the other. The fusion gives the one with an emergency code first, else the one that
+// came first. Only the one taken is read, whatever the other says and also when it says nothing.
+// Where the two give one position too, which was taken is not known: neither is read, and the
+// track waits for its next report.
+// REQ: OA-REG-098
+#[test]
+fn with_radar_a_report_the_fusion_ignored_says_nothing_of_the_callsign() {
+    let (ual, dal) = (Some(*b"UAL101\0\0"), Some(*b"DAL202\0\0"));
+    let other = Some(b"DAL202\0\0");
+    assert_eq!(told_twice(0.001, other, false), (ual, false));
+    assert_eq!(told_twice(0.001, None, false), (ual, false));
+    assert_eq!(told_twice(0.001, other, true), (dal, false));
+    assert_eq!(
+        told_twice(0.0, Some(b"UAL101\0\0"), false),
+        (ual, false),
+        "both say one thing"
+    );
+    assert_eq!(told_twice(0.0, other, false), (None, true));
+}
+
 // REQ: OA-REG-098
 #[test]
 fn a_radar_only_aircraft_is_one_track_under_a_radar_key_with_its_altitude_evidence() {
@@ -2982,4 +3157,60 @@ fn seconds_that_wait_for_the_work_limit_are_not_dropped_and_a_wait_past_the_boun
     let never = *s.fusion.as_ref().expect("radar").stats();
     assert!(never.plots_late > 5, "{never:?}");
     assert!(losing >= 1, "{never:?}");
+}
+
+// Derivation: what one ADS-B report costs the session with radar to have its callsign read: kept at
+// the offer, looked up and noted at the frame. The time of the whole offer and frame is printed
+// beside it, so the share is seen.
+#[test]
+#[ignore = "a release measurement, run on request"]
+fn the_cost_of_reading_a_callsign_with_radar() {
+    const AIRCRAFT: u32 = 10_000;
+    const ROUNDS: u32 = 50;
+    let profile = crate::runtime::RegionalRunProfile::scale_tracks().surveillance;
+    let s = surveillance_new_with_profile(test_model(), test_config(100.0), profile);
+    let mut s = attached(s.expect("session"), false);
+    let address = |k: u32| ADDRESS + 1 + k;
+    let mut whole = std::time::Duration::ZERO;
+    for second in 1..=10 {
+        surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+        let events: Vec<_> = (0..AIRCRAFT)
+            .map(|k| {
+                let (row, column) = (f64::from(k / 100), f64::from(k % 100));
+                let place = at(second as f64, row * 0.05, column * 0.05);
+                let mut event = adsb_event(second, address(k), place, (SPEED_MPS * 1000.0) as i32);
+                event.sequence = u64::try_from(second).unwrap() * 10_000 + u64::from(k);
+                if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+                    *track_callsign = Some(*b"UAL101\0\0");
+                }
+                event
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for event in &events {
+            surveillance_event(&mut s, event).expect("position");
+        }
+        surveillance_finish(&mut s, None).expect("frame");
+        whole = start.elapsed();
+    }
+    let reports: Vec<(u32, i64)> = (0..AIRCRAFT)
+        .filter_map(|k| {
+            let read = surveillance_radar(&s).unwrap().last_adsb_ns(address(k));
+            read.map(|at_ns| (address(k), at_ns))
+        })
+        .collect();
+    assert!(reports.len() > 9_900, "{} are tracks", reports.len());
+    let start = std::time::Instant::now();
+    for _ in 0..ROUNDS {
+        let radar = s.fusion.as_mut().unwrap();
+        for &(address, at_ns) in &reports {
+            radar.offer_callsign(address, at_ns, (0, 0), Some(*b"UAL101\0\0"));
+        }
+        note_fused_callsigns(&mut s);
+    }
+    let each = start.elapsed().as_nanos() / (u128::from(ROUNDS) * reports.len() as u128);
+    println!(
+        "callsign with radar: {each} ns a report; its offer and frame {} ns a report, {AIRCRAFT} aircraft",
+        whole.as_nanos() / u128::from(AIRCRAFT)
+    );
 }

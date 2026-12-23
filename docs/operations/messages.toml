@@ -8006,6 +8006,362 @@ technician = true
 terminal = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
+[[message]]
+id = "MSG-787"
+text = "end a marked emergency with EMERGENCY_END"
+condition = "a command tries to remove a marked emergency as an alert control"
+next_action = "the text says which entry ends it"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-788"
+text = "not an alert control; REPORT TO TECHNICIAN"
+condition = "a mark command reaches the handling of alert controls"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-789"
+text = "not an emergency mark command; REPORT TO TECHNICIAN"
+condition = "an alert control command reaches the handling of emergency marks"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/alert_control.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-790"
+text = "EMERGENCY refused: 32 emergencies are held; end one with EMERGENCY_END, then mark this one"
+condition = "a mark is entered while the largest number of emergencies is held"
+next_action = "the text says to end one and mark again"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-791"
+text = "EMERGENCY refused: no track has that key"
+condition = "a mark or a move names a key the tracker holds no track of"
+next_action = "SELECT the aircraft or check the key"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-792"
+text = "EMERGENCY refused: the aircraft already has this emergency; enter its details by that number:"
+condition = "a second mark of an aircraft"
+next_action = "the text says to enter the details by the number"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-793"
+text = "EMERGENCY text takes 1 to 32 of capital letters, digits, space and . , - /; enter it again"
+condition = "the nature or desires text is too long or holds another character"
+next_action = "the text gives the set and says to enter it again"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-794"
+text = "EMERGENCY_FUEL takes the minutes of fuel remaining, 0 to 1440"
+condition = "a fuel entry is not a number of minutes in range"
+next_action = "the text gives the range"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-795"
+text = "EMERGENCY_PERSONS takes the persons on board, 0 to 999"
+condition = "a persons entry is not a number in range"
+next_action = "the text gives the range"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-796"
+text = "emergency numbers are exhausted; REPORT TO TECHNICIAN"
+condition = "the session has given every emergency number"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-797"
+text = "no marked emergency has that number; check the number in the emergency list"
+condition = "an end or a detail names a number that is not held"
+next_action = "the text says where to find the number"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-798"
+text = "EMERGENCY entries take a number, then a reason, text or number; see the grammar"
+condition = "an emergency entry lacks an argument"
+next_action = "the text gives the form"
+source = "tools/oa-regional-session/src/emergency_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-799"
+text = "EMERGENCY takes nothing, or the hexadecimal key of a track"
+condition = "the mark entry has another argument"
+next_action = "the text gives the form"
+source = "tools/oa-regional-session/src/emergency_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-800"
+text = "EMERGENCY requires a selected aircraft or the key of a track; SELECT one"
+condition = "a mark is entered with no aircraft selected and no key"
+next_action = "the text says to select one"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-801"
+text = "an emergency entry requires a completed current frame; enter NEXT"
+condition = "an emergency entry before the first frame"
+next_action = "the text says to enter NEXT"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-802"
+text = "an emergency entry requires an ACTOR; enter ACTOR 1 or ACTOR 2"
+condition = "an emergency entry with no position named"
+next_action = "the text says to enter ACTOR"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-803"
+text = "EMERGENCY_CHECKED refused: that emergency has no change of aircraft to check"
+condition = "a label change is acknowledged on an emergency with none"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-804"
+text = "EMERGENCY_END refused: not on the selected aircraft; add its callsign or key after the number"
+condition = "an emergency is ended by number alone while its aircraft is not selected, or the name given is another aircraft's"
+next_action = "the text says to add the callsign or key"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-805"
+text = "EMERGENCY_PASSED refused: only the position that handed the flight off can say it has passed it"
+condition = "a position other than the sender enters that the emergency was passed by voice"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-806"
+text = "EMERGENCY_PASSED refused: that emergency is not waiting to be passed by voice"
+condition = "an emergency that is not waiting is entered as passed"
+next_action = "none: the refusal is the answer"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-807"
+text = "EMERGENCY_TYPE takes a type designator of 2 to 4 capital letters and digits; enter it again"
+condition = "an aircraft type is not a designator"
+next_action = "the text says to enter it again"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-808"
+text = "EMERGENCY refused: the selection was made by another position; SELECT the aircraft again"
+condition = "an emergency entry with no key while another position made the selection"
+next_action = "the text says to select again"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-809"
+text = "EM RF"
+condition = "an aircraft marked for an emergency also has a radio failure (7600)"
+next_action = "none: a facility procedure applies, not a product failure"
+source = "crates/oa-display/src/core/traffic.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-810"
+text = "EM LL"
+condition = "an aircraft marked for an emergency also has a lost link (7400)"
+next_action = "none: a facility procedure applies, not a product failure"
+source = "crates/oa-display/src/core/traffic.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-811"
+text = "EMERGENCY_FLIGHT takes the callsign of one flight, and its plan number where two have it"
+condition = "the entry has no callsign, more than two words or a first word that is not a callsign"
+next_action = "the text says what to give"
+source = "tools/oa-regional-session/src/emergency_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-812"
+text = "EMERGENCY refused: {word} is also a callsign; SELECT the aircraft, or EMERGENCY_FLIGHT {word}"
+condition = "a mark is entered with a word that is the key of one aircraft and the callsign of another"
+next_action = "the text says to select the aircraft or to use EMERGENCY_FLIGHT"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "create"
+why = "the operation of an audit record, never drawn on the scope or the console"
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "remove"
+why = "the operation of an audit record, never drawn on the scope or the console"
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "state"
+why = "the operation of an audit record, never drawn on the scope or the console"
+
 [[label]]
 source = "tools/oa-regional-session/src/host_faults.rs"
 text = "panic"
@@ -8324,6 +8680,11 @@ why = "the name of a control kind"
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "emergency"
+why = "the name of a control kind"
+
+[[label]]
+source = "tools/oa-regional-session/src/alert_control.rs"
+text = "emergency-mark"
 why = "the name of a control kind"
 
 [[label]]
@@ -8685,6 +9046,7 @@ why = "the name of a control kind"
 source = "crates/oa-display/src/core/safety.rs"
 text = " NO END BY "
 why = "the scope's label for an inhibition with no end time, then the principal"
+
 [[message]]
 id = "MSG-607"
 text = "ACQ refused: the last area on cannot be turned off; every aircraft outside one would show no flight"
@@ -9883,20 +10245,6 @@ held = false
 technician = false
 
 [[message]]
-id = "MSG-759"
-text = "TRAINING REFUSES LIVE INPUT: "
-template = "TRAINING REFUSES LIVE INPUT: {name}"
-condition = "a training session was started with a live input source (an --input recording, or a --weather directory, whose real weather over simulated traffic would be read as real); the start is refused, the refusal is counted and nothing starts"
-next_action = "correct the options and start again: a training session takes its scenario only"
-source = "tools/oa-regional-session/src/training.rs"
-failure = true
-in_text = true
-changed = false
-no_action = false
-held = false
-technician = false
-
-[[message]]
 id = "MSG-760"
 text = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: "
 template = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: {name}"
@@ -9984,6 +10332,98 @@ why = "the name of the entry chain file in the close's list of steps, said when 
 source = "tools/oa-regional-session/src/operator.rs"
 text = "refusal record"
 why = "the name of the refusal record in the close's list of steps, said when it did not answer"
+
+[[message]]
+id = "MSG-813"
+text = "EMERGENCY refused: the tracker has failed: use EMERGENCY_FLIGHT <callsign>"
+condition = "a mark or a move names a key the tracker holds no track of while the tracker is failing"
+next_action = "the text says to mark the aircraft by its callsign"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-814"
+text = "EMERGENCY_CHECKED takes the numbers of the emergencies read"
+condition = "the entry names no emergency number, or something that is not one"
+next_action = "the text says what to give"
+source = "tools/oa-regional-session/src/emergency_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-815"
+text = "EMERGENCY_PASSED takes the number of the emergency, and the callsign where two flights of it are due"
+condition = "the entry has more than a number and a callsign"
+next_action = "the text says what to give"
+source = "tools/oa-regional-session/src/emergency_console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-816"
+text = "EMERGENCY refused: E{id} has that name; SELECT the other and enter EMERGENCY, or add E{id}'s plan number first"
+condition = "a name that several flights have is marked again without the plan number that says which"
+next_action = "the text says how to mark another aircraft of the name"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-817"
+text = "EMERGENCY refused: E{id} has that name and no flight plan; for another aircraft SELECT it and enter EMERGENCY"
+condition = "a name that no flight has is marked again"
+next_action = "the text says how to mark another aircraft of the name"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-818"
+text = "the callsign of E{id} changed from {was} to {now} while the command was recording; enter it again"
+condition = "the label of a marked aircraft, or the flight said to be passed, changed while an entry on it waited for its record; the entry is refused and changes nothing"
+next_action = "the text says to enter it again"
+source = "tools/oa-regional-session/src/emergency_marks.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-759"
+text = "TRAINING REFUSES LIVE INPUT: "
+template = "TRAINING REFUSES LIVE INPUT: {name}"
+condition = "a training session was started with a live input source (an --input recording, or a --weather directory, whose real weather over simulated traffic would be read as real); the start is refused, the refusal is counted and nothing starts"
+next_action = "correct the options and start again: a training session takes its scenario only"
+source = "tools/oa-regional-session/src/training.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
 
 [[label]]
 source = "tools/oa-regional-session/src/operator.rs"

@@ -33,6 +33,13 @@ pub const SECTION_OVERLAYS: u16 = 10;
 /// Minor 2: the aural alert events. The section is written only while it has a record.
 pub const SECTION_AURAL: u16 = 11;
 
+/// Minor 3: the emergencies a controller has marked, with their details (OA-CA-094 to 100). The
+/// section is written only while it has a record.
+pub const SECTION_EMERGENCIES: u16 = 13;
+/// The minor version of a frame that carries section 13, stated as
+/// [`INTERFACE_MINOR_AURAL`] is for section 11.
+pub const INTERFACE_MINOR_EMERGENCIES: u16 = 3;
+
 /// Whether this version marks the section `tag` required: a display that does not know a required
 /// section refuses the frame. Tracks, alerts, status and entry results are required; flight data,
 /// the lists, the routes, the inhibit areas, the facts, the overlays and the aural events are not.
@@ -324,6 +331,44 @@ pub const EMERGENCY_SOURCE_CODE: u8 = 1;
 /// The ADS-B emergency status states it (bits are or-ed when both do).
 pub const EMERGENCY_SOURCE_ADSB: u8 = 2;
 
+/// A controller's mark states it (OA-CA-094).
+pub const EMERGENCY_SOURCE_CONTROLLER: u8 = 4;
+
+/// `EmergencyRecord::flags`: the emergency belongs to a flight (`gufi`), not to a track alone.
+pub const EMERGENCY_OF_FLIGHT: u8 = 1;
+/// The aircraft is the track `key`, which the tracker holds; the frame may withhold it.
+pub const EMERGENCY_ON_TRACK: u8 = 2;
+/// The position and its time are stated.
+pub const EMERGENCY_HAS_POSITION: u8 = 4;
+/// The aircraft is the one selected on this scope.
+pub const EMERGENCY_SELECTED: u8 = 8;
+/// The label of the aircraft changed or was dropped and no controller has checked it: `was` is
+/// the callsign it had.
+pub const EMERGENCY_LABEL_CHANGED: u8 = 16;
+/// The flight is handed to the facility `to` and the sender has not said it has passed the
+/// emergency to it by voice.
+pub const EMERGENCY_VOICE_DUE: u8 = 32;
+/// The frame shows no surveillance, withheld or drawn raw: a track the record names is not shown.
+pub const EMERGENCY_WITHHELD: u8 = 64;
+/// With `found_ns`: that is when the aircraft went on the first track its mark has had, not when
+/// it was found again.
+pub const EMERGENCY_FIRST_TRACK: u8 = 128;
+/// The same bit without `found_ns`: with no track, the mark waits, for five minutes at the most,
+/// for a report of the track `key` that says what the aircraft is called: it has said nothing yet,
+/// or what its newest says is not read. It goes on that track when it says the callsign the mark's
+/// own aircraft had said, or that of its flight where it had said none.
+pub const EMERGENCY_WAITS: u8 = 128;
+/// The most records of section 13, and the most minutes of fuel and persons one states.
+pub const EMERGENCIES_MAX: usize = 32;
+pub const EMERGENCY_FUEL_MAX: u32 = 1_440;
+pub const EMERGENCY_PERSONS_MAX: u32 = 999;
+/// `AlertRecord::key_a` of an emergency alert that is on no track of the frame: this value with
+/// the emergency's number. It is above every address and every radar handle in use, and such an
+/// alert marks no aircraft (`mark_a` 0).
+pub const EMERGENCY_UNATTACHED_KEY: u32 = 0x8000_0000;
+/// The fuel minutes or persons of an [`EmergencyRecord`] that have not been stated.
+pub const NOT_OBTAINED: u32 = u32::MAX;
+
 /// `AlertRecord::grade` of a warning, the highest grade of the nets that grade.
 pub const GRADE_WARNING: u8 = 3;
 
@@ -437,6 +482,15 @@ pub const STATUS_SHED: u8 = 25;
 /// in every frame of a training session and in no other, so a frame from a live session is the
 /// bytes it always was.
 pub const STATUS_TRAINING: u8 = 26;
+/// A flight with a marked emergency is handed to another facility, which the link does not give the
+/// mark or the details (OA-CA-099): the text names the sending position and controller, who pass
+/// them by voice. `subject` is the emergency's number (at most 255).
+pub const STATUS_EMERGENCY_NOT_PASSED: u8 = 27;
+/// Something of a marked emergency is to be checked (OA-CA-097): it came off its track (and waits
+/// for a report of one it may be, where it does), its label changed or was dropped, it went on a
+/// track by itself, or it points to the same aircraft as another. The text says which. `subject`
+/// is the emergency's number (at most 255), the first of several that came off.
+pub const STATUS_EMERGENCY_CHECK: u8 = 28;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;
@@ -772,6 +826,74 @@ pub struct AuralEvent {
     pub start_ns: i64,
 }
 
+/// One text detail of an emergency: empty with `at_ns` `i64::MIN` while not obtained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencyText {
+    pub at_ns: i64,
+    /// The position that stated it.
+    pub by: [u8; 8],
+    pub text: Text,
+}
+
+/// One number detail of an emergency: [`NOT_OBTAINED`] with `at_ns` `i64::MIN` while not obtained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencyNumber {
+    pub value: u32,
+    pub at_ns: i64,
+    pub by: [u8; 8],
+}
+
+/// One emergency a controller has marked and not ended. Section 13 (minor 3), in the order of the
+/// marks' numbers.
+// A7.2: cold struct, size guard waived; at most 32 in a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmergencyRecord {
+    pub id: u32,
+    /// `EMERGENCY_*` bits.
+    pub flags: u8,
+    /// The track the aircraft is, with [`EMERGENCY_ON_TRACK`]; without it the one track it may
+    /// be, for a controller to move the mark to, else 0.
+    pub key: u32,
+    /// The `key_a` of the net 10 alert that stands for this emergency.
+    pub alert_key: u32,
+    /// The flight, all zero without [`EMERGENCY_OF_FLIGHT`].
+    pub gufi: [u8; 16],
+    pub callsign: [u8; 8],
+    /// The position that marked it, and when.
+    pub marked_by: [u8; 8],
+    pub marked_ns: i64,
+    /// The last position of the aircraft and its time, with [`EMERGENCY_HAS_POSITION`].
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub position_ns: i64,
+    /// The altitude there, feet.
+    pub alt_ft: i32,
+    /// With [`EMERGENCY_LABEL_CHANGED`], the callsign before the change; else zero.
+    pub was: [u8; 8],
+    /// When the aircraft was found on a track again, until checked; else `i64::MIN`.
+    pub found_ns: i64,
+    /// With no track, the live tracks that have the aircraft's address or flight, none of which
+    /// could be taken for it.
+    pub possible: u8,
+    /// With [`EMERGENCY_VOICE_DUE`], the facility a flight of the mark is handed to; else zero.
+    pub to: [u8; 8],
+    /// With [`EMERGENCY_VOICE_DUE`], the callsign of that flight, which is the one to pass,
+    /// whatever `callsign` now says; else zero.
+    pub pass: [u8; 8],
+    /// How many more flights of the mark are still to be passed.
+    pub more_passes: u8,
+    /// With no flight, how many flight plans have the name entered, none said to be it; else 0.
+    pub plans: u8,
+    /// The aircraft type, as a controller stated it, else as the flight has it (`by` zero and
+    /// `at_ns` `i64::MIN`).
+    pub aircraft_type: EmergencyText,
+    pub nature: EmergencyText,
+    pub wishes: EmergencyText,
+    /// Fuel remaining as stated, minutes; not counted down.
+    pub fuel_minutes: EmergencyNumber,
+    pub persons: EmergencyNumber,
+}
+
 /// One presentation frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresentationFrame {
@@ -793,6 +915,8 @@ pub struct PresentationFrame {
     pub overlay_points: Vec<TrailPoint>,
     /// The aural alert events (minor 2): the sounds due in this frame and those that stop in it.
     pub aural: Vec<AuralEvent>,
+    /// The marked emergencies (minor 3).
+    pub emergencies: Vec<EmergencyRecord>,
 }
 
 impl PresentationFrame {
@@ -816,6 +940,8 @@ impl PresentationFrame {
             overlays: Vec::with_capacity(c.overlays),
             overlay_points: Vec::with_capacity(c.overlay_points),
             aural: Vec::with_capacity(c.aural),
+            // Reserved by the first mark: a session with none reserves nothing.
+            emergencies: Vec::new(),
         }
     }
 
@@ -836,6 +962,7 @@ impl PresentationFrame {
         self.overlays.clear();
         self.overlay_points.clear();
         self.aural.clear();
+        self.emergencies.clear();
     }
 }
 

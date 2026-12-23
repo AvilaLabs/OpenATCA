@@ -8,6 +8,7 @@ use crate::declutter::{
     alert_list_pitch, err, furniture_fits, regional_status_plan_for, FurnitureLayout,
     CA_DASHED_CONNECTORS, CA_DASHES_PER_CONNECTOR, CA_LIST_MARGIN_PX, CA_LIST_ROWS, MSAW_LIST_ROWS,
 };
+use crate::emergency_list::{EMERGENCY_ROW_BYTES, EMERGENCY_TEXT_ROWS};
 use crate::scope::DisplayScratch;
 use oa_airspace::core::model::Model;
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
@@ -85,7 +86,8 @@ pub const SURVEILLANCE_LOST_BYTES: usize = 24;
 
 /// Text rows the data-age line, the lost-surveillance notice and the CA list add to the status
 /// reservation, and their bytes.
-pub const NOTE_TEXT_ROWS: usize = 1 + 1 + 1 + 1 + CA_LIST_ROWS + 1 + MSAW_LIST_ROWS + 1;
+pub const NOTE_TEXT_ROWS: usize =
+    1 + 1 + 1 + 1 + CA_LIST_ROWS + 1 + MSAW_LIST_ROWS + 1 + EMERGENCY_TEXT_ROWS;
 
 pub const NOTE_TEXT_BYTES: usize = oa_display::core::safety::DATA_AGE_TEXT_BYTES
     + SURVEILLANCE_LOST_BYTES
@@ -94,7 +96,8 @@ pub const NOTE_TEXT_BYTES: usize = oa_display::core::safety::DATA_AGE_TEXT_BYTES
     + CA_LIST_ROWS * CA_LIST_ROW_BYTES
     + MSAW_LIST_HEADING_BYTES
     + MSAW_LIST_ROWS * MSAW_LIST_ROW_BYTES
-    + AURAL_NOTICE_BYTES;
+    + AURAL_NOTICE_BYTES
+    + EMERGENCY_TEXT_ROWS * EMERGENCY_ROW_BYTES;
 
 /// Lines of one first-report symbol: the two strokes of the plus.
 pub const FIRST_REPORT_LINES: usize = 2;

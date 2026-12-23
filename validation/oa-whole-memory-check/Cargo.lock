@@ -398,6 +398,7 @@ dependencies = [
  "oa-tiff",
  "oa-track",
  "oa-track-core",
+ "oa-wx",
  "oa-xml",
  "oa-zip",
 ]
@@ -605,6 +606,15 @@ name = "oa-workstation"
 version = "0.0.1"
 dependencies = [
  "oa-flight",
+]
+
+[[package]]
+name = "oa-wx"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-math",
+ "oa-zip",
 ]
 
 [[package]]

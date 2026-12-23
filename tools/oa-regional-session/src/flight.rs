@@ -1840,6 +1840,116 @@ pub(crate) fn flight_view_for_gufi_quiet(
     view_for_flight(&flight, centre)
 }
 
+/// The flights of `centre` not yet over called `callsign`, each with its plan number.
+pub(crate) fn flights_called(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    callsign: &str,
+) -> Vec<(u128, [u8; 12])> {
+    let mut found = Vec::new();
+    for flight in &driver.table.flights {
+        if flight.key.kind != oa_flight::KEY_GUFI {
+            continue;
+        }
+        let Some(view) = view_for_flight(flight, centre) else {
+            continue;
+        };
+        let over = matches!(
+            view.plan_state,
+            oa_flight::ST_COMPLETED | oa_flight::ST_CANCELLED | oa_flight::ST_DROPPED
+        );
+        if !over && crate::emergency_marks::name_text(&view.callsign) == callsign {
+            found.push((flight.key.gufi, view.plan_id));
+        }
+    }
+    found
+}
+
+/// The tie of each live flight of `centre` to a held track, onto `links`, where the frame shows
+/// no surveillance to tie them by: the track a controller tagged the flight to (`tags`), else the
+/// track of its address where it is the only live flight claiming it. `held` gives the callsign
+/// of a track that is held, wanted and not dropped from its flight; one that says another
+/// callsign is not tied by address (OA-CA-097).
+pub(crate) fn flight_mark_links(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    tags: &[(u32, u128)],
+    held: &dyn Fn(u32, u128) -> Option<[u8; 8]>,
+    links: &mut Vec<crate::emergency_marks::Link>,
+) {
+    let live = |view: &SharedFlightView| {
+        matches!(
+            view.plan_state,
+            oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+        )
+    };
+    for &(key, gufi) in tags {
+        let view = flight_view_for_gufi_quiet(driver, gufi, centre).filter(live);
+        if let Some(view) = view.filter(|_| held(key, gufi).is_some()) {
+            links.push(crate::emergency_marks::Link {
+                key,
+                gufi,
+                callsign: view.callsign,
+            });
+        }
+    }
+    let by_tag = links.len();
+    for flight in &driver.table.flights {
+        let key = flight.address;
+        if flight.key.kind != oa_flight::KEY_GUFI || key == 0 || key > ICAO_ADDRESS_MAX {
+            continue;
+        }
+        let Some(view) = view_for_flight(flight, centre).filter(live) else {
+            continue;
+        };
+        if tags.iter().any(|&(k, g)| k == key || g == view.gufi) {
+            continue;
+        }
+        let Some(said) = held(key, view.gufi) else {
+            continue;
+        };
+        let said = crate::emergency_marks::name_text(&said);
+        if !said.is_empty() && said != crate::emergency_marks::name_text(&view.callsign) {
+            continue;
+        }
+        links.push(crate::emergency_marks::Link {
+            key,
+            gufi: view.gufi,
+            callsign: view.callsign,
+        });
+    }
+    // Two flights that claim one address leave open which the aircraft flies.
+    let mut claimed: Vec<u32> = links.iter().skip(by_tag).map(|l| l.key).collect();
+    claimed.sort_unstable();
+    let twice = |key: u32| {
+        let from = claimed.partition_point(|&k| k < key);
+        claimed.get(from + 1) == Some(&key)
+    };
+    links.retain(|l| !twice(l.key));
+}
+
+/// Whether a flight of `centre` called `callsign` is on another aircraft than `address`.
+pub(crate) fn flight_called_elsewhere(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    callsign: &str,
+    address: u32,
+) -> bool {
+    driver.table.flights.iter().any(|flight| {
+        flight.key.kind == oa_flight::KEY_GUFI
+            && flight.address != address
+            && view_for_flight(flight, centre)
+                .is_some_and(|view| crate::emergency_marks::name_text(&view.callsign) == callsign)
+    })
+}
+
+/// The aircraft type the flight table holds for a flight, `None` for none.
+pub(crate) fn flight_aircraft_type(driver: &FlightDriver, gufi: u128) -> Option<[u8; 4]> {
+    flight_get(&driver.table, &key_gufi(gufi))
+        .map(|flight| flight.aircraft_type)
+        .filter(|code| *code != [0; 4])
+}
+
 /// The ownership line the display draws for one flight, read from the authoritative table record
 /// (never from a transport acknowledgment) without touching any query counter. `None` only when
 /// the flight is not held. The owner shown is always the record's; a handoff pending in it is

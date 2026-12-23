@@ -75,6 +75,15 @@ fn alert_outcome(
     alert: &dif::AlertRecord,
     ordinal: usize,
 ) -> Outcome {
+    // A marked emergency on no track has no symbol: its row in the emergency list shows it,
+    // whether or not surveillance is drawn.
+    if alert.net == dif::NET_EMERGENCY_CODE && alert.key_a & dif::EMERGENCY_UNATTACHED_KEY != 0 {
+        return if placed.scratch.emergencies_listed.contains(&alert.key_a) {
+            Ok(())
+        } else {
+            Err(dif::REASON_LIST_FULL)
+        };
+    }
     let facts = frame.facts;
     let drawn = facts.is_some_and(|f| f.flags & dif::FACT_SURVEILLANCE != 0);
     if !drawn {
@@ -193,7 +202,7 @@ fn alert_outcome(
             // A status of the ADS-B source is drawn as the word of the code that stands, beside
             // the symbol of a target the display has.
             let stated = scope.is_some()
-                && alert.state & dif::EMERGENCY_SOURCE_ADSB != 0
+                && alert.state & crate::scope::WORD_NOT_SQUAWKED != 0
                 && u16::try_from(alert.key_b).is_ok_and(|code| {
                     oa_display::core::traffic::emergency_word(
                         code,
@@ -215,28 +224,6 @@ fn alert_outcome(
     }
 }
 
-/// True for the kinds the safety banner draws, one line each.
-const fn banner_kind(kind: u8) -> bool {
-    matches!(
-        kind,
-        dif::STATUS_FROZEN
-            | dif::STATUS_TIME_INCONSISTENT
-            | dif::STATUS_RECORD_INCOMPLETE
-            | dif::STATUS_NET
-            | dif::STATUS_NET_ALSO
-            | dif::STATUS_PROBE_DEGRADED
-            | dif::STATUS_PROBE_SUA
-            | dif::STATUS_FEED
-            | dif::STATUS_FLIGHT_DATA_LOST
-            | dif::STATUS_BACKUP_TRACKING
-            | dif::STATUS_HOST_FAULT
-            | dif::STATUS_SHED
-            | dif::STATUS_TRAINING
-            | dif::STATUS_DISPLAY_NOT_PRESENTING
-            | dif::STATUS_REQUIRED_NOT_PRESENTED
-    )
-}
-
 /// How a status was shown: a banner kind (the two statuses of a display that does not present
 /// what it was sent among them) by its line, if the banner had room; the mode, the loss of
 /// surveillance and the not-provided notice by their own rows; a raw fallback notice when the raw
@@ -250,7 +237,7 @@ fn status_outcome(
 ) -> Outcome {
     let scratch = placed.scratch;
     match status.kind {
-        k if banner_kind(k) => {
+        k if crate::scope::banner_line(k).is_some() => {
             if banner_slot < MAX_BANNER_LINES {
                 Ok(())
             } else {
@@ -285,7 +272,8 @@ fn status_outcome(
         | dif::STATUS_LOG_BEHIND
         | dif::STATUS_ALERT_END_NOT_AUDITED
         | dif::STATUS_POINTOUT_NOT_RECORDED
-        | dif::STATUS_CAPACITY => {
+        | dif::STATUS_CAPACITY
+        | dif::STATUS_ISR => {
             if scratch.loss_row.contains(status.text.as_str()) {
                 Ok(())
             } else if scratch.loss_row.is_empty() {
@@ -397,7 +385,7 @@ pub fn build_report(
     let mut banner_slot = 0usize;
     for (index, status) in frame.statuses.iter().enumerate() {
         let slot = banner_slot;
-        if banner_kind(status.kind) {
+        if crate::scope::banner_line(status.kind).is_some() {
             banner_slot += 1;
         }
         if status.flags & dif::FLAG_REQUIRED == 0 {

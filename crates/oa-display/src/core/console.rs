@@ -296,7 +296,7 @@ pub const WORD_UNDO: WordDoc = WordDoc {
     word: "UNDO",
     args: "",
     example: "UNDO",
-    does: "Reverse the last accepted entry.",
+    does: "Reverse the last accepted flight entry. A marked emergency is not taken back by it: EMERGENCY_END ends one.",
     taken_by: "console and demo",
     refusals: &["unknown or malformed console action"],
     req: "OA-UI-023",

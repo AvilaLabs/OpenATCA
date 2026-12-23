@@ -3,6 +3,7 @@
 //! [`crate::input_log_codec`]: lossless, bounds-checked, unknown tags refused.
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
+use crate::emergency_marks::{Detail, DetailField, DetailText, TypeName};
 use crate::holds::{HoldCommand, HoldFields, HoldRequest};
 use crate::input::InputError;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
@@ -126,6 +127,7 @@ fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
         AlertControlKind::Emergency => 6,
+        AlertControlKind::EmergencyMark => 7,
     }
 }
 
@@ -138,7 +140,65 @@ fn kind_from(tag: u8) -> Result<AlertControlKind, CodecError> {
         4 => AlertControlKind::TerrainAircraft,
         5 => AlertControlKind::TerrainAll,
         6 => AlertControlKind::Emergency,
+        7 => AlertControlKind::EmergencyMark,
         _ => return Err(CodecError::UnknownTag("control kind", tag)),
+    })
+}
+
+/// One detail of an emergency: its field, then its value.
+fn encode_detail(enc: &mut Enc, detail: &Detail) {
+    let text = |enc: &mut Enc, field: u8, text: &DetailText| {
+        enc.u8(field);
+        // At most `DETAIL_TEXT_MAX`, 32.
+        enc.u8(u8::try_from(text.as_bytes().len()).unwrap_or(0));
+        enc.raw(text.as_bytes());
+    };
+    match detail {
+        Detail::Nature(t) => text(enc, 0, t),
+        Detail::Wishes(t) => text(enc, 1, t),
+        Detail::FuelMinutes(v) => {
+            enc.u8(2);
+            enc.u32(*v);
+        }
+        Detail::Persons(v) => {
+            enc.u8(3);
+            enc.u32(*v);
+        }
+        Detail::Type(name) => {
+            enc.u8(4);
+            // At most 4.
+            enc.u8(u8::try_from(name.as_str().len()).unwrap_or(0));
+            enc.raw(name.as_str().as_bytes());
+        }
+    }
+}
+
+fn decode_detail(dec: &mut Dec<'_>) -> Result<Detail, CodecError> {
+    let text = |dec: &mut Dec<'_>| -> Result<DetailText, CodecError> {
+        let mut bytes = Vec::new();
+        for _ in 0..dec.u8()? {
+            bytes.push(dec.u8()?);
+        }
+        DetailText::new(&bytes).ok_or(CodecError::BadValue("emergency text"))
+    };
+    Ok(match dec.u8()? {
+        0 => Detail::Nature(text(dec)?),
+        1 => Detail::Wishes(text(dec)?),
+        2 => Detail::FuelMinutes(dec.u32()?),
+        3 => Detail::Persons(dec.u32()?),
+        4 => {
+            let len = usize::from(dec.u8()?);
+            let mut bytes = Vec::with_capacity(len.min(4));
+            for _ in 0..len.min(4) {
+                bytes.push(dec.u8()?);
+            }
+            Detail::Type(
+                TypeName::new(&bytes)
+                    .filter(|_| len <= 4)
+                    .ok_or(CodecError::BadValue("emergency aircraft type"))?,
+            )
+        }
+        other => return Err(CodecError::UnknownTag("emergency detail", other)),
     })
 }
 
@@ -199,6 +259,54 @@ fn encode_request(enc: &mut Enc, request: &AlertControlRequest) -> Result<(), Co
             enc.u8(8);
             enc.u32(*addr);
             enc.u16(*code);
+        }
+        AlertControlRequest::EmergencyMark { key } => {
+            enc.u8(9);
+            enc.u32(*key);
+        }
+        AlertControlRequest::EmergencyEnd {
+            id,
+            selected,
+            named,
+        } => {
+            enc.u8(10);
+            enc.u32(*id);
+            enc.u32(selected.unwrap_or(0));
+            enc.raw(&named.unwrap_or([0; 8]));
+        }
+        AlertControlRequest::EmergencyDetail { id, detail } => {
+            enc.u8(11);
+            enc.u32(*id);
+            encode_detail(enc, detail);
+        }
+        AlertControlRequest::EmergencyClear { id, field } => {
+            enc.u8(12);
+            enc.u32(*id);
+            let at = DetailField::ALL.iter().position(|f| f == field);
+            enc.u8(at.and_then(|at| u8::try_from(at).ok()).unwrap_or(0));
+        }
+        AlertControlRequest::EmergencyMove { id, key } => {
+            enc.u8(13);
+            enc.u32(*id);
+            enc.u32(*key);
+        }
+        AlertControlRequest::EmergencyChecked { ids } => {
+            enc.u8(14);
+            enc.u8(u8::try_from(ids.len()).unwrap_or(u8::MAX));
+            for id in ids.iter().take(usize::from(u8::MAX)) {
+                enc.u32(*id);
+            }
+        }
+        AlertControlRequest::EmergencyPassed { id, callsign } => {
+            enc.u8(15);
+            enc.u32(*id);
+            enc.raw(callsign);
+        }
+        AlertControlRequest::EmergencyFlight { callsign, plan } => {
+            enc.u8(16);
+            for byte in callsign.iter().chain(plan) {
+                enc.u8(*byte);
+            }
         }
         AlertControlRequest::Remove { kind, id } => {
             enc.u8(3);
@@ -263,6 +371,57 @@ fn decode_request(dec: &mut Dec<'_>) -> Result<AlertControlRequest, CodecError> 
         8 => AlertControlRequest::EmergencyAcknowledge {
             addr: dec.u32()?,
             code: dec.u16()?,
+        },
+        9 => AlertControlRequest::EmergencyMark { key: dec.u32()? },
+        16 => {
+            let mut callsign = [0; 8];
+            for byte in &mut callsign {
+                *byte = dec.u8()?;
+            }
+            let mut plan = [0; 12];
+            for byte in &mut plan {
+                *byte = dec.u8()?;
+            }
+            AlertControlRequest::EmergencyFlight { callsign, plan }
+        }
+        10 => {
+            let id = dec.u32()?;
+            let selected = Some(dec.u32()?).filter(|key| *key != 0);
+            let mut name = [0; 8];
+            for byte in &mut name {
+                *byte = dec.u8()?;
+            }
+            AlertControlRequest::EmergencyEnd {
+                id,
+                selected,
+                named: (name != [0; 8]).then_some(name),
+            }
+        }
+        11 => AlertControlRequest::EmergencyDetail {
+            id: dec.u32()?,
+            detail: decode_detail(dec)?,
+        },
+        12 => AlertControlRequest::EmergencyClear {
+            id: dec.u32()?,
+            field: DetailField::ALL
+                .get(usize::from(dec.u8()?))
+                .copied()
+                .ok_or(CodecError::BadValue("emergency detail"))?,
+        },
+        13 => AlertControlRequest::EmergencyMove {
+            id: dec.u32()?,
+            key: dec.u32()?,
+        },
+        14 => {
+            let mut ids = Vec::new();
+            for _ in 0..dec.u8()? {
+                ids.push(dec.u32()?);
+            }
+            AlertControlRequest::EmergencyChecked { ids }
+        }
+        15 => AlertControlRequest::EmergencyPassed {
+            id: dec.u32()?,
+            callsign: dec.arr()?,
         },
         _ => return Err(CodecError::UnknownTag("control request", tag)),
     })

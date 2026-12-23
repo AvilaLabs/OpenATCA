@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-096",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a mark hid the sound of a higher emergency that follows it, or left the emergency unmarked after its end while the aircraft still states one, a controller could miss it."
+}

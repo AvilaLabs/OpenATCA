@@ -102,12 +102,14 @@ pub fn append_inline_for_test(
 /// record is `event`: found by its sequence and its place in the hash chain (the walk verifies
 /// that it follows `expected`'s tail), and then by its content, so two equal entries are two
 /// entries. `None` when the chain holds nothing after `expected`, a torn record, another record,
-/// or when the length this session left the chain at is not known.
+/// or when neither the length this session left the chain at nor `reached`, how far a walk before
+/// this one came, says where `expected` ends in the file.
 pub(crate) fn landed_next(
     path: &std::path::Path,
     expected: oa_audit_core::Checkpoint,
+    reached: Option<oa_audit_log::shell::Verified>,
     event: &Event,
-) -> Option<oa_audit_core::Checkpoint> {
+) -> Option<oa_audit_log::shell::Verified> {
     let key = cached_key(path)?;
     let length = GAPS
         .lock()
@@ -117,6 +119,8 @@ pub(crate) fn landed_next(
     let (mut file, _) = oa_sealed::open_regular(path).ok()?;
     let start = if expected.count == 0 {
         oa_audit_log::shell::Verified::genesis()
+    } else if let Some(reached) = reached.filter(|r| r.checkpoint == expected) {
+        reached
     } else {
         oa_audit_log::shell::Verified {
             checkpoint: expected,
@@ -139,7 +143,7 @@ pub(crate) fn landed_next(
     (record.sequence == expected.count.saturating_add(1)
         && record.previous == expected.tail
         && record.event == *event)
-        .then_some(reached.checkpoint)
+        .then_some(reached)
 }
 
 /// Counts `count` entries, from `first_ns` to `last_ns`, that the outbox had no room for, in the

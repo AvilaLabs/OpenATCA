@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRequest};
+use crate::emergency_marks::{Detail, DetailField, TypeName};
 use crate::input::InputError;
 use crate::input_log_codec::{CodecError, Dec, Enc};
 use crate::input_log_codec_ext::{
@@ -152,6 +153,14 @@ fn request_slot(request: &AlertControlRequest) -> usize {
         AlertControlRequest::TerrainAircraft { .. } => 5,
         AlertControlRequest::TerrainAll => 6,
         AlertControlRequest::EmergencyAcknowledge { .. } => 7,
+        AlertControlRequest::EmergencyMark { .. } => 8,
+        AlertControlRequest::EmergencyEnd { .. } => 9,
+        AlertControlRequest::EmergencyDetail { .. } => 10,
+        AlertControlRequest::EmergencyClear { .. } => 11,
+        AlertControlRequest::EmergencyMove { .. } => 12,
+        AlertControlRequest::EmergencyChecked { .. } => 13,
+        AlertControlRequest::EmergencyPassed { .. } => 14,
+        AlertControlRequest::EmergencyFlight { .. } => 15,
     }
 }
 
@@ -165,6 +174,7 @@ fn control_kind_slot(kind: AlertControlKind) -> usize {
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
         AlertControlKind::Emergency => 6,
+        AlertControlKind::EmergencyMark => 7,
     }
 }
 
@@ -200,6 +210,79 @@ fn enc_command(e: &mut Enc, c: &AlertControlCommand) {
     encode_alert_command(e, c).unwrap();
 }
 
+/// The requests on the marked emergencies and their bytes.
+fn emergency_mark_rows() -> Vec<(AlertControlRequest, Vec<u8>)> {
+    vec![
+        (
+            AlertControlRequest::EmergencyMark { key: 0xABC101 },
+            B::default().u8(9).u32(0xABC101).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyEnd {
+                id: 7,
+                selected: Some(0xABC101),
+                named: None,
+            },
+            B::default().u8(10).u32(7).u32(0xABC101).raw(&[0; 8]).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyEnd {
+                id: 7,
+                selected: None,
+                named: Some(*b"UAL101\0\0"),
+            },
+            B::default().u8(10).u32(7).u32(0).raw(b"UAL101\0\0").done(),
+        ),
+        (
+            AlertControlRequest::EmergencyDetail {
+                id: 7,
+                detail: Detail::Persons(3),
+            },
+            B::default().u8(11).u32(7).u8(3).u32(3).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyDetail {
+                id: 7,
+                detail: Detail::Type(TypeName::new(b"B738").unwrap()),
+            },
+            B::default().u8(11).u32(7).u8(4).u8(4).raw(b"B738").done(),
+        ),
+        (
+            AlertControlRequest::EmergencyClear {
+                id: 7,
+                field: DetailField::Persons,
+            },
+            B::default().u8(12).u32(7).u8(3).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyMove { id: 7, key: 9 },
+            B::default().u8(13).u32(7).u32(9).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyChecked { ids: vec![7, 9] },
+            B::default().u8(14).u8(2).u32(7).u32(9).done(),
+        ),
+        (
+            AlertControlRequest::EmergencyPassed {
+                id: 7,
+                callsign: *b"UAL101\0\0",
+            },
+            B::default().u8(15).u32(7).raw(b"UAL101\0\0").done(),
+        ),
+        (
+            AlertControlRequest::EmergencyFlight {
+                callsign: *b"UAL101\0\0",
+                plan: *b"PLAN00000001",
+            },
+            B::default()
+                .u8(16)
+                .raw(b"UAL101\0\0")
+                .raw(b"PLAN00000001")
+                .done(),
+        ),
+    ]
+}
+
 // REQ: OA-REG-078
 #[test]
 fn every_alert_control_request_has_its_exact_bytes() {
@@ -211,12 +294,13 @@ fn every_alert_control_request_has_its_exact_bytes() {
             (AlertControlKind::Terrain, 3),
             (AlertControlKind::TerrainAircraft, 4),
             (AlertControlKind::TerrainAll, 5),
-            (AlertControlKind::Emergency, 6)
+            (AlertControlKind::Emergency, 6),
+            (AlertControlKind::EmergencyMark, 7)
         ]
         .iter()
         .map(|(k, _)| control_kind_slot(*k))
         .collect::<BTreeSet<_>>(),
-        (0..7).collect()
+        (0..8).collect()
     );
     assert_eq!(
         [
@@ -298,6 +382,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
             B::default().u8(8).u32(0xABCDEF).u16(0o7700).done(),
         ),
     ];
+    rows.extend(emergency_mark_rows());
     for (kind, tag) in [
         (AlertControlKind::Pair, 0),
         (AlertControlKind::Group, 1),
@@ -306,6 +391,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         (AlertControlKind::TerrainAircraft, 4),
         (AlertControlKind::TerrainAll, 5),
         (AlertControlKind::Emergency, 6),
+        (AlertControlKind::EmergencyMark, 7),
     ] {
         rows.push((
             AlertControlRequest::Remove { kind, id: 42 },
@@ -316,7 +402,7 @@ fn every_alert_control_request_has_its_exact_bytes() {
         rows.iter()
             .map(|(r, _)| request_slot(r))
             .collect::<BTreeSet<_>>(),
-        (0..8).collect()
+        (0..16).collect()
     );
     for (request, bytes) in rows {
         let expect = command_head(b"ok").raw(&bytes).done();
@@ -377,9 +463,9 @@ fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
     let head = command_head(b"");
     let tail = |bytes: &[u8]| B::default().raw(&head.0).raw(bytes).done();
     refuses(
-        &tail(&[9]),
+        &tail(&[17]),
         decode_alert_command,
-        CodecError::UnknownTag("control request", 9),
+        CodecError::UnknownTag("control request", 17),
     );
     // Tag 4 was the terrain inhibit of a free-form area, which no console takes now.
     refuses(
@@ -396,9 +482,9 @@ fn alert_control_unknown_tags_and_bad_reasons_are_refused() {
         );
     }
     refuses(
-        &tail(&[3, 7, 0, 0, 0, 0]),
+        &tail(&[3, 8, 0, 0, 0, 0]),
         decode_alert_command,
-        CodecError::UnknownTag("control kind", 7),
+        CodecError::UnknownTag("control kind", 8),
     );
     for bad in [0, 2, 254] {
         let bytes = tail(&[1, 0, 0, 0, 0, bad]);

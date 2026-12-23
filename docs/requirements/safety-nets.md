@@ -961,6 +961,241 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `crates/oa-safety/tests/emergency_ack.rs`; `the_alert_of_a_code_and_a_status_names_what_stands_and_who_states_it`
     (`emergency_alerts.rs`).
 
+- **OA-CA-094** A controller's mark is a third source of the emergency (row w4-02). A pilot may declare an emergency
+  by voice and squawk nothing (JO 7110.65BB 10-1-1 c; 10-2-5 a: the pilot, facility personnel or the operator declare
+  it). A marked aircraft has one alert on net 10 with bit 2 of `state`, whose words are `<aircraft> EMERGENCY STATED
+  <position>` when neither the code nor the ADS-B status states what stands. The mark ranks as a general emergency
+  (7700); the highest of the three stands and no source lowers another (`oa_track_core::emergency::with_stated`).
+  There is no hijack mark. A controller told of a hijack by voice has the pilot set code 7500 (10-2-6 a, which is
+  about assigning that code after a spoken report): the alert and its sound then come from the code, and until it is
+  squawked nothing here states a hijack; a mark made then states a general emergency only. A session in which
+  nothing is marked writes the alert and log bytes it did before.
+  - **Tests.** `a_stated_emergency_ranks_as_general_and_lowers_nothing` (`oa-track-core`);
+    `every_order_of_events_up_to_five_agrees_with_the_model` (`emergency_marks_tests.rs`);
+    `a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds` (`alert_control_tests.rs`);
+    `the_emergency_section_is_there_only_with_an_emergency_and_round_trips` (`crates/oa-display-interface/tests/codec.rs`).
+- **OA-CA-095** A mark is entered in one action on the selected aircraft or on a track's key, with no detail and no
+  flight plan needed: every aircraft the scope shows can be selected, with a flight or none. A selection made by
+  another position is not marked without its key and is refused by name. A flight that is on no track, or cannot be
+  seen at all, is marked by its callsign (`EMERGENCY_FLIGHT <callsign>`, its own word, never the key's). With no flight
+  of that name the pilot is marked all the same, under the name typed, listed NO FLIGHT PLAN, NO TRACK, and only a
+  controller puts it on a track. No emergency is refused for its name: with two flights of it and no plan number, or a
+  number that fits none, the mark is tied to neither and says `<n> FLIGHT PLANS: WHICH?`, and
+  `EMERGENCY_FLIGHT <callsign> <plan number>` then ties that mark without making a second. The name again, with
+  nothing that says which flight it is, may be another pilot's: the answer gives the mark that has the name and how
+  to mark the other, by selecting it, or by giving the first its plan number and entering the name again. While the picture is withheld, a track the tracker holds is
+  marked by its key or by selecting it; a key it holds no track of is refused as that, or, with the tracker failed,
+  with `use EMERGENCY_FLIGHT <callsign>`. A
+  key that also reads as the callsign of another aircraft (`EMERGENCY ACA123`) says neither and is refused. A mark is
+  entered by any position the alert-control path lets acknowledge: the principal is checked, the entry and its refusal
+  are audited, and the command is logged and replayed. Where the entry records are deferred (OA-REG-116) an entry that
+  adds a warning or keeps one takes effect at once and never waits for the disk: a mark, a plan given to one, a detail,
+  `EMERGENCY_CHECKED`, and a move of a mark that is on no track. One that takes something away waits for its record: the
+  end, a detail set back, a move off the aircraft the mark is on, and a pass said to be made. A record lost of one that
+  took effect is counted and told as OA-REG-116 says. An end or a move that waits is refused when any position then
+  marks that aircraft or states a detail of it (a detail refuses the end, and the same detail's setting back), and no
+  other control's entry touches it. Each reply names the aircraft, accepted or refused, at once or after the wait
+  (`EMERGENCY E3 UAL101`, or its key), and a plan given to a mark says `PLAN ADDED, NO NEW MARK`. The record says the
+  aircraft whose mark ended, the flight passed and to whom, the plan entered and the flight it tied, and every number
+  of an `EMERGENCY_CHECKED`, up to 32. `UNDO` takes back no mark. At most 32 are held (our own bound); a mark
+  past it is refused and none is dropped. A controller marks an aircraft or a flight once: a second mark is refused
+  with the number of the first. A mark ends by `EMERGENCY_END` with a reason; one that is not on the selected
+  aircraft also needs the aircraft's callsign or key, and another name is refused.
+  - **Tests.** `a_mark_needs_nothing_but_the_aircraft_and_one_aircraft_has_one`,
+    `a_full_table_refuses_the_next_mark_and_drops_none`, `an_end_names_the_aircraft_unless_it_is_selected`,
+    `a_pilot_on_no_track_is_marked_by_his_name_with_a_flight_plan_or_none`,
+    `two_flights_of_one_name_are_told_apart_by_their_plan_numbers`,
+    `a_second_pilot_of_one_name_is_told_how_he_is_marked`,
+    `a_key_the_tracker_does_not_hold_is_refused_with_what_is_true` (`emergency_marks_tests.rs`);
+    `a_held_track_is_marked_and_lost_while_the_picture_is_withheld` (`emergency_session_tests.rs`);
+    `any_aircraft_is_selected_and_marked_at_the_console`,
+    `a_mark_by_a_word_that_is_another_aircrafts_callsign_is_refused`,
+    `a_held_track_is_selected_and_marked_while_the_picture_is_withheld` (`operator_entry_tests.rs`);
+    `a_flight_on_no_track_is_marked_while_surveillance_is_withheld` (`emergency_session_tests.rs`);
+    `a_mark_that_is_refused_or_not_audited_does_not_take_effect` (`alert_control_tests.rs`);
+    `the_entries_read_a_mark_with_nothing_else_and_each_detail_with_its_number` (`emergency_console.rs`);
+    `a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly` (`entry_live_tests.rs`);
+    `a_plan_of_a_flight_on_another_track_marks_the_second_pilot` (`emergency_marks_tests.rs`);
+    `an_entry_before_the_first_frame_after_a_restore_is_as_any_other` (`emergency_session_tests.rs`);
+    `what_adds_to_a_mark_takes_effect_at_once_and_what_takes_away_waits`,
+    `no_other_control_throws_out_an_entry_on_a_mark_that_waits`,
+    `a_mark_that_is_refused_since_one_is_held_keeps_that_one_from_ending`,
+    `a_detail_said_again_is_not_cleared_by_an_entry_made_before_it`,
+    `a_mark_whose_record_is_lost_stands_and_is_told_and_counted`,
+    `the_record_says_the_flight_passed_the_plan_tied_and_the_aircraft_ended`,
+    `a_refused_move_cancels_another_positions_end_only_of_the_mark_that_is_held`,
+    `an_entry_that_waits_is_refused_with_the_callsign_its_aircraft_has_now`,
+    `the_refusal_record_of_an_entry_that_waited_names_the_aircraft`,
+    `a_restored_session_keeps_a_mark_whose_record_was_queued_or_lost`,
+    `thirty_two_emergencies_of_three_digits_are_checked_by_one_entry` (`emergency_deferred_tests.rs`);
+    `a_restart_keeps_a_mark_whose_record_was_still_queued_and_says_when_it_is_lost` (`entry_live_tests.rs`);
+    `the_reply_to_an_entry_on_a_mark_names_its_aircraft_with_deferral_on_and_off`,
+    `an_end_refused_while_it_waits_names_the_aircraft` (`operator_loop_tests.rs`).
+- **OA-CA-096** A mark makes no sound: it is listed acknowledged, and an emergency of 7700 already sounding stops,
+  reason acknowledged. A code or status that raises a higher emergency is a new alert, which sounds. A mark quiets a
+  general emergency only: a radio failure (7600) or lost link (7400), from before the mark or after it, keeps its
+  own alert, sound and words beside the mark's, and the word at the symbol says both (`EM RF`, `EM LL`), since the
+  controller has to know that the pilot may not hear. Ending a mark leaves what the code and status state, which
+  sounds unless acknowledged by command.
+  - **Tests.** `a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds` and
+    `a_mark_quiets_the_same_emergency_and_its_end_leaves_the_squawked_one` (`alert_control_tests.rs`);
+    `a_radio_failure_keeps_its_own_alert_and_sound_beside_a_mark` and
+    `a_squawk_acknowledged_by_command_stays_quiet_when_the_mark_ends` (`emergency_session_tests.rs`);
+    `an_emergency_word_is_not_lost_among_sixty_aircraft` (`tools/oa-display-kit-reference/tests/emergency_list.rs`).
+
+- **OA-CA-097** The mark is on the aircraft, and one rule holds in every picture: a mark is on a track only while the
+  tracker holds that track. While it does, nothing moves the mark but a controller's entry
+  (`EMERGENCY_MOVE <number>` to the selected aircraft, audited as the others): not a join, a drop, a tag, a swap, a
+  refiled or closed flight, a stale feed or a key used by radar alone; the fusion's own renaming of a track is the
+  same aircraft. It stays until a controller ends it.
+  - The tracks are the tracker's, not the rows a frame shows, so a track feed that is slow or lost, flight data only,
+    the raw picture and recovery from it are read alike: a held track gives the mark its place, and an entry can name
+    it. A frame that ties no flight to any track changes no label by that, and the list says when the picture is
+    withheld.
+  - When the track dies, for whatever reason, the mark comes off it and every position is told by a required status
+    (kind 28), `E3 OFF TRACK <time>: FIND AIRCRAFT`, until it is acknowledged (`EMERGENCY_CHECKED`) or the mark is on
+    a track again. Several that are off and unacknowledged are told in one line with their count and numbers
+    (`3 OFF TRACK E1 E2 E3: FIND AIRCRAFT`; past what the line holds, the rest are counted `IN LIST`), those that wait
+    for a report last and said to (`3 OFF TRACK E1, WAIT FOR REPORT E2 E3: FIND AIRCRAFT`).
+  - An acknowledgement clears only what could have been read: `EMERGENCY_CHECKED <n> [<n> ...]` clears the marks named
+    and no other, and none where a line of one came up less than 2 s before (our own time),
+    `E3 CHANGED JUST NOW: READ IT AGAIN`. A mark that comes off with a change of label still up says both,
+    `E3 OFF TRACK <time>, NOW X WAS Y`, and one entry clears both.
+  - The last position is the last reported one: the tracker's at the time of the newest report, never carried
+    forward.
+  - While the picture is withheld, the flight of a track is the one the controller tagged it to, else the only live
+    flight of its address whose callsign the track does not contradict.
+  - The flight the session ties to the aircraft gives its label only. When the label of a marked aircraft changes or
+    is dropped, the mark stays and every position is told by the same status until the change is acknowledged:
+    `E3 NOW <new>, WAS <old>: CHECK AIRCRAFT`, or `E3 NOW <name> AGAIN: CHECK AIRCRAFT` where a flight of the same
+    callsign is tied again; the pilot's emergency may belong to either, and the engine does not
+    guess. A late or missing flight message drops no label.
+  - A mark with no track is listed NO TRACK with its last position, altitude, time, label, address and flight. It
+    goes on a track by itself only when all of these hold: it was last seen under 5 minutes ago; exactly one held
+    track has its key, its address or its flight; the match is an ICAO address (not a radar handle, not an anonymous
+    address, the key alone never) or the flight tied to it; the track says who it is, as below, and no flight tied to
+    it has another callsign; it is within reach of the last position (the time since, at the fastest speed the
+    tracker allows, with the errors of both); and no other mark is on it or also fits it. It raises the CHECK status
+    until acknowledged: `E3 <name> FOUND AGAIN: CHECK AIRCRAFT`, or `ON TRACK` for the first track of a mark that
+    never had one, which a flight's mark takes by the same rules without the age and reach tests, since it has no
+    position. Otherwise the list proposes the one track it may be (`MAY BE <track>`), or counts them
+    (`<n> POSSIBLE`), worked out anew at each frame, and only the controller moves it.
+  - Silence is not agreeing. An address or a flight's data can be on another aircraft, so what a track says tells.
+    Where the aircraft of the mark had said a callsign, the mark goes by itself only on a track that says the same
+    one. Where it never said any, the callsign of its flight identifies it, once a track says that. With no flight
+    nothing identifies it: the mark never goes on a track by itself, whatever the track says, and the list proposes the
+    track by its address. A mark of a flight that never had a track is where a controller tags the flight, also when
+    the aircraft there says nothing; a tie the flight data alone makes does not do. A track that has said no callsign
+    yet does not take the mark, which waits for its report; one that says another never takes it. The list says
+    `MAY BE <track>` the while, and a controller moves the mark at once.
+  - While the tracker's clock gate holds a report of that track, or the track's newest report is one the gate held, what the aircraft calls itself is
+    not known: the mark does not go on it by itself, stays as it was and is judged again at each frame, and the list
+    says `WAITS FOR REPORT`, as the OFF TRACK status and the list's short form do. With radar a report the fusion was
+    given and did not take is unread in the same way, and in every session so is one that says another callsign than the
+    report before it, until the next says which it is. The next report that is read ends the wait, and so does the end
+    of the track. The wait, for this or for a track that has said nothing, is said for 5 minutes at the most: after that
+    the list says only which track it may be, the mark still goes on no track that has not said its callsign, and a
+    controller moves it. A controller's entry does not wait.
+    With the radar fusion what an aircraft calls itself is read as without it (OA-REG-098). With no track the mark keeps
+    what is needed when radar contact and radio are both lost (10-2-5 b).
+  - A controller marks one aircraft once. Where two marks come to point to one aircraft, a flight marked first and
+    then its track, or two tracks the fusion's renaming brings together, both stay and each says `SAME AS E<n>` until
+    one is ended or moved; two marks of one name and nothing else in common say `SAME NAME AS E<n>`; the engine merges
+    nothing.
+  - **What the engine cannot see.** Where two aircraft use one address while a track of it lives, the track is one to
+    the engine, and a mark on it can be on the other aircraft with no status. Where another aircraft within reach has
+    the address or the flight of a lost one and says its callsign too, the mark goes on it, and CHECK is up. The
+    adversary counts these two apart; a mark on any other wrong aircraft it counts as a fault, with CHECK or without.
+  - **Tests.** `an_adversary_that_knows_the_aircraft_finds_no_mark_astray` (7,500 seeded sequences through the
+    session with moving aircraft, gaps in the reports and restarts from the log, the truth about each aircraft kept by
+    the test, and 1,000 more, half with radar, where an aircraft that is gone has its address taken by another), `a_pause_of_the_track_feed_takes_no_mark_off_its_aircraft`,
+    `a_mark_is_found_again_only_by_what_identifies_its_aircraft`,
+    `a_mark_waits_while_the_aircraft_on_its_address_says_nothing`,
+    `a_mark_does_not_go_on_a_track_whose_report_the_clock_gate_held`,
+    `the_sequences_the_adversary_once_set_aside_have_no_fault`,
+    `the_last_position_of_a_lost_mark_is_the_one_at_its_time` (`emergency_adversary_tests.rs`);
+    `an_acknowledgement_clears_only_what_could_have_been_read`,
+    `a_changed_or_dropped_label_is_told_and_the_mark_stays_on_the_aircraft`,
+    `a_mark_with_no_track_goes_back_only_to_the_one_track_that_fits`, `one_track_is_found_by_no_two_marks`,
+    `a_silent_track_does_not_take_a_mark_whose_aircraft_had_said_its_callsign`,
+    `an_aircraft_that_never_said_a_callsign_is_found_by_its_flights_or_not_at_all`,
+    `the_line_of_the_marks_off_says_which_of_them_wait`,
+    `a_mark_waits_for_the_next_report_of_a_track_whose_last_was_not_read`,
+    `a_held_track_with_no_flight_gives_the_mark_its_place_and_keeps_its_label`,
+    `a_mark_comes_off_a_track_the_tracker_lets_go_and_that_is_told`,
+    `one_aircraft_marked_as_a_flight_and_as_a_track_says_so_on_both`,
+    `a_mark_goes_back_by_itself_only_in_time_and_by_an_icao_address_or_its_flight`,
+    `two_marks_on_one_track_after_a_rename_both_stay_and_both_are_told`,
+    `a_label_that_changes_back_is_told_against_the_one_in_between`,
+    `a_controllers_move_and_the_fusions_rename_are_all_that_change_a_live_marks_track` (`emergency_marks_tests.rs`);
+    `a_mark_whose_track_is_lost_stays_listed_until_a_controller_ends_it` (`alert_control_tests.rs`);
+    `a_suspended_track_keeps_its_mark`, `a_coasting_track_keeps_its_mark_and_a_dropped_one_leaves_it_listed`,
+    `a_closed_flight_leaves_the_mark_on_its_aircraft_and_is_told`,
+    `a_swap_of_callsigns_leaves_the_mark_on_its_aircraft_and_is_told`,
+    `a_flight_that_moves_to_another_aircraft_leaves_the_mark`,
+    `a_track_taken_by_another_flight_keeps_the_mark_and_is_told`,
+    `an_address_used_again_after_the_track_is_lost_does_not_take_the_mark`,
+    `a_tagged_dropped_and_retagged_track_keeps_its_mark_and_the_frame_says_so` (`emergency_session_tests.rs`);
+    `a_mark_does_not_go_on_a_track_in_the_frame_its_callsign_changes` (`emergency_adversary_tests.rs`);
+    `a_mark_is_said_to_wait_no_longer_than_five_minutes`,
+    `a_mark_moved_to_a_radar_track_stays_there_when_its_address_returns`,
+    `a_mark_last_seen_after_now_is_not_put_on_a_track_by_itself` (`emergency_marks_tests.rs`);
+    `a_change_is_acknowledged_after_the_clock_of_the_reports_steps_back` (`emergency_session_tests.rs`).
+- **OA-CA-098** The details 10-2-1 asks for are stated one at a time in any order: the nature and the pilot's desires
+  (1 to 32 of capital letters, digits, space and `. , - /`, refused by name otherwise), the aircraft type (2 to 4
+  capital letters and digits; without one the flight's type is shown), fuel remaining in minutes (0 to 1440, shown
+  as stated with its time, not counted down) and persons on board (0 to 999). Each holds its value, when and by
+  whom; a new value replaces the old, `EMERGENCY_CLEAR` sets one back to NOT OBTAINED, and the log keeps each entry.
+  `EMERGENCY_LIST` shows every mark held, a page at a time. The reference display lists them in a column of at most
+  ten rows at the right of the status strip, above the radar picture and on no row of text: a mark found on a track
+  again first, then the selected aircraft's with its type and its details, then those that want a controller's eye
+  (no track, a changed label, not yet passed by voice), a line broken only between words, and what has no row counted
+  (`+N MORE`, with the numbers of the selected ones among them). Where several marks are selected, each keeps its
+  short form as far as the rows go. The selected aircraft's mark is never left out: where its row does not fit, its short form of at most
+  two rows (number, callsign or key, fuel, persons, NO TRACK or CHECK) stands for it and what follows is counted.
+  The column keeps at least four rows where the strip leaves them; otherwise the short form stands as one line
+  wherever it fits. A mark is reported presented only when its own number and name are drawn. A radio failure or lost
+  link last heard from a mark that is now on no track stays listed with it.
+  - **Tests.** `details_are_stated_one_at_a_time_replaced_and_set_back`,
+    `the_list_of_every_mark_pages_within_a_console_row`,
+    `the_line_of_the_marks_off_names_every_number_it_holds` (`emergency_marks_tests.rs`);
+    `the_type_is_the_flights_until_a_controller_states_one` (`emergency_session_tests.rs`);
+    `the_entries_read_a_mark_with_nothing_else_and_each_detail_with_its_number` (`emergency_console.rs`);
+    `every_entry_of_the_grammar_reads_into_a_request_and_back_to_the_same_action` (`entry_request_tests.rs`);
+    `every_alert_control_request_has_its_exact_bytes` (`input_log_ext_tests.rs`);
+    `the_list_stays_in_its_rows_with_the_selected_mark_and_counts_the_rest`,
+    `long_details_are_broken_between_words_and_never_cut`, `a_status_row_that_reaches_the_column_is_not_covered`,
+    `the_list_keeps_four_rows_with_every_banner_up`, `the_column_goes_on_below_a_row_that_reaches_into_it`,
+    `with_no_column_the_selected_aircraft_still_has_a_line`,
+    `the_selected_mark_is_never_left_out_and_what_is_listed_is_what_is_drawn`,
+    `the_selected_mark_stands_at_every_text_size`,
+    `every_selected_mark_keeps_its_short_form_as_far_as_the_rows_go`,
+    `a_typed_name_a_first_track_and_one_aircraft_twice_are_said_as_they_are` (`emergency_list.rs` of the reference display);
+    `an_emergency_word_is_not_lost_among_sixty_aircraft`, `the_list_is_clear_of_the_notices_at_any_height_of_the_strip`,
+    `a_status_of_any_kind_is_reported_as_it_is_drawn` (`tools/oa-display-kit-reference/tests/emergency_list.rs`);
+    `a_radio_failure_stays_on_a_mark_with_no_track` (`emergency_session_tests.rs`);
+    `the_emergency_section_is_there_only_with_an_emergency_and_round_trips` (its limits).
+- **OA-CA-099** A marked flight offered to or owned by a unit outside the facility is told to the sender by name in
+  a required status (kind 27), since the link does not carry the mark yet: `NOT SENT TO <unit> ... PASS IT BY VOICE`.
+  It is told however that came to be: an offer, a take, a mark made after it, a move onto such a flight's aircraft or
+  a tie made after. A pass due is a record of its own for the mark and the flight, said by that flight's callsign in the status, the
+  list, the frame and the briefing: a retag, a move or a second flight of the mark leaves it standing, and the second
+  gets its own. At most 32 are held (our own bound); one past them is still told, and says the list is full. It stays
+  until the sending position enters that it has passed it (`EMERGENCY_PASSED <n> [<callsign>]`, recorded with the
+  position's name; the callsign where two flights are due), the flight is with this facility again or the mark ends; a flight untied from the
+  aircraft is still the one to be passed. A sender that no console can act as is spoken for by any position of this
+  facility. Inside the facility the mark is on the aircraft, so the receiving sector has it from the offer.
+  - **Tests.** `a_handoff_out_of_the_facility_is_told_until_the_sender_says_it_is_passed`,
+    `a_mark_made_or_moved_onto_a_flight_already_elsewhere_is_to_be_passed` (`emergency_session_tests.rs`);
+    `a_mark_is_not_passed_until_the_sender_says_so`,
+    `a_flight_another_facility_has_is_to_be_passed_however_it_came_to_be_there`,
+    `a_retag_takes_away_no_pass_that_is_still_due`,
+    `a_pass_the_full_table_cannot_hold_is_still_told` (`emergency_marks_tests.rs`).
+- **OA-CA-100** The relief briefing lists every marked emergency with its details first, under the special problems
+  item, so no cut of its length takes one. A mark off its track names the track it may be, as the list does.
+  - **Tests.** `the_marked_emergencies_lead_the_briefing` (`crates/oa-relief`);
+    `a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly` (`entry_live_tests.rs`).
+
 - **OA-CA-076** A pair has one conflict alert, which is shown only while its pair is in conflict (row w2-72). Two times
   are Avila Labs' own. **Identity, 120 s:** the hysteresis of the session's configuration is `CA_ALERT_HOLD_NS`, equal to
   the look-ahead; a pair that leaves conflict and is in conflict again within it is the same alert, with one start, one

@@ -2,7 +2,7 @@
 # A site's ceiling is its measured calls plus a quarter; a site not listed fails the check.
 # Remove or lower a line when a fix lands; never raise one without a recorded decision.
 (unattributed)	25
-oa_reference_display::controls::append_strip_notices	50
+oa_reference_display::controls::push_notices	50
 oa_reference_display::declutter::collect_priority_text_bounds	125
 oa_reference_display::declutter::yield_map_labels_against_appended_text	50
 oa_regional_session::runtime::execute	25

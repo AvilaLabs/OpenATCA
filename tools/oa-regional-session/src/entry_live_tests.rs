@@ -3277,3 +3277,173 @@ fn a_sign_out_refuses_the_sign_in_held_unchecked_for_its_position() {
     assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
     assert_replays_exactly(live, "signin-stale-again");
 }
+
+// ---- marked emergencies ----
+
+// Derivation: ALPHA is signed in at unit 1. The flight's track is marked by principal 1 and its
+// four details stated one at a time, the fuel twice. The relief briefing offered to BRAVO lists
+// the emergency with what is stated. A handoff offered to a unit that is not of this facility is
+// told to the sender by name, one offered to a sector of the plan is not. The mark is then ended.
+// The log, replayed from the start as a restarted session does, gives the same evidence and chain.
+// REQ: OA-CA-095, OA-CA-098, OA-CA-099, OA-CA-100, OA-REG-116
+#[test]
+fn a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly() {
+    use crate::alert_control::AlertControlRequest as Request;
+    use crate::emergency_marks::{Detail, DetailText};
+    let mut live = Live::start_alerts("emergency-replay", None, None, &[]);
+    live.signin(1, sign_in("ALPHA"));
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    live.alert(Request::EmergencyMark { key: ADDRESS });
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    let text = |t: &str| DetailText::new(t.as_bytes()).unwrap();
+    for detail in [
+        Detail::FuelMinutes(45),
+        Detail::Nature(text("SMOKE IN COCKPIT")),
+        Detail::Persons(3),
+        Detail::Wishes(text("LAND ORD")),
+        Detail::FuelMinutes(30),
+    ] {
+        live.alert(Request::EmergencyDetail { id: 1, detail });
+        live.settle(Duration::from_secs(5));
+        live.step(SECOND, Vec::new());
+    }
+    let record = live.rt.presentation_frame().unwrap().emergencies[0];
+    assert_eq!(
+        (record.id, record.fuel_minutes.value, record.persons.value),
+        (1, 30, 3)
+    );
+    assert_eq!(u128::from_be_bytes(record.gufi), FLIGHT);
+    let texts = live.chain_texts().join("");
+    for value in ["fuel_minutes\t45\n", "fuel_minutes\t30\n"] {
+        assert!(texts.contains(value), "the log keeps both: {texts}");
+    }
+
+    let facts =
+        crate::runtime::regional_relief_facts(&live.rt, 1, name("BRAVO"), &live.frame.surveillance)
+            .expect("relief facts");
+    assert_eq!(facts.emergencies.len(), 1);
+    let line = &facts.emergencies[0];
+    for part in [
+        "EMERGENCY E1 N123AB",
+        "NATURE SMOKE IN COCKPIT",
+        "DESIRES LAND ORD",
+        "FUEL 30 MIN (SECTOR1",
+        "PERSONS 3",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    let brief = crate::relief_brief::build(&facts);
+    assert!(brief.lines.iter().any(|l| l.ends_with(line.as_str())));
+
+    // ALPHA is relieved by BRAVO: the emergency and its details are as they were (OA-CA-097).
+    let before = live.rt.presentation_frame().unwrap().emergencies[0];
+    for request in [
+        crate::signin::SignInRequest::ReliefOffer {
+            incoming: name("BRAVO"),
+            brief_sha256: [7; 32],
+        },
+        crate::signin::SignInRequest::ReliefAccept {
+            incoming: name("BRAVO"),
+            restore: None,
+        },
+    ] {
+        live.signin(1, request);
+        live.settle(Duration::from_secs(5));
+        live.step(SECOND, Vec::new());
+    }
+    assert_eq!(live.holder(1).as_deref(), Some("BRAVO"));
+    let after = live.rt.presentation_frame().unwrap().emergencies[0];
+    assert_eq!(
+        (
+            after.id,
+            after.gufi,
+            after.marked_by,
+            after.fuel_minutes,
+            after.persons
+        ),
+        (
+            before.id,
+            before.gufi,
+            before.marked_by,
+            before.fuel_minutes,
+            before.persons
+        )
+    );
+    assert_eq!((after.nature, after.wishes), (before.nature, before.wishes));
+
+    live.alert(Request::EmergencyEnd {
+        id: 1,
+        selected: Some(ADDRESS),
+        named: None,
+    });
+    live.settle(Duration::from_secs(5));
+    live.step(SECOND, Vec::new());
+    assert!(live.rt.presentation_frame().unwrap().emergencies.is_empty());
+    assert_replays_exactly(live, "emergency-replay-again");
+}
+
+// Derivation: a mark and a detail take effect at once, and the session ends before the flush that
+// takes their records is logged. The restart, which replays the log up to there, holds the mark and
+// what was stated. Where the records are on the chain it finds both, the second behind the first,
+// takes them and says nothing; where they are not it says of each that it was taken and not recorded, by the mark's number and callsign.
+// REQ: OA-REG-116, OA-CA-095
+#[test]
+fn a_restart_keeps_a_mark_whose_record_was_still_queued_and_says_when_it_is_lost() {
+    use crate::alert_control::AlertControlRequest as Request;
+    let mut live = Live::start_alerts("emergency-restart", None, None, &[]);
+    live.alert(Request::EmergencyMark { key: ADDRESS });
+    live.alert(Request::EmergencyDetail {
+        id: 1,
+        detail: crate::emergency_marks::Detail::FuelMinutes(45),
+    });
+    live.settle(Duration::from_secs(5));
+    let landed = bytes_of(&live.dir.join("entry-audit.log"));
+    let log_path = live.dir.join("run.log");
+    let (_, dir) = live.finish();
+    let bytes = bytes_of(&log_path);
+    let kept = prefix(&bytes, records_before_the_flush(&bytes));
+    for (name, on_chain) in [("landed", true), ("not-landed", false)] {
+        let restart_dir = scratch(&format!("emergency-restart-{name}"));
+        let chain = restart_dir.join("entry-audit.log");
+        let mut side = InputSide::in_dir(&restart_dir);
+        side.entry_audit_path = Some(chain.clone());
+        let mut rt = runtime_with(true);
+        replay_log_with(&mut rt, &mut side, &kept).expect("replay of the prefix");
+        let waiting = regional_pending_entries(&rt)
+            .expect("deferred")
+            .outbox_len();
+        assert_eq!(waiting, 2, "{name}");
+        if on_chain {
+            std::fs::write(&chain, &landed).unwrap();
+        }
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let mut restart = FileLog::create(&restart_dir.join("again.log"), adaptation).unwrap();
+        restart.side_mut().entry_audit_path = Some(chain);
+        let next = 4 * SECOND;
+        let applied = restart.apply(&mut rt, &batch(next, vec![position(next, 900)]));
+        assert!(applied.frame.is_some(), "{name}: {:?}", applied.evidence);
+        let told: Vec<String> = restart
+            .take_resolutions()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        let lost =
+            "EMERGENCY E1 N123AB ENTRY TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN".to_owned();
+        let right = if on_chain { vec![] } else { vec![lost; 2] };
+        assert_eq!(told, right, "{name}");
+        let at = crate::runtime::regional_entry_checkpoint(&rt).unwrap();
+        assert_eq!(at.count, if on_chain { 2 } else { 0 }, "{name}");
+        let marks = &rt.presentation_frame().expect("a frame").emergencies;
+        assert_eq!(marks.len(), 1, "{name}");
+        assert_eq!(
+            (marks[0].id, marks[0].fuel_minutes.value),
+            (1, 45),
+            "{name}"
+        );
+        let _ = restart.finish();
+        let _ = std::fs::remove_dir_all(restart_dir);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

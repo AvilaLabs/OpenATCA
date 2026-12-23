@@ -636,3 +636,102 @@ fn an_emergency_code_alert_and_its_sound_are_read_back_as_sent() {
     assert_eq!(back.aural, f.aural);
     assert_eq!((NET_EMERGENCY_CODE, AURAL_EMERGENCY_CODE), (10, 4));
 }
+
+// Derivation: a frame with no marked emergency carries no section of them and is of the minor it
+// was; with two, the minor is 3, both decode as given, and a reader of the frame with them
+// removed gets the same bytes as before.
+// REQ: OA-CA-094, OA-CA-098
+#[test]
+fn the_emergency_section_is_there_only_with_an_emergency_and_round_trips() {
+    let plain = random_frame(4);
+    let before = encoded(&plain);
+    let record = |id: u32| EmergencyRecord {
+        id,
+        flags: EMERGENCY_OF_FLIGHT | EMERGENCY_ON_TRACK,
+        key: 0x00ac_0001,
+        alert_key: 0x00ac_0001,
+        gufi: [7; 16],
+        callsign: *b"ABC101\0\0",
+        marked_by: *b"SECTOR1\0",
+        marked_ns: 5,
+        lat_e7: 410_000_000,
+        lon_e7: -870_000_000,
+        position_ns: 6,
+        alt_ft: 12_000,
+        was: *b"DAL202\0\0",
+        found_ns: 9,
+        possible: 2,
+        to: *b"ZKC\0\0\0\0\0",
+        pass: *b"UAL101\0\0",
+        more_passes: 1,
+        plans: 2,
+        aircraft_type: EmergencyText {
+            at_ns: i64::MIN,
+            by: [0; 8],
+            text: Text::from_str_clipped("B738").0,
+        },
+        nature: EmergencyText {
+            at_ns: 7,
+            by: *b"SECTOR2\0",
+            text: Text::from_str_clipped("SMOKE").0,
+        },
+        wishes: EmergencyText {
+            at_ns: i64::MIN,
+            ..EmergencyText::default()
+        },
+        fuel_minutes: EmergencyNumber {
+            value: 45,
+            at_ns: 8,
+            by: *b"SECTOR1\0",
+        },
+        persons: EmergencyNumber {
+            value: NOT_OBTAINED,
+            at_ns: i64::MIN,
+            by: [0; 8],
+        },
+    };
+    let mut frame = plain.clone();
+    frame.emergencies = vec![record(1), record(2)];
+    let bytes = encoded(&frame);
+    let (mut back, info) = decode(&bytes).unwrap();
+    assert_eq!(back.header.minor, INTERFACE_MINOR_EMERGENCIES);
+    back.header.minor = frame.header.minor;
+    assert_eq!(back, frame);
+    assert_eq!(info.skipped_sections, 0);
+    let mut again = back;
+    again.emergencies.clear();
+    assert_eq!(encoded(&again), before);
+    frame.emergencies = vec![record(0)];
+    assert!(decode(&encoded(&frame)).is_err());
+
+    // Each limit is taken and one past it refused by the field's name.
+    let refused = |records: Vec<EmergencyRecord>| {
+        let mut f = plain.clone();
+        f.emergencies = records;
+        match decode(&encoded(&f)) {
+            Ok(_) => None,
+            Err(DecodeError::ValueOutOfRange { field, .. }) => Some(field),
+            Err(other) => Some(other.reason()),
+        }
+    };
+    assert_eq!(refused((1..=32).map(record).collect()), None);
+    assert_eq!(refused((1..=33).map(record).collect()), Some("emergencies"));
+    let with = |set: &dyn Fn(&mut EmergencyRecord)| {
+        let mut r = record(1);
+        set(&mut r);
+        refused(vec![r])
+    };
+    assert_eq!(with(&|r| r.fuel_minutes.value = EMERGENCY_FUEL_MAX), None);
+    assert_eq!(
+        with(&|r| r.fuel_minutes.value = EMERGENCY_FUEL_MAX + 1),
+        Some("fuel_minutes")
+    );
+    assert_eq!(
+        with(&|r| r.persons.value = EMERGENCY_PERSONS_MAX + 1),
+        Some("persons")
+    );
+    // Every bit of the flag byte has a meaning.
+    assert_eq!(with(&|r| r.flags = 255), None);
+    assert_eq!(with(&|r| r.lat_e7 = 900_000_001), Some("lat_e7"));
+    assert_eq!(with(&|r| r.lon_e7 = -1_800_000_001), Some("lon_e7"));
+}

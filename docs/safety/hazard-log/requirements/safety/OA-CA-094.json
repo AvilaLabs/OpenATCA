@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-094",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "If a controller's mark did not show as the same emergency a code or status shows, or lowered what one of them states, an aircraft that declared an emergency by voice could be missed or a higher emergency hidden."
+}

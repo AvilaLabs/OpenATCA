@@ -37,6 +37,8 @@ pub mod display_report;
 mod display_report_tests;
 pub mod durable_sync;
 pub mod emergency_alerts;
+pub mod emergency_console;
+pub mod emergency_marks;
 pub mod entry_audit;
 pub(crate) mod entry_chain_writer;
 mod entry_held;

@@ -506,6 +506,12 @@ impl RawFallback {
         self.active
     }
 
+    /// Whether the tracker is failing at this frame, whether or not a raw picture is drawn: a
+    /// console that shows no surveillance draws none.
+    pub(crate) fn tracker_failing(&self, time_ns: i64) -> bool {
+        self.active || self.failure(time_ns).is_some()
+    }
+
     /// The frame's decision. Done once per frame time; a second call returns the same answer.
     pub(crate) fn evaluate(&mut self, time_ns: i64, enabled: bool) -> bool {
         if self.evaluated_at == Some(time_ns) {

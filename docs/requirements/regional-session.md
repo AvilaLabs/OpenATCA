@@ -678,7 +678,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Callsign.** The callsign of an address-keyed track is that of the newest ADS-B report the fusion applied to it,
     read after the advance that applied it, by the rules of a session without radar (OA-REG-085): a report without one,
     or with another than the one held, leaves none until a report repeats it. Of several reports of a track in one
-    frame the newest is read. A plot says no callsign and takes none away. With no report the callsign is kept for the
+    frame the newest is read, and of two of one time the one the fusion took, by its position; where the two say
+    different things from one position, neither is read. A plot says no callsign and takes none away. A track whose
+    filter the fusion started again (a resynchronisation, or a move it could not have flown until that is confirmed) has
+    no callsign from that frame until a report is applied to it, and the first that is applied gives it. In a frame that
+    applied more than the fusion's record of it holds (32,768) no callsign held stands. With no report the callsign is kept for the
     time a track without one is (60 s), though the radars go on with the track. So a flight plan is matched to its
     aircraft, and a conflict or lost-track line names it, as they are without radar.
   - **Sensor profile.** `MSSR_EUROCONTROL_1997`, one for every site, since the site table carries no errors: range
@@ -2010,7 +2014,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the chain once, as requested, with the refusal behind it. At most two threads that have not returned are left
     behind, the log writer's among them; past that an entry is refused at once.
   - **Restart.** After a restart an entry left unresolved is refused after the chain's tail is read, and one whose
-    record landed is reported as recorded, not applied. A held command that was never checked is refused before one
+    record landed is reported as recorded, not applied. Every record that landed is found, each behind the one before
+    it, so one of a command that took effect at once is not told as lost. A held command that was never checked is refused before one
     that was, so no record is queued for a command that is only refused.
   - **Loops.** The loops that serve a session wait on the writers' wake (a row result published, a cutoff durable,
     the log failed) bounded by the nearest deadline of the entries, never on a sleep, and a wake that is lost or
@@ -2023,15 +2028,26 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **At once.** A command that restores or adds a warning, or takes authority away, never waits and is never refused
     for the disk: the end of a terrain aircraft inhibit, of an emergency acknowledgment or of a pair suppression; a
     controller's removal of a suppression, inhibit or acknowledgment; a special use area made active, and its expiry;
-    a sign-out; a track start, start at a point, withdrawal of a release, hold for release, void time, or
+    a mark of an emergency, a plan or a detail given to one, `EMERGENCY_CHECKED`, and the move of a mark that is on no
+    track (OA-CA-095); a sign-out; a track start, start at a point, withdrawal of a release, hold for release, void time, or
     auto-acquisition area turned on. A record of it that is lost is counted in the chain's gap marker and told to the
-    controller. A track drop, suspend and free wait, as every hold, sector move, live view change, sign-in, relief and
+    controller. The end of a marked emergency, a detail of it set back, its move off the aircraft it is on and its pass
+    said to be made wait. A track drop, suspend and free wait, as every hold, sector move, live view change, sign-in, relief and
     other track entry does.
-  - **What is held behind.** A command that takes effect at once refuses every earlier command on its subject that is
+  - **What is held behind.** The subject of an alert control is what it can undo: a removal of a pair, group or area
+    control is against every one of those three (a group or an area can cover the pair), of a terrain inhibit against
+    every terrain inhibit, of an acknowledgment against that aircraft's; the marked emergencies have a table of their
+    own, by mark, which no other control reaches. An entry that marks an aircraft again, or moves a mark to one that has
+    one, is refused since that is held, and the end or move of the mark that is held, whichever position entered it, is
+    refused with it, so the aircraft is not left with none. A move refused for any other reason (no track has the key)
+    is against no other position's entry. An entry on a marked emergency that waited while its aircraft was given
+    another callsign is refused with both (`THE CALLSIGN OF E1 CHANGED FROM UAL101 TO UAL909 WHILE THE COMMAND WAS
+    RECORDING; ENTER IT AGAIN`). A command that takes effect at once refuses every earlier command on its subject that is
     still held, planned or not, inside its own logged input ("A LATER ENTRY TOOK EFFECT FIRST; ENTER IT AGAIN"). One
     that is refused cancels the held commands of the same position on its subject, and no other position's, in its
     own logged input ("A LATER ENTRY CANCELLED IT; ENTER IT AGAIN IF STILL WANTED"). Every accepted record whose
-    command did not take effect is followed by a refusal record of that command.
+    command did not take effect is followed by a refusal record of that command, which names the aircraft where the
+    command is on a marked emergency.
   - **Long records.** A record longer than a row is held whole in a bounded box, so no command a family accepts today
     is refused for its length.
   - **The refusal record.** The refusal record of an entry refused at a limit (OA-REG-082) is written on a thread of
@@ -2092,7 +2108,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `src/entry_audit.rs` (the busy path), `src/loop_wake.rs`, `src/operator_loop_tests.rs` (the console's loop with
     the deferral on, with the wake muted, the row shown as accepted or refused with no key, and the measurement),
     `src/entry_held.rs` (the second pass and the first pass), `src/runtime/transaction_tests/alert_control_tests.rs`
-    (the alert-control family deferred), `src/entry_inline_tests.rs` (every inline append is named),
+    (the alert-control family deferred), `emergency_deferred_tests.rs` beside it
+    (`every_alert_control_is_at_once_or_waits_as_the_rule_says`,
+    `an_acknowledgment_that_waits_is_refused_only_by_a_removal_that_is_about_it`), `src/entry_inline_tests.rs` (every inline append is named),
     `src/loop_files_tests.rs` (every file call the loop can reach is named), `src/archive_writer_tests.rs`,
     `src/operator_archive_tests.rs`, `src/operator_close_tests.rs` and `src/operator_hung_tests.rs` (the console's real
     loop with each file of the record hung, and all together, against a healthy run), `src/entry_outcome_tests.rs`,

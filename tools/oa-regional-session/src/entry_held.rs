@@ -140,6 +140,14 @@ impl<'a> Sink<'a> {
         matches!(self.mode, Mode::Second { .. })
     }
 
+    /// The details of the record admitted for the command, in pass 2.
+    pub(crate) fn admitted(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Second { row, .. } => Some(row.details_text()),
+            _ => None,
+        }
+    }
+
     /// Whether the command's time was checked against the session clock before this pass, and
     /// the clock has moved on since: pass 2, and pass 1 of a command that was held unchecked.
     pub(crate) fn skips_clock(&self) -> bool {
@@ -340,16 +348,23 @@ pub(crate) fn queue_refusal_event(
 
 /// Queues the refusal of a held command, by its family, and gives the text the row shows. The
 /// command was never applied, so nothing else changes; a record of it that is on the chain or
-/// lands later stays there as requested, with this refusal after it.
+/// lands later stays there as requested, with this refusal after it. `marks` are the marked
+/// emergencies, to name the aircraft of a command on one that has no record yet.
 pub(crate) fn refuse_held(
     audit: &mut AlertControlAudit,
     pending: &mut PendingEntries,
     held: &crate::entry_pending::Held,
+    marks: Option<&crate::emergency_marks::EmergencyTable>,
     reason: &str,
 ) -> String {
     match &held.command {
         crate::entry_pending::HeldCommand::Alert(command) => {
-            crate::alert_control::queue_refusal(audit, pending, command, reason)
+            let admitted = held.plan.as_ref().map(Queued::details_text);
+            let none = crate::emergency_marks::EmergencyTable::default();
+            let of = marks
+                .unwrap_or(&none)
+                .refusal_words(&command.request, admitted);
+            crate::alert_control::queue_refusal(audit, pending, command, &of, reason)
         }
         crate::entry_pending::HeldCommand::Hold(command) => {
             let event = crate::holds::refusal_event(audit, command, reason);

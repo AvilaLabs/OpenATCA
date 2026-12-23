@@ -149,6 +149,19 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 125 | track tag | callsign (one to eight uppercase letters or digits) of the flight, key u32 of the target (an aircraft address 1 to 0xFFFFFF or a radar handle 0x40000000 to 0x7FFFFFFF); names its flight by callsign and its target by key |
 | 126 | track tag at | callsign of the flight, point; the first target that reports within 2 NM takes the tag |
 | 130 | auto-acquisition area | area name (one to eight uppercase letters or digits), u8 (0 on, 1 off) |
+| 131 | emergency mark | none (the selected aircraft), or the key u32 of a track |
+| 132 | emergency end | number u32 of the emergency, reason text; for a mark not on the selected aircraft the first word of the reason is its callsign or key |
+| 133 | emergency nature | number u32, text (1 to 32 of A to Z, 0 to 9, space and `. , - /`) |
+| 134 | emergency pilot's desires | number u32, text (the same) |
+| 135 | emergency fuel remaining | number u32, minutes u32 (0 to 1440) |
+| 136 | emergency persons on board | number u32, count u32 (0 to 999) |
+| 137 | emergency move | number u32; the mark goes to the selected aircraft |
+| 138 | emergency checked | number u32, then none or up to 31 more: what each of those marks says to check has been read; no other mark is touched, and none where a line of one came up under 2 s before |
+| 139 | emergency passed | number u32, then none or one name, the callsign of the flight passed, needed where two flights of the mark are due |
+| 140 | emergency aircraft type | number u32, text (2 to 4 of A to Z and 0 to 9) |
+| 141 | emergency clear | number u32, text (NATURE, DESIRES, FUEL, PERSONS or TYPE): set back to NOT OBTAINED |
+| 142 | emergency list | page u32 |
+| 143 | emergency of a flight | name (the callsign, 2 to 8 letters and digits), then none or one text, the plan number that tells two flights of that name apart; the flight need not be on any track, and a name no flight has, or that the entry cannot tie to one of several, is marked as typed |
 
 The track entries (110 to 113, 115, 120 to 124) name no aircraft in the request: they act on the aircraft
 the position has selected, and are refused when another position owns it (`docs/design/TRACK_CONTROL.md`).

@@ -111,6 +111,8 @@ pub enum Action {
     /// A group suppression, an area or terrain inhibit, or the removal of one, by a named principal
     /// in a named role with a reason (OA-CA-060).
     CaControl(crate::ca_console::ControlEntry),
+    /// A mark of an emergency, its end or one of its details (OA-CA-095).
+    Emergency(crate::emergency_console::EmergencyEntry),
     /// A hold entry for the selected flight, or a list of the holds (OA-FLT-061).
     Hold(crate::hold_console::HoldAction),
     /// A sector list, plan, move or undo (OA-FLT-063).
@@ -690,6 +692,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::ca_console::parse_control(&fields) {
         return parsed.map(Action::CaControl);
     }
+    if let Some(parsed) = crate::emergency_console::parse_emergency(&fields) {
+        return parsed.map(Action::Emergency);
+    }
     if let Some(parsed) = crate::hold_console::parse_hold(&fields) {
         return parsed.map(Action::Hold);
     }
@@ -1152,6 +1157,17 @@ pub fn selected_target(
     })
 }
 
+/// The first word of an end's reason as the name of an aircraft; a longer word names none.
+fn first_name(reason: &str) -> [u8; 8] {
+    let word = reason.split_ascii_whitespace().next().unwrap_or("");
+    let mut name = [0; 8];
+    match name.get_mut(..word.len()) {
+        Some(to) => to.copy_from_slice(word.as_bytes()),
+        None => name = *b"?\0\0\0\0\0\0\0",
+    }
+    name
+}
+
 /// Build an explicit local command from the selected full identity and actor.
 pub fn make_command(
     selected: SelectedTarget,
@@ -1348,6 +1364,10 @@ struct SessionRunner {
     next_sequence: [u64; 5],
     next_action: u64,
     selected: Option<SelectedTarget>,
+    /// The aircraft of the last SELECT that has no bound flight: what an emergency entry acts on.
+    pointed: Option<u32>,
+    /// The position the last SELECT was made by.
+    selected_by: Option<u32>,
     actor: Option<u32>,
     /// The controller registry and the preferences file; none when the run gave no registry.
     signin: Option<SignInConsole>,
@@ -1450,6 +1470,8 @@ struct WaitingControl {
     tag: &'static str,
     /// The command's label, which its row begins with.
     label: String,
+    /// The marked emergency an entry names and its aircraft, for the row of a refusal.
+    names: Option<String>,
     /// What the console does with a sign-in's result once it is known (see
     /// [`SessionRunner::finish_signin`]).
     signin: Option<Box<SigninContext>>,
@@ -1868,6 +1890,7 @@ impl SessionRunner {
                 ordinal,
                 tag,
                 label: text.to_owned(),
+                names: None,
                 signin: None,
             });
         }
@@ -1910,7 +1933,12 @@ impl SessionRunner {
                 (
                     waiting.tag,
                     waiting.ordinal,
-                    format!("{} {result}", waiting.label),
+                    match (waiting.names, result.strip_prefix("REFUSED: ")) {
+                        (Some(names), Some(why)) => {
+                            format!("{} REFUSED {names}: {why}", waiting.label)
+                        }
+                        _ => format!("{} {result}", waiting.label),
+                    },
                 )
             }
             None => ("CA_CONTROL", self.next_action, result.to_owned()),
@@ -2366,6 +2394,7 @@ impl SessionRunner {
             Action::CaSuppress(other) => self.ca_control(Some(other), 0, ordinal, stamp)?,
             Action::CaRestore(id) => self.ca_control(None, id, ordinal, stamp)?,
             Action::CaControl(entry) => self.ca_control_entry(&entry, ordinal, stamp)?,
+            Action::Emergency(entry) => self.emergency_entry(entry, ordinal, stamp)?,
             Action::Hold(hold) => self.hold(hold, ordinal, stamp)?,
             Action::Sectors(action) => self.sectors(action, ordinal, stamp)?,
             Action::SignIn(action) => self.signin_action(action, ordinal, stamp)?,
@@ -2616,11 +2645,13 @@ impl SessionRunner {
         let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
             self.selected = None;
+            self.pointed = None;
             return Ok(());
         };
         self.next_batch += 1;
         self.watch_fill(frame.surveillance.msaw_markers);
         self.selected = None; // Every command requires selection against the newest view sequence.
+        self.pointed = None;
         if frame.controller_dispatches.len() > crate::MAX_EVENTS_PER_RECEIPT {
             return Err(
                 "command outcome presentation exceeds receipt work budget; REPORT TO TECHNICIAN"
@@ -2879,6 +2910,157 @@ impl SessionRunner {
         self.run_ca_command(command, &entry.label(), ordinal, stamp)
     }
 
+    /// The selected aircraft, as the position `unit` selected it: `None` with no selection, and
+    /// an error for a selection another position made.
+    fn emergency_selection(&self, unit: u32) -> Result<Option<u32>, &'static str> {
+        let Some(address) = self.selected.map(|s| s.view.address).or(self.pointed) else {
+            return Ok(None);
+        };
+        if self.selected_by.is_some_and(|by| by != unit) {
+            return Err(
+                "EMERGENCY refused: the selection was made by another position; SELECT the aircraft again",
+            );
+        }
+        Ok(Some(address))
+    }
+
+    /// A page of every emergency held, on the console row.
+    fn emergency_list(&mut self, page: u32, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
+        let line = crate::runtime::regional_emergency_page(&self.runtime, page);
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "EMERGENCY_LIST\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
+    /// An entry on the marked emergencies, by the actor's position (OA-CA-095). The mark is one
+    /// entry: the selected aircraft, or the key of a track.
+    fn emergency_entry(
+        &mut self,
+        entry: crate::emergency_console::EmergencyEntry,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        use crate::alert_control::{AlertControlCommand, AlertControlRequest};
+        use crate::emergency_console::EmergencyEntry;
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(
+                ordinal,
+                "an emergency entry requires a completed current frame; enter NEXT",
+            );
+        };
+        let time_ns =
+            u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
+        if let EmergencyEntry::List { page } = entry {
+            return self.emergency_list(page, ordinal, stamp);
+        }
+        let Some(unit) = self.actor else {
+            return self.refusal(
+                ordinal,
+                "an emergency entry requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            );
+        };
+        let selection = self.emergency_selection(unit);
+        let mut reason = "CONTROLLER ENTRY".to_owned();
+        let mut text = entry.verb().to_owned();
+        let needs_selection = |selection: Result<Option<u32>, &'static str>| {
+            selection.and_then(|address| {
+                address.ok_or(
+                    "EMERGENCY requires a selected aircraft or the key of a track; SELECT one",
+                )
+            })
+        };
+        let request = match entry {
+            EmergencyEntry::Flight { callsign, plan } => {
+                let name = crate::emergency_marks::name_text;
+                text = format!("{text} {}", name(&callsign));
+                if !name(&plan).is_empty() {
+                    text = format!("{text} {}", name(&plan));
+                }
+                AlertControlRequest::EmergencyFlight { callsign, plan }
+            }
+            EmergencyEntry::Mark { key } => {
+                // A word that is a key and also a live callsign says neither.
+                if let Some(word) = key
+                    .and_then(|k| crate::runtime::regional_callsign_of_key_word(&self.runtime, k))
+                {
+                    let refused = format!(
+                        "EMERGENCY refused: {word} is also a callsign; SELECT the aircraft, or EMERGENCY_FLIGHT {word}"
+                    );
+                    return self.refusal(ordinal, &refused);
+                }
+                let key = match key.map_or_else(|| needs_selection(selection), Ok) {
+                    Ok(key) => key,
+                    Err(refused) => return self.refusal(ordinal, refused),
+                };
+                AlertControlRequest::EmergencyMark { key }
+            }
+            EmergencyEntry::Move { id } => {
+                text = format!("{text} {id}");
+                let key = match needs_selection(selection) {
+                    Ok(key) => key,
+                    Err(refused) => return self.refusal(ordinal, refused),
+                };
+                AlertControlRequest::EmergencyMove { id, key }
+            }
+            EmergencyEntry::End {
+                id,
+                reason: words,
+                reason_len,
+            } => {
+                text = format!("{text} {id}");
+                let used = words.get(..usize::from(reason_len)).unwrap_or(&[]);
+                reason = String::from_utf8_lossy(used).into_owned();
+                // A selection another position made is not this one's.
+                let selected = selection.ok().flatten();
+                let on_selected = selected.is_some()
+                    && crate::runtime::regional_emergency_on(&self.runtime, id) == selected;
+                let named = (!on_selected).then(|| first_name(&reason));
+                AlertControlRequest::EmergencyEnd {
+                    id,
+                    selected,
+                    named,
+                }
+            }
+            EmergencyEntry::State { id, detail } => {
+                text = format!("{text} {id}");
+                AlertControlRequest::EmergencyDetail { id, detail }
+            }
+            EmergencyEntry::Clear { id, field } => {
+                text = format!("{text} {id}");
+                AlertControlRequest::EmergencyClear { id, field }
+            }
+            EmergencyEntry::Checked { ids } => {
+                let ids: Vec<u32> = ids.iter().copied().take_while(|id| *id != 0).collect();
+                for id in &ids {
+                    text = format!("{text} {id}");
+                }
+                AlertControlRequest::EmergencyChecked { ids }
+            }
+            EmergencyEntry::Passed { id, callsign } => {
+                text = format!("{text} {id}");
+                let named = crate::emergency_marks::name_text(&callsign);
+                if !named.is_empty() {
+                    text = format!("{text} {named}");
+                }
+                AlertControlRequest::EmergencyPassed { id, callsign }
+            }
+            EmergencyEntry::List { .. } => return Ok(()),
+        };
+        let command = AlertControlCommand {
+            principal: u64::from(unit),
+            time_ns,
+            reason,
+            role: None,
+            request,
+        };
+        self.run_ca_command(command, &text, ordinal, stamp)
+    }
+
     /// Takes `command` on the session's chain, journals the outcome and shows it on the row.
     fn run_ca_command(
         &mut self,
@@ -2887,23 +3069,66 @@ impl SessionRunner {
         ordinal: u64,
         stamp: ClockStamp,
     ) -> Result<(), String> {
+        let emergency = command.request.of_emergency_mark();
+        // An ended emergency is gone after its command: its aircraft is named before it.
+        let named = command.request.emergency_id();
+        let before =
+            named.and_then(|id| crate::runtime::regional_emergency_name(&self.runtime, id));
+        let names = named.zip(before.as_deref()).map(|(id, name)| {
+            crate::runtime::regional_emergency_words(&self.runtime, id, Some(name))
+        });
+        let by_name = matches!(
+            command.request,
+            crate::alert_control::AlertControlRequest::EmergencyFlight { .. }
+        );
+        let last = crate::runtime::regional_last_emergency(&self.runtime);
         let applied = self.input(&LogInput::AlertControl(command))?;
         let line = match applied.outcome {
             Outcome::AlertControl(outcome) => match *outcome {
-                Ok(receipt) => match receipt.audit_sequence {
-                    crate::alert_control::AUDIT_QUEUED => {
-                        format!("{text} ACCEPTED {} RECORDING", receipt.id)
+                Ok(receipt) => {
+                    // An accepted emergency entry names its aircraft.
+                    let what = if emergency {
+                        let words = crate::runtime::regional_emergency_words(
+                            &self.runtime,
+                            receipt.id,
+                            before.as_deref(),
+                        );
+                        // A plan added to a mark already held is no mark of another pilot.
+                        if by_name && receipt.id <= last {
+                            format!("{words} {}", "PLAN ADDED, NO NEW MARK")
+                        } else {
+                            words
+                        }
+                    } else {
+                        receipt.id.to_string()
+                    };
+                    match receipt.audit_sequence {
+                        crate::alert_control::AUDIT_QUEUED => {
+                            format!("{text} ACCEPTED {what} RECORDING")
+                        }
+                        crate::alert_control::AUDIT_NOT_RECORDED => {
+                            format!("{text} ACCEPTED {what} NOT RECORDED; REPORT TO TECHNICIAN")
+                        }
+                        sequence => format!("{text} ACCEPTED {what} AUDIT {sequence}"),
                     }
-                    crate::alert_control::AUDIT_NOT_RECORDED => format!(
-                        "{text} ACCEPTED {} NOT RECORDED; REPORT TO TECHNICIAN",
-                        receipt.id
-                    ),
-                    sequence => format!("{text} ACCEPTED {} AUDIT {sequence}", receipt.id),
+                }
+                Err(refusal) => match names {
+                    Some(names) => format!("{text} REFUSED {names}: {}", refusal.reason),
+                    None => format!("{text} REFUSED: {}", refusal.reason),
                 },
-                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
             },
             // The command waits for its record: the row says so until the loop settles it.
-            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "CA_CONTROL", text),
+            Outcome::EntryWaiting(ticket) => {
+                let line = self.waiting_row(ticket, ordinal, "CA_CONTROL", text);
+                if let Some(waiting) = self
+                    .waiting_controls
+                    .last_mut()
+                    .filter(|waiting| waiting.ticket == ticket)
+                {
+                    waiting.names = names;
+                }
+                line
+            }
             _ => {
                 return Err(format!(
                     "unexpected evidence {}; REPORT TO TECHNICIAN",
@@ -3882,7 +4107,23 @@ impl SessionRunner {
         let selected = match selected_target(&frame.controller_views, address, view_sequence) {
             Ok(selected) => selected,
             Err(reason) => {
+                // An aircraft with no bound flight is selected all the same, for the entries that
+                // need only the aircraft (OA-CA-095).
+                let mut of_address = frame
+                    .controller_views
+                    .iter()
+                    .filter(|v| v.address == address);
+                if let (Some(view), None) = (of_address.next(), of_address.next()) {
+                    let generation = view.generation;
+                    return self.select_aircraft(address, generation, ordinal);
+                }
+                // With the picture withheld, a track the tracker holds is still pointed at, for
+                // the emergency entries (OA-CA-095).
+                if crate::runtime::regional_held_unshown(&self.runtime, address) {
+                    return self.point_at_unshown(address, ordinal);
+                }
                 self.selected = None;
+                self.pointed = None;
                 self.deselect_runtime("SELECTION_REFUSAL")?;
                 self.refusal(ordinal, &reason)?;
                 return Ok(());
@@ -3897,6 +4138,8 @@ impl SessionRunner {
         match self.control_later(&select)? {
             Ok(digest) => {
                 self.selected = Some(selected);
+                self.pointed = None;
+                self.selected_by = self.actor;
                 self.journal_row_with(
                     digest,
                     |hex| {
@@ -3919,10 +4162,61 @@ impl SessionRunner {
             }
             Err(reason) => {
                 self.selected = None;
+                self.pointed = None;
                 self.refusal(ordinal, &reason)?;
             }
         }
         Ok(())
+    }
+
+    /// Selects the aircraft at `address`, which has no bound flight: it is marked on the scope
+    /// and no flight entry acts on it.
+    fn select_aircraft(
+        &mut self,
+        address: u32,
+        generation: u32,
+        ordinal: u64,
+    ) -> Result<(), String> {
+        self.selected = None;
+        self.pointed = None;
+        self.reserve_presentation_update()?;
+        let select = LogInput::Select {
+            address,
+            generation,
+            identity: None,
+        };
+        match self.control_later(&select)? {
+            Ok(digest) => {
+                self.pointed = Some(address);
+                self.selected_by = self.actor;
+                self.journal_row_with(
+                    digest,
+                    |hex| format!("SELECT\t{ordinal}\t{address:08x}\t{generation}\t{hex}\n"),
+                    Self::journal_push,
+                )?;
+                self.update_overlay(
+                    &format!("SELECT {address:08X} NO FLIGHT"),
+                    ordinal,
+                    clock_stamp(self.wall_start)?,
+                )
+            }
+            Err(reason) => self.refusal(ordinal, &reason),
+        }
+    }
+
+    /// Points at the held track of `address` while no picture shows it: the emergency entries
+    /// take it and no flight entry acts on it.
+    fn point_at_unshown(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
+        self.selected = None;
+        self.deselect_runtime("SELECTION_WITHHELD")?;
+        self.pointed = Some(address);
+        self.selected_by = self.actor;
+        let stamp = clock_stamp(self.wall_start)?;
+        operator_journal_push(
+            &mut self.journal,
+            format!("SELECT\t{ordinal}\t{address:08x}\tWITHHELD\n"),
+        )?;
+        self.update_overlay(&format!("SELECT {address:08X} NOT SHOWN"), ordinal, stamp)
     }
 
     /// The selection's row text: the address, then the flight's beacon code when a bank is loaded
@@ -3985,6 +4279,7 @@ impl SessionRunner {
         });
         if !current_matches {
             self.selected = None;
+            self.pointed = None;
             self.clear_runtime_selection("STALE_COMMAND_REFUSAL")?;
             self.refusal(
                 ordinal,
@@ -4447,6 +4742,8 @@ impl SessionRunner {
         reason: &str,
         deselect: bool,
     ) -> Result<Option<[u8; 32]>, String> {
+        // What was pointed at goes with the selection.
+        self.pointed = None;
         if self.console_redraws.used() < crate::surveillance::MAX_PRESENTATION_UPDATES {
             if !self.console_redraws.add() {
                 return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
@@ -4492,6 +4789,7 @@ impl SessionRunner {
         self.input(&LogInput::TakeCancel)?;
         self.input_loss_unresolved = true;
         self.selected = None;
+        self.pointed = None;
         self.actor = None;
         // The scope's own selection, with its ownership line, goes with the runner's.
         if crate::runtime::regional_has_selection(&self.runtime) {
@@ -4822,6 +5120,8 @@ fn init_runner_with_holds(
         next_sequence: [0; 5],
         next_action: 0,
         selected: None,
+        pointed: None,
+        selected_by: None,
         actor: None,
         signin: signin.map(SignInConsole::new),
         queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
@@ -9396,6 +9696,18 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.actor, Some(2));
         assert!(runner.action(Action::Quit, stamp(0)).unwrap());
+        let _ = fs::remove_dir_all(output);
+    }
+
+    // Derivation: an aircraft with no flight is pointed at, and the console is released: there is
+    // no selection, so EMERGENCY with no key marks nothing.
+    // REQ: OA-CA-095
+    #[test]
+    fn a_vt_release_leaves_nothing_pointed_at_for_a_mark() {
+        let (mut runner, output) = ready("vt-pointed");
+        runner.pointed = Some(0x00ab_c102);
+        runner.clear_selection_event("VT_RELEASE", false).unwrap();
+        assert_eq!(runner.emergency_selection(1), Ok(None));
         let _ = fs::remove_dir_all(output);
     }
 

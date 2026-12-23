@@ -88,6 +88,18 @@ pub const WORD_ANY: WordDoc = WordDoc {
 };
 pub const CONSOLE_WORDS: [WordDoc; 2] = [WORD_A, WORD_ANY];
 """
+EMERGENCY_RS = """\
+pub const WORD_E: WordDoc = WordDoc {
+    word: "E",
+    args: "",
+    example: "E",
+    does: "Marks.",
+    taken_by: "session console",
+    refusals: &[],
+    req: "OA-AAA-001",
+};
+pub const EMERGENCY_WORDS: [WordDoc; 1] = [WORD_E];
+"""
 TRAFFIC_RS = """\
 pub const TAG_A: TagDoc = TagDoc {
     tag: "A?",
@@ -121,6 +133,7 @@ class Fixture:
         self.write("docs/requirements/safety-nets.md", REQS)
         self.write("docs/requirements/RETIRED.txt", "# c\nOA-OLD-001\n")
         self.write("crates/oa-display/src/core/console.rs", CONSOLE_RS)
+        self.write("tools/oa-regional-session/src/emergency_console.rs", EMERGENCY_RS)
         self.write("crates/oa-display/src/core/traffic.rs", TRAFFIC_RS)
         self.write("crates/oa-display/src/core/safety.rs", SAFETY_RS)
         for crate, p in (("oa-ca", "CA"), ("oa-msaw", "MSAW")):
@@ -301,6 +314,8 @@ class Tests(unittest.TestCase):
             text,
         )
         self.assertIn("| `(any other line)` |  |  | Else. | demo only |  | OA-AAA-001 |", text)
+        marked = text.split("## Marked emergencies", 1)[1]
+        self.assertIn("| `E` |  | `E` | Marks. | session console |  | OA-AAA-001 |", marked)
         self.assertEqual(f.run(check=True), [])
         path = "crates/oa-display/src/core/console.rs"
         f.write(path, CONSOLE_RS.replace('"another"', '"a third"'))

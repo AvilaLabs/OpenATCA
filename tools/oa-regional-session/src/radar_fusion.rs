@@ -157,12 +157,23 @@ struct LossWatch {
 }
 
 /// The callsign of an ADS-B report given to the fusion and not yet applied, `None` for a report
-/// without one. A7.2: 24 bytes, at most one for each report of a frame.
+/// without one. A7.2: 32 bytes, at most one for each report of a frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OfferedCallsign {
     pub(crate) address: u32,
     pub(crate) source_ns: i64,
+    /// Degrees times 1e7, as the report gave them: they tell it from another of the same time.
+    pub(crate) lat_lon_e7: (i32, i32),
     pub(crate) callsign: Option<[u8; 8]>,
+}
+
+/// Reports of one address and time that do not all say one callsign, and the position of the one
+/// the fusion applied, when its record has it. A7.2: 32 bytes, kept from frame to frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SameTime {
+    pub(crate) address: u32,
+    pub(crate) source_ns: i64,
+    pub(crate) applied_e7: Option<(i32, i32)>,
 }
 
 /// The fusion and what it needs to read radar rows. A7.2: cold struct (one per session).
@@ -180,6 +191,10 @@ pub struct SessionRadar {
     /// What the ADS-B reports queued since the last frame say the aircraft is called, in the order
     /// they were given: the fusion applies them at the frame, and what is applied is read then.
     pub(crate) offered: Vec<OfferedCallsign>,
+    /// Room for a frame's reading of `offered`: the tracks whose filter began in it, by address
+    /// and time, and the reports that say two things at one time.
+    pub(crate) begun: Vec<(u32, i64)>,
+    pub(crate) same_time: Vec<SameTime>,
     /// Notices a test puts where the registration state would have raised them.
     #[cfg(test)]
     pub(crate) test_notices: Vec<FeedStatus>,
@@ -262,6 +277,8 @@ impl SessionRadar {
             sites_sha256,
             altitude_scratch: Vec::new(),
             offered: Vec::new(),
+            begun: Vec::new(),
+            same_time: Vec::new(),
             #[cfg(test)]
             test_notices: Vec::new(),
         })
@@ -469,11 +486,13 @@ impl SessionRadar {
         &mut self,
         address: u32,
         source_ns: i64,
+        lat_lon_e7: (i32, i32),
         callsign: Option<[u8; 8]>,
     ) {
         self.offered.push(OfferedCallsign {
             address,
             source_ns,
+            lat_lon_e7,
             callsign,
         });
     }
@@ -513,7 +532,8 @@ impl SessionRadar {
         fusion_clear_check_events(&mut self.fusion);
     }
 
-    /// Turns on the record of what the tracker applied, for the 3 NM mode (OA-CA-090).
+    /// Turns on the record of what the tracker applied, for the 3 NM mode (OA-CA-090) and the
+    /// callsigns the reports give.
     pub fn enable_applied(&mut self, capacity: usize) {
         fusion_enable_applied(&mut self.fusion, capacity);
     }

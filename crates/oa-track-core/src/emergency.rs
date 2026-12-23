@@ -100,12 +100,16 @@ pub const fn emergency_of_adsb_status(status: u8) -> Emergency {
 pub const SOURCE_CODE: u8 = 1;
 /// The emergency came from the ADS-B emergency status.
 pub const SOURCE_ADSB: u8 = 2;
+/// A controller stated the emergency (OA-CA-094): a pilot may declare one by voice and squawk
+/// nothing (JO 7110.65BB 10-2-5 a).
+pub const SOURCE_STATED: u8 = 4;
 
 /// The emergency of one track now and which sources state one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmergencyState {
     pub kind: Emergency,
-    /// [`SOURCE_CODE`] and [`SOURCE_ADSB`] bits: every source that states an emergency.
+    /// [`SOURCE_CODE`], [`SOURCE_ADSB`] and [`SOURCE_STATED`] bits: every source that states an
+    /// emergency.
     pub sources: u8,
 }
 
@@ -127,6 +131,28 @@ pub const fn combine(code: Emergency, adsb: Emergency) -> Option<EmergencyState>
         sources |= SOURCE_ADSB;
     }
     Some(EmergencyState { kind, sources })
+}
+
+/// Adds a controller's statement to what the code and the status state: the same emergency from a
+/// third source. It ranks as a general emergency (7700), so it raises a lower one to that and leaves
+/// a higher one (7500) standing; no source lowers another. `None` when none of the three states one.
+pub const fn with_stated(state: Option<EmergencyState>, stated: bool) -> Option<EmergencyState> {
+    if !stated {
+        return state;
+    }
+    let (kind, sources) = match state {
+        Some(s) => (s.kind, s.sources),
+        None => (Emergency::None, 0),
+    };
+    let kind = if kind as u8 > Emergency::General as u8 {
+        kind
+    } else {
+        Emergency::General
+    };
+    Some(EmergencyState {
+        kind,
+        sources: sources | SOURCE_STATED,
+    })
 }
 
 #[cfg(test)]
@@ -218,6 +244,26 @@ mod tests {
         }
         assert_eq!(emergency_of_adsb_status(8), Emergency::None);
         assert_eq!(emergency_of_adsb_status(255), Emergency::None);
+    }
+
+    // Derivation: a statement ranks as 7700 (10-2-5 a), so it stands over 7400 and 7600, under 7500,
+    // and equal to 7700; every source that states one is named.
+    // REQ: OA-CA-094
+    #[test]
+    fn a_stated_emergency_ranks_as_general_and_lowers_nothing() {
+        use Emergency::*;
+        let all = [None, UasLostLink, RadioFailure, General, Hijack];
+        for code in all {
+            for adsb in all {
+                let two = combine(code, adsb);
+                assert_eq!(with_stated(two, false), two);
+                let had = two.map_or(0, |s| s.sources);
+                assert_eq!(
+                    with_stated(two, true).map(|s| (s.kind, s.sources)),
+                    Some((code.max(adsb).max(General), had | SOURCE_STATED))
+                );
+            }
+        }
     }
 
     // REQ: OA-TRK-460

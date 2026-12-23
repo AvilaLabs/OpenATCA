@@ -274,6 +274,7 @@ dependencies = [
 name = "oa-display-kit-reference"
 version = "0.0.1"
 dependencies = [
+ "oa-audit-core",
  "oa-display",
  "oa-display-interface",
  "oa-display-kit",

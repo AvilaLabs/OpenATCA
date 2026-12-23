@@ -104,6 +104,12 @@ pub const SQUAWK_RADIO_FAILURE: u16 = 0o7600;
 pub const SQUAWK_EMERGENCY: u16 = 0o7700;
 /// Mode 3/A code of a UAS that lost its control link (octal 7400), shown as [`EMERGENCY_LINK`].
 pub const SQUAWK_UAS_LOST_LINK: u16 = 0o7400;
+/// Not codes a transponder sends (above 7777): a general emergency beside a radio failure, or
+/// beside a lost link, shown as [`EMERGENCY_GENERAL_RADIO`] and [`EMERGENCY_GENERAL_LINK`].
+pub const SQUAWK_GENERAL_AND_RADIO: u16 = 0o17600;
+pub const SQUAWK_GENERAL_AND_LINK: u16 = 0o17400;
+pub const EMERGENCY_GENERAL_RADIO: &str = "EM RF";
+pub const EMERGENCY_GENERAL_LINK: &str = "EM LL";
 /// The words drawn for the four emergency codes.
 pub const EMERGENCY_LINK: &str = "LLNK";
 pub const EMERGENCY_HIJACK: &str = "HIJK";
@@ -2969,6 +2975,8 @@ pub fn emergency_word(ident: u16, ident_state: u8) -> Option<&'static str> {
         (IDENT_OBSERVED, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO),
         (IDENT_OBSERVED, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL),
         (IDENT_OBSERVED, SQUAWK_UAS_LOST_LINK) => Some(EMERGENCY_LINK),
+        (IDENT_OBSERVED, SQUAWK_GENERAL_AND_RADIO) => Some(EMERGENCY_GENERAL_RADIO),
+        (IDENT_OBSERVED, SQUAWK_GENERAL_AND_LINK) => Some(EMERGENCY_GENERAL_LINK),
         (IDENT_CONFLICT, SQUAWK_HIJACK) => Some(EMERGENCY_HIJACK_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_RADIO_FAILURE) => Some(EMERGENCY_RADIO_CONFLICT),
         (IDENT_CONFLICT, SQUAWK_EMERGENCY) => Some(EMERGENCY_GENERAL_CONFLICT),

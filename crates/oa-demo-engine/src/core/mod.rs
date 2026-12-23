@@ -2702,6 +2702,7 @@ impl DemoEngine {
             }
         }
         Ok(ReliefFacts {
+            emergencies: Vec::new(),
             as_of_ns: self.last_tick_ns,
             unit,
             outgoing,

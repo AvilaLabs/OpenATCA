@@ -394,6 +394,11 @@ pub struct SectorSession {
 pub type HandoffLookup<'a> = &'a dyn Fn(&FlightKey) -> Option<SectorId>;
 
 impl SectorSession {
+    /// Whether `unit` is a sector of this facility's plan; a unit that is not is another facility's.
+    pub(crate) fn is_sector(&self, unit: &SectorId) -> bool {
+        self.state.plan.holder_of(unit).is_some()
+    }
+
     /// A plan on the caller's config, or the first fault in it.
     pub fn new(config: &SectorConfig) -> Result<Box<Self>, String> {
         let mut plan = SectorPlan::new(FIRST_VERSION);

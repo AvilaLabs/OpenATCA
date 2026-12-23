@@ -271,6 +271,7 @@ mod tests {
 
     fn facts(unit: u32, incoming: &str) -> ReliefFacts {
         ReliefFacts {
+            emergencies: Vec::new(),
             as_of_ns: 1_794_949_800_000_000_000,
             unit,
             outgoing: n("ALPHA"),

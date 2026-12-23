@@ -828,6 +828,18 @@ pub fn append_strip_notices(
     frame: &dif::PresentationFrame,
     blocks: BlockNotices,
 ) -> Result<(), String> {
+    push_notices(scope, scratch, sizes, frame, blocks)?;
+    // Last, so that it stands on no row the strip has.
+    crate::emergency_list::draw_emergency_list(scope, scratch, frame, sizes)
+}
+
+fn push_notices(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    sizes: &TextSizes,
+    frame: &dif::PresentationFrame,
+    blocks: BlockNotices,
+) -> Result<(), String> {
     push_alert_controls_notice(scope, sizes, frame)?;
     append_aural_marks(scope, scratch, sizes, frame)?;
     let data_block = if blocks.not_placed > 0 {

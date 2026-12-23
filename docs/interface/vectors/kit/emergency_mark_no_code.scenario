@@ -1,0 +1,6 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: emergency_mark_no_code
+exercises: a controller marks an aircraft that squawks no emergency code: it is listed acknowledged with no sound, its word beside the symbol, and every detail not obtained (section 13); it then squawks 7600, which the mark does not quiet: the radio failure sounds, and the word says both
+frame: emergency_mark_no_code_1.hex
+frame: emergency_mark_no_code_2.hex
+frame: emergency_mark_no_code_3.hex

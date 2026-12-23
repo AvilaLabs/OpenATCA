@@ -103,6 +103,19 @@ const KINDS: &[u16] = &[
     k::TRACK_TAG,
     k::TRACK_TAG_AT,
     k::ACQ_AREA,
+    k::EMERGENCY_MARK,
+    k::EMERGENCY_END,
+    k::EMERGENCY_NATURE,
+    k::EMERGENCY_WISHES,
+    k::EMERGENCY_FUEL,
+    k::EMERGENCY_PERSONS,
+    k::EMERGENCY_MOVE,
+    k::EMERGENCY_CHECKED,
+    k::EMERGENCY_PASSED,
+    k::EMERGENCY_TYPE,
+    k::EMERGENCY_CLEAR,
+    k::EMERGENCY_LIST,
+    k::EMERGENCY_FLIGHT,
 ];
 
 fn random_name(r: &mut Rng) -> [u8; 8] {

@@ -1,0 +1,8 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: emergency_details_handoff
+exercises: a marked flight's details are stated, then it is handed from one sector to another: the mark and details stay on it through the offer and the take; offered to another facility, a required status says the emergency is not sent there
+frame: emergency_details_handoff_1.hex
+frame: emergency_details_handoff_2.hex
+frame: emergency_details_handoff_3.hex
+frame: emergency_details_handoff_4.hex
+frame: emergency_details_handoff_5.hex

@@ -2,9 +2,9 @@
 
 use crate::frame::{
     section_required, PresentationFrame, ScopeTarget, TrackRecord, TrailPoint,
-    INTERFACE_MINOR_AURAL, SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES, SECTION_FACTS,
-    SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS, SECTION_ROUTES,
-    SECTION_STATUS, SECTION_TRACKS,
+    INTERFACE_MINOR_AURAL, INTERFACE_MINOR_EMERGENCIES, SECTION_ALERTS, SECTION_AURAL,
+    SECTION_EMERGENCIES, SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS,
+    SECTION_LISTS, SECTION_OVERLAYS, SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
 };
 use crate::text::Text;
 use crate::wire::{DIGEST_AT, HEADER_LEN, MAGIC};
@@ -181,6 +181,45 @@ fn put_aural_section(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(),
     })
 }
 
+/// The emergencies section (13): one record for each emergency marked and not ended.
+fn put_emergency_section(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    section(out, SECTION_EMERGENCIES, frame.emergencies.len(), |out| {
+        frame.emergencies.iter().try_for_each(|e| {
+            record(out, |out| {
+                put_u32(out, e.id);
+                out.push(e.flags);
+                put_u32(out, e.key);
+                put_u32(out, e.alert_key);
+                out.extend_from_slice(&e.gufi);
+                out.extend_from_slice(&e.callsign);
+                out.extend_from_slice(&e.marked_by);
+                put_i64(out, e.marked_ns);
+                put_i32(out, e.lat_e7);
+                put_i32(out, e.lon_e7);
+                put_i64(out, e.position_ns);
+                put_i32(out, e.alt_ft);
+                out.extend_from_slice(&e.was);
+                put_i64(out, e.found_ns);
+                out.push(e.possible);
+                out.extend_from_slice(&e.to);
+                out.extend_from_slice(&e.pass);
+                out.push(e.more_passes);
+                out.push(e.plans);
+                for t in [&e.aircraft_type, &e.nature, &e.wishes] {
+                    put_i64(out, t.at_ns);
+                    out.extend_from_slice(&t.by);
+                    put_text(out, &t.text);
+                }
+                for n in [&e.fuel_minutes, &e.persons] {
+                    put_u32(out, n.value);
+                    put_i64(out, n.at_ns);
+                    out.extend_from_slice(&n.by);
+                }
+            })
+        })
+    })
+}
+
 /// The inhibit areas, the picture facts and the overlays, sections 8, 9 and 10.
 fn put_picture_sections(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     section(out, SECTION_INHIBITS, frame.inhibits.len(), |out| {
@@ -252,16 +291,17 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
     put_u16(out, h.major);
     // A frame with aural events is minor 2 whatever the header says; one without is as it always was.
     let aural = !frame.aural.is_empty();
-    put_u16(
-        out,
-        if aural {
-            h.minor.max(INTERFACE_MINOR_AURAL)
-        } else {
-            h.minor
-        },
-    );
+    let emergencies = !frame.emergencies.is_empty();
+    let minor = if emergencies {
+        INTERFACE_MINOR_EMERGENCIES
+    } else if aural {
+        INTERFACE_MINOR_AURAL
+    } else {
+        0
+    };
+    put_u16(out, h.minor.max(minor));
     put_u32(out, 0);
-    put_u32(out, if aural { 11 } else { 10 });
+    put_u32(out, 10 + u32::from(aural) + u32::from(emergencies));
     put_u64(out, h.sequence);
     put_i64(out, h.engine_time_ns);
     out.extend_from_slice(&h.build_id);
@@ -382,6 +422,9 @@ pub fn encode(frame: &PresentationFrame, out: &mut Vec<u8>) -> Result<[u8; 32], 
     put_picture_sections(frame, out)?;
     if aural {
         put_aural_section(frame, out)?;
+    }
+    if emergencies {
+        put_emergency_section(frame, out)?;
     }
     let total = u32::try_from(out.len()).map_err(|_| EncodeError::FrameTooLarge)?;
     patch(out, 8, &total.to_le_bytes());

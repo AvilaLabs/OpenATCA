@@ -3,14 +3,15 @@
 
 use crate::encode::frame_digest;
 use crate::frame::{
-    AlertRecord, AuralEvent, EntryResult, FlightRecord, InhibitArea, ListRow, Overlay,
-    PictureFacts, PresentationFrame, RoutePoint, RouteRecord, ScopeTarget, StatusRecord,
-    TrackRecord, TrailPoint, ALT_REPORTED, AURAL_RAISED, AURAL_STOP, AURAL_STOP_DIVERGING,
-    INTERFACE_MAJOR, KEY_RADAR_HANDLE, OVERLAY_WX_CELL, OVERLAY_WX_EXTENT, OVERLAY_WX_LAYER,
-    SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS,
-    SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS, SECTION_ROUTES, SECTION_STATUS,
-    SECTION_TRACKS, WX_CELLS_MAX, WX_CURRENT, WX_LEVEL_NO_COVERAGE, WX_MODE_EN_ROUTE,
-    WX_MODE_TERMINAL, WX_OUTSIDE, WX_STALE,
+    AlertRecord, AuralEvent, EmergencyNumber, EmergencyRecord, EmergencyText, EntryResult,
+    FlightRecord, InhibitArea, ListRow, Overlay, PictureFacts, PresentationFrame, RoutePoint,
+    RouteRecord, ScopeTarget, StatusRecord, TrackRecord, TrailPoint, ALT_REPORTED, AURAL_RAISED,
+    AURAL_STOP, AURAL_STOP_DIVERGING, EMERGENCIES_MAX, EMERGENCY_FUEL_MAX, EMERGENCY_PERSONS_MAX,
+    INTERFACE_MAJOR, KEY_RADAR_HANDLE, NOT_OBTAINED, OVERLAY_WX_CELL, OVERLAY_WX_EXTENT,
+    OVERLAY_WX_LAYER, SECTION_ALERTS, SECTION_AURAL, SECTION_EMERGENCIES, SECTION_ENTRIES,
+    SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS,
+    SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS, WX_CELLS_MAX, WX_CURRENT, WX_LEVEL_NO_COVERAGE,
+    WX_MODE_EN_ROUTE, WX_MODE_TERMINAL, WX_OUTSIDE, WX_STALE,
 };
 use crate::text::Text;
 use crate::wire::{
@@ -274,6 +275,15 @@ fn decode_into_checked(
             SECTION_FACTS => facts(tag, &mut body, frame)?,
             SECTION_OVERLAYS => overlays(tag, &mut body, frame)?,
             SECTION_AURAL => records(tag, &mut body, &mut frame.aural, aural)?,
+            SECTION_EMERGENCIES => {
+                records(tag, &mut body, &mut frame.emergencies, emergency)?;
+                if frame.emergencies.len() > EMERGENCIES_MAX {
+                    return Err(DecodeError::ValueOutOfRange {
+                        tag,
+                        field: "emergencies",
+                    });
+                }
+            }
             _ if flags & 1 == 1 => {
                 return Err(DecodeError::InterfaceVersionNotSupported(
                     VersionReason::UnknownRequiredSection { tag },
@@ -746,6 +756,70 @@ fn alert(tag: u16, r: &mut Reader<'_>) -> Result<AlertRecord, DecodeError> {
         });
     }
     Ok(a)
+}
+
+fn emergency_text(tag: u16, r: &mut Reader<'_>) -> Result<EmergencyText, DecodeError> {
+    Ok(EmergencyText {
+        at_ns: r.i64().ok_or(short(tag))?,
+        by: r.array().ok_or(short(tag))?,
+        text: r.text().map_err(|f| text_error(tag, f))?,
+    })
+}
+
+fn emergency_number(tag: u16, r: &mut Reader<'_>) -> Result<EmergencyNumber, DecodeError> {
+    Ok(EmergencyNumber {
+        value: r.u32().ok_or(short(tag))?,
+        at_ns: r.i64().ok_or(short(tag))?,
+        by: r.array().ok_or(short(tag))?,
+    })
+}
+
+/// One marked emergency. Its number is from 1.
+fn emergency(tag: u16, r: &mut Reader<'_>) -> Result<EmergencyRecord, DecodeError> {
+    let e = EmergencyRecord {
+        id: r.u32().ok_or(short(tag))?,
+        flags: r.u8().ok_or(short(tag))?,
+        key: r.u32().ok_or(short(tag))?,
+        alert_key: r.u32().ok_or(short(tag))?,
+        gufi: r.array().ok_or(short(tag))?,
+        callsign: r.array().ok_or(short(tag))?,
+        marked_by: r.array().ok_or(short(tag))?,
+        marked_ns: r.i64().ok_or(short(tag))?,
+        lat_e7: r.i32().ok_or(short(tag))?,
+        lon_e7: r.i32().ok_or(short(tag))?,
+        position_ns: r.i64().ok_or(short(tag))?,
+        alt_ft: r.i32().ok_or(short(tag))?,
+        was: r.array().ok_or(short(tag))?,
+        found_ns: r.i64().ok_or(short(tag))?,
+        possible: r.u8().ok_or(short(tag))?,
+        to: r.array().ok_or(short(tag))?,
+        pass: r.array().ok_or(short(tag))?,
+        more_passes: r.u8().ok_or(short(tag))?,
+        plans: r.u8().ok_or(short(tag))?,
+        aircraft_type: emergency_text(tag, r)?,
+        nature: emergency_text(tag, r)?,
+        wishes: emergency_text(tag, r)?,
+        fuel_minutes: emergency_number(tag, r)?,
+        persons: emergency_number(tag, r)?,
+    };
+    let range = |field: &'static str| Err(DecodeError::ValueOutOfRange { tag, field });
+    if e.id == 0 {
+        return range("id");
+    }
+    let over = |n: &EmergencyNumber, most: u32| n.value != NOT_OBTAINED && n.value > most;
+    if over(&e.fuel_minutes, EMERGENCY_FUEL_MAX) {
+        return range("fuel_minutes");
+    }
+    if over(&e.persons, EMERGENCY_PERSONS_MAX) {
+        return range("persons");
+    }
+    if !(-900_000_000..=900_000_000).contains(&e.lat_e7) {
+        return range("lat_e7");
+    }
+    if !(-1_800_000_000..=1_800_000_000).contains(&e.lon_e7) {
+        return range("lon_e7");
+    }
+    Ok(e)
 }
 
 /// One aural event. A kind this version does not know is read (a later minor adds kinds, as it

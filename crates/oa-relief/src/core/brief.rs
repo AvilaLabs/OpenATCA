@@ -132,6 +132,9 @@ pub struct ReliefFacts {
     /// The holds: `Ok(None)` without a hold table, else the head row and the lines.
     pub holds: Result<HoldBrief, String>,
     pub feeds: Vec<FeedLine>,
+    /// The marked emergencies with their details, one line each, facility wide (OA-CA-100); empty
+    /// with none, and then the briefing is the one it was without them.
+    pub emergencies: Vec<String>,
     pub raw_active: bool,
     pub raw_enters: u64,
     pub raw_exits: u64,
@@ -385,6 +388,13 @@ pub fn build(facts: &ReliefFacts) -> ReliefBrief {
         name(&facts.incoming),
         clock(facts.as_of_ns)
     )];
+    // The emergencies come first of all, so that no cut of the briefing's length takes one.
+    lines.extend(
+        facts
+            .emergencies
+            .iter()
+            .map(|line| format!("[2-2-4c.1(d)(11) SPECIAL PROBLEMS] {line}")),
+    );
     lines.push(equipment_line(facts));
     // (9) Special instructions: only the sectors held are known to the session.
     let sectors = match &facts.sectors_held {
@@ -551,6 +561,7 @@ mod tests {
                 vec!["H1".into()],
             ))),
             feeds: vec![("TRACK".into(), "LIVE".into())],
+            emergencies: Vec::new(),
             raw_active: false,
             raw_enters: 0,
             raw_exits: 0,
@@ -560,6 +571,34 @@ mod tests {
 
     fn text(b: &ReliefBrief) -> String {
         b.lines.join("\n")
+    }
+
+    // Derivation: each marked emergency is a line of the briefing under the special problems
+    // item, ahead of the equipment line, and with none the briefing is as it was.
+    // REQ: OA-CA-100
+    #[test]
+    fn the_marked_emergencies_lead_the_briefing() {
+        let none = build(&facts());
+        let mut some = facts();
+        some.emergencies = vec!["EMERGENCY E1 ABC101".into(), "EMERGENCY E2 ABC102".into()];
+        let with = build(&some);
+        let added: Vec<&str> = with
+            .lines
+            .iter()
+            .filter(|l| !none.lines.contains(l))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "[2-2-4c.1(d)(11) SPECIAL PROBLEMS] EMERGENCY E1 ABC101",
+                "[2-2-4c.1(d)(11) SPECIAL PROBLEMS] EMERGENCY E2 ABC102",
+            ]
+        );
+        let at = |start: &str| with.lines.iter().position(|l| l.starts_with(start));
+        assert_eq!(at("[2-2-4c.1(d)(11)"), Some(1), "{:?}", with.lines);
+        assert_eq!(at("[2-2-4c.1(a)(2)"), Some(3), "{:?}", with.lines);
+        assert_eq!(with.lines.len(), none.lines.len() + 2);
     }
 
     // REQ: OA-FLT-067

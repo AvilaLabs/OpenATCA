@@ -484,6 +484,7 @@ fn each_kind_of_control_can_be_removed_and_the_alert_returns() {
                     AlertControlKind::TerrainAircraft => "terrain-aircraft",
                     AlertControlKind::TerrainAll => "terrain-all",
                     AlertControlKind::Emergency => "emergency",
+                    AlertControlKind::EmergencyMark => "emergency-mark",
                 },
                 made.id
             )
@@ -3283,3 +3284,228 @@ fn a_record_that_is_not_the_one_admitted_is_followed_by_its_refusal() {
     assert!(texts[0].contains("result\taccepted"));
     assert!(texts[1].contains("result\trefused"), "{}", texts[1]);
 }
+
+/// Reports like [`step_emergency`] of every aircraft but `silent`.
+fn step_without(runtime: &mut RegionalRuntime, second: i64, silent: u32) -> RegionalFrame {
+    let events = TRACKS
+        .iter()
+        .filter(|k| **k != silent)
+        .map(|k| {
+            report(
+                runtime,
+                second * S,
+                *k,
+                u64::try_from(second).unwrap() * 100 + u64::from(*k),
+            )
+        })
+        .collect();
+    regional_step(
+        runtime,
+        &ReceiptBatch {
+            route_text: Default::default(),
+            receipt_ns: second * S,
+            source_clock_regressions: 0,
+            events,
+        },
+    )
+    .expect("frame")
+}
+
+fn mark_track(address: u32) -> AlertControlRequest {
+    AlertControlRequest::EmergencyMark { key: address }
+}
+
+/// The end of the emergency `id` with `selected` selected, `named` naming it otherwise.
+fn end_mark(id: u32, selected: Option<u32>, named: Option<&str>) -> AlertControlRequest {
+    AlertControlRequest::EmergencyEnd {
+        id,
+        selected,
+        named: named.map(|word| {
+            let mut name = [0; 8];
+            name[..word.len()].copy_from_slice(word.as_bytes());
+            name
+        }),
+    }
+}
+
+/// The words of the emergency alerts of the last frame.
+fn emergency_words_of(runtime: &RegionalRuntime) -> Vec<String> {
+    runtime
+        .presentation_frame()
+        .expect("a presentation frame")
+        .alerts
+        .iter()
+        .filter(|a| a.net == oa_display_interface::NET_EMERGENCY_CODE)
+        .map(|a| a.text.as_str().to_owned())
+        .collect()
+}
+
+fn marks_of_runtime(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_emergency_marks(&runtime.surveillance)
+        .rows()
+        .len()
+}
+
+// Derivation: a mark of an aircraft that squawks nothing is audited before it takes effect; the
+// next frame lists a general emergency for it, sources the controller's, acknowledged, in words
+// that name the position, with no sound; section 13 holds its record with nothing obtained. A
+// transponder that then squawks 7700 is the same emergency: still no sound. A status that states a
+// hijack raises it: a new alert, unacknowledged, which sounds.
+// REQ: OA-CA-094, OA-CA-095, OA-CA-096
+#[test]
+fn a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds() {
+    use oa_display_interface::{
+        AURAL_START, EMERGENCY_SOURCE_ADSB as ADSB, EMERGENCY_SOURCE_CODE as CODE,
+        EMERGENCY_SOURCE_CONTROLLER as CTL, NOT_OBTAINED,
+    };
+    let mut f = chained();
+    let a = 0x00ac_0000;
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[], &[]);
+    }
+    enter(&mut f, 51, 6, mark_track(a));
+    let log = chain_records(&f);
+    assert_eq!(log.len(), 1);
+    assert_eq!(target(&log[0]), "EMERGENCY track AC0000");
+    assert!(details(&log[0]).contains("result\taccepted\n"));
+    step_emergency(&mut f.runtime, 7, &[], &[]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7700, CTL, 1)]);
+    assert_eq!(
+        emergency_words_of(&f.runtime),
+        ["AC0000 EMERGENCY STATED P51"]
+    );
+    assert!(emergency_sounds_of(&f.runtime).is_empty());
+    let frame = f.runtime.presentation_frame().unwrap();
+    let record = frame.emergencies[0];
+    assert_eq!((record.id, record.key, record.alert_key), (1, a, a));
+    assert_eq!(record.fuel_minutes.value, NOT_OBTAINED);
+    assert_eq!(record.persons.value, NOT_OBTAINED);
+    assert_eq!((record.nature.text.len(), record.wishes.text.len()), (0, 0));
+    step_emergency(&mut f.runtime, 8, &[(0, 0o7700)], &[]);
+    assert_eq!(
+        emergency_alerts_of(&f.runtime),
+        [(a, 0o7700, CODE | CTL, 1)]
+    );
+    assert!(emergency_sounds_of(&f.runtime).is_empty());
+    step_emergency(&mut f.runtime, 9, &[(0, 0o7700)], &[(0, 5)]);
+    assert_eq!(
+        emergency_alerts_of(&f.runtime),
+        [(a, 0o7500, CODE | ADSB | CTL, 0)]
+    );
+    assert_eq!(emergency_sounds_of(&f.runtime), [(4, AURAL_START, 0)]);
+}
+
+// Derivation: an aircraft that squawks 7700 and sounds is then marked: the mark acknowledges what
+// it states, so the sound stops, reason acknowledged. Ending the mark while the aircraft still
+// squawks leaves the squawked emergency, unacknowledged, which sounds again.
+// REQ: OA-CA-096, OA-CA-097
+#[test]
+fn a_mark_quiets_the_same_emergency_and_its_end_leaves_the_squawked_one() {
+    use oa_display_interface::{
+        AURAL_START, AURAL_STOP, AURAL_STOP_ACKNOWLEDGED, EMERGENCY_SOURCE_CODE as CODE,
+    };
+    let mut f = chained();
+    let a = 0x00ac_0000;
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[(0, 0o7700)], &[]);
+    }
+    enter(&mut f, 51, 6, mark_track(a));
+    step_emergency(&mut f.runtime, 7, &[(0, 0o7700)], &[]);
+    assert_eq!(
+        emergency_sounds_of(&f.runtime),
+        [(4, AURAL_STOP, AURAL_STOP_ACKNOWLEDGED)]
+    );
+    step_emergency(&mut f.runtime, 8, &[(0, 0o7700)], &[]);
+    enter(&mut f, 51, 9, end_mark(1, Some(a), None));
+    let log = chain_records(&f);
+    assert_eq!(target(log.last().unwrap()), "EMERGENCY-END 1");
+    assert!(details(log.last().unwrap()).contains("SECTOR COORDINATION"));
+    step_emergency(&mut f.runtime, 10, &[(0, 0o7700)], &[]);
+    assert_eq!(emergency_alerts_of(&f.runtime), [(a, 0o7700, CODE, 0)]);
+    assert_eq!(emergency_words_of(&f.runtime), ["AC0000 EMERGENCY 7700"]);
+    assert_eq!(emergency_sounds_of(&f.runtime), [(4, AURAL_START, 0)]);
+    assert!(f
+        .runtime
+        .presentation_frame()
+        .unwrap()
+        .emergencies
+        .is_empty());
+}
+
+// Derivation: a principal that may only monitor is refused and marks nothing; so is a command
+// whose record cannot be written. A key with no track and a mark that is not there are refused
+// with their reasons and audited as refused.
+// REQ: OA-CA-095
+#[test]
+fn a_mark_that_is_refused_or_not_audited_does_not_take_effect() {
+    let mut f = chained();
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[], &[]);
+    }
+    enter_refused(&mut f, 52, 6, mark_track(0x00ac_0000));
+    assert_eq!(marks_of_runtime(&f.runtime), 0);
+    let reason = enter_refused(&mut f, 51, 6, mark_track(0x00ac_0099));
+    assert_eq!(reason, crate::emergency_marks::NO_SUCH_TRACK);
+    let reason = enter_refused(&mut f, 51, 6, end_mark(4, None, None));
+    assert_eq!(reason, crate::emergency_marks::NO_SUCH_EMERGENCY);
+    let log = chain_records(&f);
+    assert!(details(log.last().unwrap()).contains("result\trefused\n"));
+    assert_eq!(marks_of_runtime(&f.runtime), 0);
+
+    let mut f = fixture();
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[], &[]);
+    }
+    f.audit.audit_log = f.dir.clone();
+    regional_alert_control(
+        &mut f.runtime,
+        &mut f.audit,
+        &command(51, 6, mark_track(0x00ac_0000)),
+    )
+    .expect_err("no record, no mark");
+    assert_eq!(marks_of_runtime(&f.runtime), 0);
+}
+
+// Derivation: the marked aircraft stops being reported and its track is dropped. The emergency is
+// still listed: an alert under the mark's own number, acknowledged, and a record with the last
+// position and its time and no track. A controller then ends it and nothing is left.
+// REQ: OA-CA-097
+#[test]
+fn a_mark_whose_track_is_lost_stays_listed_until_a_controller_ends_it() {
+    use oa_display_interface::{
+        EMERGENCY_HAS_POSITION, EMERGENCY_ON_TRACK, EMERGENCY_UNATTACHED_KEY,
+    };
+    let mut f = chained();
+    let a = 0x00ac_0000;
+    for second in 1..=5 {
+        step_emergency(&mut f.runtime, second, &[], &[]);
+    }
+    enter(&mut f, 51, 5, mark_track(a));
+    for second in 6..=90 {
+        step_without(&mut f.runtime, second, 0);
+    }
+    let key = EMERGENCY_UNATTACHED_KEY | 1;
+    assert_eq!(
+        emergency_alerts_of(&f.runtime)
+            .iter()
+            .map(|a| (a.0, a.1, a.3))
+            .collect::<Vec<_>>(),
+        [(key, 0o7700, 1)]
+    );
+    let record = f.runtime.presentation_frame().unwrap().emergencies[0];
+    assert_eq!((record.key, record.alert_key), (0, key));
+    assert_eq!(
+        record.flags & (EMERGENCY_ON_TRACK | EMERGENCY_HAS_POSITION),
+        EMERGENCY_HAS_POSITION
+    );
+    assert!((5 * S..90 * S).contains(&record.position_ns));
+    let reason = enter_refused(&mut f, 51, 90, end_mark(1, Some(a), None));
+    assert_eq!(reason, crate::emergency_marks::WRONG_AIRCRAFT);
+    enter(&mut f, 51, 93, end_mark(1, None, Some("AC0000")));
+    step_emergency(&mut f.runtime, 93, &[], &[]);
+    assert!(emergency_alerts_of(&f.runtime).is_empty());
+    assert_eq!(marks_of_runtime(&f.runtime), 0);
+}
+
+#[path = "emergency_session_tests.rs"]
+mod emergency_session;

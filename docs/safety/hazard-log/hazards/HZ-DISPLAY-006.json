@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-006",
   "function": "traffic_and_safety_status_display",
-  "cause": "The engine states a sound for an alert that a controller has already acknowledged, never states the stop of one, fails to state a sound for a conflict, terrain, Mode C intruder or emergency-code alert that is due, or lists no alert for an aircraft that squawks or reports an emergency, states one for a pair of aircraft that is moving apart, or a display plays a sound the frame did not state or shows no mark for one it did. The engine cannot hear a sound: it states when a sound is due and when it stops, and a display plays it. Held down by: an aural event in the frame for every sound due, with its kind, grade, alert identity, start and, for a stop, its reason (acknowledged, alert closed or diverging); one written test of a pair moving apart (horizontal and vertical) that the sound and the conformance kit share; the existing audited entries as the controller's acknowledgement (the suppression of a Mode C intruder alert is one, held to the position that owns one of its flights, JO 7110.65BB 5-14-6c); a conformance kit that checks an event is stated for each alert the written list says sounds (docs/design/AURAL_ALERTS.md), that a stop follows the acknowledgement, that none sounds for a diverging pair and that each sounding event is reported shown; and a reference display that shows a mark for each. The sound's design, volume and playback belong to the buyer and are not checked: a display that plays nothing or the wrong sound while it states a mark defeats all of these. Whether ERAM and STARS sound each alert, and how, is not public (docs/design/AURAL_ALERTS.md), so the list is the product's.",
+  "cause": "The engine states a sound for an alert that a controller has already acknowledged, never states the stop of one, fails to state a sound for a conflict, terrain, Mode C intruder or emergency-code alert that is due, or lists no alert for an aircraft that squawks or reports an emergency, states one for a pair of aircraft that is moving apart, or a display plays a sound the frame did not state or shows no mark for one it did. The engine cannot hear a sound: it states when a sound is due and when it stops, and a display plays it. Held down by: an aural event in the frame for every sound due, with its kind, grade, alert identity, start and, for a stop, its reason (acknowledged, alert closed or diverging); one written test of a pair moving apart (horizontal and vertical) that the sound and the conformance kit share; the existing audited entries as the controller's acknowledgement (the suppression of a Mode C intruder alert is one, held to the position that owns one of its flights, JO 7110.65BB 5-14-6c); a conformance kit that checks an event is stated for each alert the written list says sounds (docs/design/AURAL_ALERTS.md), that a stop follows the acknowledgement, that none sounds for a diverging pair and that each sounding event is reported shown; and a reference display that shows a mark for each. The sound's design, volume and playback belong to the buyer and are not checked: a display that plays nothing or the wrong sound while it states a mark defeats all of these. Whether ERAM and STARS sound each alert, and how, is not public (docs/design/AURAL_ALERTS.md), so the list is the product's. The same hazard holds for an emergency a controller has marked (OA-CA-094 to 100): it must not be lost (ended by a lost or coasting track, a code change, a handoff, a relief, the close of the flight, a restart or a full table), shown on another aircraft (flight data that moves: a join, drop, tag, swap or refile; a track swap, a re-used address, a duplicate track), hide a radio failure or lost link, or have its details lost. Held down by: the mark is on the aircraft, and while its track is live only a controller's audited entry moves or ends it; a changed or dropped label is told until checked; a mark with no track stays listed with its last position and goes back only to the one live track with its address or flight that is within reach and contradicts nothing; a general-emergency mark quiets no radio failure or lost link; it is replayed from the input log; a mark past the bound is refused by name and none is dropped; the sender of a flight going to another facility is told to pass it by voice until it says it has.",
   "effect": "A controller may not be told by sound of a developing loss of separation or a terrain warning, may be told again of one already acknowledged, or may be sounded for aircraft that are moving apart and learn to discount the sound.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -18,7 +18,14 @@
     "OA-CA-086",
     "OA-TRK-460",
     "OA-DIF-045",
-    "OA-DSP-180"
+    "OA-DSP-180",
+    "OA-CA-094",
+    "OA-CA-095",
+    "OA-CA-096",
+    "OA-CA-097",
+    "OA-CA-098",
+    "OA-CA-099",
+    "OA-CA-100"
   ],
   "source_refs": [
     {
@@ -32,6 +39,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-032 through OA-DIF-034 and OA-DSP-175"
+    },
+    {
+      "document": "docs/requirements/safety-nets.md",
+      "locator": "OA-CA-094 to OA-CA-100"
     }
   ],
   "verification_refs": [
@@ -344,6 +355,596 @@
       "requirement_id": "OA-CA-086",
       "file": "tools/oa-regional-session/src/ca_console.rs",
       "test_name": "an_emergency_acknowledgment_names_the_aircraft_and_the_four_digit_code"
+    },
+    {
+      "requirement_id": "OA-CA-094",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_needs_nothing_but_the_aircraft_and_one_aircraft_has_one"
+    },
+    {
+      "requirement_id": "OA-CA-094",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "every_order_of_events_up_to_five_agrees_with_the_model"
+    },
+    {
+      "requirement_id": "OA-CA-094",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds"
+    },
+    {
+      "requirement_id": "OA-CA-094",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "the_emergency_section_is_there_only_with_an_emergency_and_round_trips"
+    },
+    {
+      "requirement_id": "OA-CA-094",
+      "file": "crates/oa-track-core/src/emergency.rs",
+      "test_name": "a_stated_emergency_ranks_as_general_and_lowers_nothing"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_console.rs",
+      "test_name": "the_entries_read_a_mark_with_nothing_else_and_each_detail_with_its_number"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_needs_nothing_but_the_aircraft_and_one_aircraft_has_one"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_full_table_refuses_the_next_mark_and_drops_none"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "an_end_names_the_aircraft_unless_it_is_selected"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "a_vt_release_leaves_nothing_pointed_at_for_a_mark"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "a_mark_by_a_word_that_is_another_aircrafts_callsign_is_refused"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "any_aircraft_is_selected_and_marked_at_the_console"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_that_is_refused_or_not_audited_does_not_take_effect"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_flight_on_no_track_is_marked_while_surveillance_is_withheld"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_pilot_on_no_track_is_marked_by_his_name_with_a_flight_plan_or_none"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "two_flights_of_one_name_are_told_apart_by_their_plan_numbers"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_second_pilot_of_one_name_is_told_how_he_is_marked"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_key_the_tracker_does_not_hold_is_refused_with_what_is_true"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "the_last_position_of_a_lost_mark_is_the_one_at_its_time"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "an_acknowledgement_clears_only_what_could_have_been_read"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "the_line_of_the_marks_off_names_every_number_it_holds"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator_entry_tests.rs",
+      "test_name": "a_held_track_is_selected_and_marked_while_the_picture_is_withheld"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_held_track_is_marked_and_lost_while_the_picture_is_withheld"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_plan_of_a_flight_on_another_track_marks_the_second_pilot"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "an_entry_before_the_first_frame_after_a_restore_is_as_any_other"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "what_adds_to_a_mark_takes_effect_at_once_and_what_takes_away_waits"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "no_other_control_throws_out_an_entry_on_a_mark_that_waits"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "a_mark_that_is_refused_since_one_is_held_keeps_that_one_from_ending"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "a_detail_said_again_is_not_cleared_by_an_entry_made_before_it"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "a_mark_whose_record_is_lost_stands_and_is_told_and_counted"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "the_record_says_the_flight_passed_the_plan_tied_and_the_aircraft_ended"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "thirty_two_emergencies_of_three_digits_are_checked_by_one_entry"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator_loop_tests.rs",
+      "test_name": "the_reply_to_an_entry_on_a_mark_names_its_aircraft_with_deferral_on_and_off"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/operator_loop_tests.rs",
+      "test_name": "an_end_refused_while_it_waits_names_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "a_refused_move_cancels_another_positions_end_only_of_the_mark_that_is_held"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "an_entry_that_waits_is_refused_with_the_callsign_its_aircraft_has_now"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "the_refusal_record_of_an_entry_that_waited_names_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs",
+      "test_name": "a_restored_session_keeps_a_mark_whose_record_was_queued_or_lost"
+    },
+    {
+      "requirement_id": "OA-CA-095",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_restart_keeps_a_mark_whose_record_was_still_queued_and_says_when_it_is_lost"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "every_order_of_events_up_to_five_agrees_with_the_model"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_is_a_quiet_general_emergency_and_only_a_higher_one_sounds"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_quiets_the_same_emergency_and_its_end_leaves_the_squawked_one"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_radio_failure_keeps_its_own_alert_and_sound_beside_a_mark"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_squawk_acknowledged_by_command_stays_quiet_when_the_mark_ends"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_radio_failure_stays_on_a_mark_with_no_track"
+    },
+    {
+      "requirement_id": "OA-CA-096",
+      "file": "crates/oa-reference-display/src/scope.rs",
+      "test_name": "of_two_words_for_one_aircraft_the_word_of_both_is_kept"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "a_status_of_any_kind_is_reported_as_it_is_drawn"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "a_mark_that_waits_for_a_report_says_so"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_changed_or_dropped_label_is_told_and_the_mark_stays_on_the_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_label_that_changes_back_is_told_against_the_one_in_between"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_with_no_track_goes_back_only_to_the_one_track_that_fits"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "one_track_is_found_by_no_two_marks"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_waits_for_the_next_report_of_a_track_whose_last_was_not_read"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_goes_back_by_itself_only_in_time_and_by_an_icao_address_or_its_flight"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "two_marks_on_one_track_after_a_rename_both_stay_and_both_are_told"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_controllers_move_and_the_fusions_rename_are_all_that_change_a_live_marks_track"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "an_end_names_the_aircraft_unless_it_is_selected"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "every_order_of_events_up_to_five_agrees_with_the_model"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_quiets_the_same_emergency_and_its_end_leaves_the_squawked_one"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs",
+      "test_name": "a_mark_whose_track_is_lost_stays_listed_until_a_controller_ends_it"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "an_adversary_that_knows_the_aircraft_finds_no_mark_astray"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "the_sequences_the_adversary_once_set_aside_have_no_fault"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "a_pause_of_the_track_feed_takes_no_mark_off_its_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "a_mark_is_found_again_only_by_what_identifies_its_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "a_mark_does_not_go_on_a_track_whose_report_the_clock_gate_held"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_suspended_track_keeps_its_mark"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_coasting_track_keeps_its_mark_and_a_dropped_one_leaves_it_listed"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_closed_flight_leaves_the_mark_on_its_aircraft_and_is_told"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_swap_of_callsigns_leaves_the_mark_on_its_aircraft_and_is_told"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_flight_that_moves_to_another_aircraft_leaves_the_mark"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_track_taken_by_another_flight_keeps_the_mark_and_is_told"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "an_address_used_again_after_the_track_is_lost_does_not_take_the_mark"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_tagged_dropped_and_retagged_track_keeps_its_mark_and_the_frame_says_so"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_flight_on_no_track_is_marked_while_surveillance_is_withheld"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_held_track_with_no_flight_gives_the_mark_its_place_and_keeps_its_label"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_comes_off_a_track_the_tracker_lets_go_and_that_is_told"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_pilot_on_no_track_is_marked_by_his_name_with_a_flight_plan_or_none"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "one_aircraft_marked_as_a_flight_and_as_a_track_says_so_on_both"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_held_track_is_marked_and_lost_while_the_picture_is_withheld"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "a_mark_does_not_go_on_a_track_in_the_frame_its_callsign_changes"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_is_said_to_wait_no_longer_than_five_minutes"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_moved_to_a_radar_track_stays_there_when_its_address_returns"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_change_is_acknowledged_after_the_clock_of_the_reports_steps_back"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_last_seen_after_now_is_not_put_on_a_track_by_itself"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_adversary_tests.rs",
+      "test_name": "a_mark_waits_while_the_aircraft_on_its_address_says_nothing"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_silent_track_does_not_take_a_mark_whose_aircraft_had_said_its_callsign"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "an_aircraft_that_never_said_a_callsign_is_found_by_its_flights_or_not_at_all"
+    },
+    {
+      "requirement_id": "OA-CA-097",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "the_line_of_the_marks_off_says_which_of_them_wait"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "the_list_stays_in_its_rows_with_the_selected_mark_and_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "long_details_are_broken_between_words_and_never_cut"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "a_status_row_that_reaches_the_column_is_not_covered"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "the_list_keeps_four_rows_with_every_banner_up"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "an_emergency_word_is_not_lost_among_sixty_aircraft"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-display-kit-reference/tests/emergency_list.rs",
+      "test_name": "the_list_is_clear_of_the_notices_at_any_height_of_the_strip"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/emergency_console.rs",
+      "test_name": "the_entries_read_a_mark_with_nothing_else_and_each_detail_with_its_number"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "details_are_stated_one_at_a_time_replaced_and_set_back"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "the_list_of_every_mark_pages_within_a_console_row"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "the_type_is_the_flights_until_a_controller_states_one"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "the_emergency_section_is_there_only_with_an_emergency_and_round_trips"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "the_column_goes_on_below_a_row_that_reaches_into_it"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "with_no_column_the_selected_aircraft_still_has_a_line"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "the_selected_mark_is_never_left_out_and_what_is_listed_is_what_is_drawn"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "a_mark_found_again_is_first_and_one_off_its_track_says_what_it_may_be"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "the_selected_mark_stands_at_every_text_size"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "a_typed_name_a_first_track_and_one_aircraft_twice_are_said_as_they_are"
+    },
+    {
+      "requirement_id": "OA-CA-098",
+      "file": "crates/oa-reference-display/src/emergency_list.rs",
+      "test_name": "every_selected_mark_keeps_its_short_form_as_far_as_the_rows_go"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_flight_another_facility_has_is_to_be_passed_however_it_came_to_be_there"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_mark_is_not_passed_until_the_sender_says_so"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_handoff_out_of_the_facility_is_told_until_the_sender_says_it_is_passed"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_session_tests.rs",
+      "test_name": "a_mark_made_or_moved_onto_a_flight_already_elsewhere_is_to_be_passed"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_retag_takes_away_no_pass_that_is_still_due"
+    },
+    {
+      "requirement_id": "OA-CA-099",
+      "file": "tools/oa-regional-session/src/emergency_marks_tests.rs",
+      "test_name": "a_pass_the_full_table_cannot_hold_is_still_told"
+    },
+    {
+      "requirement_id": "OA-CA-100",
+      "file": "tools/oa-regional-session/src/entry_live_tests.rs",
+      "test_name": "a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly"
+    },
+    {
+      "requirement_id": "OA-CA-100",
+      "file": "crates/oa-relief/src/core/brief.rs",
+      "test_name": "the_marked_emergencies_lead_the_briefing"
     }
   ],
   "proof_refs": []

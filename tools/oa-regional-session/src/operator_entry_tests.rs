@@ -219,3 +219,137 @@ fn a_result_is_published_under_the_display_sequence_of_its_request() {
 fn run(runner: &mut SessionRunner, line: &str) {
     run_line(runner, line);
 }
+
+// Derivation: a word that is the hexadecimal key of one aircraft and the callsign another reports
+// says neither: the mark is refused and nothing is marked. The flight's own callsign, which is its
+// own key, is taken.
+// REQ: OA-CA-095
+#[test]
+fn a_mark_by_a_word_that_is_another_aircrafts_callsign_is_refused() {
+    let source = include_str!("../examples/synthetic-session.tsv");
+    let recording: String = source
+        .lines()
+        .filter(|line| !line.contains("\tCOMMAND\t"))
+        .map(|line| {
+            if line.contains("\tABC102\t") && line.contains("\tPOS\t") {
+                format!("{line}\tCALLSIGN\tACA123\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    let output = std::env::temp_dir().join(format!("oa-entry-word-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let batches = parse_recording(recording.as_bytes()).unwrap();
+    let (mut runner, _, _) =
+        init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
+    for line in [
+        "NEXT",
+        "NEXT",
+        "ACTOR 1",
+        "EMERGENCY ACA123",
+        "EMERGENCY ABC101",
+        "EMERGENCY_FLIGHT ABC101",
+        "EMERGENCY_FLIGHT ZZZ9",
+        "NEXT",
+        "EMERGENCY_LIST",
+    ] {
+        run(&mut runner, line);
+    }
+    let journal = journal_text(&runner);
+    for part in [
+        "EMERGENCY refused: ACA123 is also a callsign",
+        "EMERGENCY ACCEPTED EMERGENCY E1 ABC101",
+        "the aircraft already has this emergency; enter its details by that number: E1",
+        "EMERGENCIES 2 PAGE 1/1: E1 ABC101; E2 ZZZ9 NO FLIGHT PLAN, NO TRACK",
+    ] {
+        assert!(journal.contains(part), "{part}: {journal}");
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: the console's own path to a mark. ABC102 has no flight: SELECT takes it all the same
+// and EMERGENCY with no key marks it. A selection one position made is refused to the other. Each
+// accepted entry's reply names the aircraft, an end of an unselected one needs its name, and the
+// list shows what is held.
+// REQ: OA-CA-095
+#[test]
+fn any_aircraft_is_selected_and_marked_at_the_console() {
+    let source = include_str!("../examples/synthetic-session.tsv");
+    let recording: String = source
+        .lines()
+        .filter(|line| !line.contains("\tCOMMAND\t"))
+        .filter(|line| !line.contains("\tABC102\t") || line.contains("\tSURVEILLANCE\t"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let output = std::env::temp_dir().join(format!("oa-entry-mark-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let batches = parse_recording(recording.as_bytes()).unwrap();
+    let (mut runner, _, _) =
+        init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
+    for line in [
+        "NEXT",
+        "NEXT",
+        "ACTOR 1",
+        "SELECT ABC102",
+        "EMERGENCY",
+        "NEXT",
+        "SELECT ABC101",
+        "ACTOR 2",
+        "EMERGENCY",
+        "SELECT ABC101",
+        "EMERGENCY",
+        "NEXT",
+        "EMERGENCY_END 1 LANDED",
+        "EMERGENCY_END 1 ABC102 LANDED",
+        "NEXT",
+        "EMERGENCY_LIST",
+    ] {
+        run(&mut runner, line);
+    }
+    let journal = journal_text(&runner);
+    for part in [
+        "SELECT 00ABC102 NO FLIGHT",
+        "EMERGENCY ACCEPTED EMERGENCY E1 ABC102",
+        "selection was made by another position",
+        "EMERGENCY ACCEPTED EMERGENCY E2 ABC101",
+        "EMERGENCY_END 1 REFUSED",
+        "EMERGENCY_END 1 ACCEPTED EMERGENCY E1 ABC102",
+        "EMERGENCIES 1 PAGE 1/1: E2 ABC101",
+    ] {
+        assert!(journal.contains(part), "{part}: {journal}");
+    }
+    let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: the track feed is lost, so the picture is withheld. A track the tracker still holds
+// is selected, said to be not shown, and marked by that selection.
+// REQ: OA-CA-095
+#[test]
+fn a_held_track_is_selected_and_marked_while_the_picture_is_withheld() {
+    let source = include_str!("../examples/synthetic-session.tsv");
+    let recording: String = source
+        .lines()
+        .filter(|line| !line.contains("\tCOMMAND\t"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let output = std::env::temp_dir().join(format!("oa-entry-withheld-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
+    let batches = parse_recording(recording.as_bytes()).unwrap();
+    let (mut runner, _, _) =
+        init_runner(&output, &crate::cli::ModelSource::Synthetic, batches, None).unwrap();
+    for _ in 0..5 {
+        run(&mut runner, "NEXT");
+    }
+    for line in ["ACTOR 1", "SELECT ABC102", "EMERGENCY", "NEXT"] {
+        run(&mut runner, line);
+    }
+    let journal = journal_text(&runner);
+    for part in [
+        "SELECT 00ABC102 NOT SHOWN",
+        "EMERGENCY ACCEPTED EMERGENCY E1",
+    ] {
+        assert!(journal.contains(part), "{part}: {journal}");
+    }
+    let _ = fs::remove_dir_all(output);
+}

@@ -139,6 +139,7 @@ pub fn request_for(
         Action::CaSuppress(a) => (k::CA_SUPPRESS, vec![Arg::U32(*a)]),
         Action::CaRestore(id) => (k::CA_RESTORE, vec![Arg::U32(*id)]),
         Action::CaControl(e) => control_parts(e),
+        Action::Emergency(e) => emergency_parts(e),
         Action::Hold(h) => hold_parts(h),
         Action::Sectors(s) => sector_parts(s),
         Action::SignIn(s) => signin_parts(s),
@@ -257,6 +258,137 @@ fn ctl_parts(command: &CtlCommand) -> (u16, Vec<Arg>) {
     }
 }
 
+fn emergency_parts(entry: &EmergencyEntry) -> (u16, Vec<Arg>) {
+    match *entry {
+        EmergencyEntry::Mark { key } => {
+            (k::EMERGENCY_MARK, key.map(Arg::U32).into_iter().collect())
+        }
+        EmergencyEntry::End {
+            id,
+            reason,
+            reason_len,
+        } => {
+            let used = reason.get(..usize::from(reason_len)).unwrap_or(&[]);
+            (
+                k::EMERGENCY_END,
+                vec![Arg::U32(id), text(&String::from_utf8_lossy(used))],
+            )
+        }
+        EmergencyEntry::State { id, detail } => match detail {
+            Detail::Nature(t) => (k::EMERGENCY_NATURE, vec![Arg::U32(id), text(t.as_str())]),
+            Detail::Wishes(t) => (k::EMERGENCY_WISHES, vec![Arg::U32(id), text(t.as_str())]),
+            Detail::FuelMinutes(v) => (k::EMERGENCY_FUEL, vec![Arg::U32(id), Arg::U32(v)]),
+            Detail::Persons(v) => (k::EMERGENCY_PERSONS, vec![Arg::U32(id), Arg::U32(v)]),
+            Detail::Type(t) => (k::EMERGENCY_TYPE, vec![Arg::U32(id), text(t.as_str())]),
+        },
+        EmergencyEntry::Clear { id, field } => {
+            (k::EMERGENCY_CLEAR, vec![Arg::U32(id), text(field.word())])
+        }
+        EmergencyEntry::Move { id } => (k::EMERGENCY_MOVE, vec![Arg::U32(id)]),
+        EmergencyEntry::Checked { ids } => (
+            k::EMERGENCY_CHECKED,
+            ids.iter()
+                .take_while(|id| **id != 0)
+                .map(|id| Arg::U32(*id))
+                .collect(),
+        ),
+        EmergencyEntry::Passed { id, callsign } => {
+            let mut args = vec![Arg::U32(id)];
+            if !crate::emergency_marks::name_text(&callsign).is_empty() {
+                args.push(Arg::Name(callsign));
+            }
+            (k::EMERGENCY_PASSED, args)
+        }
+        EmergencyEntry::List { page } => (k::EMERGENCY_LIST, vec![Arg::U32(page)]),
+        EmergencyEntry::Flight { callsign, plan } => {
+            let mut args = vec![Arg::Name(callsign)];
+            let number = crate::emergency_marks::name_text(&plan);
+            if !number.is_empty() {
+                args.push(Arg::Text(Text::from_str_clipped(number).0));
+            }
+            (k::EMERGENCY_FLIGHT, args)
+        }
+    }
+}
+
+/// The emergency entries (kinds 131 to 143), read as the console reads them.
+fn emergency_entry(kind: u16, a: &mut Args<'_>) -> Result<EmergencyEntry, String> {
+    if kind == k::EMERGENCY_MARK {
+        let key = if a.rest.is_empty() {
+            None
+        } else {
+            // A track's key: an address, or a radar handle above the addresses.
+            Some(a.u32().and_then(|key| {
+                if key == 0 {
+                    Err(ARGUMENT_OUT_OF_RANGE.to_owned())
+                } else {
+                    Ok(key)
+                }
+            })?)
+        };
+        return Ok(EmergencyEntry::Mark { key });
+    }
+    if kind == k::EMERGENCY_LIST {
+        let page = if a.rest.is_empty() { 1 } else { a.u32()? };
+        if page == 0 {
+            return Err(ARGUMENT_OUT_OF_RANGE.to_owned());
+        }
+        return Ok(EmergencyEntry::List { page });
+    }
+    if kind == k::EMERGENCY_FLIGHT {
+        let callsign = name_str(&a.name()?);
+        let plan = if a.rest.is_empty() {
+            Text::EMPTY
+        } else {
+            a.text()?
+        };
+        return crate::emergency_console::flight_entry(callsign.as_bytes(), plan.as_bytes());
+    }
+    let id = a.u32()?;
+    let detail = match kind {
+        k::EMERGENCY_END => {
+            let reason = a.text()?;
+            return crate::emergency_console::end_entry(id, reason.as_bytes());
+        }
+        k::EMERGENCY_NATURE => {
+            Detail::Nature(crate::emergency_console::detail_text(a.text()?.as_bytes())?)
+        }
+        k::EMERGENCY_WISHES => {
+            Detail::Wishes(crate::emergency_console::detail_text(a.text()?.as_bytes())?)
+        }
+        k::EMERGENCY_FUEL => Detail::FuelMinutes(a.u32()?),
+        k::EMERGENCY_MOVE => return Ok(EmergencyEntry::Move { id }),
+        k::EMERGENCY_CHECKED => {
+            let mut ids = vec![id];
+            while !a.rest.is_empty() {
+                ids.push(a.u32()?);
+            }
+            return crate::emergency_console::checked_entry(&ids);
+        }
+        k::EMERGENCY_PASSED => {
+            let callsign = if a.rest.is_empty() {
+                String::new()
+            } else {
+                name_str(&a.name()?)
+            };
+            return crate::emergency_console::passed_entry(id, callsign.as_bytes());
+        }
+        k::EMERGENCY_TYPE => {
+            Detail::Type(crate::emergency_console::type_name(a.text()?.as_bytes())?)
+        }
+        k::EMERGENCY_CLEAR => {
+            let word = a.text()?;
+            let field = crate::emergency_marks::DetailField::ALL
+                .into_iter()
+                .find(|field| field.word() == word.as_str())
+                .ok_or_else(|| ARGUMENT_OUT_OF_RANGE.to_owned())?;
+            return Ok(EmergencyEntry::Clear { id, field });
+        }
+        _ => Detail::Persons(a.u32()?),
+    };
+    Ok(EmergencyEntry::State { id, detail })
+}
+
 fn control_parts(entry: &ControlEntry) -> (u16, Vec<Arg>) {
     let mut args = vec![
         Arg::U64(entry.principal),
@@ -321,6 +453,8 @@ fn control_parts(entry: &ControlEntry) -> (u16, Vec<Arg>) {
 }
 
 use crate::alert_control::AlertControlKind;
+use crate::emergency_console::EmergencyEntry;
+use crate::emergency_marks::Detail;
 
 const fn kind_tag(kind: AlertControlKind) -> u8 {
     match kind {
@@ -331,6 +465,7 @@ const fn kind_tag(kind: AlertControlKind) -> u8 {
         AlertControlKind::TerrainAircraft => 4,
         AlertControlKind::TerrainAll => 5,
         AlertControlKind::Emergency => 6,
+        AlertControlKind::EmergencyMark => 7,
     }
 }
 
@@ -343,6 +478,7 @@ fn kind_from_tag(tag: u8) -> Option<AlertControlKind> {
         4 => AlertControlKind::TerrainAircraft,
         5 => AlertControlKind::TerrainAll,
         6 => AlertControlKind::Emergency,
+        7 => AlertControlKind::EmergencyMark,
         _ => return None,
     })
 }
@@ -636,6 +772,9 @@ pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
         ),
         k::CA_RESTORE => Action::CaRestore(a.u32()?),
         k::CA_GROUP..=k::EMERGENCY_ACK => Action::CaControl(control_entry(kind, &mut a)?),
+        k::EMERGENCY_MARK..=k::EMERGENCY_FLIGHT => {
+            Action::Emergency(emergency_entry(kind, &mut a)?)
+        }
         _ => return console_action(kind, &mut a),
     })
 }

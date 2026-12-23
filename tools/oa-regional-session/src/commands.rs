@@ -1603,8 +1603,14 @@ pub(crate) fn flush_records(
                         }
                         Body::Held(held) => {
                             held_refused.push((ticket, held.command.table()));
-                            let text =
-                                crate::entry_held::refuse_held(audit, pending, &held, NOT_RECORDED);
+                            // It had a record, which names its aircraft.
+                            let text = crate::entry_held::refuse_held(
+                                audit,
+                                pending,
+                                &held,
+                                None,
+                                NOT_RECORDED,
+                            );
                             pending.note_display(ticket, text);
                         }
                     }

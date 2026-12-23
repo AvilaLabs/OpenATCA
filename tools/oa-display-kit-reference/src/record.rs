@@ -7,17 +7,24 @@
 //! on the commit that built it. [`record`] returns every file; the `oa-display-kit-record` program
 //! writes them or checks that the committed ones are the same.
 
+use oa_display::core::interaction::TargetView;
 use oa_display_interface as dif;
 use oa_display_interface::{AlertRecord, EntryResult, PresentationFrame, StatusRecord};
+use oa_regional_session::alert_control::{
+    AlertControlAudit, AlertControlCommand, AlertControlRequest,
+};
 use oa_regional_session::aural_events::AuralBook;
+use oa_regional_session::emergency_marks::{Detail, DetailText, TypeName};
+use oa_regional_session::input::{EventKind, NormalizedEvent};
 use oa_regional_session::parse_event_line;
 use oa_regional_session::radar_input::{parse_sites, RadarSites, SensorFeed, SITES_HEADER};
 use oa_regional_session::runtime::{
-    message_numbers, regional_clock_tick, regional_inject_tracker_failure, regional_set_radar,
-    regional_step,
+    message_numbers, regional_alert_control, regional_clock_tick, regional_inject_tracker_failure,
+    regional_select, regional_set_radar, regional_step, RegionalRuntime,
 };
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The seed and size of the synthetic scene.
 const SEED: u64 = 20_261_216;
@@ -830,6 +837,326 @@ fn aural_emergency_acknowledged(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+/// The flight the marked aircraft of the scenarios below is given, and its plan.
+const MARK_FLIGHT: u128 = 0x1234;
+/// The principal of the registry that enters for SECTOR1.
+const MARK_PRINCIPAL: u64 = 1;
+/// Most seconds a session is run for a track it no longer hears to die.
+const LOSE_SECONDS: u32 = 180;
+
+/// A session of the synthetic scene in which a controller marks an aircraft: the frames of the
+/// scenarios below are the ones it publishes, from its own entries (OA-CA-094 to OA-CA-099).
+struct MarkSession {
+    load: ScaleLoad,
+    runtime: RegionalRuntime,
+    audit: AlertControlAudit,
+    dir: std::path::PathBuf,
+    /// The next second.
+    second: u32,
+    /// The marked aircraft's address, its callsign, and its view of the last frame.
+    key: u32,
+    callsign: String,
+    view: Option<TargetView>,
+    /// The code it sends, whether it is heard, and whether its flight is in the session.
+    squawk: Option<u16>,
+    silent: bool,
+    flight: bool,
+}
+
+impl Drop for MarkSession {
+    fn drop(&mut self) {
+        // The audit chain is scratch: a directory that stays behind harms nothing.
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl MarkSession {
+    fn new(b: &mut Builder) -> Result<Self, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oa-kit-mark-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let key = b.key(9)?;
+        let callsign = b
+            .base(0)?
+            .tracks
+            .iter()
+            .find(|t| t.key == key)
+            .map(|t| t.callsign)
+            .ok_or("the scene lacks an aircraft")?;
+        let callsign = String::from_utf8_lossy(&callsign)
+            .trim_end_matches([' ', '\0'])
+            .to_owned();
+        // The scene's frame was asked for only to read it.
+        b.sequence -= 1;
+        let mut session = Self {
+            load: ScaleLoad::new(LoadSpec {
+                seed: SEED,
+                aircraft: AIRCRAFT,
+                variant: LoadVariant::Dense,
+            }),
+            runtime: new_runtime(centre_for(LoadVariant::Dense), profile_for(true), false)?,
+            audit: AlertControlAudit {
+                audit_log: dir.join("alert-control.audit"),
+                checkpoint: oa_audit_core::genesis(),
+                registry: oa_audit_core::parse_principal_registry(
+                    b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n",
+                )
+                .map_err(|e| format!("registry: {e:?}"))?,
+            },
+            dir,
+            second: 1,
+            key,
+            callsign,
+            view: None,
+            squawk: None,
+            silent: false,
+            flight: false,
+        };
+        while session.second < FIRST_SECOND {
+            session.step(&[])?;
+        }
+        Ok(session)
+    }
+
+    /// The flight row `body` of the coming second.
+    fn row(&self, sequence: u64, body: &str) -> Result<NormalizedEvent, String> {
+        let t = u64::from(self.second) * 1_000_000_000;
+        let row = format!(
+            "v1\t{t}\t{t}\t{sequence}\tFLIGHT\t{MARK_FLIGHT:032X}\t{:06X}\tZAU1\t{body}",
+            self.key
+        );
+        parse_event_line(&row).map_err(|e| format!("{e:?}"))
+    }
+
+    /// One second of the load, with the flight rows `rows`: the frame the session publishes. The
+    /// marked aircraft is selected, as the position that enters its details has it.
+    fn step(&mut self, rows: &[&str]) -> Result<PresentationFrame, String> {
+        if let Some(view) = self.view {
+            let identity = (view.identity_present == 1).then_some(view.identity);
+            regional_select(&mut self.runtime, self.key, view.generation, identity)?;
+        }
+        let mut batch = self.load.batch(self.second)?;
+        let key = self.key;
+        if self.silent {
+            batch.events.retain(|e| e.identity.aircraft_address != key);
+        }
+        for event in &mut batch.events {
+            if event.identity.aircraft_address != key {
+                continue;
+            }
+            if let EventKind::Position { squawk, .. } = &mut event.kind {
+                *squawk = self.squawk;
+            }
+        }
+        let base = (u64::from(self.second) << 20) + (1 << 19);
+        let mut sequence = base;
+        for body in rows
+            .iter()
+            .copied()
+            .chain(self.flight.then_some("FLIGHT\tLIVE"))
+        {
+            sequence += 1;
+            batch.events.push(self.row(sequence, body)?);
+        }
+        let output = regional_step(&mut self.runtime, &batch)?;
+        self.view = output
+            .controller_views
+            .iter()
+            .find(|v| v.address == key)
+            .copied();
+        self.second += 1;
+        self.runtime
+            .presentation_frame()
+            .cloned()
+            .ok_or_else(|| "the session published no frame".to_owned())
+    }
+
+    /// The next frame, as the scenarios share it.
+    fn frame(&mut self, b: &mut Builder, rows: &[&str]) -> Result<PresentationFrame, String> {
+        let frame = self.step(rows)?;
+        Ok(b.adopt(frame))
+    }
+
+    /// The flight's plan, identity and owner, to go with the next step.
+    fn file(&mut self) -> Result<(), String> {
+        let identity = format!("FLIGHT\tIDENTITY_PARTIAL\t{}\t-\t-", self.callsign);
+        self.step(&[
+            "FLIGHT\tPLAN\tPLAN00000001\t2",
+            "FLIGHT\tADDRESS",
+            &identity,
+            "FLIGHT\tOWNER\tSECTOR1",
+        ])?;
+        self.flight = true;
+        self.step(&[])?;
+        Ok(())
+    }
+
+    /// A controller's entry at SECTOR1, audited before it takes effect.
+    fn enter(&mut self, request: AlertControlRequest) -> Result<(), String> {
+        let command = AlertControlCommand {
+            principal: MARK_PRINCIPAL,
+            time_ns: u64::from(self.second - 1) * 1_000_000_000,
+            reason: "SYNTHETIC".to_owned(),
+            role: None,
+            request,
+        };
+        regional_alert_control(&mut self.runtime, &mut self.audit, &command)
+            .map(|_| ())
+            .map_err(|e| format!("entry refused: {}", e.reason))
+    }
+
+    fn mark(&mut self) -> Result<(), String> {
+        self.enter(AlertControlRequest::EmergencyMark { key: self.key })
+    }
+
+    fn state_details(&mut self) -> Result<(), String> {
+        let text = |t: &str| DetailText::new(t.as_bytes()).ok_or("detail text");
+        for detail in [
+            Detail::Nature(text("SMOKE IN COCKPIT")?),
+            Detail::Wishes(text("LAND ORD")?),
+            Detail::FuelMinutes(45),
+            Detail::Persons(3),
+            Detail::Type(TypeName::new(b"B738").ok_or("type")?),
+        ] {
+            self.enter(AlertControlRequest::EmergencyDetail { id: 1, detail })?;
+        }
+        Ok(())
+    }
+}
+
+/// The scenario of `frames`, published in order.
+fn scenario(
+    name: &'static str,
+    exercises: &str,
+    frames: &[PresentationFrame],
+) -> Result<Files, String> {
+    let mut w = Writer::new(name, exercises);
+    for frame in frames {
+        let bytes = w.publish(frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
+fn emergency_mark_no_code(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.mark()?;
+    let mut frames = vec![s.frame(b, &[])?, s.frame(b, &[])?];
+    s.squawk = Some(0o7600);
+    frames.push(s.frame(b, &[])?);
+    scenario(
+        "emergency_mark_no_code",
+        "a controller marks an aircraft that squawks no emergency code: it is listed acknowledged with no sound, its word beside the symbol, and every detail not obtained (section 13); it then squawks 7600, which the mark does not quiet: the radio failure sounds, and the word says both",
+        &frames,
+    )
+}
+
+fn emergency_mark_then_7700(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.mark()?;
+    let mut frames = vec![s.frame(b, &[])?];
+    s.squawk = Some(0o7700);
+    frames.push(s.frame(b, &[])?);
+    frames.push(s.frame(b, &[])?);
+    scenario(
+        "emergency_mark_then_7700",
+        "a marked aircraft then squawks 7700: the same emergency, one alert whose sources grow, and no sound",
+        &frames,
+    )
+}
+
+fn emergency_7700_then_mark(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.squawk = Some(0o7700);
+    let mut frames = vec![s.frame(b, &[])?];
+    s.mark()?;
+    frames.push(s.frame(b, &[])?);
+    frames.push(s.frame(b, &[])?);
+    scenario(
+        "emergency_7700_then_mark",
+        "an aircraft squawking 7700 sounds and is then marked: its sound stops once, reason acknowledged, and the alert stays listed",
+        &frames,
+    )
+}
+
+fn emergency_mark_end_squawking(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.squawk = Some(0o7700);
+    s.mark()?;
+    let mut frames = vec![s.frame(b, &[])?];
+    s.enter(AlertControlRequest::EmergencyEnd {
+        id: 1,
+        selected: Some(s.key),
+        named: None,
+    })?;
+    frames.push(s.frame(b, &[])?);
+    frames.push(s.frame(b, &[])?);
+    scenario(
+        "emergency_mark_end_squawking",
+        "a mark is ended while the aircraft still squawks 7700, never acknowledged: the section and its row go, the squawked emergency stands and sounds",
+        &frames,
+    )
+}
+
+fn emergency_details_handoff(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.file()?;
+    s.mark()?;
+    let mut frames = vec![s.frame(b, &[])?];
+    s.state_details()?;
+    frames.push(s.frame(b, &[])?);
+    frames.push(s.frame(b, &["FLIGHT\tHO_OFFER\tSECTOR2"])?);
+    s.step(&["FLIGHT\tHO_ACCEPT\tSECTOR2"])?;
+    frames.push(s.frame(b, &["FLIGHT\tHO_TAKE\tSECTOR2"])?);
+    frames.push(s.frame(b, &["FLIGHT\tHO_OFFER\tZKC"])?);
+    scenario(
+        "emergency_details_handoff",
+        "a marked flight's details are stated, then it is handed from one sector to another: the mark and details stay on it through the offer and the take; offered to another facility, a required status says the emergency is not sent there",
+        &frames,
+    )
+}
+
+fn emergency_mark_track_lost(b: &mut Builder) -> Result<Files, String> {
+    let mut s = MarkSession::new(b)?;
+    s.mark()?;
+    s.state_details()?;
+    let mut frames = vec![s.frame(b, &[])?];
+    s.silent = true;
+    let mut lost = None;
+    for _ in 0..LOSE_SECONDS {
+        let frame = s.step(&[])?;
+        let off = |e: &dif::EmergencyRecord| e.flags & dif::EMERGENCY_ON_TRACK == 0;
+        if frame.emergencies.iter().any(off) {
+            lost = Some(b.adopt(frame));
+            break;
+        }
+    }
+    frames.push(lost.ok_or("the track did not die")?);
+    frames.push(s.frame(b, &[])?);
+    // Ended by a controller, who names the aircraft it can no longer select.
+    let mut named = [0; 8];
+    let address = format!("{:06X}", s.key);
+    named
+        .get_mut(..address.len())
+        .ok_or("address")?
+        .copy_from_slice(address.as_bytes());
+    s.enter(AlertControlRequest::EmergencyEnd {
+        id: 1,
+        selected: None,
+        named: Some(named),
+    })?;
+    frames.push(s.frame(b, &[])?);
+    scenario(
+        "emergency_mark_track_lost",
+        "a marked aircraft's track is lost: the emergency stays listed under its own number with its last position, altitude and time and its details, until a controller ends it by the aircraft's name",
+        &frames,
+    )
+}
+
 fn statuses(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "statuses",
@@ -1332,6 +1659,13 @@ pub fn record() -> Result<Files, String> {
         silence_frame_limit,
         // After every scenario recorded before it, so those keep their frame numbers.
         power_shed,
+        // After every scenario recorded before them, so those keep their frame numbers.
+        emergency_mark_no_code,
+        emergency_mark_then_7700,
+        emergency_7700_then_mark,
+        emergency_mark_end_squawking,
+        emergency_details_handoff,
+        emergency_mark_track_lost,
     ] {
         files.extend(make(&mut builder)?);
     }

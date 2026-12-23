@@ -4,6 +4,7 @@
 use crate::block_grid::{BlockGrid, BLOCK_GRID_TEXT_ENTRIES};
 use crate::block_marks::SceneMarks;
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
+use crate::radar_fusion::{OfferedCallsign, SameTime};
 use crate::raw_fallback::{Offer, RawFrameStats};
 use crate::stage_clock::{self, Stage};
 use crate::track_counts::{
@@ -48,10 +49,10 @@ use oa_track::source_contract::{ReportKind, SourceCounts, SourceFeed, REPORT_KIN
 use oa_track::{
     output_clear, output_new, r95_m_of, tracker_advance, tracker_config, tracker_counts,
     tracker_is_backed, tracker_last_update_ns, tracker_live_iter, tracker_new,
-    tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
-    Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
-    NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_TICK,
-    O_UNCERTAIN, O_VELOCITY_UNKNOWN,
+    tracker_newest_update_ns, tracker_predict, tracker_stats, tracker_update, Measurement, OutRow,
+    TrackOutput, Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY,
+    NONE_I32, NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
+    O_TICK, O_UNCERTAIN, O_VELOCITY_UNKNOWN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -516,6 +517,9 @@ pub struct Surveillance {
     alert_policy: oa_safety::inhibit::InhibitConfig,
     /// What the alert controls read of the aircraft they name.
     controls_view: ControlsView,
+    /// The emergencies a controller has marked and not ended (OA-CA-094); empty, and holding
+    /// nothing, until the first mark.
+    emergency_marks: crate::emergency_marks::EmergencyTable,
     seen: [Option<i64>; 5],
     down: [bool; 5],
     /// Per input source: events refused over its share of a cutoff since the start, and the receipt
@@ -612,6 +616,9 @@ pub struct Surveillance {
     msaw: Option<crate::msaw_bridge::RegionalMsaw>,
     msaw_marker_budget: usize,
     baro_seen: BTreeMap<u32, BaroEvidence>,
+    /// The key and time of each report that is its track's last word and does not say who the
+    /// aircraft is ([`is_unread`], OA-CA-097). At most one for each track and eight more.
+    held_reports: Vec<(u32, i64)>,
     /// The newest rate of each address whose rate widens its bound (OA-CA-064).
     fast_rates: BTreeMap<u32, FastRate>,
     /// The expected report interval of the surveillance feed, from the gaps of all its aircraft
@@ -639,6 +646,8 @@ pub struct Surveillance {
     /// The frame being finished has no rows because the tracker's output could not be built
     /// (OA-DSP-146): its nets hold their alerts, its callsigns are kept, and it holds no rows.
     unbuilt: bool,
+    /// The last frame showed no tracks: withheld, or the raw picture.
+    frame_unshown: bool,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     /// Addresses whose barometric evidence expired, over the session. It counts what leaves the
@@ -936,6 +945,8 @@ fn fusion_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         );
         let name = "callsigns of the reports given to the fusion";
         rows.vec(RUNTIME, name, &radar.offered);
+        rows.vec(RUNTIME, name, &radar.begun);
+        rows.vec(RUNTIME, name, &radar.same_time);
     }
 }
 
@@ -1319,7 +1330,15 @@ fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::Eve
     let mut events = source.events.clone();
     events.items =
         crate::checkpoint::clone_vec(&source.events.items, source.events.items.capacity())?;
+    if source.fusion.is_some() {
+        return Err("a session with radar fusion has no transaction checkpoint".into());
+    }
     Ok((alerts, events))
+}
+
+/// A copy of a list with the room the list has.
+fn clone_with_room<T: Clone>(list: &Vec<T>) -> Result<Vec<T>, String> {
+    crate::checkpoint::clone_vec(list, list.capacity())
 }
 
 pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
@@ -1342,6 +1361,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ended_controls: Box::new(source.ended_controls.as_ref().clone()),
         alert_policy: source.alert_policy,
         controls_view: source.controls_view.clone(),
+        emergency_marks: source.emergency_marks.clone(),
         seen: source.seen,
         down: source.down,
         input_refused: source.input_refused,
@@ -1379,17 +1399,11 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         defer_raster_to_controls: false,
         redraw_check: Vec::new(),
         defer_digests: false,
-        traffic_blocks: crate::checkpoint::clone_vec(
-            &source.traffic_blocks,
-            source.traffic_blocks.capacity(),
-        )?,
+        traffic_blocks: clone_with_room(&source.traffic_blocks)?,
         block_grid: source.block_grid.checkpoint_copy()?,
         scope_rows: RowStore::default(),
         ctl: source.ctl.clone(),
-        symbol_only_targets: crate::checkpoint::clone_vec(
-            &source.symbol_only_targets,
-            source.symbol_only_targets.capacity(),
-        )?,
+        symbol_only_targets: clone_with_room(&source.symbol_only_targets)?,
         msaw: source
             .msaw
             .as_ref()
@@ -1397,6 +1411,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
             .transpose()?,
         msaw_marker_budget: source.msaw_marker_budget,
         baro_seen: source.baro_seen.clone(),
+        held_reports: source.held_reports.clone(),
         fast_rates: source.fast_rates.clone(),
         feed_interval: source.feed_interval.clone(),
         rate_stats: source.rate_stats.clone(),
@@ -1408,6 +1423,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         withheld_rows: (Vec::new(), Vec::new()),
         withheld_held: false,
         unbuilt: false,
+        frame_unshown: false,
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         baro_expired: source.baro_expired,
@@ -2559,7 +2575,15 @@ fn note_event_callsign(
     let address = event.identity.aircraft_address;
     if let Some(radar) = s.fusion.as_mut() {
         // The fusion applies it at the frame: what it says is read then.
-        radar.offer_callsign(address, event.source_ns, callsign);
+        if let EventKind::Position {
+            latitude_e7,
+            longitude_e7,
+            ..
+        } = event.kind
+        {
+            let place = (latitude_e7, longitude_e7);
+            radar.offer_callsign(address, event.source_ns, place, callsign);
+        }
         return;
     }
     // The report is the track's newest when the track's own newest update is its time;
@@ -3180,6 +3204,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ended_controls: Box::new(crate::alert_control::EndedControls::new()),
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
         controls_view: ControlsView::default(),
+        emergency_marks: Default::default(),
         seen: [None; 5],
         down: [false; 5],
         input_refused: [(0, 0); 5],
@@ -3188,6 +3213,7 @@ pub fn surveillance_new_with_profile_and_ca(
         msaw: None,
         msaw_marker_budget: 0,
         baro_seen: BTreeMap::new(),
+        held_reports: Vec::new(),
         fast_rates: BTreeMap::new(),
         feed_interval: Box::default(),
         rate_stats: Box::default(),
@@ -3199,6 +3225,7 @@ pub fn surveillance_new_with_profile_and_ca(
         withheld_rows: (Vec::new(), Vec::new()),
         withheld_held: false,
         unbuilt: false,
+        frame_unshown: false,
         tracks_dropped_in_outage: 0,
         baro_table_full: 0,
         baro_expired: 0,
@@ -3577,6 +3604,12 @@ struct ControlsView {
     /// The (address, code) of every emergency alert of the last frame, which a controller's
     /// acknowledgment names (row w2-69). Built by the first emergency.
     emergency_open: Vec<(u32, u16)>,
+    /// What a command on the marked emergencies reads of the frame it follows, set by the runtime
+    /// before the command: the flight of each track and the tracks.
+    mark_links: Vec<crate::emergency_marks::Link>,
+    mark_tracks: Vec<(u32, crate::emergency_marks::LiveTrack)>,
+    /// The flight a mark by a callsign is of, and why the entry cannot say which, empty for none.
+    mark_called: crate::emergency_marks::Called,
 }
 
 /// One mode C intruder alert open at the last frame: the pair, ordered by address, and the time it
@@ -3711,8 +3744,21 @@ pub(crate) fn surveillance_alert_control_with(
 ) -> Result<crate::alert_control::Ran, crate::alert_control::AlertControlRefusal> {
     // A command names an alert on the scope: one only held has none (OA-CA-076).
     let shown = controllable_open(s, s.previous_ns.unwrap_or(0));
+    let tracks = &s.controls_view.mark_tracks;
+    let failed = s.raw.tracker_failing(s.previous_ns.unwrap_or(0));
+    let control = &s.control;
+    let facts = crate::emergency_marks::Facts {
+        links: &s.controls_view.mark_links,
+        track: &|key| live_track(tracks, key),
+        control: &|key| (control.unassociated(key), control.tag_of(key)),
+        // A command reads no flight's end: only a frame drops a label.
+        closed: &|_| false,
+        called: s.controls_view.mark_called,
+        failed,
+    };
     crate::alert_control::run(
         &mut s.inhibits,
+        (&mut s.emergency_marks, &facts),
         &mut s.ended_controls,
         &crate::alert_control::Listed {
             open: &shown,
@@ -3724,6 +3770,227 @@ pub(crate) fn surveillance_alert_control_with(
         command,
         sink,
     )
+}
+
+/// The marked emergencies (OA-CA-094).
+pub(crate) fn surveillance_emergency_marks(
+    s: &Surveillance,
+) -> &crate::emergency_marks::EmergencyTable {
+    &s.emergency_marks
+}
+
+/// The last reported position, and the callsign at `at_ns`, of each track the tracker holds that
+/// `wanted` names, in address order, into `live`: the tracker's own, whatever the frame shows.
+fn live_tracks_into(
+    s: &Surveillance,
+    at_ns: i64,
+    wanted: impl Fn(u32) -> bool,
+    live: &mut Vec<(u32, crate::emergency_marks::LiveTrack)>,
+) {
+    live.clear();
+    let tracker = tracker_of(&s.fusion, &s.tracker);
+    live.extend(
+        tracker_live_iter(tracker)
+            .filter(|&(key, _)| wanted(key))
+            .filter_map(|(key, newest_ns)| {
+                // The place at the newest report: a place carried forward is not where the
+                // aircraft was seen.
+                let (row, ..) = tracker_predict(tracker, key, newest_ns)?;
+                let radius_mm = oa_ieee::round(r95_m_of(&row.pos_cov_m2) * 1000.0);
+                let callsign = s
+                    .track_callsigns
+                    .get(&key)
+                    .filter(|e| callsign_is_current(&s.fusion, key, e.source_ns, newest_ns));
+                Some((
+                    key,
+                    crate::emergency_marks::LiveTrack {
+                        position: crate::emergency_marks::Position {
+                            lat_e7: row.lat_e7,
+                            lon_e7: row.lon_e7,
+                            alt_ft: if row.flags & O_HAS_ALT != 0 {
+                                fixed_i32(f64::from(row.alt_ft)).unwrap_or(NONE_I32)
+                            } else {
+                                NONE_I32
+                            },
+                            // A float cast holds at the ends; a radius that is not a number is 0.
+                            r95_mm: radius_mm as u32,
+                            at_ns: newest_ns,
+                        },
+                        callsign: callsign.map_or([0; 8], |evidence| evidence.callsign),
+                        unheard: unheard_code(s, key, at_ns),
+                        unread: is_unread(s, key),
+                    },
+                ))
+            }),
+    );
+    live.sort_unstable_by_key(|t| t.0);
+}
+
+/// The reports the tracker's clock gate holds now, as key and time.
+fn gate_holds(tracker: &Tracker) -> impl Iterator<Item = (u32, i64)> + '_ {
+    let buffers = oa_track_core::tracker_buffers(tracker);
+    buffers
+        .held
+        .iter()
+        .take(buffers.held_n)
+        .map(|m| (m.addr, m.toa_ns))
+}
+
+/// Whether what the aircraft of the track `key` says now is not known until its next report: a
+/// report of it is held by the clock gate, or its newest one is one the gate held until the
+/// clock's step was confirmed (the gate gives such a report to the filter alone), or one that said
+/// another callsign than the report before it. With the radar fusion: a report of it was given to
+/// the fusion since the newest one read, and was not applied.
+fn is_unread(s: &Surveillance, key: u32) -> bool {
+    s.held_reports
+        .iter()
+        .any(|&report| report.0 == key && still_unread(&s.fusion, &s.tracker, report))
+}
+
+/// Whether the report of the list, as key and time, is still the last word of its track.
+fn still_unread(
+    fusion: &Option<Box<crate::radar_fusion::SessionRadar>>,
+    own: &Tracker,
+    (key, at): (u32, i64),
+) -> bool {
+    match fusion {
+        // A plot moves the track's newest update and says nothing of who it is.
+        Some(radar) => {
+            oa_track_core::tracker_has_key(radar.tracker(), key)
+                && radar.last_adsb_ns(key).is_none_or(|read| read <= at)
+        }
+        None => {
+            tracker_last_update_ns(own, key) == Some(at) || gate_holds(own).any(|m| m == (key, at))
+        }
+    }
+}
+
+/// Takes off the list the reports that are no longer the last word of their track, and adds
+/// `more`. With the radar fusion the newest of a track stands for the others.
+fn note_unread(s: &mut Surveillance, more: impl IntoIterator<Item = (u32, i64)>) {
+    let mut list = core::mem::take(&mut s.held_reports);
+    list.extend(more);
+    list.retain(|&report| still_unread(&s.fusion, &s.tracker, report));
+    list.sort_unstable_by_key(|&(key, at)| (key, core::cmp::Reverse(at)));
+    let fused = s.fusion.is_some();
+    list.dedup_by(|a, b| a == b || (fused && a.0 == b.0));
+    s.held_reports = list;
+}
+
+/// Adds the reports the clock gate holds to the list.
+fn note_held_reports(s: &mut Surveillance) {
+    let held: Vec<(u32, i64)> = gate_holds(&s.tracker).collect();
+    note_unread(s, held);
+}
+
+/// The code of the radio failure or lost link the track states, 0 for none.
+fn unheard_code(s: &Surveillance, address: u32, at_ns: i64) -> u16 {
+    let (held, adsb) = surveillance_emergency_parts(s, address, at_ns);
+    crate::emergency_alerts::unheard(held, adsb).map_or(0, |(state, _)| state.kind.code())
+}
+
+fn live_track(
+    live: &[(u32, crate::emergency_marks::LiveTrack)],
+    key: u32,
+) -> Option<crate::emergency_marks::LiveTrack> {
+    live.binary_search_by_key(&key, |t| t.0)
+        .ok()
+        .and_then(|at| live.get(at))
+        .map(|t| t.1)
+}
+
+/// The room a frame's links are gathered in, kept from frame to frame.
+pub(crate) fn surveillance_take_mark_links(
+    s: &mut Surveillance,
+) -> Vec<crate::emergency_marks::Link> {
+    std::mem::take(&mut s.controls_view.mark_links)
+}
+
+/// Gives the next command on the marked emergencies, and each frame, the flight of each track and
+/// the held tracks. Only the tracks a mark or the command can be about are taken, `links` naming
+/// them by flight and `also` the command's: nothing is held for every track.
+pub(crate) fn surveillance_set_mark_view(
+    s: &mut Surveillance,
+    at_ns: i64,
+    links: Vec<crate::emergency_marks::Link>,
+    also: Option<u32>,
+) {
+    let mut live = std::mem::take(&mut s.controls_view.mark_tracks);
+    let marks = &s.emergency_marks;
+    live_tracks_into(
+        s,
+        at_ns,
+        |key| marks.wants(key, also) || links.iter().any(|l| l.key == key),
+        &mut live,
+    );
+    s.controls_view.mark_tracks = live;
+    s.controls_view.mark_links = links;
+}
+
+/// What a frame says of the flights, for the marked emergencies.
+pub(crate) struct MarkFlights<'a> {
+    pub closed: &'a dyn Fn(u128) -> bool,
+    pub handoff: &'a dyn Fn(u128, [u8; 8]) -> crate::emergency_marks::Handoff,
+    /// A flight's callsign, all zero for one the table does not hold.
+    pub called: &'a dyn Fn(u128) -> [u8; 8],
+}
+
+/// Gives the next command on a flight by its callsign what the flight table says of it.
+pub(crate) fn surveillance_set_mark_called(
+    s: &mut Surveillance,
+    called: crate::emergency_marks::Called,
+) {
+    s.controls_view.mark_called = called;
+}
+
+/// What an alert control that takes effect at once is about, for the entries held before it
+/// ([`crate::alert_control::AlertControlRequest::undone_by`]). For a command on the marked
+/// emergencies the view of it is set first.
+pub(crate) fn surveillance_alert_about(
+    s: &Surveillance,
+    request: &crate::alert_control::AlertControlRequest,
+) -> Vec<u32> {
+    use crate::alert_control::{AlertControlKind, AlertControlRequest};
+    if let AlertControlRequest::Remove { kind, id } = request {
+        if *kind != AlertControlKind::Emergency {
+            return Vec::new();
+        }
+        return oa_safety::inhibit::emergency_acks_slice(&s.inhibits)
+            .iter()
+            .filter(|ack| ack.id == *id)
+            .map(|ack| ack.addr)
+            .collect();
+    }
+    let view = &s.controls_view;
+    s.emergency_marks
+        .about(request, view.mark_called, &view.mark_links)
+}
+
+/// Brings every marked emergency up to this frame at `now_ns` (OA-CA-097), whatever the frame
+/// shows: the tracks are the tracker's.
+pub(crate) fn surveillance_follow_emergencies(
+    s: &mut Surveillance,
+    now_ns: i64,
+    links: Vec<crate::emergency_marks::Link>,
+    flights: &MarkFlights<'_>,
+) {
+    surveillance_set_mark_view(s, now_ns, links, None);
+    let failed = s.raw.tracker_failing(now_ns);
+    let mut marks = std::mem::take(&mut s.emergency_marks);
+    let (live, control) = (&s.controls_view.mark_tracks, &s.control);
+    marks.follow(
+        now_ns,
+        &crate::emergency_marks::Facts {
+            links: &s.controls_view.mark_links,
+            track: &|key| live_track(live, key),
+            control: &|key| (control.unassociated(key), control.tag_of(key)),
+            closed: flights.closed,
+            called: crate::emergency_marks::Called::default(),
+            failed,
+        },
+    );
+    marks.handoffs(flights.handoff, flights.called);
+    s.emergency_marks = marks;
 }
 
 /// The session clock: the time of the last cutoff, or `None` before the first.
@@ -3788,6 +4055,22 @@ fn sweep_aircraft_inhibits(s: &mut Surveillance, tracks: &[ObservedTrack], now_n
         &live,
         now_ns,
     );
+}
+
+/// The emergency the held code of the track at `address` states and the one its ADS-B status
+/// states at `now_ns`, apart.
+pub(crate) fn surveillance_emergency_parts(
+    s: &Surveillance,
+    address: u32,
+    now_ns: i64,
+) -> (
+    oa_track_core::emergency::Emergency,
+    oa_track_core::emergency::Emergency,
+) {
+    (
+        surveillance_held_emergency(s, address),
+        surveillance_adsb_emergency(s, address, now_ns),
+    )
 }
 
 /// The emergency the track at `address` states at `now_ns` and the emergency its held code alone
@@ -4398,8 +4681,9 @@ pub fn surveillance_vertical_rate_out_of_range(s: &Surveillance) -> u64 {
     s.vertical_rate_out_of_range
 }
 
-/// Offers a report ([`offer_unless_it_panics`]), tells the raw picture what became of it and counts
-/// the tracker's shadow scans (the fusion's are its own). Returns whether the report was queued.
+/// Offers a report ([`offer_unless_it_panics`]), tells the raw picture what became of it, counts
+/// the tracker's shadow scans (the fusion's are its own) and notes a report the clock gate held.
+/// Returns whether the report was queued.
 fn offer_and_answer(
     s: &mut Surveillance,
     measurement: &Measurement,
@@ -4419,6 +4703,9 @@ fn offer_and_answer(
     );
     if !in_fusion {
         note_shadow_scans(&s.tracker, shadow_before);
+    }
+    if after.time_held > before.time_held {
+        note_held_reports(s);
     }
     queued
 }
@@ -5829,12 +6116,14 @@ fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
                 s.separation.apply(*change);
             }
         }
-        radar.clear_applied();
     }
     if s.fusion.is_some() {
         key_rename::apply_key_renames(s, time_ns);
         note_radar_altitude_evidence(s);
         note_fused_callsigns(s);
+        if let Some(radar) = s.fusion.as_mut() {
+            radar.clear_applied();
+        }
     }
     if let (Some(radar), Some(check)) = (s.fusion.as_mut(), s.adsb_check.as_mut()) {
         // What the fusion applied in this advance goes to the position check, in the order and at
@@ -7066,6 +7355,8 @@ fn track_callsign_note(
     };
     if held_callsign {
         track_callsign_drop(s, address);
+        // It said one thing and now another: which it is, the next report says.
+        note_unread(s, [(address, source_ns)]);
     } else if s.track_callsigns.len() < s.profile.max_tracks {
         track_callsign_set(
             s,
@@ -7079,34 +7370,146 @@ fn track_callsign_note(
 }
 
 /// Takes the callsigns of the reports the fusion applied in the frame's advance, by the rule of a
-/// session without radar: the one of the newest report of each track. What was said before a gap
-/// that ends a track was said by the aircraft then on that address, and is no conflict.
+/// session without radar: the one of the newest report of each track. A filter the fusion began
+/// again is the track of the aircraft that reports there now: what was said before is dropped at
+/// once, and only a report applied since is read. Of two reports of one time only the one the
+/// fusion took is read.
 fn note_fused_callsigns(s: &mut Surveillance) {
     let Some(radar) = s.fusion.as_mut() else {
         return;
     };
-    // The list is taken out and put back, so its room is kept (OA-REG-081).
+    // The lists are taken out and put back, so their room is kept (OA-REG-081).
     let mut offered = core::mem::take(&mut radar.offered);
-    for report in &offered {
-        let newest = s
-            .fusion
-            .as_ref()
-            .and_then(|r| r.last_adsb_ns(report.address));
-        if newest != Some(report.source_ns) {
-            continue;
-        }
-        let ended = s.track_callsigns.get(&report.address).is_some_and(|held| {
-            report.source_ns.saturating_sub(held.source_ns) > s.tracker_drop_after_ns
-        });
-        if ended {
-            track_callsign_drop(s, report.address);
-        }
-        track_callsign_note(s, report.address, report.callsign, report.source_ns);
+    let mut begun = core::mem::take(&mut radar.begun);
+    let mut same_time = core::mem::take(&mut radar.same_time);
+    let (changes, lost) = radar.applied();
+    if lost > 0 {
+        // A change that did not fit could be a restart of any track: no callsign held stands, and
+        // none is read before the next report (OA-CA-090 has the same rule).
+        s.track_callsigns.clear();
+        s.scope_callsigns = Callsigns::default();
+        s.held_reports
+            .extend(offered.iter().map(|r| (r.address, r.source_ns)));
+        offered.clear();
     }
+    // A track that begins with nothing applied to its address before has nothing to forget.
+    begun.extend(changes.iter().filter_map(|change| match *change {
+        TrackChange::Began { key, at_ns } => radar.last_adsb_ns(key).map(|_| (key, at_ns)),
+        _ => None,
+    }));
+    begun.sort_unstable();
+    for &(address, _) in &begun {
+        track_callsign_drop(s, address);
+    }
+    offered.sort_unstable_by_key(|report| (report.address, report.source_ns));
+    for reports in offered.chunk_by(|a, b| a.address == b.address) {
+        read_newest_callsign(s, reports, &begun, &mut same_time);
+    }
+    read_same_time(s, &offered, &mut same_time);
     offered.clear();
+    begun.clear();
+    same_time.clear();
     if let Some(radar) = s.fusion.as_mut() {
         radar.offered = offered;
+        radar.begun = begun;
+        radar.same_time = same_time;
     }
+    note_unread(s, []);
+}
+
+/// Reads the callsign of the newest report applied of those one aircraft gave in the frame, by
+/// time. `begun` has the filters begun in it. Reports of that time that do not agree go to
+/// `same_time`, and one that is not read to the list of the unread.
+fn read_newest_callsign(
+    s: &mut Surveillance,
+    reports: &[OfferedCallsign],
+    begun: &[(u32, i64)],
+    same_time: &mut Vec<SameTime>,
+) {
+    let Some(last) = reports.last() else {
+        return;
+    };
+    let address = last.address;
+    let newest = s.fusion.as_ref().and_then(|r| r.last_adsb_ns(address));
+    if newest.is_none_or(|read| read < last.source_ns) {
+        // Refused, held by the clock gate, or the first of a track: not read.
+        s.held_reports.push((address, last.source_ns));
+    }
+    let Some(newest) = newest else {
+        return;
+    };
+    let mut taken = reports.iter().filter(|r| r.source_ns == newest);
+    let Some(first) = taken.next() else {
+        return;
+    };
+    let after = begun.partition_point(|b| b.0 <= address);
+    let began = after.checked_sub(1).and_then(|at| begun.get(at));
+    if began.is_some_and(|&(key, at_ns)| key == address && at_ns > newest) {
+        // It was applied to the filter before the one the track has now.
+        s.held_reports.push((address, newest));
+    } else if taken.all(|r| r.callsign == first.callsign) {
+        read_fused_callsign(s, address, first.callsign, newest);
+    } else {
+        same_time.push(SameTime {
+            address,
+            source_ns: newest,
+            applied_e7: None,
+        });
+    }
+}
+
+/// Reads, of the reports of one address and time that say different things, the one whose position
+/// the fusion's record says it applied. Where the record has none, or two of them gave that
+/// position, which was taken is not known and none is read. Both lists are by address.
+fn read_same_time(s: &mut Surveillance, offered: &[OfferedCallsign], same_time: &mut [SameTime]) {
+    if same_time.is_empty() {
+        return;
+    }
+    let changes = s.fusion.as_ref().map_or(&[][..], |r| r.applied().0);
+    for change in changes {
+        if let TrackChange::Applied(report) = change {
+            let of = same_time.binary_search_by_key(&report.key, |t| t.address);
+            let of = of.ok().and_then(|at| same_time.get_mut(at));
+            if let (Some(of), AppliedSource::Adsb(_)) = (of, report.source) {
+                if of.source_ns == report.at_ns {
+                    of.applied_e7 = Some((report.lat_e7, report.lon_e7));
+                }
+            }
+        }
+    }
+    for of in same_time.iter() {
+        let from =
+            offered.partition_point(|r| (r.address, r.source_ns) < (of.address, of.source_ns));
+        let mut taken = offered
+            .iter()
+            .skip(from)
+            .take_while(|r| (r.address, r.source_ns) == (of.address, of.source_ns))
+            .filter(|r| Some(r.lat_lon_e7) == of.applied_e7);
+        match taken.next() {
+            Some(first) if taken.all(|r| r.callsign == first.callsign) => {
+                read_fused_callsign(s, of.address, first.callsign, of.source_ns);
+            }
+            _ => s.held_reports.push((of.address, of.source_ns)),
+        }
+    }
+}
+
+/// Notes what the newest report applied of `address` says. What was said before a gap that ends a
+/// track was said by the aircraft then on that address, and is no conflict.
+fn read_fused_callsign(
+    s: &mut Surveillance,
+    address: u32,
+    callsign: Option<[u8; 8]>,
+    source_ns: i64,
+) {
+    let ended = s
+        .track_callsigns
+        .get(&address)
+        .is_some_and(|held| source_ns.saturating_sub(held.source_ns) > s.tracker_drop_after_ns);
+    if ended {
+        track_callsign_drop(s, address);
+    }
+    track_callsign_note(s, address, callsign, source_ns);
 }
 
 /// Whether the callsign a report gave at `source_ns` is what the track `address`, last updated at
@@ -7585,6 +7988,14 @@ pub(crate) fn surveillance_defer_published_draw(s: &mut Surveillance, defer: boo
     s.defer_published_draw = defer;
 }
 
+/// The keys of the tracks the tracker holds.
+#[cfg(test)]
+pub(crate) fn surveillance_track_keys(s: &Surveillance) -> Vec<u32> {
+    tracker_live_iter(tracker_of(&s.fusion, &s.tracker))
+        .map(|(key, _)| key)
+        .collect()
+}
+
 /// Whether the frame just finished is the raw picture (tracking failed): its targets are the bare
 /// raw positions, published as tracks with no flag.
 pub(crate) fn surveillance_raw_drawn(s: &Surveillance) -> bool {
@@ -7776,6 +8187,14 @@ pub(crate) fn surveillance_ca_pairs_into(
 }
 
 /// The names of the frame's tracks, as the CA list reads them.
+pub(crate) fn surveillance_ca_names_and_marks<'a>(
+    s: &'a mut Surveillance,
+    tracks: &[ObservedTrack],
+) -> (&'a CaNames, &'a crate::emergency_marks::EmergencyTable) {
+    surveillance_ca_names(s, tracks);
+    (&s.names_scratch, &s.emergency_marks)
+}
+
 pub(crate) fn surveillance_ca_names<'a>(
     s: &'a mut Surveillance,
     tracks: &[ObservedTrack],
@@ -8537,6 +8956,45 @@ pub(crate) fn surveillance_control_mut(
 
 /// Whether the aircraft has a live track in the tracker the session reads (OA-TRK-455), under the
 /// radar fusion too.
+pub(crate) fn surveillance_held_unshown(s: &Surveillance, key: u32) -> bool {
+    s.frame_unshown && oa_track_core::tracker_is_confirmed(tracker_of(&s.fusion, &s.tracker), key)
+}
+
+/// Whether the frame made last shows no surveillance.
+pub(crate) fn surveillance_unshown(s: &Surveillance) -> bool {
+    s.frame_unshown
+}
+
+/// The callsign a held track says, all zero for none; `None` for a track the tracker does not
+/// hold, or one a controller dropped from its flight.
+pub(crate) fn surveillance_held_callsign(s: &Surveillance, key: u32) -> Option<[u8; 8]> {
+    let newest = tracker_last_update_ns(s.trk(), key)?;
+    let said = s
+        .track_callsigns
+        .get(&key)
+        .filter(|evidence| callsign_is_current(&s.fusion, key, evidence.source_ns, newest));
+    (!s.control.unassociated(key)).then(|| said.map_or([0; 8], |evidence| evidence.callsign))
+}
+
+/// Each held track that says a callsign, with it, shown or not.
+pub(crate) fn surveillance_held_callsigns(
+    s: &Surveillance,
+) -> impl Iterator<Item = (u32, [u8; 8])> + '_ {
+    let tracker = tracker_of(&s.fusion, &s.tracker);
+    s.track_callsigns
+        .iter()
+        .filter_map(move |(&key, evidence)| {
+            tracker_last_update_ns(tracker, key)
+                .is_some_and(|at| callsign_is_current(&s.fusion, key, evidence.source_ns, at))
+                .then_some((key, evidence.callsign))
+        })
+}
+
+/// The tracks a controller has tagged to a flight.
+pub(crate) fn surveillance_tags(s: &Surveillance) -> Vec<(u32, u128)> {
+    s.control.tag_pairs().collect()
+}
+
 pub(crate) fn surveillance_track_live(s: &Surveillance, address: u32) -> bool {
     oa_track_core::tracker_is_confirmed(s.trk(), address)
 }
@@ -9111,6 +9569,7 @@ fn surveillance_finish_with_policy(
     s.completed = true;
     s.failed = false;
     s.withheld_held = false;
+    s.frame_unshown = !include_surveillance || s.raw.is_active();
     let unbuilt = std::mem::take(&mut s.unbuilt);
     if !include_surveillance {
         // No rows were built, so none are held: a reader of them (the mode C intruder alert) is told
