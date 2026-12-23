@@ -480,3 +480,190 @@ fn identifiers_are_shared_by_every_kind_of_inhibition() {
     let c = function_inhibit_create(&mut t, &cfg(), NetId::Msaw, ("X", "P1"), 10 * S).unwrap();
     assert!(a != b && b != c && a != c);
 }
+
+/// Two nets with no clock limit: terrain warning and conflict alert.
+fn cfg_two() -> InhibitConfig {
+    let mut c = cfg();
+    c.max_duration_ns[oa_safety::net::net_index(NetId::ConflictAlert)] = Some(NO_DURATION_LIMIT);
+    c.max_start_ahead_ns = Some(0);
+    c.max_extent_e7 = Some(20_000_000);
+    c
+}
+
+/// An area inhibition of terrain warning over the square, with an end.
+fn area(t: &mut InhibitTable) -> Result<u32, InhibitError> {
+    let r = InhibitRequest {
+        net: NetId::Msaw,
+        vertices: &SQUARE,
+        alt_low_ft: 0,
+        alt_high_ft: 5000,
+        start_ns: 10 * S,
+        end_ns: 20 * S,
+        reason: "RANGE",
+        author: "P51",
+    };
+    inhibit_create(t, &cfg_two(), &r, 10 * S)
+}
+
+/// Makes and removes acknowledgments until the event log is exactly full.
+fn fill_events(t: &mut InhibitTable) {
+    let r = |addr| EmergencyAckRequest {
+        addr,
+        code: 0o7700,
+        start_ns: 10 * S,
+        reason: "SEEN",
+        author: "P51",
+    };
+    while events_len(t) < EVENT_CAP {
+        let id = emergency_ack_create(t, &r(0xAAAAAA), 10 * S).unwrap();
+        if events_len(t) < EVENT_CAP {
+            inhibit_remove(t, id, "P51", 10 * S).unwrap();
+        }
+    }
+}
+
+// Derivation: the number of a case is the one a log holds, so it reads back as the same case, and
+// a number that names none is refused.
+// REQ: OA-MSAW-007
+#[test]
+fn the_number_of_a_case_reads_back_as_the_case_and_no_other_number_is_one() {
+    for (c, n) in [
+        (TrackCase::Vfr, 1),
+        (TrackCase::IfrCancelled, 2),
+        (TrackCase::BelowMinKnown, 3),
+    ] {
+        assert_eq!(c.tag(), n);
+        assert_eq!(TrackCase::from_tag(n), Some(c));
+    }
+    for n in [0, 4, u8::MAX] {
+        assert_eq!(TrackCase::from_tag(n), None);
+    }
+}
+
+// Derivation: one track, one volume and the function are each inhibited on two nets; each net counts
+// its own only, from the start and not a nanosecond before.
+// REQ: OA-MSAW-007
+#[test]
+fn an_open_ended_inhibition_counts_on_its_own_net_only() {
+    let mut t = table_with_volumes();
+    let c = cfg_two();
+    let mut track = track_req(1, TrackCase::Vfr);
+    for net in [NetId::Msaw, NetId::ConflictAlert] {
+        track.net = net;
+        track_inhibit_create(&mut t, &c, &track, 10 * S).unwrap();
+        volume_inhibit_create(&mut t, &c, net, 7, ("RANGE", "P51"), 10 * S).unwrap();
+        function_inhibit_create(&mut t, &c, net, ("OUTAGE", "P51"), 10 * S).unwrap();
+        assert_eq!(inhibits_in_force(&t, net, 10 * S), 3);
+        assert_eq!(inhibits_in_force(&t, net, 10 * S - 1), 0);
+    }
+    assert_eq!(inhibits_in_force(&t, NetId::Msaw, 10 * S), 3);
+}
+
+// Derivation: the per-track table holds TRACK_INHIBIT_CAP and the area table INHIBIT_CAP; the next
+// track and the next volume are refused and counted, and what the tables hold stays.
+// REQ: OA-MSAW-007
+#[test]
+fn a_track_or_a_volume_past_its_table_is_refused_and_counted() {
+    let mut t = table_with_volumes();
+    for k in 0..TRACK_INHIBIT_CAP as u32 {
+        track_inhibit_create(&mut t, &cfg(), &track_req(1 + k, TrackCase::Vfr), 10 * S).unwrap();
+    }
+    assert_eq!(
+        track_inhibit_create(&mut t, &cfg(), &track_req(999, TrackCase::Vfr), 10 * S),
+        Err(InhibitError::TrackTableFull)
+    );
+    assert_eq!(track_inhibits_slice(&t).len(), TRACK_INHIBIT_CAP);
+    for _ in 0..INHIBIT_CAP {
+        area(&mut t).unwrap();
+    }
+    assert_eq!(
+        volume_inhibit_create(&mut t, &cfg(), NetId::Msaw, 7, ("RANGE", "P51"), 10 * S),
+        Err(InhibitError::TableFull)
+    );
+    assert_eq!(inhibits_slice(&t).len(), INHIBIT_CAP);
+    assert_eq!(inhibits_refused_full(&t), 2);
+    // The areas fill the list of ids; the track's inhibition still hides and is still logged.
+    let s = inhibit_suppress_track(
+        &mut t,
+        NetId::Msaw,
+        1,
+        INSIDE.0,
+        INSIDE.1,
+        Some(1000),
+        11 * S,
+    );
+    assert_eq!(s.count as usize, INHIBIT_CAP);
+    let last = suppressed_log(&t)[INHIBIT_CAP];
+    assert_eq!((last.source, last.addr_a), (3, 1));
+}
+
+// Derivation: with the event log full nothing that needs a record is made or removed: each is
+// refused, the four makings are counted, and what the table held stays in force.
+// REQ: OA-SAF-013, OA-MSAW-007, OA-CA-086
+#[test]
+fn a_full_event_log_refuses_every_open_ended_control_and_its_removal() {
+    let mut t = table_with_volumes();
+    let function =
+        function_inhibit_create(&mut t, &cfg_two(), NetId::Msaw, ("OUTAGE", "P51"), 10 * S)
+            .unwrap();
+    fill_events(&mut t);
+    let ack = emergency_acks_slice(&t).first().map(|a| a.id);
+    let full = Err(InhibitError::EventLogFull);
+    assert_eq!(
+        track_inhibit_create(&mut t, &cfg(), &track_req(1, TrackCase::Vfr), 10 * S),
+        full
+    );
+    assert_eq!(
+        volume_inhibit_create(&mut t, &cfg(), NetId::Msaw, 7, ("RANGE", "P51"), 10 * S),
+        full
+    );
+    assert_eq!(
+        function_inhibit_create(
+            &mut t,
+            &cfg_two(),
+            NetId::ConflictAlert,
+            ("OUTAGE", "P51"),
+            10 * S
+        ),
+        full
+    );
+    let other = EmergencyAckRequest {
+        addr: 0xBBBBBB,
+        code: 0o7700,
+        start_ns: 10 * S,
+        reason: "SEEN",
+        author: "P51",
+    };
+    assert_eq!(emergency_ack_create(&mut t, &other, 10 * S), full);
+    assert_eq!(inhibits_refused_event_full(&t), 4);
+    assert_eq!(
+        inhibit_remove(&mut t, function, "P51", 11 * S),
+        Err(RemoveError::EventLogFull)
+    );
+    assert_eq!(function_inhibits_slice(&t).count(), 1);
+    assert_eq!(
+        inhibit_remove(&mut t, 9_999, "P51", 11 * S),
+        Err(RemoveError::NotFound)
+    );
+    // One event was the function's, so the filling ends with an acknowledgment made.
+    let ack = ack.unwrap();
+    assert_eq!(
+        inhibit_remove(&mut t, ack, "P51", 11 * S),
+        Err(RemoveError::EventLogFull)
+    );
+    assert_eq!(emergency_acks_slice(&t).len(), 1);
+    assert_eq!(events_overflow(&t), 0);
+}
+
+// REQ: OA-MSAW-007
+#[test]
+fn a_volume_with_no_id_is_refused_with_its_whole_list() {
+    let mut t = inhibits_new();
+    let good = AdaptedVolume::new(7, 0, 5000, &SQUARE).unwrap();
+    let nameless = AdaptedVolume { id: 0, ..good };
+    assert_eq!(
+        inhibits_set_volumes(&mut t, &[good, nameless]),
+        Err(VolumeError::ZeroId)
+    );
+    assert!(volumes_slice(&t).is_empty());
+}

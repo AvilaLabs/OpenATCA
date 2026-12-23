@@ -1772,3 +1772,51 @@ fn the_calibrations_are_learned_in_the_fusion_and_start_again_with_the_table() {
     fusion_set_radar_split(&mut f, false, false);
     assert!(fusion_split_cal(&f, 0, 1).is_none());
 }
+
+// REQ: OA-TRK-431
+#[test]
+fn a_rejected_plot_of_a_radar_whose_period_is_under_a_millisecond_is_unusable_evidence() {
+    let mut f = fed_fusion(&mut output_new(1 << 12));
+    f.sites[1].period_ns = 500_000;
+    reject_far(&mut f, 8, -2500.0);
+    let st = fusion_split_stats(&f);
+    assert_eq!(
+        (st.reject_ignored_unusable, st.reject_used_unassigned),
+        (1, 0)
+    );
+    assert_eq!(run_of(&f, 1), 0);
+}
+
+// REQ: OA-TRK-431
+#[test]
+fn the_nearest_track_for_evidence_skips_a_track_with_no_key_or_a_geometry_that_is_not_finite() {
+    let mut f = fed_fusion(&mut output_new(1 << 12));
+    let p = plot_off(&f, 1, 8 * SCAN + 1_000_000_000, 0.0, -2500.0);
+    let site = f.sites[1];
+    let at = |key: u32, rho: f64, az: f64, ground: f64| TrackAt {
+        key,
+        rho,
+        az,
+        ground,
+        sigma: 10.0,
+    };
+    let (rho, az, ground) = (p.range_m, p.az_deg, p.range_m);
+    let bad = [
+        at(NO_ADDR, rho, az, ground),
+        at(KEY_RADAR_BASE + 1, f64::NAN, az, ground),
+        at(KEY_RADAR_BASE + 2, rho, f64::NAN, ground),
+        at(KEY_RADAR_BASE + 3, rho, az, f64::NAN),
+    ];
+    let mut searched = 0;
+    let found = nearest_track(&mut f, &bad, &[], 0, &p, (&NO_BIAS, &site), &mut searched);
+    assert_eq!(found, None);
+    let good = [
+        bad[0],
+        bad[1],
+        bad[2],
+        bad[3],
+        at(KEY_RADAR_BASE + 4, rho, az, ground),
+    ];
+    let found = nearest_track(&mut f, &good, &[], 0, &p, (&NO_BIAS, &site), &mut searched);
+    assert_eq!(found, Some(KEY_RADAR_BASE + 4));
+}

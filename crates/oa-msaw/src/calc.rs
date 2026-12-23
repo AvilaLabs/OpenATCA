@@ -1170,3 +1170,212 @@ pub(crate) mod geom_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod coverage_tests {
+    use super::*;
+    use crate::calc::geom_tests::config;
+
+    fn runway(land_from_m: f64) -> Corridor {
+        Corridor {
+            kind: CK_RUNWAY,
+            thr_lat_e7: 0,
+            thr_lon_e7: 0,
+            out_bearing_deg: 90.0,
+            length_m: 3_000.0,
+            near_half_width_m: 100.0,
+            far_half_width_m: 100.0,
+            thr_elev_ft: 500,
+            faf_alt_ft: 0,
+            land_from_m,
+            pave_half_m: 30.0,
+            far_elev_ft: 500,
+            path_angle_deg: 0.0,
+            tch_ft: 0,
+        }
+    }
+
+    fn sample(gtm: i32, apt: i32, ceiling: i32) -> FloorSample {
+        FloorSample {
+            terrain_ft: 1_000,
+            obstacle_ft: 900,
+            obstacle_covered: true,
+            mva_ft: 2_000,
+            gtm_clearance_ft: gtm,
+            apt_clearance_ft: apt,
+            apt_ceiling_ft: ceiling,
+        }
+    }
+
+    // Derivation: the airport area's clearance replaces the general one only below a ceiling, so an
+    // area with a clearance and no ceiling changes nothing, and one with both below its ceiling
+    // gives its clearance and drops the ceiling (the mark that it was applied).
+    // REQ: OA-MSAW-054
+    #[test]
+    fn an_airport_area_without_a_ceiling_leaves_the_sample_as_it_was() {
+        let none = sample(FLOOR_NONE, 300, FLOOR_NONE);
+        assert_eq!(with_airport_area(&none, -1_000), none);
+        let both = sample(FLOOR_NONE, 300, 5_000);
+        assert_eq!(
+            with_airport_area(&both, 4_999),
+            sample(300, 300, FLOOR_NONE)
+        );
+        assert_eq!(with_airport_area(&both, 5_000), both);
+    }
+
+    // Derivation: a circle wholly over the pavement, either side of the centreline, has the runway
+    // elevation (500 ft at both ends, so 500 at every point); a circle with a radius that is not a
+    // number or is negative, a bearing that is not a number, or a strip with no runway length
+    // (the runway begins at its far end) has none.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_runway_elevation_is_given_for_a_circle_on_either_side_and_refused_for_bad_values() {
+        let c = runway(100.0);
+        // 0.01 degree of longitude along the equator is 1,112 m along the centreline; 1e-5 degree of
+        // latitude is 1.1 m to its left (north of an eastward runway) or right.
+        for lat_e7 in [100, -100, 0] {
+            assert_eq!(
+                runway_elev_at(&c, lat_e7, 100_000, 5.0),
+                Some(500),
+                "{lat_e7}"
+            );
+        }
+        assert_eq!(runway_elev_at(&c, 0, 100_000, f64::NAN), None);
+        assert_eq!(runway_elev_at(&c, 0, 100_000, -1.0), None);
+        assert_eq!(runway_elev_at(&c, 0, 100_000, 0.0), Some(500));
+        assert_eq!(runway_elev_at(&runway(3_000.0), 0, 100_000, 5.0), None);
+        assert_eq!(runway_elev_at(&runway(3_001.0), 0, 100_000, 5.0), None);
+        let mut bad = runway(100.0);
+        bad.out_bearing_deg = f64::NAN;
+        assert_eq!(runway_elev_at(&bad, 0, 100_000, 5.0), None);
+    }
+
+    // Derivation: a corridor whose bearing is not a number has no along-track distance, so it holds
+    // nothing; one of no length that is asked about its own threshold with a radius of zero has a
+    // widening of 0 / 0, so its half-width is not a number and it holds nothing, while the same
+    // query at a length of 100 m holds the point, with the departure clearance and no surface.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_corridor_with_a_bearing_or_a_length_that_gives_no_number_holds_nothing() {
+        let cfg = config();
+        let mut c = runway(0.0);
+        c.kind = CK_DEPARTURE;
+        c.length_m = 100.0;
+        assert_eq!(
+            corridor_hit_ft(&c, 0, 0, 0.0, &cfg),
+            Some(CorridorHit {
+                surface_ft: None,
+                clearance_ft: cfg.departure_min_clearance_ft,
+                kinds: KB_DEPARTURE,
+            })
+        );
+        c.length_m = 0.0;
+        assert_eq!(corridor_hit_ft(&c, 0, 0, 0.0, &cfg), None);
+        c.length_m = 100.0;
+        c.out_bearing_deg = f64::NAN;
+        assert_eq!(corridor_hit_ft(&c, 0, 0, 0.0, &cfg), None);
+    }
+
+    // Derivation: a speed that is not a number, infinite or under 2 m/s has no track (-1); due
+    // north is 0, east 90, west 270.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_track_needs_a_finite_speed_of_at_least_two_metres_per_second() {
+        assert_eq!(track_deg_of(f64::NAN, 0.0), -1);
+        assert_eq!(track_deg_of(f64::INFINITY, 0.0), -1);
+        assert_eq!(track_deg_of(1.0, 1.0), -1);
+        assert_eq!(track_deg_of(0.0, 5.0), 0);
+        assert_eq!(track_deg_of(5.0, 0.0), 90);
+        assert_eq!(track_deg_of(-5.0, 0.0), 270);
+    }
+
+    // Derivation: a surface that is not a number is held at the highest value (conservative when
+    // high); a surface above the hold is held to it.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_surface_that_is_not_a_number_is_held_at_the_highest_value() {
+        assert_eq!(alt_ceil_ft(f64::NAN), i32::MAX);
+        assert_eq!(alt_ceil_ft(2.5), 3);
+        assert_eq!(alt_ceil_ft(2.0e9), 1_000_000_000);
+    }
+
+    // Derivation: a path of one point has no step: its time is 0 and its span is the whole
+    // look-ahead (no points at all give the same).
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_path_of_one_point_stands_for_the_whole_look_ahead() {
+        assert_eq!(sample_time_s(0, 1, 60.0), 0.0);
+        assert_eq!(sample_time_s(0, 0, 60.0), 0.0);
+        assert_eq!(sample_span_s(0, 1, 60.0), (0.0, 60.0));
+        assert_eq!(sample_span_s(0, 0, 60.0), (0.0, 60.0));
+        assert_eq!(sample_span_s(1, 3, 60.0), (15.0, 45.0));
+    }
+
+    // Derivation: a start with a latitude, a longitude or a north velocity that is not a number, or a
+    // longitude past 180 degrees, cannot be projected; a start at rest at 10 N 20 E with a radius of
+    // 100 m and one sample is one point of that position and radius with no track.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_path_start_that_cannot_be_projected_gives_no_points_and_one_sample_gives_one() {
+        let start = PathStart {
+            lat_deg: 10.0,
+            lon_deg: 20.0,
+            ve: 0.0,
+            vn: 0.0,
+            r95_m: 100.0,
+        };
+        let blank = SamplePoint {
+            lat_e7: 0,
+            lon_e7: 0,
+            radius_m: 0.0,
+            track_deg: 0,
+        };
+        let mut out = [blank; 2];
+        let cfg = config();
+        for bad in [
+            PathStart {
+                lat_deg: f64::NAN,
+                ..start
+            },
+            PathStart {
+                lon_deg: f64::NAN,
+                ..start
+            },
+            PathStart {
+                lon_deg: 180.5,
+                ..start
+            },
+            PathStart {
+                vn: f64::NAN,
+                ..start
+            },
+        ] {
+            assert_eq!(sample_points(&bad, &cfg, &mut out), None);
+        }
+        let mut one = config();
+        one.samples = 1;
+        assert_eq!(sample_points(&start, &one, &mut out), Some(1));
+        assert_eq!(
+            out[0],
+            SamplePoint {
+                lat_e7: 100_000_000,
+                lon_e7: 200_000_000,
+                radius_m: 100.0,
+                track_deg: -1,
+            }
+        );
+    }
+
+    // Derivation: a rate of zero or above never falls, so the violation is at the start of the span
+    // even when the altitude there is above the floor; a rate so small it rounds to nothing
+    // (1e-12 ft/min) has no crossing and the time is the start.
+    // REQ: OA-MSAW-054
+    #[test]
+    fn a_violation_time_is_the_start_of_the_span_for_a_rate_that_cannot_fall() {
+        assert_eq!(violation_time_s(1_000.0, 0.0, 500, 2.0, 5.0), 2.0);
+        assert_eq!(violation_time_s(1_000.0, 100.0, 500, 2.0, 5.0), 2.0);
+        assert_eq!(violation_time_s(1_000.0, -1.0e-12, 500, 2.0, 5.0), 2.0);
+        assert_eq!(violation_time_s(1_000.0, f64::NAN, 500, 2.0, 5.0), 2.0);
+    }
+}

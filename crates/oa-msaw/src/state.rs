@@ -351,4 +351,18 @@ mod checkpoint_tests {
         assert!(checkpoint.open.capacity() >= cfg.max_open);
         assert_eq!(checkpoint.cidx.len(), source.cidx.len());
     }
+
+    /// A capacity the allocator cannot give comes back as the key's name, not an abort.
+    // REQ: OA-MSAW-001
+    #[test]
+    fn a_table_the_allocator_cannot_give_is_refused_with_the_key() {
+        let refused = table::<u8>(usize::MAX, "max_tracks times samples: cannot be allocated");
+        assert_eq!(
+            refused.err(),
+            Some("max_tracks times samples: cannot be allocated")
+        );
+        let given = table::<u64>(3, "key").expect("three words");
+        assert!(given.is_empty());
+        assert!(given.capacity() >= 3);
+    }
 }

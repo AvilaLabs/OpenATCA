@@ -1318,4 +1318,470 @@ mod tests {
             assert!(!miss_valid(1.0, bad), "{bad}");
         }
     }
+
+    type Spoil = fn(&mut ProbeTrajectory);
+
+    fn plain(address: u32, gufi_byte: u8) -> ProbeTrajectory {
+        trajectory(address, gufi_byte, [0; 4], [10_000; 4])
+    }
+
+    fn refused_with(a: &ProbeTrajectory, b: &ProbeTrajectory, refusal: ProbeRefusal) {
+        for out in [
+            probe_pair(a, b),
+            probe_pair_unskipped(a, b),
+            probe_pair_counting_skips(a, b).0,
+        ] {
+            assert_eq!(out.status, ProbeStatus::Unavailable);
+            assert_eq!(out.refusal, refusal);
+            assert_eq!(out.examined_segments, 0);
+            assert_eq!(out.first_loss_ms, NO_PROBE_TIME_MS);
+            assert_eq!(out.cpa_ms, NO_PROBE_TIME_MS);
+            assert_eq!(out.cpa_horizontal_m, NO_PROBE_DISTANCE_M);
+            assert_eq!(out.cpa_vertical_ft, NO_PROBE_VERTICAL_FT);
+        }
+        assert_eq!(probe_pair_counting_skips(a, b).1, 0);
+    }
+
+    // Derivation: a padded identifier is printable graphic ASCII, then zero padding to its end, with
+    // at least one character; a space is not graphic, a character after a zero is refused, and an
+    // empty one is refused.
+    #[test]
+    fn a_padded_identifier_is_graphic_ascii_then_zeros_and_not_empty() {
+        assert!(padded_ascii(b"KZNY"));
+        assert!(padded_ascii(b"K\0\0\0"));
+        assert!(padded_ascii(b"~~~~"));
+        assert!(padded_ascii(b"!"));
+        assert!(!padded_ascii(b"\0\0\0\0"));
+        assert!(!padded_ascii(b"AB\0C"));
+        assert!(!padded_ascii(b"\0ABC"));
+        assert!(!padded_ascii(b"A B\0"));
+        assert!(!padded_ascii(b"AB\x7f\0"));
+        assert!(!padded_ascii(b"AB\x80\0"));
+        assert!(!padded_ascii(b" "));
+        assert!(!padded_ascii(b""));
+    }
+
+    // Derivation: an identity is a nonzero key, an address from 1 to 0x01ffffff (24 bits and a spare
+    // bit), centre and plan identifiers that are padded ASCII, and zero spare bytes; each condition
+    // in either aircraft is the one refusal, and the same key or address in both is another.
+    // REQ: OA-ENC-023
+    #[test]
+    fn each_identity_condition_of_either_aircraft_is_refused_alone() {
+        let good = plain(1, 1);
+        assert!(identity_ok(&good));
+        let other = plain(2, 2);
+        let cases: [(&str, Spoil); 7] = [
+            ("zero key", |t| t.gufi = [0; 16]),
+            ("zero address", |t| t.aircraft_address = 0),
+            ("address over 24 bits", |t| t.aircraft_address = 0x0200_0000),
+            ("empty centre", |t| t.centre = [0; 4]),
+            ("centre with a space", |t| t.centre = *b"KZ Y"),
+            ("plan with a character after zero", |t| {
+                t.plan_id = *b"PL\0AN1\0\0\0\0\0\0"
+            }),
+            ("empty plan", |t| t.plan_id = [0; 12]),
+        ];
+        for (what, spoil) in cases {
+            let mut bad = other;
+            spoil(&mut bad);
+            assert!(!identity_ok(&bad), "{what}");
+            refused_with(&good, &bad, ProbeRefusal::InvalidIdentity);
+            refused_with(&bad, &good, ProbeRefusal::InvalidIdentity);
+        }
+        let mut top = other;
+        top.aircraft_address = 0x01ff_ffff;
+        assert!(identity_ok(&top));
+        assert_eq!(probe_pair(&good, &top).refusal, ProbeRefusal::None);
+        let mut same_key = other;
+        same_key.gufi = good.gufi;
+        refused_with(&good, &same_key, ProbeRefusal::SameAircraft);
+        let mut same_address = other;
+        same_address.aircraft_address = good.aircraft_address;
+        refused_with(&good, &same_address, ProbeRefusal::SameAircraft);
+    }
+
+    // Derivation: the time axis is refused when the spare count bytes are not zero in either, the
+    // sample count is under 2 or over 553, the counts or the issue times differ, the first time is not
+    // the issue time, the last is not exactly 20 minutes after it, a gap is 0 or over 30 s, or a time of
+    // one differs from the other's; a gap of exactly 30 s and of 1 ms are allowed by themselves.
+    // REQ: OA-ENC-023
+    #[test]
+    fn each_time_axis_condition_is_refused_alone_and_the_gap_edges_hold() {
+        let a = plain(1, 1);
+        let cases: [(&str, Spoil); 9] = [
+            ("spare count byte", |t| {
+                t.reserved_sample_count = [0, 0, 0, 0, 0, 1]
+            }),
+            ("one sample", |t| t.sample_count = 1),
+            ("554 samples", |t| t.sample_count = 554),
+            ("count differs", |t| t.sample_count = 40),
+            ("issue time differs", |t| t.state_ms += 1),
+            ("first time is not the issue time", |t| t.time_ms[0] += 1),
+            ("last time short by 1 ms", |t| t.time_ms[40] -= 1),
+            ("repeated time", |t| t.time_ms[7] = t.time_ms[6]),
+            ("a time of one differs", |t| t.time_ms[5] += 1),
+        ];
+        for (what, spoil) in cases {
+            let mut bad = plain(2, 2);
+            spoil(&mut bad);
+            assert_eq!(
+                probe_pair(&a, &bad).refusal,
+                ProbeRefusal::InvalidTimeAxis,
+                "{what}"
+            );
+            refused_with(&a, &bad, ProbeRefusal::InvalidTimeAxis);
+            refused_with(&bad, &a, ProbeRefusal::InvalidTimeAxis);
+        }
+        // gaps: 40 of exactly 30,000 ms are the good axis; one of 30,001 (the next shortened) is not
+        let mut wide = plain(2, 2);
+        wide.time_ms[10] += 1;
+        let mut wide_a = plain(1, 1);
+        wide_a.time_ms[10] += 1;
+        refused_with(&wide_a, &wide, ProbeRefusal::InvalidTimeAxis);
+        // 553 samples over 20 minutes: 552 gaps of at most 30 s that add up to 1,200,000 ms
+        let many = |address: u32, byte: u8| {
+            let mut t = plain(address, byte);
+            t.sample_count = 553;
+            for k in 0..553usize {
+                t.time_ms[k] = t.state_ms + (1_200_000 * k as i64) / 552;
+            }
+            t
+        };
+        assert_eq!(
+            probe_pair(&many(1, 1), &many(2, 2)).refusal,
+            ProbeRefusal::None
+        );
+        assert_eq!(probe_pair(&many(1, 1), &many(2, 2)).examined_segments, 552);
+        // one sample too many in the count against its array is out of range for the pair
+        let mut huge = many(2, 2);
+        huge.sample_count = 554;
+        refused_with(&many(1, 1), &huge, ProbeRefusal::InvalidTimeAxis);
+    }
+
+    // Derivation: a position is within +-90 degrees and +-180 degrees in 1e-7 degree units, at the
+    // edge included and one unit past refused; only the samples counted are looked at.
+    // REQ: OA-ENC-023
+    #[test]
+    fn a_position_is_refused_one_unit_past_the_edge_and_only_inside_the_count() {
+        let mut t = plain(1, 1);
+        for (lat, lon, ok) in [
+            (900_000_000, 1_800_000_000, true),
+            (-900_000_000, -1_800_000_000, true),
+            (900_000_001, 0, false),
+            (-900_000_001, 0, false),
+            (0, 1_800_000_001, false),
+            (0, -1_800_000_001, false),
+        ] {
+            t.lat_e7[3] = lat;
+            t.lon_e7[3] = lon;
+            assert_eq!(position_ok(&t, 41), ok, "{lat} {lon}");
+            // the same value past the count is not looked at
+            assert!(position_ok(&t, 3), "{lat} {lon}");
+        }
+        let a = plain(1, 1);
+        let mut bad = plain(2, 2);
+        bad.lat_e7[40] = 900_000_001;
+        refused_with(&a, &bad, ProbeRefusal::InvalidPosition);
+        refused_with(&bad, &a, ProbeRefusal::InvalidPosition);
+        let mut beyond = plain(2, 2);
+        beyond.lat_e7[41] = i32::MAX;
+        assert_eq!(probe_pair(&a, &beyond).refusal, ProbeRefusal::None);
+    }
+
+    // Derivation: an altitude of i32::MIN means unknown, in either aircraft at any counted sample, and
+    // is refused as that; the same value past the count is not looked at, and the least known
+    // altitude (i32::MIN + 1) is.
+    // REQ: OA-ENC-023
+    #[test]
+    fn an_unknown_altitude_in_either_aircraft_is_refused_inside_the_count_only() {
+        let a = plain(1, 1);
+        for k in [0usize, 20, 40] {
+            let mut bad = plain(2, 2);
+            bad.altitude_ft[k] = i32::MIN;
+            refused_with(&a, &bad, ProbeRefusal::UnknownAltitude);
+            refused_with(&bad, &a, ProbeRefusal::UnknownAltitude);
+        }
+        let mut beyond = plain(2, 2);
+        beyond.altitude_ft[41] = i32::MIN;
+        assert_eq!(probe_pair(&a, &beyond).refusal, ProbeRefusal::None);
+        let mut low = plain(2, 2);
+        low.altitude_ft[5] = i32::MIN + 1;
+        // a dz this large is out of the probe's vertical range, which is its own refusal
+        assert_eq!(
+            probe_pair(&a, &low).refusal,
+            ProbeRefusal::ProjectionOutOfBounds
+        );
+    }
+
+    // Derivation: a quantized time is the start plus the seconds in milliseconds rounded half away from
+    // zero, for seconds from 0 to 1,200 inclusive; anything outside, not a number or an overflowing
+    // sum is none. The first inside time is the next whole millisecond after the open boundary: floor
+    // of the milliseconds plus 1, so 0 s is 1 ms and 1,199.9999 s is 1,200,000 ms; 1,200 s is past the horizon.
+    #[test]
+    fn the_two_time_quantizers_are_exact_at_their_edges() {
+        assert_eq!(quantized_time_ms(1_000, 0.0), Some(1_000));
+        assert_eq!(quantized_time_ms(1_000, 0.000_4), Some(1_000));
+        assert_eq!(quantized_time_ms(1_000, 0.000_5), Some(1_001));
+        assert_eq!(quantized_time_ms(1_000, 1_200.0), Some(1_201_000));
+        assert_eq!(quantized_time_ms(1_000, 1_200.000_1), None);
+        assert_eq!(quantized_time_ms(1_000, -0.000_1), None);
+        assert_eq!(quantized_time_ms(1_000, f64::NAN), None);
+        assert_eq!(quantized_time_ms(1_000, f64::INFINITY), None);
+        assert_eq!(quantized_time_ms(i64::MAX, 1.0), None);
+        assert_eq!(quantized_time_ms(i64::MAX - 1_000, 1.0), Some(i64::MAX));
+
+        assert_eq!(first_inside_ms(1_000, 0.0), Some(1_001));
+        assert_eq!(first_inside_ms(1_000, 1.5), Some(2_501));
+        assert_eq!(first_inside_ms(0, 1_199.999_9), Some(1_200_000));
+        assert_eq!(first_inside_ms(0, 1_200.0), None);
+        assert_eq!(first_inside_ms(0, 1_200.000_1), None);
+        assert_eq!(first_inside_ms(0, -0.001), None);
+        assert_eq!(first_inside_ms(0, f64::NAN), None);
+        assert_eq!(first_inside_ms(i64::MAX, 0.0), None);
+    }
+
+    // Derivation: the first loss is at time 0 when the pair is inside now, else the first whole
+    // millisecond after the span's start when that is within the segment (equal to it included), none
+    // when it is after the segment's end, and a refusal when it cannot be represented.
+    #[test]
+    fn the_first_loss_offset_is_exact_at_the_segment_edge() {
+        let span = |lo: f64, now: bool| crate::solve::Span {
+            lo,
+            hi: lo + 1.0,
+            now,
+        };
+        assert_eq!(loss_offset_ms(&span(5.0, true), 30_000), Ok(Some(0)));
+        assert_eq!(loss_offset_ms(&span(0.0, false), 30_000), Ok(Some(1)));
+        assert_eq!(
+            loss_offset_ms(&span(29.999, false), 30_000),
+            Ok(Some(30_000))
+        );
+        assert_eq!(loss_offset_ms(&span(30.0, false), 30_000), Ok(None));
+        assert_eq!(
+            loss_offset_ms(&span(f64::NAN, false), 30_000),
+            Err(ProbeRefusal::InvalidTimeAxis)
+        );
+        assert_eq!(
+            loss_offset_ms(&span(1_300.0, false), 30_000),
+            Err(ProbeRefusal::InvalidTimeAxis)
+        );
+    }
+
+    // Derivation: the known closest approach keeps the smaller miss and its segment; an equal miss
+    // keeps the lower segment; a larger one changes nothing. A segment cannot beat it when its floor
+    // is larger, or equal with a later segment, and can when it is smaller, or equal in an earlier
+    // or the same segment.
+    #[test]
+    fn the_known_miss_keeps_the_smaller_and_the_earlier_and_judges_floors_exactly() {
+        let mut known = Known {
+            miss_m: f64::INFINITY,
+            index: PROBE_MAX_SAMPLES,
+        };
+        known.note(500.0, 7);
+        assert_eq!((known.miss_m, known.index), (500.0, 7));
+        known.note(500.0, 9);
+        assert_eq!((known.miss_m, known.index), (500.0, 7));
+        known.note(500.0, 3);
+        assert_eq!((known.miss_m, known.index), (500.0, 3));
+        known.note(600.0, 1);
+        assert_eq!((known.miss_m, known.index), (500.0, 3));
+        known.note(400.0, 12);
+        assert_eq!((known.miss_m, known.index), (400.0, 12));
+        assert!(known.beats(400.1, 0));
+        assert!(known.beats(400.0, 13));
+        assert!(!known.beats(400.0, 12));
+        assert!(!known.beats(400.0, 11));
+        assert!(!known.beats(399.9, 99));
+        assert!(!known.beats(f64::NAN, 99));
+    }
+
+    // Derivation: the lowest floor is the first segment of the smallest horizontal floor, segments with
+    // no floor are passed over, and none at all is none.
+    #[test]
+    fn the_lowest_floor_is_the_first_of_the_smallest_and_none_when_there_is_none() {
+        let floor = |m: f64| {
+            Some(SegmentFloor {
+                horizontal_m: m,
+                vertical_ft: 0.0,
+            })
+        };
+        assert_eq!(lowest_floor(&[]), None);
+        assert_eq!(lowest_floor(&[None, None]), None);
+        assert_eq!(
+            lowest_floor(&[None, floor(9.0), None, floor(5.0), floor(5.0), floor(6.0)]),
+            Some(3)
+        );
+        assert_eq!(lowest_floor(&[floor(2.0), floor(3.0)]), Some(0));
+        assert_eq!(lowest_floor(&[floor(f64::NAN), floor(3.0)]), Some(0));
+    }
+
+    // Derivation: the accepted ranges are the limits themselves (inclusive) and a number that is not a
+    // number is outside; a miss is usable when finite and not negative in both parts, zero included.
+    #[test]
+    fn the_range_checks_hold_at_their_limits_and_refuse_what_is_not_a_number() {
+        assert!(within(1_000_000.0, 1_000_000.0));
+        assert!(within(-1_000_000.0, 1_000_000.0));
+        assert!(!within(1_000_000.1, 1_000_000.0));
+        assert!(!within(f64::NAN, 1.0));
+        assert!(within(f64::INFINITY, f64::INFINITY));
+        assert!(projection_in_range(
+            1_000_000.0,
+            -1_000_000.0,
+            4_000.0,
+            -4_000.0
+        ));
+        for (rx, ry, vx, vy) in [
+            (1_000_000.1, 0.0, 0.0, 0.0),
+            (0.0, -1_000_000.1, 0.0, 0.0),
+            (0.0, 0.0, 4_000.1, 0.0),
+            (0.0, 0.0, 0.0, -4_000.1),
+            (f64::NAN, 0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0, f64::NAN),
+        ] {
+            assert!(!projection_in_range(rx, ry, vx, vy), "{rx} {ry} {vx} {vy}");
+        }
+        assert!(vertical_in_range(1_000_000.0, -1_000_000.0, 2_000.0));
+        for (dz, dz_end, dvz) in [
+            (1_000_000.1, 0.0, 0.0),
+            (0.0, -1_000_000.1, 0.0),
+            (0.0, 0.0, 2_000.1),
+            (0.0, 0.0, f64::NAN),
+        ] {
+            assert!(!vertical_in_range(dz, dz_end, dvz), "{dz} {dz_end} {dvz}");
+        }
+        assert!(miss_valid(0.0, 0.0));
+        assert!(!miss_valid(-0.1, 0.0));
+        assert!(!miss_valid(0.0, -0.1));
+        assert!(!miss_valid(f64::NAN, 0.0));
+        assert!(!miss_valid(0.0, f64::INFINITY));
+    }
+
+    // Derivation: two aircraft more than 1,000 km apart cannot be put on one chart, a relative speed
+    // over 4,000 m/s is out of the probe's range, and a vertical closure over 2,000 ft/s is too; each
+    // is the one refusal of the segment, found whether or not the segment is the likeliest closest one.
+    // REQ: OA-ENC-023
+    #[test]
+    fn a_pair_beyond_the_chart_or_the_speed_or_the_climb_range_is_refused() {
+        let a = plain(1, 1);
+        // 100 degrees of longitude apart on the equator: over 1,000 km
+        let apart = trajectory(2, 2, [1_000_000_000; 4], [10_000; 4]);
+        refused_with(&a, &apart, ProbeRefusal::ProjectionOutOfBounds);
+        // B moves 1.5 degrees of longitude (about 167 km) between two samples 30 s apart: 5.6 km/s
+        let mut fast = plain(2, 2);
+        for k in 20..41 {
+            fast.lon_e7[k] = 15_000_000;
+        }
+        refused_with(&a, &fast, ProbeRefusal::ProjectionOutOfBounds);
+        // B climbs 70,000 ft between two samples 30 s apart: 2,333 ft/s
+        let mut climb = plain(2, 2);
+        for k in 20..41 {
+            climb.altitude_ft[k] = 80_000;
+        }
+        refused_with(&a, &climb, ProbeRefusal::ProjectionOutOfBounds);
+    }
+
+    // Derivation: two axes that are each valid (553 samples whose gaps are all 2,174 or 2,173 ms
+    // and whose last time is 1,200,000 ms after the issue time) but that differ at one interior
+    // knot, by 1 ms (the gaps either side become 2,174 and 2,173 ms), are not one shared axis; the pair is refused.
+    // REQ: OA-ENC-023
+    #[test]
+    fn two_valid_time_axes_that_differ_at_one_knot_are_refused() {
+        let many = |address: u32, byte: u8| {
+            let mut t = plain(address, byte);
+            t.sample_count = 553;
+            for k in 0..553usize {
+                t.time_ms[k] = t.state_ms + (1_200_000 * k as i64) / 552;
+            }
+            t
+        };
+        let a = many(1, 1);
+        let mut b = many(2, 2);
+        assert_eq!(probe_pair(&a, &b).refusal, ProbeRefusal::None);
+        let gap_before = b.time_ms[300] - b.time_ms[299];
+        let gap_after = b.time_ms[301] - b.time_ms[300];
+        assert_eq!((gap_before, gap_after), (2_173, 2_174));
+        b.time_ms[300] += 1;
+        assert!(time_axis_ok(&b, 553));
+        assert_eq!(
+            (
+                b.time_ms[300] - b.time_ms[299],
+                b.time_ms[301] - b.time_ms[300]
+            ),
+            (2_174, 2_173)
+        );
+        refused_with(&a, &b, ProbeRefusal::InvalidTimeAxis);
+        refused_with(&b, &a, ProbeRefusal::InvalidTimeAxis);
+    }
+
+    // Derivation: a segment whose loss begins exactly at its last instant has no strict
+    // millisecond inside it (the first is the next one, 1,001 ms into a 1,000 ms segment), so the
+    // segment gives no loss time, and its closest approach is still taken: A and B level 5 m
+    // vertically apart, B 9,260 m + 100 m away closing at 100 m/s, which enters the 9,260 m limit
+    // at 1 s, the end of the segment, and at its end is 9,260 m away.
+    // REQ: OA-ENC-023
+    #[test]
+    fn a_loss_that_begins_at_the_end_of_its_segment_gives_no_loss_time_in_it() {
+        let segment = Segment {
+            time0: 5_000,
+            duration_ms: 1_000,
+            duration_s: 1.0,
+            rx: PROBE_HORIZONTAL_M + 100.0,
+            ry: 0.0,
+            vx: -100.0,
+            vy: 0.0,
+            dz: 5.0,
+            dvz: 0.0,
+        };
+        let entry = horizontal_span(
+            segment.rx,
+            segment.ry,
+            segment.vx,
+            segment.vy,
+            PROBE_HORIZONTAL_M,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(entry.lo, 1.0);
+        let a = plain(1, 1);
+        let b = plain(2, 2);
+        let mut out = result(&a, &b, ProbeStatus::Clear, ProbeRefusal::None);
+        let mut best = f64::INFINITY;
+        let miss = fold_segment(&mut out, &mut best, &segment, PROBE_HORIZONTAL_M).unwrap();
+        assert_eq!(out.first_loss_ms, NO_PROBE_TIME_MS);
+        assert_eq!(miss, PROBE_HORIZONTAL_M);
+        assert_eq!(out.cpa_ms, 6_000);
+        assert_eq!(out.cpa_horizontal_m, PROBE_HORIZONTAL_M);
+        assert_eq!(out.cpa_vertical_ft, 5.0);
+        assert_eq!(out.examined_segments, 1);
+    }
+
+    // Derivation: the geodesic inverse is solved, with a finite distance, for pairs on the poles, on
+    // either side of the date line, antipodal and nearly antipodal, and coincident; `local` keeps
+    // the pairs within 1,000 km (a pair a pole apart, 10,002 km, is out of range) with the exact
+    // distance of a degree of latitude, and the azimuth of the pole to pole pair is due north.
+    // REQ: OA-ENC-023
+    #[test]
+    fn the_local_chart_is_finite_or_refused_at_the_poles_the_date_line_and_the_antipode() {
+        let at = |lat: f64, lon: f64| LatLon::new(lat, lon).unwrap();
+        let pairs = [
+            (at(90.0, 0.0), at(-90.0, 0.0)),
+            (at(90.0, 0.0), at(90.0, 180.0)),
+            (at(0.0, 179.9999999), at(0.0, -179.9999999)),
+            (at(0.0, 0.0), at(0.0, 180.0)),
+            (at(0.0, 0.0), at(0.5, 179.5)),
+            (at(45.0, 10.0), at(-45.0, -170.0)),
+            (at(0.0, 0.0), at(0.0, 0.0)),
+            (at(89.9999999, 0.0), at(89.9999999, 180.0)),
+        ];
+        for (a, b) in pairs {
+            let inverse = wgs84().inverse(a, b).unwrap();
+            assert!(inverse.distance_m.is_finite() && inverse.distance_m >= 0.0);
+            assert!(inverse.azimuth1_deg.is_finite());
+        }
+        assert_eq!(local(at(90.0, 0.0), at(-90.0, 0.0)), None);
+        assert_eq!(local(at(0.0, 0.0), at(0.0, 180.0)), None);
+        assert_eq!(local(at(0.0, 0.0), at(0.0, 0.0)), Some((0.0, 0.0)));
+        let (x, y) = local(at(0.0, 179.9999999), at(0.0, -179.9999999)).unwrap();
+        assert!(x > 0.0 && x < 1.0 && y.abs() < 1.0e-6);
+    }
 }

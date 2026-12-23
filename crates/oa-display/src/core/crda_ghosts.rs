@@ -146,7 +146,7 @@ pub fn append_crda_ghosts(
 )]
 mod tests {
     use super::*;
-    use crate::core::list::{list_new, DisplayList};
+    use crate::core::list::{list_new, DisplayList, ListCaps};
     use crate::core::project::projection_new;
 
     // Above the map layers, below the leader, symbol and block layers.
@@ -305,5 +305,36 @@ mod tests {
         assert!(at(0, 30 * 16) && at(800 * 16, 600 * 16));
         assert!(!at(-1, 30 * 16) && !at(800 * 16 + 1, 600 * 16));
         assert!(!at(0, 30 * 16 - 1) && !at(0, 600 * 16 + 1));
+    }
+
+    // Derivation: a list that has room for the diamond but none for its tag refuses the tag with the
+    // table that is full (the text bytes, which the tag needs first), and is left faulted.
+    // REQ: OA-DSP-130
+    #[test]
+    fn a_list_with_no_room_for_the_tag_refuses_it_and_is_faulted() {
+        let mut l = list_new(ListCaps {
+            texts: 1,
+            text_bytes: 0,
+            ..GHOST_CAPS
+        })
+        .unwrap();
+        let centre = (419_786_000, -879_048_000);
+        let out = append_crda_ghosts(
+            &mut l,
+            &proj(),
+            &[GhostMark {
+                lat_e7: centre.0,
+                lon_e7: centre.1,
+                label: "UAL123",
+            }],
+        );
+        assert_eq!(
+            out,
+            Err(DisplayError::Full {
+                table: "text bytes",
+                capacity: 0
+            })
+        );
+        assert!(l.faulted);
     }
 }

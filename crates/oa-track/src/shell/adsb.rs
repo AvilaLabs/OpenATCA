@@ -638,3 +638,25 @@ fn velocity_sigma(cfg: &AdsbConfig, nacv: Option<u8>, stats: &mut AdsbStats) -> 
         .copied()
         .filter(|x| !x.is_nan() && *x > 0.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Derivation: the default configuration is the design's values, the quality gate and not the live
+    // admission, and the live one differs from it in the admission alone.
+    // REQ: OA-TRK-018
+    #[test]
+    fn the_default_adapter_configuration_is_the_design_one_not_the_live_one() {
+        assert_eq!(AdsbConfig::default(), DEFAULT_ADSB_CONFIG);
+        assert_eq!(AdsbConfig::default().admit, AdmitMode::Quality);
+        assert_ne!(AdsbConfig::default(), LIVE_ADSB_CONFIG);
+        assert_eq!(
+            AdsbConfig {
+                admit: AdmitMode::Quality,
+                ..LIVE_ADSB_CONFIG
+            },
+            AdsbConfig::default()
+        );
+    }
+}

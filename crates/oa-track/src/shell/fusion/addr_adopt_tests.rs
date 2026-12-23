@@ -21,7 +21,7 @@ use crate::fusion_params::{
 };
 use crate::shell::tracker::tracker_live;
 use crate::types::{output_len, M_HAS_VEL, NO_IDENT};
-use oa_track_core::tracker_held_code;
+use oa_track_core::{tracker_held_code, tracker_retire};
 
 const NS: i64 = 1_000_000_000;
 
@@ -1571,4 +1571,113 @@ fn an_address_with_no_adsb_report_counted_is_not_fresh() {
     );
     assert!(!adsb_fresh(&f, ADDR, 12 * NS));
     assert!(!adsb_fresh(&f, 0xA9_9999, 12 * NS));
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn with_the_adoption_off_the_record_and_the_follower_have_nothing_to_write_to() {
+    let mut f = make_fusion_off(|_| {});
+    fusion_clear_adoptions(&mut f);
+    adopt_new_bucket(&mut f);
+    record(&mut f, 0, R, ADDR, 5 * NS);
+    follow(&mut f, 5 * NS, R, ADDR, true);
+    assert!(f.adopt.is_none());
+    assert!(fusion_adoptions(&f).is_empty());
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn an_ambiguous_plot_whose_pairs_do_not_line_up_or_whose_track_is_gone_follows_nothing() {
+    // The pair index is past the pairs, and the competitor has no information.
+    let (mut f, pairs, infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+    note_ambiguous(&mut f, 10 * NS, 0, 9, &pairs, &infos);
+    note_ambiguous(&mut f, 10 * NS, 0, 0, &pairs, &infos[..1]);
+    assert!(state_pairs(&f).is_empty());
+    // The address track is 1,900 m east of the plot's offset: only the radar track is near.
+    let (mut f, pairs, mut infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+    let cos = oa_math::cos((f64::from(infos[1].m.lat_e7) / 1.0e7).to_radians());
+    infos[1].m.lon_e7 += (1_900.0 / (0.011_119_5 * cos)).round() as i32;
+    note(&mut f, 10 * NS, &pairs, &infos);
+    assert!(state_pairs(&f).is_empty());
+    // The address track has ended: no code is held for it, so the pair does not agree.
+    let (mut f, pairs, infos) = ambiguous_world(&[(R, CODE, 20_000), (ADDR, CODE, 20_000)]);
+    note(&mut f, 10 * NS, &pairs, &infos);
+    assert_eq!(state_pairs(&f).len(), 1);
+    assert!(tracker_retire(&mut f.tracker, ADDR));
+    note(&mut f, 11 * NS, &pairs, &infos);
+    assert!(state_pairs(&f).is_empty());
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_taking_and_a_retirement_leave_the_detector_alone_when_there_is_none() {
+    let mut f = make_fusion(|_| {});
+    f.split = None;
+    live_track(&mut f, R, CODE, 20_000);
+    adopt_on_report(&mut f, &report(ADDR, 12.0, 0.0, 20_000, CODE));
+    assert_eq!(f.stats.adopt_taken, 1);
+    let mut f = make_fusion(|_| {});
+    f.split = None;
+    live_track_at(&mut f, ADDR, CODE, 20_000, 60.0, 0.0);
+    live_track_at(&mut f, R, CODE, 20_000, 60.0, 0.0);
+    let at = 15 * NS + ADOPT_PAIR_AGE_NS;
+    note_adsb(&mut f, ADDR, at);
+    for t in [5.0, 10.0, 15.0] {
+        follow(&mut f, (t * 1e9) as i64, R, ADDR, true);
+    }
+    retire_ready(&mut f, at);
+    assert_eq!(f.stats.adopt_retired, 1);
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_ready_pair_whose_radar_track_has_ended_or_whose_address_track_is_tentative_is_not_retired() {
+    let ready = |f: &mut Fusion| {
+        for t in [5.0, 10.0, 15.0] {
+            follow(f, (t * 1e9) as i64, R, ADDR, true);
+        }
+        retire_ready(f, 15 * NS);
+    };
+    // The radar track is not live.
+    let mut f = make_fusion(|_| {});
+    live_track_at(&mut f, ADDR, CODE, 20_000, 10.0, 0.0);
+    note_adsb(&mut f, ADDR, 15 * NS);
+    ready(&mut f);
+    assert!(state_pairs(&f).is_empty());
+    assert_eq!(
+        (f.stats.adopt_retired, f.stats.adopt_retire_refused),
+        (0, 0)
+    );
+    // The address track is only tentative, so the evidence is refused and counted.
+    let mut f = make_fusion(|_| {});
+    live_track_at(&mut f, R, CODE, 20_000, 10.0, 0.0);
+    tentative_track(&mut f, ADDR, CODE, 20_000, 0.0);
+    note_adsb(&mut f, ADDR, 15 * NS);
+    ready(&mut f);
+    assert!(state_pairs(&f).is_empty());
+    assert_eq!(
+        (f.stats.adopt_retired, f.stats.adopt_retire_refused),
+        (0, 1)
+    );
+}
+
+// REQ: OA-TRK-443
+#[test]
+fn a_report_so_far_ahead_that_no_track_can_be_forecast_to_it_takes_and_blocks_nothing() {
+    let far = |mut m: Measurement| {
+        m.toa_ns = i64::MAX;
+        m
+    };
+    let r = far(report(ADDR, 12.0, 0.0, 20_000, CODE));
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, R, CODE, 20_000);
+    assert!(tracker_predict_checked(&f.tracker, R, i64::MAX).is_err());
+    adopt_on_report(&mut f, &r);
+    assert_eq!((f.stats.adopt_taken, f.stats.adopt_blocked), (0, 0));
+    let mut f = make_fusion(|_| {});
+    live_track(&mut f, R, CODE, 20_000);
+    tentative_track(&mut f, 0xA2_0000, CODE, 20_000, 0.0);
+    assert!(tracker_predict_checked(&f.tracker, 0xA2_0000, i64::MAX).is_err());
+    adopt_on_report(&mut f, &r);
+    assert_eq!((f.stats.adopt_taken, f.stats.adopt_blocked), (0, 0));
 }

@@ -1702,3 +1702,201 @@ mod moved_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod coverage_tests {
+    use super::{
+        add, ca_cycle, ca_finish, count_bad_row_reasons, net_report_of, net_report_with_radius_cap,
+        row_ok,
+    };
+    use crate::types::{
+        Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES, NO_REPORT_RATE,
+        NO_TRACKER_RANGE,
+    };
+    use crate::{alert_log_new, ca_new, ca_totals, event_log_new};
+    use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason};
+
+    const S: i64 = 1_000_000_000;
+
+    fn config() -> CaConfig {
+        let volume = Volume {
+            area: Area::Box {
+                lat_min_e7: -900_000_000,
+                lat_max_e7: 900_000_000,
+                lon_min_e7: -1_800_000_000,
+                lon_max_e7: 1_800_000_000,
+            },
+            alt_lo_ft: -100_000,
+            alt_hi_ft: 100_000,
+            h_m: 5_000.0,
+            v_ft: 300.0,
+        };
+        CaConfig {
+            max_tracks: 4,
+            max_open: 3,
+            max_candidates: 5,
+            look_ahead_ns: 120 * S,
+            hysteresis_ns: 5 * S,
+            work_budget: 100_000,
+            eval_budget: 10_000,
+            max_speed_mps: 700.0,
+            r95_cap_m: 20_000.0,
+            grid_band_m: 10_000.0,
+            default_volume: volume,
+            volumes: [volume; MAX_VOLUMES],
+            n_volumes: 0,
+            vrate_bound_fpm: 8_000.0,
+            development_settings: false,
+        }
+    }
+
+    fn track(addr: u32, lon_deg: f64) -> CaTrack {
+        CaTrack {
+            lat_deg: 0.0,
+            lon_deg,
+            addr,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 9_000.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: NO_TRACKER_RANGE,
+        }
+    }
+
+    // Derivation: the lifetime flag is the OR of the two flags, so a total that already overflowed
+    // stays overflowed when a clean cycle is added to it.
+    // REQ: OA-CA-011
+    #[test]
+    fn a_total_that_overflowed_stays_overflowed_when_a_clean_cycle_is_added() {
+        let mut totals = CycleStats {
+            count_overflow: true,
+            ..CycleStats::default()
+        };
+        add(&mut totals, &CycleStats::default());
+        assert!(totals.count_overflow);
+        assert_eq!(totals.cycles, 0);
+    }
+
+    // Derivation: a longitude, a vertical rate or a velocity component that is infinite or NaN
+    // fails its own predicate alone: the row is refused and one reason counter is raised (a NaN
+    // component counts as a bad component and not as a bad speed; a NaN rate is accepted as an
+    // unknown rate and an infinite one is refused).
+    // REQ: OA-CA-011
+    #[test]
+    fn a_row_with_a_non_finite_longitude_component_or_rate_is_refused_with_its_own_reason() {
+        let c = config();
+        let reasons = |o: &CaTrack| {
+            let mut s = CycleStats::default();
+            count_bad_row_reasons(&c, o, &mut s);
+            (
+                s.rows_bad_lat,
+                s.rows_bad_lon,
+                s.rows_bad_velocity_component,
+                s.rows_bad_speed,
+                s.rows_bad_altitude,
+                s.rows_bad_vrate,
+            )
+        };
+        let mut o = track(1, 0.0);
+        assert!(row_ok(&c, &o));
+        assert_eq!(reasons(&o), (0, 0, 0, 0, 0, 0));
+        o.lon_deg = f64::INFINITY;
+        assert!(!row_ok(&c, &o));
+        assert_eq!(reasons(&o), (0, 1, 0, 0, 0, 0));
+        let mut o = track(1, 0.0);
+        o.vel_north_mps = f32::NAN;
+        assert!(!row_ok(&c, &o));
+        assert_eq!(reasons(&o), (0, 0, 1, 0, 0, 0));
+        let mut o = track(1, 0.0);
+        o.vrate_fpm = f32::INFINITY;
+        assert!(!row_ok(&c, &o));
+        assert_eq!(reasons(&o), (0, 0, 0, 0, 0, 1));
+        o.vrate_fpm = f32::NAN;
+        assert!(row_ok(&c, &o));
+    }
+
+    // Derivation: a dropped suppression record is reported first, with the dropped count and the
+    // refused lookups added; a radius cap is the only shortfall only when no duplicate and no
+    // high-latitude row was left out as well, otherwise the generic input reason is given, with the
+    // count of every input shortfall.
+    // REQ: OA-CA-011
+    #[test]
+    fn the_report_names_a_full_suppression_log_and_a_radius_cap_only_when_it_is_alone() {
+        let full = CycleStats {
+            suppressions_dropped: 2,
+            control_lookup_refused: 3,
+            ..CycleStats::default()
+        };
+        assert_eq!(
+            net_report_of(&full),
+            NetReport::Degraded {
+                reason: Reason::SuppressionLogFull,
+                area: oa_safety::net::Area::Whole,
+                count: 5,
+            }
+        );
+        let capped = CycleStats {
+            r95_clamped: 1,
+            ..CycleStats::default()
+        };
+        let report = |reason, count| NetReport::Degraded {
+            reason,
+            area: oa_safety::net::Area::Whole,
+            count,
+        };
+        assert_eq!(
+            net_report_with_radius_cap(&capped, 1),
+            report(Reason::RadiusCapped, 1)
+        );
+        for s in [
+            CycleStats {
+                rows_duplicate: 1,
+                ..capped
+            },
+            CycleStats {
+                rows_high_lat: 1,
+                ..capped
+            },
+        ] {
+            assert_eq!(
+                net_report_with_radius_cap(&s, 1),
+                report(Reason::InputMissing, 2)
+            );
+        }
+    }
+
+    // Derivation: two aircraft at the same height 1 km apart are in conflict, so one alert is open
+    // after the cycle. The log holds none, so the finish drops it and degrades the net; the net's
+    // slot already holds an unavailable report at a later time, which the earlier degraded report
+    // cannot replace, so the table refuses it and the refusal is counted once in the totals.
+    // REQ: OA-CA-014
+    #[test]
+    fn a_finish_report_the_net_refuses_is_counted() {
+        let mut st = ca_new(&config()).unwrap();
+        let mut alerts = alert_log_new(0).unwrap();
+        let mut events = event_log_new(4).unwrap();
+        let mut net = state_table_new(10 * S, S).unwrap();
+        let rows = [track(1, 0.0), track(2, 0.009)];
+        ca_cycle(&mut st, 5 * S, &rows, &mut alerts, &mut events, &mut net);
+        assert_eq!(st.open.len(), 1);
+        let later = NetReport::Unavailable {
+            reason: Reason::InputMissing,
+        };
+        state_report(&mut net, NetId::ConflictAlert, later, 100 * S, 100 * S).unwrap();
+        assert_eq!(ca_finish(&mut st, &mut alerts, &mut net), 1);
+        let totals = ca_totals(&st);
+        assert_eq!(totals.closed, 1);
+        assert_eq!(totals.alerts_dropped, 1);
+        assert_eq!(totals.finish_dropped, 1);
+        assert_eq!(totals.net_refused, 1);
+        assert!(!totals.count_overflow);
+    }
+}

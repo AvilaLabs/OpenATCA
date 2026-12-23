@@ -126,3 +126,28 @@ fn walk_blocks(
     }
     c
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Derivation: a count of the record counts is read through the call's result, and a field of the
+    // result itself is not one of them.
+    // REQ: OA-TRK-310
+    #[test]
+    fn the_record_counts_are_read_through_the_result_of_a_call() {
+        let c = Cat048Counts {
+            record: RecordCounts {
+                records: 5,
+                plots: 3,
+                ..RecordCounts::default()
+            },
+            malformed_blocks: 1,
+            ..Cat048Counts::default()
+        };
+        let through: &RecordCounts = &c;
+        assert_eq!(through, &c.record);
+        assert_eq!((c.records, c.plots), (5, 3));
+        assert_eq!(c.malformed_blocks, 1);
+    }
+}

@@ -1088,3 +1088,573 @@ fn an_accept_kept_from_the_undo_record_leaves_the_entry_before_it() {
         assert_eq!(undo_record(&state).unwrap().input_sequence, expected);
     }
 }
+
+fn selected_bound(views: &[TargetView], key: FlightIdentity) -> InteractionState {
+    let mut state = interaction_new();
+    assert_eq!(
+        select_target(&mut state, views, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Applied
+    );
+    state
+}
+
+// The last text row the scope shows for the state, which is the status line.
+fn status_line(state: &InteractionState) -> String {
+    let mut list = list_new(display_caps(2, 128)).unwrap();
+    present_interaction(state, &mut list, &projection(640, 400)).unwrap();
+    let last = list.texts.x.len() - 1;
+    let start = usize::try_from(list.texts.start[last]).unwrap();
+    let end = start + usize::try_from(list.texts.len[last]).unwrap();
+    list.text[start..end].to_owned()
+}
+
+/// A selected flight with COMMAND_CAPACITY entries waiting.
+fn with_a_full_queue(views: &[TargetView], key: FlightIdentity) -> InteractionState {
+    let mut s = selected_bound(views, key);
+    for n in 1..=COMMAND_CAPACITY as u32 {
+        assert_eq!(
+            enqueue_intent(
+                &mut s,
+                views,
+                2,
+                n,
+                u64::from(n),
+                Intent::ClearAssignedAltitude
+            ),
+            InteractionResult::Applied
+        );
+    }
+    s
+}
+
+// Derivation: each of the sixteen refusals has its own number (`Refusal as u8`), read back by
+// `last_refusal`, and its own words on the scope, those of docs/operations/MESSAGES.md.
+// REQ: OA-UI-005, OA-UI-007
+#[test]
+fn every_refusal_is_read_back_and_named_on_the_scope() {
+    let key = identity(0x123456, 3);
+    let one = [view(key, 4)];
+    let mut cases: Vec<(Refusal, &str, InteractionState)> = Vec::new();
+    let mut add = |reason: Refusal, words: &'static str, state: InteractionState| {
+        assert_eq!(last_refusal(&state), Some(reason));
+        cases.push((reason, words, state));
+    };
+
+    let mut s = interaction_new();
+    assert_eq!(
+        enqueue_intent(&mut s, &one, 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Refused(Refusal::NoSelection)
+    );
+    add(
+        Refusal::NoSelection,
+        "REFUSED: NO SELECT - SELECT A FLIGHT",
+        s,
+    );
+
+    let mut s = interaction_new();
+    select_target(&mut s, &one, 1, key.aircraft_address, 4, None);
+    enqueue_intent(&mut s, &one, 2, 1, 1, Intent::ClearAssignedAltitude);
+    add(
+        Refusal::RawTrackOnly,
+        "REFUSED: RAW TRACK - SELECT A FLIGHT",
+        s,
+    );
+
+    let mut s = interaction_new();
+    let many = vec![view(key, 4); MAX_TARGET_VIEWS + 1];
+    select_target(&mut s, &many, 1, key.aircraft_address, 4, Some(key));
+    add(
+        Refusal::ViewTooLarge,
+        "REFUSED: VIEW LIMIT - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    select_target(&mut s, &one, 0, key.aircraft_address, 4, Some(key));
+    add(Refusal::StaleView, "REFUSED: STALE VIEW - SELECT AGAIN", s);
+
+    let mut s = interaction_new();
+    select_target(&mut s, &[], 1, key.aircraft_address, 4, Some(key));
+    add(
+        Refusal::TrackMissing,
+        "REFUSED: TRACK GONE - SELECT ANOTHER",
+        s,
+    );
+
+    let mut s = interaction_new();
+    select_target(
+        &mut s,
+        &[one[0], one[0]],
+        1,
+        key.aircraft_address,
+        4,
+        Some(key),
+    );
+    add(
+        Refusal::DuplicateAddress,
+        "REFUSED: DUP ADDRESS - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    let mut claimed = one;
+    claimed[0].identity_claims = 2;
+    select_target(&mut s, &claimed, 1, key.aircraft_address, 4, Some(key));
+    add(
+        Refusal::IdentityAmbiguous,
+        "REFUSED: AMBIGUOUS - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    let other = identity(key.aircraft_address, 9);
+    select_target(&mut s, &one, 1, key.aircraft_address, 4, Some(other));
+    add(
+        Refusal::IdentityMismatch,
+        "REFUSED: ID MISMATCH - SELECT AGAIN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    select_target(&mut s, &one, 1, key.aircraft_address, 5, Some(key));
+    add(
+        Refusal::StaleGeneration,
+        "REFUSED: NEW TRACK - SELECT AGAIN",
+        s,
+    );
+
+    let mut s = selected_bound(&one, key);
+    enqueue_intent(&mut s, &one, 2, 5, 1, Intent::ClearAssignedAltitude);
+    enqueue_intent(&mut s, &one, 2, 5, 2, Intent::ClearAssignedAltitude);
+    add(
+        Refusal::BackwardsSequence,
+        "REFUSED: OLD INPUT - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = with_a_full_queue(&one, key);
+    enqueue_intent(&mut s, &one, 2, 99, 99, Intent::ClearAssignedAltitude);
+    add(
+        Refusal::QueueFull,
+        "REFUSED: QUEUE FULL - WAIT, ENTER AGAIN",
+        s,
+    );
+
+    let mut s = selected_bound(&one, key);
+    enqueue_intent(&mut s, &one, 2, 1, 1, Intent::ClearAssignedAltitude);
+    complete_oldest(&mut s, 99, CommandOutcome::Accepted);
+    add(
+        Refusal::CommandSequenceMismatch,
+        "REFUSED: COMMAND MISMATCH - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    let mut bad = one;
+    bad[0].reserved = 1;
+    select_target(&mut s, &bad, 1, key.aircraft_address, 4, Some(key));
+    add(
+        Refusal::MalformedView,
+        "REFUSED: BAD VIEW - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    complete_oldest(&mut s, 1, CommandOutcome::Accepted);
+    add(
+        Refusal::NoPendingCommand,
+        "REFUSED: NO PENDING CMD - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    let mut s = interaction_new();
+    select_target(&mut s, &one, 1, 0, 4, Some(key));
+    add(
+        Refusal::InvalidAddress,
+        "REFUSED: BAD ADDRESS - CHECK THE ID",
+        s,
+    );
+
+    let mut s = selected_bound(&one, key);
+    enqueue_intent(&mut s, &one, 2, 1, 10, Intent::ClearAssignedAltitude);
+    enqueue_intent(&mut s, &one, 2, 2, 5, Intent::ClearAssignedAltitude);
+    add(
+        Refusal::BackwardsSourceTime,
+        "REFUSED: OLD TIME - REPORT TO TECHNICIAN",
+        s,
+    );
+
+    assert_eq!(cases.len(), 16);
+    for (n, (reason, words, state)) in cases.iter().enumerate() {
+        assert_eq!(*reason as usize, n + 1);
+        assert_eq!(status_line(state), *words);
+    }
+}
+
+// Derivation: a view row with a reserved byte set, an identity flag past one, or no address is
+// refused at once, whichever address is asked for, and a key the view does not carry is a
+// mismatch whether its address, the row's flag or its fields differ.
+// REQ: OA-UI-005
+#[test]
+fn a_damaged_view_row_and_a_key_the_view_does_not_carry_are_refused() {
+    let key = identity(0x123456, 3);
+    let mut flagged = [view(key, 4)];
+    flagged[0].identity_present = 2;
+    let mut s = interaction_new();
+    assert_eq!(
+        select_target(&mut s, &flagged, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Refused(Refusal::MalformedView)
+    );
+    let mut unaddressed = [view(key, 4)];
+    unaddressed[0].address = 0;
+    assert_eq!(
+        select_target(&mut s, &unaddressed, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Refused(Refusal::InvalidAddress)
+    );
+
+    let one = [view(key, 4)];
+    // The key names another aircraft than the address selected.
+    let elsewhere = identity(key.aircraft_address + 1, 3);
+    assert_eq!(
+        select_target(&mut s, &one, 1, key.aircraft_address, 4, Some(elsewhere)),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    // The view row holds no identity at all.
+    let mut bare = one;
+    bare[0].identity_present = 0;
+    assert_eq!(
+        select_target(&mut s, &bare, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    // The view row holds another flight's identity.
+    let mut swapped = one;
+    swapped[0].identity = identity(key.aircraft_address, 8);
+    assert_eq!(
+        select_target(&mut s, &swapped, 1, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    // Nothing was selected by any refusal.
+    assert_eq!(selection_kind(&s), SelectionKind::None);
+}
+
+// Derivation: an entry is refused when the selected flight's row is gone, claimed twice over or
+// holds another identity, each with its own reason, and nothing is queued.
+// REQ: OA-UI-005, OA-UI-007
+#[test]
+fn an_entry_for_a_flight_whose_view_row_has_changed_is_refused_and_not_queued() {
+    let key = identity(0x123456, 3);
+    let one = [view(key, 4)];
+    let mut s = selected_bound(&one, key);
+    assert_eq!(
+        enqueue_intent(&mut s, &[], 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Refused(Refusal::TrackMissing)
+    );
+    let mut claimed = one;
+    claimed[0].identity_claims = 2;
+    assert_eq!(
+        enqueue_intent(&mut s, &claimed, 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Refused(Refusal::IdentityAmbiguous)
+    );
+    let mut bare = one;
+    bare[0].identity_present = 0;
+    assert_eq!(
+        enqueue_intent(&mut s, &bare, 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    let mut swapped = one;
+    swapped[0].identity = identity(key.aircraft_address, 8);
+    assert_eq!(
+        enqueue_intent(&mut s, &swapped, 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    assert_eq!(next_intent(&s), None);
+    // The refusals did not spend the input sequence.
+    assert_eq!(
+        enqueue_intent(&mut s, &one, 2, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Applied
+    );
+}
+
+// Derivation: the preflight of the oldest entry finds nothing queued, a view sequence of zero, one
+// older than the entry's own or older than the last one seen, a missing row, a new generation, a
+// doubled claim or another identity, each refused by its own reason and each leaving the last view
+// sequence where it was; the matching view raises it.
+// REQ: OA-UI-004, OA-UI-005
+#[test]
+fn the_preflight_of_the_oldest_entry_refuses_each_change_of_evidence_by_its_reason() {
+    let key = identity(0x123456, 3);
+    let one = [view(key, 4)];
+    let mut s = selected_bound(&one, key);
+    assert_eq!(
+        preflight_oldest(&mut s, &one, 5),
+        InteractionResult::Refused(Refusal::NoSelection)
+    );
+    assert_eq!(
+        enqueue_intent(&mut s, &one, 3, 1, 1, Intent::ClearAssignedAltitude),
+        InteractionResult::Applied
+    );
+    for stale in [0, 2] {
+        assert_eq!(
+            preflight_oldest(&mut s, &one, stale),
+            InteractionResult::Refused(Refusal::StaleView)
+        );
+    }
+    // A later selection raises the last view sequence past the entry's.
+    assert_eq!(
+        select_target(&mut s, &one, 9, key.aircraft_address, 4, Some(key)),
+        InteractionResult::Applied
+    );
+    assert_eq!(
+        preflight_oldest(&mut s, &one, 5),
+        InteractionResult::Refused(Refusal::StaleView)
+    );
+    assert_eq!(
+        preflight_oldest(&mut s, &[], 9),
+        InteractionResult::Refused(Refusal::TrackMissing)
+    );
+    assert_eq!(
+        preflight_oldest(&mut s, &[view(key, 5)], 9),
+        InteractionResult::Refused(Refusal::StaleGeneration)
+    );
+    let mut claimed = one;
+    claimed[0].identity_claims = 2;
+    assert_eq!(
+        preflight_oldest(&mut s, &claimed, 9),
+        InteractionResult::Refused(Refusal::IdentityAmbiguous)
+    );
+    let mut bare = one;
+    bare[0].identity_present = 0;
+    assert_eq!(
+        preflight_oldest(&mut s, &bare, 9),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    let mut swapped = one;
+    swapped[0].identity = identity(key.aircraft_address, 8);
+    assert_eq!(
+        preflight_oldest(&mut s, &swapped, 9),
+        InteractionResult::Refused(Refusal::IdentityMismatch)
+    );
+    assert_eq!(
+        preflight_oldest(&mut s, &one, 9),
+        InteractionResult::Applied
+    );
+}
+
+// Derivation: a completion that is not an outcome of the bridge (none, pending) is refused as no
+// pending command, the outcome and the completed sequence are read back, an accepted entry leaves
+// its undo record, and a context for another sequence changes nothing.
+// REQ: OA-UI-005, OA-UI-021
+#[test]
+fn completion_outcomes_are_read_back_and_an_undo_context_for_another_entry_is_ignored() {
+    let key = identity(0x123456, 3);
+    let one = [view(key, 4)];
+    let mut s = selected_bound(&one, key);
+    assert_eq!(command_outcome(&s), CommandOutcome::None);
+    assert_eq!(
+        enqueue_intent(&mut s, &one, 2, 7, 1, Intent::SetAssignedAltitude(9_000)),
+        InteractionResult::Applied
+    );
+    assert_eq!(command_outcome(&s), CommandOutcome::Pending);
+    for not_an_outcome in [CommandOutcome::None, CommandOutcome::Pending] {
+        assert_eq!(
+            complete_oldest(&mut s, 7, not_an_outcome),
+            InteractionResult::Refused(Refusal::NoPendingCommand)
+        );
+    }
+    assert_eq!(command_outcome(&s), CommandOutcome::Refused);
+    assert_eq!(
+        complete_oldest(&mut s, 7, CommandOutcome::Accepted),
+        InteractionResult::Applied
+    );
+    assert_eq!(command_outcome(&s), CommandOutcome::Accepted);
+    assert_eq!(last_completed_sequence(&s), 7);
+    let before = undo_record(&s).unwrap();
+    assert_eq!((before.actor_unit, before.evidence), (0, 0));
+    note_undo_context(&mut s, 8, 5, 77);
+    assert_eq!(undo_record(&s), Some(before));
+    note_undo_context(&mut s, 7, 5, 77);
+    let after = undo_record(&s).unwrap();
+    assert_eq!((after.actor_unit, after.evidence), (5, 77));
+}
+
+// Derivation: a prior that is a unit or a form no entry restores is shown as a question mark where
+// an altitude would be.
+// REQ: OA-UI-021
+#[test]
+fn a_prior_that_is_not_an_altitude_is_shown_as_a_question_mark() {
+    for prior in [Prior::Unit(3), Prior::Other] {
+        assert_eq!(
+            preview("AAL123", prior, "", Intent::ClearAssignedAltitude),
+            "AAL123 ALT ? -> NONE"
+        );
+    }
+}
+
+// Derivation: a raw track is shown as `SELECT RAW`, a pending entry with the selection cleared is
+// still shown (status only), and a projection with a zero or oversized side or a strip as tall as
+// the frame is refused before the list is touched.
+// REQ: OA-UI-018, OA-UI-019
+#[test]
+fn the_scope_shows_a_raw_selection_a_pending_entry_alone_and_refuses_a_bad_projection() {
+    let key = identity(0x123456, 3);
+    let one = [view(key, 4)];
+    let mut raw = interaction_new();
+    select_target(&mut raw, &one, 1, key.aircraft_address, 4, None);
+    let mut list = list_new(display_caps(2, 128)).unwrap();
+    present_interaction(&raw, &mut list, &projection(640, 400)).unwrap();
+    assert_eq!(&list.text[..17], "SELECT RAW 123456");
+
+    let mut s = selected_bound(&one, key);
+    enqueue_intent(&mut s, &one, 2, 1, 1, Intent::ClearAssignedAltitude);
+    clear_selection(&mut s);
+    assert_eq!(status_line(&s), "CMD PENDING");
+    let mut list = list_new(display_caps(2, 128)).unwrap();
+    present_interaction(&s, &mut list, &projection(640, 400)).unwrap();
+    assert_eq!(list.texts.x.len(), 1);
+
+    let bad = "interaction projection has invalid screen dimensions";
+    for edit in [
+        (|p: &mut oa_display::project::Projection| p.width = 0) as fn(&mut _),
+        |p| p.height = 0,
+        |p| p.width = (1 << 16) + 1,
+        |p| p.height = (1 << 16) + 1,
+        |p| p.top_inset = p.height,
+    ] {
+        let mut p = projection(640, 400);
+        edit(&mut p);
+        let mut list = list_new(display_caps(2, 128)).unwrap();
+        let before = list.clone();
+        assert!(matches!(
+            present_interaction(&raw, &mut list, &p),
+            Err(DisplayError::BadView(text)) if text == bad
+        ));
+        assert_eq!(list, before);
+    }
+}
+
+// Derivation: a list that is faulted, has more rectangles than it holds or than the scan bound, or
+// has rectangle columns of unequal length is refused with its own reason; a text table longer than
+// its capacity, text longer than its bytes, or no room for the bytes is refused too.
+// REQ: OA-UI-018, OA-UI-019
+#[test]
+fn a_damaged_or_full_list_is_refused_with_its_own_reason_before_any_text_is_added() {
+    let state = selected_interaction();
+    let proj = projection(640, 400);
+
+    let mut faulted = list_new(display_caps(2, 128)).unwrap();
+    faulted.faulted = true;
+    assert!(matches!(
+        present_interaction(&state, &mut faulted, &proj),
+        Err(DisplayError::BadView("interaction display list is faulted"))
+    ));
+
+    let mut uneven = list_new(display_caps(2, 128)).unwrap();
+    uneven.rects.x0.push(1);
+    assert!(matches!(
+        present_interaction(&state, &mut uneven, &proj),
+        Err(DisplayError::BadView(
+            "interaction display list rectangle storage is inconsistent"
+        ))
+    ));
+
+    let rect_rows = |list: &mut oa_display::list::DisplayList, rows: usize| {
+        for _ in 0..rows {
+            list.rects.x0.push(0);
+            list.rects.y0.push(0);
+            list.rects.x1.push(0);
+            list.rects.y1.push(0);
+            list.rects.colour.push(0);
+            list.rects.layer.push(0);
+        }
+    };
+    let mut past_caps = list_new(display_caps(2, 128)).unwrap();
+    rect_rows(&mut past_caps, 5);
+    let scan = "interaction display list exceeds the bounded rectangle scan";
+    assert!(matches!(
+        present_interaction(&state, &mut past_caps, &proj),
+        Err(DisplayError::BadView(text)) if text == scan
+    ));
+    let mut past_scan = list_new(ListCaps {
+        rects: 4097,
+        ..display_caps(2, 128)
+    })
+    .unwrap();
+    rect_rows(&mut past_scan, 4097);
+    assert!(matches!(
+        present_interaction(&state, &mut past_scan, &proj),
+        Err(DisplayError::BadView(text)) if text == scan
+    ));
+
+    let stored = "interaction display list text storage is inconsistent";
+    let mut too_many = list_new(display_caps(2, 128)).unwrap();
+    for column in 0..3 {
+        too_many.texts.x.push(column);
+        too_many.texts.y.push(0);
+        too_many.texts.size.push(0);
+        too_many.texts.align.push(0);
+        too_many.texts.start.push(0);
+        too_many.texts.len.push(0);
+        too_many.texts.colour.push(0);
+        too_many.texts.layer.push(0);
+    }
+    assert!(matches!(
+        present_interaction(&state, &mut too_many, &proj),
+        Err(DisplayError::BadView(text)) if text == stored
+    ));
+    let mut long_text = list_new(display_caps(2, 8)).unwrap();
+    long_text.text.push_str("0123456789");
+    assert!(matches!(
+        present_interaction(&state, &mut long_text, &proj),
+        Err(DisplayError::BadView(text)) if text == stored
+    ));
+
+    let mut no_bytes = list_new(display_caps(2, 20)).unwrap();
+    let before = no_bytes.clone();
+    assert!(matches!(
+        present_interaction(&state, &mut no_bytes, &proj),
+        Err(DisplayError::Full {
+            table: "text bytes",
+            capacity: 20
+        })
+    ));
+    assert_eq!(no_bytes, before);
+}
+
+// Derivation: the first place tried is the right edge, 8 pixels in. The narrowest frame the text
+// fits in (its own width and a margin on each side, 216 pixels here) puts the block 2 pixels
+// from the left edge, never left of it, and each pixel wider moves it one pixel right; one pixel
+// narrower is refused. The left margin, 8 pixels in, is the third place tried, taken when
+// something drawn at layer 14 or above covers both right-hand places.
+// REQ: OA-UI-018, OA-UI-019
+#[test]
+fn a_frame_barely_wider_than_the_text_puts_it_at_the_left_margin() {
+    let state = selected_interaction();
+    for width in 100..216 {
+        let mut list = list_new(display_caps(2, 128)).unwrap();
+        assert!(matches!(
+            present_interaction(&state, &mut list, &projection(width, 400)),
+            Err(DisplayError::BadView(
+                "frame is too narrow for interaction status"
+            ))
+        ));
+        assert!(list.texts.x.is_empty());
+    }
+    for width in 216..400 {
+        let mut list = list_new(display_caps(2, 128)).unwrap();
+        present_interaction(&state, &mut list, &projection(width, 400)).unwrap();
+        assert_eq!(list.texts.x[0], (width as i32 - 214) * 16, "width {width}");
+    }
+    // Covered on the right: the block goes to the left margin, 8 pixels in, at the bottom.
+    let mut covered = list_new(display_caps(2, 128)).unwrap();
+    covered.rects.x0.push(300 * 16);
+    covered.rects.y0.push(0);
+    covered.rects.x1.push(500 * 16);
+    covered.rects.y1.push(400 * 16);
+    covered.rects.colour.push(0);
+    covered.rects.layer.push(14);
+    present_interaction(&state, &mut covered, &projection(500, 400)).unwrap();
+    assert_eq!(covered.texts.x[0], 8 * 16);
+    let mut free = list_new(display_caps(2, 128)).unwrap();
+    present_interaction(&state, &mut free, &projection(500, 400)).unwrap();
+    assert_eq!(free.texts.x[0], (500 - 214) * 16);
+}

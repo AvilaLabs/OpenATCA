@@ -69,9 +69,9 @@ on:
         type: boolean
         default: false
       coverage:
-        description: Instead of the memory measurement, measure statement coverage (stable) and branch coverage (pinned nightly) of the workspace tests and attach the tables (row w6-06, OA-MEAS-003)
-        type: boolean
-        default: false
+        description: Instead of the memory measurement, `true` measures statement coverage (stable) and branch coverage (pinned nightly) of the workspace tests and attaches the tables; `check` runs the tests of the reviewed safety crates and checks their coverage analysis (row w6-06, OA-MEAS-003)
+        type: string
+        default: ''
       tracking_card:
         description: Instead of the memory measurement, run the 120-site synthetic tracking scorecard (oa-track-score tests/scorecard.rs, row w6-13) and attach its cards, with the ESASSP block of each mode
         type: boolean
@@ -201,7 +201,7 @@ jobs:
   # of `.github/scripts/coverage_report.py` are the artifact, and no coverage data is committed. Run on CI only:
   # the instrumented workspace is large. Doctests are not measured. Synthetic data only; no threshold is applied.
   coverage:
-    if: ${{ inputs.coverage }}
+    if: ${{ inputs.coverage == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -247,7 +247,9 @@ jobs:
         run: |
           set -euo pipefail
           bin="$(rustc +${{ matrix.toolchain }} --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
-          "$bin/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/cov.profdata"
+          # Some tests kill the program they start, and one killed as it writes its profile leaves a file that cannot
+          # be read; it is named and left out, which can only show less coverage. The merge fails when none can be read.
+          "$bin/llvm-profdata" merge -sparse -failure-mode=all "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/cov.profdata"
           objects=()
           while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
           mkdir -p "$RUNNER_TEMP/out"
@@ -262,7 +264,7 @@ jobs:
           bin="$(rustc +${{ matrix.toolchain }} --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
           objects=()
           while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
-          mapfile -t sources < <(find crates/oa-track/src crates/oa-ca/src crates/oa-msaw/src crates/oa-sha256/src crates/oa-display/src/core -name '*.rs' | sort)
+          mapfile -t sources < <(python3 .github/scripts/coverage_analysis.py sources)
           "$bin/llvm-cov" show --use-color=false --show-branches=count -instr-profile "$RUNNER_TEMP/cov.profdata" "$(head -n 1 "$RUNNER_TEMP/objects.txt")" "${objects[@]}" "${sources[@]}" > "$RUNNER_TEMP/out/show-${{ matrix.leg }}.txt"
       - name: Attach the coverage tables
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -270,6 +272,50 @@ jobs:
           name: coverage-${{ matrix.leg }}
           path: ${{ runner.temp }}/out
           retention-days: 30
+  # The check of the coverage analysis (docs/verification/COVERAGE_ANALYSIS.md): fails on a region of a reviewed
+  # crate that no test runs and nobody has reviewed. It runs the tests of the reviewed crates only, on the leg with
+  # branch counts, so it takes minutes where the whole workspace takes about two hours. Synthetic data only.
+  coverage-check:
+    if: ${{ inputs.coverage == 'check' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C instrument-coverage -Z coverage-options=branch
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install nightly-2026-08-21 --profile minimal --component llvm-tools
+      - name: Build and run the instrumented tests of the reviewed crates
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(python3 .github/scripts/coverage_analysis.py packages)
+          cargo +nightly-2026-08-21 test "${packages[@]}" --no-run --locked --message-format=json > "$RUNNER_TEMP/build.json"
+          python3 .github/scripts/coverage_report.py objects "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/objects.txt"
+          mkdir -p "$RUNNER_TEMP/prof"
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/prof/%p-%m.profraw" cargo +nightly-2026-08-21 test "${packages[@]}" --no-fail-fast --locked
+      - name: Line and branch listing of the safety crates
+        run: |
+          set -euo pipefail
+          bin="$(rustc +nightly-2026-08-21 --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          "$bin/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/cov.profdata"
+          objects=()
+          while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
+          mapfile -t sources < <(python3 .github/scripts/coverage_analysis.py sources)
+          "$bin/llvm-cov" show --use-color=false --show-branches=count -instr-profile "$RUNNER_TEMP/cov.profdata" "$(head -n 1 "$RUNNER_TEMP/objects.txt")" "${objects[@]}" "${sources[@]}" > "$RUNNER_TEMP/show-nightly-branch.txt"
+      - name: Attach the listing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-check
+          path: ${{ runner.temp }}/show-nightly-branch.txt
+          retention-days: 30
+      - name: Every region no test runs has a reviewed row
+        run: python3 .github/scripts/coverage_analysis.py check "$RUNNER_TEMP/show-nightly-branch.txt" docs/verification
   # One runner, both targets, so the only difference between the two sides is the C library. A
   # measurement only; the path check is in repro.yml. This is
   # a dispatch input on this file, not a new workflow file, because a workflow can only be

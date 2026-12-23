@@ -1465,4 +1465,195 @@ mod tests {
         let wider = plot_convert(&g, &SITE, &blind, &NO_BIAS, Some((h, 2.0 * sigma)), 5).unwrap();
         assert_ne!(wider.m.pos_cov_m2, same.m.pos_cov_m2);
     }
+
+    // REQ: OA-TRK-034
+    #[test]
+    fn each_field_of_a_site_is_refused_for_not_a_number_and_for_its_range() {
+        let nan = f64::NAN;
+        let bad = [
+            (
+                RadarSite {
+                    lat_deg: nan,
+                    ..SITE
+                },
+                "latitude",
+            ),
+            (
+                RadarSite {
+                    lon_deg: nan,
+                    ..SITE
+                },
+                "longitude",
+            ),
+            (
+                RadarSite {
+                    lon_deg: 181.0,
+                    ..SITE
+                },
+                "longitude",
+            ),
+            (
+                RadarSite {
+                    height_m: nan,
+                    ..SITE
+                },
+                "height",
+            ),
+            (
+                RadarSite {
+                    height_m: 9_001.0,
+                    ..SITE
+                },
+                "height",
+            ),
+            (
+                RadarSite {
+                    sigma_range_m: nan,
+                    ..SITE
+                },
+                "range sigma",
+            ),
+            (
+                RadarSite {
+                    sigma_range_m: 10_000.0,
+                    ..SITE
+                },
+                "range sigma",
+            ),
+            (
+                RadarSite {
+                    sigma_az_deg: 0.0,
+                    ..SITE
+                },
+                "azimuth sigma",
+            ),
+            (
+                RadarSite {
+                    sigma_az_deg: 10.0,
+                    ..SITE
+                },
+                "azimuth sigma",
+            ),
+            (
+                RadarSite {
+                    range_quantum_m: nan,
+                    ..SITE
+                },
+                "range quantum",
+            ),
+            (
+                RadarSite {
+                    range_quantum_m: -1.0,
+                    ..SITE
+                },
+                "range quantum",
+            ),
+            (
+                RadarSite {
+                    alt_quantum_ft: 1_001,
+                    ..SITE
+                },
+                "altitude quantum",
+            ),
+        ];
+        for (site, what) in bad {
+            assert_eq!(
+                site_check(&site),
+                Err(RadarError::BadSite(what)),
+                "{site:?}"
+            );
+        }
+        for e in [
+            RadarError::BadSite("height"),
+            RadarError::BadPlot("range"),
+            RadarError::NoHeight,
+            RadarError::NoConvergence,
+            RadarError::Unreachable,
+        ] {
+            assert!(!e.to_string().is_empty());
+        }
+        assert_eq!(
+            RadarError::BadSite("height").to_string(),
+            "bad radar site: height"
+        );
+        assert_eq!(
+            RadarError::BadPlot("range").to_string(),
+            "bad radar plot: range"
+        );
+        assert_eq!(
+            RadarError::NoHeight.to_string(),
+            "plot has no altitude and none was supplied"
+        );
+        assert_eq!(
+            RadarError::NoConvergence.to_string(),
+            "polar conversion did not converge"
+        );
+        assert_eq!(
+            RadarError::Unreachable.to_string(),
+            "plot altitude is out of reach of its slant range"
+        );
+    }
+
+    // REQ: OA-TRK-034
+    #[test]
+    fn a_plot_azimuth_that_is_not_a_number_and_a_conversion_of_such_input_are_refused() {
+        let g = radar_geom(&SITE);
+        let plot = RadarPlot {
+            time_ns: 0,
+            range_m: 50_000.0,
+            az_deg: f64::NAN,
+            alt_ft: 10_000,
+            addr: NO_ADDR,
+            label: NO_ADDR,
+            mode_a: NONE_CODE,
+            primary_only: false,
+        };
+        assert_eq!(plot_check(&plot), Err(RadarError::BadPlot("azimuth")));
+        let refused = Err(RadarError::BadPlot("range, azimuth or height"));
+        let nan = f64::NAN;
+        assert_eq!(polar_to_geodetic(&g, nan, 0.0, 0.0).map(|_| ()), refused);
+        assert_eq!(
+            polar_to_geodetic(&g, 1_000.0, nan, 0.0).map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            polar_to_geodetic(&g, 1_000.0, 0.0, nan).map(|_| ()),
+            refused
+        );
+        assert_eq!(polar_to_geodetic(&g, 0.5, 0.0, 0.0).map(|_| ()), refused);
+        assert_eq!(
+            polar_to_geodetic_prepared(&g, nan, 0.0, (0.0, 1.0)).map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            polar_to_geodetic_prepared(&g, 1_000.0, nan, (0.0, 1.0)).map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            polar_to_geodetic_prepared(&g, 0.5, 0.0, (0.0, 1.0)).map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            polar_to_geodetic_prepared(&g, 1_000.0, 0.0, (nan, 1.0)).map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            polar_to_geodetic_prepared(&g, 1_000.0, 0.0, (0.0, f64::INFINITY)).map(|_| ()),
+            refused
+        );
+    }
+
+    // REQ: OA-TRK-030
+    #[test]
+    fn a_height_below_the_straight_down_point_converts_within_the_slack_and_is_refused_beyond() {
+        let g = radar_geom(&SITE);
+        // Straight down at 1,000 m of range is about 793 m below the sea: 107 m further is held
+        // to the point under the vertical, 2,207 m further is out of reach.
+        let near = polar_to_geodetic(&g, 1_000.0, 0.0, -900.0).unwrap();
+        assert!((near.elev_rad + core::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+        assert_eq!(
+            polar_to_geodetic(&g, 1_000.0, 0.0, -3_000.0).map(|_| ()),
+            Err(RadarError::Unreachable)
+        );
+    }
 }

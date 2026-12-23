@@ -832,6 +832,40 @@ fn polygons_are_validated_and_tested_without_floating_point() {
     assert!(!polygon_contains(&big, 0, 800_000_001));
 }
 
+// Derivation: worked by hand on a ring 100 on a side. Two edges that cross with an area left over
+// (a bowtie's own area is zero, so it is refused for that) are refused; so is a vertex that lies on
+// an edge that is not its neighbour, from either edge's side, all in one line. An edge whose line
+// passes through a far vertex, without reaching it, is not a touch. A point in line with an edge
+// but past its end is outside: before and after it, along each axis.
+// REQ: OA-SAF-014
+#[test]
+fn an_edge_that_crosses_or_touches_another_is_refused_and_one_that_only_lines_up_is_not() {
+    let refused = |p: &[(i32, i32)]| polygon_new(p).unwrap_err();
+    assert_eq!(
+        refused(&[(0, 0), (100, 100), (100, 0), (0, 50)]),
+        "edges cross or touch"
+    );
+    for (first, last) in [(-50, 50), (-50, 150)] {
+        let ring = [
+            (0, 0),
+            (0, 100),
+            (50, 100),
+            (50, -50),
+            (0, first),
+            (0, last),
+            (-30, last),
+        ];
+        assert_eq!(refused(&ring), "edges cross or touch", "{last}");
+    }
+    assert!(polygon_new(&[(0, 0), (0, 100), (60, 60), (30, 30)]).is_ok());
+    assert!(polygon_new(&[(0, 0), (0, 100), (30, 70), (60, 40)]).is_ok());
+    let square = polygon_new(&[(0, 0), (0, 100), (100, 100), (100, 0)]).unwrap();
+    for (lat, lon) in [(0, -10), (0, 110), (-10, 0), (110, 0)] {
+        assert!(!polygon_contains(&square, lat, lon), "{lat} {lon}");
+    }
+    assert!(polygon_contains(&square, 50, 50));
+}
+
 // REQ: OA-SAF-015
 #[test]
 fn a_backdated_report_that_is_worse_replaces_the_state_and_any_other_is_refused() {
@@ -1631,4 +1665,99 @@ fn review_events_the_caller_cannot_keep_are_added_to_the_event_losses() {
     assert_eq!(events_overflow(&t), 7);
     events_overflow_add(&mut t, u64::MAX);
     assert_eq!(events_overflow(&t), u64::MAX);
+}
+
+// Derivation: a group control is refused, and the refusal counted, without a configured maximum and
+// for a window longer than the maximum (one hour and a nanosecond against one hour); the table holds
+// GROUP_SUPPRESS_CAP and refuses the next, and the ones it holds stay.
+// REQ: OA-SAF-022
+#[test]
+fn a_group_control_outside_the_maximum_or_past_the_table_is_refused_and_counted() {
+    let mut t = table();
+    let mut none = cfg(1);
+    none.max_alert_suppression_ns = None;
+    let members = [1u32, 2];
+    assert_eq!(
+        group_suppress_create(&mut t, &none, &group_request(&members, 0, H), 0),
+        Err(InhibitError::BadAlertControl)
+    );
+    assert_eq!(
+        group_suppress_create(&mut t, &cfg(1), &group_request(&members, 0, H + 1), 0),
+        Err(InhibitError::BadAlertControl)
+    );
+    assert_eq!(alert_control_refused(&t), 2);
+    for k in 0..GROUP_SUPPRESS_CAP as u32 {
+        let members = [1, 2 + k];
+        group_suppress_create(&mut t, &cfg(1), &group_request(&members, 0, H), 0).unwrap();
+    }
+    assert_eq!(
+        group_suppress_create(&mut t, &cfg(1), &group_request(&[1, 900], 0, H), 0),
+        Err(InhibitError::AlertControlFull)
+    );
+    assert_eq!(alert_control_refused(&t), 3);
+    assert_eq!(group_suppressions(&t).len(), GROUP_SUPPRESS_CAP);
+}
+
+// Derivation: with the log full, a pair hidden by an area, a pair under a control and one track are
+// each still suppressed; each adds one to the overflow of its own net, and no entry is evicted.
+// REQ: OA-SAF-010, OA-SAF-023
+#[test]
+fn every_kind_of_suppression_still_hides_with_the_log_full_and_counts_what_it_lost() {
+    let mut t = table();
+    inhibit_create(&mut t, &cfg(1), &req(NetId::ConflictAlert, 0, H), 0).unwrap();
+    pair_suppress_create(&mut t, &cfg(1), &pair_request(1, 2, 0, 0, H), 0).unwrap();
+    let mut open = cfg(1);
+    open.max_duration_ns[net_index(NetId::Msaw)] = Some(NO_DURATION_LIMIT);
+    let track = TrackInhibitRequest {
+        net: NetId::Msaw,
+        addr: 7,
+        case: TrackCase::Vfr,
+        start_ns: 0,
+        reason: "VFR",
+        author: "P51",
+    };
+    track_inhibit_create(&mut t, &open, &track, 0).unwrap();
+    for k in 0..SUPPRESSED_CAP {
+        inhibit_suppress(
+            &mut t,
+            NetId::ConflictAlert,
+            INSIDE.0,
+            INSIDE.1,
+            Some(2000),
+            k as i64,
+        );
+    }
+    assert_eq!(suppressed_log(&t).len(), SUPPRESSED_CAP);
+    assert_eq!(suppressed_overflow(&t), 0);
+    let candidate = alert_candidate(1, 2, 0, S, CONTROL_LOOKUP_WORK_MAX);
+    assert_eq!(inhibit_suppress_pair(&mut t, &candidate).count, 1);
+    assert_eq!(suppressed_overflow_net(&t, NetId::ConflictAlert), 1);
+    assert!(pair_controlled(&mut t, 1, 2, 0, S));
+    assert_eq!(suppressed_overflow_net(&t, NetId::ConflictAlert), 2);
+    let hidden = inhibit_suppress_track(&mut t, NetId::Msaw, 7, 0, 0, Some(2000), S);
+    assert_eq!(hidden.count, 1);
+    assert_eq!(suppressed_overflow_net(&t, NetId::Msaw), 1);
+    assert_eq!(suppressed_overflow(&t), 3);
+    assert_eq!(suppressed_log(&t).len(), SUPPRESSED_CAP);
+    assert_eq!(suppressed_log(&t)[0].time_ns, 0);
+}
+
+// Derivation: a reason given twice takes the larger count, a count of zero is not in force, and the
+// reasons come out by code whatever order they were given in.
+// REQ: OA-SAF-001
+#[test]
+fn a_list_of_reasons_keeps_the_larger_count_and_leaves_out_a_zero() {
+    let a = AlsoReasons::of(&[
+        (Reason::SuppressionLogFull, 2),
+        (Reason::StateStale, 0),
+        (Reason::SuppressionLogFull, 5),
+        (Reason::SuppressionLogFull, 3),
+    ]);
+    assert_eq!(a.count(Reason::SuppressionLogFull), 5);
+    assert_eq!(a.len(), 1);
+    assert_eq!(
+        a.iter().collect::<Vec<_>>(),
+        [(Reason::SuppressionLogFull, 5)]
+    );
+    assert_eq!(AlsoReasons::of(&[]), AlsoReasons::NONE);
 }

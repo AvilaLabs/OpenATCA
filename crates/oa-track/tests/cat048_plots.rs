@@ -879,3 +879,16 @@ fn realistic_mssr_round_trips_every_label_and_the_garbled_codes_are_counted_exac
         assert_eq!(by_kind[usize::from(k)] + lost, sim_of(k), "kind {k}");
     }
 }
+
+// REQ: OA-TRK-310
+#[test]
+fn the_counts_of_a_call_are_readable_as_fields_of_its_result() {
+    let c = Cat048Counts {
+        record: RecordCounts {
+            plots: 3,
+            ..RecordCounts::default()
+        },
+        ..Cat048Counts::default()
+    };
+    assert_eq!((c.plots, c.records), (3, 0));
+}

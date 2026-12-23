@@ -143,6 +143,9 @@ fn a_time_that_is_not_a_number_grades_warning_and_sorts_first_in_its_grade() {
     let half = alert(7, 8, 0, 90.0, f32::NAN);
     assert_eq!(grade_now(&half), Grade::Warning);
     assert_eq!(list_order(&half, &soon), Ordering::Less);
+    let first = alert(7, 8, 0, f32::NAN, 25.0);
+    assert_eq!(grade_now(&first), Grade::Warning);
+    assert_eq!(list_order(&first, &soon), Ordering::Less);
     // Without the address tie-break two alerts alike in grade, time and start are equal.
     let (p, q) = (alert(1, 2, 0, 20.0, 20.0), alert(1, 3, 0, 20.0, 20.0));
     assert_eq!(list_order_cmp(&p, &q), Ordering::Equal);
@@ -212,6 +215,13 @@ fn the_test_for_diverging_takes_the_short_way_over_the_antimeridian() {
         track(0.0, -179.9, 100.0, 0.0),
     );
     assert!(pair_diverging(&a, &b));
+    // The same pair named the other way round reads the same.
+    assert!(pair_diverging(&b, &a));
+    let (a, b) = (
+        track(0.0, -179.9, -100.0, 0.0),
+        track(0.0, 179.9, 100.0, 0.0),
+    );
+    assert!(!pair_diverging(&a, &b));
 }
 
 /// `track` at an altitude and a vertical rate.
@@ -263,9 +273,13 @@ fn a_pair_closing_vertically_is_not_diverging_whatever_it_does_horizontally() {
     // A rate the track does not have cannot rule a closing out: the alert sounds.
     let (a, b) = apart(34_000.0, f32::NAN, 35_000.0, 0.0);
     assert!(!pair_diverging(&a, &b), "a vertical rate not known");
+    let (a, b) = apart(34_000.0, 0.0, 35_000.0, f32::NAN);
+    assert!(!pair_diverging(&a, &b), "the other's rate not known");
     // An altitude the track does not have leaves the vertical out: judged horizontally only.
     let (a, b) = apart(f32::NAN, 0.0, 35_000.0, -1_000.0);
     assert!(pair_diverging(&a, &b), "an altitude not known");
+    let (a, b) = apart(35_000.0, -1_000.0, f32::NAN, 0.0);
+    assert!(pair_diverging(&a, &b), "the other's altitude not known");
 }
 
 // Derivation: relative speed under STATIONARY_SPEED_MPS (5e-5 m/s) is taken as zero by the solver; a

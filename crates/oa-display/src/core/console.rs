@@ -1434,4 +1434,28 @@ mod tests {
         assert_eq!(found, table);
         assert_eq!(table.len(), CONSOLE_WORDS.len() - 2);
     }
+
+    // REQ: OA-DEMO-007
+    #[test]
+    fn every_handoff_and_point_out_word_refuses_a_unit_that_is_not_1_or_2() {
+        for word in [
+            "HO_OFFER",
+            "HO_ACCEPT",
+            "HO_TAKE",
+            "HO_CANCEL",
+            "PO_REQUEST",
+            "PO_APPROVE",
+            "PO_REFUSE",
+            "PO_CANCEL",
+        ] {
+            for bad in ["0", "3", "x", "-1"] {
+                assert_eq!(
+                    console(&format!("{word} {bad}")),
+                    Err("handoff unit must be 1 or 2".into()),
+                    "{word} {bad}"
+                );
+            }
+            assert!(console(&format!("{word} 1")).is_ok(), "{word} 1");
+        }
+    }
 }

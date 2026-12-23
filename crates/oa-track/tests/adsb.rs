@@ -921,3 +921,67 @@ fn an_invalid_squawk_is_no_code_and_counted_and_the_measurement_is_kept() {
     assert!(ms.iter().all(|m| m.ident == oa_track::NO_IDENT));
     assert_eq!(stats.squawk_invalid, 0);
 }
+
+// REQ: OA-TRK-018
+#[test]
+fn the_default_configuration_is_the_design_one_and_an_unusable_default_nacv_is_refused() {
+    let design = oa_track::adsb::DEFAULT_ADSB_CONFIG;
+    assert_eq!(AdsbConfig::default().default_nacv, design.default_nacv);
+    assert_eq!(check_adsb_config(&design), Ok(()));
+    for nacv in [0, 5] {
+        let cfg = AdsbConfig {
+            default_nacv: nacv,
+            ..AdsbConfig::default()
+        };
+        assert_eq!(check_adsb_config(&cfg), Err("default_nacv"));
+    }
+}
+
+// REQ: OA-TRK-018
+#[test]
+fn a_row_the_columns_do_not_reach_and_an_accuracy_with_no_bound_are_counted_as_removed() {
+    let mut r = reports(&[row(1, 0x100001, 41.9, -88.3)]);
+    r.time_ns.push(2_000_000_000);
+    let (m, s) = adsb_measurements(&r, &AdsbConfig::default());
+    assert_eq!((m.len(), s.removed[oa_truth::REM_INVALID]), (1, 1));
+    // NACp 12 passes the gate but has no bound in the table, so the report is refused.
+    let mut unbounded = row(1, 0x100002, 41.9, -88.3);
+    unbounded.nac_p = 12;
+    let (m, s) = adsb_measurements(&reports(&[unbounded]), &AdsbConfig::default());
+    assert!(m.is_empty());
+    assert_eq!(s.removed[oa_truth::REM_NACP], 1);
+}
+
+// REQ: OA-TRK-018
+#[test]
+fn a_gate_that_lets_nacp_zero_through_leaves_a_report_with_no_bound_counted_as_removed() {
+    // The adapter takes the gates as given: with a minimum NACp of 0, a report of NACp 0 passes the
+    // quality rules, has no bound in the table, and is refused and counted; NACp 1, the first with a
+    // bound (18,520 m), is kept with that bound's variance.
+    let cfg = AdsbConfig {
+        gates: oa_truth::TruthConfig {
+            min_nacp: 0,
+            ..DEFAULT_CONFIG
+        },
+        ..AdsbConfig::default()
+    };
+    let mut none = row(1, 0x100001, 41.9, -88.3);
+    none.nac_p = 0;
+    let (m, s) = adsb_measurements(&reports(&[none]), &cfg);
+    assert!(m.is_empty());
+    assert_eq!((s.passed, s.removed[oa_truth::REM_NACP]), (0, 1));
+    assert_eq!(s.removed.iter().sum::<u64>(), 1);
+    let mut first = row(1, 0x100002, 41.9, -88.3);
+    first.nac_p = 1;
+    let (m, s) = adsb_measurements(&reports(&[first]), &cfg);
+    assert_eq!(
+        (m.len(), s.passed, s.removed.iter().sum::<u64>()),
+        (1, 1, 0)
+    );
+    let sigma = 18_520.0 / S95;
+    assert!((f64::from(m[0].pos_cov_m2[0]) - sigma * sigma).abs() < sigma * sigma * 1e-6);
+    // Under the design's gate (a minimum of 1) the same report never reaches the bound.
+    let (m, s) = adsb_measurements(&reports(&[none]), &AdsbConfig::default());
+    assert!(m.is_empty());
+    assert_eq!((s.removed[oa_truth::REM_NACP], s.passed), (1, 0));
+}

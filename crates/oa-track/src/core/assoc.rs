@@ -2192,4 +2192,336 @@ mod tests {
                 }
             }));
     }
+
+    /// A forensic scratch of two tracks and two plots holding a staged padded matrix and matching,
+    /// for the regret pass to read as the Hungarian solve would have left them.
+    fn staged(cells: &[f64], matching: &[usize]) -> AssocScratch {
+        let mut sc = assoc_scratch_new_forensics(2, 2, 4);
+        sc.hung.cost[..cells.len()].copy_from_slice(cells);
+        sc.hung.row_to_col[..matching.len()].copy_from_slice(matching);
+        sc.comp_plots = vec![0, 1];
+        sc
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn the_regret_pass_refuses_every_matrix_it_cannot_certify_and_publishes_nothing() {
+        let mut sc = staged(&[0.0; 4], &[0, 1]);
+        assert_eq!(exact_component_regret(&mut sc, 2, 2, 2), Ok(()));
+        assert_eq!(&sc.regret[..2], &[0.0, 0.0]);
+        // The size checks.
+        assert!(exact_component_regret(&mut sc, 0, 0, 0).is_err());
+        assert!(exact_component_regret(&mut sc, MAX_COMPONENT + 1, 1, 1).is_err());
+        let mut plain = assoc_scratch_new(2, 2, 4);
+        assert!(exact_component_regret(&mut plain, 1, 1, 1).is_err());
+        // The matching: a column out of range, and a column used twice.
+        let mut sc = staged(&[0.0; 4], &[0, 5]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        let mut sc = staged(&[0.0; 4], &[1, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // A matched cell that is not finite, or is a forbidden one.
+        let mut sc = staged(&[f64::NAN, 0.0, 0.0, 0.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        let mut sc = staged(&[FORBIDDEN, 0.0, 0.0, 0.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // An exchange edge that is minus infinity, and one that is not a number.
+        let mut sc = staged(&[0.0, f64::NEG_INFINITY, 0.0, 0.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        let mut sc = staged(&[0.0, f64::NAN, 0.0, 0.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // Distances that overflow when added.
+        let big = -1.5e308;
+        let mut sc = staged(&[big, 0.0, 0.0, big], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // A negative cycle: the matching is not optimal.
+        let mut sc = staged(&[1.0, 0.0, 0.0, 1.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // A row with no way back to it: no exchange cycle, so no regret.
+        let mut sc = staged(&[0.0, 0.0, FORBIDDEN, 0.0], &[0, 1]);
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        // An output slot that is not there.
+        let mut sc = staged(&[0.0; 4], &[0, 1]);
+        sc.comp_plots = vec![1_000_000, 1];
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+        let mut sc = staged(&[0.0; 4], &[0, 1]);
+        sc.regret = Vec::new();
+        assert!(exact_component_regret(&mut sc, 2, 2, 2).is_err());
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn a_component_the_regret_pass_refuses_keeps_its_assignment_and_says_numerical() {
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0,
+            },
+            Pair {
+                track: 0,
+                plot: 1,
+                cost: 2.0,
+            },
+            Pair {
+                track: 1,
+                plot: 0,
+                cost: 3.0,
+            },
+        ];
+        let mut plain = assoc_scratch_new(2, 2, 3);
+        gnn(&mut plain, 2, 2, &pairs, 10.0).unwrap();
+        let mut sc = assoc_scratch_new_forensics(2, 2, 3);
+        sc.regret_dist = Vec::new();
+        gnn_forensics(&mut sc, 2, 2, &pairs, 10.0).unwrap();
+        assert_eq!(assoc_plot_track(&sc), assoc_plot_track(&plain));
+        assert!(assoc_plot_track(&sc).iter().any(|&t| t != NONE));
+        for (&track, &status) in assoc_plot_track(&sc).iter().zip(assoc_regret_status(&sc)) {
+            assert_eq!(
+                status,
+                if track == NONE {
+                    REGRET_NONE
+                } else {
+                    REGRET_NUMERICAL
+                }
+            );
+        }
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn a_component_with_a_cost_the_regret_does_not_certify_says_unsupported() {
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: -1.0,
+            },
+            Pair {
+                track: 0,
+                plot: 1,
+                cost: 2.0,
+            },
+            Pair {
+                track: 1,
+                plot: 0,
+                cost: 3.0,
+            },
+        ];
+        let mut plain = assoc_scratch_new(2, 2, 3);
+        gnn(&mut plain, 2, 2, &pairs, 10.0).unwrap();
+        let mut sc = assoc_scratch_new_forensics(2, 2, 3);
+        gnn_forensics(&mut sc, 2, 2, &pairs, 10.0).unwrap();
+        assert_eq!(assoc_plot_track(&sc), assoc_plot_track(&plain));
+        for (&track, &status) in assoc_plot_track(&sc).iter().zip(assoc_regret_status(&sc)) {
+            assert_eq!(
+                status,
+                if track == NONE {
+                    REGRET_NONE
+                } else {
+                    REGRET_UNSUPPORTED
+                }
+            );
+        }
+    }
+
+    // Derivation: the work the regret pass is charged for a component of `n` rows is n^3 + 3 n^2 + 5 n plus
+    // its pairs, and none at all where a term does not fit a usize (64-bit: n = 2,642,244 is the largest
+    // whose terms fit with no pairs, and the sum reaches usize::MAX at 19,889,391,411,003 pairs).
+    // REQ: OA-TRK-035
+    #[test]
+    fn the_regret_work_bound_is_exact_and_refuses_what_does_not_fit_a_usize() {
+        assert_eq!(regret_work_bound(0, 0), Some(0));
+        assert_eq!(regret_work_bound(1, 0), Some(9));
+        assert_eq!(regret_work_bound(2, 3), Some(8 + 12 + 10 + 3));
+        assert_eq!(
+            regret_work_bound(MAX_COMPONENT, 0),
+            Some(4_173_600),
+            "160^3 + 3 x 160^2 + 5 x 160"
+        );
+        assert_eq!(
+            regret_work_bound(MAX_COMPONENT, MAX_SCRATCH_PAIRS),
+            Some(MAX_REGRET_WORK)
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let n = 2_642_244;
+            assert_eq!(regret_work_bound(n, 0), Some(18_446_724_184_318_140_612));
+            assert_eq!(regret_work_bound(n, 19_889_391_411_003), Some(usize::MAX));
+            assert_eq!(regret_work_bound(n, 19_889_391_411_004), None);
+            assert_eq!(regret_work_bound(n + 1, 0), None);
+            assert_eq!(regret_work_bound(usize::MAX, 0), None);
+        }
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn a_lone_pair_after_the_regret_budget_is_spent_says_budget_and_is_still_assigned() {
+        let pair = Pair {
+            track: 0,
+            plot: 0,
+            cost: 1.0,
+        };
+        let mut sc = assoc_scratch_new_forensics(1, 1, 1);
+        gnn_inner(&mut sc, 1, 1, &[pair], 10.0, true, 0).unwrap();
+        assert_eq!(assoc_plot_track(&sc), &[0]);
+        assert_eq!(assoc_regret_status(&sc), &[REGRET_BUDGET]);
+        assert_eq!(assoc_regret_work(&sc), 0);
+        gnn_inner(&mut sc, 1, 1, &[pair], 10.0, true, 1).unwrap();
+        assert_eq!(assoc_regret_status(&sc), &[REGRET_SINGLE]);
+        assert_eq!(assoc_regret_work(&sc), 1);
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn a_pair_the_solver_picks_at_a_forbidden_scale_cost_is_left_unassigned() {
+        // With a gate this large the padding penalty is dearer than the forbidden-scale cost, so
+        // the solver takes the cheapest matching, which holds the 6e11 pair; that is no assignment.
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0e9,
+            },
+            Pair {
+                track: 0,
+                plot: 1,
+                cost: 1.0e9,
+            },
+            Pair {
+                track: 1,
+                plot: 0,
+                cost: 6.0e11,
+            },
+        ];
+        let mut sc = assoc_scratch_new(2, 2, 3);
+        gnn(&mut sc, 2, 2, &pairs, 1.0e14).unwrap();
+        assert_eq!(assoc_plot_track(&sc), &[NONE, 0]);
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn the_nearest_neighbour_pass_refuses_too_many_plots_and_skips_pairs_past_them() {
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0,
+            },
+            Pair {
+                track: 1,
+                plot: 5,
+                cost: 1.0,
+            },
+        ];
+        let mut sc = assoc_scratch_new(2, 2, 2);
+        assert_eq!(nearest(&mut sc, 3, &pairs), Err(GnnError::TooLarge));
+        assert!(assoc_plot_track(&sc).is_empty());
+        nearest(&mut sc, 2, &pairs).unwrap();
+        assert_eq!(assoc_plot_track(&sc), &[0, NONE]);
+    }
+
+    // REQ: OA-TRK-036
+    #[test]
+    fn the_pair_passes_skip_pairs_past_the_plots_and_plots_without_a_track() {
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0,
+            },
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0,
+            },
+            Pair {
+                track: 1,
+                plot: 0,
+                cost: 2.0,
+            },
+            Pair {
+                track: 1,
+                plot: 7,
+                cost: 1.0,
+            },
+            Pair {
+                track: 9,
+                plot: 1,
+                cost: 1.0,
+            },
+        ];
+        for forensic in [false, true] {
+            let mut sc = if forensic {
+                assoc_scratch_new_forensics(10, 8, 5)
+            } else {
+                assoc_scratch_new(10, 8, 5)
+            };
+            // Plot 1 has a pair to a track that is not in the solve, so it stays unassigned.
+            gnn(&mut sc, 2, 2, &pairs[..3], 10.0).unwrap();
+            assert_eq!(assoc_plot_track(&sc), &[0, NONE]);
+            assigned_pairs(&mut sc, &pairs);
+            assert_eq!(assoc_pair_of(&sc), &[0, NONE]);
+            ambiguous_pairs(&mut sc, &pairs, 5.0);
+            assert_eq!(assoc_ambiguous(&sc), &[true, false]);
+        }
+    }
+
+    // REQ: OA-TRK-036
+    #[test]
+    fn a_closer_alternate_replaces_the_one_held_and_an_equal_or_dearer_track_does_not() {
+        let pairs = [
+            Pair {
+                track: 0,
+                plot: 0,
+                cost: 1.0,
+            },
+            Pair {
+                track: 2,
+                plot: 0,
+                cost: 5.0,
+            },
+            Pair {
+                track: 1,
+                plot: 0,
+                cost: 3.0,
+            },
+            Pair {
+                track: 3,
+                plot: 0,
+                cost: 3.0,
+            },
+            Pair {
+                track: 4,
+                plot: 0,
+                cost: 4.0,
+            },
+        ];
+        let mut sc = assoc_scratch_new_forensics(5, 1, 5);
+        gnn_forensics(&mut sc, 5, 1, &pairs, 10.0).unwrap();
+        assert_eq!(assoc_plot_track(&sc), &[0]);
+        ambiguous_pairs(&mut sc, &pairs, 0.5);
+        assert_eq!(assoc_alternate_pair(&sc), &[2]);
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn the_objective_ignores_an_assigned_track_it_was_not_given_and_errors_print() {
+        assert_eq!(objective(&[], 1, &[7], 2.0), FORBIDDEN + 1.0);
+        for (err, text) in [
+            (
+                GnnError::BadGate,
+                "association gate is not a finite positive number",
+            ),
+            (
+                GnnError::TooLarge,
+                "association input exceeds the scratch capacity",
+            ),
+            (
+                GnnError::ForensicsDisabled,
+                "association regret requires forensic scratch",
+            ),
+        ] {
+            assert_eq!(err.to_string(), text);
+        }
+    }
 }

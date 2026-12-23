@@ -700,4 +700,29 @@ mod tests {
         assert_eq!(ring_radius16(&p, -1.0), None);
         assert_eq!(ring_radius16(&p, 1e12), None);
     }
+
+    // Derivation: a screen with a zero height or a side past 65,536 is refused as a zero width is;
+    // a ring radius of no number or an unbounded one is no radius; a view of 6,000 NM about a
+    // point on the equator reaches 100 degrees of arc, past the 90 degrees of longitude the box
+    // holds, so it has no box.
+    // REQ: OA-DSP-028
+    #[test]
+    fn a_screen_a_radius_and_a_view_past_what_is_bounded_are_refused() {
+        let size = "screen size is outside 1 to 65536";
+        for (w, h) in [(1920, 0), (65_537, 1080), (1920, 65_537)] {
+            assert_eq!(
+                projection_new(ORD.0, ORD.1, 100.0, w, h, 0).err(),
+                Some(DisplayError::BadView(size)),
+                "{w}x{h}"
+            );
+        }
+        let p = projection_new(ORD.0, ORD.1, 100.0, 1920, 1080, 0).unwrap();
+        for metres in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(ring_radius16(&p, metres), None);
+        }
+        let wide = projection_new(0, 0, 6_000.0, 1920, 1080, 0).unwrap();
+        assert_eq!(view_bbox(&wide, 0), None);
+        let near = projection_new(0, 0, 300.0, 1920, 1080, 0).unwrap();
+        assert!(view_bbox(&near, 0).is_some());
+    }
 }

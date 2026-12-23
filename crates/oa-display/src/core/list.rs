@@ -776,4 +776,41 @@ mod tests {
         oversized.text.push('e');
         assert!(list_checkpoint(&oversized).is_none());
     }
+
+    // Derivation: every refusal reads as its own sentence, with the value that was refused.
+    // REQ: OA-DSP-001
+    #[test]
+    fn every_refusal_says_what_was_refused() {
+        let say = |e: DisplayError| e.to_string();
+        assert_eq!(
+            say(DisplayError::BadColour(200)),
+            "colour index 200 is not in the palette"
+        );
+        assert_eq!(
+            say(DisplayError::BadLayer(40)),
+            format!("layer 40 is not below {MAX_LAYERS}")
+        );
+        assert_eq!(
+            say(DisplayError::BadSize(0)),
+            format!("text size 0 is not 1 to {MAX_TEXT_SIZE}")
+        );
+        assert_eq!(
+            say(DisplayError::BadRadius(-3)),
+            "circle radius -3 is negative"
+        );
+        assert_eq!(say(DisplayError::BadWidth(3)), "line width 3 is not 1 or 2");
+        assert_eq!(
+            say(DisplayError::NoPolyline),
+            "polyline vertex added with no polyline open"
+        );
+        assert_eq!(say(DisplayError::BadView("x")), "bad view: x");
+        assert_eq!(
+            say(DisplayError::TooLarge {
+                what: "rows",
+                requested: 9,
+                limit: 4
+            }),
+            "rows would need 9, more than the display limit of 4"
+        );
+    }
 }

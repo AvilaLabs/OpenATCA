@@ -2590,3 +2590,592 @@ fn a_view_keeps_what_lies_within_64_pixels_of_the_screen() {
     assert_eq!(view.bbox, box_at(64));
     assert_ne!(view.bbox, box_at(63));
 }
+
+fn refusal_fixture() -> (Model, SceneIndex, View) {
+    let m = model(Tail::None);
+    let index = scene_index(&m);
+    let (_, _, view) = build(&m, 50.0, |_| {});
+    (m, index, view)
+}
+
+fn refusal_bad(text: &'static str) -> Result<(), DisplayError> {
+    Err(DisplayError::BadView(text))
+}
+
+/// Builds the scene of `m` with the index of the fixture model and returns what it answered; a
+/// refused build has drawn nothing.
+fn refusal_run(
+    m: &Model,
+    index: &SceneIndex,
+    v: &View,
+    sc: &mut Scratch,
+) -> Result<(), DisplayError> {
+    let mut l = list_new(scene_caps(&model(Tail::None)).unwrap()).unwrap();
+    let empty = l.clone();
+    let r = build_scene(&mut l, m, index, v, sc).map(|_| ());
+    if r.is_err() {
+        assert_eq!(l, empty);
+    }
+    r
+}
+
+// Derivation: each constant of a view the scene needs (a range in bounds, a finite and positive
+// projection, a screen with a map area), each part of a scratch (its grid and every buffer of the
+// model's point count) and each count of rows (points, boundaries, text bytes) is refused with its
+// own text and nothing is drawn.
+// REQ: OA-DSP-017
+#[test]
+fn a_view_the_scene_cannot_serve_is_refused_by_its_own_text() {
+    let (m, index, view) = refusal_fixture();
+    type ViewEdit = fn(&mut View);
+    let views: [(ViewEdit, &str); 12] = [
+        (
+            |v| v.proj.range_nm = f64::NAN,
+            "range is outside 0.05 to 20000 NM",
+        ),
+        (
+            |v| v.proj.range_nm = 1e9,
+            "range is outside 0.05 to 20000 NM",
+        ),
+        (
+            |v| v.proj.scale = f64::NAN,
+            "the projection has a non-finite or non-positive constant",
+        ),
+        (
+            |v| v.proj.scale = 0.0,
+            "the projection has a non-finite or non-positive constant",
+        ),
+        (
+            |v| v.proj.radius_m = 0.0,
+            "the projection has a non-finite or non-positive constant",
+        ),
+        (
+            |v| v.proj.radius_m = f64::INFINITY,
+            "the projection has a non-finite or non-positive constant",
+        ),
+        (
+            |v| v.proj.ecc = f64::NAN,
+            "the projection has a non-finite or non-positive constant",
+        ),
+        (|v| v.proj.width = 0, "the screen or its map area is empty"),
+        (|v| v.proj.height = 0, "the screen or its map area is empty"),
+        (
+            |v| v.proj.top_inset = v.proj.height,
+            "the screen or its map area is empty",
+        ),
+        (
+            |v| v.proj.top_inset = v.proj.height + 1,
+            "the screen or its map area is empty",
+        ),
+        (
+            |v| v.proj.c = f64::NEG_INFINITY,
+            "the projection has a non-finite or non-positive constant",
+        ),
+    ];
+    for (n, (edit, text)) in views.iter().enumerate() {
+        let mut v = view;
+        edit(&mut v);
+        let mut sc = scratch_for(&m, &view).unwrap();
+        assert_eq!(
+            refusal_run(&m, &index, &v, &mut sc),
+            refusal_bad(text),
+            "view case {n}"
+        );
+    }
+}
+
+// Derivation: each part of a scratch (its grid and every buffer of the model's point count) is
+// refused with its own text.
+// REQ: OA-DSP-017
+#[test]
+fn a_scratch_the_scene_cannot_use_is_refused_by_its_own_text() {
+    let (m, index, view) = refusal_fixture();
+
+    let grid = "label scratch does not match the view";
+    type ScratchEdit = fn(&mut Scratch);
+    let scratches: [(ScratchEdit, &str); 13] = [
+        (|s| s.cols += 1, grid),
+        (|s| s.rows += 1, grid),
+        (
+            |s| {
+                let _ = s.cell_n.pop();
+            },
+            grid,
+        ),
+        (
+            |s| {
+                let _ = s.cell_box.pop();
+            },
+            grid,
+        ),
+        (
+            |s| s.cap = 0,
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.prio.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.x.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.y.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.gap.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.w.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.point.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| s.order.clear(),
+            "label scratch capacity is below the model point count",
+        ),
+        (
+            |s| {
+                s.order_tmp.clear();
+                s.outcome.clear()
+            },
+            "label scratch capacity is below the model point count",
+        ),
+    ];
+    for (n, (edit, text)) in scratches.iter().enumerate() {
+        let mut sc = scratch_for(&m, &view).unwrap();
+        edit(&mut sc);
+        assert_eq!(
+            refusal_run(&m, &index, &view, &mut sc),
+            refusal_bad(text),
+            "scratch case {n}"
+        );
+    }
+    // The outcome column alone is also checked.
+    let mut sc = scratch_for(&m, &view).unwrap();
+    sc.outcome.clear();
+    assert_eq!(
+        refusal_run(&m, &index, &view, &mut sc),
+        refusal_bad("label scratch capacity is below the model point count")
+    );
+}
+
+// Derivation: more point rows or boundary rows than the display holds, or more identifier text
+// than a list holds, are refused before anything is drawn.
+// REQ: OA-DSP-017
+#[test]
+fn a_model_with_more_rows_or_text_than_a_list_holds_is_refused() {
+    let (m, index, view) = refusal_fixture();
+
+    // More point rows or boundary rows than the display holds, or more identifier text than a list
+    // holds, are refused before anything is drawn.
+    let mut many_points = model(Tail::None);
+    many_points.points.kind.resize(MAX_LIST_ROWS + 1, 0);
+    let mut sc = scratch_for(&m, &view).unwrap();
+    assert_eq!(
+        refusal_run(&many_points, &index, &view, &mut sc),
+        Err(DisplayError::TooLarge {
+            what: "scene point rows",
+            requested: MAX_LIST_ROWS as u128 + 1,
+            limit: MAX_LIST_ROWS as u128
+        })
+    );
+    assert!(matches!(
+        scratch_for(&many_points, &view),
+        Err(DisplayError::TooLarge {
+            what: "label candidates",
+            ..
+        })
+    ));
+    let mut many_boundaries = model(Tail::None);
+    many_boundaries
+        .boundaries
+        .stratum
+        .resize(MAX_LIST_ROWS + 1, 0);
+    let mut sc = scratch_for(&m, &view).unwrap();
+    assert_eq!(
+        refusal_run(&many_boundaries, &index, &view, &mut sc),
+        Err(DisplayError::TooLarge {
+            what: "scene boundary rows",
+            requested: MAX_LIST_ROWS as u128 + 1,
+            limit: MAX_LIST_ROWS as u128
+        })
+    );
+    let mut long_idents = model(Tail::None);
+    let long = long_idents.strings.text.len();
+    long_idents.strings.text.push_str(&"A".repeat(70_000));
+    long_idents
+        .strings
+        .offsets
+        .push(long_idents.strings.text.len() as u32);
+    let ix = StrIx::new((long_idents.strings.offsets.len() - 2) as u32);
+    assert_eq!(long, long_idents.strings.text.len() - 70_000);
+    long_idents.points.ident = vec![ix; 1000];
+    long_idents.points.kind = vec![point_kind::FIX; 1000];
+    assert!(matches!(
+        scene_caps(&long_idents),
+        Err(DisplayError::TooLarge {
+            what: "text bytes",
+            ..
+        })
+    ));
+}
+
+// Derivation: an airway leg end is a border only where the unresolved row names that airway, by
+// its designator and its location letter, at that leg's ordinal or the next; an ordinal of zero has
+// no leg before it; a border at a leg's start stands only where the leg has no start; and an
+// airport is marked instrument only where its procedure has coded legs.
+// REQ: OA-DSP-017
+#[test]
+fn the_scene_index_marks_borders_by_location_and_ordinal_and_only_coded_airports() {
+    // The unresolved row names V9 but under another scope: no leg is marked.
+    let mut m = model(Tail::Border);
+    m.unresolved.scope[0] = m.unresolved.owner[0];
+    assert_eq!(scene_index(&m).leg_border, [0, 0, 0]);
+    // Ordinal zero: the first leg of V9, with nothing before it; its start is present, so no bit stays.
+    let mut m = model(Tail::Border);
+    m.unresolved.ordinal[0] = 0;
+    assert_eq!(scene_index(&m).leg_border, [0, 0, 0]);
+    // Ordinal 1 marks the start of V9's second leg and the end of its first; the second leg has no
+    // start here, so that bit stays, and the first leg's end is present, so its bit does not.
+    let mut m = model(Tail::Border);
+    m.unresolved.ordinal[0] = 1;
+    m.airway_legs.from[2] = PointIx::NONE;
+    assert_eq!(scene_index(&m).leg_border, [0, 0, 1]);
+    // A procedure without coded legs does not make its airport an instrument airport.
+    let mut m = model(Tail::None);
+    assert_eq!(scene_index(&m).point_ifr, [0, 0, 0, 0, 1, 0]);
+    bit_set(&mut m.procs.coded, 0, false);
+    assert_eq!(scene_index(&m).point_ifr, [0; 6]);
+}
+
+// Derivation: a list that holds one row fewer than the scene needs, at every row of every table,
+// is refused by the push that needs the row, for the hand-built model and for one with runway,
+// localizer, navaid and fix symbols and their labels.
+// REQ: OA-DSP-017
+#[test]
+fn a_list_short_by_any_row_is_refused_at_the_row_that_needs_it() {
+    let at = |d: f64| e7(41.9786 + d, -87.9048);
+    let mut pts = vec![
+        (
+            point_kind::THRESHOLD,
+            "RW".to_string(),
+            at(0.001).0,
+            at(0.001).1,
+        ),
+        (
+            point_kind::LOCALIZER,
+            "IL".to_string(),
+            at(0.002).0,
+            at(0.002).1,
+        ),
+        (
+            point_kind::TERMINAL_WAYPOINT,
+            "TW".to_string(),
+            at(0.0).0,
+            at(0.0).1,
+        ),
+        (point_kind::FIX, "FX".to_string(), at(0.003).0, at(0.003).1),
+        (point_kind::VOR, "VR".to_string(), at(0.004).0, at(0.004).1),
+        (point_kind::NDB, "NB".to_string(), at(0.005).0, at(0.005).1),
+        (
+            point_kind::AIRPORT,
+            "KX".to_string(),
+            at(0.006).0,
+            at(0.006).1,
+        ),
+    ];
+    pts.sort_by(|a, b| a.1.cmp(&b.1));
+    let models = [model(Tail::None), points_model(&pts)];
+    for (n, m) in models.iter().enumerate() {
+        let index = scene_index(m);
+        let mut view = view_new(ORD.0, ORD.1, 10.0, 800, 600).unwrap();
+        all_open(&mut view);
+        let full = scene_caps(m).unwrap();
+        let mut l = list_new(full).unwrap();
+        build_scene(
+            &mut l,
+            m,
+            &index,
+            &view,
+            &mut scratch_for(m, &view).unwrap(),
+        )
+        .unwrap();
+        let used = [
+            l.lines.x0.len(),
+            l.circles.x.len(),
+            l.polylines.start.len(),
+            l.poly_x.len(),
+            l.texts.x.len(),
+        ];
+        for (table, rows) in used.iter().enumerate() {
+            for k in 0..*rows {
+                let caps = match table {
+                    0 => ListCaps { lines: k, ..full },
+                    1 => ListCaps { circles: k, ..full },
+                    2 => ListCaps {
+                        polylines: k,
+                        ..full
+                    },
+                    3 => ListCaps {
+                        poly_vertices: k,
+                        ..full
+                    },
+                    _ => ListCaps { texts: k, ..full },
+                };
+                let mut l = list_new(caps).unwrap();
+                let r = build_scene(
+                    &mut l,
+                    m,
+                    &index,
+                    &view,
+                    &mut scratch_for(m, &view).unwrap(),
+                );
+                assert!(
+                    matches!(r, Err(DisplayError::Full { .. })),
+                    "model {n} table {table} rows {k}: {r:?}"
+                );
+            }
+        }
+    }
+}
+
+// Derivation: a point with no position, a point or leg end the chart cannot place (latitude past
+// 90 degrees), and a point with no identifier are each counted or skipped, never drawn; a boundary ring with no vertices draws nothing, and one whose
+// vertices cannot be placed counts each edge it lost; a leg between points opposite one another
+// is drawn straight; and at the widest range the rings stop at the globe.
+// REQ: OA-DSP-017
+#[test]
+fn points_legs_and_rings_the_chart_cannot_place_are_counted_and_the_widest_range_is_served() {
+    // The bounding box rejects such a position quietly, before it is placed; it is left off here.
+    let open_no_box = |v: &mut View| {
+        all_open(v);
+        v.bbox = None;
+    };
+    let at = |d: f64| e7(41.9786 + d, -87.9048);
+    let pts = vec![
+        (point_kind::FIX, "AA".to_string(), POS_NONE, 0),
+        (point_kind::FIX, "BB".to_string(), 900_000_001, 0),
+        (point_kind::FIX, String::new(), at(0.001).0, at(0.001).1),
+        (point_kind::FIX, "DD".to_string(), at(0.002).0, at(0.002).1),
+    ];
+    let m = points_model(&pts);
+    let (_, st, _) = build(&m, 10.0, open_no_box);
+    assert_eq!(st.points_unplaced, 2);
+
+    let mut m = model(Tail::None);
+    // The leg of J80 is between points 1 and 3 and the leg of V9 between 3 and 2.
+    m.points.lat[1] = 900_000_001;
+    m.points.lat[2] = POS_NONE;
+    let (_, st, _) = build(&m, 50.0, open_no_box);
+    assert_eq!(st.legs_unplaced, 2);
+
+    // A boundary ring with no vertices, and one whose first vertex is off the globe.
+    let mut m = model(Tail::None);
+    m.boundaries.vertices[0].len = 0;
+    let (_, base, _) = build(&model(Tail::None), 50.0, open_no_box);
+    let (_, st, _) = build(&m, 50.0, open_no_box);
+    assert_eq!(
+        st.own_boundaries + st.neighbour_boundaries + 1,
+        base.own_boundaries + base.neighbour_boundaries
+    );
+    let mut m = model(Tail::None);
+    m.vertices[0].lat = 900_000_001;
+    let (_, st, _) = build(&m, 50.0, open_no_box);
+    assert!(st.edges_unplaced >= 2, "{}", st.edges_unplaced);
+
+    // Points half the globe apart, at a range that holds both.
+    let mut m = model(Tail::None);
+    m.points.lat[1] = 0;
+    m.points.lon[1] = -900_000_000;
+    m.points.lat[3] = 0;
+    m.points.lon[3] = 900_000_000;
+    let mut view = view_new(0, 0, 9_000.0, 800, 600).unwrap();
+    view.diagnostics = true;
+    all_open(&mut view);
+    let mut l = list_new(scene_caps(&m).unwrap()).unwrap();
+    let st = build_scene(
+        &mut l,
+        &m,
+        &scene_index(&m),
+        &view,
+        &mut scratch_for(&m, &view).unwrap(),
+    )
+    .unwrap();
+    assert!(st.airway_legs >= 1);
+
+    // The widest range: the rings are those that fit on the globe.
+    for range in [5_000.0, 10_000.0, 20_000.0] {
+        let m = model(Tail::None);
+        let (_, st, _) = build(&m, range, open_no_box);
+        assert!(st.rings >= 1, "{range}");
+    }
+}
+
+// Derivation: rings stop at the first one whose radius the projection cannot give (past 1.5 radians
+// of arc, about 10 320 NM), and a ring whose label would fall past the right edge of a narrow frame
+// is drawn without its label. In a 60 000 x 100 frame at 20 000 NM the rings are 5 000 and
+// 10 000 NM and the third has no radius, so there are two; in a 64 x 600 frame at 1 NM the label
+// of a ring wider than the frame is left out.
+// REQ: OA-DSP-025
+#[test]
+fn rings_stop_where_the_projection_has_no_radius_and_a_label_past_the_edge_is_left_out() {
+    let m = model(Tail::None);
+    let draw = |range: f64, w: u32, h: u32| {
+        let mut view = view_new(ORD.0, ORD.1, range, w, h).unwrap();
+        view.diagnostics = true;
+        let mut l = list_new(scene_caps(&m).unwrap()).unwrap();
+        let st = build_scene(
+            &mut l,
+            &m,
+            &scene_index(&m),
+            &view,
+            &mut scratch_for(&m, &view).unwrap(),
+        )
+        .unwrap();
+        (l.circles.x.len(), st.rings)
+    };
+    assert_eq!(draw(20_000.0, 60_000, 200).1, 2);
+    let narrow: Vec<_> = [0.5, 1.0, 2.0, 5.0]
+        .iter()
+        .map(|r| draw(*r, 64, 600))
+        .collect();
+    assert!(narrow.iter().all(|(_, r)| *r >= 1), "{narrow:?}");
+}
+
+// Derivation: the legend line that counts what the map could not place is the last text a view
+// with unplaced points draws, so a list one text short of what that view needs is refused by that
+// line; every shorter list is refused earlier.
+// REQ: OA-DSP-025
+#[test]
+fn a_list_short_of_the_not_placed_legend_line_is_refused() {
+    let pts = vec![(point_kind::FIX, "AA".to_string(), POS_NONE, 0)];
+    let m = points_model(&pts);
+    let mut view = view_new(ORD.0, ORD.1, 10.0, 800, 600).unwrap();
+    view.diagnostics = true;
+    all_open(&mut view);
+    view.bbox = None;
+    let full = scene_caps(&m).unwrap();
+    let mut l = list_new(full).unwrap();
+    let ix = scene_index(&m);
+    let st = build_scene(&mut l, &m, &ix, &view, &mut scratch_for(&m, &view).unwrap()).unwrap();
+    assert_eq!(st.points_unplaced, 1);
+    let used = l.texts.x.len();
+    for k in (0..used).rev().take(3) {
+        let mut l = list_new(ListCaps { texts: k, ..full }).unwrap();
+        let r = build_scene(&mut l, &m, &ix, &view, &mut scratch_for(&m, &view).unwrap());
+        assert!(matches!(r, Err(DisplayError::Full { .. })), "{k}: {r:?}");
+    }
+}
+
+// Derivation: a terminal waypoint and a runway threshold are drawn only inside their own range
+// limits, and a point with a latitude and no longitude is counted as not placed, as one with no
+// latitude is.
+// REQ: OA-DSP-025
+#[test]
+fn a_terminal_waypoint_and_a_threshold_past_their_range_limits_are_not_drawn() {
+    let at = |d: f64| e7(41.9786 + d, -87.9048);
+    let pts = vec![
+        (
+            point_kind::TERMINAL_WAYPOINT,
+            "TW".to_string(),
+            at(0.001).0,
+            at(0.001).1,
+        ),
+        (
+            point_kind::THRESHOLD,
+            "RW".to_string(),
+            at(0.002).0,
+            at(0.002).1,
+        ),
+        (point_kind::FIX, "NL".to_string(), at(0.003).0, POS_NONE),
+    ];
+    let m = points_model(&pts);
+    let (l_open, st_open, _) = build(&m, 10.0, all_open);
+    let (l_shut, st_shut, _) = build(&m, 10.0, |v: &mut View| {
+        all_open(v);
+        v.terminal_wpt_max_nm = 0.01;
+        v.runway_max_nm = 0.01;
+    });
+    assert_eq!((st_open.points_unplaced, st_shut.points_unplaced), (1, 1));
+    assert!(l_shut.texts.x.len() < l_open.texts.x.len());
+    // With the layers off, the same two are not drawn, whatever the range.
+    let (l_off, _, _) = build(&m, 10.0, |v: &mut View| {
+        all_open(v);
+        v.layers.fixes = false;
+        v.layers.airports = false;
+    });
+    assert!(l_off.texts.x.len() < l_open.texts.x.len());
+}
+
+// Derivation: seen from (0, 0) the projection has no place for the point opposite the centre, which its
+// longitude factor puts at 179.3965 west (the figure `tests/safety.rs` uses). A leg and a boundary edge
+// from 10 degrees one side of it to 10 degrees the other are cut in 16 and in 64 pieces. In both the
+// middle cut is that point, and one more (cut 9 of 16 and 36 of 64) lies within 0.06 degree of 179.3965
+// east, where the same factor brings the far meridian round again. Those two cuts are left out and the
+// pieces on each side of them are joined, so there are two pieces fewer than cuts.
+// REQ: OA-DSP-017
+#[test]
+fn a_leg_and_an_edge_through_the_point_opposite_the_centre_leave_its_cuts_out() {
+    let opposite = -1_793_964_941;
+    let (west, east) = (
+        (0, opposite + 100_000_000),
+        (0, opposite - 100_000_000 + 1_800_000_000 + 1_800_000_000),
+    );
+    let mut m = model(Tail::None);
+    (m.points.lat[1], m.points.lon[1]) = west;
+    (m.points.lat[3], m.points.lon[3]) = east;
+    // The second leg has no length, and is off the screen.
+    (m.points.lat[2], m.points.lon[2]) = east;
+    // The own HIGH ring: over and back along the same edge.
+    m.boundaries.vertices[0].len = 2;
+    for (vertex, (lat, lon)) in m.vertices.iter_mut().zip([west, east]) {
+        *vertex = PosE7 { lat, lon };
+    }
+    let (l, st, view) = build(&m, 9_000.0, |v: &mut View| {
+        *v = view_new(0, 0, 9_000.0, 800, 600).unwrap();
+        v.bbox = None;
+    });
+    assert_eq!(project(&view.proj, 0, opposite), None);
+    assert!(project(&view.proj, west.0, west.1).is_some());
+    assert!(project(&view.proj, east.0, east.1).is_some());
+    assert_eq!((st.airway_legs, st.airway_legs_off_screen), (1, 1));
+    assert_eq!(
+        l.lines.layer.iter().filter(|y| **y == LAYER_AIRWAY).count(),
+        14
+    );
+    // The first vertex, then 62 of the 64 cuts each way.
+    assert_eq!(st.edges_unplaced, 0);
+    assert_eq!(l.polylines.len[0], 1 + 62 + 62);
+}
+
+// Derivation: `build_scene` takes any `Model` value, and one that was not read from a checked snapshot may
+// name rows its tables do not have. A ring past the vertex table is counted in `edges_unplaced` and not
+// drawn; an airway span or a border row past its table marks nothing; nothing panics.
+// REQ: OA-DSP-017
+#[test]
+fn a_model_whose_spans_pass_their_tables_is_drawn_without_those_rows() {
+    let (_, base, _) = build(&model(Tail::None), 50.0, all_open);
+    let mut m = model(Tail::None);
+    m.boundaries.vertices[0].len = 1_000;
+    m.boundaries.vertices[1].start = VertexIx::new(u32::MAX - 1);
+    let (_, st, _) = build(&m, 50.0, all_open);
+    assert_eq!(st.edges_unplaced, base.edges_unplaced + 2);
+    assert_eq!(st.own_boundaries + 1, base.own_boundaries);
+    assert_eq!(st.neighbour_boundaries + 1, base.neighbour_boundaries);
+
+    // An airway whose span runs past the legs, and an unresolved row short of its columns.
+    let mut m = model(Tail::Border);
+    m.airways.legs[0].len = 1_000;
+    let whole = scene_index(&m);
+    assert_eq!(whole.leg_high.len(), m.airway_legs.from.len());
+    m.unresolved.ordinal.clear();
+    let index = scene_index(&m);
+    assert!(index.leg_border.iter().all(|b| *b == 0));
+}

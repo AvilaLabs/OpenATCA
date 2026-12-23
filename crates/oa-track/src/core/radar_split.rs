@@ -4594,4 +4594,24 @@ mod tests {
         assert_eq!(core::mem::size_of::<PairCal>(), 256);
         assert_eq!(core::mem::size_of::<SplitCals>(), 256 * 256 + 40);
     }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_plot_a_month_after_the_base_restarts_the_record_at_that_plot() {
+        let mut t = TrackSplit::new();
+        t.observe(1, 0, P, &plot(0.0, 0.0));
+        assert_eq!(t.radars_held(), 1);
+        let month = 30 * 24 * 3600 * 1000 * MS;
+        t.observe(2, month, P, &plot(0.0, 0.0));
+        assert_eq!(t.radars_held(), 1);
+        assert!(t.newest_pos(1).is_none());
+        assert!(t.newest_pos(2).is_some());
+    }
+
+    // REQ: OA-TRK-431
+    #[test]
+    fn the_defaults_are_the_empty_records() {
+        assert_eq!(SplitEvidence::default(), SplitEvidence::new());
+        assert_eq!(TrackSplit::default(), TrackSplit::new());
+    }
 }

@@ -4514,3 +4514,312 @@ fn an_emergency_stated_beyond_the_own_code_draws_its_word_and_leaves_the_mode_a_
     ];
     assert!(draw_stated(&plain(ORD.0, ORD.1), &twice).is_err());
 }
+
+// Derivation: a refusal for a malformed target reads as its reason; the default style is the
+// default of the module; a target with an identity state past the last, or an observed one with no
+// code or a code past 7777 octal, is refused and counted by reason.
+// REQ: OA-DSP-041
+#[test]
+fn a_malformed_target_is_refused_by_its_reason_and_the_default_style_is_the_module_default() {
+    assert_eq!(
+        TrafficError::Malformed { what: "x" }.to_string(),
+        "target refused and counted: x"
+    );
+    assert_eq!(TrafficStyle::default(), DEFAULT_STYLE);
+    let mut set = targets_new(8).unwrap();
+    let mut bad = plain(ORD.0, ORD.1);
+    bad.ident_state = IDENT_CONFLICT + 1;
+    assert!(matches!(
+        targets_push(&mut set, &bad),
+        Err(TrafficError::Malformed { .. })
+    ));
+    let mut bad = plain(ORD.0, ORD.1);
+    bad.ident_state = IDENT_OBSERVED;
+    bad.ident = NO_IDENT;
+    assert!(targets_push(&mut set, &bad).is_err());
+    bad.ident = 0o7777 + 1;
+    assert!(targets_push(&mut set, &bad).is_err());
+    bad.ident = 0o7777;
+    bad.ident_age_s = 1;
+    assert!(targets_push(&mut set, &bad).is_ok());
+    assert_eq!(targets_columns(&set).addr.len(), 1);
+}
+
+// Derivation: an observed code with no age on record shows its age as more than the maximum.
+// REQ: OA-DSP-041
+#[test]
+fn an_observed_mode_a_code_with_no_age_on_record_reads_older_than_the_maximum() {
+    let mut target = plain(ORD.0, ORD.1);
+    target.ident = 0o1234;
+    target.ident_age_s = u32::MAX;
+    target.ident_state = IDENT_OBSERVED;
+    let texts = texts_of(&draw(&[target], &PLAIN).0);
+    assert!(texts
+        .iter()
+        .any(|(text, _, _)| text == "MODE A 1234 AGE >MAXs"));
+}
+
+// Derivation: a policy that is not strictly increasing by address (a repeat, or a drop) is refused,
+// and so is an altitude-only or symbol-only entry that names a flight's callsign.
+// REQ: OA-DSP-041
+#[test]
+fn a_policy_out_of_order_or_naming_a_callsign_in_a_fallback_mode_is_refused() {
+    let mut target = plain(ORD.0, ORD.1);
+    target.addr = 2;
+    target.alt_ft = 27_000;
+    let entry =
+        |address: u32, detail: TrafficBlockDetail, callsign: Option<[u8; 8]>| TrafficBlockPolicy {
+            address,
+            detail,
+            flight_callsign: callsign,
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            identity_claims: 0,
+            assigned_ft: None,
+            interim_ft: None,
+            owner_unit: None,
+        };
+    let sym = TrafficBlockDetail::SymbolOnly;
+    assert_bad_policy_is_atomic(&target, &[entry(2, sym, None), entry(2, sym, None)]);
+    assert_bad_policy_is_atomic(&target, &[entry(3, sym, None), entry(2, sym, None)]);
+    assert_bad_policy_is_atomic(
+        &target,
+        &[entry(
+            2,
+            TrafficBlockDetail::AltitudeOnly,
+            Some(callsign("AAL1")),
+        )],
+    );
+    target.alt_ft = NO_ALT;
+    assert_bad_policy_is_atomic(&target, &[entry(2, sym, Some(callsign("AAL1")))]);
+}
+
+// Derivation: a leader table that is not strictly increasing by address is refused by the marked
+// build, whole.
+// REQ: OA-DSP-041
+#[test]
+fn leaders_out_of_order_are_refused_by_the_marked_build() {
+    let mut set = targets_new(2).unwrap();
+    targets_push(&mut set, &plain(ORD.0, ORD.1)).unwrap();
+    let leaders = [
+        BlockLeader {
+            address: 5,
+            dir: LeaderDir::PREFERENCE[0],
+            len: 10,
+        },
+        BlockLeader {
+            address: 5,
+            dir: LeaderDir::PREFERENCE[0],
+            len: 10,
+        },
+    ];
+    let marks = BlockMarks {
+        leaders: &leaders,
+        ..BlockMarks::default()
+    };
+    let mut list = list_new(traffic_caps(2, &PLAIN).unwrap()).unwrap();
+    let mut spans = block_spans_new(2);
+    assert!(matches!(
+        build_traffic_marked(
+            &mut list,
+            &proj(),
+            &oa_geo::wgs84(),
+            &set,
+            &PLAIN,
+            &mut spans,
+            &marks
+        ),
+        Err(DisplayError::BadView(_))
+    ));
+    assert!(list.lines.x0.is_empty());
+}
+
+// Derivation: a block with no text rows (symbol only) has no extent and no overlap, a capacity of
+// more targets than the display holds is refused by its text bytes, two capacity sets whose text
+// bytes together pass the limit are refused, and declutter places only the first 2048 targets on
+// the map.
+// REQ: OA-DSP-041
+#[test]
+fn blocks_without_rows_and_capacities_past_the_limits_are_handled_by_name() {
+    let mut target = plain(ORD.0, ORD.1);
+    target.addr = 1;
+    let policy = [TrafficBlockPolicy {
+        address: 1,
+        detail: TrafficBlockDetail::SymbolOnly,
+        flight_callsign: None,
+        ground: TrafficGround::NotReported,
+        flight_plan_in_doubt: false,
+        identity_claims: 0,
+        assigned_ft: None,
+        interim_ft: None,
+        owner_unit: None,
+    }];
+    let mut set = targets_new(1).unwrap();
+    targets_push(&mut set, &target).unwrap();
+    let mut list = list_new(traffic_caps(1, &PLAIN).unwrap()).unwrap();
+    let mut spans = block_spans_new(1);
+    build_traffic_spans(
+        &mut list,
+        &proj(),
+        &oa_geo::wgs84(),
+        &set,
+        &PLAIN,
+        Some(&policy),
+        &mut spans,
+    )
+    .unwrap();
+    assert_eq!(block_row_overlaps(&list, &spans), 0);
+    let mut scratch = declutter_scratch_new(1);
+    block_sizes(&list, &spans, &set, &mut scratch);
+    let mut out = Vec::new();
+    declutter_leaders(&proj(), &set, &PLAIN, &[], &[], &mut scratch, &mut out);
+    assert_eq!(out.len(), 1);
+
+    // Rows fit the limit up to some count of targets; their text bytes do not.
+    let refused: Vec<_> = (1..=14)
+        .filter_map(|k| traffic_caps(k * 50_000, &PLAIN).err())
+        .collect();
+    assert!(refused.iter().any(|e| matches!(
+        e,
+        DisplayError::TooLarge {
+            what: "traffic text bytes",
+            ..
+        }
+    )));
+    let big = ListCaps {
+        text_bytes: MAX_LIST_TEXT_BYTES,
+        ..traffic_caps(1, &PLAIN).unwrap()
+    };
+    assert!(matches!(
+        caps_add(&big, &big),
+        Err(DisplayError::TooLarge {
+            what: "text bytes",
+            ..
+        })
+    ));
+
+    let n = 2049;
+    let mut many = targets_new(n).unwrap();
+    for i in 0..n as u32 {
+        let mut t = plain(ORD.0, ORD.1);
+        t.addr = i + 1;
+        targets_push(&mut many, &t).unwrap();
+    }
+    let mut scratch = declutter_scratch_new(n);
+    let mut out = Vec::new();
+    declutter_leaders(&proj(), &many, &PLAIN, &[], &[], &mut scratch, &mut out);
+    assert_eq!(out.len(), 2048);
+}
+
+// Derivation: a list one row short at any row of any table is refused by the push that needs the
+// row, for targets that coast, are uncertain, carry an alert tag and a single-source tick.
+// REQ: OA-DSP-041
+#[test]
+fn a_list_short_by_any_row_is_refused_at_the_row_that_needs_it() {
+    let mut a = plain(ORD.0, ORD.1);
+    a.addr = 1;
+    a.flags = T_COAST | T_UNCERTAIN;
+    a.r95_m = 500.0;
+    a.alt_ft = 12_000;
+    a.gs_dkt = 2500;
+    a.track_ddeg = 900;
+    a.callsign = callsign("AAL1");
+    let mut b = plain(ORD.0 + 100_000, ORD.1);
+    b.addr = 2;
+    b.alt_ft = 8_000;
+    let mut set = targets_new(2).unwrap();
+    targets_push(&mut set, &a).unwrap();
+    targets_push(&mut set, &b).unwrap();
+    let alerts = [BlockAlertMark {
+        address: 1,
+        conflict: AlertState::Unacknowledged,
+        conflict_grade: 0,
+        terrain: AlertState::None,
+        sua: AlertState::None,
+        altitude: AlertState::None,
+        route: AlertState::None,
+    }];
+    let sources = [
+        BlockSource {
+            address: 1,
+            source: TrackSource::AdsbOnly,
+        },
+        BlockSource {
+            address: 2,
+            source: TrackSource::BeaconOnly,
+        },
+    ];
+    let marks = BlockMarks {
+        alerts: &alerts,
+        sources: &sources,
+        ..BlockMarks::default()
+    };
+    let p = proj();
+    let ell = oa_geo::wgs84();
+    let full = traffic_caps(2, &PLAIN).unwrap();
+    let mut l = list_new(full).unwrap();
+    let mut spans = block_spans_new(2);
+    build_traffic_marked(&mut l, &p, &ell, &set, &PLAIN, &mut spans, &marks).unwrap();
+    let used = [
+        l.lines.x0.len(),
+        l.rects.x0.len(),
+        l.circles.x.len(),
+        l.texts.x.len(),
+    ];
+    for (table, rows) in used.iter().enumerate() {
+        for k in 0..*rows {
+            let caps = match table {
+                0 => ListCaps { lines: k, ..full },
+                1 => ListCaps { rects: k, ..full },
+                2 => ListCaps { circles: k, ..full },
+                _ => ListCaps { texts: k, ..full },
+            };
+            let mut l = list_new(caps).unwrap();
+            let mut spans = block_spans_new(2);
+            let r = build_traffic_marked(&mut l, &p, &ell, &set, &PLAIN, &mut spans, &marks);
+            assert!(
+                matches!(r, Err(DisplayError::Full { .. })),
+                "table {table} rows {k}: {r:?}"
+            );
+        }
+    }
+}
+
+// Derivation: a target past the pole is refused when it is pushed, and counted as refused.
+// REQ: OA-DSP-041
+#[test]
+fn a_position_past_the_pole_is_refused_when_it_is_pushed() {
+    let mut set = targets_new(2).unwrap();
+    let mut far = plain(900_000_001, 0);
+    far.addr = 1;
+    assert_eq!(
+        targets_push(&mut set, &far),
+        Err(TrafficError::Malformed {
+            what: "position outside the globe"
+        })
+    );
+    assert_eq!(targets_columns(&set).addr.len(), 0);
+}
+
+// Derivation: an uncertainty circle whose far point is the antipode of the projection centre cannot
+// be placed by the projection, so the circle is counted as failed and the target is still drawn;
+// the projection turns longitude by n (1.0034 on the equator), so that is 6378137 * pi / n metres,
+// about 19 970 326 m, east of a target at the centre; the radii about it are tried.
+// REQ: OA-DSP-041
+#[test]
+fn an_uncertainty_circle_ending_at_the_antipode_of_the_centre_is_counted_as_failed() {
+    let p = projection_new(0, 0, 20.0, 800, 600, 0).unwrap();
+    let mut failed = 0;
+    for k in 0..60 {
+        let mut set = targets_new(1).unwrap();
+        let mut t = plain(0, 0);
+        t.flags = T_UNCERTAIN;
+        t.r95_m = 19_970_300.0 + 2.0 * k as f32;
+        targets_push(&mut set, &t).unwrap();
+        let mut l = list_new(traffic_caps(1, &PLAIN).unwrap()).unwrap();
+        let st = build_traffic(&mut l, &p, &oa_geo::wgs84(), &set, &PLAIN).unwrap();
+        assert_eq!(st.drawn, 1);
+        failed += st.circle_failed;
+    }
+    assert!(failed >= 1, "{failed}");
+}

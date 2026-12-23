@@ -1794,3 +1794,78 @@ fn the_final_row_gives_the_aircraft_not_monitored_by_reason() {
         .iter()
         .any(|text| text == "FINAL +1 NOT SHOWN; NOT MONITORED STALE 2 UNCERTAIN 1 CAPACITY 3"));
 }
+
+// Derivation: a draw budget one over the 128 markers a call may draw is refused by both entry
+// points with the number asked for and the limit, and a list that an earlier push faulted takes no
+// marker from either; a position past 90 degrees of latitude or 180 of longitude (one unit over
+// the edge) and a position flag other than zero or one are refused with their own text.
+// REQ: OA-DSP-077
+#[test]
+fn a_budget_a_faulted_list_and_a_bad_position_are_refused_with_their_own_text() {
+    let p = regional_projection(800);
+    let over = MAX_ALERT_MARKERS + 1;
+    let too_large = |what: &'static str| DisplayError::TooLarge {
+        what,
+        requested: over as u128,
+        limit: MAX_ALERT_MARKERS as u128,
+    };
+    assert_eq!(
+        append_alert_markers_with_doubt(
+            &mut list_for(1),
+            &p,
+            &[],
+            &[],
+            over,
+            ProducerRefusalCounts::default()
+        ),
+        Err(too_large("alert marker draw budget"))
+    );
+    assert_eq!(
+        append_final_monitor_frame_with_budget(&mut list_for(1), &p, &[], false, over),
+        Err(too_large("final monitor draw budget"))
+    );
+    let mut faulted = list_for(1);
+    faulted.faulted = true;
+    assert_eq!(
+        append_alert_markers_with_doubt(
+            &mut faulted,
+            &p,
+            &[],
+            &[],
+            1,
+            ProducerRefusalCounts::default()
+        ),
+        Err(DisplayError::BadView(
+            "MSAW markers cannot append to a faulted list"
+        ))
+    );
+    assert_eq!(
+        append_final_monitor_frame(&mut faulted, &p, &[], false),
+        Err(DisplayError::BadView(
+            "alert markers cannot append to a faulted list"
+        ))
+    );
+    let known = |lat: i32, lon: i32, flag: u8| AlertMarker {
+        position_known: flag,
+        ..marker(1, MarkerState::Caution, lat, lon)
+    };
+    for bad in [
+        known(900_000_001, 0, 1),
+        known(-900_000_001, 0, 1),
+        known(0, 1_800_000_001, 1),
+        known(0, -1_800_000_001, 1),
+    ] {
+        assert_eq!(
+            append_alert_markers_with_budget(&mut list_for(1), &p, &[bad], 1),
+            Err(DisplayError::BadView(
+                "known MSAW position is outside coordinate bounds"
+            ))
+        );
+    }
+    assert_eq!(
+        append_alert_markers_with_budget(&mut list_for(1), &p, &[known(0, 0, 2)], 1),
+        Err(DisplayError::BadView(
+            "MSAW position-known flag must be zero or one"
+        ))
+    );
+}

@@ -429,3 +429,25 @@ pub fn apply_brightness(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-DSP-123
+    #[test]
+    fn brightness_is_refused_by_its_reason_below_the_floor_above_100_and_off_a_step() {
+        for p in 0u8..=255 {
+            let r = brightness_new(p);
+            if p < BRIGHTNESS_FLOOR {
+                assert_eq!(r, Err(BrightnessError::BelowFloor(p)), "{p}");
+            } else if p > 100 {
+                assert_eq!(r, Err(BrightnessError::AboveFull(p)), "{p}");
+            } else if p % BRIGHTNESS_STEP != 0 {
+                assert_eq!(r, Err(BrightnessError::NotAStep(p)), "{p}");
+            } else {
+                assert_eq!(r.map(brightness_percent), Ok(p), "{p}");
+            }
+        }
+    }
+}

@@ -660,4 +660,31 @@ mod tests {
             ix.len()
         );
     }
+
+    // REQ: OA-MSAW-054
+    #[test]
+    fn an_index_entry_the_configuration_does_not_hold_gives_no_runway_elevation() {
+        // An index that names corridors 0 and 1 of a configuration that holds none (the index is
+        // built from its configuration, so only a mismatched pair reaches this): the entries are
+        // skipped and the answer is none, whatever follows them.
+        let ix = CorridorIndex {
+            entries: vec![(0, 0, 0), (0, 0, 1)],
+            geoms: Vec::new(),
+        };
+        let cfg = config();
+        assert!(cfg.corridors.is_empty());
+        let p = SamplePoint {
+            lat_e7: 0,
+            lon_e7: 0,
+            radius_m: 0.0,
+            track_deg: 90,
+        };
+        assert_eq!(corridor_runway_elev_at(&cfg, &ix, &p, 0.0), None);
+        // A cell the index does not hold is none as well.
+        let far = SamplePoint {
+            lat_e7: 300_000_000,
+            ..p
+        };
+        assert_eq!(corridor_runway_elev_at(&cfg, &ix, &far, 0.0), None);
+    }
 }

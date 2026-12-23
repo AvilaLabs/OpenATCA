@@ -634,6 +634,113 @@ mod checkpoint_tests {
         assert!(big.cands.capacity() > 1 << 22);
     }
 
+    // Derivation: each limit is refused one past its edge with the name of the value, and a box is
+    // refused when it is empty or reversed in either axis, and when any one of its four edges is past
+    // the globe (latitude 90 degrees = 900,000,000, longitude 180 degrees = 1,800,000,000 in 1e-7
+    // degree units); a polygon needs 3 to 32 vertices.
+    // REQ: OA-CA-013
+    #[test]
+    fn a_configuration_past_each_limit_is_refused_with_the_name_of_the_value() {
+        let refused = |change: &dyn Fn(&mut CaConfig)| {
+            let mut c = config();
+            change(&mut c);
+            super::ca_check(&c)
+        };
+        assert_eq!(super::ca_check(&config()), Ok(()));
+        assert_eq!(
+            refused(&|c| c.max_tracks = super::MAX_TRACKS_LIMIT + 1),
+            Err("max_tracks")
+        );
+        assert_eq!(
+            refused(&|c| c.max_open = super::MAX_OPEN_LIMIT + 1),
+            Err("max_open")
+        );
+        assert_eq!(
+            refused(&|c| c.max_speed_mps = super::MAX_SPEED_LIMIT_MPS + 1.0),
+            Err("max_speed_mps")
+        );
+        assert_eq!(refused(&|c| c.grid_band_m = f64::NAN), Err("grid_band_m"));
+        assert_eq!(refused(&|c| c.grid_band_m = 999.0), Err("grid_band_m"));
+        let boxed = |lat_min_e7, lat_max_e7, lon_min_e7, lon_max_e7| Area::Box {
+            lat_min_e7,
+            lat_max_e7,
+            lon_min_e7,
+            lon_max_e7,
+        };
+        let area = |a: Area| super::check_area(&a);
+        assert_eq!(area(boxed(-1, 1, -1, 1)), Ok(()));
+        assert_eq!(
+            area(boxed(1, 1, -1, 1)),
+            Err("volume box empty or reversed")
+        );
+        assert_eq!(
+            area(boxed(-1, 1, 1, -1)),
+            Err("volume box empty or reversed")
+        );
+        assert_eq!(
+            area(boxed(
+                -900_000_000,
+                900_000_000,
+                -1_800_000_000,
+                1_800_000_000
+            )),
+            Ok(())
+        );
+        for off in [
+            boxed(-900_000_001, 1, -1, 1),
+            boxed(-1, 900_000_001, -1, 1),
+            boxed(-1, 1, -1_800_000_001, 1),
+            boxed(-1, 1, -1, 1_800_000_001),
+        ] {
+            assert_eq!(area(off), Err("volume box off the globe"));
+        }
+        let polygon = |n: u8| {
+            let mut p = oa_safety::geom::POLYGON_EMPTY;
+            p.n = n;
+            Area::Polygon(p)
+        };
+        assert_eq!(area(polygon(2)), Err("volume polygon vertex count"));
+        assert_eq!(area(polygon(3)), Ok(()));
+        assert_eq!(area(polygon(32)), Ok(()));
+        assert_eq!(area(polygon(33)), Err("volume polygon vertex count"));
+    }
+
+    // Derivation: lost rows are added to the count the next cycle reports; a sum past `u64::MAX`
+    // holds the count at `u64::MAX` and sets the flag that says the count is a floor.
+    // REQ: OA-CA-011
+    #[test]
+    fn lost_rows_past_the_count_range_saturate_and_set_the_overflow_flag() {
+        let mut st = super::ca_new(&config()).expect("fixture configuration is valid");
+        super::ca_note_lost_input(&mut st, 5);
+        super::ca_note_lost_input(&mut st, 2);
+        assert_eq!((st.lost_input, st.lost_input_overflow), (7, false));
+        super::ca_note_lost_input(&mut st, u64::MAX);
+        assert_eq!((st.lost_input, st.lost_input_overflow), (u64::MAX, true));
+    }
+
+    // Derivation: the read-only view of the buffers lends each table of the state itself, not a copy.
+    // REQ: OA-CA-013
+    #[test]
+    fn the_buffer_view_lends_the_tables_of_the_state() {
+        let st = super::ca_new(&config()).expect("fixture configuration is valid");
+        let view = super::ca_buffers(&st);
+        assert!(core::ptr::eq(view.lon_cells, &st.lon_cells));
+        assert!(core::ptr::eq(view.first_cell, &st.first_cell));
+        assert!(core::ptr::eq(view.cos_edge, &st.cos_edge));
+        assert!(core::ptr::eq(view.scratch, &st.scratch));
+        assert!(core::ptr::eq(view.obs, &st.obs));
+        assert!(core::ptr::eq(view.cos_lat, &st.cos_lat));
+        assert!(core::ptr::eq(view.tan_lat, &st.tan_lat));
+        assert!(core::ptr::eq(view.unit, &st.unit));
+        assert!(core::ptr::eq(view.speed, &st.speed));
+        assert!(core::ptr::eq(view.frames, &st.frames));
+        assert!(core::ptr::eq(view.keys, &st.keys));
+        assert!(core::ptr::eq(view.cands, &st.cands));
+        assert!(core::ptr::eq(view.open, &st.open));
+        assert!(core::ptr::eq(view.alt_prev, &st.alt_prev));
+        assert!(core::ptr::eq(view.alt_next, &st.alt_next));
+    }
+
     // Mutation: replacing the capacity `>` check with `==`, `<`, or `>=`.
     #[test]
     fn checkpoint_vec_copies_exact_and_spare_capacity_and_refuses_short_capacity() {
@@ -694,5 +801,19 @@ mod tables_tests {
             }
         }
         assert_eq!(fields, 15);
+    }
+
+    /// A capacity the allocator cannot give comes back as the named error, not an abort.
+    // REQ: OA-CA-013
+    #[test]
+    fn a_table_the_allocator_cannot_give_is_refused_with_its_text() {
+        let refused = super::table::<u8>(usize::MAX);
+        assert_eq!(
+            refused.err(),
+            Some("a table's capacity cannot be allocated")
+        );
+        let given = super::table::<u64>(3).expect("three words");
+        assert!(given.is_empty());
+        assert!(given.capacity() >= 3);
     }
 }

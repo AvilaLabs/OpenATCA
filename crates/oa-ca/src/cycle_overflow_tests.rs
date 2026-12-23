@@ -265,3 +265,44 @@ fn a_track_in_a_stack_stops_at_its_limit_and_is_counted() {
     assert!(reached[0][stack as usize..].iter().all(|r| *r));
     assert!(reached[0][..stack as usize].iter().all(|r| !*r));
 }
+
+// A track's work is one unit for each band its window reaches, one for each piece of a band it
+// searches and one for each track it meets there. A stack of one size over the last that fits meets
+// all its tracks and then reaches its limit at the start of a later band's piece: every track of the
+// stack is counted unscanned, as when it is cut among the tracks, and at the size that fits none is.
+// REQ: OA-CA-073
+#[test]
+fn a_track_that_reaches_its_limit_between_two_bands_is_counted_and_one_unit_less_is_not() {
+    let alone = 100u32;
+    let (run, _) = run_with(&stack_and_spread(alone, 0), u64::MAX / 2, 1);
+    let steps = crate::ca_last_max_track_work(&run.st) - u64::from(alone);
+    let fits = (TRACK_WORK_CAP - steps) as u32;
+    let (run, _) = run_with(&stack_and_spread(fits, 0), u64::MAX / 2, 1);
+    assert_eq!(crate::ca_last_max_track_work(&run.st), TRACK_WORK_CAP);
+    assert_eq!(run.st.totals.tracks_unscanned, 0);
+    let (run, reached) = run_with(&stack_and_spread(fits + 1, 0), u64::MAX / 2, 1);
+    assert_eq!(crate::ca_last_max_track_work(&run.st), TRACK_WORK_CAP);
+    assert_eq!(run.st.totals.tracks_unscanned, u64::from(fits) + 1);
+    assert!(reached[0].iter().all(|r| !*r));
+}
+
+// The totals of a state renamed after 2^64 - 1 closed and dropped alerts stay at their largest and
+// say they overflowed. (The count is set here; no session reaches it.)
+// REQ: OA-CA-076
+#[test]
+fn a_rename_that_passes_the_largest_total_holds_it_and_says_so() {
+    let mut run = Run::new(64);
+    let mut apart = still(3, 1, false);
+    apart.addr = 3;
+    run.cycle(&[still(1, 0, false), apart]);
+    assert_eq!(run.st.open.len(), 1);
+    run.st.totals.closed = u64::MAX;
+    run.st.totals.alerts_dropped = u64::MAX;
+    assert!(!run.st.totals.count_overflow);
+    let mut none = alert_log_new(0).unwrap();
+    let renamed = crate::ca_rename_key(&mut run.st, &mut none, 1, 3);
+    assert_eq!(renamed.self_pairs, 1);
+    assert_eq!(run.st.totals.closed, u64::MAX);
+    assert_eq!(run.st.totals.alerts_dropped, u64::MAX);
+    assert!(run.st.totals.count_overflow);
+}

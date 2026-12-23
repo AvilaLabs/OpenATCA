@@ -13939,6 +13939,970 @@ mod tests {
         assert_eq!(f.codes.len(), 1);
         assert_eq!(fusion_stats(&f).code_conflict_table_full, 0);
     }
+
+    // Derivation: each error says what it is, in the words of the value it carries.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_fusion_error_says_which_value_or_radar_it_refuses() {
+        assert_eq!(
+            FusionError::BadConfig("assoc").to_string(),
+            "bad fusion configuration: assoc"
+        );
+        assert_eq!(
+            FusionError::BadSite(2, RadarError::NoHeight).to_string(),
+            "radar 2: plot has no altitude and none was supplied"
+        );
+        let refused = tracker_new(&TrackerConfig {
+            max_tracks: 0,
+            ..DEFAULT_CONFIG
+        })
+        .err()
+        .unwrap();
+        assert_eq!(
+            FusionError::Tracker(refused).to_string(),
+            refused.to_string()
+        );
+    }
+
+    // Derivation: each refusal of the polar conversion adds one to its own counter and to no other.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_conversion_refusal_is_counted_under_its_own_name() {
+        let errors = [
+            RadarError::BadSite("s"),
+            RadarError::BadPlot("p"),
+            RadarError::NoHeight,
+            RadarError::NoConvergence,
+            RadarError::Unreachable,
+        ];
+        for (i, error) in errors.into_iter().enumerate() {
+            let mut counts = RadarConversionRefusals::default();
+            count_conversion_refusal(&mut counts, error);
+            count_conversion_refusal(&mut counts, error);
+            let got = [
+                counts.bad_site,
+                counts.bad_plot,
+                counts.no_height,
+                counts.no_convergence,
+                counts.unreachable,
+            ];
+            let mut want = [0u64; 5];
+            want[i] = 2;
+            assert_eq!(got, want, "{error:?}");
+        }
+        let mut counts = RadarConversionRefusals {
+            no_height: u64::MAX,
+            ..RadarConversionRefusals::default()
+        };
+        count_conversion_refusal(&mut counts, RadarError::NoHeight);
+        assert_eq!(counts.no_height, u64::MAX);
+    }
+
+    // Derivation: two radars with one sensor id, a reference table outside its limits, and an
+    // association method that does not exist are each refused at the start, by name.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_configuration_with_a_repeated_sensor_a_bad_reference_table_or_a_bad_method_is_refused() {
+        let twin = RadarSite {
+            period_ns: 4_800_000_001,
+            ..SITE
+        };
+        let sites = [SITE, twin];
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &sites);
+        assert!(matches!(
+            fusion_new(&fusion_config(tc), &sites),
+            Err(FusionError::BadConfig("radar sensor ids must be unique"))
+        ));
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &[SITE]);
+        for slots in [REG_MIN_REFS - 1, REG_REF_SLOTS_MAX + 1] {
+            let cfg = FusionConfig {
+                reg_ref_slots: slots,
+                ..fusion_config(tc)
+            };
+            assert!(matches!(
+                fusion_new(&cfg, &[SITE]),
+                Err(FusionError::BadConfig("reg_ref_slots"))
+            ));
+        }
+        let cfg = FusionConfig {
+            assoc: ASSOC_NEAREST + 1,
+            ..fusion_config(tc)
+        };
+        assert!(matches!(
+            fusion_new(&cfg, &[SITE]),
+            Err(FusionError::BadConfig("assoc"))
+        ));
+        let at_min = FusionConfig {
+            reg_ref_slots: REG_MIN_REFS,
+            ..fusion_config(tc)
+        };
+        assert!(fusion_new(&at_min, &[SITE]).is_ok());
+    }
+
+    // Derivation: with the forensics switched on the layer allocates the forensic log to its
+    // full row count and the solver's own forensic scratch; off, both are empty.
+    // REQ: OA-TRK-300
+    #[test]
+    fn the_forensic_log_is_allocated_only_when_association_forensics_is_on() {
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &[SITE]);
+        let off = fusion_new(&fusion_config(tc), &[SITE]).unwrap();
+        assert_eq!(off.forensics.max_rows, 0);
+        let on = fusion_new(
+            &FusionConfig {
+                association_forensics: true,
+                ..fusion_config(tc)
+            },
+            &[SITE],
+        )
+        .unwrap();
+        assert_eq!(on.forensics.max_rows, ASSOC_FORENSICS_MAX);
+        assert_eq!(on.forensics.t_ns.capacity(), ASSOC_FORENSICS_MAX);
+        assert!(on.forensics.t_ns.is_empty());
+    }
+
+    // Derivation: a bucket length of zero, negative or over ten seconds, an initiation of zero hits or of
+    // fewer scans than hits or of more than four scans, is refused by name; the limits themselves pass.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_bucket_length_or_an_initiation_rule_out_of_range_is_refused_by_name() {
+        let tc = fusion_tracker_config(&DEFAULT_CONFIG, &[SITE]);
+        let with = |edit: &dyn Fn(&mut FusionConfig)| {
+            let mut cfg = fusion_config(tc);
+            edit(&mut cfg);
+            fusion_new(&cfg, &[SITE])
+        };
+        for bucket_ns in [0, -1, 10 * NS_PER_S + 1] {
+            assert!(
+                matches!(
+                    with(&|c| c.bucket_ns = bucket_ns),
+                    Err(FusionError::BadConfig("bucket_ns"))
+                ),
+                "{bucket_ns}"
+            );
+        }
+        assert!(with(&|c| c.bucket_ns = 10 * NS_PER_S).is_ok());
+        for (m, n) in [(0, 3), (3, 2), (2, 5)] {
+            assert!(
+                matches!(
+                    with(&|c| {
+                        c.init_m = m;
+                        c.init_n = n;
+                    }),
+                    Err(FusionError::BadConfig("init_m or init_n"))
+                ),
+                "{m} of {n}"
+            );
+        }
+        assert!(with(&|c| {
+            c.init_m = 4;
+            c.init_n = 4;
+        })
+        .is_ok());
+    }
+
+    // Derivation: a radar number that does not fit 16 bits, or that is not one of the sites, takes no
+    // plot and counts none; the plots of a configured radar are counted.
+    // REQ: OA-TRK-300
+    #[test]
+    fn plots_for_a_radar_that_does_not_exist_are_not_counted() {
+        let mut f = make_fusion(|_| {});
+        let lines = easting(&[Line {
+            x0: 30_000.0,
+            y0: 20_000.0,
+            vx: -150.0,
+            vy: 40.0,
+            alt_ft: 20_000,
+            label: 0xA00001,
+        }]);
+        let plots = plots_of(&lines, 1, 3, true);
+        fusion_plots(&mut f, 70_000, &plots);
+        fusion_plots(&mut f, 1, &plots);
+        assert_eq!(fusion_stats(&f).plots_in, 0);
+        fusion_plots(&mut f, 0, &plots);
+        assert_eq!(fusion_stats(&f).plots_in, plots.len() as u64);
+    }
+
+    // Derivation: a layer that is not a network profile takes no plot by sensor id, and counts each as
+    // refused for its source.
+    // REQ: OA-TRK-300
+    #[test]
+    fn plots_by_sensor_id_to_a_layer_that_is_not_a_network_are_refused_and_counted() {
+        let mut f = make_fusion(|_| {});
+        let lines = easting(&[Line {
+            x0: 30_000.0,
+            y0: 20_000.0,
+            vx: -150.0,
+            vy: 40.0,
+            alt_ft: 20_000,
+            label: 0xA00001,
+        }]);
+        let plots = plots_of(&lines, 2, 3, true);
+        assert!(plots.len() >= 2);
+        assert!(!fusion_plots_for_sensor(&mut f, SITE.sensor, &plots));
+        assert_eq!(fusion_stats(&f).plots_source_refused, plots.len() as u64);
+        assert_eq!(fusion_stats(&f).plots_in, 0);
+    }
+
+    // Derivation: an input from an aircraft with no address is taken, not refused for its address; the
+    // largest address is taken and the next one past it is refused.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_report_with_no_address_is_not_refused_for_its_address() {
+        let mut f = make_fusion(|_| {});
+        fusion_adsb(&mut f, &adsb_fix(NO_ADDR, NS_PER_S));
+        assert_eq!(fusion_stats(&f).adsb_in, 1);
+        assert_eq!(fusion_stats(&f).adsb_address_refused, 0);
+        assert_eq!(f.pend_adsb.len(), 1);
+        fusion_adsb(
+            &mut f,
+            &adsb_fix(crate::types::MAX_AIRCRAFT_ADDRESS, NS_PER_S),
+        );
+        assert_eq!(fusion_stats(&f).adsb_address_refused, 0);
+        fusion_adsb(
+            &mut f,
+            &adsb_fix(crate::types::MAX_AIRCRAFT_ADDRESS + 1, NS_PER_S),
+        );
+        assert_eq!(fusion_stats(&f).adsb_address_refused, 1);
+        assert_eq!(f.pend_adsb.len(), 2);
+        assert_eq!(f.seq_adsb.len(), 2);
+    }
+
+    // Derivation: nothing waits in an empty queue to be shed; the work counter refuses past its own
+    // end and charges nothing; the horizontal distance is infinite where the covariance has no inverse.
+    // REQ: OA-TRK-300
+    #[test]
+    fn the_empty_queue_the_full_counter_and_the_singular_covariance_are_refused() {
+        assert_eq!(shed_victim::<u8>(&[], 0, &|_| false), None);
+        assert_eq!(shed_victim(&[1u8, 2, 3], 1, &|_| false), Some(1));
+        assert_eq!(shed_victim(&[1u8, 2, 3], 4, &|_| false), Some(1));
+        let (mut remaining, mut spent) = (5usize, usize::MAX);
+        assert!(!charge_polar_work(&mut remaining, &mut spent));
+        assert_eq!((remaining, spent), (5, usize::MAX));
+        let (mut remaining, mut spent) = (5usize, 7usize);
+        assert!(charge_polar_work(&mut remaining, &mut spent));
+        assert_eq!((remaining, spent), (4, 8));
+        assert_eq!(
+            d2_horizontal_offset(2.0, 3.0, [4.0, 0.0, 9.0], [0.0; 3]),
+            2.0
+        );
+        for p in [
+            [1.0, 1.0, 1.0],
+            [1.0, 2.0, 1.0],
+            [f64::NAN, 0.0, 1.0],
+            [f64::INFINITY, 0.0, 1.0],
+        ] {
+            assert_eq!(
+                d2_horizontal_offset(1.0, 1.0, p, [0.0; 3]),
+                f64::INFINITY,
+                "{p:?}"
+            );
+        }
+    }
+
+    // Derivation: a track row without an altitude, or a plot without one, adds nothing to the vertical
+    // distance.
+    // REQ: OA-TRK-309
+    #[test]
+    fn a_row_or_a_plot_without_an_altitude_has_no_vertical_distance() {
+        let row = OutRow {
+            t_ns: 0,
+            addr: 1,
+            ident: u16::MAX,
+            ident_ns: i64::MIN,
+            ident_conflict: 0,
+            lat_e7: 0,
+            lon_e7: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 5_000.0,
+            alt_var_ft2: 100.0,
+            vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags: 0,
+        };
+        assert_eq!(d2_vertical_alt(&row, Some(9_000.0), 100, 0, 0.0), 0.0);
+        let with_alt = OutRow {
+            flags: O_HAS_ALT,
+            ..row
+        };
+        assert_eq!(d2_vertical_alt(&with_alt, None, 100, 0, 0.0), 0.0);
+        assert!(d2_vertical_alt(&with_alt, Some(9_000.0), 100, 0, 0.0) > 0.0);
+    }
+
+    // Derivation: a radar that is not one of the sites has no tracks at its scan and the list is empty.
+    // REQ: OA-TRK-300
+    #[test]
+    fn the_tracks_at_a_radar_that_is_not_a_site_are_none() {
+        let f = make_fusion(|_| {});
+        let mut v = vec![TrackAt {
+            key: 1,
+            rho: 0.0,
+            az: 0.0,
+            ground: 0.0,
+            sigma: 0.0,
+        }];
+        assert_eq!(tracks_at_within(&f, 1, 0, 0.0, &mut v), (0, 0));
+        assert!(v.is_empty());
+    }
+
+    // Derivation: a track registers a radar only while its ADS-B is recent (at most 5 s old), it has an
+    // altitude, and its position is known to 15 m; each limit is tested at its edge and just past it.
+    // REQ: OA-TRK-087
+    #[test]
+    fn a_track_registers_a_radar_only_within_the_age_altitude_and_sigma_limits() {
+        let mut f = make_fusion(|_| {});
+        let key = 0xA00001;
+        let fresh = KeyInfo {
+            last_adsb_ns: 100 * NS_PER_S,
+            adsb_n: REG_MIN_ADSB_UPDATES,
+            direct_n: u8::try_from(REG_MIN_ADSB_UPDATES).unwrap(),
+            high_integrity: true,
+            code_mismatch: 0,
+        };
+        assert!(f.keyinfo.insert(key, fresh));
+        let lines = easting(&[Line {
+            x0: 30_000.0,
+            y0: 20_000.0,
+            vx: -150.0,
+            vy: 40.0,
+            alt_ft: 20_000,
+            label: key,
+        }]);
+        let at = |t_ns: i64| RadarPlot {
+            time_ns: t_ns,
+            range_m: REG_MIN_RANGE_M,
+            ..plots_of(&lines, 1, 3, true)[0]
+        };
+        let row = |flags: u16, sigma_m: f32| OutRow {
+            t_ns: 0,
+            addr: key,
+            ident: u16::MAX,
+            ident_ns: i64::MIN,
+            ident_conflict: 0,
+            lat_e7: 0,
+            lon_e7: 0,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            pos_cov_m2: [sigma_m * sigma_m, 0.0, sigma_m * sigma_m],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            turn_rate_rps: 0.0,
+            alt_ft: 5_000.0,
+            alt_var_ft2: 100.0,
+            vrate_fpm: 0.0,
+            vrate_var_fps2: 0.0,
+            mu_h: [1.0, 0.0],
+            mu_v: [1.0, 0.0],
+            flags,
+        };
+        let edge = 100 * NS_PER_S + REG_MAX_ADSB_AGE_NS;
+        assert!(reg_eligible(&f, key, &row(O_HAS_ALT, 15.0), &at(edge)));
+        assert!(!reg_eligible(&f, key, &row(O_HAS_ALT, 15.0), &at(edge + 1)));
+        assert!(!reg_eligible(&f, key, &row(0, 15.0), &at(edge)));
+        assert!(!reg_eligible(&f, key, &row(O_HAS_ALT, 15.5), &at(edge)));
+        let far = RadarPlot {
+            range_m: REG_MIN_RANGE_M - 1.0,
+            ..at(edge)
+        };
+        assert!(!reg_eligible(&f, key, &row(O_HAS_ALT, 15.0), &far));
+        assert!(!reg_eligible(
+            &f,
+            0xA00002,
+            &row(O_HAS_ALT, 15.0),
+            &at(edge)
+        ));
+    }
+
+    // Derivation: with the association forensics on, each hard-address plot of a bucket leaves one row
+    // that says what became of it: the first plot of a track is applied, a second one for the same track
+    // is a mismatch, a plot 5 km from its track is a mismatch with its cost, a plot that cannot be
+    // converted or whose track cannot be forecast is refused; the counters say the same.
+    // REQ: OA-TRK-325
+    #[test]
+    fn a_hard_address_plot_leaves_a_forensic_row_that_says_what_became_of_it() {
+        let mut f = make_fusion(|c| c.tracker.init_m = 1);
+        f.cfg.association_forensics = true;
+        f.forensics = forensic_log_new_with_capacity(16);
+        f.assoc = assoc_scratch_new_forensics(MAX_SOLVE_TRACKS, MAX_BUCKET_PLOTS, MAX_BUCKET_PAIRS);
+        let mut out = output_new(1 << 12);
+        let keys = [0xA00001u32, 0xA00002, 0xA00003, 0xA00004];
+        for key in keys {
+            // The last track moves, so that a forecast far past its last update fails.
+            let mut fix = adsb_fix(key, 0);
+            if key == keys[3] {
+                fix.vel_east_mps = 100.0;
+            }
+            tracker_update(&mut f.tracker, &fix, &mut out);
+            assert!(tracker_is_confirmed(&f.tracker, key));
+        }
+        let at = |addr: u32, dlat: i32| PendPlot {
+            radar: 0,
+            plot: mode_s_plot_at(addr, NS_PER_S, dlat),
+        };
+        let unreadable = PendPlot {
+            radar: 0,
+            plot: RadarPlot {
+                range_m: f64::NAN,
+                ..mode_s_plot_at(keys[2], NS_PER_S, 0)
+            },
+        };
+        let unforecast = PendPlot {
+            radar: 0,
+            plot: mode_s_plot_at(keys[3], i64::MAX, 0),
+        };
+        let plots = [
+            at(keys[0], 0),
+            at(keys[0], 0),
+            at(keys[1], 450_000),
+            unreadable,
+            unforecast,
+        ];
+        process_bucket(&mut f, &[], &plots, &mut out);
+        let st = fusion_stats(&f);
+        assert_eq!(st.hard_extra, 1, "{st:?}");
+        assert_eq!(st.hard_mismatch, 1, "{st:?}");
+        assert_eq!(st.prediction_refused, 1, "{st:?}");
+        assert_eq!(st.hard_conversion_refusals.bad_plot, 1, "{st:?}");
+        let l = fusion_forensics(&f);
+        let row = |ordinal: u32| l.ordinal.iter().position(|o| *o == ordinal).unwrap();
+        assert_eq!(l.ordinal.len(), 5);
+        assert_eq!(l.action[row(0)], FORENSIC_APPLIED);
+        assert_eq!(l.selected_key[row(0)], keys[0]);
+        assert_eq!(l.action[row(1)], FORENSIC_MISMATCH);
+        assert_eq!(l.selected_key[row(1)], FORENSIC_NONE);
+        assert!(l.selected_cost[row(1)] >= 0.0);
+        assert_eq!(l.action[row(2)], FORENSIC_MISMATCH);
+        assert!(l.selected_cost[row(2)] > HARD_GATE_CHI2);
+        assert_eq!(l.action[row(3)], FORENSIC_REFUSED);
+        assert_eq!(l.action[row(4)], FORENSIC_REFUSED);
+        assert_eq!(l.plot_addr[row(4)], keys[3]);
+        assert_eq!(l.radar, [0; 5]);
+    }
+
+    // Derivation: an anonymous plot over a track is given to that track by the nearest-neighbour method
+    // as by the optimal one, and nothing is refused.
+    // REQ: OA-TRK-325
+    #[test]
+    fn the_nearest_neighbour_method_gives_an_anonymous_plot_to_the_track_beneath_it() {
+        for method in [ASSOC_NEAREST, ASSOC_GNN] {
+            let mut f = make_fusion(|c| {
+                c.tracker.init_m = 1;
+                c.assoc = method;
+            });
+            let mut out = output_new(1 << 12);
+            tracker_update(&mut f.tracker, &adsb_fix(0xA00001, 0), &mut out);
+            let plot = PendPlot {
+                radar: 0,
+                plot: mode_s_plot_at(NO_ADDR, NS_PER_S, 0),
+            };
+            process_bucket(&mut f, &[], &[plot], &mut out);
+            let st = fusion_stats(&f);
+            assert_eq!(st.applied_assoc, 1, "{method} {st:?}");
+            assert_eq!(st.assoc_refused, 0, "{method} {st:?}");
+            assert_eq!(fusion_assign_log(&f).key, [0xA00001], "{method}");
+        }
+    }
+
+    // Derivation: a buffer with no room for the live tracks takes none, and each is counted as refused.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_full_track_buffer_refuses_and_counts_the_tracks_past_it() {
+        let mut f = make_fusion(|c| c.tracker.init_m = 1);
+        let mut out = output_new(1 << 12);
+        for key in [0xA00001u32, 0xA00002, 0xA00003] {
+            tracker_update(&mut f.tracker, &adsb_fix(key, 0), &mut out);
+        }
+        let mut v = Vec::with_capacity(2);
+        assert_eq!(
+            tracks_at_within(&f, 0, NS_PER_S, f64::INFINITY, &mut v),
+            (1, 0)
+        );
+        assert_eq!(v.len(), 2);
+        let mut none = Vec::new();
+        assert_eq!(
+            tracks_at_within(&f, 0, NS_PER_S, f64::INFINITY, &mut none),
+            (3, 0)
+        );
+        assert!(none.is_empty());
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn the_candidate_merge_keeps_order_and_refuses_what_would_allocate_or_exceed_its_work_bound() {
+        let mut c = Vec::with_capacity(8);
+        c.extend([1u32, 4, 9]);
+        assert!(merge_assoc_candidates(&mut c, &[]).is_some());
+        assert_eq!(c, [1, 4, 9]);
+        assert!(merge_assoc_candidates(&mut c, &[2, 5, 10]).is_some());
+        assert_eq!(c, [1, 2, 4, 5, 9, 10]);
+        // No room for the wide list: nothing is allocated, nothing changes.
+        let mut c = Vec::with_capacity(4);
+        c.extend([1u32, 4, 9]);
+        assert!(merge_assoc_candidates(&mut c, &[2, 5]).is_none());
+        assert_eq!(c, [1, 4, 9]);
+        // Room, but more than the bound on added slots plus merge steps.
+        let n = MAX_ASSOC_TRACKS;
+        let w = WIDE_TRACKS_MAX - 1;
+        let mut c: Vec<u32> = Vec::with_capacity(n + w);
+        c.extend((0..n as u32).map(|i| 2 * i));
+        let wide: Vec<u32> = (0..w as u32).map(|i| 2 * i + 1).collect();
+        assert!(n + 2 * w > MAX_ASSOC_TRACKS + WIDE_TRACKS_MAX);
+        assert!(merge_assoc_candidates(&mut c, &wide).is_none());
+        assert_eq!(c.len(), n);
+        // Exactly at the bound is allowed.
+        let w = WIDE_TRACKS_MAX / 2;
+        let mut c: Vec<u32> = Vec::with_capacity(n + w);
+        c.extend((0..n as u32).map(|i| 2 * i));
+        let wide: Vec<u32> = (0..w as u32).map(|i| 2 * i + 1).collect();
+        assert!(merge_assoc_candidates(&mut c, &wide).is_some());
+        assert_eq!(c.len(), n + w);
+        assert!(c.windows(2).all(|p| p[0] < p[1]));
+    }
+
+    fn forensic_row() -> ForensicRow {
+        ForensicRow {
+            t_ns: 7,
+            ordinal: 1,
+            range_m: 2.0,
+            az_deg: 3.0,
+            alt_ft: 4,
+            plot_addr: 5,
+            label: 6,
+            mode_a: 7,
+            radar: 0,
+            action: FORENSIC_APPLIED,
+            selected_key: 8,
+            selected_cost: 1.0,
+            alternate_key: FORENSIC_NONE,
+            alternate_cost: FORENSIC_NO_COST,
+            ambiguous: false,
+            hold_run: 0,
+            held: false,
+            forced: false,
+            component_size: 1,
+            solver_path: PATH_NONE,
+            exclusion_regret: 0.0,
+            regret_status: REGRET_NONE,
+            incomplete: false,
+            capped: false,
+        }
+    }
+
+    // Derivation: a row is appended only to a log whose every column has the row count and room
+    // for the cap (forensic_log_new_with_capacity makes them so); a log that has lost either
+    // takes nothing, and the push says so.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_forensic_row_is_refused_by_a_log_whose_columns_do_not_agree_or_have_no_room() {
+        let mut l = forensic_log_new_with_capacity(4);
+        assert!(forensic_log_push(&mut l, forensic_row(), 9));
+        assert_eq!(l.t_ns.len(), 1);
+        assert_eq!(l.physical_sensor_id, [9]);
+        // At the cap.
+        let mut l = forensic_log_new_with_capacity(1);
+        assert!(forensic_log_push(&mut l, forensic_row(), 9));
+        assert!(!forensic_log_push(&mut l, forensic_row(), 9));
+        assert_eq!(l.t_ns.len(), 1);
+        // Each column in turn one row long, and each in turn without room.
+        macro_rules! refused {
+            ($($c:ident),*) => {$(
+                let mut l = forensic_log_new_with_capacity(4);
+                l.$c.push(Default::default());
+                assert!(!forensic_log_push(&mut l, forensic_row(), 9), "{} length", stringify!($c));
+                assert_eq!(l.t_ns.len(), 0);
+                let mut l = forensic_log_new_with_capacity(4);
+                l.$c = Vec::new();
+                assert!(!forensic_log_push(&mut l, forensic_row(), 9), "{} room", stringify!($c));
+                assert_eq!(l.t_ns.len(), 0);
+            )*};
+        }
+        refused!(
+            ordinal,
+            plot_range_m,
+            plot_az_deg,
+            plot_alt_ft,
+            plot_addr,
+            label,
+            plot_mode_a,
+            radar,
+            physical_sensor_id,
+            action,
+            selected_key,
+            selected_cost,
+            alternate_key,
+            alternate_cost,
+            ambiguous,
+            hold_run,
+            held,
+            forced,
+            component_size,
+            solver_path,
+            exclusion_regret,
+            regret_status,
+            incomplete,
+            capped
+        );
+        let mut l = forensic_log_new_with_capacity(4);
+        l.t_ns = Vec::new();
+        assert!(!forensic_log_push(&mut l, forensic_row(), 9));
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_full_hold_table_drops_the_entry_touched_longest_ago_and_the_lowest_key_among_those() {
+        let mut f = make_fusion(|_| {});
+        f.hold_run_max = 3;
+        f.done_bucket = 5;
+        hold_note(&mut f, 9, 0, 1);
+        hold_note(&mut f, 7, 0, 1);
+        f.done_bucket = 6;
+        hold_note(&mut f, 3, 0, 1);
+        // Room is made by dropping key 7: bucket 5 is older than 6, and 7 is below 9.
+        f.done_bucket = 7;
+        hold_note(&mut f, 4, 0, 2);
+        assert_eq!(f.stats.hold_evicted, 1);
+        let mut keys: Vec<u32> = f.hold_run.iter().map(|(k, _)| k.0).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [3, 4, 9]);
+        // Touching an entry already there needs no room.
+        hold_note(&mut f, 9, 0, 2);
+        assert_eq!(f.stats.hold_evicted, 1);
+        assert_eq!(f.hold_run.len(), 3);
+        assert_eq!(f.hold_run.get(&(9, 0)).unwrap().run, 2);
+        assert_eq!(f.hold_run.get(&(9, 0)).unwrap().bucket, 7);
+    }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn the_assignment_log_stops_at_its_cap_and_counts_what_it_refused() {
+        let mut f = make_fusion(|c| c.log_assign = true);
+        f.log.t_ns = vec![0; ASSIGN_LOG_MAX];
+        log_assign(&mut f, 1, 2, 3, 0, HOW_ASSOC);
+        log_assign(&mut f, 1, 2, 3, 0, HOW_ASSOC);
+        assert_eq!(f.stats.assign_log_overflow, 2);
+        assert_eq!(f.log.t_ns.len(), ASSIGN_LOG_MAX);
+        assert!(f.log.key.is_empty());
+        // Below the cap a row is kept, with the physical sensor of its radar.
+        let mut f = make_fusion(|c| c.log_assign = true);
+        log_assign(&mut f, 1, 2, 3, 0, HOW_ASSOC);
+        log_assign(&mut f, 4, 5, 6, 77, HOW_HARD);
+        assert_eq!(f.stats.assign_log_overflow, 0);
+        assert_eq!(f.log.key, [2, 5]);
+        assert_eq!(f.log.physical_sensor_id, [SITE.sensor, u16::MAX]);
+    }
+
+    /// A candidate made of the hits `ms`, the last scan 0 and the labels 0.
+    fn cand_of(ms: &[Measurement]) -> Cand {
+        let mut c = Cand {
+            radar: 0,
+            addr: NO_ADDR,
+            n: 0,
+            first_scan: 0,
+            last_scan: i64::MIN,
+            meas: [ms[0]; 4],
+            label: [0; 4],
+        };
+        for (i, m) in ms.iter().enumerate() {
+            add_hit(&mut c, *m, 0, i as i64);
+        }
+        c
+    }
+
+    // Derivation: a candidate holds `RADAR_INIT_N` hits (fusion_params.rs:71) and takes no more; a
+    // plot with no interval since the last hit (or a candidate with two hits at one time, whose
+    // velocity is undefined) is outside the gate and reaches nowhere.
+    // REQ: OA-TRK-301
+    #[test]
+    fn a_candidate_takes_no_hit_past_its_size_and_gates_no_plot_without_a_time_interval() {
+        let hit = |t: i64| adsb_fix(0xA00001, t);
+        let mut c = cand_of(&[hit(0), hit(NS_PER_S), hit(2 * NS_PER_S), hit(3 * NS_PER_S)]);
+        assert_eq!((c.n, c.last_scan), (4, 3));
+        add_hit(&mut c, hit(4 * NS_PER_S), 9, 4);
+        assert_eq!((c.n, c.last_scan), (4, 3));
+        assert_eq!(c.label, [0; 4]);
+        // No hit, and no time since the last one.
+        let mut empty = cand_of(&[hit(0)]);
+        empty.n = 0;
+        assert_eq!(cand_cost(&empty, &hit(NS_PER_S), 1), None);
+        let one = cand_of(&[hit(NS_PER_S)]);
+        assert_eq!(cand_cost(&one, &hit(NS_PER_S), 1), None);
+        assert!(cand_cost(&one, &hit(2 * NS_PER_S), 1).is_some());
+        // Two hits at one time have no velocity.
+        let twice = cand_of(&[hit(NS_PER_S), hit(NS_PER_S)]);
+        assert_eq!(cand_cost(&twice, &hit(2 * NS_PER_S), 2), None);
+        let frame = frame_new(SITE.lat_deg, SITE.lon_deg);
+        assert_eq!(
+            cand_reach(&empty, &frame, 0, 10 * NS_PER_S),
+            CandReach::Never
+        );
+        assert_eq!(
+            cand_reach(&one, &frame, NS_PER_S, NS_PER_S),
+            CandReach::Never
+        );
+        assert_eq!(
+            cand_reach(&one, &frame, 2 * NS_PER_S, NS_PER_S),
+            CandReach::Never
+        );
+        assert_eq!(
+            cand_reach(&twice, &frame, 2 * NS_PER_S, 3 * NS_PER_S),
+            CandReach::Never
+        );
+        assert!(matches!(
+            cand_reach(&one, &frame, 2 * NS_PER_S, 3 * NS_PER_S),
+            CandReach::At(..)
+        ));
+        // A velocity from two hits a nanosecond apart carries the reach off the globe.
+        let mut far = hit(NS_PER_S + 1);
+        far.lat_e7 += 10_000;
+        let fast = cand_of(&[hit(NS_PER_S), far]);
+        assert_eq!(
+            cand_reach(&fast, &frame, 100 * NS_PER_S, 101 * NS_PER_S),
+            CandReach::Anywhere
+        );
+        // A noise that is not a number reaches everywhere.
+        let mut wild = hit(NS_PER_S);
+        wild.pos_cov_m2 = [f32::INFINITY, 0.0, f32::INFINITY];
+        let wild = cand_of(&[wild]);
+        assert_eq!(
+            cand_reach(&wild, &frame, 2 * NS_PER_S, 3 * NS_PER_S),
+            CandReach::Anywhere
+        );
+    }
+
+    // Derivation: the code table holds `codes_max` tracks (fusion.rs:1243 sets it); past it the
+    // records of tracks the tracker has lost go, and a record for a track it still has is
+    // refused and counted.
+    // REQ: OA-TRK-431
+    #[test]
+    fn a_full_code_table_refuses_a_new_track_and_keeps_the_ones_it_has() {
+        let mut f = make_fusion(|c| c.tracker.init_m = 1);
+        f.codes_max = 1;
+        let mut out = output_new(16);
+        let keys = [KEY_RADAR_BASE + 1, KEY_RADAR_BASE + 2];
+        for key in keys {
+            tracker_update(&mut f.tracker, &adsb_fix(key, 0), &mut out);
+        }
+        let plot = RadarPlot {
+            mode_a: 0o1234,
+            ..mode_s_plot_at(NO_ADDR, NS_PER_S, 0)
+        };
+        note_plot_code(&mut f, keys[0], 0, &plot);
+        assert_eq!(f.codes.len(), 1);
+        note_plot_code(&mut f, keys[1], 0, &plot);
+        assert_eq!(f.stats.code_conflict_table_full, 1);
+        assert!(f.codes.contains_key(&keys[0]) && !f.codes.contains_key(&keys[1]));
+        // A key the tracker has lost makes room.
+        let lost = KEY_RADAR_BASE + 3;
+        f.codes.remove(&keys[0]);
+        f.codes.insert(lost, TrackCodes::new());
+        note_plot_code(&mut f, keys[1], 0, &plot);
+        assert_eq!(f.stats.code_conflict_table_full, 1);
+        assert!(f.codes.contains_key(&keys[1]) && !f.codes.contains_key(&lost));
+        // A radar that is not a site, a key that is not a radar track, and a code that cannot count
+        // leave no record.
+        let mut g = make_fusion(|_| {});
+        note_plot_code(&mut g, keys[0], 9, &plot);
+        note_plot_code(&mut g, 0xA00001, 0, &plot);
+        let spare = RadarPlot { mode_a: 0, ..plot };
+        note_plot_code(&mut g, keys[0], 0, &spare);
+        assert!(g.codes.is_empty());
+    }
+
+    // REQ: OA-TRK-301
+    #[test]
+    fn a_plot_scan_is_noted_once_per_track_and_radar_and_refused_when_the_map_is_full() {
+        let mut f = make_fusion(|_| {});
+        // Before the epoch of the radar's scans there is no scan to note.
+        note_plot_scan(&mut f, 5, 0, -1);
+        assert!(f.plot_scan[0].is_empty());
+        note_plot_scan(&mut f, 5, 0, 7);
+        note_plot_scan(&mut f, 5, 0, 3);
+        assert_eq!(f.plot_scan[0].get(&(5, 0)), Some(&7));
+        note_plot_scan(&mut f, 5, 0, 9);
+        assert_eq!(f.plot_scan[0].get(&(5, 0)), Some(&9));
+        // A full map refuses a new pair, counts it, and still updates the ones it has.
+        f.plot_scan[0] = FixedMap::new(1);
+        let room = f.plot_scan[0].slot_count() as u32;
+        for key in 0..room {
+            note_plot_scan(&mut f, key, 0, 7);
+        }
+        assert_eq!(f.stats.plot_scan_full, 0);
+        note_plot_scan(&mut f, room, 0, 7);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        note_plot_scan(&mut f, 0, 0, 8);
+        assert_eq!(f.stats.plot_scan_full, 1);
+        assert_eq!(f.plot_scan[0].get(&(0, 0)), Some(&8));
+        // No map for the radar.
+        f.plot_scan.clear();
+        note_plot_scan(&mut f, 5, 0, 8);
+        assert_eq!(f.stats.plot_scan_full, 2);
+    }
+
+    // REQ: OA-TRK-301
+    #[test]
+    fn a_registration_is_published_every_ten_seconds_and_a_full_history_counts_what_it_drops() {
+        let mut f = make_fusion(|_| {});
+        f.reg_history_max = 1;
+        // No residual used and not suspect: nothing to publish. A radar that is not a site: nothing.
+        publish_registration(&mut f, 0, 100 * NS_PER_S);
+        publish_registration(&mut f, 9, 100 * NS_PER_S);
+        assert!(f.reg_hist[0].is_empty());
+        f.reg[0].used = 1;
+        publish_registration(&mut f, 0, 100 * NS_PER_S);
+        assert_eq!(f.reg_hist[0].len(), 1);
+        // Inside the interval, nothing; at it, a sample that has no room is counted.
+        publish_registration(&mut f, 0, 100 * NS_PER_S + REG_PUBLISH_NS - 1);
+        assert_eq!(f.stats.reg_history_full, 0);
+        publish_registration(&mut f, 0, 100 * NS_PER_S + REG_PUBLISH_NS);
+        assert_eq!(f.reg_hist[0].len(), 1);
+        assert_eq!(f.stats.reg_history_full, 1);
+        // A suspect radar publishes with nothing used.
+        let mut g = make_fusion(|_| {});
+        g.reg[0].suspect = true;
+        publish_registration(&mut g, 0, 100 * NS_PER_S);
+        assert_eq!(g.reg_hist[0].len(), 1);
+    }
+
+    /// A fusion with four candidates of one hit each (one of them with a covariance wide enough
+    /// to be searched for every plot) and two anonymous plots in the next bucket.
+    fn init_scenario(with_altitude: bool) -> (Fusion, Vec<RadarPlot>) {
+        let mut f = make_fusion(|_| {});
+        for (i, addr) in [0xA00001u32, 0xA00002, 0xA00003, 0xA00004]
+            .into_iter()
+            .enumerate()
+        {
+            let mut hit = adsb_fix(addr, 0);
+            hit.lat_e7 += 2_000 * i as i32;
+            if i == 3 {
+                hit.pos_cov_m2 = [1.0e9, 0.0, 1.0e9];
+            }
+            f.cands.push(Cand {
+                radar: 0,
+                addr: NO_ADDR,
+                n: 1,
+                first_scan: 0,
+                last_scan: 0,
+                meas: [hit; 4],
+                label: [addr; 4],
+            });
+        }
+        let mut plots = vec![
+            mode_s_plot_at(NO_ADDR, NS_PER_S, 0),
+            mode_s_plot_at(NO_ADDR, NS_PER_S + 1, 4_000),
+        ];
+        if !with_altitude {
+            for p in &mut plots {
+                p.alt_ft = NONE_ALT;
+            }
+        }
+        (f, plots)
+    }
+
+    // Derivation: initiation is bounded by `init_work_max` (fusion_params.rs: MAX_INIT_WORK): each
+    // plot, each index query, each sort, each visited candidate and each exact test is charged,
+    // and a plot that cannot be paid for is refused and counted with every plot after it. So the
+    // bucket is refused for every budget below what it needs and not at all from that budget up.
+    // REQ: OA-TRK-325
+    #[test]
+    fn initiation_refuses_the_plots_it_cannot_pay_for_at_every_budget_below_what_it_needs() {
+        for with_altitude in [true, false] {
+            let (mut f, plots) = init_scenario(with_altitude);
+            let _ = run(&mut f, &plots, &[]);
+            let need = fusion_stats(&f).init_work as usize;
+            assert_eq!(fusion_stats(&f).init_plots_refused, 0);
+            assert!(need > 8, "{with_altitude} {need}");
+            let refused_at = |budget: usize| {
+                let (mut f, plots) = init_scenario(with_altitude);
+                f.init_work_max = budget;
+                let _ = run(&mut f, &plots, &[]);
+                fusion_stats(&f).init_plots_refused
+            };
+            let first = (0..=4 * need).find(|&b| refused_at(b) == 0).unwrap();
+            // The work the bucket does, and the room kept to retire the candidates after it.
+            assert!(
+                (need..need + 8).contains(&first),
+                "{with_altitude} {need} {first}"
+            );
+            for budget in 0..first {
+                assert!(
+                    refused_at(budget) > 0,
+                    "{with_altitude} budget {budget} of {first}"
+                );
+            }
+            for budget in [first, first + 1, 4 * need] {
+                assert_eq!(refused_at(budget), 0, "{with_altitude} budget {budget}");
+            }
+        }
+        // No room for a pair, and no room for a wide candidate.
+        let (mut f, plots) = init_scenario(true);
+        f.pairs_max = 0;
+        let _ = run(&mut f, &plots, &[]);
+        assert!(fusion_stats(&f).init_plots_refused > 0);
+        let (mut f, plots) = init_scenario(true);
+        f.init_wide_max = 0;
+        let _ = run(&mut f, &plots, &[]);
+        assert_eq!(fusion_stats(&f).init_wide_full, 1);
+    }
+
+    // REQ: OA-TRK-325
+    #[test]
+    fn initiation_never_tests_a_candidate_whose_last_plot_is_after_the_bucket() {
+        let (mut f, plots) = init_scenario(true);
+        let _ = run(&mut f, &plots, &[]);
+        let reached = fusion_stats(&f).init_work;
+        let (mut f, plots) = init_scenario(true);
+        for c in &mut f.cands {
+            for m in &mut c.meas {
+                m.toa_ns = 1_000 * NS_PER_S;
+            }
+        }
+        let _ = run(&mut f, &plots, &[]);
+        assert!(fusion_stats(&f).init_work < reached);
+    }
+
+    // REQ: OA-TRK-325
+    #[test]
+    fn initiation_counts_a_refused_solve_and_still_starts_the_tracks_of_the_plots() {
+        let (mut f, plots) = init_scenario(true);
+        f.assoc = assoc_scratch_new(MAX_SOLVE_TRACKS, 1, MAX_BUCKET_PAIRS);
+        let _ = run(&mut f, &plots, &[]);
+        assert_eq!(fusion_stats(&f).assoc_refused, 1);
+        let (mut f, plots) = init_scenario(true);
+        let _ = run(&mut f, &plots, &[]);
+        assert_eq!(fusion_stats(&f).assoc_refused, 0);
+    }
+
+    // REQ: OA-TRK-325
+    #[test]
+    fn the_rows_of_a_confirming_replay_are_copied_from_the_decision_on_and_without_the_refused_key()
+    {
+        let mut f = make_fusion(|c| c.tracker.init_m = 1);
+        let mut src = output_new(1 << 12);
+        for key in [0xA00001u32, 0xA00002] {
+            tracker_update(&mut f.tracker, &adsb_fix(key, 5 * NS_PER_S), &mut src);
+        }
+        let all = src.t_ns.len();
+        assert!(all >= 2);
+        let times = src.t_ns.clone();
+        let mut dst = output_new(1 << 12);
+        copy_rows_from(&src, i64::MIN, None, &mut dst);
+        assert_eq!(dst.t_ns, times);
+        let mut dst = output_new(1 << 12);
+        copy_rows_from(&src, i64::MIN, Some(0xA00001), &mut dst);
+        assert!(!dst.t_ns.is_empty() && dst.t_ns.len() < all);
+        assert!(dst.addr.iter().all(|a| *a != 0xA00001));
+        // Nothing before the decision.
+        let mut dst = output_new(1 << 12);
+        copy_rows_from(&src, i64::MAX, None, &mut dst);
+        assert!(dst.t_ns.is_empty());
+        let late = *times.iter().max().unwrap();
+        copy_rows_from(&src, late, None, &mut dst);
+        assert!(dst.t_ns.iter().all(|t| *t >= late) && !dst.t_ns.is_empty());
+    }
 }
 
 mod check_events;
@@ -13971,5 +14935,7 @@ mod prefilter_tests;
 mod primary_only_tests;
 #[cfg(test)]
 mod queue_fair_tests;
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod split_tests;

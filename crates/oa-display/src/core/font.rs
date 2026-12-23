@@ -1000,4 +1000,16 @@ mod tests {
             }
         }
     }
+
+    // Derivation: no characters is no width, one is the glyph's own width, and a count past `i32`
+    // is held at `i32::MAX` and not wrapped.
+    // REQ: OA-DSP-007
+    #[test]
+    fn a_text_longer_than_the_grid_can_count_is_held_at_the_largest_width() {
+        assert_eq!(text_width_units(0), 0);
+        assert_eq!(text_width_units(1), WIDTH);
+        let past = usize::try_from(i32::MAX).unwrap() + 1;
+        assert_eq!(text_width_units(past), i32::MAX);
+        assert_eq!(text_width_units(usize::MAX), i32::MAX);
+    }
 }

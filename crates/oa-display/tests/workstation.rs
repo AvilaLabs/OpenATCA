@@ -12,7 +12,7 @@ use oa_display::interaction::interaction_new;
 use oa_display::list::*;
 use oa_display::palette as pal;
 use oa_display::project::{projection_new, Projection};
-use oa_display::traffic::{targets_new, TargetSet, DEFAULT_STYLE};
+use oa_display::traffic::{targets_new, TargetSet, TrafficStyle, DEFAULT_STYLE};
 use oa_workstation::{
     position_new, EntryFidelity, EntryOutcome, EntryReceipt, EvidenceConfidence, Position, D_SIDE,
     R_SIDE,
@@ -443,4 +443,35 @@ fn the_eram_look_draws_the_prototype_mark_small_at_the_corner_with_no_band() {
     assert_eq!(mark[0].1, (128, 64));
     assert_eq!(mark[0].2, pal::DIM_TEXT);
     assert_eq!(l.texts.size[0], 10);
+}
+
+// Derivation: the traffic is built first, so a style it refuses (a block of no pixels) is refused
+// by `build_r_side` before any banner is added.
+// REQ: OA-DSP-112
+#[test]
+fn a_traffic_style_the_builder_refuses_is_refused_before_the_banner_is_added() {
+    let mut l = list();
+    let set: TargetSet = targets_new(1).unwrap();
+    let interaction = interaction_new();
+    let style = TrafficStyle {
+        block_px: 0,
+        ..DEFAULT_STYLE
+    };
+    let frame = RSideFrame {
+        projection: &projection(600),
+        ellipsoid: &oa_geo::wgs84(),
+        position: &position(R_SIDE),
+        targets: &set,
+        traffic_style: &style,
+        interaction: &interaction,
+        entry_receipt: None,
+        ownership: &[],
+        alerts: &[],
+        look: oa_display::eram::Look::Product,
+        destinations: &[],
+        text_percent: 100,
+        status_percent: 100,
+    };
+    assert!(build_r_side(&mut l, &frame).is_err());
+    assert!(l.rects.x0.is_empty());
 }

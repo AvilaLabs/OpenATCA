@@ -56,3 +56,56 @@ pub(crate) fn tracker_predict_for_association_if_altitude(
     }
     tracker_predict_for_association(tracker, key, at_ns).map(Some)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::types::{output_new, Measurement, DEFAULT_CONFIG, M_HAS_VEL, NONE_I32};
+
+    fn fix(alt_ft: i32) -> Measurement {
+        Measurement {
+            toa_ns: 10_000_000_000,
+            pos_cov_m2: [100.0, 0.0, 100.0],
+            vel_cov_m2s2: [1.0, 0.0, 1.0],
+            vel_east_mps: 100.0,
+            vel_north_mps: 0.0,
+            lat_e7: 400_000_000,
+            lon_e7: -1_000_000_000,
+            alt_ft,
+            vrate_fpm: 0,
+            addr: 0xA0_0001,
+            alt_quant_ft: 25,
+            sensor: 7,
+            ident: crate::types::NO_IDENT,
+            flags: M_HAS_VEL,
+            category: 0,
+            vel_lag_s: 0.0,
+        }
+    }
+
+    // REQ: OA-TRK-035
+    #[test]
+    fn the_altitude_policy_is_asked_only_of_a_track_that_has_a_vertical_forecast() {
+        let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        let mut out = output_new(256);
+        tracker_update(&mut t, &fix(NONE_I32), &mut out);
+        // No altitude to forecast: the policy is not consulted and the row is returned.
+        let got = tracker_predict_for_association_if_altitude(
+            &t,
+            0xA0_0001,
+            11_000_000_000,
+            |_, _, _| panic!("asked of a track with no altitude"),
+        );
+        assert!(got.unwrap().is_some());
+        let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+        tracker_update(&mut t, &fix(20_000), &mut out);
+        let at = 11_000_000_000;
+        let refused =
+            tracker_predict_for_association_if_altitude(&t, 0xA0_0001, at, |_, _, _| false);
+        assert!(refused.unwrap().is_none());
+        let taken =
+            tracker_predict_for_association_if_altitude(&t, 0xA0_0001, at, |a, _, _| a > 19_000.0);
+        assert!(taken.unwrap().is_some());
+    }
+}

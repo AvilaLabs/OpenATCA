@@ -237,3 +237,23 @@ fn the_longest_drawn_row_in_every_state_is_the_row_capacity_and_the_rows_fit_the
     assert_eq!(STATUS_AREA_MAX_CHARS, 36);
     assert_eq!(status_area_caps().text_bytes, STATUS_ROWS * 36);
 }
+
+// Derivation: the six rows are six pushes, so a list with room for five texts is refused by the
+// sixth, and the refusal names the table.
+// REQ: OA-DSP-025
+#[test]
+fn a_list_with_room_for_five_of_the_six_rows_is_refused_by_the_sixth() {
+    let proj = projection_new(419_786_000, -879_048_000, 30.0, 800, 600, 104).unwrap();
+    let caps = ListCaps {
+        texts: STATUS_ROWS - 1,
+        ..status_area_caps()
+    };
+    let mut l = list_new(caps).unwrap();
+    assert!(matches!(
+        build_status_area(&mut l, &proj, &inputs()),
+        Err(DisplayError::Full {
+            table: "texts",
+            capacity: 5
+        })
+    ));
+}

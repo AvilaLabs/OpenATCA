@@ -1123,3 +1123,97 @@ mod tests {
         assert!(!flat_valid(f64::INFINITY, 0.0, 1.0));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod coverage_tests {
+    use super::*;
+    use crate::ca_new;
+    use crate::types::{
+        Area, CaConfig, CaTrack, Volume, AIRBORNE, MAX_VOLUMES, NO_REPORT_RATE, NO_TRACKER_RANGE,
+    };
+
+    fn config(grid_band_m: f64) -> CaConfig {
+        let volume = Volume {
+            area: Area::Box {
+                lat_min_e7: -1,
+                lat_max_e7: 1,
+                lon_min_e7: -1,
+                lon_max_e7: 1,
+            },
+            alt_lo_ft: -100_000,
+            alt_hi_ft: 100_000,
+            h_m: 5_000.0,
+            v_ft: 300.0,
+        };
+        CaConfig {
+            max_tracks: 4,
+            max_open: 3,
+            max_candidates: 5,
+            look_ahead_ns: 120_000_000_000,
+            hysteresis_ns: 5_000_000_000,
+            work_budget: 100_000,
+            eval_budget: 10_000,
+            max_speed_mps: 700.0,
+            r95_cap_m: 20_000.0,
+            grid_band_m,
+            default_volume: volume,
+            volumes: [volume; MAX_VOLUMES],
+            n_volumes: 0,
+            vrate_bound_fpm: 8_000.0,
+            development_settings: false,
+        }
+    }
+
+    // Derivation: a band of 0.001 degree makes 180,000 bands of about 360 / 0.001 cells each at the
+    // equator, about 4e10 cells in all, above the 2^32 - 1 a cell number can hold, so the tables are
+    // refused; a band of 0.01 degree makes about 4e8 cells and is built.
+    // REQ: OA-CA-009
+    #[test]
+    fn a_grid_of_more_cells_than_a_cell_number_holds_is_refused() {
+        assert!(grid_tables(0.001).is_none());
+        let (lon_cells, first_cell, cos_edge) = grid_tables(0.01).unwrap();
+        assert_eq!(lon_cells.len(), 18_000);
+        assert_eq!(first_cell.len(), 18_000);
+        assert_eq!(cos_edge.len(), 18_000);
+    }
+
+    // Derivation: the band that ends at the pole has the edge nearest the pole at 90 degrees, whose
+    // cosine in radians is 6.1e-17, above zero, so the cosine is kept and the band has one cell; the
+    // tangent of 90 degrees is 1.6e16, finite, so the tangent of a track at the pole is kept as it is.
+    // These two values are what make the guards of `grid_tables` and `grid_build` unreachable.
+    // REQ: OA-CA-009
+    #[test]
+    fn the_band_at_the_pole_has_a_positive_cosine_and_a_track_there_a_finite_tangent() {
+        let (lon_cells, _, cos_edge) = grid_tables(1.0).unwrap();
+        assert_eq!(lon_cells.len(), 180);
+        assert_eq!(lon_cells.last().copied(), Some(1));
+        assert!(cos_edge[179] > 0.0 && cos_edge[179] < 1e-15);
+        let mut st = ca_new(&config(110_900.0)).unwrap();
+        assert_eq!(st.band_deg, 1.0);
+        st.obs.push(CaTrack {
+            lat_deg: 90.0,
+            lon_deg: 0.0,
+            addr: 1,
+            vel_east_mps: 0.0,
+            vel_north_mps: 0.0,
+            r95_m: 0.0,
+            alt_ft: 0.0,
+            vrate_fpm: 0.0,
+            flags: 0,
+            ground: AIRBORNE,
+            alt_age_ds: 0,
+            bound_fpm: 0,
+            report_rate_q4: NO_REPORT_RATE,
+            tracker_rate_q4: 0,
+            tracker_half_q4: NO_TRACKER_RANGE,
+        });
+        grid_build(&mut st);
+        assert!(st.tan_lat[0].is_finite() && st.tan_lat[0] > 1e15);
+        // The pole falls on the upper edge of the last band and is held in it.
+        assert_eq!(lat_band(&st, 90.0), 179);
+        assert_eq!(lat_band(&st, -90.0), 0);
+        // Below the pole of the south is held in the first band (no row has such a latitude).
+        assert_eq!(lat_band(&st, -100.0), 0);
+    }
+}

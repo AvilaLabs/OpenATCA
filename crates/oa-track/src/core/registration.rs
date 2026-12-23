@@ -982,6 +982,37 @@ pub fn reg_dissenters(r: &RegState, t_ns: i64) -> impl Iterator<Item = Dissenter
     })
 }
 
+/// Puts a stable reference for `key` in slot `slot` of `r`, with its mean residual `range_m` and
+/// `az_deg` and the variance of one residual, as the residuals of an aircraft would have left it,
+/// for a test of the layer above that cannot reach the private table of references. Returns
+/// whether there is such a slot.
+#[cfg(test)]
+pub(crate) fn reg_set_reference_for_test(
+    r: &mut RegState,
+    slot: usize,
+    key: u32,
+    t_ns: i64,
+    residual: (f64, f64),
+    var: (f64, f64),
+) -> bool {
+    let Some(s) = r.refs.get_mut(slot) else {
+        return false;
+    };
+    *s = RegRef {
+        key,
+        n: REG_REF_MIN_SAMPLES,
+        t_ns,
+        range_m: residual.0,
+        az_deg: residual.1,
+        var_range_m2: var.0,
+        var_az_deg2: var.1,
+        seeded: true,
+        stable: true,
+        ..EMPTY_REF
+    };
+    true
+}
+
 /// Notes that a new radar-only track started at `t_ns` where a dissenting reference's plots fall
 /// (see [`reg_dissenters`]). While suspect it restarts the quiet.
 pub fn reg_note_birth(r: &mut RegState, t_ns: i64) {
@@ -2845,5 +2876,48 @@ mod tests {
         r.range_m = 900.0;
         rate_limit(&mut r, &before, t);
         assert_eq!(r.range_m, 900.0);
+    }
+
+    // REQ: OA-TRK-037
+    #[test]
+    fn a_residual_that_is_not_finite_is_rejected_and_an_azimuth_past_its_limit_is_clamped() {
+        for (range_m, az_deg) in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            let mut r = reg_new();
+            assert!(!reg_update(
+                &mut r,
+                0,
+                &resid_of(range_m, 2_500.0, az_deg, 0.0125)
+            ));
+            assert_eq!((r.used, r.rejected), (0, 1));
+        }
+        let mut r = reg_new();
+        r.az_deg = 1.99;
+        assert!(reg_update(&mut r, 0, &resid_of(0.0, 2_500.0, 2.5, 0.0125)));
+        assert_eq!((r.az_deg, r.clamped), (REG_LIMIT_AZ_DEG, 1));
+    }
+
+    // REQ: OA-TRK-037
+    #[test]
+    fn an_offer_that_is_not_finite_or_has_no_variance_is_gated_without_touching_the_slots() {
+        let mut r = reg_new();
+        for z in [
+            resid_of(f64::NAN, 2_500.0, 0.0, 0.0125),
+            resid_of(0.0, 2_500.0, f64::NAN, 0.0125),
+            resid_of(0.0, 0.0, 0.0, 0.0125),
+            resid_of(0.0, 2_500.0, 0.0, 0.0),
+        ] {
+            assert_eq!(reg_offer(&mut r, 0, 1, &z), RegOutcome::Gated);
+        }
+        assert_eq!((r.rejected, r.ignored, r.building), (4, 0, 0));
+        assert!(r.refs.iter().all(|s| s.n == 0));
+    }
+
+    // REQ: OA-TRK-074
+    #[test]
+    fn tracks_after_a_kept_move_that_are_older_than_the_reference_window_do_not_take_it_back() {
+        let ten = 10 * NS_PER_S;
+        let now = ten + REG_REF_WINDOW_NS + 5 * NS_PER_S;
+        assert!(!taken_back(ten, [ten + 1, ten + 2], now));
+        assert!(taken_back(ten, [now - 2, now - 1], now));
     }
 }

@@ -1537,9 +1537,9 @@ pub fn inhibit_remove(
     let by = text_put::<AUTHOR_BYTES>(by, InhibitError::EmptyAuthor)
         .map_err(|_| RemoveError::BadAuthor)?;
     let Some(at) = inhibits_slice(t).iter().position(|i| i.id == id) else {
-        return track_inhibit_remove(t, id, by, now_ns)
-            .or_else(|e| emergency_ack_remove(t, id, by, now_ns).map_err(|_| e))
-            .or_else(|e| terrain::function_inhibit_remove(t, id, by, now_ns).map_err(|_| e));
+        // A control with no end time, in one of three tables. One that is found there and cannot be
+        // removed says why: only `NotFound` goes on to the next table.
+        return open_ended_remove(t, id, by, now_ns);
     };
     let Some(it) = t.items.get(at).copied() else {
         return Err(RemoveError::NotFound);
@@ -2202,6 +2202,24 @@ pub fn inhibits_refused_full(t: &InhibitTable) -> u32 {
     t.refused_full
 }
 
+/// Removes a track inhibition, an emergency acknowledgment or a whole-function inhibition by its
+/// identifier, which no two controls share.
+fn open_ended_remove(
+    t: &mut InhibitTable,
+    id: u32,
+    by: [u8; AUTHOR_BYTES],
+    now_ns: TimeNs,
+) -> Result<(), RemoveError> {
+    let mut done = track_inhibit_remove(t, id, by, now_ns);
+    if done == Err(RemoveError::NotFound) {
+        done = emergency_ack_remove(t, id, by, now_ns);
+    }
+    if done == Err(RemoveError::NotFound) {
+        done = terrain::function_inhibit_remove(t, id, by, now_ns);
+    }
+    done
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod id_tests {
@@ -2338,6 +2356,45 @@ mod id_tests {
         assert_eq!(group(&mut t, 10 * S), 1);
         t.next_id = u32::MAX;
         assert_eq!(pair(&mut t, 10 * S), 2);
+    }
+
+    // The same for the controls with no end time: an acknowledgment, a whole function and a track.
+    // REQ: OA-SAF-011
+    #[test]
+    fn an_identifier_a_control_with_no_end_time_holds_is_passed_over() {
+        let mut t = inhibits_new();
+        let ack = EmergencyAckRequest {
+            addr: 11,
+            code: 0o7700,
+            start_ns: 5 * S,
+            reason: "SEEN",
+            author: "SUP A",
+        };
+        assert_eq!(emergency_ack_create(&mut t, &ack, 5 * S), Ok(1));
+        t.next_id = u32::MAX;
+        assert_eq!(free_id(&t), Some(2));
+        let mut open = config();
+        open.max_duration_ns = [Some(NO_DURATION_LIMIT); NET_COUNT];
+        let mut t = inhibits_new();
+        let text = ("OUTAGE", "SUP A");
+        assert_eq!(
+            function_inhibit_create(&mut t, &open, NetId::Msaw, text, 5 * S),
+            Ok(1)
+        );
+        t.next_id = u32::MAX;
+        assert_eq!(free_id(&t), Some(2));
+        let mut t = inhibits_new();
+        let track = TrackInhibitRequest {
+            net: NetId::Msaw,
+            addr: 11,
+            case: TrackCase::Vfr,
+            start_ns: 5 * S,
+            reason: "VFR",
+            author: "SUP A",
+        };
+        assert_eq!(track_inhibit_create(&mut t, &open, &track, 5 * S), Ok(1));
+        t.next_id = u32::MAX;
+        assert_eq!(free_id(&t), Some(2));
     }
 
     const TEXT: AlertControlText<'static> = AlertControlText {

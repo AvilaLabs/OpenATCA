@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import coverage_report as c
 
@@ -38,6 +40,80 @@ EXPORT = {
         }
     ]
 }
+
+
+class CfgTestModules(unittest.TestCase):
+    def tree(self, files):
+        root = Path(tempfile.mkdtemp())
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return root
+
+    # REQ: OA-MEAS-003
+    def test_a_file_mounted_by_cfg_test_is_test_code_and_one_mounted_plainly_is_not(self):
+        root = self.tree(
+            {
+                "crates/oa-ca/src/lib.rs": "#[cfg(test)]\nmod cycle_equiv;\n#[cfg(test)]\n#[allow(dead_code)]\npub(crate) mod oracle;\nmod real;\n",
+                "crates/oa-ca/src/cycle_equiv.rs": "",
+                "crates/oa-ca/src/oracle.rs": "",
+                "crates/oa-ca/src/real.rs": "",
+                "crates/oa-ca/src/other.rs": "#[cfg(not(test))]\nmod notest;\n",
+                "crates/oa-ca/src/notest.rs": "",
+            }
+        )
+        self.assertEqual(
+            c.cfg_test_files(root),
+            {"crates/oa-ca/src/cycle_equiv.rs", "crates/oa-ca/src/oracle.rs"},
+        )
+
+    # REQ: OA-MEAS-003
+    def test_a_directory_module_mounted_by_cfg_test_takes_its_children_and_a_sibling_file_declares_beside_its_stem(self):
+        root = self.tree(
+            {
+                "crates/oa-track/src/lib.rs": "#[cfg(test)]\nmod suite;\n",
+                "crates/oa-track/src/suite/mod.rs": "mod inner;\n",
+                "crates/oa-track/src/suite/inner.rs": "",
+                "crates/oa-track/src/fusion.rs": "#[cfg(test)]\nmod checks;\n",
+                "crates/oa-track/src/fusion/checks.rs": "",
+                "crates/oa-track/src/fusion/live.rs": "",
+            }
+        )
+        self.assertEqual(
+            c.cfg_test_files(root),
+            {
+                "crates/oa-track/src/suite/mod.rs",
+                "crates/oa-track/src/suite/inner.rs",
+                "crates/oa-track/src/fusion/checks.rs",
+            },
+        )
+
+    # REQ: OA-MEAS-003
+    def test_the_report_leaves_mounted_test_modules_out_of_every_figure(self):
+        root = self.tree(
+            {
+                "crates/oa-ca/src/lib.rs": "#[cfg(test)]\nmod cycle_equiv;\n",
+                "crates/oa-ca/src/cycle_equiv.rs": "",
+            }
+        )
+        export = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": f"{root}/crates/oa-ca/src/{name}.rs",
+                            "summary": {"lines": {"count": 10, "covered": 5}},
+                        }
+                        for name in ("cycle_equiv", "lib")
+                    ]
+                }
+            ]
+        }
+        self.assertEqual([row[0] for row in c.load(export, str(root))], ["crates/oa-ca/src/lib.rs"])
+        text, crates, _ = c.report(export, str(root), 20)
+        self.assertEqual(crates[0][3], "10")
+        self.assertNotIn("cycle_equiv", text)
 
 
 class CoverageReport(unittest.TestCase):

@@ -480,4 +480,14 @@ mod tests {
             "the unused byte is zero"
         );
     }
+
+    // Derivation: an index past the palette, and the background, which is no data colour, have no
+    // form.
+    // REQ: OA-DSP-016
+    #[test]
+    fn an_index_that_is_not_a_data_colour_has_no_form() {
+        assert_eq!(form_of(255), None);
+        assert_eq!(form_of(PALETTE.len() as u8), None);
+        assert_eq!(form_of(BACKGROUND), None);
+    }
 }

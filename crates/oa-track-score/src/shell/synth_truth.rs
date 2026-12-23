@@ -465,4 +465,68 @@ mod tests {
         let s2 = state_at(&t, 30.0);
         assert!((s2.ae.hypot(s2.an) - 100.0 * 3.0_f64.to_radians()).abs() < 1e-9);
     }
+
+    /// The reason a synthetic truth of `trajs` about the site is refused.
+    fn refused(epoch_ns: i64, trajs: &[Traj]) -> String {
+        build_synthetic_truth(SITE.0, SITE.1, epoch_ns, trajs)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    }
+
+    // REQ: OA-TRK-056
+    #[test]
+    fn each_kind_of_invalid_input_is_refused_with_its_own_reason() {
+        let ok = straight(0.0, 0.0, 100.0, 10_000.0);
+        for (lat, lon) in [(f64::NAN, 0.0), (91.0, 0.0), (0.0, f64::NAN)] {
+            let e = build_synthetic_truth(lat, lon, 0, &ok).err().unwrap();
+            assert_eq!(e.to_string(), "origin");
+        }
+        let many = vec![ok[0].clone(); MAX_TRAJ + 1];
+        assert_eq!(refused(0, &many), "aircraft count");
+        for edit in [
+            |s: &mut Seg| s.dur_s = f64::NAN,
+            |s: &mut Seg| s.turn_dps = f64::NAN,
+            |s: &mut Seg| s.vrate_fpm = f64::NAN,
+        ] {
+            let mut t = ok.clone();
+            edit(&mut t[0].segs[0]);
+            assert_eq!(refused(0, &t), "segment values");
+        }
+        // The path is shorter than a knot, or so long its duration overflows.
+        let mut t = ok.clone();
+        t[0].segs[0].dur_s = 0.5;
+        assert_eq!(refused(0, &t), "path duration");
+        let mut t = ok.clone();
+        t[0].segs = vec![
+            Seg {
+                dur_s: 1.0e308,
+                turn_dps: 0.0,
+                vrate_fpm: 0.0,
+            };
+            2
+        ];
+        assert_eq!(refused(0, &t), "path duration");
+        // The start time does not fit the clock: too far, not a number, or past the epoch's room.
+        let mut t = ok.clone();
+        t[0].t0_s = 1.0e10;
+        assert_eq!(refused(0, &t), "start time");
+        t[0].t0_s = 1.0e300;
+        assert_eq!(refused(0, &t), "start time");
+        t[0].t0_s = 5.0;
+        assert_eq!(refused(i64::MAX, &t), "start time");
+        // A path that climbs past the stored altitude, and one whose acceleration overflows.
+        let mut t = ok.clone();
+        t[0].segs[0].dur_s = 3_600.0;
+        t[0].segs[0].vrate_fpm = MAX_VRATE_FPM;
+        assert_eq!(refused(0, &t), "path leaves the plane domain");
+        let mut t = straight(0.0, 0.0, 1.0e7, 10_000.0);
+        t[0].segs[0].turn_dps = 1.0e305;
+        assert_eq!(refused(0, &t), "path leaves the plane domain");
+        let mut t = straight(0.0, 0.0, 1.0e7, 10_000.0);
+        t[0].heading_deg = 90.0;
+        t[0].segs[0].turn_dps = 1.0e305;
+        assert_eq!(refused(0, &t), "path leaves the plane domain");
+        assert_eq!(SynthError("x".to_string()).to_string(), "x");
+    }
 }

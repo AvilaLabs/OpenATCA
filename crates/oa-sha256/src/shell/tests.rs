@@ -403,6 +403,33 @@ fn length_limit_is_an_error() {
     assert!(matches!(h.update(b"x"), Err(MessageTooLong { .. })));
 }
 
+// Derivation: the default hasher is the new one, so it gives the digest of the empty message.
+// REQ: OA-GEN-003
+#[test]
+fn the_default_hasher_is_the_new_one() {
+    assert_eq!(
+        to_hex(&Sha256::default().finalize()),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(Sha256::default().finalize(), Sha256::new().finalize());
+}
+
+// Derivation: a compressor that declines every run leaves the work to the hasher's own code, so the
+// digest is that of the plain hasher; one that says it took the run is believed, so with one that
+// does nothing the digest is another one.
+// REQ: OA-GEN-003
+#[test]
+fn a_compressor_is_offered_the_whole_blocks_and_one_that_declines_changes_nothing() {
+    let message = [0x61u8; 3 * BLOCK_LEN + 5];
+    let digest = |mut h: Sha256| {
+        h.update(&message).unwrap();
+        h.finalize()
+    };
+    let plain = digest(Sha256::new());
+    assert_eq!(digest(Sha256::with_compressor(|_, _| false)), plain);
+    assert_ne!(digest(Sha256::with_compressor(|_, _| true)), plain);
+}
+
 /// Hands out `script` one entry at a time: bytes to give, or an error to fail with. Past the end
 /// it reports the end of input.
 struct Scripted {

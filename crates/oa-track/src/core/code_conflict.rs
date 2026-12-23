@@ -850,4 +850,16 @@ mod tests {
         assert_eq!(edges.len(), 1);
         assert!(plain.is_active() && all.is_active());
     }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn a_plot_older_than_the_radars_newest_changes_nothing_and_the_default_is_the_empty_record() {
+        let mut c = TrackCodes::new();
+        c.observe(1, Some(A), 10_000 * MS, 12_000 * MS);
+        let before = c;
+        let o = c.observe(1, Some(B), 5_000 * MS, 12_000 * MS);
+        assert_eq!(o.edge, CodeEdge::Same);
+        assert_eq!(c, before);
+        assert_eq!(TrackCodes::default(), TrackCodes::new());
+    }
 }

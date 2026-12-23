@@ -420,3 +420,18 @@ fn a_frame_one_pixel_too_short_for_the_row_is_refused_by_name() {
         ))
     );
 }
+
+// Derivation: an identifier is capital letters and digits, then zeros; a letter after the first
+// zero ends the identifier badly, so it is refused as a lowercase letter is.
+// REQ: OA-DSP-122
+#[test]
+fn an_identifier_with_a_byte_after_its_terminator_is_refused() {
+    let proj = projection(SCREEN.width);
+    let mut list = list_new(ownership_caps()).unwrap();
+    let before = list.clone();
+    let mut gapped = status(OwnershipPhase::Current, "ZAU12");
+    gapped.current_owner = *b"ZA\0U12\0\0";
+    assert!(build_ownership_status(&mut list, &proj, &gapped).is_err());
+    assert!(ownership_status_fits(&proj, &gapped).is_err());
+    assert_eq!(list, before);
+}

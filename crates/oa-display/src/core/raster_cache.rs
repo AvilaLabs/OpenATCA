@@ -1204,4 +1204,119 @@ mod tests {
         assert_eq!(static_cache_stats(&c), StaticCacheStats::default());
         assert!(std::ptr::eq(static_cache_background(&c), &c.bg));
     }
+
+    fn one_of_each() -> DisplayList {
+        let mut l = list_new(caps()).unwrap();
+        push_rect(&mut l, (32, 32), (192, 192), 1, 0).unwrap();
+        push_circle(&mut l, (128, 128), 48, 1, 0).unwrap();
+        begin_polyline_w(&mut l, 1, 0, 2).unwrap();
+        push_vertex(&mut l, 16, 16).unwrap();
+        push_vertex(&mut l, 200, 200).unwrap();
+        push_line_w(&mut l, (16, 200), (200, 16), 1, 0, 1).unwrap();
+        push_text(&mut l, (32, 128), 11, ALIGN_CENTRE, 1, 0, "A").unwrap();
+        l
+    }
+
+    fn draw_all(l: &DisplayList, row: u32) -> Vec<u8> {
+        let mut buf = vec![PAD; 16 * 16 * 4];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_rect_row(&mut c, l, row);
+        draw_circle_row(&mut c, l, row);
+        draw_polyline_row(&mut c, l, row);
+        draw_line_row(&mut c, l, row);
+        draw_text_row(&mut c, l, row);
+        buf
+    }
+
+    // Derivation: a row the table does not hold, a polyline or text whose span lies past its
+    // vertex or byte table, and a colour outside the palette (drawn as zero bytes) draw nothing
+    // wrong and write nothing outside the pixels of the primitive.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_row_a_span_or_a_colour_the_tables_do_not_hold_is_dropped_or_drawn_as_zero_bytes() {
+        let l = one_of_each();
+        assert_ne!(draw_all(&l, 0), vec![PAD; 16 * 16 * 4]);
+        assert_eq!(draw_all(&l, 1), vec![PAD; 16 * 16 * 4]);
+        assert_eq!(draw_all(&l, u32::MAX), vec![PAD; 16 * 16 * 4]);
+        let mut bad_poly = one_of_each();
+        bad_poly.polylines.len[0] = 1000;
+        let mut c_poly = one_of_each();
+        c_poly.rects.colour.clear();
+        c_poly.circles.colour.clear();
+        c_poly.lines.colour.clear();
+        c_poly.texts.colour.clear();
+        let mut buf = vec![PAD; 16 * 16 * 4];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_polyline_row(&mut c, &bad_poly, 0);
+        assert_eq!(buf, vec![PAD; 16 * 16 * 4]);
+        let mut bad_text = one_of_each();
+        bad_text.texts.len[0] = 1000;
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_text_row(&mut c, &bad_text, 0);
+        assert_eq!(buf, vec![PAD; 16 * 16 * 4]);
+        // A text row whose start column is short is dropped.
+        let mut short_start = one_of_each();
+        short_start.texts.start.clear();
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_text_row(&mut c, &short_start, 0);
+        assert_eq!(buf, vec![PAD; 16 * 16 * 4]);
+        // Rows whose colour column is short are dropped.
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_rect_row(&mut c, &c_poly, 0);
+        draw_circle_row(&mut c, &c_poly, 0);
+        draw_line_row(&mut c, &c_poly, 0);
+        draw_text_row(&mut c, &c_poly, 0);
+        assert_eq!(buf, vec![PAD; 16 * 16 * 4]);
+        // A colour past the palette is zero bytes, in the pixels of the rectangle.
+        let mut off = one_of_each();
+        off.rects.colour[0] = 250;
+        let mut buf = vec![PAD; 16 * 16 * 4];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 16,
+            h: 16,
+            stride: 64,
+            lo: 0,
+            hi: 16,
+        };
+        draw_rect_row(&mut c, &off, 0);
+        assert_eq!(&buf[(5 * 16 + 5) * 4..(5 * 16 + 5) * 4 + 4], [0, 0, 0, 0]);
+        assert_eq!(&buf[..4], [PAD; 4]);
+        assert_eq!(colour_bytes(250), [0; 4]);
+    }
 }

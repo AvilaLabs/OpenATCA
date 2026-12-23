@@ -1467,6 +1467,27 @@ fn esassp_a_hole_in_the_truth_ends_a_run_of_covered_times() {
 
 // REQ: OA-TRK-424
 #[test]
+fn esassp_a_stretch_with_no_radar_cover_ends_a_run_of_covered_times() {
+    // Truth and reports 0 to 120 s. A radar of 4.6 s detects it 30 to 60 s and 90 to 120 s, so the
+    // time between is not covered. The portions from the first report inside the cover are
+    // [30, 36) to [54, 60) in the first run (5) and [90, 96) to [114, 120) in the second (5); with
+    // the radar detecting through, the 15 portions [30, 36) to [114, 120), which include the five
+    // from [60, 66) to [84, 90) between the two runs.
+    let p = path(1, 0.0, 0, 120);
+    let mut o = out();
+    follow_with(&mut o, 1, &p, (2, 2, 1), EXACT, true);
+    follow_with(&mut o, 1, &p, (33, 117, 6), EXACT, true);
+    let mut gap = dets_every(1, 30, 60, 6, 4_600_000_000);
+    gap.extend(dets_every(1, 90, 120, 6, 4_600_000_000));
+    let e = cover_card(&[p], &o, &gap);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (10, 10));
+    let through = dets_every(1, 30, 120, 6, 4_600_000_000);
+    let e = cover_card(&[p], &o, &through);
+    assert_eq!((e.pu[0].nt, e.pu[0].nr), (15, 15));
+}
+
+// REQ: OA-TRK-424
+#[test]
 fn esassp_one_portion_is_a_portion() {
     // Truth 0 to 12 s centred on a report at 0 s: exactly [3, 9) fits (and [9, 15) does not).
     let (ps, o) = tracked_with_skips(&[&[]], 12);
@@ -1792,4 +1813,67 @@ fn esassp_probability_of_update_with_a_correct_altitude_or_identity_counts_porti
     assert!(score(&[p], &o)
         .render("none")
         .contains("(R14) at 3 NM: not measured"));
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn a_row_whose_altitude_or_rate_is_not_a_number_is_scored_by_what_it_does_have() {
+    let p = path(1, 0.0, 0, 120);
+    // No finite altitude: the track still claims by position, with no vertical error.
+    let mut o = out();
+    follow(&mut o, 1, &p, 0, 120, EXACT);
+    o.alt_ft.iter_mut().for_each(|a| *a = f32::NAN);
+    let c = score(&[p], &o);
+    assert_eq!((c.tracked, c.false_tracks, c.vertical_ft.n), (1, 0, 0));
+    assert_eq!(c.horizontal_m.n, 21);
+    // No finite rate: the row is carried at its altitude, which for a level flight is exact.
+    let mut o = out();
+    follow_with(&mut o, 1, &p, (0, 120, 4), EXACT, true);
+    o.vrate_fpm.iter_mut().for_each(|v| *v = f32::NAN);
+    let c = score(&[p], &o);
+    assert_eq!((c.tracked, c.vertical_ft.n), (1, 21));
+    assert!(c.vertical_ft.p99 < 0.5, "{c:?}");
+}
+
+// REQ: OA-TRK-422
+#[test]
+fn a_scoring_with_no_truth_scores_nothing() {
+    let mut o = out();
+    follow(&mut o, 1, &path(1, 0.0, 0, 60), 0, 60, EXACT);
+    let c = score_tracks(&[], &o, &DEFAULT_PARAMS);
+    assert_eq!((c.tracked, c.false_tracks, c.horizontal_m.n), (0, 0, 0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_an_address_key_is_not_compared_to_a_truth_that_has_no_address() {
+    let ps = [path(1, 0.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, 7, &ps[0], 0, 60, EXACT);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, NO_ADDR)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (0, 0));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_a_code_change_after_the_track_has_ended_is_never_shown() {
+    // The track ends at 50 s; the truth code changes at 60 s with no track left to show it.
+    let ps = [path(1, 0.0, 0, 120)];
+    let ids = [ident(1, 0, 0o1234, 1), ident(1, 60, 0o4321, 1)];
+    let mut o = out();
+    follow(&mut o, 1, &ps[0], 0, 50, EXACT);
+    set_ident(&mut o, 1, |_| 0o1234);
+    let e = score_id(&ps, &ids, &o).esassp;
+    assert_eq!((e.idchg, e.idchg_unshown), (1, 1));
+}
+
+// REQ: OA-TRK-424
+#[test]
+fn esassp_an_address_key_whose_identity_is_unconfirmed_is_not_compared_by_address() {
+    let ps = [path(1, 0.0, 0, 60)];
+    let mut o = out();
+    follow(&mut o, 7, &ps[0], 0, 60, EXACT);
+    o.flags.iter_mut().for_each(|f| *f |= 16);
+    let c = score_id(&ps, &[ident(1, 0, NO_IDENT, 9)], &o);
+    assert_eq!((c.esassp.id_compared, c.esassp.id_wrong), (0, 0));
 }

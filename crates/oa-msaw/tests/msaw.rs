@@ -3598,6 +3598,8 @@ fn the_prediction_is_the_rate_less_two_standard_deviations_when_the_rate_is_know
     assert_eq!(conservative_vrate_fpm(100.0, 1.0, true, None), -20.0);
     // The margin is not applied to a known rate as the 1,000 fpm floor.
     assert_eq!(conservative_vrate_fpm(-200.0, 0.5, true, None), -260.0);
+    // A rate said to be known that is not a number is not used: the floor of an unknown one.
+    assert_eq!(conservative_vrate_fpm(f64::NAN, 0.5, true, None), -1000.0);
 }
 
 // REQ: OA-MSAW-018
@@ -3960,4 +3962,317 @@ fn a_longitude_difference_is_the_shorter_way_round_and_exactly_half_a_turn_is_as
     assert_eq!(lon_diff_e7(-900_000_000, 900_000_000), -1.8e9);
     assert_eq!(lon_diff_e7(900_000_001, -900_000_000), -1_799_999_999.0);
     assert_eq!(lon_diff_e7(-900_000_001, 900_000_000), 1_799_999_999.0);
+}
+
+type CorridorEdit = fn(&mut Corridor);
+
+fn with_corridor(edit: CorridorEdit) -> MsawConfig {
+    let mut c = corridor_cfg();
+    edit(&mut c.corridors[0]);
+    c
+}
+
+// Derivation: each value is refused on its own at the first edge it can fail, with the name of the
+// value as the whole text: a limit one past its edge, a value that is not a number, or a value on
+// the wrong side of a bound it is tied to (the age of an altitude, the look-ahead).
+// REQ: OA-MSAW-001
+#[test]
+fn each_value_past_its_bound_is_refused_with_its_own_text() {
+    let cases: [(&str, Edit); 29] = [
+        ("max_open", |c| c.max_open = 0),
+        ("max_open", |c| c.max_open = MAX_OPEN_LIMIT + 1),
+        ("warning_s", |c| c.warning_s = f64::NAN),
+        ("max_speed_mps", |c| c.max_speed_mps = f64::NAN),
+        ("max_speed_mps", |c| {
+            c.max_speed_mps = MAX_SPEED_LIMIT_MPS + 1.0
+        }),
+        ("wide_degrade_share", |c| c.wide_degrade_share = f64::NAN),
+        ("wide_degrade_share", |c| c.wide_degrade_share = -0.1),
+        ("wide_degrade_share", |c| c.wide_degrade_share = 1.1),
+        ("max_altitude_age_s", |c| c.max_altitude_age_s = f64::NAN),
+        ("max_altitude_age_s", |c| c.max_altitude_age_s = 0.0),
+        ("stale_hold_s", |c| c.stale_hold_s = f64::NAN),
+        ("stale_hold_s", |c| c.stale_hold_s = 11.0),
+        ("stale_hold_s", |c| c.stale_hold_s = MAX_LOOK_AHEAD_S + 1.0),
+        ("altitude_loss_degrade_share", |c| {
+            c.altitude_loss_degrade_share = f64::NAN
+        }),
+        ("altitude_loss_degrade_share", |c| {
+            c.altitude_loss_degrade_share = -0.1
+        }),
+        ("altitude_loss_degrade_share", |c| {
+            c.altitude_loss_degrade_share = 1.1
+        }),
+        ("terminal_lookahead_s", |c| {
+            c.terminal_lookahead_s = f64::NAN
+        }),
+        ("terminal_lookahead_s", |c| c.terminal_lookahead_s = 0.0),
+        ("terminal_lookahead_s", |c| c.terminal_lookahead_s = 60.5),
+        ("capture_heading_deg", |c| c.capture_heading_deg = f64::NAN),
+        ("capture_heading_deg", |c| c.capture_heading_deg = 0.0),
+        ("capture_heading_deg", |c| c.capture_heading_deg = 90.5),
+        ("velocity_uncertainty_mps", |c| {
+            c.velocity_uncertainty_mps = f64::NAN
+        }),
+        ("velocity_uncertainty_mps", |c| {
+            c.velocity_uncertainty_mps = MAX_SPEED_LIMIT_MPS + 1.0
+        }),
+        ("approach_allowance_ft", |c| {
+            c.approach_allowance_ft = MAX_CLEARANCE_FT + 1
+        }),
+        ("departure_min_clearance_ft", |c| {
+            c.departure_min_clearance_ft = -1
+        }),
+        ("warning_s", |c| c.warning_s = -1.0),
+        ("warning_s", |c| c.warning_s = 60.5),
+        ("max_tracks times samples", |c| {
+            c.max_tracks = MAX_TRACKS_LIMIT;
+            c.samples = MAX_SAMPLES;
+        }),
+    ];
+    for (key, edit) in cases {
+        let mut c = cfg();
+        edit(&mut c);
+        assert_eq!(msaw_check(&c), Err(key), "{key}");
+    }
+    // Edges that are accepted: a share of 0 and of 1, a warning at the look-ahead.
+    let mut c = cfg();
+    (
+        c.wide_degrade_share,
+        c.altitude_loss_degrade_share,
+        c.warning_s,
+    ) = (1.0, 0.0, 60.0);
+    assert_eq!(msaw_check(&c), Ok(()));
+}
+
+// Derivation: a corridor is refused for its kind, its length or widths (not a number or past
+// 100 km), its bearing (not a number, or 360 degrees or more), or its threshold longitude past 180
+// degrees (geometry); for its path angle (not a number, 0 or under, over 10 degrees) or threshold
+// crossing height (geometry of the path); for its pavement half-width or far elevation (runway);
+// and for its threshold elevation (elevation).
+// REQ: OA-MSAW-001
+#[test]
+fn a_corridor_out_of_range_is_refused_under_the_name_of_the_part_that_is() {
+    let cases: [(&str, CorridorEdit); 22] = [
+        ("corridor geometry", |k| k.kind = CK_DEPARTURE + 1),
+        ("corridor geometry", |k| {
+            k.length_m = MAX_CORRIDOR_LENGTH_M + 1.0
+        }),
+        ("corridor geometry", |k| k.near_half_width_m = f64::NAN),
+        ("corridor geometry", |k| k.far_half_width_m = f64::NAN),
+        ("corridor geometry", |k| k.far_half_width_m = 0.0),
+        ("corridor geometry", |k| k.out_bearing_deg = f64::NAN),
+        ("corridor geometry", |k| k.out_bearing_deg = 360.0),
+        ("corridor geometry", |k| k.thr_lon_e7 = 1_800_000_001),
+        ("corridor path", |k| k.path_angle_deg = f64::NAN),
+        ("corridor path", |k| k.path_angle_deg = 0.0),
+        ("corridor path", |k| k.path_angle_deg = 10.5),
+        ("corridor path", |k| k.tch_ft = -1),
+        ("corridor path", |k| k.tch_ft = MAX_CLEARANCE_FT + 1),
+        ("corridor runway", |k| k.pave_half_m = f64::NAN),
+        ("corridor runway", |k| k.pave_half_m = -1.0),
+        ("corridor runway", |k| {
+            k.pave_half_m = MAX_CORRIDOR_LENGTH_M + 1.0
+        }),
+        ("corridor runway", |k| k.far_elev_ft = MAX_CLEARANCE_FT + 1),
+        ("corridor runway", |k| k.far_elev_ft = -MAX_CLEARANCE_FT - 1),
+        ("corridor elevation", |k| {
+            k.thr_elev_ft = MAX_CLEARANCE_FT + 1
+        }),
+        ("corridor elevation", |k| {
+            k.thr_elev_ft = -MAX_CLEARANCE_FT - 1
+        }),
+        ("corridor elevation", |k| {
+            k.faf_alt_ft = -MAX_CLEARANCE_FT - 1
+        }),
+        ("corridor geometry", |k| k.thr_lat_e7 = -850_000_001),
+    ];
+    for (name, edit) in cases {
+        assert_eq!(msaw_check(&with_corridor(edit)), Err(name), "{name}");
+    }
+    // The edges are accepted.
+    let edges: [CorridorEdit; 4] = [
+        |k| k.length_m = MAX_CORRIDOR_LENGTH_M,
+        |k| k.path_angle_deg = 10.0,
+        |k| k.pave_half_m = 0.0,
+        |k| k.thr_elev_ft = -MAX_CLEARANCE_FT,
+    ];
+    for edit in edges {
+        assert_eq!(msaw_check(&with_corridor(edit)), Ok(()));
+    }
+}
+
+// Derivation: a row is bad when any one of its longitude (not a number, or past 180 degrees), its
+// east or north velocity (not a number) or its altitude or rate (infinite, where NaN is "unknown")
+// is unusable; it is counted bad, not planned and no alert is raised on it.
+// REQ: OA-MSAW-002
+#[test]
+fn a_row_with_one_unusable_value_is_counted_bad_and_not_evaluated() {
+    let good = tr(1, 40.0, -88.0, 0.0, 0.0, 9000.0, 0.0);
+    let bad: [MsawTrack; 6] = [
+        MsawTrack {
+            lon_deg: f64::NAN,
+            ..good
+        },
+        MsawTrack {
+            lon_deg: 180.5,
+            ..good
+        },
+        MsawTrack {
+            vel_east_mps: f32::NAN,
+            ..good
+        },
+        MsawTrack {
+            vel_north_mps: f32::NAN,
+            ..good
+        },
+        MsawTrack {
+            alt_ft: f32::INFINITY,
+            ..good
+        },
+        MsawTrack {
+            vrate_fpm: f32::INFINITY,
+            ..good
+        },
+    ];
+    for (n, row) in bad.iter().enumerate() {
+        let mut r = rig(&cfg());
+        let o = cycle(&mut r, S, &[*row], &flat(0, 0));
+        assert_eq!(
+            (o.stats.rows, o.stats.rows_bad, o.stats.evaluated),
+            (1, 1, 0),
+            "{n}"
+        );
+        assert!(msaw_planned(&r.st).is_empty(), "{n}");
+    }
+    let mut r = rig(&cfg());
+    let o = cycle(&mut r, S, &[good], &flat(0, 0));
+    assert_eq!((o.stats.rows_bad, o.stats.evaluated), (0, 1));
+}
+
+// Derivation: the net's report goes to a table that already holds an unavailable report at a later
+// time; the earlier running report cannot replace it, the table refuses it and the cycle counts the
+// refusal once.
+// REQ: OA-MSAW-014
+#[test]
+fn a_report_the_net_table_refuses_is_counted() {
+    let mut r = rig(&cfg());
+    let later = NetReport::Unavailable {
+        reason: Reason::InputMissing,
+    };
+    oa_safety::net::state_report(&mut r.net, NetId::Msaw, later, 100 * S, 100 * S).unwrap();
+    let o = cycle(&mut r, S, &[], &flat(0, 0));
+    assert_eq!(o.stats.net_refused, 1);
+    assert_eq!(msaw_totals(&r.st).net_refused, 1);
+}
+
+// Derivation: an alert that ends in a cycle (clear for more than the 5 s hysteresis) goes to a log
+// that holds none; it is counted closed and dropped in the cycle, and the log's overflow is 1.
+// REQ: OA-MSAW-013
+#[test]
+fn an_alert_that_ends_into_a_full_log_is_counted_dropped_in_its_cycle() {
+    let mut r = rig(&cfg());
+    r.alerts = alert_log_new(0).unwrap();
+    let low = tr(1, 40.0, -88.0, 0.0, 0.0, 1000.0, 0.0);
+    let high = tr(1, 40.0, -88.0, 0.0, 0.0, 9000.0, 0.0);
+    cycle(&mut r, S, &[low], &flat(2000, 100));
+    assert_eq!(msaw_open_len(&r.st), 1);
+    let o = cycle(&mut r, 7 * S, &[high], &flat(2000, 100));
+    assert_eq!((o.stats.closed, o.stats.alerts_dropped), (1, 1));
+    assert_eq!(r.alerts.overflow, 1);
+    assert_eq!(msaw_open_len(&r.st), 0);
+}
+
+// A track that says neither airborne nor on the ground is judged as an airborne one, counted, and its
+// alert says the ground state was not known.
+// REQ: OA-MSAW-002
+#[test]
+fn a_track_of_unknown_ground_state_is_judged_counted_and_flagged_in_its_alert() {
+    let mut row = tr(1, 40.0, -88.0, 0.0, 0.0, 1000.0, 0.0);
+    let mut r = rig(&cfg());
+    let o = cycle(&mut r, S, &[row], &flat(2000, 100));
+    assert_eq!((o.stats.ground_unknown, o.stats.opened), (0, 1));
+    assert_eq!(msaw_open(&r.st)[0].flags & AF_GROUND_UNKNOWN, 0);
+    row.ground = GROUND_UNKNOWN;
+    let mut r = rig(&cfg());
+    let o = cycle(&mut r, S, &[row], &flat(2000, 100));
+    assert_eq!(
+        (
+            o.stats.ground_unknown,
+            o.stats.ground_excluded,
+            o.stats.opened
+        ),
+        (1, 0, 1)
+    );
+    assert_ne!(msaw_open(&r.st)[0].flags & AF_GROUND_UNKNOWN, 0);
+}
+
+// With one place in the open table and none in the log, the second track's alert is kept nowhere: it
+// is counted both as refused by the table and as dropped by the log.
+// REQ: OA-MSAW-012, OA-MSAW-013
+#[test]
+fn an_alert_with_no_room_in_the_open_table_or_the_log_is_counted_dropped() {
+    let mut c = cfg();
+    c.max_open = 1;
+    let mut r = rig(&c);
+    r.alerts = alert_log_new(0).unwrap();
+    let rows = [
+        tr(1, 40.0, -88.0, 0.0, 0.0, 1000.0, 0.0),
+        tr(2, 40.5, -88.0, 0.0, 0.0, 1000.0, 0.0),
+    ];
+    let o = cycle(&mut r, S, &rows, &flat(2000, 100));
+    assert_eq!(
+        (o.stats.opened, o.stats.open_full, o.stats.alerts_dropped),
+        (1, 1, 1)
+    );
+    assert_eq!(r.alerts.overflow, 1);
+}
+
+// Clearing a log empties it and keeps its room and its count of what it dropped.
+// REQ: OA-MSAW-013
+#[test]
+fn a_cleared_log_is_empty_and_keeps_its_room_and_its_count() {
+    let mut r = rig(&cfg());
+    r.alerts = alert_log_new(1).unwrap();
+    r.skips = skip_log_new(1).unwrap();
+    let low = [
+        tr(1, 40.0, -88.0, 0.0, 0.0, 1000.0, 0.0),
+        tr(2, 40.5, -88.0, 0.0, 0.0, 1000.0, 0.0),
+        tr(3, 41.0, -88.0, 0.0, 0.0, f32::NAN, 0.0),
+        tr(4, 41.5, -88.0, 0.0, 0.0, f32::NAN, 0.0),
+    ];
+    cycle(&mut r, S, &low, &flat(2000, 100));
+    msaw_finish(&mut r.st, &mut r.alerts);
+    assert_eq!((r.alerts.items.len(), r.alerts.overflow), (1, 1));
+    assert_eq!(r.skips.items.len(), 1);
+    let skipped = r.skips.overflow;
+    assert!(skipped >= 1);
+    let room = (r.alerts.items.capacity(), r.skips.items.capacity());
+    alert_log_clear(&mut r.alerts);
+    skip_log_clear(&mut r.skips);
+    assert!(r.alerts.items.is_empty() && r.skips.items.is_empty());
+    assert_eq!((r.alerts.overflow, r.skips.overflow), (1, skipped));
+    assert_eq!((r.alerts.items.capacity(), r.skips.items.capacity()), room);
+}
+
+// The memory report reads the buffers the net keeps: the plan and points of the last cycle, the open
+// alerts and the corridor index.
+// REQ: OA-MSAW-001
+#[test]
+fn the_buffers_of_the_memory_report_are_those_of_the_net() {
+    let c = corridor_cfg();
+    let mut r = rig(&c);
+    let rows = [
+        tr(1, 10.0, 60.0, 0.0, 0.0, 1000.0, 0.0),
+        tr(2, 10.5, 60.0, 0.0, 0.0, 9000.0, 0.0),
+    ];
+    cycle(&mut r, S, &rows, &flat(2000, 100));
+    let b = msaw_buffers(&r.st);
+    assert!(!b.corridors.is_empty());
+    assert_eq!(b.points.as_slice(), msaw_points(&r.st));
+    assert_eq!(b.points.capacity(), c.max_tracks * c.samples);
+    assert_eq!(b.plan.capacity(), c.max_tracks);
+    assert_eq!(b.scratch.capacity(), c.max_tracks);
+    assert_eq!(b.open.as_slice(), msaw_open(&r.st));
+    assert_eq!((b.open.len(), b.open.capacity()), (1, c.max_open));
 }

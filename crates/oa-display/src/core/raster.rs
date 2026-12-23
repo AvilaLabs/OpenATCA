@@ -2515,4 +2515,240 @@ mod tests {
                     && limit == u128::from(MAX_FRAME_BYTES)
         ));
     }
+
+    // Derivation: each refusal reads as its own sentence with the value it names.
+    // REQ: OA-DSP-053
+    #[test]
+    fn every_render_error_reads_as_its_own_sentence() {
+        assert_eq!(RenderError::BadFrame("x").to_string(), "bad frame: x");
+        assert_eq!(
+            RenderError::FaultedList.to_string(),
+            "the display list overflowed; frame refused"
+        );
+        assert_eq!(
+            RenderError::BadList("y").to_string(),
+            "inconsistent display list: y"
+        );
+        assert_eq!(RenderError::Hash.to_string(), "frame hash failed");
+        assert_eq!(
+            RenderError::WorkLimit {
+                requested: 9,
+                limit: 4
+            }
+            .to_string(),
+            "render work 9 exceeds limit 4; frame refused"
+        );
+    }
+
+    fn one_of_each() -> DisplayList {
+        let mut l = list_new(ListCaps {
+            lines: 1,
+            rects: 1,
+            circles: 1,
+            polylines: 1,
+            poly_vertices: 2,
+            texts: 1,
+            text_bytes: 8,
+        })
+        .unwrap();
+        push_line(&mut l, (0, 0), (16, 16), 1, 0).unwrap();
+        push_rect(&mut l, (0, 0), (16, 16), 1, 0).unwrap();
+        push_circle(&mut l, (0, 0), 16, 1, 0).unwrap();
+        begin_polyline(&mut l, 1, 0).unwrap();
+        push_vertex(&mut l, 0, 0).unwrap();
+        push_text(&mut l, (0, 0), 10, 0, 1, 0, "A").unwrap();
+        l
+    }
+
+    // Derivation: a frame wider or taller than 65,536 is refused by its own text, and a list whose
+    // public columns were edited by hand is refused column by column: rectangles, circles,
+    // polylines (their own columns and the two vertex arrays), texts, then a colour or layer out of
+    // range in each of the five tables, a line or polyline width not 1 or 2, a text size of zero.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_frame_past_65536_and_a_list_edited_by_hand_are_refused_with_their_own_text() {
+        let spec = FrameSpec {
+            width: 65_537,
+            height: 1,
+            stride: 65_537 * 4,
+        };
+        assert_eq!(
+            check_frame(&spec, 1 << 30),
+            Err(RenderError::BadFrame(
+                "width and height must be at most 65536"
+            ))
+        );
+        let tall = FrameSpec {
+            width: 1,
+            height: 65_537,
+            stride: 4,
+        };
+        assert_eq!(
+            check_frame(&tall, 1 << 30),
+            Err(RenderError::BadFrame(
+                "width and height must be at most 65536"
+            ))
+        );
+        assert!(validate_list(&one_of_each()).is_ok());
+        type Edit = fn(&mut DisplayList);
+        let cases: [(Edit, &str); 17] = [
+            (
+                |l| {
+                    let _ = l.rects.y0.pop();
+                },
+                "rect columns differ in length",
+            ),
+            (
+                |l| {
+                    let _ = l.circles.layer.pop();
+                },
+                "circle columns differ in length",
+            ),
+            (
+                |l| {
+                    let _ = l.poly_y.pop();
+                },
+                "polyline columns differ in length",
+            ),
+            (
+                |l| {
+                    let _ = l.polylines.width.pop();
+                },
+                "polyline columns differ in length",
+            ),
+            (
+                |l| {
+                    let _ = l.texts.layer.pop();
+                },
+                "text columns differ in length",
+            ),
+            (
+                |l| l.rects.colour[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.circles.colour[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.polylines.colour[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.texts.colour[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.rects.layer[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.circles.layer[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.polylines.layer[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (
+                |l| l.texts.layer[0] = 200,
+                "a colour or layer index is out of range",
+            ),
+            (|l| l.lines.width[0] = 3, "a line width is not 1 or 2"),
+            (|l| l.polylines.width[0] = 3, "a line width is not 1 or 2"),
+            (|l| l.texts.size[0] = 0, "a text size is zero"),
+            (
+                |l| l.polylines.start[0] = 5,
+                "a polyline runs past the vertex array",
+            ),
+        ];
+        for (n, (edit, text)) in cases.iter().enumerate() {
+            let mut l = one_of_each();
+            edit(&mut l);
+            assert_eq!(
+                validate_list(&l),
+                Err(RenderError::BadList(text)),
+                "case {n}"
+            );
+        }
+    }
+
+    // Derivation: a table of more than 2^24 rows, or more text than 2^26 bytes, is refused before
+    // any pixel is written; the same sizes are refused by the work charge, and so are more rows
+    // than five full tables (5 * 2^24) or more vertices than one.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_list_past_the_row_and_byte_limits_is_refused_before_any_pixel() {
+        let spec = FrameSpec {
+            width: 4,
+            height: 4,
+            stride: 16,
+        };
+        let work = |requested: u128| RenderError::WorkLimit {
+            requested,
+            limit: MAX_RENDER_WORK,
+        };
+        let mut long_poly = one_of_each();
+        long_poly.poly_x = vec![0; MAX_LIST_ROWS + 1];
+        assert_eq!(
+            prepare(&long_poly, &spec, 64),
+            Err(work(MAX_RENDER_WORK + 1))
+        );
+        assert_eq!(
+            render_work_charge(&long_poly, &spec),
+            Err(work(5 + (MAX_LIST_ROWS as u128 + 1) + 1))
+        );
+        let mut long_text = one_of_each();
+        long_text.text = "A".repeat(MAX_LIST_TEXT_BYTES + 1);
+        assert_eq!(
+            prepare(&long_text, &spec, 64),
+            Err(work(MAX_RENDER_WORK + 1))
+        );
+        assert_eq!(
+            render_work_charge(&long_text, &spec),
+            Err(work(5 + 1 + MAX_LIST_TEXT_BYTES as u128 + 1))
+        );
+        let mut many = one_of_each();
+        many.lines.x0 = vec![0; MAX_LIST_ROWS * 5 + 1];
+        assert_eq!(
+            render_work_charge(&many, &spec),
+            Err(work((MAX_LIST_ROWS as u128) * 5 + 1 + 4 + 1 + 1))
+        );
+        let mut tall = one_of_each();
+        tall.lines.x0 = vec![0; MAX_LIST_ROWS + 1];
+        assert_eq!(prepare(&tall, &spec, 64), Err(work(MAX_RENDER_WORK + 1)));
+    }
+
+    // Derivation: the first step of a search over a range that is empty, or whose last step does not
+    // satisfy it, finds nothing; over a range that does, it finds the first that does.
+    // REQ: OA-DSP-053
+    #[test]
+    fn the_first_true_step_is_found_only_in_a_range_that_has_one() {
+        assert_eq!(first_true(5, 3, |_| true), None);
+        assert_eq!(first_true(0, 10, |i| i > 20), None);
+        assert_eq!(first_true(0, 10, |i| i >= 4), Some(4));
+        assert_eq!(first_true(7, 7, |_| true), Some(7));
+    }
+
+    // Derivation: a line whose two ends are the same pixel is that one pixel, drawn once, and no
+    // division by its zero length is made.
+    // REQ: OA-DSP-053
+    #[test]
+    fn a_line_from_a_pixel_to_itself_is_that_pixel() {
+        let mut buf = vec![0u8; 4 * 4 * 4];
+        let mut c = Canvas {
+            buf: &mut buf,
+            w: 4,
+            h: 4,
+            stride: 16,
+            lo: 0,
+            hi: 4,
+        };
+        draw_line(&mut c, [1, 2, 3, 4], (16 * 2 + 3, 16), (16 * 2 + 5, 16 + 4));
+        assert_eq!(&buf[(4 + 2) * 4..(4 + 2) * 4 + 4], [1, 2, 3, 4]);
+        assert_eq!(
+            buf.chunks_exact(4).filter(|p| *p == [1, 2, 3, 4]).count(),
+            1
+        );
+    }
 }

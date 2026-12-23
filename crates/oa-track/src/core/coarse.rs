@@ -2108,4 +2108,168 @@ mod tests {
         assert_eq!(&want.0[..4], &[1, 2, 3, 5], "{want:?}");
         assert!(want.1[..4].iter().all(|&b| b == 0), "{want:?}");
     }
+
+    /// 3,000 tracks on a grid of 0.05 degrees about (39 N, 98 W) (so many that a window takes fewer
+    /// than all of them), every seventh left out of the index.
+    fn spread(prepare: impl Fn(&mut CoarseIndex)) -> CoarseIndex {
+        let mut ix = coarse_new(3_000);
+        prepare(&mut ix);
+        coarse_build(
+            &mut ix,
+            (39.0, -98.0),
+            3_000,
+            |i| {
+                Some((
+                    38.0 + 0.05 * (i % 60) as f64,
+                    -99.5 + 0.05 * (i / 60) as f64,
+                ))
+            },
+            |i| i % 7 == 2,
+        );
+        ix
+    }
+
+    fn query(ix: &CoarseIndex, rho: f64, az: f64, width: f64) -> Vec<u32> {
+        let mut out = Vec::new();
+        coarse_query(ix, &mut out, rho, az, 0.0, width);
+        out
+    }
+
+    fn kept() -> Vec<u32> {
+        (0..3_000u32).filter(|i| i % 7 != 2).collect()
+    }
+
+    // Derivation: a track the caller skips is not indexed, so it is in no answer; a narrow window takes
+    // part of the rest.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_skipped_track_is_left_out_of_the_index_and_of_every_answer() {
+        let ix = spread(|_| {});
+        let mut tracks: Vec<u32> = ix.keys.iter().map(|k| *k as u32).collect();
+        tracks.sort_unstable();
+        assert_eq!(tracks, kept());
+        let part = query(&ix, 3_000.0, 90.0, 500.0);
+        assert!(!part.is_empty() && part.len() < 200, "{}", part.len());
+        assert!(part.iter().all(|t| t % 7 != 2));
+    }
+
+    // Derivation: where the window cannot be built the answer is every indexed track, in track order: no
+    // frame, a range or azimuth or width that is not a number, a table of bands of the wrong length, a
+    // piece of the window the chart cannot reach.
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_window_that_cannot_be_built_answers_every_indexed_track() {
+        let ix = spread(|_| {});
+        assert!(query(&ix, 3_000.0, 90.0, 500.0).len() < 200);
+        let mut out = Vec::new();
+        for (rho, az, dh, width) in [
+            (f64::NAN, 90.0, 0.0, 500.0),
+            (3_000.0, f64::INFINITY, 0.0, 500.0),
+            (3_000.0, 90.0, f64::NAN, 500.0),
+            (3_000.0, 90.0, 0.0, f64::NEG_INFINITY),
+            // Farther than the chart reaches (past the antipode of the site).
+            (4.0e7, 90.0, 0.0, 500.0),
+        ] {
+            coarse_query(&ix, &mut out, rho, az, dh, width);
+            assert_eq!(out, kept(), "{rho} {az} {dh} {width}");
+        }
+        let mut unframed = spread(|_| {});
+        unframed.frame = None;
+        assert_eq!(query(&unframed, 3_000.0, 90.0, 500.0), kept());
+        let mut short = spread(|_| {});
+        short.lon_cells.pop();
+        assert_eq!(query(&short, 3_000.0, 90.0, 500.0), kept());
+    }
+
+    // Derivation: an index without its bands puts every track in the cell every query includes.
+    // REQ: OA-TRK-300
+    #[test]
+    fn an_index_without_its_bands_keeps_every_track_in_the_always_cell() {
+        let ix = spread(|ix| ix.first_cell.clear());
+        assert!(ix.keys.iter().all(|k| k >> 32 == u64::from(ALWAYS)));
+        assert_eq!(query(&ix, 3_000.0, 90.0, 500.0), kept());
+        assert_eq!(cell_of(&CoarseIndex::default(), 10.0, 20.0), ALWAYS);
+    }
+
+    // Derivation: a piece number past the boxes is a refusal, so the caller takes every track.
+    // REQ: OA-TRK-318
+    #[test]
+    fn a_piece_that_has_no_box_is_refused() {
+        let ix = spread(|_| {});
+        let mut out = Vec::new();
+        assert!(!piece_cells(&ix, &mut out, &[], 0));
+        assert!(!piece_cells(&ix, &mut out, &[PieceBox::default()], 1));
+    }
+
+    // Derivation: a count of work that would overflow the counter is refused, and nothing is charged.
+    // REQ: OA-TRK-325
+    #[test]
+    fn work_that_overflows_the_counter_is_refused_and_not_charged() {
+        let (mut remaining, mut spent) = (10usize, usize::MAX);
+        assert!(!charge_work(&mut remaining, &mut spent));
+        assert!(!charge_work_many(&mut remaining, &mut spent, 1));
+        assert_eq!((remaining, spent), (10, usize::MAX));
+        let (mut remaining, mut spent) = (10usize, usize::MAX - 1);
+        assert!(charge_work_many(&mut remaining, &mut spent, 1));
+        assert_eq!((remaining, spent), (9, usize::MAX));
+        let mut indices = [5u32, 1];
+        let mut scratch = [0u64; 1];
+        let (mut remaining, mut spent) = (100usize, usize::MAX);
+        assert_eq!(
+            sort_unique_indices_budgeted(
+                &mut indices,
+                &mut scratch,
+                64,
+                &mut remaining,
+                &mut spent
+            ),
+            SortUniqueResult::Capped
+        );
+        assert_eq!((indices, remaining, spent), ([5, 1], 100, usize::MAX));
+    }
+
+    // Derivation: a radix scratch shorter than the keys is refused before any charge.
+    // REQ: OA-TRK-325
+    #[test]
+    fn a_radix_scratch_shorter_than_the_keys_is_refused_before_any_charge() {
+        let mut g = point_grid_new(8, 1_000.0);
+        point_grid_build(&mut g, 3, |i| Some((i as f64 * 2_000.0, 0.0)));
+        assert_eq!(g.keys.len(), 3);
+        g.radix_scratch.truncate(2);
+        let (mut remaining, mut spent) = (usize::MAX / 2, 0usize);
+        assert!(!point_grid_radix_sort_budgeted(
+            &mut g,
+            &mut remaining,
+            &mut spent
+        ));
+        assert_eq!((remaining, spent), (usize::MAX / 2, 0));
+    }
+
+    // Derivation: a query centre or radius that is not a number, or a radius of more than the rings, is
+    // the caller's wide fallback, in the plain and the budgeted query, with nothing appended.
+    // REQ: OA-TRK-325
+    #[test]
+    fn a_query_with_a_centre_or_radius_out_of_range_is_the_wide_fallback() {
+        let mut g = point_grid_new(8, 1_000.0);
+        point_grid_build(&mut g, 3, |i| Some((i as f64 * 500.0, 0.0)));
+        for (x, y, r) in [
+            (f64::NAN, 0.0, 100.0),
+            (0.0, f64::INFINITY, 100.0),
+            (0.0, 0.0, f64::NAN),
+            (0.0, 0.0, 3_500.0),
+        ] {
+            let mut out = vec![9u32];
+            assert!(!point_grid_query(&g, &mut out, x, y, r), "{x} {y} {r}");
+            assert_eq!(out, [9], "the plain query appends nothing");
+            let mut out = Vec::with_capacity(8);
+            let (mut remaining, mut spent) = (1_000usize, 0usize);
+            assert_eq!(
+                point_grid_query_budgeted(&g, &mut out, 8, (x, y), r, &mut remaining, &mut spent),
+                PointGridQueryResult::Complete(false),
+                "{x} {y} {r}"
+            );
+            assert!(out.is_empty());
+            assert_eq!((remaining, spent), (1_000, 0));
+        }
+    }
 }

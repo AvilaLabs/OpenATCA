@@ -1333,4 +1333,97 @@ mod tests {
         let r = halo_radius16(&f, here, A, 10.0 * NM_M).unwrap();
         assert!(r > 100_000_000 && r < 110_000_000, "{r}");
     }
+
+    // Derivation: a line needs a target at one end at least; a separation needs two different
+    // targets; a separation or a quick look that is already active is accepted and adds nothing,
+    // whichever way round a separation is given.
+    // REQ: OA-DSP-117
+    #[test]
+    fn entries_that_name_no_target_or_repeat_one_are_refused_or_taken_once() {
+        let mut t = CtlTools::default();
+        let point = |lat_e7, lon_e7| Anchor::Point { lat_e7, lon_e7 };
+        assert_eq!(
+            ctl_apply(&mut t, CtlCommand::Line(point(1, 1), point(2, 2))),
+            Err("RBL needs at least one target")
+        );
+        assert_eq!(
+            ctl_apply(&mut t, CtlCommand::Sep(5, 5)),
+            Err("SEP needs two different targets")
+        );
+        ctl_apply(&mut t, CtlCommand::Sep(1, 2)).unwrap();
+        ctl_apply(&mut t, CtlCommand::Sep(1, 2)).unwrap();
+        assert_eq!(t.seps, vec![(1, 2)]);
+        ctl_apply(&mut t, CtlCommand::Look(*b"ZAU12\0\0\0")).unwrap();
+        ctl_apply(&mut t, CtlCommand::Look(*b"ZAU12\0\0\0")).unwrap();
+        assert_eq!(ctl_quick(&t), &[*b"ZAU12\0\0\0"]);
+        assert_eq!(ctl_counts(&t), (0, 0, 1, 1));
+    }
+
+    // Derivation: a target opposite the centre is not on the chart, and neither is a point past 90
+    // degrees of latitude; a line, a halo and a separation that need such a position are each
+    // counted lost and draw nothing. A halo of 100 NM on a chart of 0.05 NM to the edge, 65,536
+    // pixels square, is 1.05e9 sixteenths of a pixel across, past the 2^28 a radius may be, so it is
+    // refused too, while the same halo on the 20 NM chart is drawn.
+    // REQ: OA-DSP-114
+    #[test]
+    fn a_tool_that_needs_a_position_off_the_chart_or_a_radius_past_the_bound_is_lost() {
+        use crate::core::traffic::targets_columns;
+        let proj = projection_new(A.0, A.1, 20.0, 800, 600, 0).unwrap();
+        // The point opposite the centre is not on the chart (`project_rad` refuses a denominator
+        // under 1e-6). The chart is conformal on a Gauss sphere, so its longitude is 180 / n degrees
+        // away and its latitude near the mirror of the centre's; the first point of a grid of
+        // 0.05 degrees about there that the chart refuses is used.
+        let near = A.1 + oa_ieee::round(1.8e9 / proj.n) as i32;
+        let mut antipode = None;
+        'grid: for dlat in -40..=40 {
+            for dlon in -40..=40 {
+                let at = (-A.0 + dlat * 500_000, near + dlon * 500_000);
+                if project(&proj, at.0, at.1).is_none() {
+                    antipode = Some(at);
+                    break 'grid;
+                }
+            }
+        }
+        let antipode = antipode.unwrap();
+        let set = set_of(&[target_at(1, A, 3000, 0), target_at(2, antipode, 3000, 0)]);
+        let cols = targets_columns(&set);
+        let mut t = CtlTools::default();
+        for c in [
+            CtlCommand::Line(Anchor::Target(1), Anchor::Target(2)),
+            CtlCommand::Line(
+                Anchor::Target(1),
+                Anchor::Point {
+                    lat_e7: 900_000_001,
+                    lon_e7: 0,
+                },
+            ),
+            CtlCommand::Halo(2, 10),
+            CtlCommand::Sep(1, 2),
+        ] {
+            ctl_apply(&mut t, c).unwrap();
+        }
+        let mut l = list_new(ctl_caps()).unwrap();
+        let st = append_ctl_tools(&mut l, &proj, &cols, &t).unwrap();
+        assert_eq!(
+            st,
+            CtlStats {
+                lines: 0,
+                halos: 0,
+                seps: 0,
+                lost: 4,
+                crowded: 0
+            }
+        );
+        assert!(l.lines.x0.is_empty() && l.circles.x.is_empty() && l.texts.x.is_empty());
+
+        let mut halo = CtlTools::default();
+        ctl_apply(&mut halo, CtlCommand::Halo(1, MAX_HALO_TENTHS)).unwrap();
+        let wide = projection_new(A.0, A.1, 0.05, 65_536, 65_536, 0).unwrap();
+        let mut l = list_new(ctl_caps()).unwrap();
+        let st = append_ctl_tools(&mut l, &wide, &cols, &halo).unwrap();
+        assert_eq!((st.halos, st.lost), (0, 1));
+        let mut l = list_new(ctl_caps()).unwrap();
+        let st = append_ctl_tools(&mut l, &proj, &cols, &halo).unwrap();
+        assert_eq!((st.halos, st.lost), (1, 0));
+    }
 }

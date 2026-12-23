@@ -2503,6 +2503,41 @@ fn one_ground_endpoint_excludes_a_candidate_pair() {
     assert!(ca_open_len(&r.st) > 0);
 }
 
+// Kills raising the reserved one-on-the-ground flag or the ground field of an alert: a pair with
+// an aircraft on the ground is not judged, so no open or logged alert carries either.
+// REQ: OA-CA-016
+#[test]
+fn no_alert_carries_the_reserved_ground_flag_or_field() {
+    assert_eq!(AF_ONE_GROUND, 32);
+    let mut r = rig();
+    let p = head_on(10_000.0);
+    step(&mut r, 0, &p);
+    let open_count = ca_open_len(&r.st);
+    assert!(open_count > 0);
+    for a in ca_open(&r.st).iter() {
+        assert_eq!(a.flags & AF_ONE_GROUND, 0);
+        assert_eq!(a.ground_either, 0);
+    }
+    let mut grounded = p;
+    grounded[1].ground = ON_GROUND;
+    for t in 1..4 {
+        let out = step(&mut r, t, &grounded);
+        assert_eq!(out.stats.ground_excluded, 1);
+        assert_eq!(ca_open_len(&r.st), 0);
+    }
+    assert_eq!(r.alerts.items.len(), open_count);
+    // A pair on the ground from its first cycle never opens an alert.
+    let mut r2 = rig();
+    step(&mut r2, 0, &grounded);
+    step(&mut r2, 1, &grounded);
+    assert_eq!(ca_open_len(&r2.st), 0);
+    assert!(r2.alerts.items.is_empty());
+    for a in r.alerts.items.iter() {
+        assert_eq!(a.flags & AF_ONE_GROUND, 0);
+        assert_eq!(a.ground_either, 0);
+    }
+}
+
 // Kills generic-close logging and duplicate close-reason entries for a B-only ground transition.
 // REQ: OA-CA-016
 #[test]

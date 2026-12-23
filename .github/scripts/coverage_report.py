@@ -8,16 +8,22 @@ markdown, safety crates first, with the lines no test ran; with `--out-dir` it a
 `crates.tsv` and `files.tsv`. Standard library only. No threshold is applied.
 
 Counted: the files of `crates/` and `tools/` under the root, except test, example and bench
-files and build scripts. Test code written inline in a source file (`#[cfg(test)] mod tests`) is
-in the file's figures: the export has no way to tell it apart.
+files and build scripts, and the files that a `#[cfg(test)] mod name;` declaration mounts (those
+are test code whatever they are called). Test code written inline in a source file
+(`#[cfg(test)] mod tests { .. }`) is in the file's figures: the export has no way to tell it apart.
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-# Safety crates, in the order they are listed. The display core is the `core` directory of oa-display.
-SAFETY = ("oa-track", "oa-ca", "oa-msaw", "oa-display/core", "oa-sha256")
+# Safety crates, in the order they are listed; this is the one list, and the listing and the analysis
+# (coverage_analysis.py) read it from here. The display core is the `core` directory of oa-display.
+# oa-safety is not named because it only re-exports oa-net-state, which holds the inhibitions.
+SAFETY = (
+    "oa-track", "oa-track-core", "oa-ca", "oa-msaw", "oa-net-state", "oa-display/core", "oa-sha256", "oa-sha256-ni",
+)
 MIN_LINES_FOR_RANK = 10
 KINDS = ("lines", "functions", "regions", "branches")
 SKIP_DIR = {"tests", "examples", "benches"}
@@ -63,13 +69,48 @@ def crate_key(rel):
     return name
 
 
+CFG_TEST_MOD = re.compile(
+    r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
+)
+
+
+def cfg_test_files(root):
+    """The files under `crates/` and `tools/` that a `#[cfg(test)] mod name;` mounts, and every file
+    beneath a mounted directory module, as paths under the root."""
+    root = Path(root)
+    mounted = set()
+    for top in ("crates", "tools"):
+        for directory, _, names in os.walk(root / top):
+            for name in names:
+                if not name.endswith(".rs"):
+                    continue
+                path = Path(directory) / name
+                try:
+                    text = path.read_text(errors="replace")
+                except OSError:
+                    continue
+                # A module named by lib.rs, main.rs or mod.rs sits beside it; one named by foo.rs in foo/.
+                base = path.parent if name in ("lib.rs", "main.rs", "mod.rs") else path.parent / path.stem
+                for found in CFG_TEST_MOD.finditer(text):
+                    for candidate in (base / f"{found.group(1)}.rs", base / found.group(1) / "mod.rs"):
+                        if candidate.is_file():
+                            mounted.add(str(candidate.relative_to(root)))
+                            if candidate.name == "mod.rs":
+                                for inner, _, files in os.walk(candidate.parent):
+                                    mounted.update(
+                                        str((Path(inner) / f).relative_to(root)) for f in files if f.endswith(".rs")
+                                    )
+    return mounted
+
+
 def load(export, root):
     """Rows of (path, crate, {kind: (count, covered)}) for the counted files of an export."""
     rows = []
+    test_files = cfg_test_files(root)
     for entry in export["data"]:
         for item in entry["files"]:
             rel = relative(item["filename"], root)
-            if rel is None or not counted(rel):
+            if rel is None or not counted(rel) or rel in test_files:
                 continue
             summary = item["summary"]
             figures = {k: (summary[k]["count"], summary[k]["covered"]) for k in KINDS if k in summary}

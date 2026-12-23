@@ -1240,4 +1240,11 @@ mod tests {
             assert_eq!((remaining, spent, out), (7, 0, before));
         }
     }
+
+    // REQ: OA-TRK-300
+    #[test]
+    fn a_sigma_so_large_that_the_width_overflows_is_never_a_regular_posting() {
+        assert_eq!(regular_key(5_000.0, 1.0, 100.0, f64::MAX, 7), None);
+        assert!(regular_key(5_000.0, 1.0, 100.0, 100.0, 7).is_some());
+    }
 }

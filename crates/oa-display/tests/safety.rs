@@ -2657,3 +2657,109 @@ mod published {
         .is_err());
     }
 }
+
+fn inhibit_net(inh: &mut InhibitTable, net: NetId) {
+    let mut cfg = inhibit_config_none();
+    cfg.max_duration_ns[net_index(net)] = Some(3600 * S);
+    cfg.max_start_ahead_ns = Some(3600 * S);
+    cfg.max_extent_e7 = Some(100_000_000);
+    let r = InhibitRequest {
+        net,
+        vertices: &SQUARE,
+        alt_low_ft: 0,
+        alt_high_ft: 3000,
+        start_ns: NOW - 60 * S,
+        end_ns: NOW + 1800 * S,
+        reason: "TEST",
+        author: "SUP J SMITH",
+    };
+    inhibit_create(inh, &cfg, &r, NOW - 60 * S).unwrap();
+}
+
+// Derivation: a net that runs reads its name and RUNNING, a live feed has no line at all, and a
+// conflict alert net under inhibition reads CA INHIBITED with the alert count, in the alert colour.
+// REQ: OA-DSP-027, OA-DSP-063
+#[test]
+fn a_running_net_a_live_feed_and_an_inhibited_conflict_alert_net_read_as_they_are() {
+    let (st, mut inh, feeds) = well();
+    let mut b = oa_display::text::text_new();
+    net_line(&mut b, &net_status(&st, &inh, NetId::ConflictAlert, NOW));
+    assert_eq!(
+        oa_display::text::text_str(&b),
+        "CONFLICT ALERT RUNNING, AGE 0S"
+    );
+    feed_line(&mut b, &feeds[0]);
+    assert_eq!(oa_display::text::text_str(&b), "");
+
+    inhibit_net(&mut inh, NetId::ConflictAlert);
+    let mut l = list_new(safety_caps()).unwrap();
+    build_ca_status(&mut l, &st, &inh, NOW, 2, (160, 320), ALIGN_RIGHT).unwrap();
+    assert_eq!(texts(&l), ["CA INHIBITED, 2 ALERTS"]);
+    assert_eq!(l.texts.colour, [pal::ALERT]);
+}
+
+// Derivation: a list with room for the banner's box and no text refuses the banner's first line,
+// one with room for the outline and no text refuses an inhibition's label, and one with no text
+// refuses the data age; each refusal is the list's own, naming the table.
+// REQ: OA-DSP-063, OA-DSP-070
+#[test]
+fn a_list_with_no_room_for_text_is_refused_by_the_banner_a_label_and_the_data_age() {
+    let no_text = ListCaps {
+        texts: 0,
+        text_bytes: 0,
+        ..safety_caps()
+    };
+    let full = |e: DisplayError| matches!(e, DisplayError::Full { table: "texts", .. });
+    let (mut st, mut inh, feeds) = well();
+    state_report(
+        &mut st,
+        NetId::Msaw,
+        NetReport::Unavailable {
+            reason: Reason::InputMissing,
+        },
+        NOW,
+        NOW,
+    )
+    .unwrap();
+    let mut l = list_new(no_text).unwrap();
+    assert!(full(
+        build_safety(&mut l, &proj(), &scene(&st, &inh, &feeds)).unwrap_err()
+    ));
+
+    let (st, _, feeds) = well();
+    inhibit_net(&mut inh, NetId::Msaw);
+    let mut l = list_new(no_text).unwrap();
+    assert!(full(
+        build_safety(&mut l, &proj(), &scene(&st, &inh, &feeds)).unwrap_err()
+    ));
+    assert_eq!(l.polylines.start.len(), 1);
+
+    let mut l = list_new(no_text).unwrap();
+    assert!(full(
+        build_data_age(&mut l, &proj(), Some(NOW - 7 * S), NOW, 5 * S, false).unwrap_err()
+    ));
+}
+
+// Derivation: the surveillance-lost word is refused when the strip leaves no map area (a strip as
+// tall as the frame), and a safety banner in the reserved header is refused when the header band
+// is shorter than the two rows the plan reserves.
+// REQ: OA-DSP-070
+#[test]
+fn a_frame_with_no_map_area_or_a_short_reserved_header_is_refused() {
+    let mut p = proj();
+    p.top_inset = p.height;
+    let mut l = list_new(safety_caps()).unwrap();
+    assert_eq!(
+        build_surveillance_lost(&mut l, &p),
+        Err(DisplayError::BadView(
+            "surveillance lost text does not fit the scope"
+        ))
+    );
+    let (st, inh, feeds) = well();
+    let short = projection_new(ORD.0, ORD.1, 20.0, 800, 600, 1).unwrap();
+    let mut l = list_new(safety_caps()).unwrap();
+    assert_eq!(
+        build_safety_in_reserved_header(&mut l, &short, &scene(&st, &inh, &feeds)).unwrap_err(),
+        DisplayError::BadView("reserved status header band is too short")
+    );
+}

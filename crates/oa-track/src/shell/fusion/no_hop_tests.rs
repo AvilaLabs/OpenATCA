@@ -192,6 +192,42 @@ fn a_track_that_missed_three_scans_takes_a_plot_inside_the_tight_gate_or_on_its_
     assert!(!refused(&mut f, 10.0, coast, NONE_CODE, 3_000.0, 0));
 }
 
+// Derivation: a radar-keyed track has no ADS-B record, so the silent-track rule leaves the plots of another
+// code to the coast rule: after three scans it takes a plot past the tight gate (2,207.7 m for a 12 s
+// scan) only on its own discrete code, and a plot of another code, a shared code or no code inside the
+// gate is not refused.
+// REQ: OA-TRK-439
+#[test]
+fn a_radar_keyed_track_that_missed_three_scans_takes_a_plot_past_the_tight_gate_only_on_its_own_code(
+) {
+    let t0 = 100 * S;
+    let coast = COAST_SCANS * SCAN;
+    let key = KEY_RADAR_BASE + 3;
+    let mut h = fusion();
+    let mut out = output_new(64);
+    tracker_update(
+        &mut h.tracker,
+        &at(20_000.0, 0.0, t0, key, 0o4321),
+        &mut out,
+    );
+    let offer = |h: &mut Fusion, code: u16, miss: f64| {
+        let m = at(20_010.0, 0.0, t0 + coast, key, NO_IDENT);
+        let p = plot_at(20_010.0, 0.0, t0 + coast, code);
+        refuse_gated_pair(h, key, &p, &m, &pc(miss), (t0, SCAN, 0.0))
+    };
+    assert!(!offer(&mut h, 0o4321, 3_000.0));
+    assert_eq!(h.stats.pairs_refused_coast, 0);
+    for (n, code) in [0o4322, 0o1200, NONE_CODE].into_iter().enumerate() {
+        assert!(offer(&mut h, code, 3_000.0), "{code:o}");
+        assert_eq!(h.stats.pairs_refused_coast, n as u64 + 1, "{code:o}");
+    }
+    assert_eq!(h.stats.pairs_refused_code, 0);
+    // Inside the tight gate the code does not matter; one half metre past it another code is refused.
+    assert!(!offer(&mut h, 0o4322, 2_207.5));
+    assert!(offer(&mut h, 0o4322, 2_208.0));
+    assert_eq!(h.stats.pairs_refused_coast, 4);
+}
+
 // REQ: OA-TRK-440
 #[test]
 fn an_address_track_silent_for_fifteen_seconds_ends_on_the_second_off_path_plot_of_another_code() {

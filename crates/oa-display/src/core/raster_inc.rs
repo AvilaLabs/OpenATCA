@@ -1904,6 +1904,20 @@ mod tests {
         assert_eq!(inc.len[4], 2);
     }
 
+    // Derivation: a table whose layer column is not as long as its rows is not the list the state
+    // can record, so it is too big and nothing of the table is recorded.
+    // REQ: OA-DSP-142
+    #[test]
+    fn a_table_whose_layer_column_is_short_is_too_big() {
+        let (_, mut inc) = fresh(100);
+        let mut l = build(&[text_prim(10, 8), text_prim(40, 8)]);
+        l.texts.layer.pop();
+        let c = diff_and_record(&l, &mut inc, 100);
+        assert!(c.too_big);
+        assert_eq!(c.band, None);
+        assert_eq!(inc.len[4], 0);
+    }
+
     // REQ: OA-DSP-142
     #[test]
     fn the_state_has_room_for_a_saved_digest_state_every_sixteen_rows_and_two_more() {
@@ -2661,5 +2675,18 @@ mod tests {
         .unwrap();
         assert!(inc.held[0].done.is_some());
         let _ = before;
+    }
+
+    // Derivation: rows past the end of the buffer cannot be saved: the saved rows stay zero and
+    // the span is still recorded, so a digest of the held frame reads the buffer for them.
+    // REQ: OA-DSP-142
+    #[test]
+    fn rows_past_the_end_of_the_buffer_are_not_copied_into_a_held_frame() {
+        let (spec, mut inc, buf) = held_world(80);
+        incremental_hold_enable(&mut inc).unwrap();
+        assert!(incremental_hold(&mut inc, Sha256::new()));
+        held_before_rows(&mut inc, &spec, &buf[..24 * 25], 20, 29);
+        assert_eq!((inc.held[0].top, inc.held[0].rows), (20, 10));
+        assert_eq!(inc.held[0].saved, vec![0u8; 10 * 24]);
     }
 }
