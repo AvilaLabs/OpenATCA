@@ -16,9 +16,9 @@ use oa_node_check::machine::{
     ABSENT_NS, TAG_REVISE,
 };
 use oa_node_check::sim::check::{
-    audit_bound_ms, check, check_i_later, check_r_later, flood_lag_ms, last_new_value,
-    late_value_ms, nominal_ready_ms, Failure, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
-    PROMPT_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
+    audit_bound_ms, check, check_i_later, check_m_later, check_r_later, flood_lag_ms,
+    last_new_value, late_value_ms, nominal_ready_ms, Failure, Healing, CUT_OFF_LAG_MS, LOG_CEILING,
+    NAME_BOUND_MS, PROMPT_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -26,7 +26,7 @@ use oa_node_check::sim::run::{
     bug_name, bug_named, replay_command, run_crowded, run_plan, run_seed, shrink, BUGS,
 };
 use oa_node_check::sim::toy::{ToyEngine, ToyScenario};
-use oa_node_check::sim::world::{Record, Scenario};
+use oa_node_check::sim::world::{Record, Scenario, World};
 
 fn failed_checks(seed: u64, bugs: Bugs) -> Vec<char> {
     let outcome = run_seed(seed, bugs).unwrap();
@@ -162,6 +162,7 @@ fn the_landing_gate_seeds_pass_every_check() {
     // check (m) before 9edbb84 landed.
     // 30501884 and 31306605 check (l) counting a read from its last block and not from its first.
     // 31351111 two healthy nodes that did not search for a difference while each audited other peers.
+    // 31358051 check (m) counting a value from a summary that every node refuses (a fault of the check).
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
@@ -171,6 +172,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
         27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
+        31_358_051,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -633,6 +635,36 @@ fn check_f_counts_a_match_whose_checkpoint_was_never_sent() {
     }
 }
 
+/// The toy run of `plan` and what check (m) says of it, with the summaries that every node refuses
+/// (`Record::over_cap`) counted as values, as they were before: the windows of these runs are held to
+/// the time of an older one only with their own bound counted from those, and no run is known that needs
+/// it without (0 of 22,764 seeds). Gone on with as `run_scenario` does.
+fn run_with_refused_values(plan: &Plan, bugs: Bugs) -> (Record, Vec<Failure>, Healing) {
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let run = |plan: &Plan| {
+        let mut record = World::new(&scenario, plan, bugs).run().unwrap();
+        record.over_cap.clear();
+        record
+    };
+    let record = run(plan);
+    let (mut failures, stats) = check(&scenario, plan, &record);
+    let mut healing = stats.healing;
+    if !stats.heal_later.is_empty() {
+        let mut longer = plan.clone();
+        longer.faults.push(Fault::Memory {
+            keep: plan.keep_windows(scenario.keep_windows()),
+            run_ms: SETTLE_END_MS,
+        });
+        let (late, more) = check_m_later(&scenario, &longer, &run(&longer), &stats.heal_later);
+        failures.extend(late);
+        healing = healing.plus(more);
+    }
+    (record, failures, healing)
+}
+
 // REQ: OA-NOD-020
 #[test]
 fn check_m_gives_a_window_the_time_of_an_older_one_that_a_disturbance_left_apart_and_no_more() {
@@ -651,17 +683,17 @@ fn check_m_gives_a_window_the_time_of_an_older_one_that_a_disturbance_left_apart
     for plan in [&first, &second] {
         let outcome = run_plan(plan, Bugs::none()).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-        let asked = outcome.stats.healing.asked;
+        let (_, failures, healing) = run_with_refused_values(plan, Bugs::none());
+        assert!(failures.is_empty(), "{failures:?}");
+        let asked = healing.asked;
         assert!(asked > 0 || plan.seed != first.seed, "seed {}", plan.seed);
     }
-    let broken = run_plan(&second, Bugs::none().with(Bug::NoOldSearch)).unwrap();
+    let (_, failures, _) = run_with_refused_values(&second, Bugs::none().with(Bug::NoOldSearch));
     assert!(
-        broken
-            .failures
+        failures
             .iter()
             .any(|f| f.check == 'm' && f.text.contains("the bound of the disturbance")),
-        "{:?}",
-        broken.failures
+        "{failures:?}"
     );
 }
 
@@ -703,21 +735,21 @@ fn check_m_asks_at_the_later_time_for_the_checkpoint_too_and_not_only_for_what_t
         seed: plan.seed,
         crowd: 0,
     };
-    let outcome = run_plan(&plan, Bugs::none()).unwrap();
-    assert_eq!(outcome.stats.healing.asked, 1);
+    let (record, _, healing) = run_with_refused_values(&plan, Bugs::none());
+    assert_eq!(healing.asked, 1);
     let of = "the bound of the disturbance";
     let mut found = (0, 0);
     let first = scenario.first_window();
     for window in first..first + REQUIRED_WINDOWS {
         let key = (0, LaneKind::Compare, window);
-        let mut silent = outcome.record.clone();
+        let mut silent = record.clone();
         silent.published.remove(&key);
         let (failures, _) = check(&scenario, &plan, &silent);
         found.0 += failed_with(&failures, 'm', "n0 had published no checkpoint")
             .iter()
             .filter(|text| text.contains(of))
             .count();
-        let mut other = outcome.record.clone();
+        let mut other = record.clone();
         for published in other.published.get_mut(&key).unwrap() {
             published.body.state[0] ^= 1;
         }
@@ -742,9 +774,9 @@ fn check_m_asks_later_when_another_disturbance_falls_before_its_time_and_past_th
     // Before, nothing was asked of any of them.
     let first = Plan::generate(21_900_924).without(&[0, 2, 4, 5]);
     for (to, counts) in [(111_000, (0, 1, 0)), (185_000, (0, 0, 1))] {
-        let outcome = run_plan(&with_idle_loss(&first, 110_000, to), Bugs::none()).unwrap();
-        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-        let healing = outcome.stats.healing;
+        let plan = with_idle_loss(&first, 110_000, to);
+        let (_, failures, healing) = run_with_refused_values(&plan, Bugs::none());
+        assert!(failures.is_empty(), "{failures:?}");
         assert_eq!(
             (healing.asked, healing.moved, healing.later),
             counts,
@@ -754,11 +786,10 @@ fn check_m_asks_later_when_another_disturbance_falls_before_its_time_and_past_th
     }
     let second = Plan::generate(20_802_067).without(&[0, 1, 2, 3, 4, 7, 9, 13]);
     let later = with_idle_loss(&second, 190_000, 191_000);
-    let broken = run_plan(&later, Bugs::none().with(Bug::NoOldSearch)).unwrap();
+    let (_, failures, _) = run_with_refused_values(&later, Bugs::none().with(Bug::NoOldSearch));
     assert!(
-        !failed_with(&broken.failures, 'm', "by 271000 ms, the bound").is_empty(),
-        "{:?}",
-        broken.failures
+        !failed_with(&failures, 'm', "by 271000 ms, the bound").is_empty(),
+        "{failures:?}"
     );
 }
 
@@ -1089,42 +1120,39 @@ fn a_replay_that_reaches_a_report_a_flipped_bit_spoiled_reads_it_from_the_log_an
 // REQ: OA-NOD-020
 #[test]
 fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_before_the_read() {
-    // Derivation: in both seeds a node asks for the blocks of its log at a tick, goes back to a window
-    // older than its memory as one of them comes, and says `Deep` 1 or 2 ms later, with the last.
+    // Derivation: in seed 31306605 node 3 asks for the blocks of its log at 140.0 s, goes back to a
+    // window older than its memory as one of them comes, and says `Deep` 1 ms later, with the last.
     // The read brought something, so the next, 80 s later, is no second one for nothing. With the
     // same return a millisecond before the read was asked for, the read brought nothing, and the
-    // check fails.
-    for (seed, drop, node, read) in [
-        (30_501_884, vec![0, 1, 2, 3, 5], 1, 122_040),
-        (31_306_605, vec![4, 5, 7], 3, 140_040),
-    ] {
-        let plan = Plan::generate(seed).without(&drop);
-        let mut outcome = run_plan(&plan, Bugs::none()).unwrap();
-        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-        let record = &mut outcome.record;
-        let (asked, _) = *record
-            .reads_asked
+    // check fails. (Seed 30501884 did the same before a replay waited ten ticks at most for an audit.)
+    let (node, read) = (3, 140_040);
+    let plan = Plan::generate(31_306_605).without(&[4, 5, 7]);
+    let mut outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let record = &mut outcome.record;
+    let (asked, _) = *record
+        .reads_asked
+        .iter()
+        .rfind(|(at, n)| *n == node && *at <= read)
+        .unwrap();
+    let gone = record
+        .notices
+        .iter_mut()
+        .find(|(at, n, notice)| *n == node && *at >= asked && matches!(notice, Notice::Gone { .. }))
+        .unwrap();
+    assert!(gone.0 < read, "gone back at {} ms", gone.0);
+    gone.0 = asked - 1;
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let (failures, _) = check(&scenario, &plan, record);
+    assert!(
+        failures
             .iter()
-            .rfind(|(at, n)| *n == node && *at <= read)
-            .unwrap();
-        let gone = record
-            .notices
-            .iter_mut()
-            .find(|(at, n, notice)| {
-                *n == node && *at >= asked && matches!(notice, Notice::Gone { .. })
-            })
-            .unwrap();
-        assert!(gone.0 < read, "seed {seed}: gone back at {} ms", gone.0);
-        gone.0 = asked - 1;
-        let scenario = ToyScenario { seed, crowd: 0 };
-        let (failures, _) = check(&scenario, &plan, record);
-        assert!(
-            failures
-                .iter()
-                .any(|f| f.check == 'l' && f.text.starts_with(&format!("n{node} "))),
-            "seed {seed}: {failures:?}"
-        );
-    }
+            .any(|f| f.check == 'l' && f.text.starts_with("n3 ")),
+        "{failures:?}"
+    );
 }
 
 // REQ: OA-NOD-028
@@ -1726,6 +1754,35 @@ fn a_summary_released_70_seconds_after_its_window_is_ready_passes_check_m_counte
 
 // REQ: OA-NOD-020
 #[test]
+fn a_value_that_came_as_a_summary_no_node_takes_counts_from_its_header() {
+    // Derivation: in seed 31358051 the second value of node 0 for the fourth window comes to the
+    // healthy nodes at 16.0 s as a summary of 5,000 reports, where a window of the toy holds 64, and they
+    // refuse it. The header in the answer to an audit, at 191.3 s, is the first of it a node can
+    // take, and check (m) counts from it. A value that came whole counts from when it came.
+    let plan = Plan::generate(31_358_051).without(&[1, 3, 4, 7, 11]);
+    let first = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    }
+    .first_window();
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let healthy = [1, 3, 4];
+    let w = first + 3;
+    let low = (0, w, [0u8; 32], 0u32, 0usize);
+    let high = (0, w, [0xffu8; 32], u32::MAX, usize::MAX);
+    let big = outcome.record.arrivals.range(low..=high);
+    let refused = big
+        .filter(|((_, _, _, count, to), _)| *count > 64 && healthy.contains(to))
+        .map(|(_, at)| *at)
+        .min();
+    assert!(refused.is_some_and(|t| t < 17_000), "{refused:?}");
+    let counted = last_new_value(&outcome.record, 0, w, &healthy);
+    assert!((191_000..192_000).contains(&counted), "{counted}");
+}
+
+// REQ: OA-NOD-020
+#[test]
 fn only_the_first_arrival_of_a_value_moves_the_start_of_the_bound_of_check_m() {
     // Derivation: summary A of a window reaches healthy node 1 at 10 s and node 2 at 12 s, and a
     // second summary B of it (the two values of a liar that gives one to some peers and one to
@@ -1749,6 +1806,16 @@ fn only_the_first_arrival_of_a_value_moves_the_start_of_the_bound_of_check_m() {
     assert_eq!(last_new_value(&record, 3, 8, &[0, 1, 2]), 0);
     record.arrivals.insert((3, 7, d, 56, 1), 40_000);
     assert_eq!(last_new_value(&record, 3, 7, &[0, 1, 2]), 40_000);
+    // A summary of more reports than a window holds, which every node refuses, moves nothing at 50 s;
+    // its header, handed to node 2 at 60 s, does.
+    let big = |receiver| (3, 7, [5u8; 32], 5_000, receiver);
+    for receiver in [1, 2] {
+        record.arrivals.insert(big(receiver), 50_000);
+        record.over_cap.insert(big(receiver), None);
+    }
+    assert_eq!(last_new_value(&record, 3, 7, &[0, 1, 2]), 40_000);
+    record.over_cap.insert(big(2), Some(60_000));
+    assert_eq!(last_new_value(&record, 3, 7, &[0, 1, 2]), 60_000);
     // In a run: member 4 floods the windows ahead from 5 s, some windows every period over and
     // over, so its summary of the tenth window (ready at 65 s) first reaches the healthy nodes
     // when the window comes inside the bounds, a few seconds before it is ready, and is handed

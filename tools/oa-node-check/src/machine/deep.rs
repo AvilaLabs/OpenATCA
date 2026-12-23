@@ -38,6 +38,7 @@
 //! A gap longer than the log is not bridged here: that node is rebuilt from a peer's snapshot,
 //! as a node is today.
 
+use super::audit::AUDIT_HOLD_TICKS;
 use super::*;
 
 impl<E: Engine> Machine<E> {
@@ -91,6 +92,7 @@ impl<E: Engine> Machine<E> {
 
     /// Reads the blocks of the log that are wanted, and drops them again when their time is up.
     pub(super) fn deep_step(&mut self) {
+        self.owed_from = (!self.owed.is_empty()).then(|| self.owed_from.unwrap_or(self.ticks));
         if self.deep.is_some_and(|until| self.ticks >= until) {
             self.deep = None;
             self.session.clear();
@@ -257,8 +259,9 @@ impl<E: Engine> Machine<E> {
         let behind = self.replay.as_ref().map_or(0, |rp| rp.at);
         let mut windows: Vec<u64> = Vec::new();
         // While an audit has blocks to ask, what it needs of the log comes first and the windows
-        // owed wait: they are read for the one replay that follows.
-        if !self.audit_holds() {
+        // owed wait: they are read for the one replay that follows. They wait as long as a replay does.
+        let waited = |at: u64| self.ticks.saturating_sub(at) >= AUDIT_HOLD_TICKS;
+        if !self.audit_holds() || self.owed_from.is_some_and(waited) {
             windows.extend(self.owed.keys().filter(|w| **w >= behind));
         }
         if asked_by != 0 {

@@ -158,6 +158,10 @@ pub struct Record {
     /// the headers or the summary a proof holds; a copy handed on again, by anyone, keeps the
     /// time of the first. What was delivered, after the faults, not what the plan meant.
     pub arrivals: BTreeMap<(usize, u64, Hash, u32, usize), u64>,
+    /// Those of the arrivals that were a summary of more reports than a window holds
+    /// (`Engine::MAX_ITEMS`), which every node refuses, and the first time the node was handed the
+    /// value in a form it may take (a header, or in a proof), if it was.
+    pub over_cap: BTreeMap<(usize, u64, Hash, u32, usize), Option<u64>>,
     /// The time each node first held a summary of a member for a window, or a proof against it, after
     /// it was handed one: (node, member, window). One a node refuses is an arrival and not here.
     pub kept: BTreeMap<(usize, usize, u64), u64>,
@@ -819,14 +823,19 @@ impl<'a, S: Scenario> World<'a, S> {
         }
     }
 
-    /// Keeps the time `to` was first handed a value.
-    fn note_arrival(&mut self, value: (usize, u64, Hash, u32), to: usize) {
+    /// Keeps the time `to` was first handed a value; `over_cap` for a summary every node refuses.
+    fn note_arrival(&mut self, value: (usize, u64, Hash, u32), to: usize, over_cap: bool) {
         let (member, window, inputs, count) = value;
+        let key = (member, window, inputs, count, to);
         let now = self.now;
-        self.record
-            .arrivals
-            .entry((member, window, inputs, count, to))
-            .or_insert(now);
+        if over_cap {
+            if !self.record.arrivals.contains_key(&key) {
+                self.record.over_cap.insert(key, None);
+            }
+        } else if let Some(taken @ None) = self.record.over_cap.get_mut(&key) {
+            *taken = Some(now);
+        }
+        self.record.arrivals.entry(key).or_insert(now);
     }
 
     fn deliver(&mut self, to: usize, from: usize, message: Message<It<S>>) {
@@ -859,7 +868,9 @@ impl<'a, S: Scenario> World<'a, S> {
                 member, summary, ..
             } => {
                 let count = u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX);
-                self.note_arrival((*member, summary.window, summary.inputs, count), to);
+                let over_cap = summary.leaves.len() > <S::E as Engine>::MAX_ITEMS;
+                let value = (*member, summary.window, summary.inputs, count);
+                self.note_arrival(value, to, over_cap);
                 if *member == from {
                     let max = self.delivered_summary.entry(*member).or_insert(0);
                     *max = (*max).max(summary.window);
@@ -869,7 +880,7 @@ impl<'a, S: Scenario> World<'a, S> {
                 // A header a node is handed is a value of the member's it may not have had.
                 for (member, signed) in entries {
                     let h = signed.header;
-                    self.note_arrival((*member, h.window, h.inputs, h.count), to);
+                    self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
                 }
             }
             Message::Void { member, proof, .. } => {
@@ -878,7 +889,7 @@ impl<'a, S: Scenario> World<'a, S> {
                     Proof::Wrong { summary, .. } => [header_of(&summary.summary); 2],
                 };
                 for h in headers {
-                    self.note_arrival((*member, h.window, h.inputs, h.count), to);
+                    self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
                 }
             }
             _ => {}

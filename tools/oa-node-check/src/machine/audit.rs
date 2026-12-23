@@ -36,7 +36,9 @@
 //!    together. The blocks of the gap that have not left memory are asked the same way, window by
 //!    window. A replay does not begin while the audit has blocks still asked of a peer that
 //!    answers (`audit_holds`), nor, with proofs owed in more than one older block, while a peer is
-//!    to be audited (`audit_blind_open`, `revise`).
+//!    to be audited (`audit_blind_open`). It waits `AUDIT_HOLD_TICKS` at most from when it could
+//!    have begun, however long the audit lasts (`replay_held`): what the audit finds later is
+//!    taken in by another.
 //!
 //! The peer answers digests from memory and heads or claims by a read of the claim frames of its
 //! log (`ClaimRead`, one block a read), paid from the same answered-bytes bucket of the asker as
@@ -53,6 +55,11 @@ pub const AUDIT_BLOCKS: u64 = 270;
 /// The blocks a node keeps digests of: seven days of `AUDIT_BLOCKS`. Older ones are let go as new
 /// ones are made, and a peer asked for them says it does not hold them.
 pub const DIGEST_KEEP_BLOCKS: u64 = 7 * AUDIT_BLOCKS;
+/// The most ticks a replay that could begin waits for an audit, and a window owed a proof for its read
+/// of the log: the time the peer has for one answer. Counted from the last answer, a peer that gave
+/// each a little before its time ran out held a replay for as many times that as the audit had
+/// blocks (180 ticks over 39 windows of the toy, 20 blocks).
+pub const AUDIT_HOLD_TICKS: u64 = SEARCH_STEP_TICKS;
 /// Windows before the one a node was at when it last heard a peer that count as not compared.
 pub const AUDIT_SLACK_WINDOWS: u64 = 2;
 /// Bytes of an answer of digests for one block: two 32-byte hashes.
@@ -577,6 +584,25 @@ impl<E: Engine> Machine<E> {
             Stage::Digests | Stage::Inputs { .. } => true,
             Stage::Claims { .. } => !audit.inputs.is_empty(),
         }
+    }
+
+    /// Whether a replay from `first` that could begin now waits for an audit. Proofs owed in more than
+    /// one older block, with a peer heard again that is to be audited, hold it as an audit under way
+    /// does: it would begin from this window, with a second replay of the lane for the older ones.
+    /// The wait is `AUDIT_HOLD_TICKS` at most, and it does not outlast the session that holds the
+    /// block of `first`: with the log shut the window would wait `DEEP_COOLDOWN` ticks more to be read again
+    /// (seed 26702339, where the replay of a proof held for two ticks ended 26 s after its peer's).
+    pub(super) fn replay_held(&mut self, first: u64) -> bool {
+        let older = self.audit_blind_open() && self.owed_blocks_before(first) > 1;
+        if !self.audit_holds() && !older {
+            return false;
+        }
+        let from = *self.held_from.get_or_insert(self.ticks);
+        let closing = first < self.data_floor()
+            && self
+                .deep
+                .is_some_and(|until| until <= self.ticks.saturating_add(1));
+        self.ticks.saturating_sub(from) < AUDIT_HOLD_TICKS && !closing
     }
 
     /// Whether an audit is going on and its peer answered within `SEARCH_STEP_TICKS`.

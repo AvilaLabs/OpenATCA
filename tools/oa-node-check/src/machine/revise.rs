@@ -120,11 +120,6 @@ impl<E: Engine> Machine<E> {
         if self.replay.is_some() {
             return self.replay_step();
         }
-        // A replay does not begin while an audit has blocks still asked: the proofs of all of
-        // them are taken in by one (`audit.rs`).
-        if self.audit_holds() {
-            return false;
-        }
         let next = self.next;
         let gone: Vec<u64> = self
             .stale
@@ -146,15 +141,9 @@ impl<E: Engine> Machine<E> {
         self.stale_since.retain(|w, _| late.contains(w));
         let Some(first) = late.first().copied() else {
             self.blocked.clear();
+            self.held_from = None;
             return false;
         };
-        // Proofs are owed for windows in more than one block older than the first that is late
-        // here, and a peer is heard again that is to be audited: the replay begins when the audit
-        // has asked for all of them, from the oldest, and takes in everything after it, and not
-        // from this window, with a second replay of the lane for the older ones.
-        if self.audit_blind_open() && self.owed_blocks_before(first) > 1 {
-            return false;
-        }
         if self.last_revise_tick == self.ticks
             || (self.ticks < self.replay_ready && !self.cfg.bugs.has(Bug::NoReplayBudget))
         {
@@ -183,6 +172,11 @@ impl<E: Engine> Machine<E> {
             self.last_idle_tick = self.ticks;
             return false;
         }
+        // The replay could begin now. It waits for an audit, for a time (`audit.rs`), but not one
+        // that was under way and begins again.
+        if begun.is_none() && self.replay_held(first) {
+            return false;
+        }
         // The first window whose set differs; the lane goes back to the newest snapshot at or
         // before it, which a node that keeps one for each window is the window itself. Older than
         // the snapshots held, that is the start of the lane.
@@ -201,11 +195,15 @@ impl<E: Engine> Machine<E> {
             .as_ref()
             .map_or(0, |(from, _)| next.saturating_sub(*from));
         // What a replay that began again adopted in this tick is of the same budget.
-        if count == 0 || count <= rate.saturating_sub(self.replayed_tick) {
+        let did = if count == 0 || count <= rate.saturating_sub(self.replayed_tick) {
             self.revise_now(ready, rewind, first, deep)
         } else {
             self.begin_replay(ready, rewind, (first, deep), begun.unwrap_or(self.ticks))
+        };
+        if did || self.replay.is_some() {
+            self.held_from = None;
         }
+        did
     }
 
     /// The newest snapshot at or before `window`, or the start of the lane.
@@ -373,6 +371,7 @@ impl<E: Engine> Machine<E> {
         self.owed.retain(|w, members| {
             *members & !cells.get(w.saturating_sub(start)).unwrap_or_default().void != 0
         });
+        self.owed_from = None;
         self.revisions += 1;
         self.search_revised(done.iter().filter(|(_, d)| d.changed).map(|(w, _)| *w));
         self.out.push(Action::Publish(Notice::Revised {

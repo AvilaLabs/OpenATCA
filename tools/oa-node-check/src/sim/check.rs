@@ -1656,15 +1656,19 @@ fn check_naming(n: &Naming, f: &Facts, record: &Record, out: &mut Vec<Failure>) 
 
 /// The time the last value of `member` for `window` first reached one of the `healthy` nodes: for
 /// each value (a summary, or a header or summary in a proof) the first time any of them was
-/// handed it, and of those the latest. Zero when none did.
+/// handed it in a form it may take, and of those the latest. Zero when none did. A summary of more
+/// reports than a window holds is refused by every node and is no such form: the value counts from
+/// its first header or proof, if one comes (seed 31358051, 175 s later).
 pub fn last_new_value(record: &Record, member: usize, window: u64, healthy: &[usize]) -> u64 {
     let mut firsts: BTreeMap<([u8; 32], u32), u64> = BTreeMap::new();
     let low = (member, window, [0u8; 32], 0u32, 0usize);
     let high = (member, window, [0xffu8; 32], u32::MAX, usize::MAX);
-    for ((_, _, inputs, count, receiver), time) in record.arrivals.range(low..=high) {
-        if healthy.contains(receiver) {
-            let first = firsts.entry((*inputs, *count)).or_insert(*time);
-            *first = (*first).min(*time);
+    for (key, time) in record.arrivals.range(low..=high) {
+        let (_, _, inputs, count, receiver) = key;
+        let taken = record.over_cap.get(key).copied().unwrap_or(Some(*time));
+        if let (true, Some(time)) = (healthy.contains(receiver), taken) {
+            let first = firsts.entry((*inputs, *count)).or_insert(time);
+            *first = (*first).min(time);
         }
     }
     firsts.values().copied().max().unwrap_or(0)

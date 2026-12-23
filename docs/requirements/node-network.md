@@ -198,7 +198,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (m) while a member floods, the healthy nodes hold the same member set and the same comparison checkpoint of each
   window within `flood_lag_ms` of the later of two times: the window being ready, and the last time a value of
   the liar for it or any window before it (a summary, or a header or summary inside a proof) first reached a
-  healthy node. The world records what was really delivered, and only the first arrival of a value counts: a
+  healthy node in a form a node may take: a summary of more reports than a window holds is refused by every node, and its
+  value counts from the first header or proof with it (seed 31,358,051, where that came 175 s later).
+  The world records what was really delivered, and only the first arrival of a value counts: a
   copy handed on again, by anyone, does not move the start, and the two summaries of a liar that gives one to
   some peers and another to the others are two values, the start being the later of their first arrivals. A
   window before it is counted because the checkpoint of a window covers every window before it. What the liar
@@ -905,7 +907,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   1,024 and 256 windows. All the differing windows are asked, block by block, before a replay begins, so one revision
   and one replay take all the proofs: a replay does not begin while the audit has blocks of the inputs asked of a peer
   that answered within `SEARCH_STEP_TICKS`, nor, with proofs owed in more than one older block, while a peer is to be
-  audited. An audit whose peer has not answered for `SEARCH_RESEND_TICKS` (3) stands still while a search goes on, and then goes on where it was. One whose next headers are in the log only
+  audited. It waits `AUDIT_HOLD_TICKS` (10) at most, counted from when it could have begun and not from the last answer,
+  and it begins before the session of the log that holds its oldest late window ends; what the audit finds after that is
+  taken in by another replay. A window owed a proof waits as long, from when it is owed, before its block is read ahead of
+  what the audit wants. Counted from the last answer, a member that took nine ticks for each held a replay 180 ticks over
+  39 windows. A wait that outlasted the session cost a node the 20 ticks of `DEEP_COOLDOWN` and a second replay (seed
+  26,702,339). An audit whose peer has not answered for `SEARCH_RESEND_TICKS` (3) stands still while a search goes on, and then goes on where it was. One whose next headers are in the log only
   while the node does not read its log for the peer is given up and begins again when that wait is over, 80 ticks later at
   least and doubling, as a search is put off (OA-NOD-032). Tests: `tests/machine.rs` (`the_windows_of_a_block_whose_inputs_differ_go_to_the_search_and_one_revision_takes_all_the_proofs`), `tests/sim.rs`.
 - **OA-NOD-044** A peer answers digests from memory and the heads of a block by a read of the claim frames of its log, one
@@ -921,8 +928,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   peer of an audit answered within `SEARCH_STEP_TICKS` (10), so a member that took nine ticks for each answer kept a
   node from finding a difference with every other for nine ticks a block audited (184 ticks in the machine test, 20
   blocks), and two healthy nodes that knew from 154 s that their records differed looked for it at 172 s (seed 31,351,111); a replay does not begin while an audit has blocks of the
-  inputs asked of a peer that answers (`audit_holds`), and an audit waiting for a peer's log read does not hold the
-  node more than `SEARCH_STEP_TICKS` after the last answer. Tests: `tests/machine.rs`.
+  inputs asked of a peer that answers (`audit_holds`), for `AUDIT_HOLD_TICKS` at most (OA-NOD-043), and an audit waiting
+  for a peer's log read does not hold the node more than `SEARCH_STEP_TICKS` after the last answer. Tests: `tests/machine.rs`.
 - **OA-NOD-046** An equivocation made while two healthy nodes were cut off from each other for longer than their memory and then healed (the logs
   they hold are what is audited; a cut-off that lasts to the end of the run is not covered) is said by a healthy node within `audit_bound_ms(keep, gap)` of two of them being able to talk for
   10 s after the claims left their memory: the 10 s, the wait for the block of the claims to leave memory (`keep`

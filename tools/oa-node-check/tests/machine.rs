@@ -6390,9 +6390,27 @@ fn is_question(message: &Message<ToyItem>) -> bool {
 /// The one question a scripted peer has not answered yet, with the tick it was first asked.
 type Waiting = Option<(u64, Message<ToyItem>)>;
 
+/// The answer of a peer that holds other inputs in every block by its digests and the node's own in
+/// every window, so that an audit asks it about each block in turn and finds nothing.
+fn every_block_apart(m: &M, question: &Message<ToyItem>) -> Option<Message<ToyItem>> {
+    let Message::DigestAsk { first, count } = question else {
+        return answer(m, &Peer::SameEverywhere, question);
+    };
+    let entries = (*first..*first + u64::from(*count))
+        .map(|b| {
+            let mut d = m.digest_of(b).unwrap();
+            d.inputs[0] ^= 1;
+            d
+        })
+        .collect();
+    Some(Message::Digests {
+        first: *first,
+        entries,
+    })
+}
+
 /// Node 0 of three keeps 2 windows and has adopted 39. Peer 1, heard again after 40 s, holds
-/// other inputs in every block by its digests and the node's own in every window, so the audit asks it
-/// about each block in turn. Member 2 holds another record in the newest window. Each answers a
+/// every block apart (`every_block_apart`). Member 2 holds another record in the newest window. Each answers a
 /// question `late` ticks after it was first asked: peer 1 the first of `late`, member 2 the second.
 fn audit_and_search(late: [u64; 2]) -> AuditAndSearch {
     let (mut m, mut disk, _, _) = lone_after_silence(10);
@@ -6440,19 +6458,10 @@ fn audit_and_search(late: [u64; 2]) -> AuditAndSearch {
                 break;
             };
             let (_, question) = waiting[peer - 1].take().unwrap();
-            let reply = match &question {
-                Message::DigestAsk { first, count } => Some(Message::Digests {
-                    first: *first,
-                    entries: (*first..*first + u64::from(*count))
-                        .map(|b| {
-                            let mut d = m.digest_of(b).unwrap();
-                            d.inputs[0] ^= 1;
-                            d
-                        })
-                        .collect(),
-                }),
-                ask if peer == 1 => answer(&m, &Peer::SameEverywhere, ask),
-                ask => answer(&m, &other, ask),
+            let reply = if peer == 1 {
+                every_block_apart(&m, &question)
+            } else {
+                answer(&m, &other, &question)
             };
             actions = reply.map_or_else(Vec::new, |r| deliver_read(&mut m, &mut disk, peer, r));
         }
@@ -6506,6 +6515,175 @@ fn an_audit_stands_still_for_a_search_and_goes_on_where_it_was() {
     assert_eq!(did.asked_in_search, 0, "{did:?}");
     assert!(did.audited.is_some_and(|t| t <= 130), "{did:?}");
     assert_eq!(did.begun, 1, "{did:?}");
+}
+
+/// The node of `lone_after_silence` with the ticks counted and peer 1, which holds every block apart
+/// and answers a question nine ticks after it was first asked, or not at all.
+struct SlowAudit {
+    m: M,
+    disk: Disk,
+    t: u64,
+    waiting: Waiting,
+    answers: bool,
+    /// The ticks a session of the log was ready at.
+    deep: Vec<u64>,
+}
+
+impl SlowAudit {
+    fn new(answers: bool) -> Self {
+        let (m, disk, _, _) = lone_after_silence(10);
+        Self {
+            m,
+            disk,
+            t: 0,
+            waiting: None,
+            answers,
+            deep: Vec::new(),
+        }
+    }
+
+    fn give(&mut self, from: usize, message: Message<ToyItem>) {
+        let actions = deliver_read(&mut self.m, &mut self.disk, from, message);
+        self.note(&actions);
+    }
+
+    /// Peer 1 is heard again.
+    fn hear(&mut self) {
+        let windows = Vec::new();
+        self.give(1, Message::Probe { windows });
+    }
+
+    fn note(&mut self, actions: &[Act]) {
+        for action in actions {
+            match action {
+                Action::Send { to: 1, message } if is_question(message) => {
+                    self.waiting.get_or_insert((self.t, message.clone()));
+                }
+                Action::Publish(Notice::Deep { .. }) => self.deep.push(self.t),
+                _ => {}
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.t += 1;
+        let actions = tick_read(&mut self.m, &mut self.disk);
+        self.note(&actions);
+        let t = self.t;
+        if let Some((_, question)) = self.waiting.take_if(|(at, _)| *at + 9 <= t) {
+            if self.answers {
+                if let Some(reply) = every_block_apart(&self.m, &question) {
+                    self.give(1, reply);
+                }
+            }
+        }
+    }
+
+    /// The ticks until member 2 is void in the record of `window`, at most 400.
+    fn until_void(&mut self, window: u64) -> u64 {
+        let from = self.t;
+        while !void_in_record(&self.m, window) && self.t < from + 400 {
+            self.tick();
+        }
+        self.t - from
+    }
+}
+
+// REQ: OA-NOD-043
+#[test]
+fn a_replay_waits_ten_ticks_for_an_audit_however_long_the_audit_lasts() {
+    // Derivation: peer 1 answers each question of the audit after nine ticks, one less than it has
+    // for one, over the 20 blocks of 39 windows. A proof against member 2 comes for the newest window
+    // while the audit goes on: its revision is one window, done in the tick it begins, and it could begin
+    // at once. It waits `AUDIT_HOLD_TICKS` (10) and is made, with the audit going on. Counted from the
+    // last answer it waited for the whole audit, 180 ticks.
+    let mut a = SlowAudit::new(true);
+    a.hear();
+    a.tick();
+    let newest = a.m.next_window() - 1;
+    a.give(2, proof_against_2(newest));
+    let ticks = a.until_void(newest);
+    assert!((9..=11).contains(&ticks), "{ticks} ticks");
+    assert_eq!(a.m.auditing(), Some(1), "the audit goes on");
+}
+
+// REQ: OA-NOD-043
+#[test]
+fn a_window_owed_a_proof_waits_ten_ticks_for_its_read_while_an_audit_goes_on() {
+    // Derivation: as above, with the proof for the third window, which is in the log only. Its block
+    // is read after `AUDIT_HOLD_TICKS` (10) and not when the audit is over, and the revision, which could
+    // begin then, waits ten more. Member 2 gave no reports, so nothing is replayed. With one for the
+    // read and one for the tick order: 22 ticks. Before it was the whole audit, 181.
+    let mut a = SlowAudit::new(true);
+    a.hear();
+    a.tick();
+    let old = SCENARIO.first_window() + 2;
+    a.give(2, proof_against_2(old));
+    let ticks = a.until_void(old);
+    assert!(ticks <= 22, "{ticks} ticks");
+    assert_eq!(a.m.auditing(), Some(1), "the audit goes on");
+}
+
+// REQ: OA-NOD-043
+#[test]
+fn a_replay_begins_before_the_session_that_holds_its_window_ends() {
+    // Derivation: a proof for the third window has the node read its log, and the session lasts
+    // `DEEP_TICKS` (60). Peer 1 is heard and audited in it, and four ticks before its end a proof comes
+    // for the fourth window, of the same block. The replay could begin at once and would wait ten
+    // ticks for the audit, but the session ends before: it is made while the block is held, within
+    // the four ticks, from the one read. Waiting on, the window was read again in the session after,
+    // `DEEP_COOLDOWN` (20) ticks later at least, and the replay began then (seed 26702339).
+    let first = SCENARIO.first_window();
+    let mut a = SlowAudit::new(true);
+    a.give(2, proof_against_2(first + 2));
+    a.until_void(first + 2);
+    let ready = a.deep[0];
+    while a.t < ready + 50 {
+        a.tick();
+    }
+    a.hear();
+    while a.t < ready + 56 {
+        a.tick();
+    }
+    assert_eq!(a.m.auditing(), Some(1));
+    a.give(2, proof_against_2(first + 3));
+    let ticks = a.until_void(first + 3);
+    assert!(ticks <= 4, "{ticks} ticks");
+    assert_eq!(a.deep.len(), 1, "{:?}", a.deep);
+}
+
+// REQ: OA-NOD-043
+#[test]
+fn a_replay_waits_ten_ticks_for_older_windows_owed_with_a_peer_to_be_audited() {
+    // Derivation: peer 1 is heard again and answers nothing, so it is still to be audited when its
+    // audit is given up. A session of the log has just ended, so for `DEEP_COOLDOWN` (20) ticks no other
+    // begins. Proofs come for two old blocks and for the newest window: the revision of the newest,
+    // which is in memory, waits for the older ones for `AUDIT_HOLD_TICKS` (10) and not until the log is
+    // read.
+    let first = SCENARIO.first_window();
+    let mut a = SlowAudit::new(false);
+    a.give(2, proof_against_2(first + 2));
+    a.until_void(first + 2);
+    let ready = a.deep[0];
+    while a.t < ready + 40 {
+        a.tick();
+    }
+    a.hear();
+    while a.t < ready + 62 {
+        a.tick();
+    }
+    assert_eq!(a.m.auditing(), None);
+    assert!(a.m.blind_with(1).is_some());
+    let newest = a.m.next_window() - 1;
+    for window in [first + 4, first + 8, newest] {
+        a.give(2, proof_against_2(window));
+    }
+    let ticks = a.until_void(newest);
+    assert!((9..=11).contains(&ticks), "{ticks} ticks");
+    // The older two follow when the log is read, 18 ticks after they came, a tick apart.
+    let more = a.until_void(first + 8);
+    assert!(ticks + more <= 20, "{ticks} and {more} ticks");
+    assert!(void_in_record(&a.m, first + 4));
 }
 
 // REQ: OA-NOD-043

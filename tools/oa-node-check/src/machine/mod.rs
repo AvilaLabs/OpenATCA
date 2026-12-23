@@ -789,6 +789,10 @@ pub struct Machine<E: Engine> {
     /// Windows older than memory that a proof made void a member of and the node has not adopted
     /// again yet: the node reads its log to go back over them.
     owed: BTreeMap<u64, u64>,
+    /// The tick from which a replay that waits for an audit could have begun, and the one from which
+    /// a window is owed, since the last revision (`AUDIT_HOLD_TICKS`).
+    held_from: Option<u64>,
+    owed_from: Option<u64>,
     /// Reads of the log for those that brought nothing, in a row.
     owed_futile: u32,
     /// Proofs the node made.
@@ -932,6 +936,8 @@ impl<E: Engine> Machine<E> {
             mismatch: BTreeMap::new(),
             answer_budget: vec![ANSWER_BURST_BYTES; members],
             owed: BTreeMap::new(),
+            held_from: None,
+            owed_from: None,
             owed_futile: 0,
             proofs_made: 0,
             audit,
