@@ -760,8 +760,8 @@ fn a_restart_is_told_that_its_new_log_stopped_in_the_rebuild() {
     let mut live = Live::start("rebuild-stop", None, None, &[]);
     for _ in 0..10 {
         live.step(SECOND, Vec::new());
+        live.wait_until_durable();
     }
-    live.wait_until_durable();
     let old = live.dir.join("run.log");
     let (old_summary, dir) = live.finish();
     let again = scratch("rebuild-stop-again");

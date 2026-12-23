@@ -1113,6 +1113,12 @@ impl SyncWriter {
         }
     }
 
+    /// Tests: what the step waited for this writer in the last second of the clock it waited in.
+    #[cfg(test)]
+    pub(crate) fn step_waited(&self) -> Duration {
+        self.waited.1
+    }
+
     /// Tests: a shorter limit than [`WRITER_WAIT`], so a hang is met in a fraction of a second.
     #[cfg(test)]
     pub(crate) fn set_limit(&mut self, limit: Duration) {

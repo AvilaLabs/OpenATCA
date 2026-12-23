@@ -395,6 +395,12 @@ impl Live {
         (steps, slowest)
     }
 
+    /// Holds the writes of the entry chain until they are released, so that an entry made now is
+    /// still waiting for its record at the inputs after it, however fast the disk is.
+    fn hold_records(&self) -> crate::step_io::Release {
+        crate::step_io::arm_held_after(&self.dir, "audit-write", 0)
+    }
+
     /// The short limits of a test whose disk hangs, set just before the hang. What the test records
     /// on the healthy disk before it has the engine's own limits: a disk that other tests sync to
     /// may take longer than [`LIMIT`] for one record, and the entry would be refused.
@@ -476,10 +482,8 @@ fn a_live_entry_is_recorded_then_applied_and_its_log_replays_to_the_same_evidenc
     assert_eq!(live.open_pointouts(), 0, "nothing changes in the step");
     assert!(took < Duration::from_millis(200), "the step took {took:?}");
     let (steps, _) = live.settle(Duration::from_secs(5));
-    assert!(
-        steps >= 2,
-        "a flush and an effect each need a step: {steps}"
-    );
+    // The flush and the effect are two inputs; one step carries both when the flush is on disk in it.
+    assert!(steps >= 1, "it took effect with no step after its own");
     assert!(!live.log.entries_waiting(&live.rt));
     assert_eq!(live.open_pointouts(), 1, "the entry took effect");
     let texts = live.chain_texts();
@@ -709,7 +713,7 @@ fn an_entry_shown_as_accepted_is_found_recorded_after_a_crash_and_none_is_lost()
     let mut live = Live::start("durable", None, None, &[]);
     live.enter(SECOND);
     let (steps, _) = live.settle(Duration::from_secs(5));
-    assert!(steps >= 2);
+    assert!(steps >= 1);
     assert_eq!(live.open_pointouts(), 1);
     let trail = live.log.session.apply_trail();
     assert_eq!(trail.len(), 1, "{trail:?}");
@@ -1787,9 +1791,11 @@ fn a_removal_that_refuses_earlier_held_commands_replays_to_the_same_evidence_and
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.inhibits(), 1);
+    let held = live.hold_records();
     live.alert(area(45));
     live.alert(area(30));
     let removed = live.alert(remove_area(1));
+    held.release();
     assert!(matches!(
         removed.outcome,
         crate::input_log::Outcome::AlertControl(_)
@@ -1835,9 +1841,11 @@ fn a_command_refused_after_its_record_is_listed_by_the_replay_with_its_reason() 
     live.alert(area(60));
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
+    let held = live.hold_records();
     live.alert(area(45));
     live.alert(area(30));
     live.alert(remove_area(1));
+    held.release();
     live.step(SECOND, Vec::new());
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
@@ -1967,6 +1975,7 @@ fn the_report_lists_without_changing_the_verdict_and_an_unresolved_command_after
 fn a_second_deferral_is_refused_by_name_and_changes_nothing_live_and_in_replay() {
     use crate::input_log::Evidence;
     let mut live = Live::start("redefer", None, None, &[]);
+    let held = live.hold_records();
     live.enter(SECOND);
     let waiting = regional_pending_entries(&live.rt).map(crate::commands::PendingEntries::len);
     let applied = live.log.apply(&mut live.rt, &LogInput::DeferEntries);
@@ -1979,6 +1988,7 @@ fn a_second_deferral_is_refused_by_name_and_changes_nothing_live_and_in_replay()
         waiting,
         "nothing changed"
     );
+    held.release();
     live.settle(Duration::from_secs(5));
     assert_eq!(live.open_pointouts(), 1, "the entry still took effect");
     let log_path = live.dir.join("run.log");
@@ -2154,9 +2164,11 @@ fn combined(kept: &[u8], again: &[u8]) -> Vec<u8> {
 #[test]
 fn a_restart_with_one_planned_and_two_held_commands_refuses_all_three_and_queues_no_record() {
     let mut live = Live::start_alerts("alert-restart", None, None, &[]);
+    let held = live.hold_records();
     live.alert(area(60));
     live.alert(area(45));
     live.alert(area(30));
+    held.release();
     live.settle(Duration::from_secs(5));
     let chain = live.dir.join("entry-audit.log");
     let landed = bytes_of(&chain);
@@ -2314,6 +2326,7 @@ fn hold_entries_are_recorded_then_applied_and_their_log_replays_to_the_same_evid
         flight: key,
         version: 1,
     };
+    let held = live.hold_records();
     assert!(matches!(
         live.hold(revise).outcome,
         Outcome::EntryWaiting(2)
@@ -2322,6 +2335,7 @@ fn hold_entries_are_recorded_then_applied_and_their_log_replays_to_the_same_evid
         live.hold(withdraw).outcome,
         Outcome::EntryWaiting(3)
     ));
+    held.release();
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(
@@ -2418,6 +2432,7 @@ fn sector_moves_are_recorded_then_applied_and_their_log_replays_to_the_same_evid
     use crate::input_log::Outcome;
     let mut live = Live::start_alerts("sector-replay", None, None, &[]);
     assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
+    let held = live.hold_records();
     let first = live.sector(sector_move("POSB", 1));
     assert!(
         matches!(first.outcome, Outcome::EntryWaiting(1)),
@@ -2426,6 +2441,7 @@ fn sector_moves_are_recorded_then_applied_and_their_log_replays_to_the_same_evid
     );
     assert_eq!(crate::runtime::regional_sector_version(&live.rt), 1);
     let second = live.sector(sector_move("POSA", 1));
+    held.release();
     assert!(matches!(second.outcome, Outcome::EntryWaiting(2)));
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
@@ -2632,9 +2648,11 @@ fn special_use_areas_are_recorded_then_applied_and_their_log_replays_to_the_same
     );
     // An INACTIVE that waits, then an ACTIVE for the same area: the ACTIVE takes effect at once
     // and the INACTIVE is refused.
+    let held = live.hold_records();
     let waiting = live.sua(Inactive);
     assert!(matches!(waiting.outcome, Outcome::EntryWaiting(2)));
     let active = live.sua(Active);
+    held.release();
     let Outcome::Sua(result) = active.outcome else {
         panic!("an ACTIVE is answered at once: {:?}", active.evidence);
     };
@@ -2818,6 +2836,7 @@ fn sign_ins_wait_a_sign_out_does_not_and_refuses_what_waits_for_its_position_and
         incoming: name("BRAVO"),
         restore: None,
     };
+    let held = live.hold_records();
     assert!(matches!(
         live.signin(1, accept).outcome,
         Outcome::EntryWaiting(_)
@@ -2828,6 +2847,7 @@ fn sign_ins_wait_a_sign_out_does_not_and_refuses_what_waits_for_its_position_and
         "ALPHA stays responsible"
     );
     let out = live.signin(1, SignInRequest::SignOut);
+    held.release();
     let Outcome::SignIn(result) = out.outcome else {
         panic!("a sign-out is answered at once: {:?}", out.evidence);
     };
@@ -3031,6 +3051,7 @@ fn track_entries_wait_unless_they_restore_and_the_log_replays_to_the_same_eviden
         (true, false),
         "suspended at its own input"
     );
+    let held = live.hold_records();
     let waiting = live.track(TrackOp::Free);
     assert!(
         matches!(waiting.outcome, Outcome::EntryWaiting(2)),
@@ -3038,6 +3059,7 @@ fn track_entries_wait_unless_they_restore_and_the_log_replays_to_the_same_eviden
         waiting.evidence
     );
     let start = live.track(TrackOp::Start);
+    held.release();
     let Outcome::Track(result) = start.outcome else {
         panic!("a start is answered at once: {:?}", start.evidence);
     };
@@ -3296,11 +3318,13 @@ fn a_refused_start_cancels_the_positions_held_suspend_and_free_and_the_log_repla
     use crate::input_log::Outcome;
     use crate::track_control::TrackOp;
     let mut live = Live::start_alerts("cancel-track", None, None, &[]);
+    let held = live.hold_records();
     let ours = live.track_by(1, TrackOp::Suspend);
     assert!(waiting(&ours, 1), "{:?}", ours.evidence);
     let behind = live.track_by(1, TrackOp::Free);
     assert!(waiting(&behind, 2), "{:?}", behind.evidence);
     let start = live.track_by(1, TrackOp::Start);
+    held.release();
     let Outcome::Track(result) = start.outcome else {
         panic!("a start is answered at once: {:?}", start.evidence);
     };
@@ -3322,11 +3346,13 @@ fn a_refused_sign_out_cancels_the_held_sign_in_of_its_position_and_not_the_other
     use crate::input_log::Outcome;
     use crate::signin::SignInRequest;
     let mut live = Live::start_alerts("cancel-signin", None, None, &[]);
+    let held = live.hold_records();
     let theirs = live.signin(2, sign_in("BRAVO"));
     assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
     let ours = live.signin(1, sign_in("ALPHA"));
     assert!(waiting(&ours, 2), "{:?}", ours.evidence);
     let out = live.signin(1, SignInRequest::SignOut);
+    held.release();
     let Outcome::SignIn(result) = out.outcome else {
         panic!("a sign-out is answered at once: {:?}", out.evidence);
     };
@@ -3347,11 +3373,13 @@ fn a_refused_sign_out_cancels_the_held_sign_in_of_its_position_and_not_the_other
 fn a_refused_removal_cancels_the_same_positions_held_suppression_and_not_the_others() {
     use crate::input_log::Outcome;
     let mut live = Live::start_alerts("cancel-alert", None, None, &[]);
+    let held = live.hold_records();
     let theirs = live.alert_by(2, area(60));
     assert!(waiting(&theirs, 1), "{:?}", theirs.evidence);
     let ours = live.alert_by(1, area(45));
     assert!(waiting(&ours, 2), "{:?}", ours.evidence);
     let out = live.alert_by(1, remove_area(99));
+    held.release();
     let Outcome::AlertControl(result) = out.outcome else {
         panic!("a removal is answered at once: {:?}", out.evidence);
     };
@@ -3372,9 +3400,11 @@ fn a_refused_active_cancels_the_held_inactive_of_the_area() {
     use crate::input_log::Outcome;
     use crate::sua::SuaStatus::{Active, Inactive, Unknown};
     let mut live = Live::start_alerts("cancel-sua", None, None, &[]);
-    let held = live.sua(Inactive);
-    assert!(waiting(&held, 1), "{:?}", held.evidence);
+    let held = live.hold_records();
+    let inactive = live.sua(Inactive);
+    assert!(waiting(&inactive, 1), "{:?}", inactive.evidence);
     let active = live.sua_dated(Active, 10 * SECOND);
+    held.release();
     let Outcome::Sua(result) = active.outcome else {
         panic!("an ACTIVE is answered at once: {:?}", active.evidence);
     };
@@ -3403,11 +3433,13 @@ fn a_drop_waits_and_a_start_that_takes_effect_refuses_a_held_drop_suspend_or_fre
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.track_marks(), (true, false));
+    let held = live.hold_records();
     let drop = live.track(TrackOp::Drop);
     assert!(waiting(&drop, 2), "a drop waits: {:?}", drop.evidence);
     let free = live.track(TrackOp::Free);
     assert!(waiting(&free, 3), "{:?}", free.evidence);
     let start = live.track(TrackOp::Start);
+    held.release();
     let Outcome::Track(result) = start.outcome else {
         panic!("a start is answered at once: {:?}", start.evidence);
     };
@@ -3556,11 +3588,13 @@ fn a_sign_out_refuses_the_sign_in_held_unchecked_for_its_position() {
     live.settle(Duration::from_secs(5));
     live.step(SECOND, Vec::new());
     assert_eq!(live.holder(1).as_deref(), Some("ALPHA"));
+    let held = live.hold_records();
     let first = live.signin(2, sign_in("BRAVO"));
     assert!(waiting(&first, 2), "{:?}", first.evidence);
     let stale = live.signin(1, sign_in("ALPHA"));
     assert!(waiting(&stale, 3), "{:?}", stale.evidence);
     let out = live.signin(1, SignInRequest::SignOut);
+    held.release();
     assert!(
         matches!(out.outcome, crate::input_log::Outcome::SignIn(_)),
         "{:?}",
@@ -3731,11 +3765,13 @@ fn a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly() 
 fn a_restart_keeps_a_mark_whose_record_was_still_queued_and_says_when_it_is_lost() {
     use crate::alert_control::AlertControlRequest as Request;
     let mut live = Live::start_alerts("emergency-restart", None, None, &[]);
+    let held = live.hold_records();
     live.alert(Request::EmergencyMark { key: ADDRESS });
     live.alert(Request::EmergencyDetail {
         id: 1,
         detail: crate::emergency_marks::Detail::FuelMinutes(45),
     });
+    held.release();
     live.settle(Duration::from_secs(5));
     let landed = bytes_of(&live.dir.join("entry-audit.log"));
     let log_path = live.dir.join("run.log");

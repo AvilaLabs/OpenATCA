@@ -18,15 +18,20 @@ use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_recovery::second_stamp;
 use crate::scale_run::{centre_for, new_runtime, profile_for};
-use crate::step_io::{arm_stall, take_stall};
+use crate::step_io::{arm_held_after, take_stall, Release};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long the stalled operation holds, and the longest an input may take beside it.
-const STALL: Duration = Duration::from_secs(2);
-const INPUT_LIMIT: Duration = Duration::from_millis(500);
+/// The seconds of inputs made while the call is held: fewer than the log may fall behind, so no
+/// input has a reason to wait.
+const BESIDE: u32 = 3;
+/// The longest the call is held, after which an input is taken to wait for it. The inputs take a
+/// fraction of a second.
+const HELD_AT_MOST: Duration = Duration::from_secs(60);
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-log-step-io-{name}-{}", std::process::id()));
@@ -223,36 +228,63 @@ fn the_writer_thread_leaves_the_bytes_the_step_thread_left() {
     }
 }
 
-/// Runs a log with the operation `label` stalled once, armed after the log is made so the stall
-/// falls in the run. Eight cutoffs are fewer than the writer may fall behind, so no input has a
-/// reason to wait.
+/// Lets the held call go on when the sender is dropped, as it is when the test fails too, or after
+/// [`HELD_AT_MOST`], and then says so: an input that waits for the call comes back only after that.
+fn let_go_in_the_end(held: &Release) -> (Sender<()>, Arc<AtomicBool>) {
+    let (passed, told) = std::sync::mpsc::channel();
+    let let_go = Arc::new(AtomicBool::new(false));
+    let (held, says) = (held.clone(), Arc::clone(&let_go));
+    std::thread::spawn(move || {
+        let too_long = told.recv_timeout(HELD_AT_MOST) == Err(RecvTimeoutError::Timeout);
+        says.store(too_long, Ordering::Release);
+        held.release();
+    });
+    (passed, let_go)
+}
+
+/// Runs a log with the first call of the operation `label` held, and gives it the inputs of
+/// [`BESIDE`] seconds while the call is held: each comes back before the call does. That is an order
+/// of two events and no time, so a pause of the machine, or the audit chain's own file calls on the
+/// step thread, which take what the disk takes, are not taken for a wait. The step's own count of
+/// its waits for the writer, which end by themselves in a paced run, does not move.
 fn assert_no_input_waits(name: &str, rolling: bool, label: &'static str) {
     let dir = scratch(name);
     let mut runtime = runtime();
     let mut log = start(&dir, rolling, &mut runtime);
+    // The writer is not given up while the call is held.
+    log.set_writer_limit_for_test(HELD_AT_MOST * 2);
     log.apply_strict(&mut runtime, &set_audit()).unwrap();
-    arm_stall(&dir, label, STALL);
-    let mut longest = Duration::ZERO;
-    for second in 1..=SECONDS {
-        for input in inputs(second) {
-            let before = Instant::now();
-            log.apply(&mut runtime, &input);
-            // An audited command waits for the audit file itself, which this test does not stall.
-            longest = longest.max(before.elapsed());
+    let held = arm_held_after(&dir, label, 0);
+    let (passed, let_go) = let_go_in_the_end(&held);
+    let (mut second, mut beside) = (0, 0);
+    while beside < BESIDE {
+        second += 1;
+        assert!(second <= 2 * SECONDS, "the run never reached {label}");
+        beside += u32::from(held.held());
+        for (at, input) in inputs(second).iter().enumerate() {
+            let (before, waits) = (Instant::now(), log.session.step_waited());
+            log.apply(&mut runtime, input);
+            let (took, waited) = (before.elapsed(), log.session.step_waited());
+            assert!(
+                !let_go.load(Ordering::Acquire) && waited == waits,
+                "input {at} of second {second} waited for the held {label}: it took {took:?}, \
+                 {waited:?} of it in the step's own waits for the writer"
+            );
+        }
+        // The writer gets to the call, or through this second, before the next.
+        while !held.held() && log.durable_cutoffs_for_test() < u64::from(second) {
+            assert!(log.session.stop().is_none(), "the log stopped");
+            std::thread::yield_now();
         }
     }
+    drop(passed);
     let summary = log.finish();
-    let thread = take_stall(&dir, label);
+    let thread = take_stall(&dir, label).expect("the call was held");
     assert_eq!(summary.stop, None);
-    let thread = thread.unwrap_or_else(|| panic!("the run never reached {label}"));
     assert_ne!(
         thread,
         std::thread::current().id(),
         "{label} ran on the step thread"
-    );
-    assert!(
-        longest < INPUT_LIMIT,
-        "an input took {longest:?} beside a stall of {label}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

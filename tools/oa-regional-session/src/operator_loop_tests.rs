@@ -466,9 +466,11 @@ fn an_entry_settled_by_the_loop_alone_is_shown_as_accepted_or_refused_without_a_
     let log = std::env::temp_dir().join(format!("oa-loop-shown-{}.oalog", std::process::id()));
     let (mut runner, output) = runner_with("shown", &log, 20, true);
     run_line(&mut runner, "SELECT ABC101");
+    let held = hold_records(&output);
     run_line(&mut runner, "PO_REQUEST 2");
     run_line(&mut runner, "NEXT");
     let recording = pixels_now(&runner);
+    held.release();
     settle_by_the_loop(&mut runner);
     let rows = console_rows(&runner);
     let last = rows.last().unwrap();
@@ -482,6 +484,7 @@ fn an_entry_settled_by_the_loop_alone_is_shown_as_accepted_or_refused_without_a_
         "the scope shows the new row"
     );
     // Refused: the entry's time is up before its record lands.
+    let held = hold_records(&output);
     runner
         .log
         .as_mut()
@@ -498,6 +501,15 @@ fn an_entry_settled_by_the_loop_alone_is_shown_as_accepted_or_refused_without_a_
         "{:?}",
         published_states(&runner)
     );
+    let began = Instant::now();
+    while !regional_pending_entries(&runner.runtime)
+        .unwrap()
+        .is_empty()
+    {
+        assert!(began.elapsed() < Duration::from_secs(10), "not refused");
+        runner.wait_pass().unwrap();
+    }
+    held.release();
     settle_by_the_loop(&mut runner);
     let rows = console_rows(&runner);
     let last = rows.last().unwrap();
@@ -638,6 +650,12 @@ pub(super) fn signin_runner(name: &str, prefs: &Path) -> (SessionRunner, PathBuf
     (runner, output, log)
 }
 
+/// Holds the writes of the entry chain in `output` until they are released, so that an entry made
+/// now is still waiting for its record at the lines after it, however fast the disk is.
+fn hold_records(output: &Path) -> crate::step_io::Release {
+    crate::step_io::arm_held_after(output, "audit-write", 0)
+}
+
 /// Runs the loop's pass until no entry and no row waits for its record.
 pub(super) fn settled(runner: &mut SessionRunner) {
     let until = Instant::now() + Duration::from_secs(5);
@@ -680,12 +698,14 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
     fs::write(&prefs, "controller ALPHA\nbrightness 80\n").unwrap();
     let before = oa_sealed::read_to_string(&prefs).unwrap();
     let (mut runner, output, log) = signin_runner("console-relief", &prefs);
+    let held = hold_records(&output);
     run_line(&mut runner, "SIGNIN 1 ALPHA");
     assert_eq!(
         journal_rows(&runner, "SIGNIN").len(),
         0,
         "shown as waiting, not yet taken"
     );
+    held.release();
     settled(&mut runner);
     assert!(journal_rows(&runner, "SIGNIN")[0].starts_with("SIGNIN UNIT 1"));
     assert_eq!(
@@ -704,6 +724,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
         "an offer saves nothing"
     );
     let inode = inode_of(&prefs);
+    let held = hold_records(&output);
     run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
     assert_eq!(
         oa_sealed::read_to_string(&prefs).unwrap(),
@@ -711,6 +732,7 @@ fn a_console_relief_with_deferral_on_saves_the_outgoing_preferences_once_after_t
         "the accept has not taken effect, so nothing is saved"
     );
     assert_eq!(inode_of(&prefs), inode);
+    held.release();
     settled(&mut runner);
     let rows = journal_rows(&runner, "SIGNIN");
     assert!(
@@ -758,8 +780,10 @@ fn a_refused_console_relief_saves_nothing() {
     settled(&mut runner);
     run_line(&mut runner, "RELIEF 1 BRAVO");
     settled(&mut runner);
+    let held = hold_records(&output);
     run_line(&mut runner, "ACCEPT RELIEF 1 BRAVO");
     run_line(&mut runner, "SIGNOUT 1");
+    held.release();
     runner.archive_settled();
     let after_signout = inode_of(&prefs);
     settled(&mut runner);
@@ -964,7 +988,7 @@ fn an_end_refused_while_it_waits_names_the_aircraft() {
     run_line(&mut runner, "EMERGENCY");
     settled(&mut runner);
     // The record of the end does not reach the disk until the other position has made its entry.
-    let disk = crate::step_io::arm_held_after(&output, "audit-write", 0);
+    let disk = hold_records(&output);
     run_line(&mut runner, "EMERGENCY_END 1 LANDED");
     run_line(&mut runner, "ACTOR 2");
     run_line(&mut runner, "SELECT ABC101");

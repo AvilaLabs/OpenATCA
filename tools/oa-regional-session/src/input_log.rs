@@ -2648,6 +2648,14 @@ impl<W: Write> SessionLog<W> {
         }
     }
 
+    /// Tests: what the step waited for the writer in the last second of the clock it waited in.
+    #[cfg(test)]
+    pub(crate) fn step_waited(&self) -> std::time::Duration {
+        self.writer
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, SyncWriter::step_waited)
+    }
+
     /// Tests: the seconds the log may be behind, in place of the engine's.
     #[cfg(test)]
     pub(crate) fn set_most_behind(&mut self, seconds: u64) {
