@@ -492,6 +492,10 @@ most four at a time, a block giving way to another after 6 ticks, so a proof for
 does not wait for the next session. A search asks for headers a block at a time, so the peer reads one block for
 each ask. A replay just begun begins again for an older window, so the proofs of a burst cost one replay.
 
+A disk that never answers. After a start a node sends nothing until the disk says that what it read is durable
+(OA-NOD-017). If the disk never says so, the node stays silent for good and says nothing of why, not even to whoever
+runs it: no notice is published, and its peers see a member that is not heard.
+
 Old claims and records by block digests. A node that hears a peer again after longer than its memory used to compare
 nothing of the time between: the claims of those windows had left memory, and a search covered at most 1,024 windows
 in 256 asks. Now a node keeps two 32-byte digests of each block of its log that has left memory, one of the inputs of
@@ -507,6 +511,17 @@ holds every run to a bound and the planted bug `no-audit` fails it. The cut-off 
 end of the run, which failed check (n) before, ends with one record. Not covered, and said in L11 of
 `docs/requirements/node-network.md`: a cut-off that lasts to the end of the run or longer than the seven days of digests a node keeps (1,890 blocks, 120,960 bytes), a claim a node did not log (its
 bucket was empty), and a peer never heard since the node started.
+
+Healthy nodes that did not settle. A few seeds of the sweeps ended with healthy nodes apart. One was for good: a node
+gave its own summary in the ask of its tick before the sync, a crash took the summary, and the one it made after made it
+void at every other node (OA-NOD-017). Others took minutes: two honest nodes read their logs in turn, each while the
+other waited out a read that had brought nothing, and now each says how long it waits so that they read together
+(`LogWait`, OA-NOD-023). Check (r) goes on with any run of the usual length (250 s) that ends with healthy nodes apart
+in any window, to 500 s, and fails if they still are in a window of the first 220 s. So it finds a difference that
+stays. It does not find one that is slow to heal: the sweep prints the seed of every run that healed between 250 s
+and 500 s and the time it did, and checks (i), (m) and (n) hold the nodes to their bounds, in the run gone on with when a
+bound ends after 250 s. A difference in a window after 220 s, or in a run made longer than usual, is asked by those three
+only.
 
 Reports ahead of a node's clock. The engine refuses a whole cutoff that holds one report measured after the time the
 cutoff is stamped with, or that is not later than the last. A node whose clock is a tenth of a second behind would

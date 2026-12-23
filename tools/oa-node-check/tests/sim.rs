@@ -10,13 +10,15 @@
     clippy::panic
 )]
 
+use oa_node_check::machine::store::{frame, frames};
 use oa_node_check::machine::{
     claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase, Relation,
-    ABSENT_NS,
+    ABSENT_NS, TAG_REVISE,
 };
 use oa_node_check::sim::check::{
-    audit_bound_ms, flood_lag_ms, last_new_value, nominal_ready_ms, CUT_OFF_LAG_MS, LOG_CEILING,
-    NAME_BOUND_MS, REQUIRED_WINDOWS,
+    audit_bound_ms, check, check_i_later, check_r_later, flood_lag_ms, last_new_value,
+    late_value_ms, nominal_ready_ms, Failure, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
+    PROMPT_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -24,7 +26,7 @@ use oa_node_check::sim::run::{
     bug_name, bug_named, replay_command, run_crowded, run_plan, run_seed, shrink, BUGS,
 };
 use oa_node_check::sim::toy::{ToyEngine, ToyScenario};
-use oa_node_check::sim::world::Scenario;
+use oa_node_check::sim::world::{Record, Scenario};
 
 fn failed_checks(seed: u64, bugs: Bugs) -> Vec<char> {
     let outcome = run_seed(seed, bugs).unwrap();
@@ -70,11 +72,14 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // when the nodes came to audit a peer they hear again after a silence longer than their
     // memory (seed 1 after a cut-off of 62 s, seed 2 after crashes): the questions about digests
     // and their answers are messages of the trace, and an audit is a notice of it. Seed 0, with no
-    // fault, has no audit and is as it was.
+    // fault, has no audit and is as it was. Seed 2 was re-pinned when a node came to say how long it
+    // does not read its log for a peer: the first difference is a `LogWait` of node 2 at 102.000 s.
+    // And again when a restarted node came to sync what it read before it sends: the first difference is
+    // the sync node 0 asks for at its restart at 57.355 s, and that sync alone gives the new value.
     let pinned: [(u64, u64); 3] = [
         (0, 0xe06f_d15a_b2db_4698),
-        (1, 0xedae_60cc_769f_b39f),
-        (2, 0x5e58_edfa_b494_732f),
+        (1, 0xd47e_5087_a615_7d84),
+        (2, 0x33f3_a30a_f4c6_81a6),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -131,12 +136,32 @@ fn the_landing_gate_seeds_pass_every_check() {
     // received 31 ms before a crash, which took the unsynced write with it (a fault of the check).
     // 28046513, 28048391 and 19301570 check (q) counting a claim that came to a healthy node after its
     // window had left the node's memory and that the node dropped as it came (a fault of the check).
+    // 21211889 a node's own summary given before its sync, which a crash then took; 21006502 two
+    // honest nodes that read their logs in turn and never together; 22100482 a read of the log that
+    // brought a member and no report, counted as a read for nothing; 19404106 the reads of
+    // both; 19806642 check (f) asking for a match whose checkpoint a crash kept from being
+    // sent, and 23303639 the same for a window that left memory first; 20802067 and 21900924 check (m) holding a window to its bound while one before it, of a
+    // disturbance, was still to be settled (faults of the checks). 24303065 an honest peer blamed for
+    // a claim of a window that had left memory. 23112566 check (b) not counting the claim of a node
+    // that stopped for good just after it named, and 23109341 check (o) counting a summary
+    // the node refused as one it held (faults of the checks). 25604658 the summary given before its
+    // sync again; 24110362 check (i) asking at the end of the run for a value of an old window that
+    // a liar gave 30 s before it (a fault of the check). 26006358 an honest peer blamed for the
+    // window a search was for, which was settled, as its claim of a later window differed. 26207371 a
+    // revision that wrote a newer set of a window while its block was on its way from the log: the
+    // older set was kept, the next change of the window was not replayed, and the record was wrong
+    // for good; 26304473 the same, seen on main as two honest nodes that blamed each other. 26702339
+    // an audit that waited for headers in a log its peer had shut, as 20802067: two healthy nodes were
+    // apart for longer than check (m) gives; 26709258 check (i) asking at the end of the run, as 24110362.
+    // 27400564 check (b) asking for a split that no healthy node could see (a fault of the check).
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
         56, 77, 78, 109, 130, 143, 163, 198, 205, 228, 239, 273, 355, 435, 889, 1100, 1152, 1377,
         1526, 1541, 1957, 2119, 2544, 2785, 3126, 3791, 4710, 19_104_341, 19_301_570, 28_042_496,
-        28_046_513, 28_048_391,
+        28_046_513, 28_048_391, 19_404_106, 19_806_642, 20_802_067, 21_006_502, 21_211_889,
+        21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
+        25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 27_400_564,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -193,7 +218,7 @@ fn a_claim_a_crash_took_off_the_disk_is_not_demanded_of_the_node_and_one_it_kept
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from
 /// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
-const FOUND: [(&str, u64, char, u64); 22] = [
+const FOUND: [(&str, u64, char, u64); 23] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
     ("skip-fetched-hash-check", 17, 'g', 40),
@@ -216,6 +241,7 @@ const FOUND: [(&str, u64, char, u64); 22] = [
     ("first-lane-waits", 80, 'o', 400),
     ("whole-log-read", 2, 'p', 20),
     ("no-audit", 7_000_302, 'q', 7_000_303),
+    ("budget-stays-empty", 23_109_341, 'm', 23_109_342),
 ];
 
 // REQ: OA-NOD-021
@@ -395,6 +421,722 @@ fn a_node_that_never_revises_is_left_apart_after_a_partition_and_one_that_revise
     assert!(outcome.stats.revisions >= 4);
     let broken = run_plan(&plan, Bugs::none().with(Bug::NeverRevise)).unwrap();
     assert!(broken.failures.iter().any(|f| f.check == 'i'));
+    // The run gone on with to 500 s has them apart still, which is check (r).
+    assert!(broken.failures.iter().any(|f| f.check == 'r'));
+}
+
+/// The plan with the crashes of `node` at another time.
+fn crash_moved(plan: &Plan, node: usize, to: u64) -> Plan {
+    let mut plan = plan.clone();
+    for fault in &mut plan.faults {
+        if let Fault::Crash { node: n, at, .. } = fault {
+            if *n == node {
+                *at = to;
+            }
+        }
+    }
+    plan
+}
+
+// REQ: OA-NOD-017
+#[test]
+fn a_node_that_crashes_before_its_summary_is_on_disk_is_not_void_for_the_one_it_makes_after() {
+    // Derivation: seed 21211889 without the faults that are not needed. Node 2 has a slow disk (654
+    // ms a sync) and froze its summary of a window at 49.9 s; the ask of its tick at 49.950 s
+    // carried that summary, and the crash at 50.123 s took it and the reports it listed from the
+    // disk. The summary it froze after its restart was another one, and the others held two
+    // signed by it: the honest node was void for the window at all the others for good, and not at
+    // itself (checks (a) and (r)). The crash is moved over 1.6 s in steps of 100 ms, before, in and
+    // after the sync, so the order does not depend on the one time of the seed.
+    let plan = Plan::generate(21_211_889).without(&[1, 2, 5, 7, 8]);
+    let mut times: Vec<u64> = (49_500..51_100).step_by(100).collect();
+    times.push(50_123);
+    for at in times {
+        let outcome = run_plan(&crash_moved(&plan, 2, at), Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "crash at {at} ms: {:?}",
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-023, OA-NOD-032
+#[test]
+fn two_honest_nodes_whose_log_reads_fell_apart_read_together_the_next_time() {
+    // Derivation: seed 21006502 without the faults that are not needed: node 0 floods, node 1's log
+    // is damaged, nodes 2 and 3 are honest, and both crashed (74.0 s and 68.6 s) before a loss of
+    // 407 of 1000 messages at node 3 from 81.2 s to 117.6 s. Node 2's read at 81.6 s brought nothing
+    // for the loss, so it read again at 221.5 s, and node 3's reads at 75.4 s and 155.4 s found the
+    // log of node 2 shut, so its next was at 295.4 s: each read while the other waited, the waits
+    // doubled, and the records were apart in 38 windows at 500 s. Told of each other's waits the two
+    // read together at 221.5 s. The crash of node 3 is moved over 20 s, which moves its reads
+    // against those of node 2.
+    let plan = Plan::generate(21_006_502).without(&[5, 6]);
+    for at in (58_600..=78_600).step_by(2_500) {
+        let outcome = run_plan(&crash_moved(&plan, 3, at), Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "crash at {at} ms: {:?}",
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn the_first_read_that_brings_a_member_and_no_report_is_not_waited_out() {
+    // Derivation: seed 22100482 without the faults that are not needed. Node 0 reads its log for
+    // node 2 at 126 s and adopts an old window again with a member it lacked, whose reports it
+    // held all of: nothing is replayed. That was counted as a read for nothing, and node 0 did not
+    // read for node 2 until 266 s, 16 s after the end of the run, with the window apart. Now the
+    // first such read of a member costs it no wait, and the read that brings the window is said to
+    // have brought it: a `Gone` notice with a revision that replayed nothing.
+    let plan = Plan::generate(22_100_482).without(&[0, 1, 2, 4, 5, 7]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let notices = &outcome.record.notices;
+    let useful = notices.iter().any(|(t, n, notice)| {
+        matches!(notice, Notice::Revised { replayed: 0, .. })
+            && notices
+                .iter()
+                .any(|(at, m, gone)| at == t && m == n && matches!(gone, Notice::Gone { .. }))
+    });
+    assert!(useful, "no read brought a window without a replay");
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn an_honest_peer_that_revised_is_not_blamed_for_its_claim_of_a_window_out_of_memory() {
+    // Derivation: seed 24303065 without the fault that is not needed. Node 3 revised at 115.0 s and
+    // claimed the 16th window with a record that lacked two proofs; node 0 took the proofs at 116.0 s,
+    // when that window had left its memory, so its own claim of the window stayed as it was
+    // before. The two old claims had the same members and other records. Node 3 took the proofs by
+    // 123.0 s and answered from then on with node 0's record; node 0 asked three times, and said at
+    // 126.0 s that the record of node 3 is not what its summaries make. The end of the loss on
+    // all links (110,975 ms) is moved over 16 s, which moves the proofs and the revisions.
+    let plan = Plan::generate(24_303_065).without(&[2]);
+    for end in (104_975..=120_000).step_by(2_000) {
+        let mut plan = plan.clone();
+        for fault in &mut plan.faults {
+            if let Fault::Loss {
+                from: 75_169, to, ..
+            } = fault
+            {
+                *to = end;
+            }
+        }
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "loss to {end} ms: {:?}",
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_b_counts_the_claim_of_a_node_that_stops_just_after_it_names() {
+    // Derivation: seed 23112566 without the faults that are not needed. Members 1 and 2 of five
+    // compute wrong, and nodes 0, 3 and 4 hold the other claim, three of five. Node 0 names both
+    // at 15,259 ms and stops for good at 15,260 ms, before the sync that lets its own claim be sent, so
+    // the record holds that claim of two nodes only. The check counted the claim of a node
+    // that crashed then and not of one that stopped for good; the node cannot know which it is.
+    let plan = Plan::generate(23_112_566).without(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let mut crashed = plan.clone();
+    for fault in &mut crashed.faults {
+        if let Fault::Dead { node, at } = *fault {
+            *fault = crash(node, at, 5_000, 0, false);
+        }
+    }
+    assert_ne!(plan.faults, crashed.faults);
+    for plan in [plan, crashed] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(named_by(&outcome, 0), vec![1, 2]);
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_o_counts_a_summary_from_when_the_node_holds_it_and_not_from_when_it_was_refused() {
+    // Derivation: seed 23109341 without the faults that are not needed. Node 1 is cut off to 75.2 s
+    // while node 4 floods, and the summaries it then takes from its session empty the bucket of
+    // node 4 at 79.0 s. The summary of node 4 for the 15th window comes at 79.0 s and again each
+    // second, and is refused each time until the bucket has filled for it, at 89.0 s. So node 1
+    // holds nothing of node 4 for nine seconds, and adopts the window at 90.0 s, `ABSENT_NS` after it
+    // was ready, as it does without a replay. The check took the first arrival for the summary
+    // being in.
+    let plan = Plan::generate(23_109_341).without(&[1, 2, 3]);
+    let first = ToyScenario {
+        seed: 23_109_341,
+        crowd: 0,
+    }
+    .first_window();
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let arrived = last_new_value(&outcome.record, 4, first + 14, &[1]);
+    let kept = outcome.record.kept.get(&(1, 4, first + 14)).copied();
+    assert!(arrived < 80_000, "{arrived}");
+    assert!(kept.is_some_and(|t| t >= 89_000), "{kept:?}");
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_f_counts_a_match_whose_checkpoint_was_never_sent() {
+    // Derivation: seed 19806642 has node 0 trusted at 80.158 s, at its twelfth match, and crash
+    // at 80.162 s, before the sync that lets the checkpoint of that twelfth window be sent. The check
+    // read the checkpoints sent and counted eleven. The node held the twelfth when it said it was
+    // trusted. In seed 23303639 node 3 has a slow disk (1,486 ms a sync): it matched its revised
+    // checkpoint of the twelfth window at 97.07 s, adopted another window, and the twelfth had left
+    // its memory when the sync was done at 98.42 s, so nobody was sent it. Seed 25108218 is the
+    // first case again: node 4 is trusted at 80.186 s and crashes at 80.210 s. A node that is
+    // trusted at its eleventh match is still found by the check in all three.
+    let early = Bugs::none().with(Bug::TrustAfterEleven);
+    for seed in [19_806_642, 23_303_639, 25_108_218] {
+        assert_eq!(failed_checks(seed, Bugs::none()), Vec::<char>::new());
+        assert!(failed_checks(seed, early).contains(&'f'), "seed {seed}");
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_m_gives_a_window_the_time_of_an_older_one_that_a_disturbance_left_apart_and_no_more() {
+    // Derivation: the checkpoint of a window covers every window before it. In seed 21900924 a
+    // cut-off from 23.9 s to 53.3 s left the fourth window apart, an audit found it at 85 s and
+    // it was settled at 96 s, inside the bound of check (n) after that cut-off (53.3 s and 60 s
+    // and 6 s of replay: 119 s); the twelfth window, with no fault near it, was held to 93 s. In seed
+    // 20802067 the seventh was found at 138 s and the replays it cost held back the search for the
+    // windows the liar splits after it, all settled at 188 s (bound 120 s and 60 s and 13 s: 193 s).
+    // Since a search is put off and a restart syncs before it sends, that run goes another way and
+    // every window is settled inside its first bound.
+    // Nodes that do not search for a difference older than memory are apart past the later time in
+    // the second, and the check says so.
+    let first = Plan::generate(21_900_924).without(&[0, 2, 4, 5]);
+    let second = Plan::generate(20_802_067).without(&[0, 1, 2, 3, 4, 7, 9, 13]);
+    for plan in [&first, &second] {
+        let outcome = run_plan(plan, Bugs::none()).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        let asked = outcome.stats.healing.asked;
+        assert!(asked > 0 || plan.seed != first.seed, "seed {}", plan.seed);
+    }
+    let broken = run_plan(&second, Bugs::none().with(Bug::NoOldSearch)).unwrap();
+    assert!(
+        broken
+            .failures
+            .iter()
+            .any(|f| f.check == 'm' && f.text.contains("the bound of the disturbance")),
+        "{:?}",
+        broken.failures
+    );
+}
+
+/// The plan with a loss of nothing (0 of 1000 messages): the checks count it as a disturbance and
+/// the run is the same.
+fn with_idle_loss(plan: &Plan, from: u64, to: u64) -> Plan {
+    let mut plan = plan.clone();
+    plan.faults.push(Fault::Loss {
+        scope: Scope::All,
+        from,
+        to,
+        permille: 0,
+        salt: 1,
+    });
+    plan
+}
+
+/// The failures of a check that say `text`.
+fn failed_with<'a>(failures: &'a [Failure], check: char, text: &str) -> Vec<&'a str> {
+    failures
+        .iter()
+        .filter(|f| f.check == check && f.text.contains(text))
+        .map(|f| f.text.as_str())
+        .collect()
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_m_asks_at_the_later_time_for_the_checkpoint_too_and_not_only_for_what_the_logs_hold() {
+    // Derivation: in seed 21900924 without the faults that are not needed one window is given until
+    // 119 s, for an older one a cut-off left apart, and by then every healthy node has published the
+    // same checkpoint of it. The record is then changed as a faulty node would have it: node 0
+    // adopts the window and logs it as before, and (1) sent no checkpoint of it to anyone, or (2) sent
+    // one with another state. What the logs hold is the same, so a check that reads only them at the
+    // later time passes both. The window is the one whose missing checkpoint fails with the words
+    // of the later time: exactly one, as `healing.asked` counts.
+    let plan = Plan::generate(21_900_924).without(&[0, 2, 4, 5]);
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert_eq!(outcome.stats.healing.asked, 1);
+    let of = "the bound of the disturbance";
+    let mut found = (0, 0);
+    let first = scenario.first_window();
+    for window in first..first + REQUIRED_WINDOWS {
+        let key = (0, LaneKind::Compare, window);
+        let mut silent = outcome.record.clone();
+        silent.published.remove(&key);
+        let (failures, _) = check(&scenario, &plan, &silent);
+        found.0 += failed_with(&failures, 'm', "n0 had published no checkpoint")
+            .iter()
+            .filter(|text| text.contains(of))
+            .count();
+        let mut other = outcome.record.clone();
+        for published in other.published.get_mut(&key).unwrap() {
+            published.body.state[0] ^= 1;
+        }
+        let (failures, _) = check(&scenario, &plan, &other);
+        found.1 += failed_with(&failures, 'm', "had not published the same checkpoint")
+            .iter()
+            .filter(|text| text.contains(of))
+            .count();
+    }
+    assert_eq!(found, (1, 1));
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_m_asks_later_when_another_disturbance_falls_before_its_time_and_past_the_end_of_the_run() {
+    // Derivation: a loss of nothing changes the plan the check reads and not the run. Seed 21900924
+    // as above gives a window until 119 s. A loss from 110 s to 111 s moves that to 111 + 60 +
+    // 12 = 183 s, inside the run; one from 110 s to 185 s to 185 + 60 + 19 = 264 s, past the end of the
+    // run at 250 s, so the run is gone on with and the check asks there. In seed 20802067 one from
+    // 190 s to 191 s moves 193 s to 191 + 60 + 20 = 271 s: nodes that do not search for a
+    // difference older than memory are apart then still, and are found in the run gone on with.
+    // Before, nothing was asked of any of them.
+    let first = Plan::generate(21_900_924).without(&[0, 2, 4, 5]);
+    for (to, counts) in [(111_000, (0, 1, 0)), (185_000, (0, 0, 1))] {
+        let outcome = run_plan(&with_idle_loss(&first, 110_000, to), Bugs::none()).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        let healing = outcome.stats.healing;
+        assert_eq!(
+            (healing.asked, healing.moved, healing.later),
+            counts,
+            "{healing:?}"
+        );
+        assert_eq!(healing.past_end + healing.released, 0, "{healing:?}");
+    }
+    let second = Plan::generate(20_802_067).without(&[0, 1, 2, 3, 4, 7, 9, 13]);
+    let later = with_idle_loss(&second, 190_000, 191_000);
+    let broken = run_plan(&later, Bugs::none().with(Bug::NoOldSearch)).unwrap();
+    assert!(
+        !failed_with(&broken.failures, 'm', "by 271000 ms, the bound").is_empty(),
+        "{:?}",
+        broken.failures
+    );
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_i_gives_the_nodes_the_time_of_a_value_of_an_old_window_a_liar_gave_near_the_end() {
+    // Derivation: in seed 24110362 without the faults that are not needed node 4 gives two summaries of
+    // each window for the whole run. Of the 15th and 16th window all the healthy nodes hold one of
+    // the two from 134 s on, and the same record. At 220.02 s node 4 answers node 1 with the
+    // other, and in 40 ms all hold the proof. The windows are in the log only: nodes 0, 1 and 2 have
+    // theirs open and go back at 240 s to 242 s, and node 3 has just closed a session, so it reads
+    // at 233 s, replays 43 windows at 2 a tick and is done at 257 s, 7 s after the end of the run. No
+    // node could have been told by then. The check asks after the bound of the value (220 s and
+    // 80 + 46 + 3 ticks, 10 s and 1 s: 360 s) in the run gone on with. A node that never
+    // revises is apart then still, and is found.
+    let plan = Plan::generate(24_110_362).without(&[0, 2, 3, 5, 6, 7]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let stats = &outcome.stats;
+    assert_eq!(stats.settled_later, (1, 0));
+    assert!(
+        (250_000..stats.settle_later).contains(&stats.healed_ms) && stats.settle_later < 365_000,
+        "healed at {} ms, asked at {} ms",
+        stats.healed_ms,
+        stats.settle_later
+    );
+    assert_eq!(late_value_ms(220_000, 2), 80_000 + 46_000 + 3_000 + 11_000);
+    assert!(220_000 + late_value_ms(220_000, 2) < SETTLE_END_MS);
+    // The same run gone on with: its record passes, and a record in which node 3 never took the value
+    // in, so that it is apart from the others at the bound, does not.
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let mut longer = plan.clone();
+    longer.faults.push(Fault::Memory {
+        keep: plan.keep_windows(scenario.keep_windows()),
+        run_ms: SETTLE_END_MS,
+    });
+    let mut record = run_plan(&longer, Bugs::none()).unwrap().record;
+    let asked = |record: &Record| check_i_later(&scenario, &longer, record, stats.settle_later);
+    assert_eq!(asked(&record), (true, None));
+    let window = scenario.first_window() + 14;
+    record.held_sets.get_mut(&(3, window)).unwrap().pop();
+    let (_, failure) = asked(&record);
+    assert_eq!(failure.map(|f| f.check), Some('i'));
+    // Nor does one whose sets are the same and whose record is not, from the window on.
+    let mut record = run_plan(&longer, Bugs::none()).unwrap().record;
+    for ((node, _, w), published) in &mut record.published {
+        if *node == 3 && *w > window {
+            published.iter_mut().for_each(|p| p.body.root[0] ^= 1);
+        }
+    }
+    let (_, failure) = asked(&record);
+    assert!(failure.is_some_and(|f| f.text.contains("published no checkpoint that is the same")));
+    // A claim of the same inputs with another state is no window on its way: it fails at once.
+    let mut computed = outcome.record.clone();
+    let key = (1, LaneKind::Compare, scenario.first_window() + 37);
+    let last = computed
+        .published
+        .get_mut(&key)
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    last.body.state[0] ^= 1;
+    let (failures, _) = check(&scenario, &plan, &computed);
+    assert!(!failed_with(&failures, 'i', "n0 and n1 hold different comparison").is_empty());
+    // Node 3 cut off from 219 s to 490 s never gets the value, and the run fails for it.
+    let mut cut = plan.clone();
+    cut.faults.push(Fault::Partition {
+        side: 0b01000,
+        from: 219_000,
+        to: 490_000,
+    });
+    let outcome = run_plan(&cut, Bugs::none()).unwrap();
+    assert!(
+        !failed_with(&outcome.failures, 'i', "the bound of a value").is_empty(),
+        "{:?}",
+        outcome.failures
+    );
+    // A difference with no such value is asked at the end of the run, as it was.
+    let broken = run_plan(&dead_plan_healed(), Bugs::none().with(Bug::NeverRevise)).unwrap();
+    assert!(!failed_with(&broken.failures, 'i', "hold different member sets").is_empty());
+    assert_eq!(broken.stats.settle_later, 0);
+}
+
+/// A cut-off longer than the memory with no liar, healed well before the end of the run.
+fn dead_plan_healed() -> Plan {
+    written(
+        7,
+        4,
+        vec![Fault::Partition {
+            side: 0b0011,
+            from: 30_000,
+            to: 90_000,
+        }],
+    )
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_run_that_ends_with_nodes_apart_and_heals_when_gone_on_with_says_when() {
+    // Derivation: a cut-off of two nodes from the other two that ends 2 s before the end of the run at
+    // 250 s. The windows of the cut-off are apart at the end, the two sides exchange what they lack
+    // after it, from their logs, and hold one record well before 500 s: check (r) fails nothing,
+    // and the time is said. In a run with no fault nothing is said.
+    let plan = written(
+        7,
+        4,
+        vec![Fault::Partition {
+            side: 0b0011,
+            from: 190_000,
+            to: 248_000,
+        }],
+    );
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(failed_with(&outcome.failures, 'r', "").is_empty());
+    let healed = outcome.stats.healed_ms;
+    assert!((250_001..400_000).contains(&healed), "{healed}");
+    let quiet = run_plan(&written(7, 4, Vec::new()), Bugs::none()).unwrap();
+    assert_eq!(quiet.stats.healed_ms, 0);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_b_still_fails_a_naming_without_a_majority_by_a_node_that_stops_later_or_just_after() {
+    // Derivation: seed 23112566 as above: node 0 names members 1 and 2 with its own claim and those of
+    // nodes 3 and 4 behind it, three of five, and stops 1 ms later. (1) With the claims of node 3
+    // taken from the record two are left and the naming is wrong, stop or no stop. (2) With the stop
+    // of node 0 in the plan the check reads moved 20 s on, a claim of node 0 that was never sent
+    // is not explained by it, and the naming fails too.
+    let plan = Plan::generate(23_112_566).without(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    // The naming at 15.259 s, of the second window; those of the first were at 10.2 s.
+    let wrong = format!(
+        "in comparison window {} at 15259 ms, where no claim",
+        scenario.first_window() + 1
+    );
+    let wrong = wrong.as_str();
+    let (failures, _) = check(&scenario, &plan, &outcome.record);
+    assert!(failed_with(&failures, 'b', wrong).is_empty());
+    let mut alone = outcome.record.clone();
+    alone.published.retain(|(node, _, _), _| *node != 3);
+    let (failures, _) = check(&scenario, &plan, &alone);
+    assert!(!failed_with(&failures, 'b', wrong).is_empty());
+    let mut later = plan.clone();
+    for fault in &mut later.faults {
+        if let Fault::Dead { at, .. } = fault {
+            *at += 20_000;
+        }
+    }
+    let (failures, _) = check(&scenario, &later, &outcome.record);
+    assert!(!failed_with(&failures, 'b', wrong).is_empty());
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_o_still_fails_a_late_adoption_and_takes_a_refusal_only_from_a_budget_notice_near_it() {
+    // Derivation: seed 23109341 as above: node 1 is said to have run out of budget for node 4, refuses
+    // its summary of the 15th window and adopts the window 1 s after it holds it, in a replay. (1) An
+    // adoption more than `PROMPT_MS` later is one the replay held up, and fails. (2) Without the
+    // notice, or (3) with it 200 s before, when a bucket fills in 55 s and nothing was refused
+    // between, nothing explains why the summary that came at 79 s was not held, and the adoption at
+    // 90 s fails.
+    let plan = Plan::generate(23_109_341).without(&[1, 2, 3]);
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let window = scenario.first_window() + 14;
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let of = format!("n1 adopted window {window} ");
+    let fails = |record: &Record| {
+        let (failures, _) = check(&scenario, &plan, record);
+        !failed_with(&failures, 'o', &of).is_empty()
+    };
+    assert!(!fails(&outcome.record));
+    let mut late = outcome.record.clone();
+    *late.adopts.get_mut(&(1, window)).unwrap() += PROMPT_MS + 5_000;
+    assert!(fails(&late));
+    let budget = |notice: &Notice| *notice == Notice::Budget { member: 4 };
+    let mut unsaid = outcome.record.clone();
+    unsaid
+        .notices
+        .retain(|(_, node, notice)| *node != 1 || !budget(notice));
+    assert!(fails(&unsaid));
+    let mut long_ago = unsaid.clone();
+    long_ago
+        .notices
+        .insert(0, (0, 1, Notice::Budget { member: 4 }));
+    assert!(fails(&long_ago));
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_b_asks_for_a_split_of_each_healthy_node_that_held_one_and_of_no_other() {
+    // Derivation: nodes 0 and 1 of four compute wrong the same way from the start, so every window is
+    // two claims with two nodes each, and nodes 2 and 3 hold all four claims of it: each says a split
+    // of each window. With what node 2 said of one window taken out of the record, (b) fails and
+    // names the node and the window, though node 3 said it of that window and node 2 of the others.
+    let compute = |node| Fault::Compute { node, from: 0 };
+    let plan = Plan {
+        seed: 1,
+        members: 4,
+        faults: vec![compute(0), compute(1)],
+    };
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let window = scenario.first_window() + 5;
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.stats.splits, 1);
+    let split = Notice::Split {
+        lane: LaneKind::Compare,
+        window,
+    };
+    let mut quiet = outcome.record.clone();
+    quiet
+        .notices
+        .retain(|(_, node, notice)| *node != 2 || *notice != split);
+    assert_eq!(quiet.notices.len() + 1, outcome.record.notices.len());
+    let asked = |record: &Record| {
+        let (failures, stats) = check(&scenario, &plan, record);
+        assert_eq!(stats.splits, 1);
+        let about = failures.iter().filter(|f| f.text.contains("even split"));
+        about.map(|f| (f.check, f.text.clone())).collect::<Vec<_>>()
+    };
+    let failures = asked(&quiet);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, 'b');
+    assert!(failures[0].1.contains(&format!(
+        "n2 held an even split of comparison window {window}"
+    )));
+    // Node 3's claim of the window came to node 2 after it had left memory: node 2 held one
+    // against two, which is no split, and only node 3 is asked for one.
+    for (to, _, _, at) in quiet
+        .received
+        .get_mut(&(3, LaneKind::Compare, window))
+        .unwrap()
+    {
+        if *to == 2 {
+            *at = 200_000;
+        }
+    }
+    assert_eq!(asked(&quiet), vec![]);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn two_wrong_claims_against_two_right_ones_are_no_split_when_no_healthy_node_heard_both_right_ones()
+{
+    // Derivation: the plan of seed 27400564 less the faults it does not need. Nodes 1 and 2 compute
+    // window 358938003 wrong in the same way, and node 0 is cut off from all from 21.4 s to 79.3 s:
+    // its right claim comes to node 1 at 80.0 s, when the window has left memory, and never to node
+    // 3, which held one right claim against two wrong ones and says that they disagree.
+    let plan = Plan::generate(27_400_564).without(&[2, 4, 5, 6]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let (lane, window) = (LaneKind::Compare, 358_938_003);
+    let state = |node: usize| {
+        outcome.record.published[&(node, lane, window)][0]
+            .body
+            .state
+    };
+    assert_eq!((state(0), state(1)), (state(3), state(2)));
+    assert_ne!(state(0), state(1));
+    let said = |notice: Notice| {
+        let all = outcome.record.notices.iter();
+        all.filter(|(_, node, n)| *node == 3 && *n == notice)
+            .count()
+    };
+    assert_eq!(said(Notice::Disagree { lane, window }), 1);
+    assert_eq!(said(Notice::Split { lane, window }), 0);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_node_that_decided_a_window_by_a_claim_passed_on_has_no_split_of_it_to_say() {
+    // Derivation: the plan of seed 30000992. Nodes 1 and 3 of five compute wrong; node 4 is down from
+    // 35.1 s to 54.1 s and its link with node 2 lost from 37.9 s, so what reached it itself of window
+    // 358938005 is its own claim and node 0's against two. Node 2's claim was passed on to it by
+    // another: three of five, and it names nodes 1 and 3.
+    let outcome = run_seed(30_000_992, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let (lane, window) = (LaneKind::Compare, 358_938_005);
+    let direct = &outcome.record.received[&(2, lane, window)];
+    assert!(!direct.iter().any(|(to, ..)| *to == 4));
+    let named: Vec<usize> = outcome
+        .record
+        .notices
+        .iter()
+        .filter_map(|(_, node, notice)| match notice {
+            Notice::Compute {
+                member, window: w, ..
+            } if *node == 4 && *w == window => Some(*member),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, vec![1, 3]);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_r_asks_for_the_same_record_and_not_only_for_the_same_sets() {
+    // Derivation: the run of the test of check (i) above, gone on with to 500 s: its nodes held different
+    // reports at the end and hold the same now, so (r) passes. The same run fails it when node 3 never
+    // took the last value of the 15th window in, and when the sets of its log are the same and its
+    // checkpoints of every window after that are of another record, as in seed 26207371.
+    let plan = Plan::generate(24_110_362).without(&[0, 2, 3, 5, 6, 7]);
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let first = scenario.first_window();
+    let mut longer = plan.clone();
+    longer.faults.push(Fault::Memory {
+        keep: plan.keep_windows(scenario.keep_windows()),
+        run_ms: SETTLE_END_MS,
+    });
+    let record = run_plan(&longer, Bugs::none()).unwrap().record;
+    assert_eq!(check_r_later(first, &longer, &record), None);
+    let mut other = record.clone();
+    for ((node, _, w), published) in &mut other.published {
+        if *node == 3 && *w > first + 14 {
+            published.iter_mut().for_each(|p| p.body.root[0] ^= 1);
+        }
+    }
+    let failure = check_r_later(first, &longer, &other).unwrap();
+    assert_eq!(failure.check, 'r');
+    assert!(failure
+        .text
+        .contains("published no checkpoint that is the same"));
+    let mut apart = record;
+    let (log, _) = &mut apart.disks[3];
+    let (all, _, _) = frames(log);
+    let kept: Vec<u8> = all
+        .iter()
+        .filter(|p| p.first() != Some(&TAG_REVISE))
+        .flat_map(|p| frame(p))
+        .collect();
+    *log = kept;
+    let failure = check_r_later(first, &longer, &apart).unwrap();
+    assert!(failure.text.contains("hold different members or reports"));
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_set_written_while_the_block_of_its_window_is_read_is_the_one_the_node_goes_on_from() {
+    // Derivation: seeds 26207371 and 26304473 without the faults that are not needed. In both node 3
+    // is cut off from the others, reads its log when it is back, and a revision of it writes a
+    // newer set of a window that has left its memory while the block of the window is on its way
+    // from the log (in the first window 6, 14 reports for 13). A proof against the liar then takes
+    // the added report out again. A node that kept the set from before the revision sees no change to
+    // its record, replays nothing, and holds another record than the others in every window after
+    // it, with the same sets in its log: check (i) fails at the end of the run, or two honest
+    // nodes say of each other that the record is false (check (a)).
+    for (seed, not_needed) in [
+        (26_207_371, &[2, 4, 5, 9][..]),
+        (26_304_473, &[0, 1, 2, 3, 5, 6][..]),
+    ] {
+        let plan = Plan::generate(seed).without(not_needed);
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "seed {seed}: {:?}",
+            outcome.failures
+        );
+    }
+}
+
+// REQ: OA-NOD-018
+#[test]
+fn half_of_the_seeds_finish_the_reads_of_a_log_in_another_order_than_they_were_asked_for() {
+    // Derivation: `Action::ReadLog` promises no order. A seed whose disks keep it has no read that was
+    // done after one asked for later; of the others, those that read a block of more ranges than one
+    // have some. The same seed gives the same count again.
+    let overtaken = |seed: u64| {
+        let outcome = run_seed(seed, Bugs::none()).unwrap();
+        outcome.record.reads_overtaken
+    };
+    let counts: Vec<u64> = (0..40).map(overtaken).collect();
+    let some = counts.iter().filter(|n| **n > 0).count();
+    assert!((4..=36).contains(&some), "{counts:?}");
+    let at = counts.iter().position(|n| *n > 0).unwrap();
+    assert_eq!(overtaken(at as u64), counts[at]);
+}
+
+// REQ: OA-NOD-017
+#[test]
+fn a_node_that_restarts_is_not_void_for_a_summary_its_crash_took_whatever_else_the_plan_has() {
+    // Derivation: seed 25604658 without the faults that are not needed: node 3 has a late feed and
+    // stops at 85.050 s; its tick had given its summary of the 16th window before the sync, and nodes 1
+    // and 2 said at 104.02 s that it signed two. The crash is moved over 1.6 s, as in the
+    // test of seed 21211889.
+    let plan = Plan::generate(25_604_658).without(&[1, 4, 5, 6, 7]);
+    let mut times: Vec<u64> = (84_300..85_900).step_by(100).collect();
+    times.push(85_050);
+    for at in times {
+        let outcome = run_plan(&crash_moved(&plan, 3, at), Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "crash at {at} ms: {:?}",
+            outcome.failures
+        );
+    }
 }
 
 // REQ: OA-NOD-023

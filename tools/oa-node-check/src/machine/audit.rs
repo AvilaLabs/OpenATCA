@@ -627,6 +627,20 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// The peer of an audit whose next headers cannot be compared before a tick, and that tick.
+    fn audit_closed(&self) -> Option<(usize, u64)> {
+        let audit = self.audit.run.as_ref()?;
+        match &audit.stage {
+            Stage::Inputs {
+                step: InputStep::Heads { found, at },
+                ..
+            } => self
+                .heads_closed(audit.peer, found, *at)
+                .map(|until| (audit.peer, until)),
+            _ => None,
+        }
+    }
+
     // ---- the audit begins, goes on and ends ----
 
     /// The part of a tick that belongs to the audit.
@@ -647,6 +661,16 @@ impl<E: Engine> Machine<E> {
         if let Stage::Settle { until } = audit.stage {
             if now >= until {
                 self.audit_finish();
+            }
+            return;
+        }
+        if let Some((peer, until)) = self.audit_closed() {
+            // As a search is (`search_put_off`): the headers are in logs that are not read before
+            // `until`, and the audit begins again then.
+            self.audit_yield();
+            self.audit_wait(peer);
+            if let Some((_, at)) = self.audit.wait.get_mut(&peer) {
+                *at = (*at).max(until);
             }
             return;
         }

@@ -1,11 +1,14 @@
 //! Running a seed (shell): make the plan, run the world, check the record; and, for a failure,
 //! reduce the plan and say how to replay it.
 
-use super::check::{check, Failure, Stats};
-use super::plan::Plan;
+use super::check::{
+    check, check_i_later, check_m_later, check_r_later, healed_at, records_apart, Failure, Stats,
+    SETTLE_END_MS,
+};
+use super::plan::{Fault, Plan};
 use super::real::RealScenario;
 use super::toy::ToyScenario;
-use super::world::{Record, Scenario, World};
+use super::world::{Record, Scenario, World, END_MS};
 use crate::machine::{Bug, Bugs};
 
 /// Everything one run of the toy engine gives.
@@ -18,7 +21,7 @@ pub struct Outcome {
 }
 
 /// The planted bugs, by the name the command line gives them.
-pub const BUGS: [(&str, Bug); 22] = [
+pub const BUGS: [(&str, Bug); 23] = [
     ("publish-before-sync", Bug::PublishBeforeSync),
     ("trust-after-one-match", Bug::TrustAfterOneMatch),
     ("skip-fetched-hash-check", Bug::SkipFetchedHashCheck),
@@ -41,6 +44,7 @@ pub const BUGS: [(&str, Bug); 22] = [
     ("first-lane-waits", Bug::FirstLaneWaits),
     ("whole-log-read", Bug::WholeLogRead),
     ("no-audit", Bug::NoAudit),
+    ("budget-stays-empty", Bug::BudgetStaysEmpty),
 ];
 
 pub fn bug_named(name: &str) -> Option<Bug> {
@@ -70,10 +74,40 @@ pub fn run_real(scenario: &RealScenario, plan: &Plan, bugs: Bugs) -> Result<Outc
     run_scenario(scenario, plan, bugs)
 }
 
-/// Runs a plan in the world of a scenario and checks the record.
+/// Runs a plan in the world of a scenario and checks the record. When healthy nodes hold different
+/// records at the end the run is made again to `SETTLE_END_MS`, to tell a difference on its way
+/// to be settled from one that stays (check (r)), and so it is when check (m) gave a window more
+/// time than the run had, or a value of an old window came too late for check (i) to ask at the end;
+/// the outcome is of the first run, with what the longer one failed.
 pub fn run_scenario<S: Scenario>(scenario: &S, plan: &Plan, bugs: Bugs) -> Result<Outcome, String> {
     let record = World::new(scenario, plan, bugs).run()?;
-    let (failures, stats) = check(scenario, plan, &record);
+    let (mut failures, mut stats) = check(scenario, plan, &record);
+    let first = scenario.first_window();
+    let apart = plan.end_ms().0 == END_MS && records_apart(first, plan, &record).is_some();
+    if apart || !stats.heal_later.is_empty() || stats.settle_later > 0 {
+        let mut longer = plan.clone();
+        longer.faults.push(Fault::Memory {
+            keep: plan.keep_windows(scenario.keep_windows()),
+            run_ms: SETTLE_END_MS,
+        });
+        let later = World::new(scenario, &longer, bugs).run()?;
+        let (late, healing) = check_m_later(scenario, &longer, &later, &stats.heal_later);
+        failures.extend(late);
+        stats.healing = stats.healing.plus(healing);
+        if stats.settle_later > 0 {
+            let (asked, failure) = check_i_later(scenario, &longer, &later, stats.settle_later);
+            stats.settled_later.0 += u64::from(asked);
+            stats.settled_later.1 += u64::from(!asked);
+            failures.extend(failure);
+        }
+        if apart {
+            let failure = check_r_later(first, &longer, &later);
+            if failure.is_none() {
+                stats.healed_ms = healed_at(first, &longer, &later);
+            }
+            failures.extend(failure);
+        }
+    }
     Ok(Outcome {
         plan: plan.clone(),
         record,

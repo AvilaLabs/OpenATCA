@@ -4,7 +4,7 @@
 //! and plan give the same run.
 
 use super::auth::SimAuth;
-use super::check::LOG_CEILING;
+use super::check::{adopted_in, HeldFrom, LOG_CEILING};
 use super::plan::{Fault, Flip, Plan, Target};
 use super::rng::{mix, mix_all};
 use crate::machine::{
@@ -120,6 +120,12 @@ pub struct Record {
     /// first start (a restart begins run 2 or later): (node, run, window). A restart's matches are read from its own run, as a
     /// crash after the trust may take the window and have it adopted again.
     pub adopts_run: BTreeMap<(usize, u32, u64), u64>,
+    /// What each node's log said it held of each window, from each time that changed: (node,
+    /// window) to the times, `None` from a crash that took it.
+    pub held_sets: BTreeMap<(usize, u64), Vec<HeldFrom>>,
+    /// The comparison checkpoints a node held when it said how many matches it had, or that it was
+    /// trusted, sent or not: (node, run as in `adopts_run`, window) to the bodies.
+    pub held_at_match: BTreeMap<(usize, u32, u64), Vec<CheckpointBody>>,
     /// (node, time) of each restart.
     pub restarts: Vec<(usize, u64)>,
     /// Each node's disk at the end: the log and the marks.
@@ -138,6 +144,8 @@ pub struct Record {
     /// records, the largest record it held, and whether it ever held more records than windows.
     pub log_pending: Vec<(usize, usize, bool)>,
     pub log_read: Vec<u64>,
+    /// How many reads of a log were done after one that was asked for later.
+    pub reads_overtaken: u64,
     /// For each node, over every life: what its audits did (`AuditStats`), and the most bytes
     /// its block digests took.
     pub audit: Vec<AuditStats>,
@@ -147,14 +155,19 @@ pub struct Record {
     /// the headers or the summary a proof holds; a copy handed on again, by anyone, keeps the
     /// time of the first. What was delivered, after the faults, not what the plan meant.
     pub arrivals: BTreeMap<(usize, u64, Hash, u32, usize), u64>,
+    /// The time each node first held a summary of a member for a window, or a proof against it, after
+    /// it was handed one: (node, member, window). One a node refuses is an arrival and not here.
+    pub kept: BTreeMap<(usize, usize, u64), u64>,
     pub messages: u64,
     pub events: u64,
     /// A hash of the whole run: every event and what the nodes did with it.
     pub trace: u64,
 }
 
-/// Time a read of a whole log takes.
+/// Time a read of a range of the log takes on a disk that finishes its reads in the order they
+/// were asked for, and the longest it takes on one that does not.
 const LOG_READ_MS: u64 = 20;
+const LOG_READ_MAX_MS: u64 = 40;
 
 /// A 64-bit FNV-1a, for the trace hash.
 #[derive(Clone, Copy)]
@@ -262,6 +275,8 @@ struct NodeRt<E: Engine> {
     starts: u32,
     life_next: u64,
     last_sync_done: u64,
+    /// The last asked for of the reads of the log that are done.
+    last_read_done: u64,
     syncs: BTreeMap<u64, (u64, u64)>,
     compute_on: bool,
     /// What the audits of the lives that ended did, and of the one that runs.
@@ -295,6 +310,8 @@ enum Ev<S: Scenario> {
         life: u32,
         offset: u64,
         len: u64,
+        /// The place of the read among all that were asked for in the run.
+        asked: u64,
     },
     Crash {
         fault: usize,
@@ -372,6 +389,7 @@ fn trace_of<I>(message: &Message<I>) -> u64 {
         Message::ClaimHeads { block, entries } => block ^ entries.len() as u64 ^ 13,
         Message::ClaimAsk { window, .. } => window ^ 14,
         Message::ClaimGive { body, .. } => body.window.number ^ 15,
+        Message::LogWait { ticks } => ticks ^ 16,
     }
 }
 
@@ -390,6 +408,7 @@ impl<'a, S: Scenario> World<'a, S> {
                 starts: 0,
                 life_next: scenario.first_window(),
                 last_sync_done: 0,
+                last_read_done: 0,
                 syncs: BTreeMap::new(),
                 compute_on: false,
                 audit_base: AuditStats::default(),
@@ -624,6 +643,7 @@ impl<'a, S: Scenario> World<'a, S> {
                 life,
                 offset,
                 len,
+                asked,
             } => {
                 let bytes = self
                     .nodes
@@ -635,6 +655,10 @@ impl<'a, S: Scenario> World<'a, S> {
                     self.hash.num(offset);
                     if let Some(read) = self.record.log_read.get_mut(node) {
                         *read += bytes.len() as u64;
+                    }
+                    if let Some(rt) = self.nodes.get_mut(node) {
+                        self.record.reads_overtaken += u64::from(asked < rt.last_read_done);
+                        rt.last_read_done = rt.last_read_done.max(asked);
                     }
                     self.dispatch(node, Event::LogRead { offset, bytes });
                 }
@@ -748,6 +772,17 @@ impl<'a, S: Scenario> World<'a, S> {
             Flip::Log => rt.log.flip(salt),
             Flip::Marks => rt.marks.flip(salt),
         }
+        let kept = adopted_in(&rt.log.durable);
+        for ((_, window), held) in self
+            .record
+            .held_sets
+            .range_mut((node, 0)..=(node, u64::MAX))
+        {
+            let left = kept.get(window).copied();
+            if held.last().is_some_and(|(_, last)| *last != left) {
+                held.push((now, left));
+            }
+        }
         for bytes in taken {
             let claim = crate::machine::store::frames(&bytes)
                 .0
@@ -796,6 +831,13 @@ impl<'a, S: Scenario> World<'a, S> {
             return;
         }
         let mut first_claim = None;
+        let of_window = match &message {
+            Message::Summary {
+                member, summary, ..
+            } => Some((*member, summary.window)),
+            Message::Void { member, window, .. } => Some((*member, *window)),
+            _ => None,
+        };
         match &message {
             Message::Checkpoint {
                 lane, body, cover, ..
@@ -842,6 +884,15 @@ impl<'a, S: Scenario> World<'a, S> {
             self.answer_for_liar(to, from, &message);
         }
         self.dispatch(to, Event::Message { from, message });
+        if let Some((member, window)) = of_window {
+            let machine = self.nodes.get(to).and_then(|n| n.machine.as_ref());
+            if machine.is_some_and(|m| m.holds_summary(member, window) || m.is_void(member, window))
+            {
+                let now = self.now;
+                let key = (to, member, window);
+                self.record.kept.entry(key).or_insert(now);
+            }
+        }
         // A claim the node dropped (the window is out of its memory and no session holds it, or the
         // claim does not check) is not one it holds, whatever came over the wire.
         if let Some((lane, body)) = first_claim {
@@ -879,12 +930,27 @@ impl<'a, S: Scenario> World<'a, S> {
 
     /// Gives an event to a node and carries out what it asks.
     fn dispatch(&mut self, node: usize, event: Event<In<S>, It<S>>) {
+        let starts = self.nodes.get(node).map_or(0, |n| n.starts);
         let Some(machine) = self.nodes.get_mut(node).and_then(|n| n.machine.as_mut()) else {
             return;
         };
         let start = matches!(event, Event::Start { .. });
         let actions = machine.handle(event);
         let next = machine.next_window();
+        if actions
+            .iter()
+            .any(|a| matches!(a, Action::Publish(Notice::Phase(_))))
+        {
+            for window in self.scenario.first_window()..next {
+                if let Some(body) = machine.own_checkpoint(LaneKind::Compare, window) {
+                    let held = self.record.held_at_match.entry((node, starts, window));
+                    let held = held.or_default();
+                    if !held.contains(body) {
+                        held.push(body.clone());
+                    }
+                }
+            }
+        }
         let replayed = machine.replayed_to();
         let (session, replay, revisions) = machine.log_held();
         let (frames, largest, windows) = machine.log_pending();
@@ -930,6 +996,12 @@ impl<'a, S: Scenario> World<'a, S> {
             Action::Write { file, bytes } => {
                 self.hash.num(file as u64 + 60);
                 self.hash.bytes(&bytes);
+                if file == File::Log {
+                    for (window, held) in adopted_in(&bytes) {
+                        let sets = self.record.held_sets.entry((node, window)).or_default();
+                        sets.push((self.now, Some(held)));
+                    }
+                }
                 if let Some(rt) = self.nodes.get_mut(node) {
                     match file {
                         File::Log => rt.log.write(bytes),
@@ -956,17 +1028,31 @@ impl<'a, S: Scenario> World<'a, S> {
             }
             Action::ReadLog { offset, len } => {
                 let life = self.nodes.get(node).map_or(0, |n| n.life);
+                let asked = self.seq + 1;
                 self.schedule(
-                    self.now + LOG_READ_MS,
+                    self.now + self.log_read_ms(asked),
                     Ev::LogRead {
                         node,
                         life,
                         offset,
                         len,
+                        asked,
                     },
                 );
             }
             Action::Publish(notice) => self.publish(node, notice),
+        }
+    }
+
+    /// How long the read of the log asked for as number `asked` takes. `Action::ReadLog` promises
+    /// no order, so in the runs of half of the seeds each read takes a time of its own and one may
+    /// overtake another; in the others the reads are done in the order they were asked for.
+    fn log_read_ms(&self, asked: u64) -> u64 {
+        const READS: u64 = 0x5245_4144;
+        if mix_all(&[self.plan.seed, READS]) % 2 == 0 {
+            LOG_READ_MS
+        } else {
+            1 + mix_all(&[self.plan.seed, READS, asked]) % LOG_READ_MAX_MS
         }
     }
 

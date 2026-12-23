@@ -24,12 +24,16 @@
 //! A member whose checkpoints or questions made the node read for nothing waits twice as long as
 //! it did before it can cause another read, from those 80 ticks up to
 //! [`super::DEEP_BACKOFF_MAX`]. A read brought something when the node went back to a window older
-//! than its memory in the time of the read, which it does only for what the read brought; the
-//! members it was for are then forgiven. A member that is honest and was cut off pays nothing,
+//! than its memory in the time of the read, and replayed from a window as old whose reports
+//! changed, which it does only for what the read brought; the members it was for are then
+//! forgiven. A read that brought a member and no report (nothing to replay, or only for a window
+//! in memory that changed in the same tick) forgives nobody, for a member could keep back its summaries and
+//! give one a read; the first such wait of a member is counted and not waited out, because an
+//! honest member's reads begin so too. A member that is honest and was cut off pays nothing,
 //! because nothing is held against a member until a read it caused has come to nothing. A
-//! member's wait is forgotten once `DEEP_BACKOFF_MAX` ticks have passed since it ended, so a
-//! member that is down for a stretch, and again hours later, is waited for at the first speed each
-//! time.
+//! member's wait is forgotten once [`super::DEEP_FORGET_TICKS`] ticks have passed since it ended, so
+//! a member that is down for a stretch, and again half a day later, is waited for at the first speed
+//! each time.
 //!
 //! A gap longer than the log is not bridged here: that node is rebuilt from a peer's snapshot,
 //! as a node is today.
@@ -94,7 +98,7 @@ impl<E: Engine> Machine<E> {
             self.settle_blame();
             // Windows a proof made void that the read did not get the node to go back over (the
             // reports of a window were not all held, say): they are tried again once, not for ever.
-            if self.deep_gain > self.deep_gain_at_read {
+            if self.deep_gain > self.deep_gain_at_read.0 {
                 self.owed_futile = 0;
             } else if !self.owed.is_empty() {
                 self.owed_futile += 1;
@@ -126,7 +130,7 @@ impl<E: Engine> Machine<E> {
             return;
         }
         self.deep_blame = asked_by;
-        self.deep_gain_at_read = self.deep_gain;
+        self.deep_gain_at_read = (self.deep_gain, self.deep_replays);
         self.deep_reading = true;
         self.session_wait = blocks.iter().copied().collect();
         for block in blocks {
@@ -138,12 +142,12 @@ impl<E: Engine> Machine<E> {
     /// The members whose claims, questions and search want the log read and are not waiting out
     /// a wait of their own, and the windows the search of one of them needs.
     fn deep_askers_free(&mut self) -> (u64, Option<Vec<u64>>) {
-        // A member's wait is forgotten once `DEEP_BACKOFF_MAX` ticks have passed since it ended:
+        // A member's wait is forgotten once `DEEP_FORGET_TICKS` ticks have passed since it ended:
         // a member that was down for a stretch and needs this node's old windows is not held to
         // the level of the outages before, for as long as the node runs.
         let now = self.ticks;
         self.deep_backoff
-            .retain(|_, (_, until)| now < until.saturating_add(DEEP_BACKOFF_MAX));
+            .retain(|_, (_, until)| now < until.saturating_add(DEEP_FORGET_TICKS));
         // Whoever made the node read its log for nothing waits longer each time before it can
         // cause another read.
         let free = |p: usize| {
@@ -151,6 +155,13 @@ impl<E: Engine> Machine<E> {
                 .get(&p)
                 .is_none_or(|(_, until)| self.ticks >= *until)
         };
+        // A member that asks and is not free is told when it will be (`on_log_wait`).
+        let told: Vec<(usize, u64)> = self
+            .deep_wanted_by
+            .iter()
+            .filter(|p| !free(**p))
+            .filter_map(|p| self.deep_backoff.get(p).map(|(_, until)| (*p, *until)))
+            .collect();
         let askers = self.deep_askers();
         let covers = (0..self.cfg.members)
             .filter(|p| askers >> p & 1 == 1 && free(*p))
@@ -163,7 +174,25 @@ impl<E: Engine> Machine<E> {
         // The peer of a search that wants the headers of windows older than memory.
         let search = self.search_wants_log().filter(|(p, _)| free(*p));
         let asked_by = search.as_ref().map_or(asked_by, |(p, _)| asked_by | 1 << p);
+        for (peer, until) in told {
+            let ticks = until.saturating_sub(now);
+            self.send(peer, Message::LogWait { ticks });
+        }
         (asked_by, search.map(|(_, windows)| windows))
+    }
+
+    /// A peer does not read its log for this node for `ticks` more: this node does not read its
+    /// own for that peer before then either. What two nodes lack of each other in windows older
+    /// than memory is settled only while both hold them, for [`super::DEEP_TICKS`] after a read
+    /// of each. A read of one with the log of the other shut brings nothing and doubles the wait of
+    /// the one that made it, so two honest nodes whose reads once fell apart (a link that lost
+    /// messages, a restart) would wait for one another in turn, for good. Told of each other's
+    /// waits, both wait for the later of the two and read together. A peer can only put off the
+    /// reads that would be made for it, by an hour at most.
+    pub(super) fn on_log_wait(&mut self, from: usize, ticks: u64) {
+        let until = self.ticks.saturating_add(ticks.min(DEEP_BACKOFF_MAX));
+        let entry = self.deep_backoff.entry(from).or_insert((0, until));
+        entry.1 = entry.1.max(until);
     }
 
     /// While a session holds blocks, one more block that is wanted is read into it: the session
@@ -278,6 +307,20 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// A frame of the log from `start` on was written for a window of `block`. A read of the block
+    /// that is on its way was asked for before it, and brings the set the window had at most: the
+    /// frame is read with it. A node that kept the older set took the next change of the window for
+    /// no change to its record, and its record differed from every other's for good.
+    pub(super) fn read_too(&mut self, block: u64, start: u64) {
+        let Some(left) = self.loading.get_mut(&block) else {
+            return;
+        };
+        *left += 1;
+        let len = self.log_len.saturating_sub(start);
+        self.reading.insert(start, (block, len));
+        self.out.push(Action::ReadLog { offset: start, len });
+    }
+
     /// A block is in memory: a session or a replay holds it, and the windows of it that lack
     /// what the node holds of their members are late.
     fn block_done(&mut self, block: u64) {
@@ -323,28 +366,32 @@ impl<E: Engine> Machine<E> {
         }));
     }
 
-    /// At the end of a read: if the node went back to the start of the lane meanwhile (a revision
-    /// older than its snapshots, which only what the read brought makes), the members it was for
+    /// At the end of a read: if the node went back to a window older than memory meanwhile and
+    /// replayed from there (which only what the read brought makes it do), the members it was for
     /// are forgiven; otherwise each waits twice as long as it did before it can cause a read
-    /// again.
+    /// again. If it went back and had nothing to replay, a member that had no wait yet is given
+    /// the first one and does not wait it out.
     fn settle_blame(&mut self) {
-        let gained = self.deep_gain > self.deep_gain_at_read;
+        let (gained, replayed) = self.deep_gain_at_read;
         for p in 0..self.cfg.members {
             if self.deep_blame >> p & 1 == 0 {
                 continue;
             }
-            if gained {
+            let (wait, told) = self.deep_backoff.get(&p).copied().unwrap_or((0, 0));
+            if self.deep_replays > replayed {
                 self.deep_backoff.remove(&p);
+            } else if self.deep_gain > gained && wait == 0 {
+                let until = told.max(self.ticks);
+                let level = DEEP_TICKS + DEEP_COOLDOWN;
+                self.deep_backoff.insert(p, (level, until));
             } else {
-                let wait = self
-                    .deep_backoff
-                    .get(&p)
-                    .map_or(DEEP_TICKS + DEEP_COOLDOWN, |(wait, _)| {
-                        wait.saturating_mul(2)
-                    })
-                    .min(DEEP_BACKOFF_MAX);
-                self.deep_backoff
-                    .insert(p, (wait, self.ticks.saturating_add(wait)));
+                let wait = wait
+                    .saturating_mul(2)
+                    .clamp(DEEP_TICKS + DEEP_COOLDOWN, DEEP_BACKOFF_MAX);
+                let until = self.ticks.saturating_add(wait).max(told);
+                self.deep_backoff.insert(p, (wait, until));
+                let ticks = until - self.ticks;
+                self.send(p, Message::LogWait { ticks });
             }
         }
         self.deep_blame = 0;

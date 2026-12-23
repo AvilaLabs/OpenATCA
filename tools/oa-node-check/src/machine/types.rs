@@ -568,6 +568,9 @@ pub enum Message<T> {
         cover: Cover,
         tag: Tag,
     },
+    /// The sender does not read its log for the receiver for this many ticks more (a read for it
+    /// brought nothing): what the receiver asks of windows older than memory waits until then.
+    LogWait { ticks: u64 },
     /// A request for the reports with these leaf hashes.
     Request { window: u64, leaves: Vec<Hash> },
     /// Reports, each with the leaf hash it was given.

@@ -142,6 +142,10 @@ pub const SESSION_READS: u64 = SESSION_BLOCKS * (DEEP_TICKS / SESSION_STAY + 1);
 /// can cause another read: the wait doubles with each, from the 80 ticks a read costs, up to an
 /// hour.
 pub const DEEP_BACKOFF_MAX: u64 = 3_600;
+/// Ticks after its end that such a wait is remembered (5 h). A member that lets its wait be
+/// forgotten gets the short ones again, 7 reads for the 5 hours: fewer than the hourly reads it gets
+/// by going on.
+pub const DEEP_FORGET_TICKS: u64 = 5 * DEEP_BACKOFF_MAX;
 /// Windows by which two nodes may be apart without one asking the other for what it no longer
 /// holds: a question about a window this much older than its memory makes it read its log.
 pub const DEEP_MARGIN: u64 = 2;
@@ -275,6 +279,8 @@ pub enum Bug {
     /// A node that hears again from a peer after a cut-off longer than its memory does not
     /// audit the blocks that left memory meanwhile.
     NoAudit,
+    /// A member that ran out of its byte budget is given no more: what it sends is refused for good.
+    BudgetStaysEmpty,
 }
 
 /// A set of planted bugs.
@@ -649,6 +655,14 @@ pub struct Machine<E: Engine> {
     genesis: E::Snap,
     /// The tick at which each window's own summary was frozen.
     frozen_at: BTreeMap<u64, u64>,
+    /// The windows whose own summary is not on disk yet: it is given to nobody. A crash would take
+    /// it, the node would freeze another one after its restart (the reports it had received are
+    /// gone with it), and two summaries of one window are the proof that a member lies.
+    unsynced_own: BTreeSet<u64>,
+    /// The sync of a restart that is not done yet: until it is the node sends nothing. What it read
+    /// may be in the memory of the system only (the process stopped, the machine did not), and
+    /// a loss of power would take it, with a summary a peer was given.
+    start_sync: Option<u64>,
     /// Adopted windows that may lack a member's summary the node now holds.
     stale: BTreeSet<u64>,
     last_revise_tick: u64,
@@ -705,11 +719,13 @@ pub struct Machine<E: Engine> {
     /// The members the read now going on is for, one bit each: those whose checkpoints want
     /// windows older than memory, and those whose messages asked about them.
     deep_blame: u64,
-    /// Times the node went back to the start of the lane, and the count when this read began.
+    /// Times the node went back to a window older than memory, those of them that had windows to
+    /// replay, and the two counts when this read began.
     deep_gain: u64,
-    deep_gain_at_read: u64,
+    deep_replays: u64,
+    deep_gain_at_read: (u64, u64),
     /// For each member whose checkpoints or questions made the node read its log for nothing:
-    /// how long it has to wait before it can cause another, and the tick it can.
+    /// how long it had to wait the last time (the level), and the tick it can cause another.
     deep_backoff: BTreeMap<usize, (u64, u64)>,
     deep_ready: u64,
     deep_sessions: u64,
@@ -840,6 +856,8 @@ impl<E: Engine> Machine<E> {
             snaps: BTreeMap::new(),
             genesis,
             frozen_at: BTreeMap::new(),
+            unsynced_own: BTreeSet::new(),
+            start_sync: None,
             stale: BTreeSet::new(),
             last_revise_tick: u64::MAX,
             replay: None,
@@ -870,7 +888,8 @@ impl<E: Engine> Machine<E> {
             loading: BTreeMap::new(),
             deep_blame: 0,
             deep_gain: 0,
-            deep_gain_at_read: 0,
+            deep_replays: 0,
+            deep_gain_at_read: (0, 0),
             deep_backoff: BTreeMap::new(),
             deep_ready: 0,
             deep_sessions: 0,
@@ -1230,7 +1249,9 @@ impl<E: Engine> Machine<E> {
     }
 
     fn send(&mut self, to: usize, message: Message<E::Item>) {
-        self.out.push(Action::Send { to, message });
+        if self.start_sync.is_none() {
+            self.out.push(Action::Send { to, message });
+        }
     }
 
     fn write(&mut self, file: File, payload: &[u8]) {
@@ -1396,6 +1417,11 @@ impl<E: Engine> Machine<E> {
         // What the node read of its log to start is not kept beyond its memory: the index says
         // where the rest is.
         self.prune();
+        if !fresh {
+            // The sync that `pump` asks for next.
+            self.unsynced.push(Pending::Kept);
+            self.start_sync = Some(self.token + 1);
+        }
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
         if fresh {
             self.set_phase(Phase::Trusted);
@@ -1654,6 +1680,8 @@ impl<E: Engine> Machine<E> {
         let Some(list) = self.awaiting.remove(&token) else {
             return;
         };
+        // A sync makes every write before it durable, so a later one does for that of the start.
+        self.start_sync.take_if(|start| token >= *start);
         for pending in list {
             match pending {
                 Pending::Checkpoint(lane, window, version) => {
@@ -1671,7 +1699,10 @@ impl<E: Engine> Machine<E> {
                         self.broadcast_checkpoint((lane, window));
                     }
                 }
-                Pending::Summary(window) => self.broadcast_summary(window),
+                Pending::Summary(window) => {
+                    self.unsynced_own.remove(&window);
+                    self.broadcast_summary(window);
+                }
                 Pending::Void(member, window) => self.broadcast_void(member, window),
                 Pending::Claim(member, lane, window) => {
                     if !self.cfg.bugs.has(Bug::NoRelay) {
@@ -1685,6 +1716,12 @@ impl<E: Engine> Machine<E> {
                 Pending::Kept => {}
             }
         }
+    }
+
+    /// Whether a peer may be given the summary of `member` for `window`: the node's own only once
+    /// it is on disk (log first, send second).
+    fn may_give(&self, member: usize, window: u64) -> bool {
+        member != self.cfg.id || !self.unsynced_own.contains(&window)
     }
 
     fn broadcast_summary(&mut self, window: u64) {
@@ -1771,6 +1808,7 @@ impl<E: Engine> Machine<E> {
             }
             self.summaries.insert((window, me), Signed { summary, tag });
             self.frozen_at.insert(window, self.ticks);
+            self.unsynced_own.insert(window);
             self.unsynced.push(Pending::Summary(window));
             froze = true;
             window += 1;
@@ -2024,6 +2062,7 @@ impl<E: Engine> Machine<E> {
                 cover,
                 tag,
             } => self.on_claim_give(from, member, lane, Claim { body, cover, tag }),
+            Message::LogWait { ticks } => self.on_log_wait(from, ticks),
             Message::Request { window, leaves } => self.on_request(from, window, &leaves),
             Message::Report { window, items } => self.on_report(window, items),
         }
@@ -2437,6 +2476,9 @@ impl<E: Engine> Machine<E> {
     /// void, though the node holds no summary of it (the proof came first), or its summary.
     fn answer_window(&mut self, to: usize, window: u64) {
         for member in (0..self.cfg.members).filter(|m| *m != to) {
+            if !self.may_give(member, window) {
+                continue;
+            }
             if let Some(proof) = self.voids.get(&(window, member)).cloned() {
                 self.send(
                     to,
@@ -2535,8 +2577,13 @@ impl<E: Engine> Machine<E> {
             *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
         }
         let (burst, refill) = summary_budget(E::MAX_ITEMS, self.cfg.keep_windows);
-        for bucket in self.summary_budget.iter_mut().chain(&mut self.proof_budget) {
-            *bucket = (*bucket + refill).min(burst);
+        let shut = self.cfg.bugs.has(Bug::BudgetStaysEmpty);
+        for buckets in [&mut self.summary_budget, &mut self.proof_budget] {
+            for (member, bucket) in buckets.iter_mut().enumerate() {
+                if !(shut && self.budget_out.contains_key(&member)) {
+                    *bucket = (*bucket + refill).min(burst);
+                }
+            }
         }
         let now = self.ticks;
         self.budget_out.retain(|_, last| {
@@ -2610,6 +2657,9 @@ impl<E: Engine> Machine<E> {
         windows.sort_unstable();
         windows.dedup();
         for window in windows {
+            if !self.may_give(me, window) {
+                continue;
+            }
             let Some(mine) = self.summaries.get(&(window, me)).cloned() else {
                 continue;
             };

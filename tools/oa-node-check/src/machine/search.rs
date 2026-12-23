@@ -116,6 +116,8 @@ pub(super) struct Search {
     step: Step,
     /// The windows of the question in flight.
     asked: Vec<u64>,
+    /// Whether a revision changed one of the windows whose headers are asked for.
+    revised: bool,
 }
 
 impl<E: Engine> Machine<E> {
@@ -184,8 +186,15 @@ impl<E: Engine> Machine<E> {
         entry.0 = entry.0.max(window);
     }
 
-    /// Whether the claim a peer holds for `window` has the node's members and another record.
+    /// Whether the claim a peer holds for `window` has the node's members and another record. Asked
+    /// of a window in memory only: a claim of an older one is not renewed by a revision, the
+    /// node's or the peer's, so the two that stay until the next [`Self::prune`] may both be of
+    /// records that are gone, and an honest peer would be blamed for them. A difference that is
+    /// still there shows in every window after it, and so in a claim of one in memory.
     fn still_apart(&self, peer: usize, window: u64) -> bool {
+        if window < self.normal_horizon() {
+            return false;
+        }
         let own = self
             .own
             .get(&(LaneKind::Compare, window))
@@ -245,6 +254,10 @@ impl<E: Engine> Machine<E> {
                 }
                 return;
             }
+            if let Some(until) = self.search_closed(&search) {
+                self.search_put_off(&search, until);
+                return;
+            }
             if search.revisions != self.revisions && !matches!(search.step, Step::Heads { .. }) {
                 // The record the questions were about changed under them: begin again.
                 self.search = None;
@@ -274,6 +287,61 @@ impl<E: Engine> Machine<E> {
             return;
         }
         self.search_begin();
+    }
+
+    /// The tick before which the headers a search is to ask for cannot be compared: they are older
+    /// than memory, the node does not hold them, and it reads its log for that peer only then
+    /// (`deep_backoff`, which the peer's own wait is part of).
+    fn search_closed(&self, search: &Search) -> Option<u64> {
+        match &search.step {
+            Step::Heads { found, at } => self.heads_closed(search.peer, found, *at),
+            _ => None,
+        }
+    }
+
+    /// The same of the headers of `found` from `at` on, for a search or an audit with `peer`.
+    pub(super) fn heads_closed(&self, peer: usize, found: &[u64], at: usize) -> Option<u64> {
+        let held = self.heads_batch(found, at).iter().all(|w| self.holds(*w));
+        self.deep_backoff
+            .get(&peer)
+            .map(|(_, until)| *until)
+            .filter(|until| !held && *until > self.ticks)
+    }
+
+    /// One of the two does not read its log for the other before `until`: the search is put off to
+    /// then, nothing is said of the peer, and others may be searched with. The search cost what it
+    /// asked, so the wait is one of [`SEARCH_WAIT_TICKS`] at least, and counts as that of a search
+    /// that found nothing, or a peer could answer and put off for as long as it liked: its own
+    /// answers showed other reports in the windows found. Only a revision of one of those windows
+    /// says the answers may be out of date; one of any other window, which live traffic makes all the
+    /// time, says nothing of them.
+    fn search_put_off(&mut self, search: &Search, until: u64) {
+        self.search = None;
+        self.mismatch.remove(&search.peer);
+        let level = self
+            .search_wait
+            .get(&search.peer)
+            .map_or(0, |(wait, _)| *wait);
+        let level = if !search.revised {
+            level
+                .saturating_mul(2)
+                .clamp(SEARCH_WAIT_TICKS, DEEP_BACKOFF_MAX)
+        } else {
+            level
+        };
+        let wait = level.max(SEARCH_WAIT_TICKS);
+        let until = until.max(self.ticks.saturating_add(wait));
+        self.search_wait.insert(search.peer, (level, until));
+    }
+
+    /// A revision changed the members of `changed`: notes it if the search asks for the headers of
+    /// one of them (`search_put_off`).
+    pub(super) fn search_revised(&mut self, mut changed: impl Iterator<Item = u64>) {
+        if let Some(search) = self.search.as_mut() {
+            if let Step::Heads { found, .. } = &search.step {
+                search.revised |= changed.any(|w| found.contains(&w));
+            }
+        }
     }
 
     /// Whether the peer sent anything in the last `ticks` ticks.
@@ -346,6 +414,7 @@ impl<E: Engine> Machine<E> {
                 high,
             },
             asked: Vec::new(),
+            revised: false,
         });
         self.search_send();
     }
@@ -456,8 +525,8 @@ impl<E: Engine> Machine<E> {
         let wait = self
             .search_wait
             .get(&peer)
-            .map_or(SEARCH_WAIT_TICKS, |(wait, _)| wait.saturating_mul(2))
-            .min(DEEP_BACKOFF_MAX);
+            .map_or(0, |(wait, _)| wait.saturating_mul(2))
+            .clamp(SEARCH_WAIT_TICKS, DEEP_BACKOFF_MAX);
         self.search_wait
             .insert(peer, (wait, self.ticks.saturating_add(wait)));
     }
@@ -482,6 +551,7 @@ impl<E: Engine> Machine<E> {
                 search.revisions = revisions;
                 search.window = newest.unwrap_or(search.window);
                 search.asked.clear();
+                search.revised = false;
                 search.step = Step::Narrow {
                     low: first,
                     high: search.window,
@@ -506,10 +576,20 @@ impl<E: Engine> Machine<E> {
     /// Ends a search that made no proof of its own: if the claim of the peer no longer shows a
     /// difference (something else settled it meanwhile, a revision or the exchange of summaries)
     /// it is not held against the peer; if it still does, its record is not what its summaries
-    /// make, and the peer waits and `record` is said.
+    /// make, and the peer waits and `record` is said. Both the claim the search was for and the
+    /// newest one must show it: the first may be of a record the peer no longer has, and a newer
+    /// one may differ for a later window, which the questions of this search were not about.
     fn end_unproven(&mut self, peer: usize, found: bool, record: Option<u64>) {
         let window = self.search.as_ref().map_or(0, |s| s.window);
-        let settled = found || !self.still_apart(peer, window);
+        let from = (peer, LaneKind::Compare, self.normal_horizon());
+        let newest = self
+            .direct
+            .range(from..(peer, LaneKind::Compare, self.next))
+            .next_back()
+            .map(|((_, _, window), _)| *window);
+        let settled = found
+            || !self.still_apart(peer, window)
+            || !newest.is_some_and(|window| self.still_apart(peer, window));
         self.end_search(peer, settled, if settled { None } else { record });
     }
 
@@ -675,6 +755,9 @@ impl<E: Engine> Machine<E> {
         let mut voids: Vec<(usize, u64, Proof<E::Item>)> = Vec::new();
         for window in windows {
             for ((_, member), signed) in self.summaries.range((window, 0)..=(window, usize::MAX)) {
+                if !self.may_give(*member, window) {
+                    continue;
+                }
                 match self.voids.get(&(window, *member)) {
                     Some(proof) => voids.push((*member, window, proof.clone())),
                     None => entries.push((*member, signed_header(signed))),

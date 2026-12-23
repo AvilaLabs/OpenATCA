@@ -23,6 +23,7 @@
 //! which runs of more than a few seeds set; a sweep runs a few dozen seeds to a process.
 
 use oa_node_check::machine::Bugs;
+use oa_node_check::sim::check::Healing;
 use oa_node_check::sim::plan::Plan;
 use oa_node_check::sim::real::RealScenario;
 use oa_node_check::sim::run::{
@@ -121,7 +122,7 @@ impl Runner {
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='q' {
+    for check in 'a'..='r' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -145,6 +146,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let (first, count) = (number(first, "first_seed")?, number(count, "count")?);
     let mut failed = 0u64;
     let (mut excused, mut never_met) = ([0u64; 3], 0u64);
+    // What check (m) gave more time, and the runs that ended with healthy nodes apart and healed
+    // when gone on with: how many, the latest time and its seed.
+    let (mut healing, mut healed) = (Healing::default(), (0u64, 0u64, 0u64));
+    let mut settled_later = (0u64, 0u64);
     let (mut demanded, mut undecided, mut late, mut other_inputs) = (0u64, 0u64, 0u64, 0u64);
     let (mut named, mut splits, mut exposed, mut restarts, mut damaged, mut messages) =
         (Vec::new(), 0, 0, 0, 0, 0u64);
@@ -169,6 +174,18 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         other_inputs += outcome.stats.other_inputs;
         for (sum, n) in excused.iter_mut().zip(outcome.stats.excused) {
             *sum += n;
+        }
+        healing = healing.plus(outcome.stats.healing);
+        settled_later.0 += outcome.stats.settled_later.0;
+        settled_later.1 += outcome.stats.settled_later.1;
+        let at = outcome.stats.healed_ms;
+        if at > 0 {
+            println!("late seed {seed}: apart at the end of the run, one record from {at} ms on");
+            healed = (
+                healed.0 + 1,
+                healed.1.max(at),
+                if at > healed.1 { seed } else { healed.2 },
+            );
         }
         exposed += outcome.stats.exposed;
         never_met += outcome.stats.never_met;
@@ -207,6 +224,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         println!("  replay: {}", engine.replay_command(seed, bugs, &dropped));
         print!("{reduced}");
     }
+    println!(
+        "windows check (m) gave the time of an older one still apart: asked at the bound of the last disturbance {}, at a later one's {}, in the run gone on with {}; not asked, past the end of every run {}, no longer held to it in the run gone on with {}. Runs check (i) asked when gone on with, for a value of an old window that came late {}, and could not ask {}. Runs that ended with healthy nodes apart and healed when gone on with {} (latest {} ms, seed {})",
+        healing.asked, healing.moved, healing.later, healing.past_end, healing.released, settled_later.0, settled_later.1, healed.0, healed.1, healed.2,
+    );
     named.sort_unstable();
     if let Some((scenario, _)) = &engine.real {
         println!(

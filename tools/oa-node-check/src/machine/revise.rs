@@ -69,6 +69,17 @@ struct Done {
     frame: Option<Vec<u8>>,
 }
 
+/// What a revision changes in windows older than memory, which only a read of the log brings.
+#[derive(Clone, Copy, Debug, Default)]
+// A7.2: cold struct, size guard waived: one per revision
+pub(super) struct Deep {
+    /// The members of one, or its reports too.
+    members: bool,
+    /// The reports of one, so that the lane goes back to it. A window in memory whose reports
+    /// change does not count, though the same revision takes in a member of an old one.
+    record: bool,
+}
+
 /// A revision going on in a second lane.
 // A7.2: cold struct, size guard waived: one per node at most
 pub(super) struct Replaying<E: Engine> {
@@ -178,8 +189,13 @@ impl<E: Engine> Machine<E> {
         let rewind = ready
             .iter()
             .find(|t| t.union != self.unions.get(&t.window).cloned().unwrap_or_default())
-            .map(|t| self.snapshot_before(t.window));
-        let deep = first < self.data_floor();
+            .map(|t| (t.window, self.snapshot_before(t.window)));
+        let floor = self.data_floor();
+        let deep = Deep {
+            members: first < floor,
+            record: rewind.as_ref().is_some_and(|(w, _)| *w < floor),
+        };
+        let rewind = rewind.map(|(_, back)| back);
         let rate = E::REPLAY_WINDOWS_PER_TICK.max(1);
         let count = rewind
             .as_ref()
@@ -206,7 +222,7 @@ impl<E: Engine> Machine<E> {
         ready: Vec<Target<E::Item>>,
         rewind: Option<(u64, E::Snap)>,
         first: u64,
-        deep: bool,
+        deep: Deep,
     ) -> bool {
         let mut by_window: BTreeMap<u64, Target<E::Item>> =
             ready.into_iter().map(|t| (t.window, t)).collect();
@@ -287,17 +303,26 @@ impl<E: Engine> Machine<E> {
         done: BTreeMap<u64, Done>,
         first: u64,
         replayed: u64,
-        deep: bool,
+        deep: Deep,
     ) {
         for (window, d) in &done {
             let idx = self.index_of(*window);
             self.cells.set(idx, d.cell);
             if let Some(frame) = &d.frame {
+                let start = self.log_len;
                 self.write(File::Log, frame);
+                self.read_too(self.block_of(*window), start);
             }
             if let Some(union) = &d.union {
                 if self.holds(*window) {
                     self.unions.insert(*window, union.clone());
+                } else if d.frame.is_some() {
+                    // The set it had, which is kept while a block is on its way (`prune`), is not
+                    // the newest any more: the one of the new frame is taken when it comes. A
+                    // window that was only replayed keeps its set: no frame brings it again, and an
+                    // older range that comes later would put the older one in its place.
+                    self.unions.remove(window);
+                    self.union_at.remove(window);
                 }
             }
             if let (Some(point), Ok(at)) = (d.point, usize::try_from(idx)) {
@@ -336,9 +361,9 @@ impl<E: Engine> Machine<E> {
             self.recheck_shadow(window);
         }
         self.last_revise_tick = self.ticks;
-        if replayed > 0 {
-            self.went_back(first, deep);
-        }
+        // A window that gains a member and no report is adopted again without a replay: what the
+        // read of the log brought all the same.
+        self.went_back(first, deep);
         // The windows a proof made void that the node owed a revision of, and that this one
         // brought up to date (it may have been any revision: the snapshots a restart left reach
         // back as far as the log did). What is owed is kept apart from the proofs: those of a
@@ -349,6 +374,7 @@ impl<E: Engine> Machine<E> {
             *members & !cells.get(w.saturating_sub(start)).unwrap_or_default().void != 0
         });
         self.revisions += 1;
+        self.search_revised(done.iter().filter(|(_, d)| d.changed).map(|(w, _)| *w));
         self.out.push(Action::Publish(Notice::Revised {
             from: first,
             to: last,
@@ -358,9 +384,10 @@ impl<E: Engine> Machine<E> {
     }
 
     /// A revision began with a window older than memory holds: what a read of the log brought.
-    fn went_back(&mut self, first: u64, deep: bool) {
-        if deep {
+    fn went_back(&mut self, first: u64, deep: Deep) {
+        if deep.members {
             self.deep_gain += 1;
+            self.deep_replays += u64::from(deep.record);
             self.out.push(Action::Publish(Notice::Gone { first }));
         }
     }
@@ -398,7 +425,7 @@ impl<E: Engine> Machine<E> {
         &mut self,
         ready: Vec<Target<E::Item>>,
         rewind: Option<(u64, E::Snap)>,
-        (first, deep): (u64, bool),
+        (first, deep): (u64, Deep),
         begun: u64,
     ) -> bool {
         let Some((from, snap)) = rewind else {
@@ -556,7 +583,7 @@ impl<E: Engine> Machine<E> {
         self.snaps.extend(rp.snaps);
         self.thin_snapshots();
         let replayed = rp.replayed;
-        self.commit_revision(rp.done, rp.first, replayed, false);
+        self.commit_revision(rp.done, rp.first, replayed, Deep::default());
         self.replay_ready = self.ticks;
         self.prune();
         true
