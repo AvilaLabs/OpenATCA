@@ -359,6 +359,9 @@ pub(crate) struct TrackLossState {
     lost: Vec<LostAlertTrack>,
     /// Tracks pushed out of `lost` by a newer one while it was full, since start.
     replaced: u64,
+    /// Rows made in a frame for a track that had ended, taken another key or begun again by the
+    /// frame's end, so that they are not in it (OA-REG-135), since start.
+    pub ended_rows: u64,
 }
 
 impl TrackLossState {

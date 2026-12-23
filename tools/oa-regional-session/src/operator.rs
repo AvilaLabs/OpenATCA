@@ -5389,6 +5389,10 @@ fn close_output(
     if baro_expired > 0 {
         manifest.push_str(&format!("baro_evidence_expired\t{baro_expired}\n"));
     }
+    let ended_rows = crate::runtime::regional_ended_rows(&runner.runtime);
+    if ended_rows > 0 {
+        manifest.push_str(&format!("rows_of_ended_tracks\t{ended_rows}\n"));
+    }
     let uncounted = crate::entry_audit::uncounted_losses();
     if uncounted > 0 {
         manifest.push_str(&format!("entry_audit_uncounted\t{uncounted}\n"));
@@ -9694,6 +9698,27 @@ mod relief_page_tests {
         let manifest = closed_manifest(&mut runner);
         assert!(
             manifest.contains("\nbaro_evidence_expired\t1234567\n"),
+            "{manifest}"
+        );
+        let _ = fs::remove_dir_all(output);
+        let _ = fs::remove_dir_all(quiet_output);
+    }
+
+    // The rows left out of their frame because their track had ended are in the manifest, and a
+    // session with none writes no line.
+    // REQ: OA-REG-135
+    #[test]
+    fn closing_a_session_names_the_rows_of_ended_tracks_in_the_manifest() {
+        let (mut quiet, quiet_output) =
+            super::entry_console_tests::runner_with_rows("close-no-ended", 5_000_000_000, "");
+        let manifest = closed_manifest(&mut quiet);
+        assert!(!manifest.contains("rows_of_ended_tracks"), "{manifest}");
+        let (mut runner, output) =
+            super::entry_console_tests::runner_with_rows("close-ended", 5_000_000_000, "");
+        crate::runtime::regional_set_ended_rows_for_test(&mut runner.runtime, 7);
+        let manifest = closed_manifest(&mut runner);
+        assert!(
+            manifest.contains("\nrows_of_ended_tracks\t7\n"),
             "{manifest}"
         );
         let _ = fs::remove_dir_all(output);

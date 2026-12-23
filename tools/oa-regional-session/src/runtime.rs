@@ -8076,6 +8076,16 @@ pub(crate) fn regional_baro_expired(runtime: &RegionalRuntime) -> u64 {
     surveillance::surveillance_baro_expired(&runtime.surveillance)
 }
 
+/// The rows left out of their frame because their track was no longer there at its end (OA-REG-135).
+pub(crate) fn regional_ended_rows(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_ended_rows(&runtime.surveillance)
+}
+
+#[cfg(test)]
+pub(crate) fn regional_set_ended_rows_for_test(runtime: &mut RegionalRuntime, count: u64) {
+    surveillance::surveillance_set_ended_rows_for_test(&mut runtime.surveillance, count);
+}
+
 #[cfg(test)]
 pub(crate) fn regional_set_baro_expired_for_test(runtime: &mut RegionalRuntime, count: u64) {
     surveillance::surveillance_set_baro_expired_for_test(&mut runtime.surveillance, count);

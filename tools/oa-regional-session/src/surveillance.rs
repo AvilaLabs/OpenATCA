@@ -49,8 +49,8 @@ use oa_track::{
     tracker_is_backed, tracker_last_update_ns, tracker_live_iter, tracker_new,
     tracker_newest_update_ns, tracker_stats, tracker_update, Measurement, OutRow, TrackOutput,
     Tracker, TrackerStats, DEFAULT_CONFIG, M_CORROBORATED, M_HAS_VEL, M_LOW_QUALITY, NONE_I32,
-    NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_UNCERTAIN,
-    O_VELOCITY_UNKNOWN,
+    NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY, O_TICK,
+    O_UNCERTAIN, O_VELOCITY_UNKNOWN,
 };
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
@@ -2573,6 +2573,18 @@ pub(crate) fn surveillance_baro_expired(s: &Surveillance) -> u64 {
     s.baro_expired
 }
 
+/// The rows left out of their frame because their track was no longer there at its end, over the
+/// session (OA-REG-135; written to the manifest at close).
+pub(crate) fn surveillance_ended_rows(s: &Surveillance) -> u64 {
+    s.loss.ended_rows
+}
+
+/// Sets the count of rows left out, for a test of the manifest.
+#[cfg(test)]
+pub(crate) fn surveillance_set_ended_rows_for_test(s: &mut Surveillance, count: u64) {
+    s.loss.ended_rows = count;
+}
+
 /// Sets the expiry count, for a test of the manifest.
 #[cfg(test)]
 pub(crate) fn surveillance_set_baro_expired_for_test(s: &mut Surveillance, count: u64) {
@@ -4999,19 +5011,39 @@ fn replace_latest_row(
     Ok(replaced)
 }
 
-/// The newest row of each address stamped at the frame time, as `(address, row index)` ascending
-/// by address, written into `latest` (empty, with its room); the number of rows a later row of the
-/// same address replaced. Refused as before: a row the columns do not have, and more addresses
-/// than `max_tracks`. Rows are gathered and sorted in place; only when more rows than `max_tracks`
-/// are stamped at the frame time, or a column is short, is the exact map walk used instead (it
-/// allocates), so that every refusal is the one it always was.
+/// What became of the rows stamped at the frame time that are not in the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RowsLeftOut {
+    /// Replaced by a later row of the same address.
+    replaced: u32,
+    /// Update rows of an address the tick has no row of: their track ended, took another key or
+    /// began again after they were made (OA-REG-135). By address, once each.
+    ended: u32,
+}
+
+/// The tick's row of each address at the frame time, as `(address, row index)` ascending by
+/// address, written into `latest` (empty, with its room), and what became of the other rows of
+/// that time.
+///
+/// The tracker makes a row at the frame time when it applies a report timed at it, and again, for
+/// every track it then holds, at the tick that ends the frame. Only the tick's rows are the
+/// tracks at the frame: what follows a report in the same frame can still end its track, give it
+/// another key or start it again (OA-REG-135).
+///
+/// Refused as before: a row the columns do not have, and more addresses than `max_tracks`. Rows
+/// are gathered and sorted in place; only when more rows than `max_tracks` are stamped at the
+/// frame time, or a column is short, is the exact map walk used instead (it allocates), so that
+/// every refusal is the one it always was.
 fn index_current_rows(
     latest: &mut Vec<(u32, usize)>,
     frame_output: &TrackOutput,
     time_ns: i64,
     max_tracks: usize,
     hidden: impl Fn(u32) -> bool,
-) -> Result<u32, String> {
+) -> Result<RowsLeftOut, String> {
+    // A row with no flags is refused by name where it is read.
+    let of_tick = |i: usize| frame_output.flags.get(i).is_none_or(|f| f & O_TICK != 0);
+    let count = |rows: usize| u32::try_from(rows).unwrap_or(u32::MAX);
     // C7: no more than MAX_DRAIN_ROWS records are scanned; only the current tick is admitted.
     let mut in_room = true;
     for (i, &time) in frame_output.t_ns.iter().enumerate() {
@@ -5034,24 +5066,33 @@ fn index_current_rows(
     if !in_room {
         latest.clear();
         let mut last = BTreeMap::new();
-        let mut replaced = 0u32;
-        for (i, &time) in frame_output.t_ns.iter().enumerate() {
-            if time == time_ns {
-                let address = required(&frame_output.addr, i)?;
-                if hidden(address) {
+        let mut left_out = RowsLeftOut::default();
+        for tick in [true, false] {
+            let mut ended = std::collections::BTreeSet::new();
+            for (i, &time) in frame_output.t_ns.iter().enumerate() {
+                if time != time_ns {
                     continue;
                 }
-                if replace_latest_row(&mut last, address, i, max_tracks)? {
-                    replaced = replaced.saturating_add(1);
+                let address = required(&frame_output.addr, i)?;
+                if hidden(address) || of_tick(i) != tick {
+                    continue;
                 }
+                let replaced = if tick {
+                    replace_latest_row(&mut last, address, i, max_tracks)?
+                } else {
+                    last.contains_key(&address) || !ended.insert(address)
+                };
+                left_out.replaced = left_out.replaced.saturating_add(u32::from(replaced));
             }
+            left_out.ended = count(ended.len());
         }
         latest.extend(last);
-        return Ok(replaced);
+        return Ok(left_out);
     }
     let rows = latest.len();
     latest.sort_unstable();
-    // Rows sort by (address, index): of a repeated address the last survives.
+    // Rows sort by (address, index): of a repeated address the last survives, which is the
+    // tick's when it has one, the tick being the last thing of the frame.
     latest.dedup_by(|later, kept| {
         let same = later.0 == kept.0;
         if same {
@@ -5059,7 +5100,12 @@ fn index_current_rows(
         }
         same
     });
-    Ok(u32::try_from(rows - latest.len()).unwrap_or(u32::MAX))
+    let addresses = latest.len();
+    latest.retain(|&(_, i)| of_tick(i));
+    Ok(RowsLeftOut {
+        replaced: count(rows - addresses),
+        ended: count(addresses - latest.len()),
+    })
 }
 
 /// The live confirmed tracks as `(address, newest source time)` pairs, ascending by address, in
@@ -5727,16 +5773,16 @@ fn build_current_frame_rows(
         s.profile.max_tracks,
         hidden,
     )
-    .and_then(|replaced| {
+    .and_then(|left_out| {
         index_live_tracks(
             &mut index.live,
             tracker_live_iter(s.trk()),
             s.profile.max_tracks,
         )
-        .map(|()| replaced)
+        .map(|()| left_out)
     });
-    let duplicate_rows_replaced = match built {
-        Ok(replaced) => replaced,
+    let left_out = match built {
+        Ok(left_out) => left_out,
         Err(error) => {
             // The buffers go back for the frame that stands in for this one.
             s.frame_scratch = Some(scratch);
@@ -5744,6 +5790,7 @@ fn build_current_frame_rows(
             return Err(error);
         }
     };
+    s.loss.ended_rows = s.loss.ended_rows.saturating_add(left_out.ended.into());
     prune_ground_to_live(&mut s.ground_transitions, &index.live);
     let expired = prune_baro_evidence(&mut s.baro_seen, time_ns);
     s.baro_expired = s.baro_expired.saturating_add(expired);
@@ -5780,7 +5827,7 @@ fn build_current_frame_rows(
         ca_rate_unknown_causes: [0; RATE_CAUSES],
         ca_rate_outcomes: [0; RATE_OUTCOMES],
         msaw_rate_unknown_rows: 0,
-        duplicate_rows_replaced,
+        duplicate_rows_replaced: left_out.replaced,
     };
     for &(address, row_index) in &index.latest {
         if let Err(error) = append_current_track_row(
@@ -10112,6 +10159,7 @@ mod tests {
     mod radar_fusion_tests;
     mod range_row_tests;
     mod raw_fallback_tests;
+    mod row_track_tests;
     mod seventh_a_tests;
     mod untracked_tests;
 

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-135",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A row of a track that ended or began again inside the frame ended the whole session, and every aircraft of the picture with it; left in the frame it would show an aircraft twice or where no track is."
+}

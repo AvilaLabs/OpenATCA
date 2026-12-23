@@ -7,6 +7,7 @@ fn output_of(rows: &[(i64, u32)]) -> TrackOutput {
     for &(time, address) in rows {
         out.t_ns.push(time);
         out.addr.push(address);
+        out.flags.push(O_TICK);
     }
     out
 }
@@ -17,10 +18,11 @@ fn index(
     hidden: &[u32],
 ) -> Result<(Vec<(u32, usize)>, u32), String> {
     let mut latest = Vec::with_capacity(max_tracks);
-    let replaced = index_current_rows(&mut latest, &output_of(rows), 5, max_tracks, |address| {
+    let left_out = index_current_rows(&mut latest, &output_of(rows), 5, max_tracks, |address| {
         hidden.contains(&address)
     })?;
-    Ok((latest, replaced))
+    assert_eq!(left_out.ended, 0);
+    Ok((latest, left_out.replaced))
 }
 
 // Derivation: the rows at time 5 are address 30 at index 0, 10 at 2, 20 at 3, 30 at 4 and 10 at 5;
@@ -76,6 +78,53 @@ fn the_capacity_is_the_number_of_addresses_not_of_rows() {
         index(&three, 0, &[]).expect_err("no room"),
         "current track capacity exhausted"
     );
+}
+
+// Derivation: at time 5 the updates of addresses 10 (twice), 20 and 30 are rows 0 to 3 and the tick
+// has 10, 30 and 40 at rows 4 to 6. The frame has the tick's rows alone; three updates were
+// replaced and that of 20, whose track is no longer there, is counted apart. It takes no place in
+// a table with room for the tick's three tracks, on the map walk as in the vector.
+// REQ: OA-REG-135
+#[test]
+fn only_the_rows_of_the_tick_are_the_frame_and_an_update_without_one_is_counted_apart() {
+    let mut out = output_of(&[
+        (5, 10),
+        (5, 20),
+        (5, 10),
+        (5, 30),
+        (5, 10),
+        (5, 30),
+        (5, 40),
+    ]);
+    out.flags[..4].fill(O_HAS_ALT);
+    for max_tracks in [3, 4, 7, 12] {
+        let mut latest = Vec::with_capacity(max_tracks);
+        let left_out = index_current_rows(&mut latest, &out, 5, max_tracks, |_| false);
+        assert_eq!(latest, [(10, 4), (30, 5), (40, 6)], "room {max_tracks}");
+        assert_eq!(
+            left_out,
+            Ok(RowsLeftOut {
+                replaced: 3,
+                ended: 1
+            }),
+            "room {max_tracks}"
+        );
+    }
+    // Two updates of one ended track are one replaced and one ended, either way.
+    let mut out = output_of(&[(5, 20), (5, 20), (5, 10)]);
+    out.flags[..2].fill(0);
+    for max_tracks in [1, 3] {
+        let mut latest = Vec::new();
+        let left_out = index_current_rows(&mut latest, &out, 5, max_tracks, |_| false);
+        assert_eq!(latest, [(10, 2)]);
+        assert_eq!(
+            left_out,
+            Ok(RowsLeftOut {
+                replaced: 1,
+                ended: 1
+            })
+        );
+    }
 }
 
 // REQ: OA-REG-081

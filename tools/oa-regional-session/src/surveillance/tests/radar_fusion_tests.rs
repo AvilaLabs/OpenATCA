@@ -26,7 +26,7 @@ const ADDRESS: u32 = 0xABC123;
 const SPEED_MPS: f64 = 200.0;
 const DEG_LON_PER_S: f64 = SPEED_MPS / (111_320.0 * 0.7547);
 
-fn sites() -> RadarSites {
+pub(super) fn sites() -> RadarSites {
     let text = format!(
         "{SITES_HEADER}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n1\t1\tB\t41.50000\t-86.20000\t30.0\t5\t200\t0.000\t0.00000\n"
     );
@@ -43,7 +43,7 @@ fn at(second: f64, lat_offset_deg: f64, lon_offset_deg: f64) -> (f64, f64) {
 
 /// One CAT048 row of site `site` seeing a point at `t_ns`: polar position in the record's units,
 /// with the flight level field `raw` (quarter flight levels; 400 is FL100).
-fn plot_row_at(
+pub(super) fn plot_row_at(
     sites: &RadarSites,
     site: usize,
     t_ns: i64,

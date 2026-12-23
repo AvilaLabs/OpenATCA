@@ -56,6 +56,7 @@
     "OA-REG-098",
     "OA-DSP-144",
     "OA-REG-100",
+    "OA-REG-135",
     "OA-TRK-453",
     "OA-TRK-454",
     "OA-TRK-455",
@@ -870,6 +871,36 @@
       "requirement_id": "OA-TRK-455",
       "file": "tools/oa-regional-session/src/input_log_radar_tests.rs",
       "test_name": "a_tag_gives_a_radar_only_track_its_flight_and_the_conflict_alert_reads_the_plan_after_it"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs",
+      "test_name": "a_radar_track_ended_by_the_plot_that_gave_it_a_row_leaves_its_aircraft_one_row"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs",
+      "test_name": "a_late_report_that_starts_a_track_again_after_its_row_gives_the_frames_of_the_reports_in_order"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs",
+      "test_name": "a_clock_that_steps_back_after_a_row_does_not_end_the_session"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs",
+      "test_name": "over_many_seeds_every_row_has_a_live_track_and_every_live_track_a_row"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/surveillance/tests/frame_index_tests.rs",
+      "test_name": "only_the_rows_of_the_tick_are_the_frame_and_an_update_without_one_is_counted_apart"
+    },
+    {
+      "requirement_id": "OA-REG-135",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "test_name": "closing_a_session_names_the_rows_of_ended_tracks_in_the_manifest"
     }
   ],
   "proof_refs": [

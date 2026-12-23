@@ -2202,3 +2202,18 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `training.oalog`. A live session's say `RECORDED_REPLAY` as they always did.
   - **Source.** Ours.
   - **Tests.** `tests/operator_training.rs` (`a_training_run_is_recorded_apart_from_a_live_one`).
+
+- **OA-REG-135** The rows of a frame are the tracks the tracker holds at the frame's time, one row each: the rows of
+  the tick that ends the frame, which is made after every report and plot of the frame is applied.
+  - **Why.** The tracker also makes a row when it applies a report or plot, and one timed at the frame itself has the
+    frame's time. What is applied after it in the same frame can take its track away: the radar track ends into the
+    address track of its aircraft (`ADOPT_RETIRED`), a late report begins the track again, or a backlog steps the clock
+    back. The row then had no live track and the session ended with `emitted row has no live track`.
+  - **Count.** Such a row is not in the frame, takes no place in a full table, and is counted; the count of the session
+    is written at close to the manifest as `rows_of_ended_tracks` when it is not zero. The aircraft whose radar track
+    ended has the row of its address track. A tick's row with no live track still ends the session.
+  - **Source.** Ours.
+  - **Hazard.** HZ-SURV-STATE-001.
+  - **Tests.** `tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs`, `frame_index_tests.rs`
+    (`only_the_rows_of_the_tick_are_the_frame_and_an_update_without_one_is_counted_apart`), `src/operator.rs`
+    (`closing_a_session_names_the_rows_of_ended_tracks_in_the_manifest`).
