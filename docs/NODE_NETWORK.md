@@ -411,8 +411,11 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
 - **What is set aside.** The session stamps each cutoff with the wall and monotonic clock of the machine that
   ran it, and the live lane's leaf for the cutoff includes the stamp, so two runs of the session over the same
   recording on one machine give different live roots and input hashes (the state hashes are equal). The program
-  sets the stamps to zero before the node consumes the log. Between real nodes the live lane's input hashes
-  differ in them, a counted difference of inputs and not an alarm (section 6c). The excerpt has ADS-B
+  sets the stamps to zero before the node consumes the log. The session also writes a record when its log falls
+  behind the disk by more than two seconds and one when it has caught up (OA-REG-078). A recording is gone through
+  as fast as the machine goes, so one slow sync makes them, and each is a record more in the live lane. The
+  program leaves them out. Between real nodes the live lane's input hashes differ in both, a counted difference of
+  inputs and not an alarm (section 6c). The comparison lane takes only the reports of a cutoff and holds neither. The excerpt has ADS-B
   surveillance only: no radar, flight, route or weather input, a synthetic adaptation, no terrain warning, no
   controller entry, no host record. Those paths are not run by this check.
 - **What could differ between the two machines.** Every crate a node links (90, none from outside the

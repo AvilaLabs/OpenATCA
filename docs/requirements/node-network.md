@@ -89,7 +89,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   lane, and its peak resident memory rose from about 64 MB to about 97 to 104 MB. Measured and reported, not bounded.
   Tests: `tests/lanes.rs`.
 - **OA-NOD-015** The committed five-minute ZAU excerpt, run from the recording to the checkpoints by
-  `oa-node-checkpoints` (one node with its comparison lane, the session's clock readings set to zero), writes every
+  `oa-node-checkpoints` (one node with its comparison lane, the session's clock readings set to zero and its records of a
+  log that fell behind the disk left out, OA-REG-078), writes every
   checkpoint as canonical text: the record size, record root, input hash and state hash of each 5 s window, 60 of the
   live lane and 59 of the comparison lane, in base64 as the checkpoint note has them, and nothing of the machine (no
   time, host, path or origin). The program takes the recording's path as an argument: no program holds the directory it

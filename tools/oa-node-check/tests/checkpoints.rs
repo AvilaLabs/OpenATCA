@@ -13,9 +13,13 @@
 mod common;
 
 use oa_node_check::checkpoint_file::{differences, render, Difference, Field, LANE, LIVE, MAGIC};
-use oa_node_check::excerpt;
+use oa_node_check::{excerpt, read_inputs};
 use oa_record::{base64_decode, base64_encode};
+use oa_regional_session::input_log::LogInput;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn golden_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -70,7 +74,7 @@ const HOW_TO_UPDATE: &str = "if the change was meant (the engine's state or the 
 #[test]
 fn the_excerpt_run_writes_the_committed_checkpoint_file_with_either_sha256_path() {
     // Derivation: the file is a function of the recording and the engine alone. A run reads
-    // no clock into it (the session's clock readings are set aside), so the whole pipeline
+    // no clock and no state of the disk into it (`without_the_machine`), so the whole pipeline
     // writes the one committed text, and a second pass of the node over the same log on the
     // portable SHA-256 rounds, the first having used whatever the CPU has, writes it again. A
     // reading of the clock, a host or a path in the file, or a SHA-256 path that hashed
@@ -99,6 +103,54 @@ fn the_excerpt_run_writes_the_committed_checkpoint_file_with_either_sha256_path(
         "the portable SHA-256 rounds gave other checkpoints than the first pass"
     );
     assert_eq!(first, second);
+}
+
+/// The frames the session has written under `out`.
+fn frames(out: &Path) -> usize {
+    std::fs::read_dir(out).map_or(0, |entries| {
+        let names = entries.filter_map(|e| e.ok()?.file_name().into_string().ok());
+        names
+            .filter(|n| n.starts_with("frame-") && n.ends_with(".ppm"))
+            .count()
+    })
+}
+
+// REQ: OA-NOD-015, OA-REG-078
+#[test]
+fn a_disk_that_fell_behind_while_the_log_was_written_changes_no_checkpoint() {
+    // Derivation: the session hands the sync of each second to a writer thread and goes on. The
+    // sync of the 169th second does not return until the session has written four frames more, so
+    // three seconds are not on disk when the 172nd is written, and the session records before it
+    // that its log is behind, and later that it is not (OA-REG-078). The 172nd is in the 35th window
+    // (358938034). Those records are of the disk and not of the recording, so the checkpoints are the
+    // committed ones.
+    let dir = fresh_dir("behind");
+    let out = dir.join("out");
+    let syncs = AtomicUsize::new(0);
+    oa_regional_session::step_io::set_call_hook(
+        &dir,
+        Arc::new(move |label| {
+            if label == "input-log-sync" && syncs.fetch_add(1, Ordering::Relaxed) == 168 {
+                let (until, by) = (frames(&out) + 4, Instant::now() + Duration::from_secs(9));
+                while frames(&out) < until && Instant::now() < by {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }),
+    );
+    let log = excerpt::write_log(&recording(), &dir).unwrap();
+    let inputs = read_inputs(&log, &excerpt::runtime().unwrap()).unwrap();
+    let lags: Vec<u32> = inputs
+        .iter()
+        .filter_map(|input| match input {
+            LogInput::LogBehind { lag } => Some(*lag),
+            _ => None,
+        })
+        .collect();
+    assert!(lags.contains(&3), "{lags:?}");
+    let text = render(&excerpt::run_log(&log, &dir).unwrap());
+    assert_eq!(differences(&golden(), &text), Vec::new());
+    assert_eq!(text, golden());
 }
 
 // REQ: OA-NOD-015

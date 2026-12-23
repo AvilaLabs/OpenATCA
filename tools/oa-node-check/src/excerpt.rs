@@ -151,13 +151,20 @@ pub fn lane_node(dir: &Path) -> Result<Node, String> {
     Ok(node.with_lane(lane))
 }
 
-/// Sets the clock readings of every cutoff to zero. The session stamps each cutoff with the wall
-/// and monotonic clock of the machine that ran it, for its entry audit records. They are readings
-/// of that run and not part of the recording: two runs of the session over the same recording
-/// differ in them, so in the leaf hash of every cutoff, and so in the live lane's root and input
-/// hash. The engine's picture does not depend on them (no controller entry is made in the
-/// excerpt, and the state hashes of two runs are the same either way).
-pub fn without_clock_readings(inputs: &mut [LogInput]) {
+/// Sets aside what the log says of the machine that wrote it, which is no part of the recording: two
+/// runs of the session over the same recording differ in it.
+///
+/// - The clock readings of every cutoff are set to zero. The session stamps each cutoff with the
+///   wall and monotonic clock, for its entry audit records, and the leaf hash of the cutoff holds
+///   them. The engine's picture does not depend on them (no controller entry is made in the
+///   excerpt, and the state hashes of two runs are the same either way).
+/// - The records of the "log behind" line are left out. The session writes one when the disk has
+///   fallen more than two seconds of the session behind the steps and one when it has caught up
+///   (OA-REG-078), and a recording is gone through as fast as the machine goes, so one slow sync
+///   is enough. Each is a record more in the window it falls in, and the line is in the picture
+///   while it is raised.
+pub fn without_the_machine(inputs: &mut Vec<LogInput>) {
+    inputs.retain(|input| !matches!(input, LogInput::LogBehind { .. }));
     for input in inputs {
         if let LogInput::Step { stamp, .. } | LogInput::StepPerformance { stamp, .. } = input {
             *stamp = Stamp::default();
@@ -174,12 +181,12 @@ pub fn run(recording: &Path, dir: &Path) -> Result<Checkpoints, String> {
 }
 
 /// Has one node with its comparison lane consume the log of the excerpt, reconciling the lane
-/// after each input, with the clock readings of the run that wrote it set aside
-/// ([`without_clock_readings`]). The node's audit files go to `dir`, which must not hold
-/// another node's.
+/// after each input, with what the log says of the machine that wrote it set aside
+/// ([`without_the_machine`]). The node's audit files go to `dir`, which must not hold another
+/// node's.
 pub fn run_log(log: &Path, dir: &Path) -> Result<Checkpoints, String> {
     let mut inputs = read_inputs(log, &runtime()?)?;
-    without_clock_readings(&mut inputs);
+    without_the_machine(&mut inputs);
     let mut node = lane_node(dir)?;
     for input in &inputs {
         node.consume(input).map_err(|e| format!("node: {e:?}"))?;

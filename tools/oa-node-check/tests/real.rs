@@ -21,13 +21,13 @@ use oa_regional_session::input_log::LogInput;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The excerpt's inputs with the clock readings of the run that wrote them set aside, as the
+/// The excerpt's inputs with what they say of the machine that wrote them set aside, as the
 /// simulator's scenario takes them.
 fn scenario() -> &'static RealScenario {
     static SCENARIO: OnceLock<RealScenario> = OnceLock::new();
     SCENARIO.get_or_init(|| {
         let mut inputs = common::inputs().clone();
-        excerpt::without_clock_readings(&mut inputs);
+        excerpt::without_the_machine(&mut inputs);
         RealScenario::new(inputs).unwrap()
     })
 }
@@ -365,7 +365,7 @@ fn a_cutoff_is_stamped_with_the_whole_second_of_the_node_s_clock_and_the_engine_
     // A scenario of its own: the counts are those of the engines it made, and the other tests
     // of this file run beside this one.
     let mut inputs = common::inputs().clone();
-    excerpt::without_clock_readings(&mut inputs);
+    excerpt::without_the_machine(&mut inputs);
     let own: &'static RealScenario = Box::leak(Box::new(RealScenario::new(inputs).unwrap()));
     let late = own.input(7, own.recorded(7).unwrap().receipt_ns + 37_000_000, &[]);
     let on_time = own.input(7, own.recorded(7).unwrap().receipt_ns, &[]);
@@ -549,7 +549,7 @@ fn a_report_measured_after_the_node_s_clock_waits_for_the_cutoff_it_comes_before
     // behind is more than a window off: its reports are left out and counted, and still no cutoff
     // is refused for them.
     let mut inputs = common::inputs().clone();
-    excerpt::without_clock_readings(&mut inputs);
+    excerpt::without_the_machine(&mut inputs);
     let own: &'static RealScenario = Box::leak(Box::new(RealScenario::new(inputs).unwrap()));
     let first = own.first_window();
     let leaves = |engine: &RealEngine| -> Vec<Vec<oa_record::Hash>> {

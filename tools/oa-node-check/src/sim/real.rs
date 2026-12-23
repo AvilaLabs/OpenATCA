@@ -604,7 +604,7 @@ impl Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
         let log = excerpt::write_log(recording, &self.0)?;
         let mut inputs = read_inputs(&log, &excerpt::runtime()?)?;
-        excerpt::without_clock_readings(&mut inputs);
+        excerpt::without_the_machine(&mut inputs);
         Ok(inputs)
     }
 }

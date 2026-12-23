@@ -27,7 +27,7 @@ use std::sync::{Mutex, OnceLock};
 
 fn fresh() -> &'static RealScenario {
     let mut inputs = common::inputs().clone();
-    excerpt::without_clock_readings(&mut inputs);
+    excerpt::without_the_machine(&mut inputs);
     Box::leak(Box::new(RealScenario::new(inputs).unwrap()))
 }
 
