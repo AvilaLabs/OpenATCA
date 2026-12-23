@@ -32,8 +32,9 @@ use crate::confirm::move_is_large;
 use crate::hfilter::{
     dwell_decay, h_change_frame, h_combine, h_gate_d2, h_hold, h_init, h_pos_moments, h_pos_nis,
     h_predict, h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter,
-    VelMeas,
+    HModel, VelMeas,
 };
+use crate::linalg::{sym_pack, sym_unpack, Sym5, V5};
 use crate::params::{
     ACCEL_CAP_MPS2, ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2, ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2,
     NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, VRATE_VAR_FPS2, V_PRIOR_RATE_STD_FPS,
@@ -85,8 +86,110 @@ pub struct Filter {
 }
 // Budget: 496 (horizontal) + 96 (vertical) + 8 (time) + 8 (origin) + 16 (origin trig) + 16
 // (newest rejected report) + 14 (raw barometric history) + 6 counters/flags = 660 packed;
-// 664 with alignment. Stored twice per track: the current state and the ring anchor.
+// 664 with alignment.
 const _: () = assert!(core::mem::size_of::<Filter>() == 664);
+
+/// A [`Filter`] as the tracker's two columns of them hold it (the current state and the ring
+/// anchor, one each per track): the same values, with each 5 by 5 covariance, which is symmetric
+/// to the bit, by its upper triangle. The scalar fields are those of [`Filter`] and are read in
+/// place; the whole state is taken out and put back by value.
+#[derive(Clone, Copy, PartialEq)]
+#[repr(C)]
+pub struct StoredFilter {
+    x: [V5; 2],
+    p: [Sym5; 2],
+    mu: [f64; 2],
+    v: VFilter,
+    pub(crate) t_ns: i64,
+    pub(crate) lat_e7: i32,
+    pub(crate) lon_e7: i32,
+    trig: [f64; 2],
+    pub(crate) rej_t_ns: i64,
+    pub(crate) rej_lat_e7: i32,
+    pub(crate) rej_lon_e7: i32,
+    pub(crate) rej_h: u8,
+    pub(crate) rej_v: u8,
+    pub(crate) has_alt: u8,
+    pub(crate) last_baro_alt_ft: i32,
+    pub(crate) last_baro_t_ns: i64,
+    pub(crate) last_baro_quant_ft: u16,
+    pub(crate) h_mode: u8,
+    pub(crate) rej_c: u8,
+    pub(crate) reacq: u8,
+}
+// 160 bytes under [`Filter`]: 10 repeated values in each of the two models.
+const _: () = assert!(core::mem::size_of::<StoredFilter>() == 504);
+
+impl StoredFilter {
+    pub(crate) fn new(f: &Filter) -> Self {
+        let [a, b] = &f.h.m;
+        Self {
+            x: [a.x, b.x],
+            p: [sym_pack(&a.p), sym_pack(&b.p)],
+            mu: f.h.mu,
+            v: f.v,
+            t_ns: f.t_ns,
+            lat_e7: f.lat_e7,
+            lon_e7: f.lon_e7,
+            trig: f.trig,
+            rej_t_ns: f.rej_t_ns,
+            rej_lat_e7: f.rej_lat_e7,
+            rej_lon_e7: f.rej_lon_e7,
+            rej_h: f.rej_h,
+            rej_v: f.rej_v,
+            has_alt: f.has_alt,
+            last_baro_alt_ft: f.last_baro_alt_ft,
+            last_baro_t_ns: f.last_baro_t_ns,
+            last_baro_quant_ft: f.last_baro_quant_ft,
+            h_mode: f.h_mode,
+            rej_c: f.rej_c,
+            reacq: f.reacq,
+        }
+    }
+
+    pub(crate) fn get(&self) -> Filter {
+        let [xa, xb] = self.x;
+        let [pa, pb] = &self.p;
+        Filter {
+            h: HFilter {
+                m: [
+                    HModel {
+                        x: xa,
+                        p: sym_unpack(pa),
+                    },
+                    HModel {
+                        x: xb,
+                        p: sym_unpack(pb),
+                    },
+                ],
+                mu: self.mu,
+            },
+            v: self.v,
+            t_ns: self.t_ns,
+            lat_e7: self.lat_e7,
+            lon_e7: self.lon_e7,
+            trig: self.trig,
+            rej_t_ns: self.rej_t_ns,
+            rej_lat_e7: self.rej_lat_e7,
+            rej_lon_e7: self.rej_lon_e7,
+            rej_h: self.rej_h,
+            rej_v: self.rej_v,
+            has_alt: self.has_alt,
+            last_baro_alt_ft: self.last_baro_alt_ft,
+            last_baro_t_ns: self.last_baro_t_ns,
+            last_baro_quant_ft: self.last_baro_quant_ft,
+            h_mode: self.h_mode,
+            rej_c: self.rej_c,
+            reacq: self.reacq,
+        }
+    }
+}
+
+impl core::fmt::Debug for StoredFilter {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.get().fmt(out)
+    }
+}
 
 /// What [`filter_apply`] did with a measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1018,6 +1121,61 @@ mod tests {
     use super::*;
     use crate::types::NO_ADDR;
     use oa_geo::aeqd::Frame;
+
+    // REQ: OA-REG-064
+    #[test]
+    fn a_stored_filter_leaves_out_only_the_repeated_covariances_and_gives_the_filter_back() {
+        // 10,000 tracks hold two of these each: 160 bytes a time under the filter itself.
+        assert_eq!(core::mem::size_of::<StoredFilter>(), 504);
+        // Every entry of each covariance's upper triangle, and every scalar, is its own number.
+        let mut n = 0.0;
+        let mut next = || {
+            n += 1.0;
+            n
+        };
+        let mut model = || {
+            let mut m = HModel {
+                x: [next(), next(), next(), next(), next()],
+                p: [[0.0; 5]; 5],
+            };
+            for i in 0..5 {
+                for j in i..5 {
+                    m.p[i][j] = next();
+                    m.p[j][i] = m.p[i][j];
+                }
+            }
+            m
+        };
+        let h = HFilter {
+            m: [model(), model()],
+            mu: [0.25, 0.75],
+        };
+        let mut v = v_init(31_000.0, 400.0, Some((12.0, 4.0)));
+        v.mu = [0.125, 0.875];
+        let f = Filter {
+            h,
+            v,
+            t_ns: 1,
+            lat_e7: 2,
+            lon_e7: 3,
+            trig: [0.6, 0.8],
+            rej_t_ns: 4,
+            rej_lat_e7: 5,
+            rej_lon_e7: 6,
+            rej_h: 7,
+            rej_v: 8,
+            has_alt: 9,
+            last_baro_alt_ft: 10,
+            last_baro_t_ns: 11,
+            last_baro_quant_ft: 12,
+            h_mode: 13,
+            rej_c: 14,
+            reacq: 15,
+        };
+        let stored = StoredFilter::new(&f);
+        assert_eq!(stored.get(), f);
+        assert_eq!(format!("{stored:?}"), format!("{f:?}"));
+    }
 
     const A: f64 = 6_378_137.0;
     const E2: f64 = 0.006_694_379_990_141_316;

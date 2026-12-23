@@ -14,7 +14,7 @@ use super::*;
 
 fn decide_dirty_filter_then_refuse(t: &mut Tracker, slot: usize, _: &Measurement) -> Step {
     let prior_t = t.cur[slot].t_ns;
-    t.cur[slot] = arbitrary_filter();
+    t.cur[slot] = StoredFilter::new(&arbitrary_filter());
     kani::cover!(
         prior_t != t.cur[slot].t_ns,
         "filter projection dirtied before refusal"
@@ -60,7 +60,7 @@ fn decide_dirty_metadata_then_refuse(t: &mut Tracker, slot: usize, _: &Measureme
 
 fn decide_dirty_anchor_then_refuse(t: &mut Tracker, slot: usize, _: &Measurement) -> Step {
     let prior_t = t.anchor[slot].t_ns;
-    t.anchor[slot] = arbitrary_filter();
+    t.anchor[slot] = StoredFilter::new(&arbitrary_filter());
     kani::cover!(
         prior_t != t.anchor[slot].t_ns,
         "anchor projection dirtied before refusal"
@@ -99,14 +99,14 @@ fn decide_dirty_stats_then_refuse(t: &mut Tracker, _: usize, _: &Measurement) ->
 #[kani::stub(decide, decide_dirty_filter_then_refuse)]
 fn in_order_refusal_restores_current_filter_projection() {
     let mut t = proof_tracker(CONFIRMED);
-    t.cur[PROOF_SLOT] = arbitrary_filter();
-    let original = t.cur[PROOF_SLOT];
+    t.cur[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
+    let original = t.cur[PROOF_SLOT].get();
     let mut out = crate::types::output_new(1);
     let m = fixed_proof_measurement();
 
     update_in_order(&mut t, PROOF_SLOT, &m, &mut out);
 
-    assert_filter_bits(&t.cur[PROOF_SLOT], &original);
+    assert_filter_bits(&t.cur[PROOF_SLOT].get(), &original);
     assert_eq!(t.stats.numerical_refused, 1);
 }
 
@@ -175,14 +175,14 @@ fn in_order_refusal_restores_track_metadata_projection() {
 #[kani::stub(decide, decide_dirty_anchor_then_refuse)]
 fn in_order_refusal_restores_anchor_filter_projection() {
     let mut t = proof_tracker(CONFIRMED);
-    t.anchor[PROOF_SLOT] = arbitrary_filter();
-    let original = t.anchor[PROOF_SLOT];
+    t.anchor[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
+    let original = t.anchor[PROOF_SLOT].get();
     let mut out = crate::types::output_new(1);
     let m = fixed_proof_measurement();
 
     update_in_order(&mut t, PROOF_SLOT, &m, &mut out);
 
-    assert_filter_bits(&t.anchor[PROOF_SLOT], &original);
+    assert_filter_bits(&t.anchor[PROOF_SLOT].get(), &original);
     assert_eq!(t.stats.numerical_refused, 1);
 }
 

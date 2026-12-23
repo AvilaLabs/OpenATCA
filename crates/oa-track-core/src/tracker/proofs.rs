@@ -45,8 +45,8 @@ fn proof_tracker_with_pool(state: u8, pool: usize) -> Tracker {
     t.state[PROOF_SLOT] = state;
     t.last_ns[PROOF_SLOT] = PROOF_TIME - 1;
     t.confirmed_ns[PROOF_SLOT] = PROOF_TIME - 10;
-    t.cur[PROOF_SLOT] = blank_filter();
-    t.anchor[PROOF_SLOT] = blank_filter();
+    t.cur[PROOF_SLOT] = StoredFilter::new(&blank_filter());
+    t.anchor[PROOF_SLOT] = StoredFilter::new(&blank_filter());
     t
 }
 
@@ -132,13 +132,21 @@ fn output_row(at_ns: i64) -> OutRow {
     }
 }
 
+/// Sets the east position of the first model of a stored filter.
+fn set_east(f: &mut StoredFilter, x: f64) {
+    let mut full = f.get();
+    full.h.m[0].x[0] = x;
+    *f = StoredFilter::new(&full);
+}
+
 fn arbitrary_h_model() -> HModel {
     let mut x = [0.0; 5];
     let mut p = [[0.0; 5]; 5];
     for i in 0..5 {
         x[i] = kani::any();
-        for j in 0..5 {
+        for j in i..5 {
             p[i][j] = kani::any();
+            p[j][i] = p[i][j];
         }
     }
     HModel { x, p }
@@ -385,11 +393,11 @@ fn decide_numerical_refusal(t: &mut Tracker, slot: usize, _: &Measurement) -> St
     t.expected_ns[slot] = kani::any();
     t.updates[slot] = kani::any();
     t.hits[slot] = kani::any();
-    t.cur[slot] = arbitrary_filter();
+    t.cur[slot] = StoredFilter::new(&arbitrary_filter());
     t.ring_len[slot] = kani::any();
     t.ring_head[slot] = kani::any();
     t.cat[slot] = arbitrary_category_state();
-    t.anchor[slot] = arbitrary_filter();
+    t.anchor[slot] = StoredFilter::new(&arbitrary_filter());
     let start = slot * RING_DEPTH;
     for k in 0..RING_DEPTH {
         t.ring_m[start + k] = arbitrary_measurement();
@@ -872,8 +880,8 @@ fn actual_decide_commits_applied_or_resynced_report_and_emits_current_time() {
     assert_eq!(t.hits[PROOF_SLOT], 1);
     assert_eq!(t.cur[PROOF_SLOT].t_ns, m.toa_ns);
     assert_eq!(t.anchor[PROOF_SLOT].t_ns, m.toa_ns);
-    assert_f64_bits(t.cur[PROOF_SLOT].h.m[0].x[0], 321.0);
-    assert_f64_bits(t.anchor[PROOF_SLOT].h.m[0].x[0], 321.0);
+    assert_f64_bits(t.cur[PROOF_SLOT].get().h.m[0].x[0], 321.0);
+    assert_f64_bits(t.anchor[PROOF_SLOT].get().h.m[0].x[0], 321.0);
     assert_measurement_bits(&t.ring_m[ring_ix(&t, PROOF_SLOT, 0)], &m);
     // One outcome: applied, or a restart counted in `resyncs` (OA-TRK-414), not both.
     assert_eq!(t.stats.applied + t.stats.resyncs, 1);
@@ -908,8 +916,8 @@ fn observe_track_fields_directly(t: &Tracker, slot: usize) -> TrackTxn {
         ring[k] = t.ring_m[start + k];
     }
     TrackTxn {
-        cur: t.cur[slot],
-        anchor: t.anchor[slot],
+        cur: t.cur[slot].get(),
+        anchor: t.anchor[slot].get(),
         ring,
         stats: t.stats,
         first_ns: t.first_ns[slot],
@@ -1287,7 +1295,9 @@ fn refuse_as_the_real_path(f: &mut Filter, m: &Measurement) {
 /// and the filter's refusal bookkeeping (`refuse_as_the_real_path`).
 fn decide_rejected_as_the_real_path(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
     t.stats.jump_rejected += 1;
-    refuse_as_the_real_path(&mut t.cur[slot], m);
+    let mut f = t.cur[slot].get();
+    refuse_as_the_real_path(&mut f, m);
+    t.cur[slot] = StoredFilter::new(&f);
     Step::Rejected
 }
 
@@ -1334,13 +1344,13 @@ fn not_applied_scenario(t: &mut Tracker) -> (TrackTxn, TrackTxn, i64, Measuremen
     t.cur[PROOF_SLOT] = {
         let mut f = blank_filter();
         f.lat_e7 = 5;
-        f
+        StoredFilter::new(&f)
     };
     t.cur[PROOF_SLOT].t_ns = NEW_T;
     t.anchor[PROOF_SLOT] = {
         let mut f = blank_filter();
         f.lon_e7 = 9;
-        f
+        StoredFilter::new(&f)
     };
     let start = PROOF_SLOT * RING_DEPTH;
     t.ring_m[start] = {
@@ -1463,7 +1473,7 @@ fn snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns
     t.updates[PROOF_SLOT] = kani::any();
     t.hits[PROOF_SLOT] = kani::any();
     t.cur[PROOF_SLOT].t_ns = kani::any();
-    t.cur[PROOF_SLOT].h.m[0].x[0] = kani::any();
+    set_east(&mut t.cur[PROOF_SLOT], kani::any());
     t.ring_len[PROOF_SLOT] = kani::any();
     t.ring_head[PROOF_SLOT] = kani::any();
     t.cat[PROOF_SLOT] = arbitrary_category_state();
@@ -1482,7 +1492,7 @@ fn snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns
     t.updates[PROOF_SLOT] = kani::any();
     t.hits[PROOF_SLOT] = kani::any();
     t.cur[PROOF_SLOT].t_ns = kani::any();
-    t.cur[PROOF_SLOT].h.m[0].x[0] = kani::any();
+    set_east(&mut t.cur[PROOF_SLOT], kani::any());
     t.ring_len[PROOF_SLOT] = kani::any();
     t.ring_head[PROOF_SLOT] = kani::any();
     t.cat[PROOF_SLOT] = arbitrary_category_state();
@@ -1533,18 +1543,18 @@ fn snap_restore_from_the_moves_snapshot_and_end_move_put_back_the_listed_columns
 #[kani::solver(cadical)]
 fn taking_then_restoring_a_snapshot_restores_the_current_filter() {
     let mut t = proof_tracker(CONFIRMED);
-    t.cur[PROOF_SLOT] = arbitrary_filter();
-    let expected = t.cur[PROOF_SLOT];
+    t.cur[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
+    let expected = t.cur[PROOF_SLOT].get();
     let s = snap_take(&t, PROOF_SLOT);
-    t.cur[PROOF_SLOT] = arbitrary_filter();
+    t.cur[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
     kani::cover!(
-        t.cur[PROOF_SLOT].h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
+        t.cur[PROOF_SLOT].get().h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
         "current filter differs before the snapshot is restored"
     );
 
     snap_restore(&mut t, PROOF_SLOT, &s);
 
-    assert_filter_bits(&t.cur[PROOF_SLOT], &expected);
+    assert_filter_bits(&t.cur[PROOF_SLOT].get(), &expected);
 }
 
 // REQ: OA-TRK-349
@@ -1553,18 +1563,18 @@ fn taking_then_restoring_a_snapshot_restores_the_current_filter() {
 #[kani::solver(cadical)]
 fn taking_then_restoring_a_snapshot_restores_the_anchor_filter() {
     let mut t = proof_tracker(CONFIRMED);
-    t.anchor[PROOF_SLOT] = arbitrary_filter();
-    let expected = t.anchor[PROOF_SLOT];
+    t.anchor[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
+    let expected = t.anchor[PROOF_SLOT].get();
     let s = snap_take(&t, PROOF_SLOT);
-    t.anchor[PROOF_SLOT] = arbitrary_filter();
+    t.anchor[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
     kani::cover!(
-        t.anchor[PROOF_SLOT].h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
+        t.anchor[PROOF_SLOT].get().h.m[0].x[0].to_bits() != expected.h.m[0].x[0].to_bits(),
         "anchor filter differs before the snapshot is restored"
     );
 
     snap_restore(&mut t, PROOF_SLOT, &s);
 
-    assert_filter_bits(&t.anchor[PROOF_SLOT], &expected);
+    assert_filter_bits(&t.anchor[PROOF_SLOT].get(), &expected);
 }
 
 // REQ: OA-TRK-349
@@ -1667,7 +1677,7 @@ fn the_capture_snapshot_equals_the_snapshot_taken_scalars_and_category() {
 #[kani::solver(cadical)]
 fn the_capture_snapshot_equals_the_snapshot_taken_current_filter() {
     let mut t = proof_tracker(CONFIRMED);
-    t.cur[PROOF_SLOT] = arbitrary_filter();
+    t.cur[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
     assert_snap_bits(
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),
@@ -1684,7 +1694,7 @@ fn the_capture_snapshot_equals_the_snapshot_taken_current_filter() {
 #[kani::solver(cadical)]
 fn the_capture_snapshot_equals_the_snapshot_taken_anchor_filter() {
     let mut t = proof_tracker(CONFIRMED);
-    t.anchor[PROOF_SLOT] = arbitrary_filter();
+    t.anchor[PROOF_SLOT] = StoredFilter::new(&arbitrary_filter());
     assert_snap_bits(
         &snap_of_txn(&track_txn(&t, PROOF_SLOT)),
         &snap_take(&t, PROOF_SLOT),

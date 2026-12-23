@@ -43,7 +43,7 @@ mod tracker;
 pub mod types;
 mod vfilter;
 
-pub use filter::Filter;
+pub use filter::{Filter, StoredFilter};
 pub use hfilter::{HFilter, HModel};
 pub use params::RATE_KNOWN_MAX_STD_FPS;
 #[cfg(any(test, feature = "test-hooks"))]

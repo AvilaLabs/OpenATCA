@@ -66,7 +66,7 @@ use crate::filter::{
     filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_hold,
     filter_init, filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked,
     filter_plausible_after_last, filter_replay, filter_restart, filter_row_distance_m, Applied,
-    Filter,
+    Filter, StoredFilter,
 };
 use crate::flood::{FloodState, POOL_DIVISOR, POOL_FLOOR, RESERVE, RESERVE_FROM, TOY_TABLE};
 use crate::hfilter::{h_combine, HFilter};
@@ -173,13 +173,13 @@ pub struct Tracker {
     /// Filter state, anchor and ring entries are reserved for every slot but written as each
     /// slot is first begun, so they hold `high` slots (`high * RING_DEPTH` ring entries) and a
     /// slot never used touches none of its pages.
-    cur: Vec<Filter>,
+    cur: Vec<StoredFilter>,
     ring_len: Vec<u8>,
     ring_head: Vec<u8>,
     /// The emitter category trusted for each track and the candidate that may replace it.
     cat: Vec<CategoryState>,
     /// The filter state after the oldest measurement of each track's ring.
-    anchor: Vec<Filter>,
+    anchor: Vec<StoredFilter>,
     /// `max_tracks * RING_DEPTH` stored measurements.
     ring_m: Vec<Measurement>,
     /// Each track's unconfirmed large move (RT-239): 1 while there is one.
@@ -480,11 +480,11 @@ pub struct TrackerBuffers<'a> {
     pub expected_ns: &'a Vec<i64>,
     pub updates: &'a Vec<u32>,
     pub hits: &'a Vec<u8>,
-    pub cur: &'a Vec<Filter>,
+    pub cur: &'a Vec<StoredFilter>,
     pub ring_len: &'a Vec<u8>,
     pub ring_head: &'a Vec<u8>,
     pub cat: &'a Vec<CategoryState>,
-    pub anchor: &'a Vec<Filter>,
+    pub anchor: &'a Vec<StoredFilter>,
     pub ring_m: &'a Vec<Measurement>,
     pub mv_on: &'a Vec<u8>,
     pub mv_start_ns: &'a Vec<i64>,
@@ -605,11 +605,11 @@ fn tracker_payload_bytes_theoretical(t: &Tracker) -> usize {
         + t.expected_ns.len() * core::mem::size_of::<i64>()
         + t.updates.len() * core::mem::size_of::<u32>()
         + t.hits.len() * core::mem::size_of::<u8>()
-        + t.cur.len() * core::mem::size_of::<Filter>()
+        + t.cur.len() * core::mem::size_of::<StoredFilter>()
         + t.ring_len.len() * core::mem::size_of::<u8>()
         + t.ring_head.len() * core::mem::size_of::<u8>()
         + t.cat.len() * core::mem::size_of::<CategoryState>()
-        + t.anchor.len() * core::mem::size_of::<Filter>()
+        + t.anchor.len() * core::mem::size_of::<StoredFilter>()
         + t.ring_m.len() * core::mem::size_of::<Measurement>()
         + t.mv_on.len() * core::mem::size_of::<u8>()
         + t.mv_start_ns.len() * core::mem::size_of::<i64>()
@@ -715,6 +715,16 @@ fn put<T>(v: &mut [T], i: usize, x: T) {
     }
 }
 
+/// The filter of slot `i` of a column of stored filters, the blank one past its end.
+fn load(v: &[StoredFilter], i: usize) -> Filter {
+    v.get(i).map_or_else(blank_filter, StoredFilter::get)
+}
+
+/// Puts `f` in slot `i` of a column of stored filters.
+fn store(v: &mut [StoredFilter], i: usize, f: &Filter) {
+    put(v, i, StoredFilter::new(f));
+}
+
 /// Sets a slot's state and keeps the sorted list of confirmed slots equal to a scan of the
 /// states. Inside the capacity reserved for every slot: it never allocates.
 fn set_state(t: &mut Tracker, slot: usize, state: u8) {
@@ -768,7 +778,7 @@ fn ring_clear(t: &mut Tracker, slot: usize) {
 /// entry is dropped and the anchor moves on by applying the next one to it.
 fn ring_push(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     let len = ring_len(t, slot);
-    let mut next_anchor = col(&t.anchor, slot, blank_filter());
+    let mut next_anchor = load(&t.anchor, slot);
     if len == RING_DEPTH {
         let next = col(&t.ring_m, ring_ix(t, slot, 1), blank_measurement());
         let mut a = next_anchor;
@@ -780,16 +790,16 @@ fn ring_push(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
         }
         next_anchor = a;
     } else if len == 0 {
-        next_anchor = col(&t.cur, slot, blank_filter());
+        next_anchor = load(&t.cur, slot);
     }
     if len == RING_DEPTH {
-        put(&mut t.anchor, slot, next_anchor);
+        store(&mut t.anchor, slot, &next_anchor);
         let head = usize::from(col(&t.ring_head, slot, 0));
         put(&mut t.ring_head, slot, ((head + 1) % RING_DEPTH) as u8);
     } else {
         put(&mut t.ring_len, slot, (len + 1) as u8);
         if len == 0 {
-            put(&mut t.anchor, slot, next_anchor);
+            store(&mut t.anchor, slot, &next_anchor);
         }
     }
     let k = ring_len(t, slot).saturating_sub(1);
@@ -801,7 +811,7 @@ fn ring_push(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
 /// The filter state after ring entry `k` (0 is the oldest): the anchor with entries `1..=k`
 /// applied again, counters discarded.
 fn ring_state(t: &Tracker, slot: usize, k: usize) -> Option<Filter> {
-    let mut f = col(&t.anchor, slot, blank_filter());
+    let mut f = load(&t.anchor, slot);
     let mut scratch = TrackerStats::default();
     for j in 1..=k {
         let m = col(&t.ring_m, ring_ix(t, slot, j), blank_measurement());
@@ -1087,7 +1097,7 @@ pub fn tracker_set_adsb_silent(t: &mut Tracker, key: u32, on: bool) -> bool {
 /// Whether the track of `key` has refused [`RESYNC_AFTER`] radar jumps in a row, so that it takes
 /// no more radar plots (OA-TRK-438). An ADS-B report that is applied ends the run.
 pub fn tracker_radar_latched(t: &Tracker, key: u32) -> bool {
-    lookup(t, key).is_some_and(|slot| col(&t.cur, slot, blank_filter()).rej_h >= RESYNC_AFTER)
+    lookup(t, key).is_some_and(|slot| load(&t.cur, slot).rej_h >= RESYNC_AFTER)
 }
 
 /// Puts the track of `key` in the state of [`RESYNC_AFTER`] refused radar jumps, for a test of the
@@ -1098,9 +1108,9 @@ pub fn tracker_latch_radar_for_test(t: &mut Tracker, key: u32) -> bool {
     let Some(slot) = lookup(t, key) else {
         return false;
     };
-    let mut f = col(&t.cur, slot, blank_filter());
+    let mut f = load(&t.cur, slot);
     f.rej_h = RESYNC_AFTER;
-    put(&mut t.cur, slot, f);
+    store(&mut t.cur, slot, &f);
     true
 }
 
@@ -1142,15 +1152,15 @@ fn write_slots_to(t: &mut Tracker, upto: usize) {
     // Never below the slots already written, so the tables only grow; resizing to the same
     // length leaves them unchanged.
     let upto = upto.min(t.cfg.max_tracks).max(t.cur.len());
-    t.cur.resize(upto, blank_filter());
-    t.anchor.resize(upto, blank_filter());
+    t.cur.resize(upto, StoredFilter::new(&blank_filter()));
+    t.anchor.resize(upto, StoredFilter::new(&blank_filter()));
     t.ring_m.resize(upto * RING_DEPTH, blank_measurement());
 }
 
 /// Starts (or restarts) a tentative track in `slot` from `m`.
 fn track_begin(t: &mut Tracker, slot: usize, m: &Measurement) -> bool {
     write_slots_to(t, slot + 1);
-    put(&mut t.cur, slot, filter_init(m, t.cfg.h_mode));
+    store(&mut t.cur, slot, &filter_init(m, t.cfg.h_mode));
     put(&mut t.cat, slot, CategoryState::default());
     if m.ident != NO_IDENT {
         put(&mut t.ident, slot, m.ident);
@@ -1304,15 +1314,8 @@ fn emit_kind(
     out: &mut TrackOutput,
 ) {
     t.stats.rows_computed += 1;
-    // The filter is read where it lies: only its reacquisition mark is ever written back.
-    let blank;
-    let f = match t.cur.get(slot) {
-        Some(f) => f,
-        None => {
-            blank = blank_filter();
-            &blank
-        }
-    };
+    // The filter is read out whole: only its reacquisition mark is ever written back.
+    let f = &load(&t.cur, slot);
     let reacq = f.reacq;
     // A position that cannot be represented is never a row, and never a coordinate of 0.
     let Some(mut row) = filter_output(f, at_ns) else {
@@ -1435,11 +1438,11 @@ pub fn tracker_hold_on_ground(t: &mut Tracker, key: u32, at_ns: i64) -> bool {
     if col(&t.state, slot, FREE) != CONFIRMED {
         return false;
     }
-    let mut f = col(&t.cur, slot, blank_filter());
+    let mut f = load(&t.cur, slot);
     if !filter_hold(&mut f, at_ns) {
         return false;
     }
-    put(&mut t.cur, slot, f);
+    store(&mut t.cur, slot, &f);
     true
 }
 
@@ -1589,7 +1592,7 @@ fn estimated_gs_dkt(f: &Filter) -> u16 {
 /// measurement; the category is the track's trusted one with the measurement's printed category
 /// taken into account by the persistence rule, as it would be if the measurement is applied.
 fn implausible(t: &Tracker, slot: usize, m: &Measurement) -> bool {
-    let f = col(&t.cur, slot, blank_filter());
+    let f = load(&t.cur, slot);
     let frame = crate::filter::filter_frame(&f);
     let (x, y) = oa_geo::aeqd::project(
         &frame,
@@ -1651,15 +1654,15 @@ fn shadow_scan(t: &Tracker, slot: usize, m: &Measurement, bounded: bool) -> Shad
         if s == slot || col(&t.key, s, NO_ADDR) == key {
             continue;
         }
-        let Some(f) = t.cur.get(s) else {
+        let Some(f) = t.cur.get(s).map(StoredFilter::get) else {
             continue;
         };
-        if bounded && filter_out_of_reach(f, m, SHADOW_RADIUS_M, coast_limit_s) {
+        if bounded && filter_out_of_reach(&f, m, SHADOW_RADIUS_M, coast_limit_s) {
             scan.skipped += 1;
             continue;
         }
         scan.full += 1;
-        if filter_miss_m(f, m) <= SHADOW_RADIUS_M {
+        if filter_miss_m(&f, m) <= SHADOW_RADIUS_M {
             scan.first = Some(s);
             break;
         }
@@ -1824,8 +1827,8 @@ fn snap_take(t: &Tracker, slot: usize) -> TrackSnap {
         *value = col(&t.ring_m, start + k, blank_measurement());
     }
     TrackSnap {
-        cur: col(&t.cur, slot, blank_filter()),
-        anchor: col(&t.anchor, slot, blank_filter()),
+        cur: load(&t.cur, slot),
+        anchor: load(&t.anchor, slot),
         ring,
         first_ns: col(&t.first_ns, slot, 0),
         confirmed_ns: col(&t.confirmed_ns, slot, i64::MIN),
@@ -1848,11 +1851,11 @@ fn snap_restore(t: &mut Tracker, slot: usize, s: &TrackSnap) {
     put(&mut t.last_ns, slot, s.last_ns);
     put(&mut t.updates, slot, s.updates);
     put(&mut t.hits, slot, s.hits);
-    put(&mut t.cur, slot, s.cur);
+    store(&mut t.cur, slot, &s.cur);
     put(&mut t.ring_len, slot, s.ring_len);
     put(&mut t.ring_head, slot, s.ring_head);
     put(&mut t.cat, slot, s.cat);
-    put(&mut t.anchor, slot, s.anchor);
+    store(&mut t.anchor, slot, &s.anchor);
     let start = slot * RING_DEPTH;
     for (k, value) in s.ring.iter().enumerate() {
         put(&mut t.ring_m, start + k, *value);
@@ -1997,11 +2000,11 @@ fn track_txn(t: &Tracker, slot: usize) -> TrackTxn {
         expected_ns: col(&t.expected_ns, slot, 0),
         updates: col(&t.updates, slot, 0),
         hits: col(&t.hits, slot, 0),
-        cur: col(&t.cur, slot, blank_filter()),
+        cur: load(&t.cur, slot),
         ring_len: col(&t.ring_len, slot, 0),
         ring_head: col(&t.ring_head, slot, 0),
         cat: col(&t.cat, slot, CategoryState::default()),
-        anchor: col(&t.anchor, slot, blank_filter()),
+        anchor: load(&t.anchor, slot),
         ring,
         newest_update_ns: t.newest_update_ns,
         stats: t.stats,
@@ -2028,11 +2031,11 @@ fn restore_track_columns(t: &mut Tracker, slot: usize, snapshot: &TrackTxn) {
     put(&mut t.expected_ns, slot, snapshot.expected_ns);
     put(&mut t.updates, slot, snapshot.updates);
     put(&mut t.hits, slot, snapshot.hits);
-    put(&mut t.cur, slot, snapshot.cur);
+    store(&mut t.cur, slot, &snapshot.cur);
     put(&mut t.ring_len, slot, snapshot.ring_len);
     put(&mut t.ring_head, slot, snapshot.ring_head);
     put(&mut t.cat, slot, snapshot.cat);
-    put(&mut t.anchor, slot, snapshot.anchor);
+    store(&mut t.anchor, slot, &snapshot.anchor);
     let start = slot * RING_DEPTH;
     for (k, value) in snapshot.ring.iter().enumerate() {
         put(&mut t.ring_m, start + k, *value);
@@ -2170,7 +2173,7 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
             };
         }
     }
-    let mut f = col(&t.cur, slot, blank_filter());
+    let mut f = load(&t.cur, slot);
     // The rule is off for a replay, for a report applied after a rollback, and for a track not
     // yet confirmed (a second report with no velocity moves far from its prediction as a matter
     // of course; the plausibility rule judges it).
@@ -2215,11 +2218,11 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
         }
         Applied::Rejected => {
             // Keeps the count of rejections in a row, so repeated ones re-initialise.
-            put(&mut t.cur, slot, f);
+            store(&mut t.cur, slot, &f);
             Step::Rejected
         }
         Applied::Yes => {
-            put(&mut t.cur, slot, f);
+            store(&mut t.cur, slot, &f);
             note_category(t, slot, m);
             if !ring_push(t, slot, m) {
                 return Step::NumericalRefused;
@@ -2237,7 +2240,7 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
             }
         }
         Applied::Resync => {
-            put(&mut t.cur, slot, f);
+            store(&mut t.cur, slot, &f);
             put(&mut t.cat, slot, CategoryState::default());
             note_category(t, slot, m);
             ring_clear(t, slot);
@@ -2291,7 +2294,7 @@ fn settle(t: &mut Tracker, slot: usize, step: Step, out: &mut TrackOutput) -> bo
 /// agreed with the old path. The old path's distance is not a number if the move has no snapshot
 /// or the snapshot cannot be predicted (told apart by `has_old`).
 fn move_geometry(t: &Tracker, slot: usize, m: &Measurement) -> Seen {
-    let cur = col(&t.cur, slot, blank_filter());
+    let cur = load(&t.cur, slot);
     let snap = move_snap_ix(t, slot).and_then(|i| t.snaps.get(i));
     Seen {
         cur_m: filter_miss_m(&cur, m),
@@ -2396,13 +2399,13 @@ fn update_in_order_held(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut
 /// track as it stands (the moved one): the filter takes it as the rule-off tracker would, and
 /// only a refusal is kept (an application or a restart is not: the move stays unconfirmed).
 fn note_refusal_on_moved(t: &mut Tracker, slot: usize, m: &Measurement) {
-    let mut f = col(&t.cur, slot, blank_filter());
+    let mut f = load(&t.cur, slot);
     let plain = TrackerConfig {
         confirm_moves: false,
         ..t.cfg
     };
     if filter_apply(&mut f, m, &mut TrackerStats::default(), &plain) == Applied::Rejected {
-        put(&mut t.cur, slot, f);
+        store(&mut t.cur, slot, &f);
     }
 }
 
@@ -2552,7 +2555,7 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
     }
     // Restore live-filter rejected-report counters unless replay rejection, re-synchronization,
     // or restart means chronological replay state must stand.
-    let live = col(&t.cur, slot, blank_filter());
+    let live = load(&t.cur, slot);
     let (rej_h, rej_v) = (live.rej_h, live.rej_v);
     let live_reacq = live.reacq;
     let (rej_c, rej_t_ns, rej_at) = (
@@ -2602,7 +2605,7 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
         t.stats.confirmed = t.stats.confirmed.saturating_sub(1);
     }
     put(&mut t.ring_len, slot, (e + 1) as u8);
-    put(&mut t.cur, slot, bf);
+    store(&mut t.cur, slot, &bf);
     set_last(t, slot, base_ns);
     // `m` and then the stored later ones, in time order, through the in-order decision.
     // `n_seq` starts at one and increases only after a successful `get_mut`, so it cannot
@@ -2658,13 +2661,13 @@ fn update_late(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut TrackOut
         k += 1;
     }
     if !disturbed {
-        let mut f = col(&t.cur, slot, blank_filter());
+        let mut f = load(&t.cur, slot);
         f.rej_h = rej_h;
         f.rej_v = rej_v;
         (f.rej_c, f.rej_t_ns) = (rej_c, rej_t_ns);
         f.reacq |= live_reacq;
         (f.rej_lat_e7, f.rej_lon_e7) = rej_at;
-        put(&mut t.cur, slot, f);
+        store(&mut t.cur, slot, &f);
     }
 }
 
@@ -2840,7 +2843,7 @@ fn update_late_marked(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut T
     if col(&t.state, slot, FREE) != CONFIRMED {
         return;
     }
-    let after = col(&t.cur, slot, blank_filter());
+    let after = load(&t.cur, slot);
     let at = before.cur.t_ns.max(after.t_ns);
     let miss = match (filter_output(&before.cur, at), filter_output(&after, at)) {
         (Some(a), Some(b)) => filter_row_distance_m(&a, &b),
@@ -3303,7 +3306,7 @@ pub fn tracker_forecast_before(
         return Ok(None);
     };
     let f = if k + 1 == len {
-        col(&t.cur, slot, blank_filter())
+        load(&t.cur, slot)
     } else {
         ring_state(t, slot, k).ok_or(PredictError::Numerical)?
     };
@@ -3331,7 +3334,7 @@ pub fn tracker_predict_for_association(
     if col(&t.state, slot, FREE) == FREE {
         return Err(PredictError::NoTrack);
     }
-    let f = col(&t.cur, slot, blank_filter());
+    let f = load(&t.cur, slot);
     let mut row = filter_association_output_checked(&f, at_ns.max(f.t_ns))?;
     row.addr = key;
     if identity_unconfirmed(key) {
@@ -3355,7 +3358,7 @@ pub fn tracker_altitude_forecast(
     if col(&t.state, slot, FREE) == FREE {
         return Err(PredictError::NoTrack);
     }
-    let f = col(&t.cur, slot, blank_filter());
+    let f = load(&t.cur, slot);
     Ok(filter_altitude_forecast(&f, at_ns.max(f.t_ns))?
         .map(|(altitude, variance)| (altitude, variance, col(&t.last_ns, slot, 0))))
 }
@@ -3374,7 +3377,7 @@ pub fn tracker_forecast(t: &Tracker, key: u32, at_ns: i64) -> Result<Forecast, P
     if col(&t.state, slot, FREE) == FREE {
         return Err(PredictError::NoTrack);
     }
-    let f = col(&t.cur, slot, blank_filter());
+    let f = load(&t.cur, slot);
     let mut row = filter_output_checked(&f, at_ns.max(f.t_ns))?;
     row.addr = key;
     if identity_unconfirmed(key) {
@@ -3661,7 +3664,7 @@ mod tests {
             tracker_update(&mut t, &at(k, 0, 100.0), &mut out);
         }
         let slot = lookup(&t, ADDR).unwrap();
-        let live = col(&t.cur, slot, blank_filter());
+        let live = load(&t.cur, slot);
         let off = TrackerConfig {
             confirm_moves: false,
             ..c
@@ -3793,7 +3796,7 @@ mod tests {
             );
         }
         assert_eq!((t.updates[slot], t.hits[slot]), (updates + 1, hits + 1));
-        assert!(col(&t.cur, slot, blank_filter()).t_ns > 0);
+        assert!(load(&t.cur, slot).t_ns > 0);
     }
 
     // Two confirmed tracks, an output table that is full, and an advance over ten ticks: none of
@@ -4314,7 +4317,7 @@ mod tests {
             .map(|(_, last_ns)| last_ns)
             .unwrap();
         let slot = lookup(&t, ADDR).unwrap();
-        let reacq_before = col(&t.cur, slot, blank_filter()).reacq;
+        let reacq_before = load(&t.cur, slot).reacq;
         assert_eq!(source_ns, second.toa_ns);
 
         assert!(!tracker_snapshot_at(&mut t, now_ns + S / 10, &mut out));
@@ -4326,7 +4329,7 @@ mod tests {
                 .1,
             source_ns
         );
-        assert_eq!(col(&t.cur, slot, blank_filter()).reacq, reacq_before);
+        assert_eq!(load(&t.cur, slot).reacq, reacq_before);
 
         assert!(tracker_snapshot_at(&mut t, now_ns, &mut out));
         let index = out.t_ns.iter().position(|&time| time == now_ns).unwrap();
@@ -4344,7 +4347,7 @@ mod tests {
                 .1,
             source_ns
         );
-        assert_eq!(col(&t.cur, slot, blank_filter()).reacq, reacq_before);
+        assert_eq!(load(&t.cur, slot).reacq, reacq_before);
 
         let mut full = output_new(1);
         let existing = tracker_predict(&t, ADDR, now_ns).unwrap().0;
@@ -4407,12 +4410,12 @@ mod tests {
         tracker_advance(&mut uncertain, snapshot_ns, &mut out);
         crate::types::output_clear(&mut out);
         let uncertain_slot = lookup(&uncertain, ADDR).expect("confirmed track remains live");
-        assert_ne!(col(&uncertain.cur, uncertain_slot, blank_filter()).reacq, 0);
+        assert_ne!(load(&uncertain.cur, uncertain_slot).reacq, 0);
         assert!(tracker_snapshot_at(&mut uncertain, snapshot_ns, &mut out));
         assert_eq!(out.t_ns.len(), 1);
         assert_ne!(out.flags[0] & O_REACQUIRED, 0);
         assert_eq!(out.flags[0] & O_TICK, 0);
-        assert_ne!(col(&uncertain.cur, uncertain_slot, blank_filter()).reacq, 0);
+        assert_ne!(load(&uncertain.cur, uncertain_slot).reacq, 0);
 
         let mut certain_config = cfg(2, 0);
         certain_config.coast_max_r95_m = 1_000.0;
@@ -4426,7 +4429,7 @@ mod tests {
         tracker_advance(&mut certain, snapshot_ns, &mut certain_out);
         crate::types::output_clear(&mut certain_out);
         let certain_slot = lookup(&certain, ADDR).expect("confirmed track remains live");
-        assert_eq!(col(&certain.cur, certain_slot, blank_filter()).reacq, 0);
+        assert_eq!(load(&certain.cur, certain_slot).reacq, 0);
         assert!(tracker_snapshot_at(
             &mut certain,
             snapshot_ns,
@@ -4435,7 +4438,7 @@ mod tests {
         assert_eq!(certain_out.t_ns.len(), 1);
         assert_eq!(certain_out.flags[0] & O_REACQUIRED, 0);
         assert_eq!(certain_out.flags[0] & O_TICK, 0);
-        assert_eq!(col(&certain.cur, certain_slot, blank_filter()).reacq, 0);
+        assert_eq!(load(&certain.cur, certain_slot).reacq, 0);
     }
 
     // REQ: OA-TRK-042
@@ -4566,7 +4569,9 @@ mod tests {
             assert_eq!(lazy.anchor[..], whole.anchor[..lazy.high]);
             assert_eq!(lazy.ring_m[..], whole.ring_m[..lazy.high * RING_DEPTH]);
             // The slots never begun are the blank ones the whole table held.
-            assert!(whole.cur[lazy.high..].iter().all(|f| *f == blank_filter()));
+            assert!(whole.cur[lazy.high..]
+                .iter()
+                .all(|f| f.get() == blank_filter()));
         }
         assert!(lazy.high > 1 && lazy.high < c.max_tracks);
         assert_eq!(tracker_stats(&lazy), tracker_stats(&whole));
@@ -4815,7 +4820,7 @@ mod tests {
             // The reacquisition mark is output state, cleared by the row that carries it.
             cur: Filter {
                 reacq: 0,
-                ..col(&t.cur, slot, blank_filter())
+                ..load(&t.cur, slot)
             },
             ring: (0..ring_len(t, slot))
                 .map(|k| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement()))
@@ -5213,7 +5218,7 @@ mod tests {
         assert_eq!(tracker_stats(&t).nan_covariance, 0);
         let slot = lookup(&t, ADDR).expect("coasting track remains live");
         assert_ne!(
-            col(&t.cur, slot, blank_filter()).reacq,
+            load(&t.cur, slot).reacq,
             0,
             "an uncertain tick arms the next measurement even when gap reacquisition is disabled"
         );
@@ -5549,11 +5554,11 @@ mod tests {
         tracker_update(&mut t, &at(0, 0, 100.0), &mut out);
         crate::types::output_clear(&mut out);
         let slot = lookup(&t, ADDR).unwrap();
-        let mut f = col(&t.cur, slot, blank_filter());
+        let mut f = load(&t.cur, slot);
         for m in &mut f.h.m {
             m.p[0][0] = f64::NAN;
         }
-        put(&mut t.cur, slot, f);
+        store(&mut t.cur, slot, &f);
         let before = *tracker_stats(&t);
         emit(&mut t, slot, 1_000 * S, 0, &mut out);
         let after = *tracker_stats(&t);
@@ -5653,7 +5658,7 @@ mod tests {
         let start = slot * RING_DEPTH;
         HistorySnap {
             track: snap(t),
-            anchor: col(&t.anchor, slot, blank_filter()),
+            anchor: load(&t.anchor, slot),
             category: col(&t.cat, slot, CategoryState::default()),
             ring_head: col(&t.ring_head, slot, 0),
             ring_len: col(&t.ring_len, slot, 0),
@@ -5678,11 +5683,17 @@ mod tests {
         (t, out, slot)
     }
 
-    fn poison_anchor_velocity_covariance(t: &mut Tracker, slot: usize) {
-        let anchor = t.anchor.get_mut(slot).unwrap();
-        for model in &mut anchor.h.m {
+    /// A variance no filter can predict from, on both models.
+    fn poison_velocity_covariance(column: &mut [StoredFilter], slot: usize) {
+        let mut f = load(column, slot);
+        for model in &mut f.h.m {
             model.p[2][2] = -1.0e6;
         }
+        store(column, slot, &f);
+    }
+
+    fn poison_anchor_velocity_covariance(t: &mut Tracker, slot: usize) {
+        poison_velocity_covariance(&mut t.anchor, slot);
     }
 
     fn assert_only_numerical_refusal(t: &Tracker, before: TrackerStats) {
@@ -5715,14 +5726,14 @@ mod tests {
     #[test]
     fn a_numerical_restart_is_counted_in_resyncs_alone() {
         let (mut t, mut out, slot) = full_ring_tracker();
-        let mut bad = col(&t.cur, slot, blank_filter());
+        let mut bad = load(&t.cur, slot);
         for model in &mut bad.h.m {
             // A covariance so wide that the position gate lets the report through, and a state
             // so far that the filtered position overflows.
             model.x[0] = 1.0e150;
             model.p[0][0] = 1.0e300;
         }
-        put(&mut t.cur, slot, bad);
+        store(&mut t.cur, slot, &bad);
         let before = t.stats;
         tracker_update(&mut t, &at(RING_DEPTH as i64, 0, 100.0), &mut out);
 
@@ -5754,7 +5765,7 @@ mod tests {
     #[test]
     fn invalid_anchor_refuses_ring_full_update_without_partial_commit_and_recovers() {
         let (mut t, mut out, slot) = full_ring_tracker();
-        let good_anchor = col(&t.anchor, slot, blank_filter());
+        let good_anchor = load(&t.anchor, slot);
         poison_anchor_velocity_covariance(&mut t, slot);
         let before = history_snap(&t, slot);
         let before_stats = t.stats;
@@ -5768,7 +5779,7 @@ mod tests {
         assert_only_numerical_refusal(&t, before_stats);
 
         // A valid anchor lets the same update proceed, with no second refusal.
-        put(&mut t.anchor, slot, good_anchor);
+        store(&mut t.anchor, slot, &good_anchor);
         let before_recovery = t.stats;
         tracker_update(&mut t, &next, &mut out);
         assert_eq!(t.stats.numerical_refused, before_recovery.numerical_refused);
@@ -5787,10 +5798,7 @@ mod tests {
             Err(PredictError::NoTrack)
         ));
         assert!(tracker_predict_checked(&t, ADDR, at_ns).is_ok());
-        let cur = t.cur.get_mut(slot).unwrap();
-        for model in &mut cur.h.m {
-            model.p[2][2] = -1.0e6;
-        }
+        poison_velocity_covariance(&mut t.cur, slot);
         let before = history_snap(&t, slot);
         let stats = t.stats;
         assert!(matches!(
@@ -5807,7 +5815,7 @@ mod tests {
     #[test]
     fn invalid_anchor_refuses_late_rebuild_without_mutation_and_recovers() {
         let (mut t, mut out, slot) = full_ring_tracker();
-        let good_anchor = col(&t.anchor, slot, blank_filter());
+        let good_anchor = load(&t.anchor, slot);
         poison_anchor_velocity_covariance(&mut t, slot);
         let before = history_snap(&t, slot);
         let before_stats = t.stats;
@@ -5821,7 +5829,7 @@ mod tests {
         assert_same_output_bits(&out, &before_out);
         assert_only_numerical_refusal(&t, before_stats);
 
-        put(&mut t.anchor, slot, good_anchor);
+        store(&mut t.anchor, slot, &good_anchor);
         let before_recovery = t.stats;
         tracker_update(&mut t, &late, &mut out);
         assert_eq!(t.stats.numerical_refused, before_recovery.numerical_refused);
@@ -5929,8 +5937,8 @@ mod tests {
         let before_out = out.clone();
         // The whole filters (current including its mark, anchor), the remaining per-track
         // columns and the whole output table, as text, so signs of zero and NaN are compared.
-        let before_cur = bits_text(&col(&t.cur, slot, blank_filter()));
-        let before_anchor = bits_text(&col(&t.anchor, slot, blank_filter()));
+        let before_cur = bits_text(&load(&t.cur, slot));
+        let before_anchor = bits_text(&load(&t.anchor, slot));
         let before_cols = (
             col(&t.disagree_until_ns, slot, 0),
             col(&t.expected_ns, slot, 0),
@@ -5943,11 +5951,8 @@ mod tests {
         assert_eq!(history_snap(&t, slot), before);
         assert_same_output_bits(&out, &before_out);
         assert_only_numerical_refusal(&t, before_stats);
-        assert_eq!(bits_text(&col(&t.cur, slot, blank_filter())), before_cur);
-        assert_eq!(
-            bits_text(&col(&t.anchor, slot, blank_filter())),
-            before_anchor
-        );
+        assert_eq!(bits_text(&load(&t.cur, slot)), before_cur);
+        assert_eq!(bits_text(&load(&t.anchor, slot)), before_anchor);
         assert_eq!(
             (
                 col(&t.disagree_until_ns, slot, 0),
@@ -5998,12 +6003,12 @@ mod tests {
     /// current filter's run of refusals is left out (a refused report is counted in it).
     fn track_columns_text(t: &Tracker, slot: usize) -> Vec<String> {
         let start = slot * RING_DEPTH;
-        let mut cur = col(&t.cur, slot, blank_filter());
+        let mut cur = load(&t.cur, slot);
         (cur.rej_h, cur.rej_v, cur.rej_c, cur.rej_t_ns) = (0, 0, 0, 0);
         (cur.rej_lat_e7, cur.rej_lon_e7) = (0, 0);
         vec![
             format!("cur {cur:?}"),
-            format!("anchor {:?}", col(&t.anchor, slot, blank_filter())),
+            format!("anchor {:?}", load(&t.anchor, slot)),
             format!("ring {:?}", &t.ring_m[start..start + RING_DEPTH]),
             format!("first_ns {}", col(&t.first_ns, slot, 0)),
             format!("confirmed_ns {}", col(&t.confirmed_ns, slot, 0)),
@@ -6119,9 +6124,7 @@ mod tests {
                 }
             } else if kind == 4 {
                 // A report on the moved path that the moved filter cannot take.
-                for model in &mut t.cur[slot].h.m {
-                    model.p[2][2] = -1.0e6;
-                }
+                poison_velocity_covariance(&mut t.cur, slot);
             }
             let before_snap = snap_fields_text(&t.snaps[ix]);
             let before_cols = track_columns_text(&t, slot);

@@ -70,6 +70,39 @@ pub(crate) fn symmetrise(a: &M5) -> M5 {
     o
 }
 
+/// The upper triangle of a symmetric matrix, row by row from the diagonal.
+pub(crate) type Sym5 = [f64; N * (N + 1) / 2];
+
+/// The upper triangle of `a`, which must be symmetric to the bit: every covariance the filter
+/// keeps is ([`symmetrise`], or both halves of a pair set from one value), so nothing is lost. A
+/// debug build checks it. Written out entry by entry, so no loop or index check is left in the
+/// update path.
+pub(crate) fn sym_pack(a: &M5) -> Sym5 {
+    debug_assert!(
+        (0..N).all(|i| (0..N).all(|j| {
+            oa_math::canon_nan(a[i][j]).to_bits() == oa_math::canon_nan(a[j][i]).to_bits()
+        })),
+        "covariance not symmetric"
+    );
+    let [[a00, a01, a02, a03, a04], [_, a11, a12, a13, a14], [_, _, a22, a23, a24], [_, _, _, a33, a34], [_, _, _, _, a44]] =
+        *a;
+    [
+        a00, a01, a02, a03, a04, a11, a12, a13, a14, a22, a23, a24, a33, a34, a44,
+    ]
+}
+
+/// The matrix whose upper triangle is `t`.
+pub(crate) fn sym_unpack(t: &Sym5) -> M5 {
+    let [a00, a01, a02, a03, a04, a11, a12, a13, a14, a22, a23, a24, a33, a34, a44] = *t;
+    [
+        [a00, a01, a02, a03, a04],
+        [a01, a11, a12, a13, a14],
+        [a02, a12, a22, a23, a24],
+        [a03, a13, a23, a33, a34],
+        [a04, a14, a24, a34, a44],
+    ]
+}
+
 /// `F P F'`.
 pub(crate) fn sandwich(f: &M5, p: &M5) -> M5 {
     mul(&mul(f, p), &transpose(f))
