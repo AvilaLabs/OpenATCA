@@ -144,6 +144,9 @@ pub struct Record {
     /// records, the largest record it held, and whether it ever held more records than windows.
     pub log_pending: Vec<(usize, usize, bool)>,
     pub log_read: Vec<u64>,
+    /// The time each node asked its log for the blocks of a session (`Notice::Deep` comes when the
+    /// last of them is in): (time, node), one for each session.
+    pub reads_asked: Vec<(u64, usize)>,
     /// How many reads of a log were done after one that was asked for later.
     pub reads_overtaken: u64,
     /// For each node, over every life: what its audits did (`AuditStats`), and the most bytes
@@ -935,7 +938,11 @@ impl<'a, S: Scenario> World<'a, S> {
             return;
         };
         let start = matches!(event, Event::Start { .. });
+        let (asked, sessions) = (machine.reading_log(), machine.deep_sessions());
         let actions = machine.handle(event);
+        if !asked && (machine.reading_log() || machine.deep_sessions() > sessions) {
+            self.record.reads_asked.push((self.now, node));
+        }
         let next = machine.next_window();
         if actions
             .iter()

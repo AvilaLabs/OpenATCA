@@ -353,7 +353,7 @@ impl<E: Engine> Machine<E> {
 
     fn search_settled(&self) -> bool {
         self.owed.is_empty()
-            && !self.audit_active()
+            && !self.audit_goes_on()
             && !self.deep_reading
             && self.ticks >= self.replay_ready
             && self.replay.is_none()
@@ -400,8 +400,7 @@ impl<E: Engine> Machine<E> {
         if let Some(at) = self.searched.get_mut(peer) {
             *at = ticks;
         }
-        // An audit whose peer is slow to answer gives way: it begins again when the search is over.
-        self.audit_yield();
+        // An audit that waits for its peer stands still until the search is over (`audit_tick`).
         self.search = Some(Search {
             peer,
             moved: ticks,
@@ -618,7 +617,7 @@ impl<E: Engine> Machine<E> {
 
     /// The peer of the search answers a probe.
     pub(super) fn on_points(&mut self, from: usize, entries: &[(u64, Point)]) {
-        if self.audit_points(from, entries) {
+        if self.search.is_none() && self.audit_points(from, entries) {
             return;
         }
         let Some(mut search) = self.search.take() else {
@@ -812,7 +811,7 @@ impl<E: Engine> Machine<E> {
     /// The peer of the search answers the ask for headers: two different headers of one member
     /// for one window are the proof that it signed two summaries.
     pub(super) fn on_heads(&mut self, from: usize, entries: &[(usize, SignedHeader)]) {
-        if self.audit_heads(from, entries) {
+        if self.search.is_none() && self.audit_heads(from, entries) {
             return;
         }
         let Some(mut search) = self.search.take() else {

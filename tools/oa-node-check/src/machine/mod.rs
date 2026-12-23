@@ -1129,6 +1129,11 @@ impl<E: Engine> Machine<E> {
         self.deep_sessions
     }
 
+    /// Whether the node waits for the blocks of a session it asked its log for.
+    pub fn reading_log(&self) -> bool {
+        self.deep_reading
+    }
+
     /// Times the node went back and adopted windows again with summaries that came late.
     pub fn revisions(&self) -> u64 {
         self.revisions

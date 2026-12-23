@@ -559,8 +559,11 @@ impl<E: Engine> Machine<E> {
     }
 
     /// Whether the audit has blocks of the inputs still asked and its peer is answering: a replay does not begin yet, so
-    /// that the proofs of all of them are taken in by one.
+    /// that the proofs of all of them are taken in by one. Not while a search goes on, as the audit stands still then.
     pub(super) fn audit_holds(&self) -> bool {
+        if self.search.is_some() {
+            return false;
+        }
         let Some(audit) = self.audit.run.as_ref() else {
             return false;
         };
@@ -584,8 +587,21 @@ impl<E: Engine> Machine<E> {
             .is_some_and(|a| self.ticks.saturating_sub(a.moved) <= SEARCH_STEP_TICKS)
     }
 
-    /// Drops an audit, for a search to go on (what it did not cover is blind still).
-    pub(super) fn audit_yield(&mut self) {
+    /// Whether an audit is going on whose peer answers at once: a search waits for it. One that has
+    /// asked everything, or whose last question is `SEARCH_RESEND_TICKS` old, does not hold a search
+    /// up: a peer that answered each question a little before its time ran out kept a node from
+    /// comparing records with every other peer for as many times that as the audit had blocks
+    /// (seed 31351111, 18 ticks).
+    pub(super) fn audit_goes_on(&self) -> bool {
+        self.audit.run.as_ref().is_some_and(|a| {
+            !matches!(a.stage, Stage::Settle { .. })
+                && self.ticks.saturating_sub(a.moved) < SEARCH_RESEND_TICKS
+        })
+    }
+
+    /// Drops an audit whose next headers are in logs that are not read yet (what it did not cover
+    /// is blind still).
+    fn audit_yield(&mut self) {
         self.audit.run = None;
         self.audit.read = None;
         self.audit.reading.clear();
@@ -653,6 +669,13 @@ impl<E: Engine> Machine<E> {
         // A read with no ranges to wait for is done.
         if self.audit.read.as_ref().is_some_and(|r| r.left.is_empty()) {
             self.claim_read_finish();
+        }
+        if self.search.is_some() {
+            // A search goes on: the audit asks nothing, and the time does not count for its peer.
+            if let Some(audit) = self.audit.run.as_mut() {
+                audit.moved += 1;
+            }
+            return;
         }
         let Some(audit) = self.audit.run.as_ref() else {
             self.audit_begin();

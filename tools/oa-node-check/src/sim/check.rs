@@ -1275,10 +1275,14 @@ fn check_q(
     stats.digest_bytes = record.digest_bytes.iter().copied().max().unwrap_or(0);
 }
 
-/// Whether the read of its log that `node` made at `t` brought something: while the read was open
-/// the node went back to a window older than its memory (`Notice::Gone`), with windows to replay or
-/// a member only. The node itself forgives the member a read was for only when there was something to
-/// replay (`settle_blame`), so it may wait after a read this counts as one that brought something.
+/// Whether the read of its log that `node` made at `t` brought something: from when the node asked
+/// for the blocks until the read was over it went back to a window older than its memory
+/// (`Notice::Gone`), with windows to replay or a member only. `t` is when the last block was in: the
+/// blocks come one by one, and the first can bring what the node goes back for some ms before the
+/// last (seeds 30501884 and 31306605). The node counts from when it asked, too
+/// (`deep_gain_at_read`). The node itself forgives the member a read was for only when there was
+/// something to replay (`settle_blame`), so it may wait after a read this counts as one that brought
+/// something.
 fn read_brought(record: &Record, node: usize, t: u64) -> bool {
     let until = t + (DEEP_TICKS + 2) * TICK_MS;
     let first = record
@@ -1288,9 +1292,14 @@ fn read_brought(record: &Record, node: usize, t: u64) -> bool {
             Notice::Deep { from, .. } if *n == node && *at == t => Some(*from),
             _ => None,
         });
+    let asked = record
+        .reads_asked
+        .iter()
+        .rfind(|(at, n)| *n == node && *at <= t)
+        .map_or(t, |(at, _)| *at);
     first.is_some_and(|_| {
         record.notices.iter().any(|(at, n, notice)| {
-            *n == node && (t..=until).contains(at) && matches!(notice, Notice::Gone { .. })
+            *n == node && (asked..=until).contains(at) && matches!(notice, Notice::Gone { .. })
         })
     })
 }
@@ -2025,8 +2034,9 @@ fn healing_until(
 
 /// (j): what a member can make a healthy node write or hold is bounded: its log, at the end of
 /// the run, is below the scenario's ceiling (`LOG_CEILING` for the toy) however a liar floods it, and the bytes it holds of what
-/// one member made it keep are within what that member's two buckets let in over the run: each
-/// its burst and a refill for each tick.
+/// one member made it keep are within what a bucket of summaries and one of proofs let in over the
+/// run, each its burst and a refill for each tick: a window is charged once, whichever of the two
+/// buckets of summaries it is charged to.
 fn check_j<E: Engine>(
     plan: &Plan,
     (keep, log_ceiling): (u64, usize),

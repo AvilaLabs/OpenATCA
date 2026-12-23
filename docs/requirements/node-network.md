@@ -192,7 +192,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (k) no node adopts again more windows in any one tick than the replay rate of its engine gives, counted for each
   life of each node (OA-NOD-023);
   (l) no healthy node reads its log a second time for the same member within 126 s of a read that brought nothing:
-  while it was open the node did not go back to the start of the lane (OA-NOD-023);
+  from when the node asked for its blocks until it was over the node did not go back to a window older than memory
+  (OA-NOD-023). Counted from when the last block was in, the check blamed a node that had gone back 1 or 2 ms before, for
+  what the first blocks brought (seeds 30,501,884 and 31,306,605);
   (m) while a member floods, the healthy nodes hold the same member set and the same comparison checkpoint of each
   window within `flood_lag_ms` of the later of two times: the window being ready, and the last time a value of
   the liar for it or any window before it (a summary, or a header or summary inside a proof) first reached a
@@ -903,7 +905,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   1,024 and 256 windows. All the differing windows are asked, block by block, before a replay begins, so one revision
   and one replay take all the proofs: a replay does not begin while the audit has blocks of the inputs asked of a peer
   that answered within `SEARCH_STEP_TICKS`, nor, with proofs owed in more than one older block, while a peer is to be
-  audited. An audit whose peer is slow to answer gives way to a search. One whose next headers are in the log only
+  audited. An audit whose peer has not answered for `SEARCH_RESEND_TICKS` (3) stands still while a search goes on, and then goes on where it was. One whose next headers are in the log only
   while the node does not read its log for the peer is given up and begins again when that wait is over, 80 ticks later at
   least and doubling, as a search is put off (OA-NOD-032). Tests: `tests/machine.rs` (`the_windows_of_a_block_whose_inputs_differ_go_to_the_search_and_one_revision_takes_all_the_proofs`), `tests/sim.rs`.
 - **OA-NOD-044** A peer answers digests from memory and the heads of a block by a read of the claim frames of its log, one
@@ -912,7 +914,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   ask for heads 8, for a claim 42; a digest 64; a head 50 and 4 for its cover and 20 for each of its runs. Measured:
   in the run of 993 windows the nodes audited 3, 4, 3 and 0 times, sent 17,592, 41,928, 17,072 and 0 bytes and took in 505,748, 1,301,808, 507,372 and 0 (with member 3 giving two summaries to the end of the run: 22,704, 38,912, 20,680 and 0 sent, 510,472, 1,355,966, 474,992 and 0 taken in); in 25,600 toy runs a node sent 72,536 bytes at most in a run and took in 411,930. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-045** A search that a difference of records started with a peer that an audit covers (one due or going on)
-  is not started, and an audit does not begin during a search; a replay does not begin while an audit has blocks of the
+  is not started, and an audit does not begin during a search. A search with another peer waits for an audit only while
+  the peer of the audit answers each question within `SEARCH_RESEND_TICKS` (3); then the audit stands still until the
+  search is over, and the time is not held against its peer. Limit: an answer that comes during the search is dropped
+  and asked for again, so an audit whose peer takes seven ticks or more for an answer may be given up and begin again. Before, a search waited for as long as the
+  peer of an audit answered within `SEARCH_STEP_TICKS` (10), so a member that took nine ticks for each answer kept a
+  node from finding a difference with every other for nine ticks a block audited (184 ticks in the machine test, 20
+  blocks), and two healthy nodes that knew from 154 s that their records differed looked for it at 172 s (seed 31,351,111); a replay does not begin while an audit has blocks of the
   inputs asked of a peer that answers (`audit_holds`), and an audit waiting for a peer's log read does not hold the
   node more than `SEARCH_STEP_TICKS` after the last answer. Tests: `tests/machine.rs`.
 - **OA-NOD-046** An equivocation made while two healthy nodes were cut off from each other for longer than their memory and then healed (the logs

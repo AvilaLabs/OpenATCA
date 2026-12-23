@@ -160,6 +160,8 @@ fn the_landing_gate_seeds_pass_every_check() {
     // two healthy nodes held different members for good; 28611365 a member's bucket emptied by its
     // summaries of old windows, so that those of windows in memory were refused. 28907698 failed
     // check (m) before 9edbb84 landed.
+    // 30501884 and 31306605 check (l) counting a read from its last block and not from its first.
+    // 31351111 two healthy nodes that did not search for a difference while each audited other peers.
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
@@ -168,7 +170,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         28_046_513, 28_048_391, 19_404_106, 19_806_642, 20_802_067, 21_006_502, 21_211_889,
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
-        27_400_564, 28_611_365, 28_907_698, 29_307_895,
+        27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -1081,6 +1083,47 @@ fn a_replay_that_reaches_a_report_a_flipped_bit_spoiled_reads_it_from_the_log_an
         let (at, last) = held.last().unwrap();
         assert_eq!(last.unwrap().0.present, 0b110, "n{node}");
         assert!(*at <= 80_469, "n{node} at {at} ms");
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_before_the_read() {
+    // Derivation: in both seeds a node asks for the blocks of its log at a tick, goes back to a window
+    // older than its memory as one of them comes, and says `Deep` 1 or 2 ms later, with the last.
+    // The read brought something, so the next, 80 s later, is no second one for nothing. With the
+    // same return a millisecond before the read was asked for, the read brought nothing, and the
+    // check fails.
+    for (seed, drop, node, read) in [
+        (30_501_884, vec![0, 1, 2, 3, 5], 1, 122_040),
+        (31_306_605, vec![4, 5, 7], 3, 140_040),
+    ] {
+        let plan = Plan::generate(seed).without(&drop);
+        let mut outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        let record = &mut outcome.record;
+        let (asked, _) = *record
+            .reads_asked
+            .iter()
+            .rfind(|(at, n)| *n == node && *at <= read)
+            .unwrap();
+        let gone = record
+            .notices
+            .iter_mut()
+            .find(|(at, n, notice)| {
+                *n == node && *at >= asked && matches!(notice, Notice::Gone { .. })
+            })
+            .unwrap();
+        assert!(gone.0 < read, "seed {seed}: gone back at {} ms", gone.0);
+        gone.0 = asked - 1;
+        let scenario = ToyScenario { seed, crowd: 0 };
+        let (failures, _) = check(&scenario, &plan, record);
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.check == 'l' && f.text.starts_with(&format!("n{node} "))),
+            "seed {seed}: {failures:?}"
+        );
     }
 }
 

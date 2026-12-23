@@ -6365,6 +6365,149 @@ fn a_replay_does_not_begin_while_an_audit_has_blocks_of_the_inputs_asked() {
     );
 }
 
+/// What a node does that audits peer 1 while the claims of member 2 for its newest window show another
+/// record, up to the end of both.
+#[derive(Debug, Default)]
+struct AuditAndSearch {
+    /// The tick member 2 is void there at: the end of the search with it.
+    found: Option<u64>,
+    /// The tick the audit ended at.
+    audited: Option<u64>,
+    /// How often an audit asked for the digests (asks before an answer count as one).
+    begun: usize,
+    /// What the audit asked in ticks that began and ended in a search.
+    asked_in_search: usize,
+}
+
+/// Whether a peer that is audited or searched with is to answer the message.
+fn is_question(message: &Message<ToyItem>) -> bool {
+    matches!(
+        message,
+        Message::DigestAsk { .. } | Message::Probe { .. } | Message::HeadsAsk { .. }
+    )
+}
+
+/// The one question a scripted peer has not answered yet, with the tick it was first asked.
+type Waiting = Option<(u64, Message<ToyItem>)>;
+
+/// Node 0 of three keeps 2 windows and has adopted 39. Peer 1, heard again after 40 s, holds
+/// other inputs in every block by its digests and the node's own in every window, so the audit asks it
+/// about each block in turn. Member 2 holds another record in the newest window. Each answers a
+/// question `late` ticks after it was first asked: peer 1 the first of `late`, member 2 the second.
+fn audit_and_search(late: [u64; 2]) -> AuditAndSearch {
+    let (mut m, mut disk, _, _) = lone_after_silence(10);
+    let heard = Message::Probe {
+        windows: Vec::new(),
+    };
+    deliver(&mut m, &mut disk, 1, heard);
+    let newest = m.next_window() - 1;
+    let other = Peer::Diverged {
+        from: newest,
+        inputs: vec![newest],
+    };
+    let claim = claim_apart(&m, 2);
+    let mut did = AuditAndSearch::default();
+    let mut waiting: [Waiting; 2] = [None, None];
+    for t in 0..400 {
+        deliver(&mut m, &mut disk, 2, claim.clone());
+        let before = m.searching().is_some();
+        let mut actions = tick_read(&mut m, &mut disk);
+        let in_search = before && m.searching().is_some();
+        let to_peer_1 =
+            |a: &&Act| matches!(a, Action::Send { to: 1, message } if is_question(message));
+        if in_search {
+            did.asked_in_search += actions.iter().filter(to_peer_1).count();
+        }
+        loop {
+            for action in &actions {
+                match action {
+                    Action::Send { to, message } if *to > 0 && waiting[to - 1].is_none() => {
+                        if is_question(message) {
+                            did.begun += usize::from(matches!(message, Message::DigestAsk { .. }));
+                            waiting[to - 1] = Some((t, message.clone()));
+                        }
+                    }
+                    Action::Publish(Notice::Audit { peer: 1, .. }) => {
+                        did.audited.get_or_insert(t);
+                    }
+                    _ => {}
+                }
+            }
+            let Some(peer) = (1..=2).find(|p| {
+                let asked = waiting[p - 1].as_ref();
+                asked.is_some_and(|(at, _)| at + late[p - 1] <= t)
+            }) else {
+                break;
+            };
+            let (_, question) = waiting[peer - 1].take().unwrap();
+            let reply = match &question {
+                Message::DigestAsk { first, count } => Some(Message::Digests {
+                    first: *first,
+                    entries: (*first..*first + u64::from(*count))
+                        .map(|b| {
+                            let mut d = m.digest_of(b).unwrap();
+                            d.inputs[0] ^= 1;
+                            d
+                        })
+                        .collect(),
+                }),
+                ask if peer == 1 => answer(&m, &Peer::SameEverywhere, ask),
+                ask => answer(&m, &other, ask),
+            };
+            actions = reply.map_or_else(Vec::new, |r| deliver_read(&mut m, &mut disk, peer, r));
+        }
+        if m.is_void(2, newest) {
+            did.found.get_or_insert(t);
+        }
+        if did.found.is_some() && did.audited.is_some() {
+            break;
+        }
+    }
+    did
+}
+
+// REQ: OA-NOD-045
+#[test]
+fn a_peer_slow_to_answer_an_audit_does_not_keep_the_node_from_a_search_with_another() {
+    // Derivation: peer 1 takes nine ticks for each answer, one less than an audit allows it. The
+    // claim of member 2 shows a difference from the first tick, a search begins `SEARCH_AFTER_TICKS` (3)
+    // after, and all its answers come in the tick they are asked for, so member 2 is void within
+    // twice that. Before, the search waited for the 20 blocks of the audit, to tick 184. The audit
+    // is one, and takes its nine ticks a block.
+    let did = audit_and_search([9, 0]);
+    assert!(did.found.is_some_and(|t| t <= 6), "{did:?}");
+    assert!(did.audited.is_some_and(|t| t >= 9 * 19), "{did:?}");
+    assert_eq!(did.begun, 1, "{did:?}");
+}
+
+// REQ: OA-NOD-045
+#[test]
+fn a_search_waits_for_an_audit_whose_peer_answers_at_once() {
+    // Derivation: as above, with a peer that answers each question a tick after it was asked: the
+    // audit takes a tick for each of its 20 blocks and three to settle, and the search begins
+    // when it has asked everything, not in the middle of it. The audit is not dropped for the search:
+    // begun again it would end at twice the time (tick 44).
+    let did = audit_and_search([1, 0]);
+    assert!(did.found.is_some_and(|t| t >= 15), "{did:?}");
+    assert!(did.audited.is_some_and(|t| t <= 30), "{did:?}");
+    assert_eq!(did.begun, 1, "{did:?}");
+}
+
+// REQ: OA-NOD-045
+#[test]
+fn an_audit_stands_still_for_a_search_and_goes_on_where_it_was() {
+    // Derivation: peer 1 takes five ticks for each answer and member 2 eight. The search asks three
+    // questions one after another from tick 3 on, so it ends at tick 27, and in it the audit asks
+    // nothing. That is longer than the ten ticks an audit gives its peer, which are not counted in the
+    // search: the audit alone ends at tick 103, so with the 24 of the search, and three for the ask
+    // after it, by tick 130, in one audit.
+    let did = audit_and_search([5, 8]);
+    assert!(did.found.is_some_and(|t| t > 13 && t <= 30), "{did:?}");
+    assert_eq!(did.asked_in_search, 0, "{did:?}");
+    assert!(did.audited.is_some_and(|t| t <= 130), "{did:?}");
+    assert_eq!(did.begun, 1, "{did:?}");
+}
+
 // REQ: OA-NOD-043
 #[test]
 fn the_windows_of_a_block_whose_inputs_differ_go_to_the_search_and_one_revision_takes_all_the_proofs(
