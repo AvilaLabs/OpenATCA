@@ -2591,6 +2591,7 @@ pub fn declutter_blocks(
     #[cfg(any(test, feature = "test-support"))]
     let mut grid_dead_reused = 0usize;
     for (index, group) in groups.drain(..).enumerate() {
+        grid.tabulate_symbols(index, &symbol_boxes, projection.top_inset)?;
         let taken_by;
         let choice = {
             let scene = GridScene {

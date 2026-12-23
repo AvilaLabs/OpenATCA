@@ -581,6 +581,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   runs at each size (140 ms, at 10,000 aircraft; the runs differed from one another by under 1 %), so that runner
   noise does not fail it. It is a regression guard and says nothing of the facility's own
   requirement, which the facility's response time is to be set against when it gives it.
+  The same job runs 1,000 aircraft at 1,920x1,080, and there also times the placing of the data blocks by
+  itself for 1,000 aircraft crowded into one part of the screen or onto one point, standing still and moving
+  (`crates/oa-reference-display/tests/place_speed.rs`). The median frame of each has a limit of 20 ms, ours as
+  well: the slowest took 7.3 ms on a GitHub runner. The placing looks a symbol up in lists while they are short
+  and goes over to a table of the whole frame once the listings walked in the pass come to a sixteenth of the
+  table's cells, or from the start when the symbols cover a quarter of the frame. The two give the same
+  sums, so no block's place depends on which is used.
 
 - **OA-REG-096** A point-out entry is in the input log as its own intent tags (9 to 12, `RequestPointOut`,
   `ApprovePointOut`, `RefusePointOut`, `CancelPointOut`, each with its unit as four bytes) and as a `COMMAND`

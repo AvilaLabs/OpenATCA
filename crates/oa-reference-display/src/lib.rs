@@ -9,6 +9,8 @@ pub mod block_marks;
 pub mod controls;
 pub mod declutter;
 pub mod display;
+#[cfg(test)]
+mod place_switch_tests;
 pub mod report;
 pub mod route_status;
 pub mod scope;

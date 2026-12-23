@@ -13,6 +13,7 @@
 
 use crate::declutter::{overlap_area, BlockGroup};
 use oa_display::core::font::TextBounds;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Side of a grid cell, in canvas pixels.
 ///
@@ -112,6 +113,10 @@ pub struct BlockGrid {
     entries: Vec<Entry>,
     /// Whether any obstacle of the kind is listed in this pass; a kind with none is not visited.
     listed: [bool; KINDS],
+    /// The listings of symbols walked in this pass, which is the work the table saves
+    /// ([`BlockGrid::tabulate_symbols`]). A count and not a time, so a replay counts the same. An
+    /// atomic only so that a scope can be shared between threads: a pass has the index to itself.
+    walked: AtomicU64,
     entry_capacity: usize,
     cell_capacity: usize,
     /// What the index was sized for, so a copy can be sized the same.
@@ -124,9 +129,16 @@ pub struct BlockGrid {
     /// Tests: lay blocks out with the exhaustive placement instead of the index.
     #[cfg(any(test, feature = "test-support"))]
     pub exhaustive: bool,
-    /// Tests: build the table whatever the symbols' density, as the older tests expect.
+    /// Tests: build the table with the pass, whatever the symbols' density.
     #[cfg(any(test, feature = "test-support"))]
     pub always_table: bool,
+    /// Tests: a pass with no table to keep starts on the lists and goes over to the table before
+    /// the block of this number, whatever was walked; past the last block it never does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub switch_at: Option<usize>,
+    /// Tests: how many passes went from the lists to the table.
+    #[cfg(any(test, feature = "test-support"))]
+    pub switches: usize,
     /// The blocks the last finished pass placed, in order, and the list that pass's successor
     /// fills; grown on first use, never beyond the pass's group count.
     pub prev_placed: Vec<TextBounds>,
@@ -203,15 +215,22 @@ const SYMBOL_AREA: usize = 19 * 19;
 pub const MAX_OFFLINE_TRACKS: usize = 12_288;
 const _: () = assert!(MAX_OFFLINE_TRACKS * SYMBOL_AREA <= 2_147_483_647);
 
-/// Entries of a table for a `width` by `height` frame, and its width: one more than the frame and
-/// its margins, so the end of a box has a cell.
-/// The table is built when the symbols' summed area times this is at least the table's cells:
-/// the symbols cover a quarter of the frame or more.
+/// The table is built with the pass when the symbols' summed area times this is at least the
+/// table's cells: the symbols cover a quarter of the frame or more.
 const SAT_DENSITY_DIV: i64 = 4;
 
-/// Whether the summed-area table pays for itself: it costs a sweep of every pixel of the frame, a
-/// grid lookup costs the symbols near the query, so the table is built only when the symbols
-/// cover a good share of the frame (the dense case it was made for, at the default size).
+/// A pass on the lists goes over to the table once it has walked one listing of a symbol for this
+/// many cells of the table. A listing walked takes about as long as three or four cells swept, so
+/// the lists have then cost about a quarter of the table, which the two or three passes of a frame
+/// share. Placing the blocks of 1,000 aircraft at 1,920 by 1,080 took 8.7 ms with a listing for 4
+/// cells, 7.3 ms with one for 16 and 15.0 ms with one for each (`tests/place_speed.rs`, spread and
+/// moving); 200 spread aircraft took the same with each.
+const SAT_WALK_DIV: usize = 16;
+
+/// Whether the table is built with the pass: it costs a sweep of every pixel of the frame and a
+/// lookup in the lists costs the symbols near the query, so with symbols over a good share of the
+/// frame it is sure to be wanted. With fewer it depends on how they crowd, which the pass finds
+/// out as it goes ([`BlockGrid::tabulate_symbols`]).
 fn table_is_worth_building(boxes: &[TextBounds], cells: usize) -> bool {
     let area: i64 = boxes
         .iter()
@@ -220,6 +239,8 @@ fn table_is_worth_building(boxes: &[TextBounds], cells: usize) -> bool {
     cells > 0 && area.saturating_mul(SAT_DENSITY_DIV) >= i64::try_from(cells).unwrap_or(i64::MAX)
 }
 
+/// Entries of a table for a `width` by `height` frame, and its width: one more than the frame and
+/// its margins, so the end of a box has a cell.
 fn sat_dims(width: u32, height: u32) -> Result<(usize, usize), String> {
     let side = |pixels: u32| {
         usize::try_from(pixels)
@@ -323,6 +344,7 @@ impl BlockGrid {
             middles: vec![0; if max_tracks == 0 { 0 } else { cell_capacity }],
             entries: Vec::with_capacity(entry_capacity),
             listed: [false; KINDS],
+            walked: AtomicU64::new(0),
             entry_capacity,
             cell_capacity,
             max_tracks,
@@ -348,7 +370,11 @@ impl BlockGrid {
             #[cfg(any(test, feature = "test-support"))]
             exhaustive: false,
             #[cfg(any(test, feature = "test-support"))]
-            always_table: true,
+            always_table: false,
+            #[cfg(any(test, feature = "test-support"))]
+            switch_at: None,
+            #[cfg(any(test, feature = "test-support"))]
+            switches: 0,
             #[cfg(any(test, feature = "test-support"))]
             no_dead_skip: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -398,6 +424,7 @@ impl BlockGrid {
             .fill(NIL);
         self.entries.clear();
         self.listed = [false; KINDS];
+        *self.walked.get_mut() = 0;
         let (len, w) = sat_dims(width, height)?;
         // A table too small for the pass (a grid made for no targets) stays off: every symbol then
         // goes through the grid, which gives the same sums.
@@ -430,22 +457,17 @@ impl BlockGrid {
         Ok(())
     }
 
-    /// Puts the symbol `boxes` in the pass: those that fit go in the table, the rest are listed
-    /// in the grid under their index. When the boxes and the frame size are those the finished
+    /// Puts the symbol `boxes` in the pass. With symbols over a good share of the frame those that
+    /// fit go in the table and the rest are listed in the grid under their index; with fewer every
+    /// one is listed, and [`BlockGrid::tabulate_symbols`] builds the table if the lists turn out
+    /// long. When the boxes and the frame size are those the finished
     /// table was built for (the table's stored check, [`boxes_check`], matches) the table is kept
     /// and only the boxes it cannot hold are listed; any other input rebuilds it. The check is
     /// 64 bits over the boxes, so a rebuild is skipped wrongly only on a collision of two
     /// different box sets of the same count and frame size, about 2^-64 for sets that are not
     /// chosen against the check. Says whether the table was kept.
     pub fn list_symbols(&mut self, boxes: &[TextBounds], view_top: u32) -> Result<bool, String> {
-        let key = (
-            self.frame.0,
-            self.frame.1,
-            view_top,
-            boxes.len(),
-            boxes_check(boxes),
-        );
-        if self.sat_w != 0 && self.sat_key == Some(key) {
+        if self.sat_w != 0 && self.sat_key == Some(self.key_of(boxes, view_top)) {
             for (id, &bounds) in boxes.iter().enumerate() {
                 if self.symbol_span(bounds).is_none() {
                     self.insert(BLOCK_KIND_SYMBOL, id, bounds)?;
@@ -453,11 +475,10 @@ impl BlockGrid {
             }
             return Ok(true);
         }
+        let with_table = table_is_worth_building(boxes, self.sat_w * self.sat_h);
         #[cfg(any(test, feature = "test-support"))]
-        let force_table = self.always_table;
-        #[cfg(not(any(test, feature = "test-support")))]
-        let force_table = false;
-        if !force_table && !table_is_worth_building(boxes, self.sat_w * self.sat_h) {
+        let with_table = self.always_table || (with_table && self.switch_at.is_none());
+        if !with_table {
             // Few symbols for the frame's pixels: every one goes through the grid, which sums the
             // same overlaps without a sweep of the whole frame.
             self.sat_w = 0;
@@ -471,6 +492,57 @@ impl BlockGrid {
             }
             return Ok(false);
         }
+        self.build_table(boxes, view_top)?;
+        Ok(false)
+    }
+
+    /// Between two blocks: builds the table for a pass that is on the lists, once the listings of
+    /// symbols it has walked come to a share of the table's cells ([`SAT_WALK_DIV`]), and the rest
+    /// of the pass and the passes after it with the same symbols read the table. The lists and
+    /// the table give the same sums, so where a pass goes over changes no block's place. `block` is
+    /// the number of the block about to be placed, which only the tests' [`Self::switch_at`] reads.
+    pub fn tabulate_symbols(
+        &mut self,
+        block: usize,
+        boxes: &[TextBounds],
+        view_top: u32,
+    ) -> Result<(), String> {
+        if self.sat_w != 0 {
+            return Ok(());
+        }
+        let (len, w) = sat_dims(self.frame.0, self.frame.1)?;
+        let due =
+            usize::try_from(*self.walked.get_mut()).unwrap_or(usize::MAX) >= len / SAT_WALK_DIV;
+        #[cfg(any(test, feature = "test-support"))]
+        let due = self.switch_at.map_or(due, |at| at == block);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = block;
+        // A grid made for no targets, or for a smaller frame, has no room for the table.
+        if !due || len > self.sat.len() {
+            return Ok(());
+        }
+        // The lists hold every symbol. They are emptied, and only the symbols the table cannot
+        // hold are listed again, or a symbol would be counted in both.
+        let cells = self.cols * self.rows;
+        self.heads
+            .get_mut(BLOCK_KIND_SYMBOL * cells..(BLOCK_KIND_SYMBOL + 1) * cells)
+            .ok_or("data block index heads are shorter than their grid")?
+            .fill(NIL);
+        if let Some(listed) = self.listed.get_mut(BLOCK_KIND_SYMBOL) {
+            *listed = false;
+        }
+        self.sat_w = w;
+        self.sat_h = len / w;
+        self.build_table(boxes, view_top)?;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.switches += 1;
+        }
+        Ok(())
+    }
+
+    /// Fills the table with the symbol `boxes` and lists those it cannot hold.
+    fn build_table(&mut self, boxes: &[TextBounds], view_top: u32) -> Result<(), String> {
         self.clear_table()?;
         for (id, &bounds) in boxes.iter().enumerate() {
             // The symbols the table cannot hold (a box reaching past the frame's margins) are
@@ -482,9 +554,15 @@ impl BlockGrid {
         }
         self.finish_symbols()?;
         if self.sat_w != 0 {
-            self.sat_key = Some(key);
+            self.sat_key = Some(self.key_of(boxes, view_top));
         }
-        Ok(false)
+        Ok(())
+    }
+
+    /// What the table for `boxes` in this frame is known by ([`BlockGrid::sat_key`]).
+    fn key_of(&self, boxes: &[TextBounds], view_top: u32) -> (u32, u32, u32, usize, u64) {
+        let (width, height) = self.frame;
+        (width, height, view_top, boxes.len(), boxes_check(boxes))
     }
 
     /// Counts the middle pixel of a symbol box in its cell; a box with no area, or whose middle
@@ -714,7 +792,9 @@ impl BlockGrid {
             return false;
         };
         let cells = self.cols * self.rows;
-        for row in first_row..=last_row {
+        let mut walked = 0u64;
+        let mut stopped = false;
+        'cells: for row in first_row..=last_row {
             for col in first_col..=last_col {
                 let mut at = self
                     .heads
@@ -734,14 +814,21 @@ impl BlockGrid {
                     else {
                         break;
                     };
+                    walked = walked.wrapping_add(1);
                     if usize::try_from(entry.id).is_ok_and(|id| visit(id, col, row)) {
-                        return true;
+                        stopped = true;
+                        break 'cells;
                     }
                     at = entry.next;
                 }
             }
         }
-        false
+        if kind == BLOCK_KIND_SYMBOL {
+            let so_far = self.walked.load(Ordering::Relaxed);
+            self.walked
+                .store(so_far.saturating_add(walked), Ordering::Relaxed);
+        }
+        stopped
     }
 
     /// The sum of the overlap areas of `query` with the obstacles of `kind` (`items`, each
@@ -1231,6 +1318,7 @@ mod tests {
             y1: 310,
         };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.always_table = true;
         grid.begin_keeping_symbols(800, 600).unwrap();
         grid.list_symbols(&boxes, 0).unwrap();
         assert_eq!(symbols_seen(&grid, &boxes, all), 1_444);
@@ -1279,6 +1367,7 @@ mod tests {
             y1: 600,
         };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.always_table = true;
         let start = |grid: &mut BlockGrid, boxes: &[TextBounds], keep: bool| {
             if keep {
                 grid.begin_keeping_symbols(800, 600).unwrap();
@@ -1387,6 +1476,7 @@ mod tests {
     fn a_symbol_whose_middle_cell_is_wholly_in_a_query_is_found_and_only_then() {
         let q = |x0, y0, x1, y1| TextBounds { x0, y0, x1, y1 };
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.always_table = true;
         grid.begin_keeping_symbols(800, 600).unwrap();
         grid.list_symbols(&[sym(100, 100)], 0).unwrap();
         assert!(grid.symbol_in_whole_cell(q(96, 96, 128, 128)));
@@ -1430,6 +1520,7 @@ mod tests {
         let (mut yes, mut blocked) = (0, 0);
         for _ in 0..20 {
             let mut grid = BlockGrid::new(500, 800, 600, 100_000).unwrap();
+            grid.always_table = true;
             grid.begin_keeping_symbols(800, 600).unwrap();
             let boxes: Vec<TextBounds> = (0..300)
                 .map(|_| sym(range(&mut state, -60, 860), range(&mut state, -60, 660)))
@@ -1506,7 +1597,6 @@ mod tests {
             ("sparse again", vec![sym(700, 100)], false),
         ];
         let mut grid = BlockGrid::new(2_000, 800, 600, 100_000).unwrap();
-        grid.always_table = false;
         for (name, boxes, in_cell) in &passes {
             grid.begin_keeping_symbols(800, 600).unwrap();
             grid.list_symbols(boxes, 0).unwrap();
@@ -1529,6 +1619,7 @@ mod tests {
     #[test]
     fn listing_symbols_says_whether_the_table_was_kept_and_keys_on_the_view_top() {
         let mut grid = BlockGrid::new(10, 800, 600, 100).unwrap();
+        grid.always_table = true;
         let list = |grid: &mut BlockGrid, boxes: &[TextBounds], top| {
             grid.begin_keeping_symbols(800, 600).unwrap();
             grid.list_symbols(boxes, top).unwrap()
@@ -1577,7 +1668,6 @@ mod tests {
         let mut state = 7u64;
         for (count, built) in [(20usize, false), (60, false), (900, true), (1500, true)] {
             let mut grid = BlockGrid::new(2_000, 800, 600, 100_000).unwrap();
-            grid.always_table = false;
             grid.begin(800, 600).unwrap();
             let boxes: Vec<TextBounds> = (0..count)
                 .map(|_| {
@@ -1602,6 +1692,119 @@ mod tests {
                 assert_eq!(got, want, "{count} symbols, query {query:?}");
             }
         }
+    }
+
+    /// `count` symbols about an 800 by 600 frame, some past the margins the table holds.
+    fn crowd(state: &mut u64, count: usize) -> Vec<TextBounds> {
+        (0..count)
+            .map(|_| sym(range(state, -60, 860), range(state, -60, 660)))
+            .collect()
+    }
+
+    // Mutation killed: leaving the lists full when the table is built (a symbol counted in both),
+    // not listing again the symbols the table cannot hold, or a table of the wrong frame.
+    // Derivation: 200 symbols on an 800 by 600 frame cover too little of it for the table to be
+    // built with the pass, and some lie past the table's 16 px margins. The sum over every symbol
+    // of its overlap with a query is the same on the lists, after the pass went over to the table,
+    // and in the next pass, which keeps that table; a kind that is not the symbols' keeps its
+    // listings through the change.
+    // REQ: OA-REG-019, OA-REG-089
+    #[test]
+    fn every_symbol_is_counted_once_before_and_after_a_pass_goes_over_to_the_table() {
+        let mut state = 41u64;
+        for round in 0..20 {
+            let mut grid = BlockGrid::new(500, 800, 600, 100_000).unwrap();
+            let boxes = crowd(&mut state, 200);
+            let placed: Vec<TextBounds> = (0..40).map(|_| rect(&mut state)).collect();
+            let queries: Vec<TextBounds> = (0..200).map(|_| rect(&mut state)).collect();
+            let check = |grid: &BlockGrid, when: &str| {
+                for &query in &queries {
+                    let sum = |items: &[TextBounds]| {
+                        items
+                            .iter()
+                            .fold(0i64, |sum, &b| sum + overlap_area(query, b))
+                    };
+                    assert_eq!(
+                        symbols_seen(grid, &boxes, query),
+                        sum(&boxes),
+                        "{when}, round {round}, query {query:?}"
+                    );
+                    assert_eq!(
+                        grid.overlap_sum(BLOCK_KIND_PLACED, query, &placed, |b| *b),
+                        sum(&placed),
+                        "{when}, round {round}, query {query:?}"
+                    );
+                }
+            };
+            grid.switch_at = Some(3);
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            assert!(!grid.list_symbols(&boxes, 7).unwrap());
+            for (id, &b) in placed.iter().enumerate() {
+                grid.insert(BLOCK_KIND_PLACED, id, b).unwrap();
+            }
+            grid.tabulate_symbols(2, &boxes, 7).unwrap();
+            assert_eq!((grid.sat_w, grid.switches), (0, 0), "on the lists");
+            check(&grid, "on the lists");
+            grid.tabulate_symbols(3, &boxes, 7).unwrap();
+            assert_eq!((grid.sat_w, grid.switches), (833, 1), "on the table");
+            check(&grid, "on the table");
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            assert!(grid.list_symbols(&boxes, 7).unwrap(), "the table is kept");
+            for (id, &b) in placed.iter().enumerate() {
+                grid.insert(BLOCK_KIND_PLACED, id, b).unwrap();
+            }
+            check(&grid, "on the kept table");
+        }
+    }
+
+    // Mutation killed: counting the listings of another kind, not counting those of the symbols,
+    // carrying the count into the next pass, or another share of the table's cells.
+    // Derivation: the table of an 800 by 600 frame has 833 by 633 = 527,289 cells, so a pass goes
+    // over once it has walked 527,289 / 16 = 32,955 listings of symbols. 100 symbols on one point
+    // in the middle of a cell are 100 listings, so each question put to that cell walks 100: 329
+    // questions are 32,900, not yet enough, and one more is 33,000. Questions about the placed
+    // blocks of the same cell count nothing, and a new pass starts from none.
+    // REQ: OA-REG-019, OA-REG-089
+    #[test]
+    fn a_pass_goes_over_to_the_table_once_its_walks_come_to_a_sixteenth_of_the_tables_cells() {
+        let boxes = vec![sym(112, 112); 100];
+        let cell = TextBounds {
+            x0: 96,
+            y0: 96,
+            x1: 128,
+            y1: 128,
+        };
+        let ask = |grid: &BlockGrid, kind: usize, times: usize| {
+            for _ in 0..times {
+                assert_eq!(grid.overlap_sum(kind, cell, &boxes, |b| *b), 100 * 361);
+            }
+        };
+        let mut grid = BlockGrid::new(500, 800, 600, 100_000).unwrap();
+        for pass in 0..2 {
+            // A symbol more in the second pass, so the first one's table is not kept.
+            let listed = [&boxes[..], &vec![sym(500, 500); pass]].concat();
+            grid.begin_keeping_symbols(800, 600).unwrap();
+            assert!(!grid.list_symbols(&listed, 0).unwrap());
+            for (id, &b) in boxes.iter().enumerate() {
+                grid.insert(BLOCK_KIND_PLACED, id, b).unwrap();
+            }
+            ask(&grid, BLOCK_KIND_PLACED, 2_000);
+            ask(&grid, BLOCK_KIND_SYMBOL, 329);
+            grid.tabulate_symbols(0, &listed, 0).unwrap();
+            assert_eq!(grid.switches, pass, "32,900 walked");
+            ask(&grid, BLOCK_KIND_SYMBOL, 1);
+            grid.tabulate_symbols(1, &listed, 0).unwrap();
+            assert_eq!(grid.switches, pass + 1, "33,000 walked");
+            assert_eq!(symbols_seen(&grid, &listed, cell), 100 * 361);
+        }
+        // A grid made for no targets has no table to go over to.
+        let mut none = BlockGrid::new(0, 800, 600, 100_000).unwrap();
+        none.begin_keeping_symbols(800, 600).unwrap();
+        none.list_symbols(&boxes, 0).unwrap();
+        ask(&none, BLOCK_KIND_SYMBOL, 1_400);
+        none.tabulate_symbols(0, &boxes, 0).unwrap();
+        assert_eq!((none.switches, none.sat_w), (0, 0));
+        assert_eq!(symbols_seen(&none, &boxes, cell), 100 * 361);
     }
 
     /// The sweep as it was written with a checked add at every step.

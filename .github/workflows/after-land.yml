@@ -431,6 +431,11 @@ jobs:
       matrix:
         size: [default, 3840x2160]
         aircraft: [5000, 10000]
+        # 1,000 aircraft at 1,920x1,080: few enough for the frame that the block placing starts on its
+        # lists of symbols, which the loads above never do.
+        include:
+          - size: 1920x1080
+            aircraft: 1000
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Configure isolated synthetic data root
@@ -470,6 +475,16 @@ jobs:
           { echo "### $SIZE, $AIRCRAFT aircraft, run $run"; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/check_response_limit.py "$out" || status=1
           exit "$status"
+      # The synthetic load spreads its aircraft over the whole country, so the crowds that make the
+      # placing slow are timed by themselves: the median frame has a limit of 20 ms (LIMIT_US in the test).
+      - name: The blocks of 1,000 crowded aircraft are placed within the limit
+        if: ${{ !cancelled() && matrix.size == '1920x1080' }}
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 test --release --locked -p oa-reference-display --test place_speed -- \
+            --ignored the_blocks_of_1000_aircraft 2>&1 | tee "$RUNNER_TEMP/place.txt"
+          grep -q '1 passed' "$RUNNER_TEMP/place.txt"
+          { echo '```'; grep '^place ' "$RUNNER_TEMP/place.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
   # Row w4-12: the portability drill (OA-REG-095). A facility bundle is exported from the synthetic scale load on an
   # x86-64 runner, then verified and replayed cold from its log on that runner, on an aarch64 runner and on a second
   # x86-64 image, and the three replays must give the export's record count, state digest and pixel digest. It runs
