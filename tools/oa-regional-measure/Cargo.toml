@@ -54,4 +54,6 @@ name = "regional-recovery-worker"
 path = "src/bin/regional-recovery-worker.rs"
 
 [dev-dependencies]
+# The placing of the data blocks, timed over made-up aircraft in an alert.
+oa-reference-display = { path = "../../crates/oa-reference-display" }
 oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }

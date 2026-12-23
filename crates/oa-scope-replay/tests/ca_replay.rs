@@ -614,11 +614,12 @@ fn both_aircraft_of_a_conflict_pair_carry_a_red_ca_that_keeps_flashing() {
         1
     );
     // Half a second later, in the off half, the unacknowledged tags are out and nothing else is:
-    // the replay has no acknowledge input, so they are never solid.
+    // the replay has no acknowledge input, so they are never solid. Their rows stay, blank.
     let on = texts(&r).len();
     tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S + 500_000_000);
     assert!(tag_rows(&r).is_empty());
-    assert_eq!(texts(&r).len(), on - 2);
+    assert_eq!(texts(&r).len(), on);
+    assert_eq!(texts(&r).iter().filter(|t| *t == "    ").count(), 2);
     tagged_frame(&mut r, &mut ca, &store, T0 + 11 * S);
     assert_eq!(tag_rows(&r).len(), 2);
 }

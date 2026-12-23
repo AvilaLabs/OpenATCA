@@ -93,7 +93,7 @@ on:
         required: false
         default: 'false'
       view_ranges:
-        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000'
+        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000. The word alerts instead writes the tables of every alert the hour raises, on the development settings and on two presets (rows w4-21, w2-54)'
         required: false
         default: ''
       mci_real_hour:
@@ -112,7 +112,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures }}
+    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' }}
     strategy:
       fail-fast: false
       matrix:
@@ -767,7 +767,7 @@ jobs:
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
   # gives its stage table with the declutter counters, wall time and peak memory.
   view-ranges:
-    if: ${{ inputs.view_ranges != '' }}
+    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -890,6 +890,91 @@ jobs:
           name: tag-audit-busiest-frame
           path: ${{ runner.temp }}/tag-busiest.png
 
+  # Rows w4-21 and w2-54: which alerts the real recorded hour raises. The tables name the aircraft of the
+  # public hour, so they are kept one day; tools/measure/alert_count.py takes the counts from them.
+  alert-count:
+    if: ${{ inputs.view_ranges == 'alerts' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        settings: [development, synthetic, floor]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Build the scale load
+        run: cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Run the hour
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+          SETTINGS: ${{ matrix.settings }}
+        run: |
+          set -euo pipefail
+          args=()
+          case "$SETTINGS" in
+            # The run as every measurement of the hour is made, with the display reporting what it drew.
+            development) args=(--render --report-display) ;;
+            synthetic) args=(--ca-preset synthetic) ;;
+            # The smallest volume a preset may name, 0.5 NM and 200 ft, everywhere.
+            floor)
+              printf '%s\n' OACA-PRESET-1 facility=ZAU \
+                default=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,926,200 \
+                max_alert_suppression_ns=none allow_military_group_suppression=false > "$RUNNER_TEMP/floor.preset"
+              args=(--ca-preset "$RUNNER_TEMP/floor.preset") ;;
+          esac
+          target/release/regional-scale-load --clip "$CLIP" --msaw "${args[@]}" --alert-dump "$RUNNER_TEMP/alerts" --alert-rates \
+            > "$RUNNER_TEMP/alerts.out"
+          # The counts of the vertical rates are taken here, and the tables they come from are not kept. The
+          # script ends with 1 when the engine's own answer could not be worked out again on 99 % of the rows.
+          case "$SETTINGS" in
+            development) python3 -I tools/measure/alert_rates.py "$RUNNER_TEMP/alerts" > "$RUNNER_TEMP/rates.txt" ;;
+            synthetic) python3 -I tools/measure/alert_rates.py "$RUNNER_TEMP/alerts" --vmin 1000 > "$RUNNER_TEMP/rates.txt" ;;
+          esac || echo "::warning::alert_rates.py ended with $?"
+          rm "$RUNNER_TEMP"/alerts/rate_*.csv
+          if [[ -f "$RUNNER_TEMP/rates.txt" ]]; then
+            cp "$RUNNER_TEMP/rates.txt" "$RUNNER_TEMP/alerts/rates.md"
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/rates.txt"
+          fi
+          if [[ "$SETTINGS" != development ]]; then rm "$RUNNER_TEMP/alerts/reports.csv"; fi
+          cp "$RUNNER_TEMP/alerts.out" "$RUNNER_TEMP/alerts/report.txt"
+          {
+            echo "### alerts of the hour, $SETTINGS settings"
+            echo '```'
+            cat "$RUNNER_TEMP/alerts/run.tsv"
+            grep -E '^(CA:|MSAW:|loss counter|warning in|display reports)' "$RUNNER_TEMP/alerts.out" || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the tables
+        # actions/upload-artifact v7.0.2, pinned to its verified upstream commit.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: alert-count-${{ matrix.settings }}
+          path: ${{ runner.temp }}/alerts
+          retention-days: 1
+
   pictures:
     if: ${{ inputs.pictures }}
     runs-on: ubuntu-24.04
@@ -990,6 +1075,27 @@ jobs:
             (cd "$RUNNER_TEMP/$side" && export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$side" && { cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load || cargo +1.89.0 build --release --locked -p oa-regional-session --bin regional-scale-load; })
             cp "$RUNNER_TEMP/target-$side/release/regional-scale-load" "$RUNNER_TEMP/bin-$side"
             echo "$side: $(git -C "$RUNNER_TEMP/$side" log -1 --oneline)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      # The head's test of the blocks of aircraft in an alert, on both sides: what crowding leaves of them,
+      # and the time of a frame of 1,000 and of 5,000. A head without the test has no such step.
+      - name: Blocks of aircraft in an alert
+        run: |
+          set -euo pipefail
+          test=tools/oa-regional-measure/tests/alerting_blocks.rs
+          if ! [ -f "$RUNNER_TEMP/head/$test" ]; then echo "the head has no $test"; exit 0; fi
+          cp "$RUNNER_TEMP/head/$test" "$RUNNER_TEMP/base/$test"
+          cp "$RUNNER_TEMP/head/tools/oa-regional-measure/Cargo.toml" "$RUNNER_TEMP/base/tools/oa-regional-measure/Cargo.toml"
+          blocks() {
+            (cd "$RUNNER_TEMP/$1" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo +1.89.0 test --release \
+              -p oa-regional-measure --test alerting_blocks -- --ignored --nocapture --test-threads 1 "$2") \
+              | tee "$RUNNER_TEMP/blocks.txt"
+            grep -q '1 passed' "$RUNNER_TEMP/blocks.txt"
+            { echo "== $1"; echo '```'; grep -oE '(blocks|frame) [A-Z0-9].*' "$RUNNER_TEMP/blocks.txt"; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+          }
+          for side in base head; do blocks "$side" the_blocks_of_aircraft; done
+          for round in 1 2 3; do
+            for side in base head; do blocks "$side" the_time_of_a_frame; done
           done
       - name: Fetch the real recorded hour
         id: real-hour

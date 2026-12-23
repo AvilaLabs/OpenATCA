@@ -47,10 +47,12 @@
 //!
 //! An altitude-only block is the altitude and trend and, when any is active, a tag line of the
 //! doubt tags ([`DOUBT_FLAGS`]: everything but `CS?` and `REACQ`). A symbol-only block is that tag
-//! line alone, or nothing when no doubt is active. No block level drops a doubt tag.
+//! line alone, or nothing when no doubt is active. No block level drops a doubt tag; only the placer
+//! does, for an aircraft in an alert, and then ends the block in [`MORE_MARK`] (OA-DSP-085).
 //!
 //! A target with an alert has a red tag at the top left of its data block, a row above line 1: `CA`
-//! for a conflict alert, `LA` for a terrain warning, `ALT` for an altitude deviation, `RTE` for a route deviation ([`BlockAlertMark`], [`build_traffic_marked`]).
+//! for a conflict alert, `LA` for a terrain warning, `ALT` for an altitude deviation, `RTE` for a route deviation,
+//! `SUA` for special use airspace ([`BlockAlertMark`], [`build_traffic_marked`]).
 //! The block's own colour does not change. An unacknowledged tag flashes, with [`Flash`] the
 //! frame's phase; an acknowledged one is solid, and a static frame draws every tag solid.
 //!
@@ -75,8 +77,9 @@
 
 use crate::core::eram::Look;
 use crate::core::list::{
-    check_limit, push_circle, push_line, push_rect, push_text, DisplayError, DisplayList, ListCaps,
-    ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS, MAX_LIST_TEXT_BYTES,
+    check_limit, push_circle, push_line, push_rect, push_spare_text, push_text, DisplayError,
+    DisplayList, ListCaps, ALIGN_CENTRE, ALIGN_LEFT, ALIGN_RIGHT, MAX_LIST_ROWS,
+    MAX_LIST_TEXT_BYTES,
 };
 use crate::core::palette;
 use crate::core::project::{project, Projection};
@@ -285,12 +288,14 @@ pub(crate) const NOTICE_PITCH: i32 = 14;
 const NOTICES: usize = 2;
 /// Block lines: the alert tag, then callsign, altitude, tags, ID and speed, and Mode A.
 pub const MAX_BLOCK_LINES: usize = 6;
-/// Text bytes one target can need: the alert tag row at most 9 (`CA LA ALT`), line 1 at most 8 (a
-/// callsign) or 7 (a hex address), line 2 at most 11 (`999+` and a 3-byte arrow and `999+`), line 3
-/// at most 8 (`K7M 999+`), the tag line at most 70 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? 2AC? FP? LQ
-/// GND? CI DUP R95? REACQ`), the Mode A line at most 27 (`MODE A 7777 AGE 4294967295s`); 133 in all, 134
-/// allowed.
-const BYTES_PER_TARGET: usize = 134;
+/// Text bytes one target can need: the alert tag row at most 19 (`CA!! LA ALT RTE SUA`), line 1 at
+/// most 9 (a callsign and the unknown owner's mark), line 2 at most 12 (`999+`, a 3-byte arrow, `999+`
+/// and that mark), the tag line at most 93 (`CST OLD 99+ UNC CS? RADAR? MOV? ID? 2AC? FP? LQ GND? CI RCAP
+/// DUP R95? REACQ ADR? CS2? POS? PO`), line 3 at most 8 (`K7M 999+`), and the Mode A line at most 27
+/// (`MODE A 7777 AGE 4294967295s`); and, kept but not drawn for an aircraft in an alert, a 2-byte
+/// [`MORE_MARK`] after each of the six and the part of the tag line about the altitude with its own, at
+/// most 43 (`CST OLD 99+ RADAR? MOV? 2AC? LQ ADR? POS?`). The two limits of `OLD` and of `GND` never stand together.
+const BYTES_PER_TARGET: usize = 19 + 9 + 12 + 93 + 8 + 27 + 6 * MORE_MARK.len() + 43;
 const NOTICE_BYTES: usize = 96;
 
 const fn px(n: i32) -> i32 {
@@ -564,7 +569,9 @@ fn counts_toward_duplicate(ident: u16, state: u8, age_s: u32) -> bool {
 
 /// Where each target's data block went in the display list, by position in the target set: the
 /// first text row and how many rows. Written by the traffic build as it draws, so a layout pass
-/// reads the rows instead of finding them again by their coordinates. A7.2: cold struct (columns).
+/// reads the rows instead of finding them again by their coordinates. The top bit of a row count
+/// says the target holds an alert, shown or in the off half of its flash ([`block_alert`]).
+/// A7.2: cold struct (columns).
 #[derive(Clone, Debug, Default)]
 pub struct BlockSpans {
     first: Vec<u32>,
@@ -621,6 +628,9 @@ impl Eq for BlockSpans {}
 
 const NO_LEADER: u32 = u32::MAX;
 
+/// The bit of a span's row count that says the target holds an alert.
+const SPAN_ALERT: u8 = 0x80;
+
 /// Spans for up to `capacity` targets; nothing is allocated after this.
 pub fn block_spans_new(capacity: usize) -> BlockSpans {
     BlockSpans {
@@ -654,8 +664,14 @@ pub fn block_spans_from_rows(rows: &[(usize, usize)]) -> BlockSpans {
 /// The first text row and the row count of target `index`'s data block; `None` when the target
 /// drew no block (off the map, skipped, or nothing to show).
 pub fn block_span(spans: &BlockSpans, index: usize) -> Option<(usize, usize)> {
-    let rows = usize::from(*spans.rows.get(index)?);
+    let rows = usize::from(*spans.rows.get(index)? & !SPAN_ALERT);
     (rows > 0).then(|| (spans.first.get(index).map_or(0, |&f| f as usize), rows))
+}
+
+/// Whether the mark target `index`'s block was built from held an alert, acknowledged or not. The
+/// same in both halves of the flash.
+pub fn block_alert(spans: &BlockSpans, index: usize) -> bool {
+    spans.rows.get(index).is_some_and(|r| r & SPAN_ALERT != 0)
 }
 
 /// The ink box of text row `row` of `list`, `[x0, y0, x1, y1]` in pixels: the bounds of its text
@@ -1093,14 +1109,29 @@ mod checkpoint_tests {
         assert_eq!(block_leader(&block_spans_from_rows(&[(0, 1)]), 0), None);
     }
 
-    // A row of alert tags is made of the words `CA`, `LA`, `ALT` and `RTE` only, single-spaced, and
-    // is not empty: a callsign, a doubt tag or a word with anything added is not one.
-    // REQ: OA-REG-085
+    // A row of alert tags is made of the display's own tags only, the conflict alert's of every
+    // grade among them, single-spaced, and is not empty: a callsign, a doubt tag or a word with
+    // anything added is not one.
+    // REQ: OA-REG-085, OA-DSP-174
     #[test]
-    fn a_row_of_alert_tags_is_only_the_four_words_single_spaced() {
-        for line in ["CA", "LA", "ALT", "RTE", "CA LA", "CA LA ALT RTE", "RTE CA"] {
+    fn a_row_of_alert_tags_is_only_the_displays_own_tags_single_spaced() {
+        for line in [
+            "CA",
+            "LA",
+            "ALT",
+            "RTE",
+            "SUA",
+            "CA LA",
+            "CA LA ALT RTE",
+            "RTE CA",
+            "CA!! LA",
+        ] {
             assert!(is_alert_tag_line(line), "{line}");
         }
+        for tag in CA_TAGS {
+            assert!(is_alert_tag_line(tag), "{tag}");
+        }
+        assert!(!is_alert_tag_line("CA!!!") && !is_alert_tag_line("CA !"));
         for line in [
             "", "C", "CAA", "ACA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "UAL1 CA",
             "LQ", "OLD 30", "CA LQ", "ALTS", "RT",
@@ -1764,6 +1795,21 @@ pub struct BlockAlertMark {
     pub conflict_grade: u8,
 }
 
+impl BlockAlertMark {
+    /// Whether any alert is open, acknowledged or not.
+    pub fn any(&self) -> bool {
+        [
+            self.conflict,
+            self.terrain,
+            self.altitude,
+            self.route,
+            self.sua,
+        ]
+        .iter()
+        .any(|&state| state != AlertState::None)
+    }
+}
+
 /// The conflict alert tag by [`BlockAlertMark::conflict_grade`]: an ungraded alert and the least
 /// grade `CA`, then one mark for each grade above. The same words as `oa_ca::grade::Grade::tag`,
 /// which the shells' tests hold equal.
@@ -1937,6 +1983,11 @@ impl BlockExtras<'_> {
         } else {
             palette::TARGET
         }
+    }
+
+    /// Whether the aircraft is in an alert, acknowledged or not.
+    fn alerted(&self) -> bool {
+        self.alert.is_some_and(BlockAlertMark::any)
     }
 }
 
@@ -2334,6 +2385,43 @@ pub fn doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, r95_unknown
     tags_text(b, flags & DOUBT_FLAGS, meas_age_s, false, r95_unknown);
 }
 
+/// The doubts that say the altitude shown may not be the aircraft's own now: it is not a fresh report
+/// (`CST`, `OLD nn`, `OLD?`), or its report may be wrong or another aircraft's (`RADAR?`, `MOV?`,
+/// `2AC?`, `LQ`). `RADAR?` is a plot of the aircraft's own address outside the gate round its track, in
+/// position and height together. The two of [`ALTITUDE_DOUBT_CLAIMS`] make nine. The others are about how wide
+/// the position is, the identity, the ground or the conflict alert.
+pub const ALTITUDE_DOUBT_FLAGS: u16 = T_COAST
+    | T_MEASUREMENT_OLD
+    | T_MEASUREMENT_AGE_UNKNOWN
+    | T_RADAR_DISAGREES
+    | T_MOVE_UNCONFIRMED
+    | T_TWO_AIRCRAFT
+    | T_LOW_QUALITY;
+
+/// The same among the claims: the address reported from two places (`ADR?`), and radar plots that keep
+/// falling outside the aircraft's reports (`POS?`), the reports its altitude comes from.
+pub const ALTITUDE_DOUBT_CLAIMS: u8 = CLAIM_ADDRESS | MARK_POSITION_DOUBT;
+
+/// Writes into `b` the tags of a block's tag row that are about the altitude
+/// ([`ALTITUDE_DOUBT_FLAGS`], [`ALTITUDE_DOUBT_CLAIMS`]), in the order of the row: what a block of an aircraft in an
+/// alert keeps of the row beside its altitude when it has no room for all of it (OA-DSP-085).
+pub fn altitude_doubt_tags_text(b: &mut TextBuf, flags: u16, meas_age_s: u16, claims: u8) {
+    tags_text(b, flags & ALTITUDE_DOUBT_FLAGS, meas_age_s, false, false);
+    claim_tags_text(b, claims & ALTITUDE_DOUBT_CLAIMS);
+}
+
+/// The place in the list's text, start and length, of the part about the altitude of the tag row
+/// `row`, drawn whole, of an aircraft in an alert ([`altitude_doubt_tags_text`]). It stands after the
+/// row's own text and the mark kept there, up to the next mark, and is empty when no tag of the row is
+/// about the altitude. `None` for a row with none kept after it.
+pub fn altitude_doubts_of(list: &DisplayList, row: usize) -> Option<(u32, u32)> {
+    let (&start, &len) = (list.texts.start.get(row)?, list.texts.len.get(row)?);
+    let end = usize::try_from(start.checked_add(len)?).ok()?;
+    let kept = list.text.get(end..)?.strip_prefix(MORE_MARK)?;
+    let part = u32::try_from(kept.find(MORE_MARK)?).ok()?;
+    Some((u32::try_from(end + MORE_MARK.len()).ok()?, part))
+}
+
 /// Adds the tags of the identity claims and of the position doubt ([`MARK_POSITION_DOUBT`]) to the
 /// tag row in `b`, space separated.
 pub fn claim_tags_text(b: &mut TextBuf, claims: u8) {
@@ -2605,9 +2693,23 @@ pub const TAG_RTE: TagDoc = TagDoc {
     means: "Route deviation: the aircraft's route conformance alert is raised.",
     req: "OA-DSP-126",
 };
+pub const TAG_SUA: TagDoc = TagDoc {
+    tag: "SUA",
+    kind: "alert",
+    bit: 0,
+    means: "Special use airspace: the aircraft is predicted to enter an active special use airspace volume.",
+    req: "OA-DIF-015",
+};
+pub const TAG_MORE: TagDoc = TagDoc {
+    tag: "»",
+    kind: "mark",
+    bit: 0,
+    means: "More is not shown for room: ends the last row of a shortened block whose aircraft is in an alert, in both halves of the flash.",
+    req: "OA-DSP-085",
+};
 /// Every tag of a data block: the state tags in the order [`tags_text`] writes them, then the
-/// identity claims, the point-out tag and the alert tags.
-pub const TAG_DOCS: [TagDoc; 29] = [
+/// identity claims, the point-out tag, the alert tags and the mark of a shortened block.
+pub const TAG_DOCS: [TagDoc; 31] = [
     TAG_CST,
     TAG_OLD,
     TAG_OLD_UNKNOWN,
@@ -2637,7 +2739,18 @@ pub const TAG_DOCS: [TagDoc; 29] = [
     TAG_LA,
     TAG_ALT,
     TAG_RTE,
+    TAG_SUA,
+    TAG_MORE,
 ];
+
+/// The character that ends the last row of a block the placer shortened though its aircraft is in an
+/// alert: more is not shown, for want of room (OA-DSP-085). Nothing else on the scope draws it.
+pub const MORE_MARK: &str = "»";
+
+/// `line` without the [`MORE_MARK`] a shortened block's last row ends in.
+pub fn without_more_mark(line: &str) -> &str {
+    line.strip_suffix(MORE_MARK).unwrap_or(line)
+}
 
 /// True when `word` is the age that follows `OLD`: whole seconds 30 to 99, or `99+`.
 fn is_old_age_word(word: &str) -> bool {
@@ -2649,8 +2762,10 @@ fn is_old_age_word(word: &str) -> bool {
 }
 
 /// True when `line` is a tag line: one or more tags of [`tags_text`] and nothing else. A placer
-/// that sees only drawn text uses this to find the tag row of a block.
+/// that sees only drawn text uses this to find the tag row of a block. The [`MORE_MARK`] a shortened
+/// block's last row ends in is no part of the line.
 pub fn is_tag_line(line: &str) -> bool {
+    let line = without_more_mark(line);
     // `OLD` is a tag only with its age word after it.
     let mut after_old = false;
     let all_tags = line.split(' ').all(|word| {
@@ -2869,15 +2984,24 @@ fn scalars_at(s: &TargetSet, i: usize) -> Option<Scalars> {
     })
 }
 
+/// How the rows of one block are drawn. A7.2: cold struct.
+#[derive(Clone, Copy)]
+struct RowStyle {
+    ink: u8,
+    align: u8,
+    bpx: u8,
+    /// The aircraft is in an alert: [`MORE_MARK`] is kept, not drawn, after the text of each row,
+    /// for the placer to end the last row with when it has to shorten the block.
+    alerted: bool,
+}
+
 /// Pushes the text in `tb` as one line of a block at `at_b` and moves `at_b` down a line; an empty
 /// text is skipped, and a clipped one is counted.
 fn block_line(
     l: &mut DisplayList,
     at_b: &mut (i32, i32),
     tb: &TextBuf,
-    ink: u8,
-    align: u8,
-    bpx: u8,
+    row: RowStyle,
     stats: &mut TrafficStats,
 ) -> Result<(), DisplayError> {
     if text_clipped(tb) {
@@ -2886,9 +3010,38 @@ fn block_line(
     if text_is_empty(tb) {
         return Ok(());
     }
-    push_text(l, *at_b, bpx, align, ink, LAYER_BLOCK, text_str(tb))?;
-    *at_b = add(*at_b, 0, px(block_pitch(bpx)));
+    push_text(
+        l,
+        *at_b,
+        row.bpx,
+        row.align,
+        row.ink,
+        LAYER_BLOCK,
+        text_str(tb),
+    )?;
+    if row.alerted {
+        push_spare_text(l, MORE_MARK)?;
+    }
+    *at_b = add(*at_b, 0, px(block_pitch(row.bpx)));
     Ok(())
+}
+
+/// Keeps, not drawn, after the tag row just drawn for an aircraft in an alert the part of it that
+/// is about the altitude ([`altitude_doubt_tags_text`]; nothing when no tag is) and [`MORE_MARK`],
+/// for the placer ([`altitude_doubts_of`]). A block with no tag row (`tags` is empty) has none.
+fn keep_altitude_doubts(
+    l: &mut DisplayList,
+    tags: &TextBuf,
+    target: &Scalars,
+    extras: &BlockExtras<'_>,
+) -> Result<(), DisplayError> {
+    if text_is_empty(tags) || !extras.alerted() {
+        return Ok(());
+    }
+    let mut part = text_new();
+    altitude_doubt_tags_text(&mut part, target.flags, target.meas_age_s, extras.claims);
+    push_spare_text(l, text_str(&part))?;
+    push_spare_text(l, MORE_MARK)
 }
 
 fn mode_a_text(b: &mut TextBuf, code: u16, age_s: u32, state: u8) {
@@ -3029,29 +3182,32 @@ const ROUTE_DEVIATION_TAG: &str = "RTE";
 /// repository's ERAM references name no data block text for it; our own short placeholder.
 const SUA_TAG: &str = "SUA";
 
-/// True when `line` is a row of alert tags: one or more of `CA`, `LA`, the altitude tag and the
-/// route tag, as [`alert_tags_text`] writes them, and nothing else.
-pub fn is_alert_tag_line(line: &str) -> bool {
-    !line.is_empty()
-        && line.split(' ').all(|word| {
-            matches!(
-                word,
-                "CA!" | "CA!!" | "CA" | "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG | SUA_TAG
-            )
-        })
+/// True when `word` is an alert tag as [`alert_tags_text`] writes them: a conflict alert's tag of any
+/// grade ([`CA_TAGS`]), `LA`, or the altitude, route or airspace tag.
+pub fn is_alert_tag(word: &str) -> bool {
+    CA_TAGS.contains(&word)
+        || matches!(
+            word,
+            "LA" | ALT_DEVIATION_TAG | ROUTE_DEVIATION_TAG | SUA_TAG
+        )
 }
 
-/// The alert tags that show in this frame, as the row of text above the block, or an empty text.
-/// True when the altitude-deviation tag is among them.
-fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> bool {
-    let Some(mark) = mark else { return false };
-    let shown = |state: AlertState| match state {
-        AlertState::None => false,
-        AlertState::Acknowledged => true,
-        AlertState::Unacknowledged => flash != Flash::Off,
+/// True when `line` is a row of alert tags ([`is_alert_tag`]), single-spaced, and nothing else but the
+/// [`MORE_MARK`] of a shortened block.
+pub fn is_alert_tag_line(line: &str) -> bool {
+    let line = without_more_mark(line);
+    !line.is_empty() && line.split(' ').all(is_alert_tag)
+}
+
+/// The alert tags as the row of text above the block, or an empty text for a block with no alert. A
+/// tag the flash has out is blanks in its place, so the row is as long, the block as large and every
+/// tag where it was in both halves (OA-DSP-101). Whether any tag shows in this frame, and whether the
+/// altitude-deviation tag does.
+fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash) -> (bool, bool) {
+    let Some(mark) = mark else {
+        return (false, false);
     };
-    let mut first = true;
-    let mut altitude = false;
+    let (mut shown, mut altitude) = (false, false);
     let ca_tag = CA_TAGS
         .get(usize::from(mark.conflict_grade))
         .copied()
@@ -3063,16 +3219,23 @@ fn alert_tags_text(b: &mut TextBuf, mark: Option<&BlockAlertMark>, flash: Flash)
         (mark.route, ROUTE_DEVIATION_TAG),
         (mark.sua, SUA_TAG),
     ] {
-        if shown(state) {
-            altitude |= tag == ALT_DEVIATION_TAG;
-            if !first {
+        if state == AlertState::None {
+            continue;
+        }
+        if !text_is_empty(b) {
+            text_push_char(b, b' ');
+        }
+        if state == AlertState::Unacknowledged && flash == Flash::Off {
+            for _ in 0..tag.len() {
                 text_push_char(b, b' ');
             }
+        } else {
             text_push_str(b, tag);
-            first = false;
+            shown = true;
+            altitude |= tag == ALT_DEVIATION_TAG;
         }
     }
-    altitude
+    (shown, altitude)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3089,9 +3252,14 @@ fn draw_data_block(
     let align = extras.place.align;
     let bpx = extras.block_px;
     let mut text = text_new();
-    let ink = extras.ink();
+    let row = RowStyle {
+        ink: extras.ink(),
+        align,
+        bpx,
+        alerted: extras.alerted(),
+    };
     // The alert tags are the first row of the block, a line above it, at every detail level.
-    let altitude_tag = alert_tags_text(&mut text, extras.alert, extras.flash);
+    let (tag_shown, altitude_tag) = alert_tags_text(&mut text, extras.alert, extras.flash);
     if !text_is_empty(&text) {
         push_text(
             list,
@@ -3102,7 +3270,8 @@ fn draw_data_block(
             LAYER_BLOCK,
             text_str(&text),
         )?;
-        stats.alert_tags = stats.alert_tags.saturating_add(1);
+        push_spare_text(list, MORE_MARK)?;
+        stats.alert_tags = stats.alert_tags.saturating_add(u32::from(tag_shown));
         if altitude_tag {
             stats.altitude_deviation_tracks = stats.altitude_deviation_tracks.saturating_add(1);
         }
@@ -3113,7 +3282,7 @@ fn draw_data_block(
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
         claim_tags_text(&mut text, extras.claims);
         let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         return Ok(tag_row);
     }
     if detail == TrafficBlockDetail::Full {
@@ -3126,7 +3295,7 @@ fn draw_data_block(
         if extras.mark {
             text_push_char(&mut text, UNKNOWN_OWNER_MARK);
         }
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         text_clear(&mut text);
     }
     let clamps = altitude_line_text(&mut text, target.alt, target.vrate, extras.assigned);
@@ -3134,7 +3303,7 @@ fn draw_data_block(
     if extras.mark && detail != TrafficBlockDetail::Full {
         text_push_char(&mut text, UNKNOWN_OWNER_MARK);
     }
-    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    block_line(list, &mut at, &text, row, stats)?;
     text_clear(&mut text);
     // A track another position owns has the limited block: callsign, altitude and the tags.
     let limited = extras.owner == Some(Ownership::NotOwned);
@@ -3160,14 +3329,15 @@ fn draw_data_block(
         text_push_str(&mut text, POINT_OUT_TAG);
     }
     let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
-    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    block_line(list, &mut at, &text, row, stats)?;
+    keep_altitude_doubts(list, &text, &target, &extras)?;
     text_clear(&mut text);
     // Line 3 of a full block: the computer ID and the ground speed.
     if detail == TrafficBlockDetail::Full && !limited {
         if cid_gs_text(&mut text, target.addr, target.gs) {
             stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
         }
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         text_clear(&mut text);
     }
     if detail == TrafficBlockDetail::Full && !limited {
@@ -3177,7 +3347,7 @@ fn draw_data_block(
             target.ident_age_s,
             target.ident_state,
         );
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
     }
     Ok(tag_row)
 }
@@ -3209,8 +3379,13 @@ fn draw_eram_block(
     let align = extras.place.align;
     let bpx = extras.block_px;
     let mut text = text_new();
-    let ink = extras.ink();
-    let altitude_tag = alert_tags_text(&mut text, extras.alert, extras.flash);
+    let row = RowStyle {
+        ink: extras.ink(),
+        align,
+        bpx,
+        alerted: extras.alerted(),
+    };
+    let (tag_shown, altitude_tag) = alert_tags_text(&mut text, extras.alert, extras.flash);
     if !text_is_empty(&text) {
         push_text(
             list,
@@ -3221,7 +3396,8 @@ fn draw_eram_block(
             LAYER_BLOCK,
             text_str(&text),
         )?;
-        stats.alert_tags = stats.alert_tags.saturating_add(1);
+        push_spare_text(list, MORE_MARK)?;
+        stats.alert_tags = stats.alert_tags.saturating_add(u32::from(tag_shown));
         if altitude_tag {
             stats.altitude_deviation_tracks = stats.altitude_deviation_tracks.saturating_add(1);
         }
@@ -3231,7 +3407,7 @@ fn draw_eram_block(
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
         claim_tags_text(&mut text, extras.claims);
         let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         return Ok(tag_row);
     }
     let limited = extras.owner == Some(Ownership::NotOwned);
@@ -3245,7 +3421,7 @@ fn draw_eram_block(
         if extras.mark {
             text_push_char(&mut text, UNKNOWN_OWNER_MARK);
         }
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         text_clear(&mut text);
     }
     if limited {
@@ -3259,7 +3435,7 @@ fn draw_eram_block(
     if extras.mark && detail != TrafficBlockDetail::Full {
         text_push_char(&mut text, UNKNOWN_OWNER_MARK);
     }
-    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    block_line(list, &mut at, &text, row, stats)?;
     text_clear(&mut text);
     // The coast word is on the third line, so the tags row leaves it out.
     let coast = target.flags & T_COAST != 0;
@@ -3282,7 +3458,8 @@ fn draw_eram_block(
         text_push_str(&mut text, POINT_OUT_TAG);
     }
     let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
-    block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+    block_line(list, &mut at, &text, row, stats)?;
+    keep_altitude_doubts(list, &text, &target, &extras)?;
     text_clear(&mut text);
     if detail == TrafficBlockDetail::Full && !limited {
         for c in cid_of(target.addr) {
@@ -3294,13 +3471,13 @@ fn draw_eram_block(
         } else if gs_text(&mut text, target.gs) {
             stats.gs_display_clamped = stats.gs_display_clamped.saturating_add(1);
         }
-        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        block_line(list, &mut at, &text, row, stats)?;
         text_clear(&mut text);
         if let Some(dest) = extras.destination {
             for c in dest.iter().take_while(|&&c| c != 0) {
                 text_push_char(&mut text, *c);
             }
-            block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+            block_line(list, &mut at, &text, row, stats)?;
             text_clear(&mut text);
         }
         if target.ident_state == IDENT_CONFLICT {
@@ -3310,7 +3487,7 @@ fn draw_eram_block(
                 target.ident_age_s,
                 target.ident_state,
             );
-            block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+            block_line(list, &mut at, &text, row, stats)?;
         }
     }
     Ok(tag_row)
@@ -3928,7 +4105,9 @@ fn build_traffic_inner(
         if let Some(spans) = spans.as_deref_mut() {
             if let (Some(first), Some(rows)) = (spans.first.get_mut(i), spans.rows.get_mut(i)) {
                 *first = u32::try_from(block_first).unwrap_or(u32::MAX);
-                *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
+                let drawn = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
+                let alerted = extras.alerted();
+                *rows = drawn.min(!SPAN_ALERT) | if alerted { SPAN_ALERT } else { 0 };
             }
         }
         note_isr(spans.as_deref_mut(), i, (tag_row, block_first), &extras);

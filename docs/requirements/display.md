@@ -836,17 +836,58 @@ frame of their feed has been fed (as the ADS-B table is).
   block detail, including symbol only, and are counted in `emergency_tracks`. Two codes reported for
   one aircraft at the same time keep the highest emergency among them (7500, then 7700, then 7600, then 7400),
   shown as `HIJK?`, `RDOF?`, `EMRG?` or `LLNK?`; a later single code ends the conflict.
-- **OA-DSP-085** Every track doubt reaches the data block, at every block detail.
+- **OA-DSP-085** Every track doubt reaches the data block, at every block detail. The one exception is
+  the block of an aircraft in an alert that has no room for all of them, which says that more is not shown.
   - **Tags.** Each tracker doubt reaches the target as its own flag and is drawn as its own tag:
     `CST`, `UNC`, `RADAR?`, `MOV?`, `ID?`, `LQ`, `GND`, `GND?` and `R95?`. A full block also
     carries `CS?` and `REACQ`.
   - **Detail.** A full block is the callsign, the altitude row, the tag line and the Mode A line.
     An altitude-only block is the altitude row and the tag line. A symbol-only target has the tag
     line alone, and no block when it has no tag.
-  - **Placement.** A block is placed whole if it fits. Otherwise it is shortened to the callsign,
-    the altitude with its trend, and the tag line. If that does not fit either, no row is drawn,
-    and a block that held a tag leaves a dashed outline of radius 9 px on its symbol, in the target
-    colour.
+  - **Placement.** A block is placed whole if it fits. Otherwise a full block is shortened to the callsign,
+    the altitude with its trend, and the tag line; the others are not shortened. If no form fits, no row
+    is drawn, and a block that held a doubt tag or an alert tag leaves a dashed outline of radius 9 px on its
+    symbol, in the target colour. A symbol-only target, or a suspended block, with no doubt tag is not placed at
+    all, in an alert or not. It has no block, and the tags of an alert are drawn where the traffic build puts
+    them beside the symbol, whatever lies there: no block keeps clear of them, and they never go missing.
+  - **Placement in an alert.** The block of an aircraft in an alert takes the nearest clear place at any
+    distance. A full block has more forms, tried in this order, all with the row of alert tags above: the callsign,
+    the altitude and every doubt tag; the same with only the doubt tags about the altitude; the altitude and
+    those tags; the callsign alone. An altitude-only, symbol-only or suspended block is drawn whole or not at all.
+    Shorter forms of these were measured on the recorded hour and put more leader lines through blocks than
+    OA-DSP-149 allows.
+  - **Doubts about the altitude.** `CST`, `OLD nn`, `OLD?`, `RADAR?`, `MOV?`, `2AC?`, `LQ`, `ADR?` and `POS?`:
+    the altitude is not a fresh report, or its report may be wrong or another aircraft's. `RADAR?` (a plot of the
+    aircraft's own address outside the gate round its track, position and height together) and `POS?` (OA-REG-106)
+    both say that radar contradicts the reports the altitude comes from. An altitude is never drawn
+    without the ones the block holds. An altitude that is not known is not kept in the callsign's place.
+  - **Mark.** The last row of a shortened block of an aircraft in an alert ends in `»`, in both halves of the
+    flash: more of the block is not shown. The mark is part of the box a place is looked for, and nothing
+    else on the scope draws it. `ISR` is no row of the block and takes none of its room (OA-DSP-181), so an
+    altitude the block shows stays. It stands after the mark on the row of doubt tags, or under the last row. A
+    block shortened past its row of doubt tags has no `ISR`; the aircraft is counted in `ISR n, m NOT SHOWN`.
+  - **Cost.** Counted in 25 made-up scenes of 400 aircraft on 800 by 600 px, 3,350 of them in an alert,
+    against the placing before a block with an alert had these forms (its on half of the flash). With full
+    blocks 2,668 of the 3,350 have no block (2,894 before), 25 have one without the altitude (397) and 657
+    show the altitude (59); of the 6,650 others 372 have a block (424). With altitude-only blocks
+    nothing changes: 2,252 have none, 1,098 show the altitude, and of the others 1,684 have a block. A test run
+    on request prints the counts for 50 to 400 aircraft (`tools/oa-regional-measure/tests/alerting_blocks.rs`).
+    On the recorded hour, where every block is altitude-only and the view is 1,600 NM, the block-frames of
+    aircraft in an alert are 703,914 in the on half of the flash and 703,696 in the off half. With the
+    altitude: 19,222 and 19,052 (19,231 and 2,665 before). A block of an aircraft with no altitude: 3,120 and
+    3,126 (3,114 and 2,707). No block: 681,572 and 681,518 (681,569 and 698,120).
+    An alerting block that keeps its room in the off half takes places from others: aircraft without an alert
+    show the altitude in 100,629 and 100,735 block-frames (100,617 and 101,134), 399 fewer in the off half.
+  - **No block in an alert.** Such an aircraft shows its symbol and the dashed outline round it, which is in the
+    target colour, does not flash and does not say that there is an alert, and it is one of the `<n>` of
+    `DATA BLOCK +<n> NOT PLACED`. No alert tag, callsign or altitude stands at the symbol. A conflict
+    alert has its line and list row and a terrain warning its marker and list row apart from the block
+    (OA-DSP-090, OA-DSP-091, OA-DSP-095). The strip names at most the first three aircraft with `ALT` and the
+    first three with `RTE`, longest raised first, and counts the rest as `+n` (OA-DSP-118, OA-DSP-126), so a
+    fourth is named nowhere. `SUA` is on the block alone, so without one nothing on the scope names the aircraft, and the display's report still
+    counts the alert as presented (OA-DIF-015): that report knows only the aircraft that have no block by their
+    policy. On the recorded hour an aircraft in an alert has no block in 681,572 of the 703,914 block-frames of
+    the on half, 97 in 100, at a range where thousands of symbols lie under each block.
   - **Counts.** Blocks not placed are shown as `DATA BLOCK +<n> NOT PLACED` and blocks shortened as
     `DATA BLOCK +<m> DECLUTTERED`, each also in the warnings. A shortened or unplaced block is
     drawn whole again when the obstruction goes.
@@ -915,6 +956,8 @@ frame of their feed has been fed (as the ADS-B table is).
   data blocks, and an aircraft with a terrain warning carries `LA`; an aircraft with both shows them
   on one row. In a live frame an unacknowledged tag flashes at 1 Hz, on and off for 500 ms each, and
   an acknowledged one is solid. A still, a report or a source with no clock draws every tag solid.
+  A tag that is out leaves its place blank, so the block has the same rows, size and place in both
+  halves, and an aircraft with an alert whose block has no place keeps its dashed mark in both.
   The tag shows at every block detail, the limited block included. The regional session draws the
   tags from its open alerts. It has no acknowledge input, so a tag flashes until its alert closes,
   on for one frame and off for the next.
@@ -1327,8 +1370,10 @@ frame of their feed has been fed (as the ADS-B table is).
     scope today; the mapping is in place and tested so that it shows when fusion feeds a scope.
   - **Limits.** The text `2AC?` is our own choice, a placeholder like `DUP`: no FAA document gives a display text
     for it.
-  - **Text allowance.** `BYTES_PER_TARGET` is 134 bytes (it was 129), for a worst block of 133 with every tag and a
-    full Mode A line. The capacity test in `tests/profile.rs` pins the total for one target (326 bytes).
+  - **Text allowance.** `BYTES_PER_TARGET` is 223 bytes (it was 134): 168 for the longest text of each row of a
+    block, every tag and a full Mode A line with it, and 55 for the text kept and not drawn that shortens the block
+    of an aircraft in an alert (OA-DSP-085). The capacity test in `tests/profile.rs` pins the total for one
+    target (415 bytes).
 - **OA-DSP-133** The operated console changes the scope's range and centre while it runs, by typed command only:
   `RANGE nm`, `RANGE IN`, `RANGE OUT`, `CENTRE lat lon`, `CENTRE FIX name`, `CENTRE BY north east` and `PROFILE
   pitch_um distance_mm`, each for the position the console acts for (ACTOR). Wheel and trackpad motion are ignored by
@@ -1747,6 +1792,20 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Leader lines.** Within that order a place whose leader line crosses no other block's box and no other leader line
     is taken first, then one whose line crosses only other lines, then any clear place. A placed block's own line is
     the one OA-REG-085 draws: from 8 px out of the symbol centre to the nearest point of the box.
+  - **Limit.** On the recorded hour at most 1.038 leader lines run through another block's box for each one
+    drawn, in each half of the alert flash by itself (approved by Connor, 23 December 2026). It is per half
+    because an average over the hour looks better when labels are missing in one half.
+  - **Missing labels.** A block that is not drawn has no leader line and is in the way of none, so missing labels
+    lower the rate of a half. The blocks drawn for aircraft in an alert, with the altitude, without it and of aircraft
+    with no altitude, are therefore counted in each half. The half with fewer has at least 95 in 100 of the
+    other's, and each half at least 21,000 on that hour (22,342 and 22,178 now). With the alert tags left out of the
+    off half it had 5,372 against 22,345, and by the rate alone it passed. A half with no leader line fails, and so
+    does a report with a row missing or there twice. The tag audit job checks all of it (OA-REG-085).
+  - **Room left.** The drawing is close to the limit: 1.0375 in the on half and 1.0358 in the off half, so 63 more
+    crossings on the 123,501 lines of the on half are too many.
+  - **No place in an alert.** What is shown of an aircraft in an alert whose block has no place is in OA-DSP-085:
+    its symbol, a dashed outline round it, and a count. It has no block and no leader line, so the rate
+    above says nothing of it.
   - **Stability.** A block keeps the direction it had in the last frame while that place is clear and no nearer
     place is, the standard direction excepted, which is taken whenever it is free, so a block does not hop between
     scans; the regional session keeps the place of each address. The demo keeps none, since a frame there must be
@@ -2058,7 +2117,8 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Residual risk.** In packed traffic many marked aircraft show no `ISR`; the count on the strip says how many, not which,
     and the ring withheld is seen only for the selected aircraft. A controller who applies 3 NM to one of them does so to an
     aircraft the alert holds at 5 NM.
-  - **Tests.** `isr_moves_shortens_and_leaves_out_nothing`, `a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block`,
+  - **Tests.** `isr_moves_shortens_and_leaves_out_nothing`,
+    `a_shortened_alerting_block_keeps_its_altitude_beside_isr`, `a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block`,
     `a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown` and
     `a_swatch_of_the_weather_legend_is_not_covered`
     (`tools/oa-regional-session/src/surveillance/tests/isr_block_tests.rs`), `the_cells_give_the_answer_of_every_box`

@@ -289,7 +289,7 @@ fn the_traffic_style_accepts_block_sizes_1_to_100_only() {
         assert_eq!(traffic_caps(4, &st).is_ok(), ok, "block_px {px}");
     }
     let c = traffic_caps(1, &BASE_STYLE).unwrap();
-    assert_eq!(c.text_bytes, 134 + 2 * 96);
+    assert_eq!(c.text_bytes, 223 + 2 * 96);
 }
 
 #[test]
@@ -764,7 +764,10 @@ fn the_fullest_block_with_the_mark_is_never_clipped_at_10_and_17_px() {
         let (rows, stats, bytes) = worst_block(px);
         assert_eq!(stats.text_clipped, 0, "px {px}");
         assert_eq!(stats.alert_tags, 1);
-        assert!(bytes <= 129, "{bytes} bytes at {px}");
+        let drawn: usize = rows.iter().map(|r| r.1.len()).sum();
+        assert!(drawn <= 129, "{drawn} bytes drawn at {px}");
+        // Kept and not drawn: a mark after each of the six rows, and the tags about the altitude.
+        assert!(bytes - drawn <= 6 * 2 + 43, "{bytes} bytes at {px}");
         assert!(rows.iter().all(|r| r.0 == px));
         assert_eq!(rows[0].1, "CA LA ALT");
         assert_eq!(rows[1].1, "ABCDEFGH*");

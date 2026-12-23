@@ -60,6 +60,8 @@ use std::collections::BTreeMap;
 mod key_rename;
 pub use key_rename::KeyRename;
 mod publish;
+#[cfg(feature = "measure")]
+pub mod rate_rows;
 #[cfg(test)]
 use oa_display::core::traffic::DEFAULT_STYLE;
 pub use oa_reference_display::block_grid::MAX_OFFLINE_TRACKS;
@@ -10684,6 +10686,13 @@ pub(crate) fn surveillance_view(s: &Surveillance) -> (i32, i32, f64) {
     (proj.centre_lat_e7, proj.centre_lon_e7, proj.range_nm)
 }
 
+/// The scope's frame in pixels and the height of the strip above its map: what a measurement needs
+/// to say which aircraft a view shows. The range reaches from the map's middle to its nearer edge.
+pub(crate) fn surveillance_view_px(s: &Surveillance) -> (u32, u32, u32) {
+    let proj = &s.scope.view.proj;
+    (proj.width, proj.height, proj.top_inset)
+}
+
 /// Gives the scope a new centre and range between two frames. Every layer is built from the view
 /// at the next frame (the map, targets, blocks, leader lines, alert marks and tools), the lists
 /// stand where they stood, and the cached background is redrawn because its key holds the view.
@@ -11056,6 +11065,7 @@ mod tests {
     mod separation_property;
     mod separation_tests;
     mod seventh_a_tests;
+    mod shortened_alert_tests;
     mod untracked_tests;
 
     use oa_airspace::core::model::{self, Model};
@@ -16904,11 +16914,44 @@ mod tests {
         TargetSet,
         oa_display::core::traffic::BlockSpans,
     ) {
+        use oa_display::core::traffic::{AlertState, Flash};
+        marked_block_scene(alert.then_some(AlertState::Acknowledged), Flash::Static)
+    }
+
+    /// [`alerted_block_scene`] with the `CA` in `conflict`'s state, drawn in `flash`'s half.
+    fn marked_block_scene(
+        conflict: Option<oa_display::core::traffic::AlertState>,
+        flash: oa_display::core::traffic::Flash,
+    ) -> (
+        DisplayList,
+        TargetSet,
+        oa_display::core::traffic::BlockSpans,
+    ) {
+        marked_target_scene(
+            &block_target(0),
+            conflict,
+            oa_display::core::traffic::BlockMarks {
+                flash,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The block of `target` with a `CA` in `conflict`'s state, drawn with the other `marks`.
+    fn marked_target_scene(
+        target: &Target,
+        conflict: Option<oa_display::core::traffic::AlertState>,
+        marks: oa_display::core::traffic::BlockMarks<'_>,
+    ) -> (
+        DisplayList,
+        TargetSet,
+        oa_display::core::traffic::BlockSpans,
+    ) {
         use oa_display::core::traffic::{
             build_traffic_marked, AlertState, BlockAlertMark, BlockMarks,
         };
         let mut set = targets_new(1).expect("one target slot");
-        targets_push(&mut set, &block_target(0)).expect("well-formed target");
+        targets_push(&mut set, target).expect("well-formed target");
         let extra = ListCaps {
             lines: 0,
             rects: 0,
@@ -16927,7 +16970,7 @@ mod tests {
         let mut spans = block_spans_new(1);
         let alerts = [BlockAlertMark {
             address: 0x123456,
-            conflict: AlertState::Acknowledged,
+            conflict: conflict.unwrap_or(AlertState::None),
             terrain: AlertState::None,
             altitude: AlertState::None,
             route: AlertState::None,
@@ -16942,25 +16985,34 @@ mod tests {
             &DEFAULT_STYLE,
             &mut spans,
             &BlockMarks {
-                alerts: if alert { &alerts } else { &[] },
-                ..BlockMarks::default()
+                alerts: if conflict.is_some() { &alerts } else { &[] },
+                ..marks
             },
         )
         .expect("traffic render");
         (list, set, spans)
     }
 
-    // A block is alerted when its first row is a row of alert tags in the alert colour, and not
-    // when it has none or when a callsign is all its first row holds.
+    // A block is alerted when the mark it was built from held an alert, and not when it held none. A
+    // row of alert tags is told from a callsign by its words.
     // REQ: OA-REG-085
     #[test]
     fn a_block_is_alerted_by_the_alert_tag_row_that_leads_it() {
         use oa_display::core::traffic::is_alert_tag_line;
-        for line in ["CA", "LA", "ALT", "RTE", "CA LA", "CA LA ALT RTE", "RTE CA"] {
+        for line in [
+            "CA",
+            "LA",
+            "ALT",
+            "RTE",
+            "CA LA",
+            "CA LA ALT RTE",
+            "RTE CA",
+            "CA\u{bb}",
+        ] {
             assert!(is_alert_tag_line(line), "{line}");
         }
         for line in [
-            "", "C", "CAA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "LQ",
+            "", "C", "CAA", "CA  LA", " CA", "CA ", "ca", "UAL1", "CA UAL1", "LQ", "\u{bb}",
         ] {
             assert!(!is_alert_tag_line(line), "{line:?}");
         }
@@ -16976,22 +17028,130 @@ mod tests {
             .expect("groups");
             assert_eq!(groups.len(), 1);
             assert_eq!(groups[0].end - groups[0].start, rows);
-            assert_eq!(block_alerted(&list, &groups[0]), alert);
+            assert_eq!(block_alerted(&groups[0]), alert);
             // The sample has no ownership entry, so its callsign row ends in the unknown-owner mark.
             assert_eq!(text_at(&list, 0), if alert { "CA" } else { "UAL1*" });
         }
-        // The alert colour is part of it: the same text in another colour is a callsign.
-        let (mut list, set, spans) = alerted_block_scene(true);
-        let groups = collect_block_groups(
-            &list,
-            &block_projection(),
-            &targets_columns(&set),
-            &[],
-            &spans,
-        )
-        .expect("groups");
-        list.texts.colour[0] = oa_display::core::palette::TEXT;
-        assert!(!block_alerted(&list, &groups[0]));
+    }
+
+    /// What the declutter makes of [`marked_block_scene`] in `flash`'s half, on an empty scope or on
+    /// one `covered` with text: the box of the block it placed, where each row of the block is, and
+    /// the dashed marks of the blocks it did not place.
+    #[allow(clippy::type_complexity)]
+    fn decluttered_mark(
+        conflict: Option<oa_display::core::traffic::AlertState>,
+        flash: oa_display::core::traffic::Flash,
+        covered: bool,
+    ) -> Result<(TextBounds, Vec<(i32, i32)>, Vec<(i32, i32)>), String> {
+        let projection = block_projection();
+        let (mut list, set, spans) = marked_block_scene(conflict, flash);
+        let obstacle_start = covered.then(|| cover_scope_with_text(&mut list));
+        let mut grid = BlockGrid::new(
+            1,
+            projection.width,
+            projection.height,
+            BLOCK_GRID_TEXT_ENTRIES,
+        )?;
+        let (mut groups, mut counts) = (Vec::new(), BlockCounts::default());
+        // A second pass works from the groups the first one left.
+        for _ in 0..2 {
+            declutter_blocks(
+                &mut list,
+                &BlockPass {
+                    projection: &projection,
+                    targets: &targets_columns(&set),
+                    symbol_only: &[],
+                    spans: &spans,
+                    obstacle_start,
+                    obstacle_rects: 0..0,
+                    keep_out: (0, 0),
+                },
+                &mut groups,
+                &mut counts,
+                &mut grid,
+            )?;
+        }
+        let (start, rows) = block_span(&spans, 0).ok_or("no block")?;
+        let rows = (start..start + rows)
+            .map(|row| (list.texts.x[row], list.texts.y[row]))
+            .collect();
+        Ok((groups[0].original, rows, counts.unplaced_marks))
+    }
+
+    // An unplaced block of an aircraft with an alert keeps its dashed mark in both halves of the
+    // flash, acknowledged or not. One with no alert has none, and a placed block has none.
+    // Mutation killed: the alert read from the row drawn, which the off half leaves without a tag.
+    // REQ: OA-REG-085, OA-DSP-101
+    #[test]
+    fn an_unplaced_block_with_an_alert_has_its_mark_in_both_halves_of_the_flash(
+    ) -> Result<(), String> {
+        use oa_display::core::traffic::{AlertState, Flash};
+        for conflict in [
+            Some(AlertState::Unacknowledged),
+            Some(AlertState::Acknowledged),
+            None,
+        ] {
+            for flash in [Flash::On, Flash::Off] {
+                let (_, _, marks) = decluttered_mark(conflict, flash, true)?;
+                assert_eq!(
+                    marks.len(),
+                    usize::from(conflict.is_some()),
+                    "{conflict:?} {flash:?}"
+                );
+                let (_, _, marks) = decluttered_mark(conflict, flash, false)?;
+                assert!(marks.is_empty(), "{conflict:?} {flash:?}: placed");
+            }
+        }
+        Ok(())
+    }
+
+    // What an alert is worth to placement is the same in both halves of the flash: the block has the
+    // same box and its rows the same places, and with every place in reach taken it goes to the same
+    // place beyond the leader cap, where one with no alert goes to none.
+    // Mutation killed: a tag row left out in the off half, the cap lifted by the row drawn.
+    // REQ: OA-REG-085, OA-DSP-101
+    #[test]
+    fn a_block_with_an_alert_is_placed_the_same_in_both_halves_of_the_flash() -> Result<(), String>
+    {
+        use oa_display::core::traffic::{AlertState, Flash};
+        let projection = block_projection();
+        for conflict in [
+            Some(AlertState::Unacknowledged),
+            Some(AlertState::Acknowledged),
+            None,
+        ] {
+            let mut beyond = Vec::new();
+            for flash in [Flash::On, Flash::Off] {
+                let (list, set, spans) = marked_block_scene(conflict, flash);
+                let groups =
+                    collect_block_groups(&list, &projection, &targets_columns(&set), &[], &spans)?;
+                let group = &groups[0];
+                let (w, h) = (
+                    group.original.x1 - group.original.x0,
+                    group.original.y1 - group.original.y0,
+                );
+                let taken = every_place_in_reach(group.center, w, h);
+                let obstacles = BlockPlacementObstacles {
+                    placed: &taken,
+                    priority: &[],
+                };
+                beyond.push(
+                    match choose_renderable_block(group, &list, &projection, obstacles, &[], &[])? {
+                        BlockChoice::Whole(at) => Some(at),
+                        BlockChoice::Shortened(reduced) => Some(reduced.bounds),
+                        BlockChoice::NotPlaced => None,
+                    },
+                );
+            }
+            assert_eq!(beyond[0], beyond[1], "{conflict:?}: beyond the cap");
+            assert_eq!(beyond[0].is_some(), conflict.is_some(), "{conflict:?}");
+            assert_eq!(
+                decluttered_mark(conflict, Flash::On, false)?,
+                decluttered_mark(conflict, Flash::Off, false)?,
+                "{conflict:?}"
+            );
+        }
+        Ok(())
     }
 
     // A block with alert tags is not held to the leader cap: with every place in reach taken it
@@ -17579,8 +17739,10 @@ mod tests {
         let there = TextBounds { x0: 11, ..here };
         let reduced = Reduced {
             bounds: here,
-            kept: 2,
-            altitude_len: 0,
+            form: Form {
+                rows: 0b11,
+                altitude_doubts: false,
+            },
         };
         assert!(!block_changed(&BlockChoice::Whole(here), here, here));
         assert!(block_changed(&BlockChoice::Whole(there), there, here));
@@ -22083,7 +22245,7 @@ mod tests {
         let reduced = reduced_block(&list, &group)
             .expect("measurable block")
             .expect("a full block can be shortened");
-        assert_eq!((reduced.kept, reduced.altitude_len), (3, 3));
+        assert_eq!(reduced.form.rows, 0b111);
         assert_eq!(
             (
                 reduced.bounds.x1 - reduced.bounds.x0,
@@ -22113,7 +22275,7 @@ mod tests {
         let reduced = reduced_block(&list, &groups[0])
             .expect("measurable block")
             .expect("line 3 can be dropped");
-        assert_eq!((reduced.kept, reduced.altitude_len), (2, 3));
+        assert_eq!(reduced.form.rows, 0b11);
     }
 
     // Mutation killed: shorten a block that has no speed or Mode A line to drop, which would lose
@@ -22249,7 +22411,7 @@ mod tests {
             matches!(
                 choose(&bands),
                 BlockChoice::Shortened(reduced)
-                    if reduced.bounds == hole && (reduced.kept, reduced.altitude_len) == (3, 3)
+                    if reduced.bounds == hole && reduced.form.rows == 0b111
             ),
             "the shortened block fits the hole"
         );
@@ -23081,6 +23243,10 @@ mod tests {
         list: DisplayList,
         set: TargetSet,
         warning_start: usize,
+        /// The rows the build recorded, in a scene with alerts; found by their place otherwise.
+        spans: Option<oa_display::core::traffic::BlockSpans>,
+        /// The targets with no block.
+        blockless: Vec<u32>,
     }
 
     fn lcg(state: &mut u64) -> u64 {
@@ -23102,6 +23268,17 @@ mod tests {
         labels: usize,
         warnings: usize,
     ) -> IndexScene {
+        index_scene_with(seed, (targets, region, labels, warnings), false)
+    }
+
+    /// [`index_scene`], and with `alerts` one where most aircraft are in an alert: their blocks full,
+    /// altitude-only and symbol-only in turn, with doubt tags of every sort and the flash out for half
+    /// of the seeds.
+    fn index_scene_with(
+        seed: u64,
+        (targets, region, labels, warnings): (usize, (i32, i32, i32, i32), usize, usize),
+        alerts: bool,
+    ) -> IndexScene {
         use oa_display::core::project::unproject;
         let projection = block_projection();
         let mut state = seed;
@@ -23121,6 +23298,12 @@ mod tests {
             if lcg(&mut state) % 3 == 0 {
                 target.callsign = *b"SWA2468\0";
             }
+            if alerts {
+                target.flags = shortened_alert_tests::DOUBTS[index % 7];
+                if index % 3 == 2 {
+                    target.alt_ft = NO_ALT;
+                }
+            }
             targets_push(&mut set, &target).expect("well-formed target");
         }
         let extra = ListCaps {
@@ -23138,14 +23321,21 @@ mod tests {
         )
         .expect("capacity");
         let mut list = list_new(caps).expect("bounded list");
-        oa_display::core::traffic::build_traffic(
-            &mut list,
-            &projection,
-            &oa_geo::wgs84(),
-            &set,
-            &NO_MARK,
-        )
-        .expect("traffic render");
+        let (spans, blockless) = if alerts {
+            let (spans, blockless) =
+                shortened_alert_tests::draw_alerted_scene(&mut list, &set, seed % 2 == 0);
+            (Some(spans), blockless)
+        } else {
+            oa_display::core::traffic::build_traffic(
+                &mut list,
+                &projection,
+                &oa_geo::wgs84(),
+                &set,
+                &NO_MARK,
+            )
+            .expect("traffic render");
+            (None, Vec::new())
+        };
         for index in 0..labels {
             let x = lcg_range(&mut state, -30, 830);
             let y = lcg_range(&mut state, 90, 620);
@@ -23186,6 +23376,8 @@ mod tests {
             list,
             set,
             warning_start,
+            spans,
+            blockless,
         }
     }
 
@@ -23225,13 +23417,15 @@ mod tests {
         let mut out = Vec::new();
         for obstacle_start in [None, Some(scene.warning_start), Some(scene.warning_start)] {
             let mut counts = BlockCounts::default();
-            let spans = spans_by_pitch(&scene.list, &projection, &targets_columns(&scene.set));
+            let spans = scene.spans.clone().unwrap_or_else(|| {
+                spans_by_pitch(&scene.list, &projection, &targets_columns(&scene.set))
+            });
             let yielded = declutter_blocks(
                 &mut scene.list,
                 &BlockPass {
                     projection: &projection,
                     targets: &targets_columns(&scene.set),
-                    symbol_only: &[],
+                    symbol_only: &scene.blockless,
                     spans: &spans,
                     obstacle_start,
                     obstacle_rects: 0..0,
@@ -23752,8 +23946,9 @@ mod tests {
         for seed in 1..=4u64 {
             for (shape, &(targets, region, labels, warnings)) in shapes.iter().enumerate() {
                 let seed = seed * 100 + u64::try_from(shape).expect("small");
-                let mut skipping = index_scene(seed, targets, region, labels, warnings);
-                let mut full = index_scene(seed, targets, region, labels, warnings);
+                let shape = (targets, region, labels, warnings);
+                let mut skipping = index_scene_with(seed, shape, seed >= 300);
+                let mut full = index_scene_with(seed, shape, seed >= 300);
                 let (got, skipped) = index_scene_passes_with(&mut skipping, false, false);
                 let (want, none) = index_scene_passes_with(&mut full, false, true);
                 assert_eq!(none, 0, "the full path takes no flag");
@@ -23794,11 +23989,14 @@ mod tests {
         ];
         let (mut directions, mut shortened, mut unplaced, mut yielded_labels, mut far) =
             ([false; 9], 0usize, 0usize, 0usize, 0usize);
-        for seed in 1..=3u64 {
+        // The seeds from 200 up have most aircraft in an alert, whose blocks have forms of their own.
+        for seed in 1..=5u64 {
             for (shape, &(targets, region, labels, warnings)) in shapes.iter().enumerate() {
                 let seed = seed * 100 + u64::try_from(shape).expect("small");
-                let mut indexed = index_scene(seed, targets, region, labels, warnings);
-                let mut exhaustive = index_scene(seed, targets, region, labels, warnings);
+                let alerts = seed >= 200;
+                let shape = (targets, region, labels, warnings);
+                let mut indexed = index_scene_with(seed, shape, alerts);
+                let mut exhaustive = index_scene_with(seed, shape, alerts);
                 let got = index_scene_passes(&mut indexed, false);
                 let want = index_scene_passes(&mut exhaustive, true);
                 assert_eq!(got.len(), want.len());
@@ -24477,13 +24675,88 @@ mod tests {
         assert_eq!(on.ca_open.len(), 1, "the pair is in conflict");
         assert_eq!(on.traffic_stats.map(|t| t.alert_tags), Some(2));
         assert_eq!(rows_equal(&s, "CA"), 2);
+        let audited = |s: &Surveillance| -> Vec<(bool, bool)> {
+            let (drawn, _) = tag_audit::drawn_blocks(s).expect("a drawn frame");
+            drawn
+                .iter()
+                .map(|d| (d.alerted, d.bounds.is_some()))
+                .collect()
+        };
+        assert_eq!(audited(&s), [(true, true); 2]);
         let off = pair_frame_at(&mut s, 3 * SECOND_NS);
         assert_eq!(off.ca_open.len(), 1, "still open");
         assert_eq!(off.traffic_stats.map(|t| t.alert_tags), Some(0));
         assert_eq!(rows_equal(&s, "CA"), 0);
+        // The audit takes them as alerted and drawn in both halves, the blank row being no identity.
+        assert_eq!(audited(&s), [(true, true); 2]);
+        let (drawn, _) = tag_audit::drawn_blocks(&s).expect("a drawn frame");
+        let shown: Vec<_> = drawn
+            .iter()
+            .filter_map(|d| d.first_row.as_deref())
+            .collect();
+        assert_eq!(shown, ["123456", "123457"]);
         let on_again = pair_frame_at(&mut s, 4 * SECOND_NS);
         assert_eq!(on_again.traffic_stats.map(|t| t.alert_tags), Some(2));
         assert_eq!(rows_equal(&s, "CA"), 2);
+    }
+
+    // A symbol-only aircraft in an alert has a block of nothing but the tag. In the off half its row is
+    // blanks, and the audit takes the block as placed, with its leader line; once the declutter has
+    // hidden the block (its rows have no text) it takes it as hidden. The scene is a full block with
+    // the rows under the tag hidden.
+    // Mutation killed: a block of blanks taken for a hidden one, a hidden one taken for placed.
+    // REQ: OA-REG-085, OA-DSP-101
+    #[test]
+    fn a_tag_the_flash_has_out_is_not_a_hidden_block_to_the_audit() {
+        let mut s = new_surveillance();
+        for second in [1, 2, 3] {
+            pair_frame_at(&mut s, second * SECOND_NS);
+        }
+        let blocks = |s: &Surveillance| -> Vec<(bool, bool, bool)> {
+            let (drawn, _) = tag_audit::drawn_blocks(s).expect("a drawn frame");
+            drawn
+                .iter()
+                .map(|d| (d.alerted, d.no_rows, d.bounds.is_some()))
+                .collect()
+        };
+        for target in 0..2 {
+            let (first, rows) = block_span(&s.scope.spans, target).expect("a block");
+            assert_eq!(text_at(&s.scope.list, first).trim(), "", "the tag is out");
+            assert!(!text_at(&s.scope.list, first).is_empty(), "and in place");
+            s.scope.list.texts.len[first + 1..first + rows].fill(0);
+        }
+        assert_eq!(blocks(&s), [(true, false, true); 2], "blank, in place");
+        s.scope.list.texts.len.fill(0);
+        assert_eq!(blocks(&s), [(true, false, false); 2], "hidden");
+    }
+
+    // The tag audit counts a frame that shows the tags in the on half and one that has them out in the
+    // off half, and both aircraft as in an alert, with their altitude, in either.
+    // Mutation killed: the half taken by another clock than the scope's, the alert read from the tag.
+    // REQ: OA-REG-085, OA-DSP-101
+    #[test]
+    fn the_tag_audit_splits_its_figures_by_the_half_the_scope_was_drawn_in() {
+        let mut s = new_surveillance();
+        pair_frame_at(&mut s, SECOND_NS);
+        for (second, tags, name, other) in [(2, 2, "on", "off"), (3, 0, "off", "on")] {
+            let frame = pair_frame_at(&mut s, second * SECOND_NS);
+            assert_eq!(frame.traffic_stats.map(|t| t.alert_tags), Some(tags));
+            let (drawn, leaders) = tag_audit::drawn_blocks(&s).expect("a drawn frame");
+            let book = tag_audit::Book::default();
+            let mut audit = tag_audit::Audit::default();
+            audit.frame(frame.time_ns, &drawn, &leaders, &book);
+            let text = audit.report(&book);
+            for row in [
+                format!("flash {name} half: 1 frames"),
+                format!("flash {other} half: 0 frames"),
+                format!("  {name} half, in an alert, blocks: 2 with the altitude, 0 without"),
+                format!("  {name} half, others, blocks: 0 with the altitude, 0 without"),
+                format!("  {name} half, in an alert, leader lines: 2 drawn"),
+                format!("  {name} half, of no block, leader lines: 0 drawn"),
+            ] {
+                assert!(text.contains(&row), "{row}\n{text}");
+            }
+        }
     }
 
     // A terrain warning puts `LA` on its aircraft, flashing with the frame time, and no `CA`.

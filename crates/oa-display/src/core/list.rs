@@ -559,15 +559,7 @@ pub fn push_text(
         return fault(l, DisplayError::BadSize(size));
     }
     check_room(l, "texts", l.texts.x.len(), l.caps.texts)?;
-    if l.text.len().saturating_add(s.len()) > l.caps.text_bytes {
-        return fault(
-            l,
-            DisplayError::Full {
-                table: "text bytes",
-                capacity: l.caps.text_bytes,
-            },
-        );
-    }
+    check_text_room(l, s)?;
     let start = u32::try_from(l.text.len()).unwrap_or(u32::MAX);
     let len = u32::try_from(s.len()).unwrap_or(u32::MAX);
     l.text.push_str(s);
@@ -580,6 +572,27 @@ pub fn push_text(
     l.texts.colour.push(colour);
     l.texts.layer.push(layer);
     mark(l, layer);
+    Ok(())
+}
+
+fn check_text_room(l: &mut DisplayList, s: &str) -> Result<(), DisplayError> {
+    if l.text.len().saturating_add(s.len()) > l.caps.text_bytes {
+        return fault(
+            l,
+            DisplayError::Full {
+                table: "text bytes",
+                capacity: l.caps.text_bytes,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Keeps `s` in the list's text right after what is there, drawn by no row: a row whose text ends
+/// there can later be made longer by it, or be moved to it, with nothing written.
+pub fn push_spare_text(l: &mut DisplayList, s: &str) -> Result<(), DisplayError> {
+    check_text_room(l, s)?;
+    l.text.push_str(s);
     Ok(())
 }
 

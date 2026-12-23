@@ -10,6 +10,7 @@
 pub mod memory_series;
 #[cfg(test)]
 mod memory_soak_tests;
+pub mod scale_alert_dump;
 pub mod scale_alert_load;
 #[cfg(test)]
 mod scale_alert_load_tests;
@@ -20,6 +21,7 @@ mod scale_measure_tests;
 pub mod scale_nuisance;
 #[cfg(test)]
 mod scale_nuisance_tests;
+pub mod scale_rate_dump;
 pub mod scale_response;
 pub mod scale_stages;
 pub mod scale_tracking_causes;

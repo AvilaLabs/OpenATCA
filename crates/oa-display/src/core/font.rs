@@ -437,6 +437,10 @@ pub const GLYPHS: &[Glyph] = &[
         strokes: &[[2, 0, 2, 7]],
     },
     Glyph {
+        ch: '\u{bb}',
+        strokes: &[[0, 1, 2, 3], [2, 3, 0, 5], [2, 1, 4, 3], [4, 3, 2, 5]],
+    },
+    Glyph {
         ch: '\u{2191}',
         strokes: &[[2, 0, 2, 6], [2, 0, 0, 2], [2, 0, 4, 2]],
     },
@@ -585,7 +589,7 @@ mod tests {
     fn the_font_has_every_required_character_in_search_order() {
         for ch in ('A'..='Z')
             .chain('0'..='9')
-            .chain(" .,/-+:;?_|()*#<>\u{2191}\u{2193}".chars())
+            .chain(" .,/-+:;?_|()*#<>\u{bb}\u{2191}\u{2193}".chars())
         {
             assert!(
                 GLYPHS.binary_search_by(|g| g.ch.cmp(&ch)).is_ok(),
@@ -684,6 +688,20 @@ mod tests {
                     b.ch
                 );
             }
+        }
+    }
+
+    // The mark of a shortened block stands right after an altitude or a callsign, so it must not be
+    // taken for a digit, a letter or the sign of a climb: it differs from every other glyph by at
+    // least 4 cells, the amount stated for the pairs that must never be confused.
+    // REQ: OA-DSP-008, OA-DSP-085
+    #[test]
+    fn the_mark_of_a_shortened_block_differs_from_every_other_glyph() {
+        let mark = '\u{bb}';
+        assert_ne!(strokes_of(mark), MISSING);
+        for glyph in GLYPHS.iter().filter(|g| g.ch != mark) {
+            let d = distance(mark, glyph.ch);
+            assert!(d >= 4, "{:?} differs in only {d} cells", glyph.ch);
         }
     }
 

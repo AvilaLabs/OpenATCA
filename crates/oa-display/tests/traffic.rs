@@ -2626,7 +2626,7 @@ fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
     let rows = |m: BlockAlertMark, f: Flash| -> Vec<String> {
         texts_of(&draw_marked(&[m], f).0)
             .into_iter()
-            .map(|t| t.0)
+            .map(|t| t.0.trim().to_owned())
             .filter(|t| t.contains("CA") || t.contains("LA"))
             .collect()
     };
@@ -2635,6 +2635,17 @@ fn a_terrain_warning_is_la_and_both_alerts_share_one_row() {
     // In the off phase the acknowledged tag stays and the other goes.
     assert_eq!(rows(mark(1, ack, unack), Flash::Off), ["CA"]);
     assert_eq!(rows(mark(1, unack, ack), Flash::Off), ["LA"]);
+    // What the flash has out is blanks in its place, so no tag moves and the row is as long.
+    let raw = |m: BlockAlertMark, f: Flash| -> Vec<String> {
+        texts_of(&draw_marked(&[m], f).0)
+            .into_iter()
+            .filter(|t| t.2 == pal::ALERT)
+            .map(|t| t.0)
+            .collect()
+    };
+    assert_eq!(raw(mark(1, unack, ack), Flash::Off), ["   LA"]);
+    assert_eq!(raw(mark(1, ack, unack), Flash::Off), ["CA   "]);
+    assert_eq!(raw(mark(1, unack, unack), Flash::Off), ["     "]);
     assert!(rows(mark(1, none, none), Flash::Static).is_empty());
     // A mark for an aircraft that is not drawn is ignored.
     assert!(rows(mark(9, unack, unack), Flash::Static).is_empty());
@@ -2662,7 +2673,7 @@ fn an_altitude_deviation_tag_stands_beside_ca_and_la_and_is_counted() {
         let tags = texts_of(&l)
             .into_iter()
             .filter(|t| t.2 == pal::ALERT)
-            .map(|t| t.0)
+            .map(|t| t.0.trim().to_owned())
             .filter(|t| t.contains("CA") || t.contains("LA") || t.contains("ALT"))
             .collect();
         (tags, st.alert_tags, st.altitude_deviation_tracks)
@@ -4203,7 +4214,7 @@ fn the_rte_tag_follows_alt_and_a_frame_without_it_is_unchanged() {
         let tags = texts_of(&l)
             .into_iter()
             .filter(|t| t.2 == pal::ALERT)
-            .map(|t| t.0)
+            .map(|t| t.0.trim().to_owned())
             .filter(|t| t.contains("CA") || t.contains("ALT") || t.contains("RTE"))
             .collect();
         (tags, st.alert_tags, st.altitude_deviation_tracks)

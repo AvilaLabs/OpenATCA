@@ -32,12 +32,16 @@ use oa_display::core::font::TextBounds;
 use oa_display::core::project::project;
 use oa_display::core::text::{text_new, text_str};
 use oa_display::core::traffic::{
-    block_leader, block_span, ident_text, is_alert_tag_line, is_tag_line, targets_columns,
-    LAYER_LEADER, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED, T_MOVE_UNCONFIRMED, T_UNCERTAIN,
-    UNKNOWN_OWNER_MARK,
+    block_alert, block_leader, block_span, ident_text, is_alert_tag, is_tag_line, targets_columns,
+    without_more_mark, LAYER_LEADER, T_COAST, T_CS_CONFLICT, T_IDENTITY_UNCONFIRMED,
+    T_MOVE_UNCONFIRMED, T_UNCERTAIN, UNKNOWN_OWNER_MARK,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+
+mod flash_split;
+pub use flash_split::Altitude;
+use flash_split::{altitude_drawn, FlashSplit};
 
 const NS_PER_S: i64 = 1_000_000_000;
 /// Nautical miles in one degree of latitude.
@@ -340,6 +344,8 @@ pub struct Audit {
     leaders_drawn: u64,
     pub crossings_block: u64,
     pub crossings_leader: u64,
+    /// The same for each half of the flash, the aircraft in an alert apart from the others.
+    split: FlashSplit,
     tallies: BTreeMap<Class, Tally>,
 }
 
@@ -373,8 +379,11 @@ pub struct Drawn {
     pub rows_seen: String,
     /// The target has no block rows at all (a symbol-only target).
     pub no_rows: bool,
-    /// The block's first row is a row of alert tags: the placer does not hold it to the leader cap.
+    /// The aircraft holds an alert, shown or out with the flash: the placer does not hold its block
+    /// to the leader cap.
     pub alerted: bool,
+    /// What the frame drew of its altitude.
+    pub altitude: Altitude,
 }
 
 /// A leader line, 1/16 pixel.
@@ -418,13 +427,13 @@ pub fn position_error(
     ))
 }
 
-/// True for a row of alert tags (`CA`, `LA`, `ALT`, `RTE`) or of doubt tags: not an identity row.
+/// True for a row of alert tags (the display's own list, [`is_alert_tag`]) or of doubt tags: not an
+/// identity row. A tag the flash has out may have left blanks between two others, and the row may be
+/// the last of a shortened block, which ends in a mark.
 pub fn is_tag_row(text: &str) -> bool {
+    let text = without_more_mark(text);
     is_tag_line(text)
-        || (!text.is_empty()
-            && text
-                .split(' ')
-                .all(|word| matches!(word, "CA" | "LA" | "ALT" | "RTE")))
+        || (!text.trim().is_empty() && text.split_ascii_whitespace().all(is_alert_tag))
 }
 
 /// The identity row of a block from its visible rows, in order: the first row that is not a tag
@@ -743,7 +752,8 @@ impl Audit {
                 }
             }
         }
-        self.count_crossings(drawn, leaders);
+        self.split.frame(time_ns, drawn);
+        self.count_crossings(time_ns, drawn, leaders);
         self.settle(second, time_ns, findings);
     }
 
@@ -751,7 +761,7 @@ impl Audit {
     /// lines that cross each other (row w2-54, OA-REG-085). A line ends on its own block's box and
     /// starts in its own symbol, so its own block is never counted; a line of no length (one parked
     /// off the frame) leads nowhere and is not counted.
-    fn count_crossings(&mut self, drawn: &[Drawn], leaders: &[Leader]) {
+    fn count_crossings(&mut self, time_ns: i64, drawn: &[Drawn], leaders: &[Leader]) {
         let lines: Vec<Leader> = leaders
             .iter()
             .copied()
@@ -771,8 +781,15 @@ impl Audit {
         }
         let mut lines_in: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
         let mut through = 0u64;
+        // Whose line each is: that of an aircraft in an alert, or of another.
+        let owners: BTreeMap<Leader, bool> = drawn
+            .iter()
+            .filter_map(|t| Some((t.own_leader?, t.alerted)))
+            .collect();
         for (n, &(x0, y0, x1, y1)) in lines.iter().enumerate() {
             let line = ((x0, y0), (x1, y1));
+            let owner = owners.get(&(x0, y0, x1, y1)).copied();
+            self.split.line(time_ns, owner);
             let (cx, cy) = (
                 cell(x0.min(x1))..=cell(x0.max(x1)),
                 cell(y0.min(y1))..=cell(y0.max(y1)),
@@ -790,6 +807,7 @@ impl Audit {
                             && block_crossed(line, b)
                         {
                             through += 1;
+                            self.split.through(time_ns, owner, t.alerted);
                         }
                     }
                 }
@@ -804,7 +822,7 @@ impl Audit {
                 }
             }
         }
-        self.crossings_leader += pairs
+        let crossing = pairs
             .into_iter()
             .filter(|&(a, b)| {
                 lines.get(a).zip(lines.get(b)).is_some_and(|(p, q)| {
@@ -815,6 +833,8 @@ impl Audit {
                 })
             })
             .count() as u64;
+        self.crossings_leader += crossing;
+        self.split.pairs(time_ns, crossing);
     }
 
     fn check_shown(
@@ -1025,6 +1045,7 @@ impl Audit {
             "leader crossings: {} leader lines drawn, {} through another block's box, {} pairs of leader lines crossing",
             self.leaders_drawn, self.crossings_block, self.crossings_leader
         );
+        self.split.write(&mut out);
         let (reports, jumped) = book.jump_counts();
         let _ = writeln!(
             out,
@@ -1084,11 +1105,16 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
         if let Some((start, rows)) = span {
             for row in start..start + rows {
                 let text = text_at(list, row);
+                // A row the declutter dropped has no text at all and takes no place; a tag the flash
+                // has out is blanks in its place.
+                if text.is_empty() {
+                    continue;
+                }
+                // The mark a shortened block ends in says nothing of the aircraft.
+                let text = without_more_mark(text).trim();
                 if !text.is_empty() {
                     texts.push(text);
                 }
-                // A row with no text now (a tag that flashes off, a row the declutter dropped) is
-                // still a place of the block, which its leader line joins.
                 let Ok(b) = text_row_bounds(list, row) else {
                     continue;
                 };
@@ -1102,9 +1128,6 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
                     None => b,
                 });
             }
-        }
-        if texts.is_empty() {
-            bounds = None;
         }
         drawn.push(Drawn {
             address,
@@ -1122,10 +1145,16 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
             meas_age_s: targets.meas_age_s.get(i).copied().unwrap_or(0),
             r95_m: targets.r95_m.get(i).copied().unwrap_or(0.0),
             track_ns: tracker_last_update_ns(&s.tracker, address).unwrap_or(i64::MAX),
-            alerted: span.is_some_and(|(start, _)| {
-                list.texts.colour.get(start) == Some(&oa_display::core::palette::ALERT)
-                    && is_alert_tag_line(text_at(list, start))
-            }),
+            alerted: block_alert(&s.scope.spans, i),
+            altitude: altitude_drawn(
+                targets.alt_ft.get(i).copied(),
+                targets.vrate_fpm.get(i).copied(),
+                s.scene_scratch
+                    .assigned
+                    .iter()
+                    .find(|assigned| assigned.address == address),
+                &texts,
+            ),
             own_leader: block_leader(&s.scope.spans, i)
                 .or_else(|| {
                     // A line the declutter drew for a block the build drew none for.
@@ -1224,6 +1253,7 @@ mod tests {
             }),
             no_rows: false,
             alerted: false,
+            altitude: Altitude::Shown,
             // The track carries the callsign its row shows; a row that is an address has none.
             column_callsign: row.map_or([0; 8], |row| {
                 let row = row.trim_end_matches('*');
@@ -1676,7 +1706,16 @@ mod tests {
         assert_eq!(identity_row(&["CA", "100T253"]), None);
         assert_eq!(identity_row(&[]), None);
         assert!(is_tag_row("CA LA") && is_tag_row("CST") && is_tag_row("ALT"));
+        // The tags of a graded conflict alert are the display's, and no callsign.
+        for tag in oa_display::core::traffic::CA_TAGS {
+            assert!(is_tag_row(tag), "{tag}");
+            assert_eq!(identity_row(&[tag, "UAL123", "350"]), Some("UAL123"));
+        }
+        assert!(is_tag_row("CA!! LA SUA") && is_tag_row("CA    RTE") && !is_tag_row("  "));
         assert!(!is_tag_row("UAL123") && !is_tag_row("CAL1") && !is_tag_row(""));
+        // The mark of a shortened block is no part of the row it ends.
+        assert!(is_tag_row("CA\u{bb}") && is_tag_row("UNC LQ\u{bb}"));
+        assert!(!is_tag_row("UAL1\u{bb}") && !is_tag_row("  \u{bb}") && !is_tag_row("\u{bb}"));
     }
 
     // The book keeps each address's newest report by source time and every callsign it carried.
@@ -1941,6 +1980,65 @@ mod tests {
         assert_eq!(at(&b, 7, 5), None);
         assert!(b.history.get(&7).unwrap().contains(b"DDD4    "));
         assert_eq!(b.newest.get(&7).unwrap().source_ns, 34 * NS_PER_S);
+    }
+
+    // Each half of the flash has its own counts, the aircraft in an alert apart from the others: the
+    // blocks with and without the altitude, those not placed and those beyond the leader cap, the
+    // leader lines and whose box they run through. The even second is the on half.
+    // Mutation killed: the halves exchanged, a line or a box given to the wrong side, a line of no
+    // block counted as a leader line of one.
+    // REQ: OA-REG-085, OA-DSP-149
+    #[test]
+    fn each_half_of_the_flash_is_counted_by_itself() {
+        // In an alert, symbol at (500, 500) px, its block 120 px east and its line through the other's.
+        let mut alerting = drawn(1, 0, 0, Some("AAA1"));
+        alerting.alerted = true;
+        alerting.altitude = Altitude::Left;
+        alerting.bounds = Some(TextBounds {
+            x0: 620,
+            y0: 480,
+            x1: 680,
+            y1: 520,
+        });
+        alerting.own_leader = Some((8100, 8000, 9920, 8000));
+        // The other, symbol at (560, 700) px, its block 190 px north.
+        let mut other = drawn(2, 0, 0, Some("BBB2"));
+        other.centre = (8960, 11200);
+        other.bounds = Some(TextBounds {
+            x0: 550,
+            y0: 490,
+            x1: 600,
+            y1: 510,
+        });
+        other.own_leader = Some((8960, 11100, 8960, 8160));
+        let lines = [(8100, 8000, 9920, 8000), (8960, 11100, 8960, 8160)];
+        let mut audit = Audit::default();
+        let none = Book::default();
+        audit.frame(T0, &[alerting.clone(), other.clone()], &lines, &none);
+        alerting.bounds = None;
+        alerting.own_leader = None;
+        alerting.altitude = Altitude::Unknown;
+        let stray = (16_000, 16_000, 17_600, 16_000);
+        audit.frame(T0 + NS_PER_S, &[alerting, other], &[lines[1], stray], &none);
+        let text = audit.report(&none);
+        for row in [
+            "flash on half: 1 frames, 0 pairs of leader lines crossing",
+            "  on half, in an alert, blocks: 0 with the altitude, 1 without it, 0 of aircraft with no altitude, 0 not placed, 0 with no row, 0 beyond the leader cap",
+            "  on half, others, blocks: 1 with the altitude, 0 without it, 0 of aircraft with no altitude, 0 not placed, 0 with no row, 1 beyond the leader cap",
+            "  on half, in an alert, leader lines: 1 drawn, 1 through another block's box (0 of one in an alert, 1 of another), rate 1.000000",
+            "  on half, others, leader lines: 1 drawn, 0 through another block's box (0 of one in an alert, 0 of another), rate 0.000000",
+            "  on half, of no block, leader lines: 0 drawn, 0 through another block's box (0 of one in an alert, 0 of another), rate none drawn",
+            "  on half, every line, leader lines: 2 drawn, 1 through another block's box (0 of one in an alert, 1 of another), rate 0.500000",
+            "flash off half: 1 frames, 0 pairs of leader lines crossing",
+            "  off half, in an alert, blocks: 0 with the altitude, 0 without it, 0 of aircraft with no altitude, 1 not placed, 0 with no row, 0 beyond the leader cap",
+            "  on half, in an alert, not placed and with no altitude: 0",
+            "  off half, in an alert, not placed and with no altitude: 1",
+            "  off half, of no block, leader lines: 1 drawn, 0 through another block's box (0 of one in an alert, 0 of another), rate 0.000000",
+            "  off half, every line, leader lines: 2 drawn, 0 through another block's box (0 of one in an alert, 0 of another), rate 0.000000",
+        ] {
+            assert!(text.lines().any(|line| line == row), "{row}\n{text}");
+        }
+        assert_eq!((audit.leaders_drawn, audit.crossings_block), (4, 1));
     }
 
     // The report names every class with its count, addresses and the first five examples only.

@@ -12,7 +12,7 @@ use oa_display::core::traffic::{block_spans_new, BlockMarks};
 use oa_display::core::traffic::{
     build_traffic_marked, targets_columns, targets_new, targets_push, traffic_caps, AlertState,
     BlockAlertMark, Flash, Target, TrafficBlockDetail, TrafficBlockPolicy, TrafficGround,
-    DEFAULT_STYLE, IDENT_UNKNOWN, MARK_ISR, NO_ALT, NO_IDENT, NO_REACQ, NO_U16,
+    DEFAULT_STYLE, IDENT_UNKNOWN, MARK_ISR, MORE_MARK, NO_ALT, NO_IDENT, NO_REACQ, NO_U16,
 };
 use oa_display::core::weather::WX_TEXT_LAYER;
 use oa_display_interface::CLAIM_ADDRESS;
@@ -331,6 +331,51 @@ fn isr_moves_shortens_and_leaves_out_nothing() {
         }
     }
     assert!(words > 200 && counted > 200, "{words} {counted}");
+}
+
+/// The altitudes the rows show with an alert's doubt or mark after them: every aircraft of a scene that
+/// has one flies at 27,000 ft, and a shortened block's last row ends in the mark.
+fn shortened_with_altitude(list: &DisplayList) -> usize {
+    rows(list)
+        .iter()
+        .filter(|row| row.6.starts_with("270") && row.6.ends_with(MORE_MARK))
+        .count()
+}
+
+// Derivation: `ISR` is no row of a block, so a block with an alert that is shortened for room keeps the
+// altitude it has without the mark, in both halves of the flash and in both looks. The traffic is
+// crowded enough that shortened blocks ending in their altitude are on the scope.
+// REQ: OA-DSP-085, OA-DSP-181
+#[test]
+fn a_shortened_alerting_block_keeps_its_altitude_beside_isr() {
+    for look in [Look::Product, Look::Eram] {
+        let mut halves = Vec::new();
+        for flash in [Flash::On, Flash::Off] {
+            let mut kept = 0;
+            for n in [60, 100, 200] {
+                let scene = Scene {
+                    n,
+                    detail: Some(TrafficBlockDetail::Full),
+                    look,
+                    flash,
+                    view: (800, 600),
+                    side: 25_000_000,
+                    tall: 25_000_000,
+                    claims: 0,
+                    every: 1,
+                    tests: BOX_TESTS_MAX,
+                    swatch: None,
+                };
+                compare(scene);
+                let with = shortened_with_altitude(&frame(scene, true).list);
+                assert_eq!(with, shortened_with_altitude(&frame(scene, false).list));
+                kept += with;
+            }
+            assert!(kept > 0, "{look:?} {flash:?}");
+            halves.push(kept);
+        }
+        assert_eq!(halves[0], halves[1], "{look:?}");
+    }
 }
 
 // Derivation: one aircraft alone has room for the word. Its full block has no tag, so the word

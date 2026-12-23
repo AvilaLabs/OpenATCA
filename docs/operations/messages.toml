@@ -8598,6 +8598,11 @@ text = "SUA"
 why = "the special use airspace tag of a data block"
 
 [[label]]
+source = "crates/oa-display/src/core/traffic.rs"
+text = "»"
+why = "the mark that ends a shortened data block of an aircraft in an alert"
+
+[[label]]
 source = "crates/oa-net-state/src/net.rs"
 text = "APPROACH PATH"
 why = "the name of a safety net, not a failure"

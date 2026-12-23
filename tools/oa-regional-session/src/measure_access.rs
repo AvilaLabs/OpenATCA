@@ -67,3 +67,11 @@ pub fn ca_alert_shown(alert: &oa_ca::Alert, time_ns: i64) -> bool {
 pub fn ca_vrate_bound_fpm() -> f64 {
     crate::surveillance::ca_vrate_bound_fpm()
 }
+
+pub use crate::surveillance::rate_rows::RateRow;
+
+/// What the conflict alert was given for each aircraft at the last frame, which was at `time_ns`
+/// (`runtime::regional_rate_rows`), for the count of the unknown rates (rows w4-21, w2-54).
+pub fn rate_rows(runtime: &RegionalRuntime, time_ns: i64) -> Vec<RateRow> {
+    crate::runtime::regional_rate_rows(runtime, time_ns)
+}

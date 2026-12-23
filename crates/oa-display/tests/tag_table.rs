@@ -204,6 +204,7 @@ fn each_alert_tag_of_the_table_is_the_text_drawn_for_its_alert() {
             },
         ),
         (&TAG_RTE, BlockAlertMark { route: on, ..NONE }),
+        (&TAG_SUA, BlockAlertMark { sua: on, ..NONE }),
     ] {
         assert_eq!(row.kind, "alert");
         assert!(drawn_with(mark).iter().any(|t| t == row.tag), "{}", row.tag);
@@ -211,5 +212,37 @@ fn each_alert_tag_of_the_table_is_the_text_drawn_for_its_alert() {
     assert_eq!(CA_TAGS[1], TAG_CA.tag);
     assert_eq!(CA_TAGS[2], TAG_CA_BANG.tag);
     assert_eq!(CA_TAGS[3], TAG_CA_BANG2.tag);
-    assert_eq!(TAG_DOCS.iter().filter(|r| r.kind == "alert").count(), 6);
+    assert_eq!(TAG_DOCS.iter().filter(|r| r.kind == "alert").count(), 7);
+    // The mark that ends a shortened block is a row of its own, and part of no tag.
+    assert_eq!((TAG_MORE.kind, TAG_MORE.tag), ("mark", MORE_MARK));
+    let with_it = TAG_DOCS.iter().filter(|r| r.tag.contains(MORE_MARK));
+    assert_eq!(with_it.count(), 1);
+}
+
+// The part of a tag row kept beside the altitude of an alerting block: with every tag set, the nine that
+// say the altitude may not be the aircraft's own now, in the order of the row, and no other.
+// REQ: OA-DSP-085
+#[test]
+fn the_tags_about_the_altitude_are_the_nine_that_doubt_it() {
+    let aged = |flags: u16, age_s: u16, claims: u8| {
+        let mut b = text_new();
+        altitude_doubt_tags_text(&mut b, flags, age_s, claims);
+        text_str(&b).to_string()
+    };
+    let part = |flags: u16, claims: u8| aged(flags, 30, claims);
+    let claims = CLAIM_ADDRESS | CLAIM_CALLSIGN | MARK_POSITION_DOUBT;
+    assert_eq!(
+        part(u16::MAX, claims),
+        "CST OLD 30 OLD? RADAR? MOV? 2AC? LQ ADR? POS?"
+    );
+    assert_eq!(
+        part(!ALTITUDE_DOUBT_FLAGS, claims & !ALTITUDE_DOUBT_CLAIMS),
+        ""
+    );
+    // The longest it can be, 41 bytes, is what the text allowance of a target counts for it.
+    let longest = aged(!T_MEASUREMENT_AGE_UNKNOWN, 200, claims);
+    assert_eq!(longest, "CST OLD 99+ RADAR? MOV? 2AC? LQ ADR? POS?");
+    assert_eq!(longest.len(), 41);
+    assert!(is_tag_line("CST LQ\u{bb}") && is_alert_tag_line("CA SUA\u{bb}"));
+    assert!(!is_tag_line("\u{bb}") && !is_alert_tag_line("AAL1\u{bb}"));
 }

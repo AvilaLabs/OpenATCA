@@ -15,8 +15,8 @@ use oa_display::core::project::{project, Projection};
 use oa_display::core::safety::SafetyStats;
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT, LEGEND_STRIP_PX};
 use oa_display::core::traffic::{
-    block_span, is_tag_line, policy_flags, BlockSpans, LAYER_BLOCK, LAYER_EMERGENCY,
-    MAX_BLOCK_LINES,
+    block_alert, block_span, is_tag_line, policy_flags, BlockSpans, LAYER_BLOCK, LAYER_EMERGENCY,
+    MAX_BLOCK_LINES, MORE_MARK,
 };
 use std::collections::BTreeMap;
 
@@ -618,9 +618,20 @@ pub struct BlockGroup {
     /// 0, or one more than the number of placed blocks (of the pass that set it) that, with the
     /// symbols and the view, took every candidate place of the block ([`every_place_is_taken`]);
     /// only trusted while the symbols and the view are those it was worked out against and those
-    /// placed blocks are still placed.
+    /// placed blocks are still placed. The two top bits, [`ALERTED`] and [`EDITED`], are not part of
+    /// the count.
     pub taken_by: u16,
 }
+
+/// The bit of [`BlockGroup::taken_by`] that says the target holds an alert ([`block_alerted`]); the
+/// count of placed blocks is far under it and [`EDITED`]. Kept there so a group stays 44 bytes.
+const ALERTED: u16 = 1 << 15;
+/// The bit that says the last pass drew a row of the block at another height or with another text
+/// than the build gave it ([`apply_reduced`]), which the next pass puts back
+/// ([`restore_edited_rows`]).
+const EDITED: u16 = 1 << 14;
+/// The bits of [`BlockGroup::taken_by`] that are the count.
+const TAKEN_COUNT: u16 = EDITED - 1;
 
 /// What one declutter pass did to the blocks: blocks left off the scope, blocks placed shortened,
 /// and the symbols (1/16 pixel) of the unplaced blocks that held a tag, which get the dashed mark
@@ -1348,6 +1359,8 @@ pub fn every_place_is_taken_given(
 pub struct ClearSearch<F: Fn(TextBounds) -> u8> {
     /// The places the view or a symbol takes ([`view_symbol_mask`]), when known.
     pub taken: Option<u64>,
+    /// Places known to be taken, which are not tried; the others may be taken too.
+    pub skip: u64,
     /// Whether a place beyond the leader cap is skipped.
     pub capped: bool,
     /// The place the block had last time, which is tried first in its ring.
@@ -1376,6 +1389,7 @@ pub fn first_clear_block_bounds(
 ) -> Option<TextBounds> {
     let search = ClearSearch {
         taken,
+        skip: 0,
         capped,
         previous: None,
         rank: |_| 0,
@@ -1395,6 +1409,9 @@ pub fn first_clear_searched(
     // With the places the view or a symbol take known, those are skipped and the others are asked
     // only for warning text and placed blocks: the same answer as `blocked` gives for them.
     let clear = |bit: usize| {
+        if search.skip & (1u64 << bit) != 0 {
+            return None;
+        }
         let (dx, dy) = *BLOCK_PLACEMENT_DIRECTIONS.get(bit % BLOCK_PLACEMENT_DIRECTIONS.len())?;
         let distance = *BLOCK_PLACEMENT_BASE_DISTANCES_PX
             .get(bit / BLOCK_PLACEMENT_DIRECTIONS.len())
@@ -1445,15 +1462,22 @@ pub fn block_bounds_in_view(projection: &Projection, bounds: TextBounds) -> bool
     bounds.x0 >= left && bounds.y0 >= top && bounds.x1 <= right && bounds.y1 <= bottom
 }
 
-/// A block shortened by the placer: the rows kept, and how much of the altitude row (all of it: it
-/// has no speed after it).
-#[derive(Clone, Copy)]
+/// What a shortened form of a block keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Form {
+    /// The rows kept, a bit for each from the first (the lowest bit); 0 where there is no form.
+    pub rows: u8,
+    /// The last row kept is the tag row, and only the part of it about the altitude
+    /// ([`oa_display::core::traffic::altitude_doubts_of`]).
+    pub altitude_doubts: bool,
+}
+
+/// A block shortened by the placer: what it keeps, the rows closed up under the first, and its box.
+/// Its last row ends in [`MORE_MARK`] when its aircraft is in an alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reduced {
     pub bounds: TextBounds,
-    /// Rows kept, from the first: the callsign, the altitude and the tag line when there is one.
-    pub kept: usize,
-    /// Bytes kept of the altitude row: the altitude and its trend or its assigned-altitude form.
-    pub altitude_len: u32,
+    pub form: Form,
 }
 
 /// The offset of the tag row of a drawn block, if it has one. A one-row block is a tag row or an
@@ -1466,48 +1490,212 @@ pub fn tag_row(list: &DisplayList, group: &BlockGroup) -> Result<Option<usize>, 
         .map(|row| row - start))
 }
 
-/// The block without line 3 (the ID and the speed) and its Mode A line, when it is a full one (a
-/// callsign row, then an altitude row, then the tag row when there is one, then more rows). The
-/// callsign, the altitude and every doubt tag stay. An altitude-only or symbol-only block has
-/// nothing but those, and a full block of no other rows has nothing more to drop, so neither can
-/// be shortened.
-pub fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
+/// The most shortened forms a block has.
+pub const REDUCED_FORMS: usize = 4;
+
+/// The offsets of the callsign and the altitude in a full block whose first row is its alert tags.
+const ALERTED_CALLSIGN: usize = 1;
+const ALERTED_ALTITUDE: usize = 2;
+
+/// The rows of the full block of an aircraft in an alert, by their offset from its first, the alert tags.
+struct AlertedRows {
+    /// How many rows it has.
+    rows: usize,
+    /// The tag row, and whether all of it, some of it or none of it is about the altitude.
+    doubts: Option<(usize, AboutAltitude)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AboutAltitude {
+    All,
+    Part,
+    Nothing,
+}
+
+/// The rows of a block that leads with alert tags and has a callsign; `None` for one that has none (an
+/// altitude-only, symbol-only or suspended block's).
+fn alerted_rows(list: &DisplayList, group: &BlockGroup) -> Result<Option<AlertedRows>, String> {
     let (start, end) = block_group_text_span(group)?;
     let rows = end.saturating_sub(start);
-    let altitude_row = text_at(list, start + 1);
-    if is_tag_line(altitude_row) {
+    let tags = |row: usize| row < rows && is_tag_line(text_at(list, start + row));
+    // A callsign has the altitude after it; an altitude has the tag row after it, or nothing.
+    if rows <= ALERTED_ALTITUDE || tags(ALERTED_ALTITUDE) {
         return Ok(None);
     }
-    let kept = if is_tag_line(text_at(list, start + 2)) {
-        3
-    } else {
-        2
-    };
-    if rows <= kept {
-        return Ok(None);
-    }
-    let first = text_row_bounds(list, start)?;
-    let altitude = text_row_bounds(list, start + 1)?;
-    let mut bounds = TextBounds {
-        x0: first.x0.min(altitude.x0),
-        y0: first.y0.min(altitude.y0),
-        x1: first.x1.max(altitude.x1),
-        y1: first.y1.max(altitude.y1),
-    };
-    if kept == 3 {
-        let tags = text_row_bounds(list, start + 2)?;
-        bounds = TextBounds {
-            x0: bounds.x0.min(tags.x0),
-            y0: bounds.y0.min(tags.y0),
-            x1: bounds.x1.max(tags.x1),
-            y1: bounds.y1.max(tags.y1),
+    let doubts = if tags(ALERTED_ALTITUDE + 1) {
+        let row = start + ALERTED_ALTITUDE + 1;
+        let (_, part) = oa_display::core::traffic::altitude_doubts_of(list, row)
+            .ok_or("a tag row under an alert has no altitude part")?;
+        let about = if part == 0 {
+            AboutAltitude::Nothing
+        } else if list.texts.len.get(row) == Some(&part) {
+            AboutAltitude::All
+        } else {
+            AboutAltitude::Part
         };
+        Some((ALERTED_ALTITUDE + 1, about))
+    } else {
+        None
+    };
+    Ok(Some(AlertedRows { rows, doubts }))
+}
+
+/// The shortened forms of a block, in the order they are tried; those it has not are empty.
+///
+/// The first form of a full block (a callsign row, then an altitude row, then the tag row when there
+/// is one, then more rows) drops line 3 (the ID and the speed) and the Mode A line, so the
+/// callsign, the altitude and every doubt tag stay. That is the only one of a block with no alert. An
+/// altitude-only or symbol-only block with no alert has nothing but its tags and its altitude, so it
+/// cannot be shortened.
+///
+/// A full block with an alert has its row of alert tags first, and must not be lost. Where that form
+/// has no place it gives up, in turn, the doubt tags that are not about the altitude, the callsign, and
+/// last the altitude with its doubts, for the callsign again. An altitude never stands without a doubt
+/// about it. An altitude that is not known is not kept in the callsign's place. An altitude-only or
+/// symbol-only block with an alert is not shortened either: the places it then found put more leader lines
+/// through blocks than OA-DSP-149 allows.
+pub fn reduced_forms(
+    list: &DisplayList,
+    group: &BlockGroup,
+) -> Result<[Form; REDUCED_FORMS], String> {
+    let whole = |rows: u8| Form {
+        rows,
+        ..Form::default()
+    };
+    let none = Form::default();
+    let (start, end) = block_group_text_span(group)?;
+    let rows = end.saturating_sub(start);
+    if !block_alerted(group) {
+        if rows < 2 || is_tag_line(text_at(list, start + 1)) {
+            return Ok([none; REDUCED_FORMS]);
+        }
+        let kept = if rows > 2 && is_tag_line(text_at(list, start + 2)) {
+            3
+        } else {
+            2
+        };
+        let first = if kept < rows {
+            whole((1 << kept) - 1)
+        } else {
+            none
+        };
+        return Ok([first, none, none, none]);
     }
-    Ok(Some(Reduced {
-        bounds,
-        kept,
-        altitude_len: u32::try_from(altitude_row.len()).map_err(|_| "altitude row is too long")?,
-    }))
+    let Some(block) = alerted_rows(list, group)? else {
+        return Ok([none; REDUCED_FORMS]);
+    };
+    let bit = |row: usize| 1u8 << row;
+    let named = 1 | bit(ALERTED_CALLSIGN);
+    let every = named | bit(ALERTED_ALTITUDE) | block.doubts.map_or(0, |(row, _)| bit(row));
+    // The altitude with the doubts about it and nothing else of the tag row.
+    let altitude = match block.doubts {
+        Some((row, about)) if about != AboutAltitude::Nothing => Form {
+            rows: bit(ALERTED_ALTITUDE) | bit(row),
+            altitude_doubts: true,
+        },
+        _ => whole(bit(ALERTED_ALTITUDE)),
+    };
+    let with = |rows: u8| Form {
+        rows: rows | altitude.rows,
+        ..altitude
+    };
+    let doubts_go = block
+        .doubts
+        .is_some_and(|(_, about)| about != AboutAltitude::All);
+    let known = text_at(list, start + ALERTED_ALTITUDE)
+        .bytes()
+        .any(|b| b.is_ascii_digit());
+    Ok([
+        if every.count_ones() as usize == block.rows {
+            none
+        } else {
+            whole(every)
+        },
+        if doubts_go { with(named) } else { none },
+        if known { with(1) } else { none },
+        whole(named),
+    ])
+}
+
+/// The rows `form` keeps of the block, each with the place of its text in the list as it is drawn:
+/// the last one longer by the mark when the block has an alert.
+fn form_rows<'a>(
+    list: &'a DisplayList,
+    group: &BlockGroup,
+    form: Form,
+) -> Result<impl Iterator<Item = Result<(usize, u32, u32), String>> + 'a, String> {
+    let (start, end) = block_group_text_span(group)?;
+    let more = if block_alerted(group) {
+        MORE_MARK.len()
+    } else {
+        0
+    };
+    let more = u32::try_from(more).map_err(|_| "the mark is too long")?;
+    let last = form.rows.checked_ilog2().map_or(0, |bit| bit as usize);
+    Ok((start..end)
+        .enumerate()
+        .filter(move |&(offset, _)| (form.rows >> offset) & 1 == 1)
+        .map(move |(offset, row)| {
+            let (at, len) = if form.altitude_doubts && offset == last {
+                oa_display::core::traffic::altitude_doubts_of(list, row)
+                    .ok_or("a tag row under an alert has no altitude part")?
+            } else {
+                (
+                    *list.texts.start.get(row).ok_or("missing block row text")?,
+                    *list.texts.len.get(row).ok_or("missing block row length")?,
+                )
+            };
+            Ok((row, at, if offset == last { len + more } else { len }))
+        }))
+}
+
+/// The row pitch of a block, 1/16 pixel, from its first text row: it follows the block's text size
+/// (14 px at 10 px).
+fn pitch_x16(list: &DisplayList, start: usize) -> Result<i32, String> {
+    let size = *list.texts.size.get(start).ok_or("missing block row size")?;
+    Ok(oa_display::core::traffic::block_pitch(size) * 16)
+}
+
+/// The block shortened to `form` ([`reduced_forms`]), where it is drawn.
+pub fn reduced_to(list: &DisplayList, group: &BlockGroup, form: Form) -> Result<Reduced, String> {
+    let (start, _) = block_group_text_span(group)?;
+    let pitch = pitch_x16(list, start)?;
+    let mut bounds: Option<TextBounds> = None;
+    for (place, row) in (0..).zip(form_rows(list, group, form)?) {
+        let (_, at, len) = row?;
+        let text = usize::try_from(at)
+            .ok()
+            .zip(usize::try_from(len).ok())
+            .and_then(|(at, len)| list.text.get(at..at.checked_add(len)?))
+            .ok_or("a shortened block's text is not in the list")?;
+        let row = text_row_bounds_for(list, start, text)?;
+        let down = place * pitch / 16;
+        bounds = Some(match bounds {
+            None => row,
+            Some(b) => TextBounds {
+                x0: b.x0.min(row.x0),
+                y0: b.y0,
+                x1: b.x1.max(row.x1),
+                y1: row.y1 + down,
+            },
+        });
+    }
+    Ok(Reduced {
+        bounds: bounds.ok_or("a shortened block with no row")?,
+        form,
+    })
+}
+
+/// The first shortened form of the block, if it has one.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reduced_block(list: &DisplayList, group: &BlockGroup) -> Result<Option<Reduced>, String> {
+    match reduced_forms(list, group)?
+        .into_iter()
+        .find(|form| form.rows != 0)
+    {
+        Some(form) => reduced_to(list, group, form).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Places data blocks in a clear in-view candidate, then tries the renderer's validated first
@@ -1583,7 +1771,11 @@ pub fn collect_block_groups_into(
             center,
             original,
             original_lengths,
-            taken_by: 0,
+            taken_by: if block_alert(spans, source) {
+                ALERTED
+            } else {
+                0
+            },
         });
     }
     groups.sort_unstable_by_key(|group| group.address);
@@ -1604,6 +1796,9 @@ pub fn refresh_block_groups(
             return Err("cached traffic block span is invalid".into());
         }
         restore_block_group_lengths(list, group, start, end)?;
+        if group.taken_by & EDITED != 0 {
+            restore_edited_rows(list, group, start, end)?;
+        }
         let x = *list
             .texts
             .x
@@ -1614,16 +1809,13 @@ pub fn refresh_block_groups(
             .y
             .get(start)
             .ok_or("missing block y coordinate")?;
-        // The rows' pitch follows the block's text size (14 px at 10 px).
-        let pitch = oa_display::core::traffic::block_pitch(
-            *list.texts.size.get(start).ok_or("missing block row size")?,
-        );
+        let pitch = pitch_x16(list, start)?;
         for row in start..end {
             let offset = i32::try_from(row - start).map_err(|_| "block row offset")?;
             let expected_y = y
                 .checked_add(
                     offset
-                        .checked_mul(pitch * 16)
+                        .checked_mul(pitch)
                         .ok_or("block row pitch overflow")?,
                 )
                 .ok_or("block row y overflow")?;
@@ -1636,8 +1828,49 @@ pub fn refresh_block_groups(
         }
         refreshed.push(BlockGroup {
             original: block_bounds(list, start, end)?,
+            taken_by: group.taken_by & !EDITED,
             ..*group
         });
+    }
+    Ok(())
+}
+
+/// Puts the rows of a block with an alert back one pitch apart, and its tag row back on the text the
+/// build gave it, after a pass drew it closed up or with the part about the altitude alone; the
+/// lengths are back already. The build leaves [`MORE_MARK`] after the text of each row, so a row up to
+/// and with the tag row starts one mark past the end of the one before it; the tag row drawn in part
+/// is the one that starts its own length and a mark further on.
+fn restore_edited_rows(
+    list: &mut DisplayList,
+    group: &BlockGroup,
+    start: usize,
+    end: usize,
+) -> Result<(), String> {
+    let mark = u32::try_from(MORE_MARK.len()).map_err(|_| "the mark is too long")?;
+    let pitch = pitch_x16(list, start)?;
+    let mut y = *list.texts.y.get(start).ok_or("missing block row y")?;
+    let mut text = *list
+        .texts
+        .start
+        .get(start)
+        .ok_or("missing block row text")?;
+    let mut in_order = true;
+    for (row, &length) in (start..end).zip(&group.original_lengths) {
+        let own = text.saturating_add(u32::from(length)).saturating_add(mark);
+        let at = list
+            .texts
+            .start
+            .get_mut(row)
+            .ok_or("missing block row text")?;
+        if in_order && *at != text {
+            in_order = false;
+            if *at == own {
+                *at = text;
+            }
+        }
+        text = own;
+        *list.texts.y.get_mut(row).ok_or("missing block row y")? = y;
+        y = y.saturating_add(pitch);
     }
     Ok(())
 }
@@ -1809,14 +2042,33 @@ pub fn block_candidate_is_safe(
 pub enum BlockChoice {
     /// The whole block, at these bounds.
     Whole(TextBounds),
-    /// The block without line 3 and its Mode A line.
+    /// The block without line 3 and its Mode A line, or with less still if it has an alert
+    /// ([`reduced_forms`]).
     Shortened(Reduced),
     /// Nowhere: no row is drawn, and a block that held a tag leaves a dashed outline on its symbol.
     NotPlaced,
 }
 
+/// The first clear place of a block `width` by `height`, the places in `skip` known to be taken.
+/// [`place_block_bounds`] gives no place that can be used where there is none, and gives this one where
+/// no map label is under it: every place before it costs more, and none costs less.
+fn first_place_not_skipped(
+    center: (i32, i32),
+    (width, height): (i32, i32),
+    scene: &impl BlockObstacles,
+    projection: &Projection,
+    skip: u64,
+) -> Option<TextBounds> {
+    (0..BLOCK_PLACEMENT_MAX_CANDIDATES)
+        .filter(|bit| skip & (1u64 << bit) == 0)
+        .map(|bit| place_candidate(center, width, height, bit))
+        .find(|&at| block_candidate_is_safe(projection, at, scene))
+}
+
 /// `dead`: every candidate place is taken ([`every_place_is_taken`]), so the search for a clear
-/// place is skipped; it would find none.
+/// place is skipped; it would find none. `taken`: the places the view or a symbol takes, when they are
+/// known. Both are of a box of [`searched_size`], which for a block with an alert is inside the box
+/// of every form of it at each place: what takes the one takes the other.
 pub fn place_renderable_block(
     group: &BlockGroup,
     list: &DisplayList,
@@ -1835,14 +2087,21 @@ pub fn place_renderable_block(
     // A block that no alert tags is held to the leader cap: a place beyond it is not tried, so the
     // search goes on to a nearer one and then to the shortened form. A block with alert tags is not
     // held to it, since it must not be lost.
-    let capped = !block_alerted(list, group);
+    let alerted = block_alerted(group);
+    let capped = !alerted;
+    if alerted && dead {
+        return Ok(BlockChoice::NotPlaced);
+    }
+    let known = taken.filter(|_| alerted);
+    let taken = taken.filter(|_| !alerted);
     if !dead {
         // A place whose leader line crosses no other block or line first, then one that crosses
         // only lines, then any clear one: the nearest place of the strictest kind within reach.
         let previous = scene.previous_place(group.address);
-        let by_level = |taken: Option<u64>| {
+        let by_level = |taken: Option<u64>, skip: u64| {
             let search = ClearSearch {
                 taken,
+                skip,
                 capped,
                 previous,
                 rank: |at| {
@@ -1856,11 +2115,11 @@ pub fn place_renderable_block(
             first_clear_searched(group.center, (width, height), scene, projection, &search)
                 .map(|(at, _)| at)
         };
-        let clear = by_level(taken);
+        let clear = by_level(taken, known.unwrap_or(0));
         #[cfg(any(test, feature = "test-support"))]
         assert_eq!(
             clear,
-            by_level(None),
+            by_level(None, 0),
             "the clear place found with a mask differs from the one found without"
         );
         if let Some(full) = clear {
@@ -1870,25 +2129,37 @@ pub fn place_renderable_block(
         }
     }
 
-    let Some(reduced) = reduced_block(list, group)? else {
-        return Ok(BlockChoice::NotPlaced);
-    };
-    let short = place_block_bounds(
-        group.center,
-        reduced.bounds.x1 - reduced.bounds.x0,
-        reduced.bounds.y1 - reduced.bounds.y0,
-        scene,
-        (true, capped),
-        projection,
-    );
-    if block_candidate_is_safe(projection, short, scene) {
-        Ok(BlockChoice::Shortened(Reduced {
-            bounds: short,
-            ..reduced
-        }))
-    } else {
-        Ok(BlockChoice::NotPlaced)
+    for form in reduced_forms(list, group)? {
+        if form.rows == 0 {
+            continue;
+        }
+        let reduced = reduced_to(list, group, form)?;
+        let size = bounds_size(reduced.bounds);
+        let scored = || {
+            let at = (true, capped);
+            place_block_bounds(group.center, size.0, size.1, scene, at, projection)
+        };
+        let short = if let Some(skip) = known {
+            let clear = first_place_not_skipped(group.center, size, scene, projection, skip);
+            let Some(clear) = clear else { continue };
+            if scene.ordinary_overlap(clear, true) == 0 {
+                #[cfg(any(test, feature = "test-support"))]
+                assert_eq!(clear, scored(), "the first clear place is not the best one");
+                clear
+            } else {
+                scored()
+            }
+        } else {
+            scored()
+        };
+        if block_candidate_is_safe(projection, short, scene) {
+            return Ok(BlockChoice::Shortened(Reduced {
+                bounds: short,
+                ..reduced
+            }));
+        }
     }
+    Ok(BlockChoice::NotPlaced)
 }
 
 /// The exhaustive scene with the leader lines of the blocks placed so far and the places of last
@@ -2025,19 +2296,44 @@ pub fn hide_block_rows_from(
     Ok(())
 }
 
-/// Keeps the altitude row of a shortened block whole and hides the rows after the kept ones.
+/// Draws a block, where it stands, in the form it was shortened to: the rows kept closed up under the
+/// first, the last one with its mark, and the others hidden. Returns whether a row was moved or given
+/// another text ([`EDITED`]).
 pub fn apply_reduced(
     list: &mut DisplayList,
     group: &BlockGroup,
     reduced: Reduced,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (start, _) = block_group_text_span(group)?;
-    *list
-        .texts
-        .len
-        .get_mut(start + 1)
-        .ok_or("missing block text length")? = reduced.altitude_len;
-    hide_block_rows_from(list, group, reduced.kept)
+    let pitch = pitch_x16(list, start)?;
+    let mut kept = [(0usize, 0u32, 0u32); MAX_BLOCK_LINES];
+    let mut count = 0usize;
+    for (slot, row) in kept.iter_mut().zip(form_rows(list, group, reduced.form)?) {
+        *slot = row?;
+        count += 1;
+    }
+    hide_block_rows_from(list, group, 0)?;
+    let mut y = *list.texts.y.get(start).ok_or("missing block row y")?;
+    let mut edited = false;
+    for &(row, at, len) in kept.iter().take(count) {
+        let row_y = list.texts.y.get_mut(row).ok_or("missing block row y")?;
+        edited |= *row_y != y;
+        *row_y = y;
+        let text = list
+            .texts
+            .start
+            .get_mut(row)
+            .ok_or("missing block row text")?;
+        edited |= *text != at;
+        *text = at;
+        *list
+            .texts
+            .len
+            .get_mut(row)
+            .ok_or("missing block text length")? = len;
+        y = y.saturating_add(pitch);
+    }
+    Ok(edited)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2169,11 +2465,10 @@ pub fn carried_place_mask(
     grid: &BlockGrid,
     symbols_kept: bool,
     index: usize,
-    group: &BlockGroup,
+    (group, (width, height)): (&BlockGroup, (i32, i32)),
     scene: &impl BlockObstacles,
     (projection, capped): (&Projection, bool),
 ) -> Option<u64> {
-    let (width, height) = block_size(group);
     let carried = grid
         .prev_masks
         .get(index)
@@ -2193,7 +2488,7 @@ pub fn carried_place_mask(
         );
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    let _ = (scene, projection);
+    let _ = (group, scene, projection);
     carried
 }
 
@@ -2202,12 +2497,11 @@ pub fn carried_place_mask(
 /// a symbol takes, from `carried` or made now.
 pub fn fresh_taken_flag(
     carried: Option<u64>,
-    group: &BlockGroup,
+    (group, (width, height)): (&BlockGroup, (i32, i32)),
     placed: usize,
     scene: &impl BlockObstacles,
     (projection, capped): (&Projection, bool),
 ) -> (u16, u64) {
-    let (width, height) = block_size(group);
     let taken = carried.unwrap_or_else(|| {
         view_symbol_mask(group.center, (width, height), scene, projection, capped)
     });
@@ -2219,18 +2513,37 @@ pub fn fresh_taken_flag(
         "the places taken by a mask differ from the places taken"
     );
     let flag = if all_taken {
-        u16::try_from(placed + 1).unwrap_or(0)
+        // A count that would reach the bits above it is not kept, and the places are tested again.
+        let count = u16::try_from(placed + 1).unwrap_or(u16::MAX);
+        if count <= TAKEN_COUNT {
+            count
+        } else {
+            0
+        }
     } else {
         0
     };
     (flag, taken)
 }
 
-pub fn block_size(group: &BlockGroup) -> (i32, i32) {
-    (
-        group.original.x1 - group.original.x0,
-        group.original.y1 - group.original.y0,
-    )
+fn bounds_size(bounds: TextBounds) -> (i32, i32) {
+    (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0)
+}
+
+/// The size of the box whose places a pass keeps from the last: the whole block's, or for a block
+/// with an alert the least width and the least height of it and its forms. A smaller box is inside a
+/// larger one at every place, so where this one has no place no form has.
+pub fn searched_size(list: &DisplayList, group: &BlockGroup) -> Result<(i32, i32), String> {
+    let mut least = bounds_size(group.original);
+    if block_alerted(group) {
+        for form in reduced_forms(list, group)? {
+            if form.rows != 0 {
+                let (width, height) = bounds_size(reduced_to(list, group, form)?.bounds);
+                least = (least.0.min(width), least.1.min(height));
+            }
+        }
+    }
+    Ok(least)
 }
 
 /// The pass's leader line rows and whether they are made yet. The buffers are the grid's, kept from
@@ -2309,12 +2622,10 @@ pub fn place_in_reach(dx: i32, dy: i32, distance: i32) -> bool {
     oa_display::core::block_places::place_in_reach((dx, dy), distance)
 }
 
-/// Whether the block of `group` has alert tags (`CA`, `LA`, `ALT` or `RTE`, in the alert colour) in
-/// its first row.
-pub fn block_alerted(list: &DisplayList, group: &BlockGroup) -> bool {
-    let row = group.start as usize;
-    list.texts.colour.get(row) == Some(&oa_display::core::palette::ALERT)
-        && oa_display::core::traffic::is_alert_tag_line(text_at(list, row))
+/// Whether the target of `group` holds an alert, as the mark its block was built from said: not
+/// read from the rows drawn, which in the off half of the flash do not show an unacknowledged tag.
+pub fn block_alerted(group: &BlockGroup) -> bool {
+    group.taken_by & ALERTED != 0
 }
 
 /// Whether a placed block differs from the one drawn: it is in another place, or it was shortened
@@ -2530,7 +2841,7 @@ pub fn leave_block_unplaced(
     group: &BlockGroup,
     (counts, leaders): (&mut BlockCounts, &mut LeaderRows),
 ) -> Result<(), String> {
-    if tag_row(list, group)?.is_some() || block_alerted(list, group) {
+    if tag_row(list, group)?.is_some() || block_alerted(group) {
         counts.unplaced_marks.push(group.center);
     }
     hide_block_rows_from(list, group, 0)?;
@@ -2574,6 +2885,27 @@ fn load_block_groups(
         refresh_block_groups(list, cached_groups, &mut groups)?;
     }
     Ok(groups)
+}
+
+/// Draws a placed block at `chosen`, whole or in the form it was shortened to, and counts a shortened
+/// one: its box as drawn, and whether [`apply_reduced`] edited a row.
+fn draw_placed_block(
+    list: &mut DisplayList,
+    group: &BlockGroup,
+    choice: &BlockChoice,
+    (chosen, counts): (TextBounds, &mut BlockCounts),
+) -> Result<(TextBounds, bool), String> {
+    move_block_rows(list, group, chosen)?;
+    let BlockChoice::Shortened(reduced) = choice else {
+        let (start, end) = block_group_text_span(group)?;
+        return Ok((block_bounds(list, start, end)?, false));
+    };
+    let edited = apply_reduced(list, group, *reduced)?;
+    counts.decluttered = counts
+        .decluttered
+        .checked_add(1)
+        .ok_or("shortened data block count overflow")?;
+    Ok((chosen, edited))
 }
 
 pub fn declutter_blocks(
@@ -2635,17 +2967,18 @@ pub fn declutter_blocks(
             // symbols and view are these (the table was kept) and the blocks that took the
             // places are placed again, which is when this pass's first `taken_by - 1` placed
             // blocks are the last pass's; worked out afresh otherwise.
-            let kept_for = usize::from(group.taken_by).checked_sub(1);
+            let kept_for = usize::from(group.taken_by & TAKEN_COUNT).checked_sub(1);
             if let Some(m) = kept_for {
                 pass_counts.flagged_before += 1;
                 pass_counts.flag_lost_to_placed += u32::from(symbols_kept && agree < m);
             }
-            let capped = !block_alerted(list, &group);
+            let capped = !block_alerted(&group);
+            let size = searched_size(list, &group)?;
             let carried = carried_place_mask(
                 grid,
                 symbols_kept,
                 index,
-                &group,
+                (&group, size),
                 &scene,
                 (projection, capped),
             );
@@ -2656,16 +2989,21 @@ pub fn declutter_blocks(
                     grid_dead_reused += usize::from(!scene.grid.no_dead_skip);
                 }
                 pass_counts.skipped_by_kept_flag += 1;
-                (true, group.taken_by, carried)
+                (true, group.taken_by & TAKEN_COUNT, carried)
             } else {
                 let taken_clock = stage_clock::clock();
-                let (flag, taken) =
-                    fresh_taken_flag(carried, &group, placed.len(), &scene, (projection, capped));
+                let (flag, taken) = fresh_taken_flag(
+                    carried,
+                    (&group, size),
+                    placed.len(),
+                    &scene,
+                    (projection, capped),
+                );
                 pass_counts.taken_ns += stage_clock::since_ns(taken_clock);
                 pass_counts.taken_afresh += u32::from(flag != 0);
                 (flag != 0, flag, Some(taken))
             };
-            masks.push(PlaceMask::of(taken_places, block_size(&group)));
+            masks.push(PlaceMask::of(taken_places, size));
             #[cfg(any(test, feature = "test-support"))]
             let dead = dead && !scene.grid.no_dead_skip;
             taken_by = flag;
@@ -2675,20 +3013,11 @@ pub fn declutter_blocks(
             pass_counts.add_probes(scene.probes.get());
             chosen
         };
+        let mut edited = false;
         let updated = match choice {
             BlockChoice::Whole(chosen) | BlockChoice::Shortened(Reduced { bounds: chosen, .. }) => {
-                move_block_rows(list, &group, chosen)?;
-                let (start, end) = block_group_text_span(&group)?;
-                let mut shown_end = end;
-                if let BlockChoice::Shortened(reduced) = choice {
-                    apply_reduced(list, &group, reduced)?;
-                    shown_end = start + reduced.kept;
-                    counts.decluttered = counts
-                        .decluttered
-                        .checked_add(1)
-                        .ok_or("shortened data block count overflow")?;
-                }
-                let bounds = block_bounds(list, start, shown_end)?;
+                let (bounds, redrawn) = draw_placed_block(list, &group, &choice, (chosen, counts))?;
+                edited = redrawn;
                 let moved = block_changed(&choice, chosen, group.original);
                 reattach_leader(list, &mut leaders, pass, &group, (bounds, moved));
                 yielded = yielded
@@ -2716,7 +3045,7 @@ pub fn declutter_blocks(
         };
         updated_groups.push(BlockGroup {
             original: updated,
-            taken_by,
+            taken_by: taken_by | (group.taken_by & ALERTED) | if edited { EDITED } else { 0 },
             ..group
         });
     }

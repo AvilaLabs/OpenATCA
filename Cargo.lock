@@ -575,6 +575,7 @@ dependencies = [
  "oa-hold",
  "oa-malloc-tune",
  "oa-msaw",
+ "oa-reference-display",
  "oa-regional-input",
  "oa-regional-session",
  "oa-runway",

@@ -14,12 +14,14 @@ use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary
 use crate::runtime::{
     regional_drawn_blocks, regional_frame_spec, regional_pixels, RegionalRuntime,
 };
+use crate::scale_alert_dump::AlertDump;
 use crate::scale_heap::HeapSampler;
 use crate::scale_load::{LoadSpec, LoadVariant};
 use crate::scale_memory::{MemoryReport, MemorySampler};
+use crate::scale_rate_dump::RateDump;
 use crate::scale_run::{
-    centre_for, load_average, measure_step, new_runtime, peak_rss_kib, percentile, profile_for,
-    report_body, FrameSample, RunConfig, RunResult,
+    centre_for, load_average, measure_step, new_runtime, new_runtime_with_ca_preset, peak_rss_kib,
+    percentile, profile_for, report_body, FrameSample, RunConfig, RunResult,
 };
 use crate::session::ReceiptBatch;
 use crate::surveillance::tag_audit::{Audit, Book};
@@ -66,6 +68,14 @@ pub struct ClipArgs {
     /// Recorded SFDPS files (`--sfdps`, repeatable) streamed with the clip, so tracks have flight
     /// plans associated.
     pub sfdps: Vec<PathBuf>,
+    /// `--alert-dump DIR`: the tables of every alert shown ([`crate::scale_alert_dump`]).
+    pub alert_dump: Option<PathBuf>,
+    /// `--alert-rates`: beside them, what the conflict alert was given of each vertical rate
+    /// ([`crate::scale_rate_dump`]).
+    pub alert_rates: bool,
+    /// `--ca-preset FILE`: conflict alert on this preset (facility ZAU) in place of the
+    /// development settings, read by the caller.
+    pub ca_preset: Option<PathBuf>,
     /// `--inject-tracker-failure FROM,TO`, `--inject-tracker-drop FROM,TO,EVERY` or
     /// `--inject-output-failure FROM,TO`: the drill of the raw picture.
     pub drill: Option<crate::scale_drill::Drill>,
@@ -120,6 +130,17 @@ impl ClipArgs {
             "--sfdps" => self
                 .sfdps
                 .push(PathBuf::from(rest.next().ok_or("--sfdps needs a path")?)),
+            "--alert-dump" => {
+                self.alert_dump = Some(PathBuf::from(
+                    rest.next().ok_or("--alert-dump needs a directory")?,
+                ))
+            }
+            "--alert-rates" => self.alert_rates = true,
+            "--ca-preset" => {
+                self.ca_preset = Some(PathBuf::from(
+                    rest.next().ok_or("--ca-preset needs a path")?,
+                ))
+            }
             "--inject-tracker-failure" => {
                 let text = rest
                     .next()
@@ -196,6 +217,34 @@ pub struct ClipConfig {
     pub tag_audit: TagAuditMode,
     /// The display reports each frame (`--report-display`); needs `render`.
     pub report_display: bool,
+    /// Write the tables of every alert shown here (`--alert-dump`).
+    pub alert_dump: Option<PathBuf>,
+    /// Write what the alerts were given of each vertical rate too (`--alert-rates`).
+    pub alert_rates: bool,
+    /// The bytes of the conflict-alert preset of the run; none runs the development settings.
+    pub ca_preset: Option<Vec<u8>>,
+}
+
+/// The tables of the vertical rates, when the run asks for them, on its own conflict-alert settings.
+fn rate_dump(
+    config: &ClipConfig,
+    profile: crate::runtime::RegionalRunProfile,
+) -> Result<Option<RateDump>, String> {
+    if !config.alert_rates {
+        return Ok(None);
+    }
+    let dir = config
+        .alert_dump
+        .as_deref()
+        .ok_or("--alert-rates needs --alert-dump")?;
+    let preset = match &config.ca_preset {
+        Some(bytes) => {
+            Some(oa_ca::ca_preset_parse(bytes, "ZAU").map_err(|e| format!("preset: {e}"))?)
+        }
+        None => None,
+    };
+    let settings = crate::surveillance::regional_ca_config(profile.surveillance, preset.as_ref());
+    RateDump::new(settings, dir).map(Some)
 }
 
 /// Groups receipt-ordered events into one-second cutoffs and ticks the empty seconds between.
@@ -464,6 +513,8 @@ struct Stepper<'a> {
     spare_events: Vec<NormalizedEvent>,
     /// What the engine made of the display's reports, when the display reports.
     reports: Option<DisplayTally>,
+    dump: Option<AlertDump>,
+    rates: Option<RateDump>,
 }
 
 /// The frames in which the report statuses stood, over a run in which the display reports each
@@ -511,6 +562,16 @@ impl Stepper<'_> {
         if let Some(tag) = self.audit.as_mut() {
             for event in &events {
                 tag.book.note(event);
+            }
+        }
+        if let Some(dump) = self.dump.as_mut() {
+            for event in &events {
+                dump.note(event);
+            }
+        }
+        if let Some(rates) = self.rates.as_mut() {
+            for event in &events {
+                rates.note(event);
             }
         }
         let batch = ReceiptBatch {
@@ -571,6 +632,19 @@ impl Stepper<'_> {
                 .ok_or_else(|| format!("second {second}: the tag audit has no drawn frame"))?;
             tag.audit
                 .frame(frame.surveillance.time_ns, &drawn, &leaders, &tag.book);
+        }
+        if let Some(dump) = self.dump.as_mut() {
+            dump.frame(&frame.surveillance);
+        }
+        if let Some(rates) = self.rates.as_mut() {
+            let frame = &frame.surveillance;
+            rates.frame(
+                frame.time_ns,
+                &crate::measure_access::rate_rows(&self.runtime, frame.time_ns),
+                &frame.tracks,
+                &frame.ca_open,
+                &crate::measure_access::ca_open_all(&self.runtime),
+            )?;
         }
         self.report_display(sample.step_ns, &frame, second)?;
         let busiest = self.record(&frame, sample, second);
@@ -693,7 +767,11 @@ pub fn run_clip_events_with_text(
     if config.tag_audit != TagAuditMode::Off && !config.render {
         return Err("--tag-audit needs --render: the audit reads the drawn blocks".to_string());
     }
-    let mut runtime = new_runtime(view, profile, config.msaw)?;
+    let rates = rate_dump(config, profile)?;
+    let mut runtime = match &config.ca_preset {
+        Some(preset) => new_runtime_with_ca_preset(view, profile, config.msaw, preset)?,
+        None => new_runtime(view, profile, config.msaw)?,
+    };
     if let Some(mci) = &config.mci {
         crate::runtime::regional_enable_mci(&mut runtime, mci)?;
     }
@@ -715,6 +793,8 @@ pub fn run_clip_events_with_text(
             sampler
         }),
         spare_events: Vec::new(),
+        dump: config.alert_dump.is_some().then(AlertDump::default),
+        rates,
     };
     let mut ticker = Ticker::default();
     let fed = feed(&mut |event, texts| {
@@ -735,6 +815,16 @@ pub fn run_clip_events_with_text(
         )?;
     }
     let wall_s = stepper.started.elapsed().as_secs_f64();
+    if let (Some(dump), Some(dir)) = (stepper.dump.take(), &config.alert_dump) {
+        dump.write(
+            dir,
+            crate::runtime::regional_level_bust_alerts_raised(&stepper.runtime),
+            crate::runtime::regional_scope_view_px(&stepper.runtime),
+        )?;
+    }
+    if let Some(rates) = stepper.rates.take() {
+        rates.finish()?;
+    }
     let memory = match stepper.sampler.take() {
         Some(mut sampler) => {
             sampler.clone_probe(&stepper.runtime)?;
@@ -1158,6 +1248,9 @@ mod tests {
             mci: None,
             tag_audit: TagAuditMode::Off,
             report_display: false,
+            alert_dump: None,
+            alert_rates: false,
+            ca_preset: None,
         }
     }
 
@@ -1319,6 +1412,38 @@ mod tests {
         assert_eq!(ClipArgs::default(), parse(&[]).unwrap().0);
         let (viewed, _) = parse(&["--view", "chicago", "--view", "conus"]).unwrap();
         assert!(!viewed.chicago);
+    }
+
+    // REQ: OA-REG-069
+    #[test]
+    fn a_clip_run_with_the_alert_tables_writes_every_report_and_frame() {
+        let (args, _) = parse(&["--alert-dump", "d", "--alert-rates", "--ca-preset", "p"]).unwrap();
+        assert!(args.alert_rates);
+        assert_eq!(args.alert_dump, Some(PathBuf::from("d")));
+        assert_eq!(args.ca_preset, Some(PathBuf::from("p")));
+
+        let dir = temp_path("alert_dump");
+        let mut run_config = config();
+        run_config.alert_dump = Some(dir.clone());
+        run_config.alert_rates = true;
+        run_config.ca_preset = Some(crate::scale_nuisance::synthetic_preset_text().into_bytes());
+        let events: Vec<NormalizedEvent> = (1..4).flat_map(events_at).collect();
+        let count = events.len();
+        run_clip_events(&run_config, |sink| {
+            events.into_iter().try_for_each(sink)?;
+            Ok(None)
+        })
+        .unwrap();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("reports.csv").lines().count(), count + 1);
+        assert!(read("run.tsv").starts_with("frames\t3\n"));
+        assert!(read("ca.csv").starts_with("a,b,start_s,"));
+        assert!(read("msaw.csv").starts_with("a,start_s,"));
+        assert!(read("rate_first.csv").starts_with("a,b,start_s,rate_unknown,a_alt_ft,"));
+        assert!(read("rate_pairs.csv").starts_with("second,a,b,start_s,conflict,"));
+        assert!(read("rate_candidates.csv").contains("\nage,both within 2 s,"));
+        assert!(read("rate_deviation.csv").starts_with("steps,age,rate,first_minute,"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // REQ: OA-REG-085

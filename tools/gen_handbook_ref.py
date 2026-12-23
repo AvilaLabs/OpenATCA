@@ -643,7 +643,19 @@ def render_tags(root):
     ]
     for r in parse_rows(root, TRAFFIC_SRC, "TAG_DOCS", "TagDoc", ("tag", "kind", "means", "req")):
         out.append(f"| `{r['tag']}` | {r['kind']} | {cell(r['means'])} | {r['req']} | `{r['defined']}` |")
-    out.append("")
+    out += [
+        "",
+        "A dashed ring round a symbol says that its data block had no place and that the block held a doubt tag or an",
+        "alert tag. Nothing of the block is shown until it has a place again. The ring is in the colour of traffic, not",
+        "of alerts, and it says nothing about which tag the block held (OA-DSP-085).",
+        "",
+        "An aircraft in an alert can be without a block too. It then shows its symbol with this ring and no alert tag,",
+        "and is counted in `DATA BLOCK +n NOT PLACED`. The ring does not flash. `CA` and `LA` are in their",
+        "lists. The strip names the first three aircraft with `ALT` and the first three with `RTE` and counts the rest.",
+        "`SUA` is on the block alone, so without one nothing on the scope names the aircraft. In a",
+        "view of the whole country most aircraft in an alert have no block: 97 in 100 on the recorded hour.",
+        "",
+    ]
     return "\n".join(out)
 
 

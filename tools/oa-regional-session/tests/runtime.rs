@@ -1786,12 +1786,15 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // frame text prints the picture's hash and the display counts of the wider scope.
     // Re-recorded again (17 Dec 2026, OA-DSP-175) for the sound marks on the strip's data-block row and the aural events the
     // frame text prints: the first five rows move in both columns; unknown_flight sounds nothing and is unchanged.
+    // Re-recorded (23 Dec 2026, OA-DSP-085, rows w4-21 and w2-54): a block in an alert keeps its rows, size and place in the
+    // off half of the flash. Only plan_changed moves (both columns; was 7a9c4b31...29a2 and eac6be9d...b507). Cut
+    // proof: with the off half's blank tag row and alert mark removed the old values come back exactly (checked).
     let expected: [&str; 6] = [
         "baseline 50f4eb86f9d72a2baeae3ce0973a8ba0efcf5f3b3fb32a3d6634eeccc6170973 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
         "opt_in 0e38012fb489ec372063592aea2c47f94e4bf610b9346c36cfbcb644a430c1c8 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
         "mismatched_key 06b042dcedd5eda46ff725b43e031830d794043fab4dade4a8d7939825b5178e 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
         "duplicate a2334110cc9580279f2031bbd0f78088eac3bac3aae6d5476a6e032bef7433e0 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
-        "plan_changed 7a9c4b31088096ce54a965bf2f0efc0118c6c3fd51a4b96a4e61b1a2c3ed29a2 eac6be9d19b0dc65863472033e5d52da94ea7ddcd8584490dec5aedc0865b507",
+        "plan_changed 42deb01fb4e611b42f158d573f8195141fdc921a650aa3dfdd549ec7c8d07923 64f2775cbfbede0cf4cee4b6de542a8a0a8b28f6879cc058c2998eab4b6a00a4",
         "unknown_flight 1f4990d1d0bdedfd0c038ba9005bbd0ddf78da82cc4e501d1947ca242b897006 72b728a6f441674afecab786f7b00d5ab9b7e9885ae360d7dec301b104c4620b",
     ];
     assert_eq!(actual, expected, "{actual:#?}");

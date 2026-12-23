@@ -410,7 +410,9 @@ fn the_list_of_the_recorded_demo_has_the_room_its_parts_add_up_to() {
     with_room(|| {
         let owned = Owned::new();
         let demo = WebDemo::new(&owned.assets(), 4).unwrap();
-        assert_eq!(demo.list_caps(), [3178, 2180, 289, 0, 0, 1029, 20959]);
+        // 20,959 text bytes until 23 Dec 2026: the 128 aircraft have 89 more each, for the text that is kept
+        // to shorten the block of one in an alert (OA-DSP-085).
+        assert_eq!(demo.list_caps(), [3178, 2180, 289, 0, 0, 1029, 32351]);
     });
 }
 

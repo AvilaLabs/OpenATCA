@@ -7897,6 +7897,11 @@ pub fn regional_drawn_blocks(
     surveillance::tag_audit::drawn_blocks(&runtime.surveillance)
 }
 
+/// The scope's width, height and top inset in pixels, for a measurement of what a view shows.
+pub fn regional_scope_view_px(runtime: &RegionalRuntime) -> (u32, u32, u32) {
+    surveillance::surveillance_view_px(&runtime.surveillance)
+}
+
 pub fn regional_frame_spec(
     runtime: &RegionalRuntime,
 ) -> Result<oa_display::raster::FrameSpec, String> {
@@ -9018,6 +9023,16 @@ pub fn regional_scope_background_bytes(runtime: &RegionalRuntime) -> usize {
 /// once [`regional_release_scope_background`] has given up the background it copies bands from.
 pub fn regional_region_redraw_room(runtime: &RegionalRuntime) -> (usize, usize) {
     surveillance::surveillance_region_redraw_room(&runtime.surveillance)
+}
+
+/// What the conflict alert was given for each aircraft at the frame at `time_ns`
+/// (`measure_access::rate_rows`).
+#[cfg(feature = "measure")]
+pub(crate) fn regional_rate_rows(
+    runtime: &RegionalRuntime,
+    time_ns: i64,
+) -> Vec<surveillance::rate_rows::RateRow> {
+    surveillance::rate_rows::rate_rows(&runtime.surveillance, time_ns)
 }
 
 /// The scope takes another centre and range between two frames (`measure_access::set_scope_view`).

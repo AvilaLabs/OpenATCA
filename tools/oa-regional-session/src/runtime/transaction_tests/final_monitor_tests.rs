@@ -1009,6 +1009,10 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Cut proof: with the default volume left out of the mode the old frame hash comes back; the digest
 // then differs from the old one only in the conflict scan's counts of pairs (compared on frames 150
 // and 300), which reaches 5 NM wherever the preset has a shorter minimum.
+// Re-recorded (23 Dec 2026, OA-DSP-085, rows w4-21 and w2-54): a block in an alert keeps its rows, size and place in the off
+// half of the flash, and a full one has shortened forms that end in a mark. The 300th frame's hash is now
+// d0333561...7714 (was faf332b4...dbd3) and the output digest 94ed1334...f87f (was 71cdb339...bccd). Cut proof: with the off
+// half's blank tag row and alert mark, those forms and their mark removed both old values come back exactly (checked).
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1016,10 +1020,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "faf332b4e90f511b17d290f9596426ea2b9c4a1a1abfd4ab3d388471662ddbd3"
+        "d033356155aace30e0b9a3dcd5587d623d1422e31d7f8e98074affdd7c417714"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "71cdb33965a6cfc5563502330318446e19aa79d6eaf2e96b3d5c8bd818e5bccd"
+        "94ed1334d3c189e422f2eeaa9d2e2c7e06e5d460cfe9913544712fc60d13f87f"
     );
 }

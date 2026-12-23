@@ -1126,9 +1126,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     cap is part of the search: a place beyond it (the diagonals of the 160 px ring, 226 px to the box, and the
     320 px ring) is skipped and the next one tried, then the shortened block in the same places, so a block that
     fits within the cap is found there. A block that fits nowhere within it is not placed, and counts with the
-    other blocks not placed (`DATA BLOCK +n NOT PLACED`). A block with alert tags (`CA`, `LA`, `ALT`, `RTE`) is
-    never held to the cap: it takes the nearest clear place at any distance or the shortened form, and when it has
-    none it is marked on its symbol with the dashed outline, as a block with a doubt tag is.
+    other blocks not placed (`DATA BLOCK +n NOT PLACED`). A block with alert tags (`CA`, `LA`, `ALT`, `RTE`,
+    `SUA`) is not held to the cap: it takes the nearest clear place at any distance, or a full one a shortened
+    form, whose last row ends in `»` (OA-DSP-085). When it has none its symbol has the dashed outline, as with a block with a
+    doubt tag: a block with a tag is not shown for want of a place.
   - **Crossings.** The audit also counts the leader lines drawn, those that run through another block's box, and
     the pairs of leader lines that cross, and prints them as `leader crossings` (the line of a block meets its own
     symbol and its own box, so neither counts), with the number of lines drawn and the rate of the first to the
@@ -1140,11 +1141,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (OA-DIS-034), and the audit draws at the least frame; with more room around the scene more blocks are placed
     on long leader lines, and the rate on the same hour became 211,574 of 230,570 lines, 0.917612 (on the same
     seconds the old code at 1200 x 600 reads the same as the new code at 1200 x 604, so the width alone moved
-    it). Connor decided on 17 December 2026 that the limit is that measurement, rounded up to 0.9177. The job
-    fails when the rate rises above 0.9177, compared as integers (lines through another block's box times
-    10,000 against lines drawn times 9,177) so no rounding decides it (`.github/scripts/check_tag_audit.py`);
-    the pairs of crossing lines are a figure. The scope of that hour is the
+    it), which Connor made the limit on 17 December 2026, over the whole hour. Connor approved another on
+    23 December 2026: 1.038 in each half of the flash by itself, because an average over the hour looks
+    better when labels are missing in one half. The job fails when either half is above it, compared as
+    integers (lines through another block's box times 1,000 against lines drawn times 1,038) so no rounding
+    decides it (`.github/scripts/check_tag_audit.py`), when a half has no leader line, when the
+    blocks drawn for aircraft in an alert are fewer in one half than 95 in 100 of the other's or fewer than
+    21,000 in either, and when a row it reads is missing or there twice (OA-DSP-149). The rate over the whole hour and the pairs of crossing lines are figures. The scope of that hour is the
     whole of the United States at a range of 1,600 NM, where thousands of symbols lie under each block.
+  - **Halves of the flash.** The audit prints the same figures once more for the frames of each half of the
+    flash, the aircraft in an alert apart from the others: the blocks drawn with the altitude and without it, the
+    aircraft with no place for a block, the blocks beyond the leader cap, the leader lines and those that run
+    through another block's box. The rate over every line of a half is held to the limit and the blocks
+    drawn for aircraft in an alert to the two counts above; the others are figures. The tags the audit reads on a block are the display's own list, every grade of `CA` included.
   - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
     line a later pass of the frame drew for it included.
   - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest

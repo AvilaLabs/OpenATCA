@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -638,6 +638,23 @@ fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> 
         .map(|dir| input_response(args, dir))
 }
 
+/// The bytes of the conflict-alert preset a clip run was asked for, `synthetic` being the one of the
+/// nuisance measurement, made here and not read. One that cannot be read is said, with the exit code.
+fn ca_preset_bytes(path: Option<&Path>) -> Result<Option<Vec<u8>>, ExitCode> {
+    match path {
+        None => Ok(None),
+        Some(path) if path.as_os_str() == "synthetic" => Ok(Some(
+            oa_regional_measure::scale_nuisance::synthetic_preset_text().into_bytes(),
+        )),
+        Some(path) => oa_regional_session::cli::read_guarded(path, oa_ca::CA_PRESET_MAX_BYTES)
+            .map(Some)
+            .map_err(|text| {
+                eprintln!("regional-scale-load: {text}");
+                ExitCode::from(2)
+            }),
+    }
+}
+
 fn main() -> ExitCode {
     // The allocator setting comes before anything of size is allocated (OA-REG-064).
     oa_malloc_tune::fix_large_block_threshold();
@@ -691,7 +708,14 @@ fn main() -> ExitCode {
             },
             None => None,
         };
+        let ca_preset = match ca_preset_bytes(args.clip.ca_preset.as_deref()) {
+            Ok(preset) => preset,
+            Err(code) => return code,
+        };
         let config = ClipConfig {
+            alert_dump: args.clip.alert_dump.clone(),
+            alert_rates: args.clip.alert_rates,
+            ca_preset,
             from_s: args.clip.from_s,
             to_s: args.clip.to_s,
             warmup_s: args.warmup_s,

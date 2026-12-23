@@ -200,7 +200,7 @@ fn the_placer_keeps_the_po_row_of_a_shortened_block() {
         let reduced = reduced_block(&list, &group)
             .expect("measurable block")
             .expect("a full block can be shortened");
-        assert_eq!(reduced.kept, 3, "the tag row is kept: {tag_text}");
+        assert_eq!(reduced.form.rows, 0b111, "the tag row is kept: {tag_text}");
         apply_reduced(&mut list, &group, reduced).expect("shorten");
         assert_eq!(
             block_rows(&list),
