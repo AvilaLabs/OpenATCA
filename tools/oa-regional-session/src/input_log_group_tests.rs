@@ -173,11 +173,12 @@ fn log_behind_is_raised_past_two_seconds_and_cleared_when_the_writer_has_caught_
 }
 
 // Derivation: the first sync is held in the writer and CHANNEL_CUTOFFS more fit in the channel, so
-// step CHANNEL_CUTOFFS + 2 finds the disk ten cutoffs behind. The step does not wait: it returns at
-// once, the log is stopped where it stands with the disk not answering, and the picture goes on.
+// step CHANNEL_CUTOFFS + 2 finds the disk ten seconds behind. The step waits for its share of the
+// second (50 ms) and no longer, the log is stopped where it stands with the disk not answering, and
+// the picture goes on.
 // REQ: OA-REG-078
 #[test]
-fn a_full_channel_stops_the_log_at_once_and_the_step_goes_on() {
+fn a_full_channel_stops_the_log_within_the_share_of_the_step_and_the_step_goes_on() {
     let mut runtime = runtime();
     let mut gate = gated(&runtime);
     let all = steps(CHANNEL_CUTOFFS as u32 + 2);
@@ -189,7 +190,7 @@ fn a_full_channel_stops_the_log_at_once_and_the_step_goes_on() {
     let began = Instant::now();
     let applied = gate.session.apply_live(&mut runtime, last);
     assert!(
-        began.elapsed() < Duration::from_millis(200),
+        began.elapsed() < crate::durable_sync::STEP_WAIT * 10,
         "{:?}",
         began.elapsed()
     );
@@ -277,7 +278,10 @@ fn audited(dir: &std::path::Path) -> (RegionalRuntime, LogInput, std::path::Path
 // Derivation: a step whose batch holds an audited operator request waits for its own record to be
 // on disk before the entry audit record is written (the audit record may not precede its input).
 // With the writer held, the call does not return and no audit file exists; once the gate opens it
-// returns, the record is on disk (watermark 1) and the audit file exists.
+// returns, the record is on disk (watermark 1) and the audit file exists. This is the order of a run
+// with nobody at it, which is every run that writes its audit records in the step: a paced one waits
+// for its share of the second and then writes the audit record behind an input that is not on disk
+// (the next test).
 // REQ: OA-REG-078
 #[test]
 fn an_audited_command_is_acknowledged_only_after_its_record_is_durable() {
@@ -286,6 +290,7 @@ fn an_audited_command_is_acknowledged_only_after_its_record_is_durable() {
     std::fs::create_dir_all(&dir).unwrap();
     let (mut runtime, input, path) = audited(&dir);
     let mut gate = gated(&runtime);
+    gate.session.set_pacing(Pacing::Unpaced);
     let released = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let call = scope.spawn(|| {
@@ -302,6 +307,33 @@ fn an_audited_command_is_acknowledged_only_after_its_record_is_durable() {
         call.join().unwrap();
     });
     assert!(path.exists(), "the audit record was written after the wait");
+    assert_eq!(gate.session.durable_watermark().unwrap().0, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the same step in a paced run, with the writer held for good. The picture is not kept: the
+// step returns with its frame, the audit record is written, and neither it nor its input is known to be
+// on disk, which the ticket says (no result yet, and the watermark at 0). With the disk let go both
+// are, and the ticket says so.
+// REQ: OA-REG-115
+#[test]
+fn an_audited_step_of_a_paced_run_does_not_keep_the_picture_and_says_its_record_is_not_on_disk() {
+    let dir = std::env::temp_dir().join(format!("oa-group-paced-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut runtime, input, path) = audited(&dir);
+    let mut gate = gated(&runtime);
+    assert_eq!(gate.session.pacing(), Some(Pacing::Paced));
+    let applied = gate.session.apply_live(&mut runtime, &input);
+    assert!(applied.frame.is_some(), "the picture is published");
+    assert!(path.exists(), "the audit record is written");
+    assert_eq!(gate.session.durable_watermark(), Some((0, 0)));
+    let ticket = gate.session.take_audit_ticket().expect("a ticket");
+    assert_eq!(gate.session.audit_ticket_state(ticket), None);
+    gate.release.send(Ok(())).unwrap();
+    wait_until("the audit sync", || {
+        gate.session.audit_ticket_state(ticket) == Some(Ok(()))
+    });
     assert_eq!(gate.session.durable_watermark().unwrap().0, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

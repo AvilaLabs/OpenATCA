@@ -58,6 +58,7 @@ fn a_change_of_engine_state_the_frame_does_not_carry_moves_no_pixel() {
     s.notice_tracks_not_shown = 3;
     s.notice_refused_inputs = Some("REFUSED INPUT".to_owned());
     s.notice_log_stopped = Some(4);
+    s.notice_log_on_disk = Some(9_000_000_000);
     s.notice_log_behind = Some(9);
     s.notice_route = Some(crate::route_conform::RouteStatus {
         raised: vec!["DAL22".to_owned()],

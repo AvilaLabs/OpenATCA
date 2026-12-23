@@ -10,6 +10,7 @@ use crate::input_log::{
     defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
     LogStop, SessionLog,
 };
+use crate::log_stop::{stop_path, StopFile, StopNote, STOP_FILE};
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
 };
@@ -205,16 +206,18 @@ impl Durable for Sink {
         self.queued = queued;
     }
 
-    fn take_write(&mut self) -> Option<SyncJob> {
+    fn take_write(&mut self) -> Option<(SyncJob, u64)> {
         if self.pending.is_empty() {
             return None;
         }
         let writes = std::mem::take(&mut self.pending);
+        let held = writes.iter().map(|bytes| bytes.len() as u64).sum();
         let file = Arc::clone(&self.file);
-        Some(Box::new(move || {
+        let job = Box::new(move || {
             let mut file = lock(&file);
             writes.iter().try_for_each(|bytes| file.write_all(bytes))
-        }))
+        });
+        Some((job, held))
     }
 }
 
@@ -494,6 +497,16 @@ fn chunk_path(dir: &Path, index: u32) -> PathBuf {
     dir.join(format!("log-{index:06}.gz"))
 }
 
+/// Whether `log` has the name of a chunk of a rolling log ([`chunk_path`]), with its `.gz` or
+/// unpacked.
+pub(crate) fn is_chunk(log: &Path) -> bool {
+    let name = log.file_name().map(|name| name.to_string_lossy());
+    name.as_deref()
+        .and_then(|name| name.strip_prefix("log-"))
+        .map(|rest| rest.strip_suffix(".gz").unwrap_or(rest))
+        .is_some_and(|index| index.len() >= 6 && index.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl Write for Rolling {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let (dir, file, written, compressed) = (
@@ -580,6 +593,11 @@ pub struct LogSummary {
     pub stop: Option<LogStop>,
     /// Inputs the session applied without a record in the log.
     pub unlogged: u64,
+    /// The stop as the manifest states it (see [`crate::log_stop`]), when there was one.
+    pub note: Option<StopNote>,
+    /// Why the stop file beside the log is not there, when logging stopped and it could not be
+    /// written.
+    pub stop_file_missing: Option<String>,
     /// The files whose call at the close had not returned when the close ended (see
     /// [`FileLog::finish_within`]): what they were to hold is not there.
     pub unanswered: Vec<&'static str>,
@@ -615,6 +633,13 @@ pub struct FileLog {
     evidence: EvidenceOut,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
+    /// The stop as it was when it was first seen, and the file beside the log that states it.
+    note: Option<StopNote>,
+    stop_file: StopFile,
+    /// The session's time of the last second given to a log that had not stopped before it.
+    last_second: Option<i64>,
+    /// Whether the writer was given up before the close of the session began, once it has.
+    given_up_before_close: Option<bool>,
     /// Where the line that states what was durable is written when the log finishes.
     durable_path: PathBuf,
     /// Whether control redraws are hashed after the frame is shown (see [`FileLog::defer_digests`]).
@@ -671,6 +696,7 @@ impl FileLog {
     /// Creates `path` and `<path>.evidence`, both new, and writes the header. A log that cannot
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
+        crate::log_stop::refuse_stale(&stop_path(path))?;
         let log = create_new(path)?;
         crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
         let evidence = create_new(&evidence_path(path))?;
@@ -680,7 +706,7 @@ impl FileLog {
             EvidenceSink::Plain(evidence, evidence_path(path)),
             adaptation,
             (max_records, max_bytes),
-            durable_path(path),
+            (durable_path(path), stop_path(path)),
         )
     }
 
@@ -692,6 +718,7 @@ impl FileLog {
         rolling: RollingConfig,
     ) -> Result<(Self, Arc<AtomicU64>), String> {
         let rolling_dir = rolling.dir.clone();
+        crate::log_stop::refuse_stale(&rolling_dir.join(STOP_FILE))?;
         crate::host_faults::note_panic_path(rolling_dir.join("panic.txt"));
         let sink = Rolling::create(rolling)?;
         let written = sink.written.clone();
@@ -707,7 +734,7 @@ impl FileLog {
             evidence,
             adaptation,
             (u64::MAX, u64::MAX),
-            rolling_dir.join(DURABLE_FILE),
+            (rolling_dir.join(DURABLE_FILE), rolling_dir.join(STOP_FILE)),
         )?;
         Ok((log, written))
     }
@@ -717,7 +744,7 @@ impl FileLog {
         evidence: EvidenceSink,
         adaptation: [u8; 32],
         (max_records, max_bytes): (u64, u64),
-        durable_path: PathBuf,
+        (durable_path, stop_path): (PathBuf, PathBuf),
     ) -> Result<Self, String> {
         let mut session = SessionLog::durable(adaptation, Sink::new(sink), max_records, max_bytes)
             .map_err(|error| error.text())?;
@@ -728,6 +755,10 @@ impl FileLog {
             session,
             evidence: EvidenceOut::new(evidence),
             stop_written: false,
+            note: None,
+            stop_file: StopFile::new(stop_path),
+            last_second: None,
+            given_up_before_close: None,
             durable_path,
             deferring: false,
             pending: [0; HELD_MAX],
@@ -763,13 +794,47 @@ impl FileLog {
         self.session.sync_beside_step();
     }
 
-    /// Sets how the run is driven: a log is paced until this says otherwise, and a paced log is
-    /// stopped at once when the disk is ten cutoffs behind or its queue is full. A run that goes
-    /// as fast as it can (a recording replayed, a measurement) calls this with
-    /// [`crate::durable_sync::Pacing::Unpaced`] before its first input, so that its wait for room
-    /// is back pressure and not a lost log. Called before the first input.
+    /// Sets how the run is driven: a log is paced until this says otherwise, and a paced log, one
+    /// with a person at its picture, holds a step for no more than
+    /// [`crate::durable_sync::STEP_WAIT`] and is stopped when the disk is ten seconds behind or its
+    /// queue is full. A run that goes as fast as it can with nobody at it (a recording replayed, a
+    /// measurement) calls this with [`crate::durable_sync::Pacing::Unpaced`] before its first
+    /// input, so that its wait for room is back pressure and not a lost log. Called before the
+    /// first input.
     pub fn set_pacing(&mut self, pacing: crate::durable_sync::Pacing) {
         self.session.set_pacing(pacing);
+    }
+
+    /// How the run is driven; `None` for a log with no writer behind its step.
+    pub fn pacing(&self) -> Option<crate::durable_sync::Pacing> {
+        self.session.pacing()
+    }
+
+    /// The session is being rebuilt from an old log (see [`SessionLog::begin_rebuild`]).
+    pub(crate) fn begin_rebuild(&mut self) {
+        self.session.begin_rebuild();
+    }
+
+    /// The rebuild has ended (see [`SessionLog::end_rebuild`]).
+    pub(crate) fn end_rebuild(&mut self) {
+        self.session.end_rebuild();
+        self.note_stop();
+    }
+
+    /// Where and why logging stopped, if it did.
+    pub fn stop(&self) -> Option<&LogStop> {
+        self.session.stop()
+    }
+
+    /// The stop as it was when it was first seen, if there was one: the count of the inputs not
+    /// logged is not in it, as the session goes on and it grows.
+    pub fn stop_note(&self) -> Option<&StopNote> {
+        self.note.as_ref()
+    }
+
+    /// Where the file beside the log that states the stop stands.
+    pub fn stop_file(&self) -> crate::log_stop::Progress {
+        self.stop_file.progress()
     }
 
     /// The side state of the log's session.
@@ -854,6 +919,14 @@ impl FileLog {
     #[cfg(test)]
     pub(crate) fn set_writer_limit_for_test(&mut self, limit: std::time::Duration) {
         self.session.set_writer_limit(limit);
+    }
+
+    /// Tests: the cutoffs known to be on disk.
+    #[cfg(test)]
+    pub(crate) fn durable_cutoffs_for_test(&self) -> u64 {
+        self.session
+            .durable_watermark()
+            .map_or(0, |on_disk| on_disk.0)
     }
 
     /// Tests: a shorter limit than [`crate::runtime::ENTRY_RECORD_LIMIT_NS`] on how long an entry
@@ -950,6 +1023,9 @@ impl FileLog {
         if !deferrable {
             self.settle(runtime);
         }
+        if self.session.stop().is_none() {
+            self.last_second = crate::input_log::second_of(input).or(self.last_second);
+        }
         let record = self.session.log().records();
         let held = regional_held_digests(runtime);
         // The runtime holds only while this is on; it was made ready by `defer_digests`.
@@ -1000,7 +1076,8 @@ impl FileLog {
         let file = Arc::clone(&self.evidence.file);
         let written = self.session.written();
         let abandoned = self.session.writer_abandoned();
-        let outcome = self.session.write_behind(Box::new(move || {
+        let held = line.len() as u64;
+        let job = Box::new(move || {
             // A record the writer could not write has no line, as one that did not reach the log
             // has none.
             if written.is_some_and(|written| written.lost(record)) {
@@ -1010,7 +1087,8 @@ impl FileLog {
                 Some(mut file) => writeln!(file, "{record}\t{line}"),
                 None => Err(std::io::Error::other("the evidence file is held")),
             }
-        }));
+        });
+        let outcome = self.session.write_behind(job, held);
         if let Err(error) = outcome {
             self.session
                 .stop_logging(format!("evidence write failed: {error}"));
@@ -1112,8 +1190,43 @@ impl FileLog {
         self.session.stop_logging(reason.into());
     }
 
-    /// Writes the stop line into the evidence file the first time the log is seen stopped.
+    /// Has the stop file written the first time the log is seen stopped, and again a while after
+    /// it could not be: on a thread of its own, which is not the writer the stop may have been
+    /// given up on, and which nothing here waits for.
+    fn state_stop(&mut self, closing: bool) {
+        if self.session.stop().is_none() || !self.stop_file.wanted(closing) {
+            return;
+        }
+        if self.note.is_none() {
+            self.note = self.stop_now(None);
+        }
+        if let Some(note) = &self.note {
+            self.stop_file.write(note);
+        }
+    }
+
+    /// The stop as the log knows it now, with the count of the inputs not logged when that is
+    /// final.
+    fn stop_now(&mut self, unlogged: Option<u64>) -> Option<StopNote> {
+        let on_disk_ns = self.session.durable_second();
+        let at_ns = self
+            .note
+            .as_ref()
+            .map_or(self.last_second, |note| note.at_ns);
+        let stop = self.session.settled_stop()?;
+        Some(StopNote {
+            records: Some(stop.records),
+            unlogged,
+            on_disk_ns,
+            at_ns,
+            reason: stop.reason.clone(),
+        })
+    }
+
+    /// Has the stop stated the first time the log is seen stopped: in the file beside it
+    /// ([`FileLog::state_stop`]) and as a line of the evidence file.
     fn note_stop(&mut self) {
+        self.state_stop(false);
         // A writer that was given up takes nothing, and the step does not write to the disk it
         // hung on: the line is written when the log closes.
         if self.stop_written || self.session.writer_given_up() {
@@ -1130,12 +1243,12 @@ impl FileLog {
             let abandoned = self.session.writer_abandoned();
             // Best effort: when the evidence file is what failed, this fails too. A file held by
             // a call that did not return has no line.
-            let _ = self.session.write_behind(Box::new(move || {
-                match lock_unless_held(&file, abandoned) {
-                    Some(mut file) => writeln!(file, "{line}"),
-                    None => Err(std::io::Error::other("the evidence file is held")),
-                }
-            }));
+            let held = line.len() as u64;
+            let job = Box::new(move || match lock_unless_held(&file, abandoned) {
+                Some(mut file) => writeln!(file, "{line}"),
+                None => Err(std::io::Error::other("the evidence file is held")),
+            });
+            let _ = self.session.write_behind(job, held);
         }
     }
 
@@ -1153,6 +1266,13 @@ impl FileLog {
         }
     }
 
+    /// The close of the session begins: a writer given up from here on is one the close did not wait
+    /// longer for, and not one whose log had stopped (see [`FileLog::finish_within`]).
+    pub fn note_close(&mut self) {
+        let given_up = self.session.writer_abandoned();
+        self.given_up_before_close.get_or_insert(given_up);
+    }
+
     /// Flushes both files and fsyncs the evidence. A failure here is a stop like any other: it is
     /// in the summary, and the run it ends is already complete. The close ends within
     /// [`FINISH_LIMIT`] whatever file does not answer.
@@ -1165,12 +1285,16 @@ impl FileLog {
     /// a file runs on a thread of its own, started together and waited for until one deadline,
     /// `limit` after the close began. A call that has not returned by then is left behind, its
     /// file is named in [`LogSummary::unanswered`] and the evidence it was to hold is incomplete.
+    /// A writer the close gave up leaves the end of the log not known to be on disk: the log is named
+    /// too, and the stop line says how much of it that is. A stop file begun with the time used up has
+    /// half a second past the deadline (see [`crate::log_stop`]).
     pub fn finish_within(mut self, limit: std::time::Duration) -> LogSummary {
         let deadline = std::time::Instant::now()
             .checked_add(limit)
             .unwrap_or_else(std::time::Instant::now);
         // Every handed-over sync is finished before the run is called done; a sync that failed
         // closes the log here, where it stands.
+        self.note_close();
         let durable = self.session.drain_writer();
         // A frame still held has no digest to give; its line says so.
         let mut lines = Vec::with_capacity(self.pending_len);
@@ -1182,6 +1306,19 @@ impl FileLog {
         self.pending_len = 0;
         let abandoned = durable.as_ref().is_some_and(|drained| drained.abandoned);
         let mut unanswered = Vec::new();
+        if let Some(drained) = durable
+            .as_ref()
+            .filter(|_| abandoned && self.given_up_before_close == Some(false))
+        {
+            unanswered.push(INPUT_LOG_FILE);
+            self.session.add_to_stop(&format!(
+                "; the records after the first {} are not known to be on disk, the last {} s of the \
+                 session among them",
+                drained.durable_records, drained.seconds_waiting
+            ));
+        }
+        // A stop first met here has its file as one met before has.
+        self.state_stop(true);
         // The durable line is a file of its own: its call starts with the evidence's and neither
         // waits for the other.
         let durable_call = durable.as_ref().map(|drained| {
@@ -1275,8 +1412,14 @@ impl FileLog {
                 unanswered.push(DURABLE_LINE_FILE);
             }
         }
-        let stop = self.session.stop().cloned();
+        // The stop file is waited for last, as everything the summary says stands without it.
+        self.state_stop(true);
         let unlogged = self.session.unlogged();
+        let note = self.stop_now(Some(unlogged));
+        let stop_file_missing = note
+            .as_ref()
+            .and_then(|_| self.stop_file.wait_until(deadline).err());
+        let stop = self.session.stop().cloned();
         let log = self.session.into_log();
         LogSummary {
             durable,
@@ -1286,6 +1429,8 @@ impl FileLog {
             tail: log.tail(),
             stop,
             unlogged,
+            note,
+            stop_file_missing,
             unanswered,
         }
     }
@@ -1300,6 +1445,9 @@ enum Flushed {
     Failed(String),
 }
 
+/// The name [`LogSummary::unanswered`] gives the log itself, when the close gave its writer up with
+/// records not known to be on disk: the stop line says which.
+pub const INPUT_LOG_FILE: &str = "input log";
 /// The name [`LogSummary::unanswered`] gives the evidence file.
 pub const EVIDENCE_FILE: &str = "evidence file";
 /// The name [`LogSummary::unanswered`] gives the file of the durable line.
@@ -1451,6 +1599,10 @@ pub struct EvidenceCompare<E: BufRead> {
     live: std::io::Lines<E>,
     index: usize,
     first_difference: Option<String>,
+    /// Whether the evidence is that of a log that stopped, which may end before the log does.
+    stopped: bool,
+    /// Records past the end of such evidence.
+    not_compared: usize,
 }
 
 impl<E: BufRead> EvidenceCompare<E> {
@@ -1459,34 +1611,78 @@ impl<E: BufRead> EvidenceCompare<E> {
             live: live.lines(),
             index: 0,
             first_difference: None,
+            stopped: false,
+            not_compared: 0,
+        }
+    }
+
+    /// As [`Self::new`], for the evidence of a log that stopped. Its last lines may never have
+    /// reached the disk, and the last that did may be cut off: the records from there on are
+    /// counted and not compared.
+    pub(crate) fn of_a_stopped_log(live: E) -> Self {
+        Self {
+            stopped: true,
+            ..Self::new(live)
+        }
+    }
+
+    /// Whether the evidence of a log that stopped ends at the line `live`, where the replay has
+    /// `replayed`: there is none, it is the mark of the stop, or it is the start of the line and
+    /// nothing follows it. The digests of a picture that is not compared (`pictured`) do not count.
+    fn ends_at(
+        &mut self,
+        live: Option<&std::io::Result<String>>,
+        replayed: &str,
+        pictured: bool,
+    ) -> bool {
+        let begins = |line: &str| {
+            if pictured {
+                replayed.starts_with(line)
+            } else {
+                unpictured(replayed).starts_with(&unpictured(line))
+            }
+        };
+        match live {
+            None => true,
+            Some(Ok(line)) => {
+                is_stop_line(line)
+                    || (line.len() < replayed.len() && begins(line) && self.live.next().is_none())
+            }
+            Some(Err(_)) => false,
         }
     }
 
     /// The next replayed line, against the next live one.
     pub fn push(&mut self, replayed: &str) {
-        let index = self.index;
-        self.index += 1;
-        if self.first_difference.is_some() {
-            return;
-        }
-        self.first_difference = match self.live.next() {
-            Some(Ok(expected)) if expected == replayed => None,
-            Some(Ok(expected)) => Some(differs(index, &expected, replayed)),
-            Some(Err(error)) => Some(format!("evidence read failed: {error}")),
-            None => Some(format!("record {index}: live evidence ends before it")),
-        };
+        self.push_line(replayed, true);
     }
 
     /// As [`Self::push`] for a replay that could not have a weather file: the two digests that
     /// hold the picture are not compared.
     pub fn push_without_pictures(&mut self, replayed: &str) {
+        self.push_line(replayed, false);
+    }
+
+    fn push_line(&mut self, replayed: &str, pictured: bool) {
         let index = self.index;
         self.index += 1;
         if self.first_difference.is_some() {
             return;
         }
-        self.first_difference = match self.live.next() {
-            Some(Ok(expected)) if unpictured(&expected) == unpictured(replayed) => None,
+        if self.not_compared > 0 {
+            self.not_compared += 1;
+            return;
+        }
+        let live = self.live.next();
+        if self.stopped && self.ends_at(live.as_ref(), replayed, pictured) {
+            self.not_compared = 1;
+            return;
+        }
+        self.first_difference = match live {
+            Some(Ok(expected)) if expected == replayed => None,
+            Some(Ok(expected)) if !pictured && unpictured(&expected) == unpictured(replayed) => {
+                None
+            }
             Some(Ok(expected)) => Some(differs(index, &expected, replayed)),
             Some(Err(error)) => Some(format!("evidence read failed: {error}")),
             None => Some(format!("record {index}: live evidence ends before it")),
@@ -1510,8 +1706,7 @@ impl<E: BufRead> EvidenceCompare<E> {
         }
         for line in self.live {
             let line = line.map_err(|error| format!("evidence read failed: {error}"))?;
-            let mark = line.split('\t').next().unwrap_or("");
-            if mark != STOP_MARK && mark != UNLOGGED_MARK {
+            if !is_stop_line(&line) {
                 return Err(format!(
                     "record {}: replay ends before the live evidence",
                     self.index
@@ -1537,16 +1732,7 @@ pub fn replay_check<R: Read, E: BufRead>(
     live: E,
 ) -> Result<usize, String> {
     let mut compare = EvidenceCompare::new(live);
-    // From a weather file that could not be had until a later one is shown.
-    let lost = crate::runtime::regional_weather_lost(runtime);
-    let fault = replay_stream(runtime, side, source, |record, item| {
-        let line = format!("{record}\t{}", item.line());
-        if lost.load(std::sync::atomic::Ordering::Relaxed) {
-            compare.push_without_pictures(&line);
-        } else {
-            compare.push(&line);
-        }
-    });
+    let fault = replay_compared(runtime, side, source, &mut compare);
     let compared = compare.index;
     let matched = compare.finish_after(fault.is_some());
     match (fault, matched) {
@@ -1557,6 +1743,62 @@ pub fn replay_check<R: Read, E: BufRead>(
         )),
         (None, Ok(records)) => Ok(records),
     }
+}
+
+/// Replays `source` into `runtime` and gives each record's line to `compare`; the fault that ended the
+/// log, if any.
+fn replay_compared<R: Read, E: BufRead>(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    source: R,
+    compare: &mut EvidenceCompare<E>,
+) -> Option<LogFault> {
+    // From a weather file that could not be had until a later one is shown.
+    let lost = crate::runtime::regional_weather_lost(runtime);
+    replay_stream(runtime, side, source, |record, item| {
+        let line = format!("{record}\t{}", item.line());
+        if lost.load(std::sync::atomic::Ordering::Relaxed) {
+            compare.push_without_pictures(&line);
+        } else {
+            compare.push(&line);
+        }
+    })
+}
+
+/// Whether `line` of the evidence is one a stopped log ends with.
+fn is_stop_line(line: &str) -> bool {
+    let mark = line.split('\t').next().unwrap_or("");
+    mark == STOP_MARK || mark == UNLOGGED_MARK
+}
+
+/// What a replay of a log that stopped came to against its evidence.
+// A7.2: cold struct, size guard waived; one per comparison.
+pub(crate) struct StoppedCheck {
+    /// The records whose line is the evidence's.
+    pub matched: usize,
+    /// The records after the evidence ends.
+    pub not_compared: usize,
+    /// The fault that ended the log, if any.
+    pub fault: Option<LogFault>,
+}
+
+/// As [`replay_check`], for a log that stopped (see [`EvidenceCompare::of_a_stopped_log`]). The
+/// fault that ended the log is given back and is the caller's to judge.
+pub(crate) fn replay_stopped_check<R: Read, E: BufRead>(
+    runtime: &mut RegionalRuntime,
+    side: &mut InputSide,
+    source: R,
+    live: E,
+) -> Result<StoppedCheck, String> {
+    let mut compare = EvidenceCompare::of_a_stopped_log(live);
+    let fault = replay_compared(runtime, side, source, &mut compare);
+    let not_compared = compare.not_compared;
+    let records = compare.finish_after(fault.is_some())?;
+    Ok(StoppedCheck {
+        matched: records.saturating_sub(not_compared),
+        not_compared,
+        fault,
+    })
 }
 
 /// An evidence line without the digests that hold the picture: a frame's bytes and its pixels,

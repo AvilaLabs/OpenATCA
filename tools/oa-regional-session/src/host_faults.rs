@@ -69,6 +69,9 @@ pub const CLASS_RESTARTED: u8 = 1;
 pub const CLASS_CLOCK_STEP: u8 = 2;
 /// A late-frame notice: the value is the lateness in milliseconds, 0 for the notice cleared.
 pub const CLASS_LATE: u8 = 3;
+/// A restart notice of a run whose log had stopped before it ended: the picture went on past the
+/// log's last cutoff for a time nothing holds, so the value is the most it can have been absent.
+pub const CLASS_RESTARTED_AT_MOST: u8 = 4;
 
 /// `StatusRecord::subject` of the restart status of kind 24.
 pub const SUBJECT_RESTARTED: u8 = 0;
@@ -132,8 +135,9 @@ pub struct HostNotice {
 // A7.2: cold struct, size guard waived; one per runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostFaults {
-    /// The time the picture was absent, ms, and the engine time of the first frame that showed it.
-    restarted: Option<(i64, Option<i64>)>,
+    /// The time the picture was absent, ms, whether that is only the most it can have been, and the
+    /// engine time of the first frame that showed it.
+    restarted: Option<(i64, bool, Option<i64>)>,
     /// The step, ms, and the engine time of the first frame that showed it.
     clock: Option<(i64, Option<i64>)>,
     /// The lateness standing, ms.
@@ -144,7 +148,10 @@ impl HostFaults {
     /// Takes one notice from the log. A class this version does not know is refused by name.
     pub fn apply(&mut self, notice: HostNotice) -> Result<(), String> {
         match notice.class {
-            CLASS_RESTARTED => self.restarted = Some((notice.value.max(0), None)),
+            CLASS_RESTARTED | CLASS_RESTARTED_AT_MOST => {
+                let at_most = notice.class == CLASS_RESTARTED_AT_MOST;
+                self.restarted = Some((notice.value.max(0), at_most, None));
+            }
             CLASS_CLOCK_STEP => self.clock = Some((notice.value, None)),
             CLASS_LATE => {
                 self.late = u64::try_from(notice.value).ok().filter(|ms| *ms > 0);
@@ -159,13 +166,17 @@ impl HostFaults {
     /// shows them; the late notice stands until it is cleared.
     pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 3] {
         let mut out = [None, None, None];
-        if let Some((absent, from)) = self.restarted.as_mut() {
+        if let Some((absent, at_most, from)) = self.restarted.as_mut() {
             let from = *from.get_or_insert(now_ns);
             if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
-                let text = format!(
-                    "ENGINE RESTARTED - PICTURE ABSENT {}{RESTARTED_END}",
-                    seconds_text(absent.unsigned_abs())
-                );
+                let seconds = seconds_text(absent.unsigned_abs());
+                let absent = match (*at_most, *absent) {
+                    // The wall clock was stepped back between the two runs: no bound is known.
+                    (true, 0) => "UNKNOWN".to_owned(),
+                    (true, _) => format!("UP TO {seconds}"),
+                    (false, _) => seconds,
+                };
+                let text = format!("ENGINE RESTARTED - PICTURE ABSENT {absent}{RESTARTED_END}");
                 out[0] = Some((SUBJECT_RESTARTED, text));
             } else {
                 self.restarted = None;
@@ -244,8 +255,9 @@ pub fn lateness_ms(cutoff_monotonic_ns: u64, done_monotonic_ns: u64) -> u64 {
 pub struct HostWatch {
     /// The stamp of the previous cutoff of this process.
     last: Option<Stamp>,
-    /// The last stamp the old run logged, until the first cutoff after a restart.
-    restarted_from: Option<Stamp>,
+    /// The last stamp the old run logged, until the first cutoff after a restart, and whether its
+    /// log had stopped by then.
+    restarted_from: Option<(Stamp, bool)>,
     /// The lateness last published, rounded up to [`LATE_STEP_MS`], 0 for none.
     late_shown: u64,
     on_time_run: u32,
@@ -259,10 +271,12 @@ impl HostWatch {
         Self::default()
     }
 
-    /// A watch on a run rebuilt from a log whose last cutoff had stamp `last_logged`.
-    pub fn after_restart(last_logged: Stamp) -> Self {
+    /// A watch on a run rebuilt from a log whose last cutoff had stamp `last_logged`. `log_stopped`
+    /// is whether the old run went on after it (`Resumed::stopped`): the time since is then more
+    /// than the picture was absent.
+    pub fn after_restart(last_logged: Stamp, log_stopped: bool) -> Self {
         Self {
-            restarted_from: Some(last_logged),
+            restarted_from: Some((last_logged, log_stopped)),
             ..Self::default()
         }
     }
@@ -271,10 +285,14 @@ impl HostWatch {
     /// or within the run, and a late notice the last frame raised or cleared.
     pub fn before_cutoff(&mut self, stamp: Stamp) -> [Option<HostNotice>; 3] {
         let mut out = [None, None, None];
-        if let Some(old) = self.restarted_from.take() {
+        if let Some((old, log_stopped)) = self.restarted_from.take() {
             let absent = absence_ms(old, stamp);
             out[0] = Some(HostNotice {
-                class: CLASS_RESTARTED,
+                class: if log_stopped {
+                    CLASS_RESTARTED_AT_MOST
+                } else {
+                    CLASS_RESTARTED
+                },
                 value: absent.max(0),
             });
             // A wall clock stepped back across the restart cannot give the time absent.

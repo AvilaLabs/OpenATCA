@@ -124,7 +124,8 @@ fn set_audit() -> LogInput {
 enum Kind {
     /// A cutoff that does not wait for its sync.
     Plain,
-    /// A cutoff that waits for its own sync and for the audit sync.
+    /// A cutoff that waits for its own sync and for the audit sync, in a run with nobody at it: a
+    /// paced one waits for its share of the second only.
     Operator,
     /// A command that leaves a ticket for its audit sync and does not wait.
     Audited,
@@ -212,6 +213,9 @@ fn assert_gave_up(stop: Option<LogStop>, what: &str) -> LogStop {
 fn hang_case(label: &'static str, kind: Kind) -> Duration {
     let what = format!("{label} with {kind:?}");
     let mut run = Run::start(&what.replace(' ', "-"), Some(LIMIT), &[(label, HANG)]);
+    if matches!(kind, Kind::Operator) {
+        run.log.set_pacing(Pacing::Unpaced);
+    }
     let waited = match kind {
         Kind::Plain => {
             // An audit sync only comes of an audited input: it is the first, and it is the call
@@ -329,6 +333,7 @@ fn slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_thei
             ("audit-sync", audit),
         ],
     );
+    run.log.set_pacing(Pacing::Unpaced);
     let waited = run.apply(&operator_step(2));
     eprintln!("calls of {each:?}, {each:?} and {audit:?}: the operator step waited {waited:?} (their sum is 6.8 s)");
     assert!(waited >= limit * 9 / 10, "{waited:?}");
@@ -376,6 +381,7 @@ fn a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so() {
 #[test]
 fn a_call_that_returns_after_the_stop_changes_nothing() {
     let mut run = Run::start("late", Some(Duration::from_secs(1)), &[]);
+    run.log.set_pacing(Pacing::Unpaced);
     let held = crate::step_io::arm_held_after(&run.dir, "input-log-sync", 0);
     for second in 2..=3 {
         run.apply(&step(second));
@@ -417,6 +423,79 @@ fn a_call_that_returns_after_the_stop_changes_nothing() {
     assert_eq!(stop.records, summary.records, "the stop and the log agree");
 }
 
+// What a second of the session that waits behind the disk holds in memory: the bytes of its record.
+// REQ: OA-REG-115
+#[test]
+#[ignore = "a figure for the requirement"]
+fn measured_bytes_of_a_second_that_waits() {
+    use crate::input_log::InputLogWriter;
+    use std::io::Write;
+    let adaptation = regional_adaptation_sha256(&runtime());
+    for aircraft in [20, 1_000, 10_000] {
+        let load = ScaleLoad::new(LoadSpec {
+            seed: 7,
+            aircraft,
+            variant: LoadVariant::Conus,
+        });
+        let mut writer = InputLogWriter::new(Vec::new(), adaptation, 100, 64 << 20).unwrap();
+        for second in 2..=12 {
+            writer
+                .append(&LogInput::Step {
+                    batch: load.batch(second).unwrap(),
+                    stamp: second_stamp(second),
+                })
+                .unwrap();
+        }
+        let _ = writeln!(
+            std::io::stderr(),
+            "MEASURED {aircraft} aircraft: eleven seconds are {} bytes",
+            writer.into_inner().len()
+        );
+    }
+}
+
+// Derivation: a call of the disk is held for a day and the limit on it is 20 s, far past what the
+// twelve steps take, so nothing but the bound ends anything. Every step holds an operator request with the audit in the step, the
+// one kind that waits for its own sync and for the audit's. In a paced run each waits for its
+// share of the second and goes on behind: the steps publish their frames, the audited request leaves
+// a ticket that says its record is not known to be on disk, and the log is not stopped while ten
+// seconds wait behind the one held (steps 1 to 11). The twelfth stops it. No step waits longer
+// than its share, 50 ms; the time allowed is ten times that for a loaded machine. The strip then
+// has the stopped line; with no second on disk it names none.
+// REQ: OA-REG-115
+#[test]
+fn an_operator_step_of_a_paced_run_waits_for_its_share_and_the_log_goes_on_behind_to_its_bound() {
+    for label in ["input-log-write", "input-log-sync"] {
+        let mut run = Run::start(
+            &format!("paced-{label}"),
+            Some(Duration::from_secs(20)),
+            &[(label, HANG)],
+        );
+        for second in 2..=12 {
+            let waited = run.apply(&operator_step(second));
+            assert!(
+                waited < crate::durable_sync::STEP_WAIT * 10,
+                "{label}: step {second} waited {waited:?}"
+            );
+            assert_eq!(run.stopped(), None, "{label}: step {second}");
+            let ticket = run.log.take_audit_ticket();
+            assert!(
+                ticket.is_some_and(|ticket| run.log.audit_ticket_state(ticket).is_none()),
+                "{label}: step {second} says its record is not on disk"
+            );
+        }
+        let waited = run.apply(&operator_step(13));
+        assert!(
+            waited < crate::durable_sync::STEP_WAIT * 10,
+            "{label}: {waited:?}"
+        );
+        assert_gave_up(run.stopped(), label);
+        assert_eq!(run.log.session.durable_second(), None);
+        let (_, dir) = run.finish_within(Duration::from_millis(200));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// The records in the log file at `path`, counted as a reader of the log reads them.
 fn records_in(path: &std::path::Path) -> u64 {
     use crate::input_log::LogReader;
@@ -442,6 +521,7 @@ const AFTER_RELEASE: Duration = Duration::from_secs(1);
 #[test]
 fn a_write_that_returns_late_lands_alone_and_moves_no_count() {
     let mut run = Run::start("late-write", Some(Duration::from_secs(1)), &[]);
+    run.log.set_pacing(Pacing::Unpaced);
     let held = crate::step_io::arm_held_after(&run.dir, "input-log-write", 0);
     for second in 2..=3 {
         run.apply(&step(second));
@@ -475,8 +555,8 @@ fn a_write_that_returns_late_lands_alone_and_moves_no_count() {
     assert_eq!(stop.records, summary.records);
 }
 
-// Derivation: a call held for 2 s with the limit the engine has (10 s): the input that waits
-// for it waits the 2 s and the log does not stop. A hang is not a slow disk.
+// Derivation: a call held for 2 s with the limit the engine has (10 s): the input of an unpaced run
+// that waits for it waits the 2 s and the log does not stop. A hang is not a slow disk.
 // REQ: OA-REG-115
 #[test]
 fn a_two_second_stall_is_waited_for_and_does_not_stop_the_log() {
@@ -485,6 +565,7 @@ fn a_two_second_stall_is_waited_for_and_does_not_stop_the_log() {
         None,
         &[("input-log-sync", Duration::from_secs(2))],
     );
+    run.log.set_pacing(Pacing::Unpaced);
     let waited = run.apply(&operator_step(2));
     eprintln!("a 2 s stall: the operator step waited {waited:?}");
     assert!(waited >= Duration::from_millis(1500), "{waited:?}");
@@ -496,11 +577,11 @@ fn a_two_second_stall_is_waited_for_and_does_not_stop_the_log() {
 }
 
 // Derivation: the channel holds 1,024 items and each console line is two (its record and its
-// evidence line). The write is held, so the 513th line finds the channel full: the log is stopped
-// at once, no line waits at all, and the lines after it are applied and not logged.
+// evidence line). The write is held, so the 513th line finds the channel full: it waits for its share
+// of the second (50 ms), the log is stopped, and the lines after it are applied and not logged.
 // REQ: OA-REG-115
 #[test]
-fn a_full_queue_behind_a_hung_write_stops_the_log_at_once_and_no_line_waits() {
+fn a_full_queue_behind_a_hung_write_stops_the_log_and_no_line_waits_past_its_share() {
     let mut run = Run::start("queue-full", Some(LIMIT), &[("input-log-write", HANG)]);
     let mut longest = Duration::ZERO;
     for n in 0..700 {
@@ -608,6 +689,7 @@ const CLOSE: Duration = Duration::from_secs(3);
 /// stalls given; what the close took, what it says and the directory.
 fn closed_with(name: &str, stalls: &[(&'static str, Duration)]) -> (Duration, LogSummary, PathBuf) {
     let mut run = Run::start(name, Some(LIMIT), stalls);
+    run.log.set_pacing(Pacing::Unpaced);
     for second in 2..=6 {
         run.apply(&step(second));
     }
@@ -752,4 +834,63 @@ fn a_healthy_close_gives_byte_for_byte_the_files_the_unbounded_close_gave() {
         }
     }
     panic!("the disk was behind in every run");
+}
+
+// Derivation: the largest load the engine is measured at, 10,000 aircraft, and the eleven seconds
+// that may wait: with the disk held on its first call the queue takes the record of each of them,
+// four times over, and by the bytes the log itself hands over with each. So the bound on the bytes
+// is met by no load before the bound on the seconds.
+// REQ: OA-REG-115
+#[test]
+fn the_bytes_the_queue_holds_are_four_times_what_eleven_seconds_of_10000_aircraft_take() {
+    use crate::durable_sync::{SyncWriter, QUEUE_BYTES};
+    use crate::input_log::InputLogWriter;
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 10_000,
+        variant: LoadVariant::Conus,
+    });
+    let adaptation = regional_adaptation_sha256(&runtime());
+    let mut log = InputLogWriter::new(Vec::new(), adaptation, 100, 64 << 20).unwrap();
+    log.append(&LogInput::Step {
+        batch: load.batch(2).unwrap(),
+        stamp: second_stamp(2),
+    })
+    .unwrap();
+    let second = log.into_inner().len() as u64;
+    assert!(second > 300_000, "{second} bytes are a second of the load");
+    let mut writer = SyncWriter::start().unwrap();
+    let (open, held) = std::sync::mpsc::channel::<()>();
+    let hold = Box::new(move || held.recv().map_err(|_| std::io::Error::other("let go")));
+    writer.submit_record(hold, [0; 32], second).unwrap();
+    for _ in 1..4 * 11 {
+        writer
+            .submit_record(Box::new(|| Ok(())), [0; 32], second)
+            .unwrap();
+    }
+    assert_eq!(writer.queued_bytes(), 44 * second);
+    assert!(44 * second <= QUEUE_BYTES, "{second} bytes a second");
+    open.send(()).unwrap();
+    assert_eq!(writer.finish().failure, None);
+}
+
+// Derivation: the bytes counted are those the log hands over: with the writer held at its first
+// write and a bound of a few records, the paced log stops at the bound with the queue's own words,
+// long before it is ten seconds behind.
+// REQ: OA-REG-115
+#[test]
+fn a_log_whose_queue_is_full_of_bytes_stops_and_says_so() {
+    let mut run = Run::start("bytes", None, &[]);
+    run.log.session.set_most_bytes(3_000);
+    let held = crate::step_io::arm_held_after(&run.dir, "input-log-write", 0);
+    let mut second = 1;
+    while run.stopped().is_none() {
+        second += 1;
+        assert!(second < 10, "the bound on the bytes is the first met");
+        run.apply(&step(second));
+    }
+    let stop = run.stopped().unwrap();
+    assert!(stop.reason.contains("its queue is full"), "{}", stop.reason);
+    held.release();
+    let _ = run.finish();
 }

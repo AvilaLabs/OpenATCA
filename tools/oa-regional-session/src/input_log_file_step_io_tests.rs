@@ -401,11 +401,12 @@ impl Durable for Failing {
         self.queued = queued;
     }
 
-    fn take_write(&mut self) -> Option<SyncJob> {
+    fn take_write(&mut self) -> Option<(SyncJob, u64)> {
         let writes = std::mem::take(&mut self.pending);
         let (state, fail_at) = (Arc::clone(&self.state), self.fail_at);
-        (!writes.is_empty()).then(|| -> SyncJob {
-            Box::new(move || writes.iter().try_for_each(|b| put(&state, fail_at, b)))
+        (!writes.is_empty()).then(|| -> (SyncJob, u64) {
+            let job = Box::new(move || writes.iter().try_for_each(|b| put(&state, fail_at, b)));
+            (job, 0)
         })
     }
 }
@@ -465,14 +466,17 @@ fn an_evidence_write_that_fails_on_the_writer_closes_the_log() {
     session.group_commit().unwrap();
     session.apply_live(&mut runtime, &step(1));
     session
-        .write_behind(Box::new(|| Err(std::io::Error::other("disk gone"))))
+        .write_behind(Box::new(|| Err(std::io::Error::other("disk gone"))), 0)
         .unwrap();
     let (ran, after) = std::sync::mpsc::channel();
     session
-        .write_behind(Box::new(move || {
-            let _ = ran.send(());
-            Ok(())
-        }))
+        .write_behind(
+            Box::new(move || {
+                let _ = ran.send(());
+                Ok(())
+            }),
+            0,
+        )
         .unwrap();
     after.recv_timeout(Duration::from_secs(20)).unwrap();
     session.apply_live(&mut runtime, &step(2));

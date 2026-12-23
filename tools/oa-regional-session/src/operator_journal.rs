@@ -257,6 +257,21 @@ impl OperatorJournal {
         Ok(true)
     }
 
+    /// Hands every whole row that may leave the window to the log now, in place of when the window is
+    /// full: for a row that must not be in memory alone.
+    pub(crate) fn hand_over_rows(&mut self) {
+        let movable = self.movable();
+        if movable > 0 {
+            // One that fails leaves the rows in the window, as it does when the window is full.
+            let _ = self.make_room(movable);
+        }
+    }
+
+    /// The stream position up to which rows are handed to the log.
+    pub(crate) fn handed_to(&self) -> usize {
+        self.committed.max(self.base)
+    }
+
     /// The log's path, rows and bytes when any row has been moved to it.
     pub(crate) fn moved(&self) -> Option<(&Path, u64, usize)> {
         let path = self.log.as_deref()?;

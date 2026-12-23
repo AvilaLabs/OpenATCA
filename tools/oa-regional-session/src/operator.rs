@@ -1459,6 +1459,23 @@ struct SessionRunner {
     close_unanswered: Vec<&'static str>,
     /// The limit of the whole close; [`CLOSE_LIMIT`] unless a test sets a shorter one.
     close_limit: std::time::Duration,
+    /// What the journal has said of a log that stopped (see [`SessionRunner::tell_log_stop`]).
+    stop_told: StopTold,
+    /// The stop of the log as its close left it, and why its stop file is not there, if it is not.
+    log_stopped: Option<(crate::log_stop::StopNote, Option<String>)>,
+}
+
+/// How far the journal has got with a log that stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopTold {
+    /// Nothing is said: the log has not stopped.
+    Nothing,
+    /// The stop has its row, which ends at this position of the journal.
+    Row(usize),
+    /// The stop file is not there, so the journal is to be on the disk up to this position.
+    NoFile(usize),
+    /// The journal was handed to its log up to the stop's row.
+    HandedOver,
 }
 
 /// A command of a family that waits for its record, shown as recording until it is applied or
@@ -1578,7 +1595,58 @@ impl SessionRunner {
         };
         self.row_ticket = self.log.as_mut().and_then(FileLog::take_audit_ticket);
         self.patch_settled()?;
+        self.tell_log_stop()?;
         Ok(applied)
+    }
+
+    /// Puts the stop of the input log in the journal when it is first seen. The journal is on the
+    /// disk at the close, or when its window is full; when the stop file beside the log could not be
+    /// written the journal is handed to its log now, by the archive writer, so that a crash leaves
+    /// the stop on the disk all the same.
+    fn tell_log_stop(&mut self) -> Result<(), String> {
+        use crate::log_stop::Progress;
+        let Some(log) = self.log.as_ref() else {
+            return Ok(());
+        };
+        match self.stop_told {
+            StopTold::HandedOver => {}
+            StopTold::Nothing => {
+                if let Some(note) = log.stop_note().cloned() {
+                    self.journal_stop(&note)?;
+                }
+            }
+            StopTold::Row(at) => {
+                let why = match log.stop_file() {
+                    Progress::Failed(_, reason) => reason,
+                    Progress::Writing(since) if since.elapsed() >= crate::log_stop::WRITE_LATE => {
+                        "the disk did not answer".to_owned()
+                    }
+                    _ => return Ok(()),
+                };
+                eprintln!("THE FILE THAT STATES THE LOG'S STOP WAS NOT WRITTEN ({why}); THE OPERATOR JOURNAL STATES IT; REPORT TO TECHNICIAN");
+                self.stop_told = StopTold::NoFile(at);
+            }
+            StopTold::NoFile(at) => {
+                // Rows from a digest still to come on stay in the window, so this may take a few
+                // inputs.
+                self.journal.hand_over_rows();
+                if self.journal.handed_to() >= at {
+                    self.stop_told = StopTold::HandedOver;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The journal's row of the stop `note`.
+    fn journal_stop(&mut self, note: &crate::log_stop::StopNote) -> Result<(), String> {
+        let name = self
+            .log_path
+            .as_deref()
+            .map_or_else(String::new, log_file_name);
+        self.journal_event(crate::log_stop::journal_row(&name, note))?;
+        self.stop_told = StopTold::Row(self.journal.end());
+        Ok(())
     }
 
     /// Shows each recording whose audit record is now on disk as the row it was waiting to be, and
@@ -2028,6 +2096,7 @@ impl SessionRunner {
     fn finish_log_gated(&mut self, gate: &CloseGate) -> Result<(), String> {
         gate.step("entries")?;
         if let Some(log) = self.log.as_mut() {
+            log.note_close();
             if !log.drain_entries_until(&mut self.runtime, gate.until) {
                 self.close_unanswered.push(ENTRY_CHAIN_FILE);
             }
@@ -2055,6 +2124,12 @@ impl SessionRunner {
             self.close_unanswered
                 .extend(summary.unanswered.iter().copied());
             eprintln!("{}", summary.line());
+            if let Some(note) = summary.note {
+                if self.stop_told == StopTold::Nothing {
+                    self.journal_stop(&note)?;
+                }
+                self.log_stopped = Some((note, summary.stop_file_missing));
+            }
         }
         settled
     }
@@ -4872,6 +4947,32 @@ fn start_entry_audit(
     Ok(side)
 }
 
+/// The input log of a console session. With a `person` at it (the device session, live or training)
+/// the picture comes before the log: a disk too slow for the log never makes a frame late, and past
+/// its bound the log stops and says so. A script has nobody at it, and its log waits for the disk.
+/// A log with no writer thread syncs beside the step, which would hold the picture for as long as the
+/// disk takes, so a session with a person at it does not start on one.
+fn console_log(path: &Path, model_sha: [u8; 32], person: bool) -> Result<FileLog, String> {
+    let mut log = FileLog::create(path, model_sha)?;
+    drive_log(&mut log, person)?;
+    Ok(log)
+}
+
+/// Sets which side of the rule of [`console_log`] the log is on.
+fn drive_log(log: &mut FileLog, person: bool) -> Result<(), String> {
+    use crate::durable_sync::Pacing;
+    let pacing = if person {
+        Pacing::Paced
+    } else {
+        Pacing::Unpaced
+    };
+    log.set_pacing(pacing);
+    if person && log.pacing() != Some(Pacing::Paced) {
+        return Err("the input log has no writer thread; REPORT TO TECHNICIAN".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn init_runner(
     output: &Path,
@@ -5077,12 +5178,7 @@ fn init_runner_with_holds(
     loaded.enable(&mut runtime)?;
     crate::runtime::regional_print_start_memory(&mut runtime);
     let mut log = input_log
-        .map(|path| {
-            let mut log = FileLog::create(path, model_sha)?;
-            // The operated session replays recorded cutoffs as fast as it is driven.
-            log.set_pacing(crate::durable_sync::Pacing::Unpaced);
-            Ok::<_, String>(log)
-        })
+        .map(|path| console_log(path, model_sha, loaded.defer_entries))
         .transpose()?;
     if loaded.training {
         // The mode is the first record of the log, taken before any other input and before the
@@ -5168,6 +5264,8 @@ fn init_runner_with_holds(
         report_latency_ns: None,
         close_unanswered: Vec::new(),
         close_limit: CLOSE_LIMIT,
+        stop_told: StopTold::Nothing,
+        log_stopped: None,
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -5222,6 +5320,9 @@ struct CloseIdentity {
     script_sha: [u8; 32],
     settings_sha: [u8; 32],
     log_path: Option<PathBuf>,
+    /// The stop of the input log, when it had stopped before the close began: a close that is given
+    /// up has only this to say of it.
+    log_stopped: Option<crate::log_stop::StopNote>,
     /// Whether the session was live or in training, which the manifest states.
     mode: crate::training::SessionMode,
 }
@@ -5241,6 +5342,7 @@ impl CloseIdentity {
             script_sha,
             settings_sha: runner.settings_sha256,
             log_path: runner.log_path.clone(),
+            log_stopped: runner.log.as_ref().and_then(|log| log.stop_note().cloned()),
             mode: runner.links.mode(),
         }
     }
@@ -5586,15 +5688,38 @@ fn archive_manifest_lines(runner: &SessionRunner, archive_unfinished: u64) -> St
     lines
 }
 
-/// Writes the completion marker, which holds the manifest's hash, and syncs it with `directory`.
+/// The manifest lines of a log that stopped before its session did: the stop, and that the file
+/// beside the log that states it could not be written, when it could not.
+pub(crate) fn stopped_log_lines(note: &crate::log_stop::StopNote, missing: Option<&str>) -> String {
+    let mut lines = format!("{}\n", note.line());
+    if let Some(reason) = missing {
+        let reason: String = reason
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        lines.push_str(&format!("input_log_stop_file\tnot written\t{reason}\n"));
+    }
+    lines
+}
+
+/// Writes the marker of a session that closed in order, and syncs it with `directory`: `COMPLETE`,
+/// which holds the manifest's hash, or, when the input log had stopped, a marker of another name
+/// that says so behind the hash, since a session whose log is a part of it is not a complete record.
 /// A marker that cannot be made whole is removed.
-fn write_completion_marker(
+pub(crate) fn write_completion_marker(
     output: &Path,
     manifest: &[u8],
+    stopped: Option<&crate::log_stop::StopNote>,
     directory: &fs::File,
 ) -> Result<(), String> {
-    let marker = output.join("COMPLETE");
-    let complete = format!("{}\n", oa_sha256::to_hex(&oa_sha256::sha256(manifest)));
+    let mut complete = format!("{}\n", oa_sha256::to_hex(&oa_sha256::sha256(manifest)));
+    let marker = match stopped {
+        None => output.join("COMPLETE"),
+        Some(note) => {
+            complete.push_str(&format!("{}\n", note.line()));
+            output.join(crate::log_stop::PARTIAL_MARKER)
+        }
+    };
     oa_sealed::refuse(&marker).map_err(|e| e.to_string())?;
     // seal-allow: create-new completion marker after path refusal; remove only this created file
     // if verification, write, fsync or parent-directory sync fails.
@@ -5649,6 +5774,9 @@ fn incomplete_manifest(
             log_file_name(path)
         ));
     }
+    if let Some(note) = identity.log_stopped.as_ref() {
+        text.push_str(&format!("{}\n", note.line()));
+    }
     text.push_str(&format!(
         "close_incomplete\t{step}\tdid not answer; the close was given up after {} s\n",
         given_up_after.as_secs()
@@ -5666,7 +5794,7 @@ pub(crate) fn log_file_name(path: &Path) -> String {
 /// ([`crate::input_log_identity`]), so that the log and the manifest can be told to belong to one
 /// another; `-` for both when the log could not be read. It names the log and does not check its
 /// contents: the replay and the entry chain do that.
-fn input_log_line(path: &Path) -> String {
+pub(crate) fn input_log_line(path: &Path) -> String {
     let identity =
         crate::input_log_identity::log_identity(path).unwrap_or_else(|_| "-\t-".to_owned());
     format!(
@@ -5721,6 +5849,9 @@ fn close_output(
     if let Some(path) = identity.log_path.as_ref() {
         gate.step("input log hash")?;
         manifest.push_str(&input_log_line(path));
+    }
+    if let Some((note, missing)) = runner.log_stopped.as_ref() {
+        manifest.push_str(&stopped_log_lines(note, missing.as_deref()));
     }
     manifest.push_str(&archive_manifest_lines(runner, archive_unfinished));
     let audit_path = runner.output.join(ENTRY_AUDIT_FILE);
@@ -5811,7 +5942,14 @@ fn close_output(
         ));
     }
     gate.step("completion marker")?;
-    write_completion_marker(&runner.output, manifest.as_bytes(), &directory)?;
+    let stopped = runner.log_stopped.as_ref().map(|(note, _)| note);
+    write_completion_marker(&runner.output, manifest.as_bytes(), stopped, &directory)?;
+    if let Some(note) = stopped {
+        eprintln!(
+            "THE SESSION CLOSED AND ITS INPUT LOG IS PARTIAL: {}; REPORT TO TECHNICIAN",
+            note.text()
+        );
+    }
     Ok(())
 }
 
@@ -6972,7 +7110,7 @@ pub fn replay_input_log_with_files(
         training: false,
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;
-    crate::cli::replay_runtime_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
+    crate::cli::replay_given_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
 }
 
 fn load_model(source: &crate::cli::ModelSource) -> Result<(Model, [u8; 32], &'static str), String> {
@@ -7252,6 +7390,10 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "operator_hung_tests.rs"]
 mod hung_tests;
+
+#[cfg(test)]
+#[path = "operator_log_stopped_tests.rs"]
+mod log_stopped_tests;
 
 #[cfg(test)]
 mod entry_console_tests {
@@ -7821,7 +7963,7 @@ mod entry_console_tests {
             )
         };
         assert_eq!(
-            replay(Some((1280, 768))),
+            log_limit_tests::first_line(replay(Some((1280, 768)))),
             Ok(format!(
                 "replay matches live evidence: {} records",
                 summary.records
@@ -9505,13 +9647,13 @@ mod entry_console_tests {
         assert_eq!(summary.stop, None);
         let evidence = crate::input_log_file::evidence_path(&log);
         assert_eq!(
-            replay_input_log_with_files(
+            log_limit_tests::first_line(replay_input_log_with_files(
                 &log,
                 &crate::cli::ModelSource::Synthetic,
                 Some(&evidence),
                 None,
                 &ConsoleFiles::default(),
-            ),
+            )),
             Ok(format!(
                 "replay matches live evidence: {} records",
                 summary.records
@@ -9572,10 +9714,10 @@ mod entry_console_tests {
             )
         };
         assert_eq!(
-            replay(ConsoleFiles {
+            log_limit_tests::first_line(replay(ConsoleFiles {
                 terrain_volumes: Some(&file),
                 ..ConsoleFiles::default()
-            }),
+            })),
             Ok(format!(
                 "replay matches live evidence: {} records",
                 summary.records

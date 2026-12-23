@@ -34,7 +34,7 @@ fn a_line_names_the_record_the_command_the_position_and_why() {
     };
     assert_eq!(
         waiting.line(),
-        "recorded_not_applied\t42\tTrack(Initiate)\t3\tno outcome: the session ended first"
+        "outcome_not_logged\t42\tTrack(Initiate)\t3\tno outcome in the log"
     );
 }
 

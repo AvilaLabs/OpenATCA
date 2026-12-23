@@ -346,6 +346,29 @@ pub(crate) fn queue_refusal_event(
     format!("REFUSED: {}", reason.to_ascii_uppercase())
 }
 
+/// The refusal record of a held command, as its family writes it, from the command alone. Its
+/// position, action, target and time are those of the record of the command itself. `of` is the line
+/// that names the aircraft of a command on a marked emergency, and empty for any other.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    command: &crate::entry_pending::HeldCommand,
+    of: &str,
+    reason: &str,
+) -> Option<Event> {
+    use crate::entry_pending::HeldCommand;
+    match command {
+        HeldCommand::Alert(command) => {
+            crate::alert_control::refusal_event(audit, command, of, reason)
+        }
+        HeldCommand::Hold(command) => crate::holds::refusal_event(audit, command, reason),
+        HeldCommand::Sector(command) => crate::sectors::refusal_event(audit, command, reason),
+        HeldCommand::Track(command) => crate::track_control::refusal_event(audit, command, reason),
+        HeldCommand::View(command) => crate::liveview::refusal_event(audit, command, reason),
+        HeldCommand::SignIn(command) => crate::signin::refusal_event(audit, command, reason),
+        HeldCommand::Sua(command) => crate::sua::refusal_event(audit, command, reason),
+    }
+}
+
 /// Queues the refusal of a held command, by its family, and gives the text the row shows. The
 /// command was never applied, so nothing else changes; a record of it that is on the chain or
 /// lands later stays there as requested, with this refusal after it. `marks` are the marked
@@ -357,40 +380,19 @@ pub(crate) fn refuse_held(
     marks: Option<&crate::emergency_marks::EmergencyTable>,
     reason: &str,
 ) -> String {
-    match &held.command {
+    // The aircraft of a command on a marked emergency: the one its own record names, or its mark now.
+    let of = match &held.command {
         crate::entry_pending::HeldCommand::Alert(command) => {
             let admitted = held.plan.as_ref().map(Queued::details_text);
             let none = crate::emergency_marks::EmergencyTable::default();
-            let of = marks
+            marks
                 .unwrap_or(&none)
-                .refusal_words(&command.request, admitted);
-            crate::alert_control::queue_refusal(audit, pending, command, &of, reason)
+                .refusal_words(&command.request, admitted)
         }
-        crate::entry_pending::HeldCommand::Hold(command) => {
-            let event = crate::holds::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-        crate::entry_pending::HeldCommand::Sector(command) => {
-            let event = crate::sectors::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-        crate::entry_pending::HeldCommand::Track(command) => {
-            let event = crate::track_control::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-        crate::entry_pending::HeldCommand::View(command) => {
-            let event = crate::liveview::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-        crate::entry_pending::HeldCommand::SignIn(command) => {
-            let event = crate::signin::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-        crate::entry_pending::HeldCommand::Sua(command) => {
-            let event = crate::sua::refusal_event(audit, command, reason);
-            queue_refusal_event(audit, pending, event, reason)
-        }
-    }
+        _ => String::new(),
+    };
+    let event = refusal_event(audit, &held.command, &of, reason);
+    queue_refusal_event(audit, pending, event, reason)
 }
 
 #[cfg(test)]

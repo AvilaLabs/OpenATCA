@@ -84,7 +84,7 @@ impl Matcher {
         }
         let details = details_of(event);
         let key = key_of(event);
-        match result_of(&details) {
+        match outcome_in(&details) {
             Some(Outcome::Accepted) => {
                 if self.waiting.len() >= WINDOW {
                     self.waiting.pop_front();
@@ -119,9 +119,20 @@ impl Matcher {
     }
 }
 
-enum Outcome {
+/// What a record says of the command it is of.
+// A7.2: cold enum, size guard waived; one per record read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It was asked for: the record of the request.
     Accepted,
+    /// It was refused, for this reason.
     Refused(String),
+}
+
+/// What the record of `event` says of its command; `None` for a record that is of no command (an
+/// end or an expiry the engine records by itself, a gap marker) or that has no result.
+pub fn outcome_of(event: &Event) -> Option<Outcome> {
+    outcome_in(&details_of(event))
 }
 
 fn details_of(event: &Event) -> String {
@@ -145,15 +156,15 @@ fn key_of(event: &Event) -> Key {
 }
 
 /// The result a record's details give: the family form has a `result` line of `accepted` or
-/// `refused` and then a `refusal` line; the flight-data form has a `result` line of `ACCEPTED` or
-/// `REFUSED: reason`.
-fn result_of(details: &str) -> Option<Outcome> {
+/// `refused` and then a `refusal` line; the flight-data form has a `result` line of `ACCEPTED`,
+/// `UNDONE` (an entry that undoes the one before it) or `REFUSED: reason`.
+fn outcome_in(details: &str) -> Option<Outcome> {
     let mut lines = details.lines();
     while let Some(line) = lines.next() {
         let Some(value) = line.strip_prefix("result\t") else {
             continue;
         };
-        if value == "accepted" || value == "ACCEPTED" {
+        if matches!(value, "accepted" | "ACCEPTED" | "UNDONE") {
             return Some(Outcome::Accepted);
         }
         if let Some(reason) = value.strip_prefix("REFUSED: ") {
@@ -255,6 +266,27 @@ mod tests {
         };
         assert_eq!((one.sequence, one.refusal), (7, 9));
         assert_eq!(one.reason, "ENTRY NOT QUEUED");
+    }
+
+    // Derivation: an undo is a command as the entry it undoes is, with a word of its own for its
+    // result, and it can be refused after its record like any other. An end the engine records by
+    // itself is of no command.
+    // REQ: OA-REG-116
+    #[test]
+    fn an_undo_refused_behind_its_record_is_listed_and_an_expiry_is_no_command() {
+        let details =
+            |result: &str| format!("CONTROLLER-ENTRY-V1\nintent\tUndoLast\nresult\t{result}\n");
+        let mut matcher = Matcher::new();
+        matcher.push(&record(3, 2, "AC1", 90, &details("UNDONE")));
+        matcher.push(&record(4, 2, "AC1", 90, &details("REFUSED: LATE")));
+        let [one] = matcher.refused() else {
+            unreachable!("one listed");
+        };
+        assert_eq!((one.sequence, one.refusal), (3, 4));
+        for word in ["EXPIRED", "ENDED: PLAN CHANGED", "expired"] {
+            let ended = record(5, 2, "AC1", 90, &details(word));
+            assert_eq!(outcome_of(&ended.event), None, "{word}");
+        }
     }
 
     #[test]

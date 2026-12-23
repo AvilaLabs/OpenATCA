@@ -269,7 +269,16 @@ fn a_stopped_log_takes_each_digest_at_once_and_never_leaves_zeros() {
         rows,
         "the digests are those taken at once"
     );
-    assert_eq!(steady(&later.journal), steady(&at_once.journal));
+    // Each journal says once that the log stopped, in a row with the log's name and what of it was on
+    // the disk by then, which two runs do not share.
+    let rest = |journal: &[u8]| {
+        let (stops, rest): (Vec<_>, Vec<_>) = steady(journal)
+            .into_iter()
+            .partition(|row| row.starts_with("INPUT_LOG\t"));
+        assert_eq!(stops.len(), 1, "{stops:?}");
+        rest
+    };
+    assert_eq!(rest(&later.journal), rest(&at_once.journal));
 }
 
 // Derivation: after the failing run, every journal row that waited for a digest holds 64 dashes

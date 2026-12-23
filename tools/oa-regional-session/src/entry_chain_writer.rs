@@ -10,7 +10,7 @@
 //!
 //! A thread that was given up and returns later does nothing more: it runs no job it had queued.
 //! The row it was on is its own to finish: it holds the path for the whole of the call
-//! (`entry_audit::append_row`), so no other writer has touched that row, and it publishes the
+//! (`entry_audit::append_rows`), so no other writer has touched that row, and it publishes the
 //! result before the path is freed. The rows behind it wait, without a result, for the path.
 
 use std::io;
@@ -38,7 +38,8 @@ pub(crate) struct ChainShared {
     alive: AtomicBool,
     /// Set when the owner gives the thread up.
     abandoned: AtomicBool,
-    /// Nanoseconds after `epoch`, plus one, when the job now running began; zero when idle.
+    /// Nanoseconds after `epoch`, plus one, when the call on the disk now running began (the job's
+    /// own start until it makes one); zero when idle.
     running_since: AtomicU64,
     /// Jobs handed over and not yet finished.
     jobs: AtomicU64,
@@ -49,6 +50,13 @@ impl ChainShared {
     /// Whether the thread was given up: a job it runs checks this between rows.
     pub(crate) fn cancelled(&self) -> bool {
         self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// The job begins a call on the disk: what is timed from here is that call.
+    pub(crate) fn begin_call(&self) {
+        let since = u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.running_since
+            .store(since.saturating_add(1), Ordering::Release);
     }
 
     /// Whether the thread has not returned.
@@ -87,11 +95,7 @@ impl ChainThread {
                     if theirs.cancelled() {
                         break;
                     }
-                    let since =
-                        u64::try_from(theirs.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                    theirs
-                        .running_since
-                        .store(since.saturating_add(1), Ordering::Release);
+                    theirs.begin_call();
                     job();
                     theirs.running_since.store(0, Ordering::Release);
                     theirs.jobs.fetch_sub(1, Ordering::AcqRel);
@@ -134,7 +138,7 @@ impl ChainThread {
         self.shared.jobs.load(Ordering::Acquire)
     }
 
-    /// How long the job now running has run; `None` when it runs none.
+    /// How long the call on the disk now running has run; `None` when no job runs.
     pub(crate) fn running_for(&self) -> Option<Duration> {
         let since = self.shared.running_since.load(Ordering::Acquire);
         if since == 0 {
@@ -144,7 +148,7 @@ impl ChainThread {
         Some(Duration::from_nanos(now.saturating_sub(since - 1)))
     }
 
-    /// Whether the job now running has run for `limit` or more.
+    /// Whether the call on the disk now running has run for `limit` or more.
     pub(crate) fn stuck(&self, limit: Duration) -> bool {
         self.running_for().is_some_and(|ran| ran >= limit)
     }

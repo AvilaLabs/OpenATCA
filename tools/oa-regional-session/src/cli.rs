@@ -2472,7 +2472,7 @@ pub fn replay_input_log(
         weather: None,
     };
     let runtime = replay_runtime_for(&request)?;
-    replay_runtime_log(runtime, log, safety, check)
+    replay_given_log(runtime, log, safety, check)
 }
 
 /// The runtime a replay of a log written with these options starts from: the one a live run
@@ -2512,7 +2512,40 @@ pub(crate) fn replay_runtime_log(
     safety: &MsawSource,
     check: Option<&Path>,
 ) -> Result<String, String> {
+    replay_into(&mut runtime, log, safety, check).map(|(text, _)| text)
+}
+
+/// As [`replay_runtime_log`], for a person who was given a log and may have it without the files its
+/// session wrote beside it: the report names those that were looked for and not found.
+pub(crate) fn replay_given_log(
+    mut runtime: crate::runtime::RegionalRuntime,
+    log: &Path,
+    safety: &MsawSource,
+    check: Option<&Path>,
+) -> Result<String, String> {
+    let (text, stopped) = replay_into(&mut runtime, log, safety, check)?;
+    let missing = (!stopped).then(|| not_found_line(&runtime, log)).flatten();
+    Ok(match missing {
+        Some(line) => format!("{text}\n{line}"),
+        None => text,
+    })
+}
+
+/// What the replay did not find beside `log`, as a line of the report.
+fn not_found_line(runtime: &crate::runtime::RegionalRuntime, log: &Path) -> Option<String> {
+    let console = crate::runtime::regional_entry_checkpoint(runtime).is_some();
+    crate::log_stop::not_found(log, console)
+}
+
+/// The report of the replay, and whether it is that of a log that stopped.
+fn replay_into(
+    runtime: &mut crate::runtime::RegionalRuntime,
+    log: &Path,
+    safety: &MsawSource,
+    check: Option<&Path>,
+) -> Result<(String, bool), String> {
     let source = crate::input_log_file::open_log(log)?;
+    let stopped = crate::log_stop::known(log);
     static REPLAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = REPLAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("oa-replay-{}-{serial}", std::process::id()));
@@ -2522,36 +2555,91 @@ pub(crate) fn replay_runtime_log(
         side.msaw_manifest = Some(path.clone());
     }
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
-    crate::runtime::regional_replay_weather(&mut runtime, weather.clone());
-    let replayed = match check {
-        Some(path) => crate::input_log_file::open_evidence(path).and_then(|live| {
-            crate::input_log_file::replay_check(&mut runtime, &mut side, source, live)
-                .map(|records| format!("replay matches live evidence: {records} records"))
-        }),
-        None => match crate::input_log_file::replay_lines_from(&mut runtime, &mut side, source) {
-            (_, Some(fault)) => Err(crate::input_log_file::fault_text(&fault)),
-            (lines, None) => Ok(lines.join("\n")),
-        },
-    };
-    let _ = std::fs::remove_dir_all(&dir);
-    let closed = closed_normally(log);
-    let replayed = replayed.map(|mut text| {
-        // Every track, alert and state digest was still compared; the picture's were not from each
-        // of these to the next file shown.
+    crate::runtime::regional_replay_weather(runtime, weather.clone());
+    // Every track, alert and state digest is still compared; the picture's are not from each of these
+    // files to the next one shown.
+    let and_missing = |mut text: String| {
         for line in weather.missing_lines() {
             text.push('\n');
             text.push_str(&line);
         }
         text
-    });
-    let replayed = replayed.and_then(|text| unapplied_report(text, &runtime, closed));
-    // Said first, whether or not the replay matches or was checked: the log does not state what it
-    // was run with, so it is run under the present rules.
-    let separation = crate::runtime::regional_separation_unstated(&runtime);
+    };
+    if let Some(note) = stopped {
+        let live = check.map(crate::input_log_file::open_evidence).transpose();
+        let replayed =
+            live.and_then(|live| crate::stopped_replay::replay(runtime, &mut side, source, live));
+        let _ = std::fs::remove_dir_all(&dir);
+        let replayed = replayed.map(|(text, records)| (and_missing(text), records));
+        let report = stopped_report(replayed, runtime, log, &note);
+        return with_rule_notes(runtime, report).map(|text| (text, true));
+    }
+    let replayed = match check {
+        Some(path) => crate::input_log_file::open_evidence(path).and_then(|live| {
+            crate::input_log_file::replay_check(runtime, &mut side, source, live)
+                .map(|records| format!("replay matches live evidence: {records} records"))
+        }),
+        None => match crate::input_log_file::replay_lines_from(runtime, &mut side, source) {
+            (_, Some(fault)) => Err(crate::input_log_file::fault_text(&fault)),
+            (lines, None) => Ok(lines.join("\n")),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    let replayed = replayed.map(and_missing);
+    // With no manifest to say how it closed, a command left with no outcome says that the log is not
+    // a whole one, whatever its own last line is.
+    let cut = close_of(log) == crate::stopped_replay::Close::NotStated
+        && !crate::runtime::regional_open_entries(runtime)
+            .waiting
+            .is_empty();
+    if closed_normally(log) && !cut {
+        let report = replayed.and_then(|text| unapplied_report(text, runtime));
+        return with_rule_notes(runtime, report).map(|text| (text, false));
+    }
+    // A session that was killed; its log may have stopped before it and left no word of it.
+    let told = crate::stopped_replay::told_by_the_chain(runtime, log);
+    let replayed = match &told {
+        Some(note) => stopped_report(replayed.map(|text| (text, 0)), runtime, log, note),
+        None => replayed.map(|text| crate::stopped_replay::with_outcomes(text, runtime, log, None)),
+    };
+    with_rule_notes(runtime, replayed).map(|text| (text, told.is_some()))
+}
+
+/// The report of the replay of a log that stopped as `note` says: what was replayed, the commands
+/// whose outcome the log does not hold, the files that were looked for and not found, and last,
+/// whether or not the replay matched, the stop.
+fn stopped_report(
+    replayed: Result<(String, u64), String>,
+    runtime: &crate::runtime::RegionalRuntime,
+    log: &Path,
+    note: &crate::log_stop::StopNote,
+) -> Result<String, String> {
+    use crate::stopped_replay::{closing_lines, with_outcomes};
+    let missing = not_found_line(runtime, log).map_or_else(String::new, |line| format!("\n{line}"));
+    match replayed {
+        Ok((text, records)) => {
+            let text = with_outcomes(text, runtime, log, Some(note));
+            let end = closing_lines(runtime, note, Some(records));
+            Ok(format!("{text}{missing}\n{end}"))
+        }
+        Err(why) => Err(format!(
+            "{why}{missing}\n{}",
+            closing_lines(runtime, note, None)
+        )),
+    }
+}
+
+/// `replayed`, with what is said first, whether or not the replay matches or was checked, of a log
+/// that does not state what it was run with, so it is run under the present rules.
+fn with_rule_notes(
+    runtime: &crate::runtime::RegionalRuntime,
+    replayed: Result<String, String>,
+) -> Result<String, String> {
+    let separation = crate::runtime::regional_separation_unstated(runtime);
     let mut notes = String::new();
     for note in [
         separation.then_some(SEPARATION_RULE_CHANGED),
-        crate::session_rules::changes_since(&runtime),
+        crate::session_rules::changes_since(runtime),
     ]
     .into_iter()
     .flatten()
@@ -2602,6 +2690,32 @@ pub(crate) fn closed_normally(log: &Path) -> bool {
         && oa_sealed::open_regular(&beside.join("COMPLETE")).is_ok()
 }
 
+/// How the session that wrote `log` closed, by its manifest: one that finished has the marker of its
+/// kind beside it.
+pub(crate) fn close_of(log: &Path) -> crate::stopped_replay::Close {
+    use crate::stopped_replay::Close;
+    let Some(manifest) = manifest_beside(log) else {
+        return Close::NotStated;
+    };
+    let says = |mark: &str| manifest.lines().any(|line| line.starts_with(mark));
+    let marked = ["COMPLETE", crate::log_stop::PARTIAL_MARKER]
+        .iter()
+        .any(|marker| oa_sealed::open_regular(&log.with_file_name(marker)).is_ok());
+    if !marked || says("close_incomplete\t") {
+        return Close::Unfinished;
+    }
+    Close::InOrder {
+        lost: says("entry_audit_lost\t") || says("entry_audit_uncounted\t"),
+    }
+}
+
+/// The manifest beside `log`, when it is this log's.
+pub(crate) fn manifest_beside(log: &Path) -> Option<String> {
+    let manifest = oa_sealed::read(log.with_file_name("manifest.tsv")).ok()?;
+    let manifest = String::from_utf8_lossy(&manifest).into_owned();
+    manifest_is_of(&manifest, log).then_some(manifest)
+}
+
 /// Whether `manifest` names `log`: the file name, and the length and the hash of the ends of the
 /// bytes the log has now ([`crate::input_log_identity`]; at most 128 KiB are read). This names the
 /// log and does not check its contents.
@@ -2623,14 +2737,13 @@ pub(crate) fn manifest_is_of(manifest: &str, log: &Path) -> bool {
     identity == "-\t-" || crate::input_log_identity::log_identity(log).as_deref() == Ok(identity)
 }
 
-/// `text` followed by the list of commands whose record is on the chain and that did not take
-/// effect (see [`crate::entry_outcome`]): a list, not an error and not a gap, and the verdict on the
-/// replay does not change for it. Except that a command with no outcome in a session that closed
-/// normally is an error: its close waits for every entry, so none can be left.
+/// `text`, the replay of the log of a session that closed normally, followed by the list of commands
+/// whose record is on the chain and that the log says were refused (see [`crate::entry_outcome`]): a
+/// list, not an error and not a gap, and the verdict on the replay does not change for it. Except
+/// that a command with no outcome is an error: the close waits for every entry, so none can be left.
 pub(crate) fn unapplied_report(
     text: String,
     runtime: &crate::runtime::RegionalRuntime,
-    closed: bool,
 ) -> Result<String, String> {
     let (listed, omitted) = crate::runtime::regional_unapplied(runtime);
     if listed.is_empty() && omitted == 0 {
@@ -2650,7 +2763,7 @@ pub(crate) fn unapplied_report(
         .iter()
         .filter(|entry| entry.why == crate::entry_outcome::Why::NoOutcome)
         .count();
-    if closed && no_outcome > 0 {
+    if no_outcome > 0 {
         return Err(format!(
             "{no_outcome} accepted record(s) have no outcome in a session that closed normally; REPORT TO TECHNICIAN\n{}",
             lines.join("\n")
@@ -2666,14 +2779,16 @@ fn open_input_log(
 ) -> Result<Option<FileLog>, String> {
     request
         .input_log
-        .map(|path| {
-            let mut log = FileLog::create(path, regional_adaptation_sha256(&setup.runtime))?;
-            // A recording is replayed as fast as the machine goes: its wait for room is back
-            // pressure, not a disk that is down.
-            log.set_pacing(crate::durable_sync::Pacing::Unpaced);
-            Ok::<_, String>(log)
-        })
+        .map(|path| recording_log(path, regional_adaptation_sha256(&setup.runtime)))
         .transpose()
+}
+
+/// The input log of a run over a recording. It is gone through as fast as the machine goes with
+/// nobody at its picture: its wait for room is back pressure, and the log is whole.
+fn recording_log(path: &Path, adaptation: [u8; 32]) -> Result<FileLog, String> {
+    let mut log = FileLog::create(path, adaptation)?;
+    log.set_pacing(crate::durable_sync::Pacing::Unpaced);
+    Ok(log)
 }
 
 fn refuse_unlisted(context: &mut SessionFrameContext<'_, '_, '_>, rows: u64) -> Result<(), String> {
@@ -3126,12 +3241,14 @@ fn acknowledge_quarantine(
     }
 }
 
-fn publish_session_output(
+/// Writes the run's last files, its last inputs with them, and gives back the manifest, which is
+/// written once the log is closed ([`publish_session_output`]).
+fn finish_session_output(
     request: &SessionRequest<'_>,
     setup: &mut SessionRuntimeSetup,
     output: SessionOutput,
     log: Option<&mut FileLog>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let runtime = &mut setup.runtime;
     let activation = &setup.activation;
     let output_path = request.output;
@@ -3203,10 +3320,37 @@ fn publish_session_output(
         "processor_report_sha256\t{}\n",
         oa_sha256::to_hex(&oa_sha256::sha256(processor_report.as_bytes()))
     ));
+    Ok(manifest)
+}
 
+/// Writes the manifest and the completion marker. The log is closed before them, so that a log
+/// that stopped is stated in the manifest and the run is not marked complete: `closed` is what its
+/// close left, with where it is.
+fn publish_session_output(
+    output_path: &Path,
+    mut manifest: String,
+    closed: Option<(&Path, crate::input_log_file::LogSummary)>,
+) -> Result<(), String> {
+    let stopped = closed.and_then(|(path, summary)| {
+        let note = summary.note?;
+        manifest.push_str(&crate::operator::input_log_line(path));
+        manifest.push_str(&crate::operator::stopped_log_lines(
+            &note,
+            summary.stop_file_missing.as_deref(),
+        ));
+        Some(note)
+    });
     write_new(&output_path.join("manifest.tsv"), manifest.as_bytes())?;
     let directory = oa_sealed::open(output_path).map_err(|e| e.to_string())?;
     directory.sync_all().map_err(|e| e.to_string())?;
+    if stopped.is_some() {
+        return crate::operator::write_completion_marker(
+            output_path,
+            manifest.as_bytes(),
+            stopped.as_ref(),
+            &directory,
+        );
+    }
     let complete = output_path.join("COMPLETE");
     if let Err(error) = write_new(
         &complete,
@@ -3321,13 +3465,16 @@ pub fn run_session_with_radar(
         output,
         log.as_mut(),
     )?;
-    let published = publish_session_output(&request, &mut setup, rendered, log.as_mut());
-    if let Some(mut log) = log {
+    let finished = finish_session_output(&request, &mut setup, rendered, log.as_mut());
+    let summary = log.map(|mut log| {
         // No entry is left waiting for its record when the run ends.
         log.drain_entries(&mut setup.runtime);
-        eprintln!("{}", log.finish().line());
-    }
-    published
+        let summary = log.finish();
+        eprintln!("{}", summary.line());
+        summary
+    });
+    let closed = request.input_log.zip(summary);
+    finished.and_then(|manifest| publish_session_output(request.output, manifest, closed))
 }
 
 #[cfg(test)]
@@ -4934,6 +5081,25 @@ mod recorded_hour_tests {
         assert_ne!(Some(&late), rows.get(1));
         let err = bad_line_run(&bad_line_input(&rows, Some((&late, 2)))).expect_err("stops");
         assert!(err.contains("SourceAfterReceipt"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod recording_log_tests {
+    #![allow(clippy::unwrap_used)]
+
+    // Derivation: a run over a recording has nobody at its picture, so its log waits for the disk.
+    // REQ: OA-REG-115
+    #[test]
+    fn the_log_of_a_run_over_a_recording_waits_for_the_disk() {
+        let path = std::env::temp_dir().join(format!("oa-recording-log-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let log = super::recording_log(&path, [0; 32]).unwrap();
+        assert_eq!(log.pacing(), Some(crate::durable_sync::Pacing::Unpaced));
+        let _ = log.finish();
+        for file in [crate::input_log_file::evidence_path(&path), path] {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 

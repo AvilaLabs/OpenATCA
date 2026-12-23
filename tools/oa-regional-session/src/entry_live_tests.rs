@@ -973,6 +973,166 @@ fn a_restart_reads_the_chains_tail_and_a_record_that_landed_is_recorded_and_not_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The flushes, the entries applied and the entries refused that a log holds, counted.
+fn entry_inputs(bytes: &[u8]) -> [usize; 3] {
+    use crate::input_log::LogReader;
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut reader = LogReader::new(bytes, &adaptation).unwrap();
+    let mut counts = [0; 3];
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        match input {
+            LogInput::ChainFlush { .. } => counts[0] += 1,
+            LogInput::EntryApply { .. } => counts[1] += 1,
+            LogInput::EntryRefuse { .. } => counts[2] += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// The end of the first `n` records of the chain in `bytes`.
+fn end_of_record(dir: &std::path::Path, bytes: &[u8], n: usize) -> usize {
+    use oa_audit_log::shell::{verify_from, Verified};
+    let path = dir.join("whole.log");
+    std::fs::write(&path, bytes).unwrap();
+    let end = verify_from(
+        &mut oa_sealed::open_regular(&path).unwrap().0,
+        Verified::genesis(),
+        oa_audit_core::Checkpoint {
+            count: n as u64,
+            tail: [0; 32],
+        },
+        Some(n as u64),
+        &mut |_| {},
+    )
+    .unwrap();
+    usize::try_from(end.bytes).unwrap()
+}
+
+// Derivation: a session with one record on its chain ends with six rows on their way: the write was
+// cut after `landed` of them, and no flush of them was logged. The restart finds every one that is
+// there, and not the first only: the chain stands behind them (1 + `landed`). The ones that are not
+// are lost, counted, and marked ahead of the next record. The session goes on with its chain: the
+// refusal and the command entered after the restart are on it, so no record is refused for a
+// length the restart did not know. The log of the first run up to the end and that of the restart, one
+// after the other, replay to the same chain, byte for byte. The same at the start of the chain
+// (`first` is false), where the restart knows no length for it.
+// REQ: OA-REG-116
+#[test]
+fn a_restart_finds_every_record_that_landed_and_its_chain_goes_on() {
+    const ROWS: usize = 6;
+    for (first, landed) in [
+        (true, 0),
+        (true, 1),
+        (true, 4),
+        (true, 6),
+        (false, 3),
+        (false, 6),
+    ] {
+        let name = format!("restart-many-{first}-{landed}");
+        let mut live = Live::start(&name, None, None, &[]);
+        let before = usize::from(first);
+        if first {
+            live.refused_commands(1);
+            live.settle(Duration::from_secs(5));
+            until_flushed(&mut live);
+        }
+        let log_path = live.dir.join("run.log");
+        let ahead = live.log.session.log().records();
+        live.refused_commands(ROWS);
+        // The step, and a "log behind" record ahead of it on a machine that was slow, are the last
+        // the old log keeps: the flush of the rows is after them.
+        let kept_records = live.log.session.log().records();
+        assert!(kept_records > ahead);
+        until_flushed(&mut live);
+        let whole = bytes_of(&live.dir.join("entry-audit.log"));
+        let next = live.now_ns + SECOND;
+        let (_, dir) = live.finish();
+        let kept = prefix(&bytes_of(&log_path), kept_records);
+
+        let restart_dir = scratch(&format!("{name}-again"));
+        let chain = restart_dir.join("entry-audit.log");
+        let mut side = InputSide::in_dir(&restart_dir);
+        side.entry_audit_path = Some(chain.clone());
+        let mut rt = runtime();
+        replay_log_with(&mut rt, &mut side, &kept).expect("replay of the prefix");
+        assert_eq!(
+            regional_pending_entries(&rt).unwrap().outbox_len(),
+            ROWS,
+            "{name}: the rows wait for their flush"
+        );
+        if before + landed > 0 {
+            let end = end_of_record(&restart_dir, &whole, before + landed);
+            std::fs::write(&chain, &whole[..end]).unwrap();
+        }
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let again = restart_dir.join("again.log");
+        let mut restart = FileLog::create(&again, adaptation).unwrap();
+        restart.side_mut().entry_audit_path = Some(chain.clone());
+        let applied = restart.apply(&mut rt, &batch(next, vec![position(next, 900)]));
+        assert!(applied.frame.is_some(), "{name}: {:?}", applied.evidence);
+        let at = crate::runtime::regional_entry_checkpoint(&rt).unwrap();
+        assert_eq!(at.count as usize, before + landed, "{name}: what landed");
+        assert_eq!(regional_pending_entries(&rt).unwrap().outbox_len(), 0);
+
+        // The restarted run records what comes after.
+        let mut live = Live {
+            log: restart,
+            rt,
+            dir: restart_dir.clone(),
+            now_ns: next,
+            sequence: 900,
+            frame: applied.frame.unwrap(),
+            _alone: ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        };
+        live.refused_commands(2);
+        until_flushed(&mut live);
+        live.step(SECOND, Vec::new());
+        let texts = live.chain_texts();
+        let marker = usize::from(landed < ROWS);
+        assert_eq!(
+            texts.len(),
+            before + landed + marker + 2,
+            "{name}: {texts:#?}"
+        );
+        if marker == 1 {
+            let lost = format!("CHAIN-GAP-V1\nlost\t{}\n", ROWS - landed);
+            assert!(
+                texts[before + landed].starts_with(&lost),
+                "{name}: {texts:#?}"
+            );
+        }
+        let after = bytes_of(&chain);
+        let (summary, _) = live.finish();
+        assert_eq!(summary.stop, None, "{name}");
+        let replay_dir = scratch(&format!("{name}-replay"));
+        let mut side = InputSide::in_dir(&replay_dir);
+        side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
+        let all = combined(&kept, &bytes_of(&again));
+        replay_log_with(&mut runtime(), &mut side, &all).expect("replay");
+        assert!(
+            bytes_of(&replay_dir.join("entry-audit.log")) == after,
+            "{name}: the chain, byte for byte"
+        );
+        for dir in [replay_dir, restart_dir, dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// The loop, with a step only when an input is due, until every row is flushed.
+fn until_flushed(live: &mut Live) {
+    let began = Instant::now();
+    while live.rows_waiting() > 0 {
+        assert!(began.elapsed() < GATE_WAIT, "the rows were not flushed");
+        if live.log.wait_for_entries(&mut live.rt, GATE_WAIT) {
+            live.log.settle_due(&mut live.rt);
+        }
+    }
+}
+
 // A frame's state, with an entry waiting for its record, is not the frame's state of a session that
 // has none: the table is state in the evidence, and a session that does not defer has the digest it
 // always had.
@@ -999,9 +1159,10 @@ fn two_runs_that_differ_only_in_a_pending_entry_have_different_frame_digests() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Polls the way the engine's loop does for `for_how_long`: a step when an input is due.
-/// The engine's loop, a step when an input is due, until `done` says so; a state is waited for and
-/// not a time, so the bound is far beyond any time it takes.
+/// The engine's loop, a step when an input is due and at no other time, until `done` says so; a
+/// state is waited for and not a time, so the bound is far beyond any time it takes. Each step is a
+/// second of the session, so one made every few milliseconds would put the log ten seconds behind,
+/// and stop it, on a disk that takes a quarter of a second to answer.
 fn loop_until(live: &mut Live, mut done: impl FnMut(&mut Live) -> bool) {
     let began = Instant::now();
     while !done(live) {
@@ -1009,10 +1170,16 @@ fn loop_until(live: &mut Live, mut done: impl FnMut(&mut Live) -> bool) {
             began.elapsed() < Duration::from_secs(120),
             "the state was not reached"
         );
-        run_loop(live, Duration::from_millis(20));
+        if live.log.entries_due(&mut live.rt) {
+            live.step(SECOND, Vec::new());
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
+/// Polls the way the engine's loop does for `for_how_long`, a step when an input is due, and makes
+/// one step more at the end.
 fn run_loop(live: &mut Live, for_how_long: Duration) {
     let began = Instant::now();
     while began.elapsed() < for_how_long {
@@ -1025,12 +1192,16 @@ fn run_loop(live: &mut Live, for_how_long: Duration) {
 }
 
 /// Finishes the run and replays its log in a directory of its own: the chain the live run left
-/// and the chain the replay makes.
+/// and the chain the replay makes. A log that stopped holds a part of the run and replays to a part
+/// of its chain, so it fails here, with the reason it stopped.
 fn live_and_replayed_chain(live: Live) -> (Vec<u8>, Vec<u8>) {
     let chain = live.dir.join("entry-audit.log");
     let log_path = live.dir.join("run.log");
     let live_chain = bytes_of(&chain);
-    let (_, dir) = live.finish();
+    let (summary, dir) = live.finish();
+    if let Some(stop) = &summary.stop {
+        panic!("the log stopped before the replay: {}", stop.reason);
+    }
     let replay_dir = scratch("late-again");
     let mut side = InputSide::in_dir(&replay_dir);
     side.entry_audit_path = Some(replay_dir.join("entry-audit.log"));
@@ -1695,8 +1866,8 @@ fn a_command_refused_after_its_record_is_listed_by_the_replay_with_its_reason() 
 }
 
 // Derivation: the log of a session that ended with an entry recorded on the chain and waiting to
-// take effect has no input that applies or refuses it. The replay lists it as having no outcome
-// because the session ended first, and the entry is not applied.
+// take effect has no input that applies or refuses it. The replay lists it as having no outcome in
+// the log, and the entry is not applied.
 // REQ: OA-REG-116
 #[test]
 fn an_entry_recorded_and_waiting_when_the_log_ends_is_listed_with_no_outcome() {
@@ -1719,7 +1890,7 @@ fn an_entry_recorded_and_waiting_when_the_log_ends_is_listed_with_no_outcome() {
     };
     assert_eq!(one.why, crate::entry_outcome::Why::NoOutcome);
     assert_eq!(one.position, 1);
-    assert!(one.line().ends_with("no outcome: the session ended first"));
+    assert!(one.line().ends_with("\tno outcome in the log"));
     for dir in [replay_dir, whole_dir, dir] {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1741,8 +1912,9 @@ fn records_before_the_first_apply(bytes: &[u8]) -> u64 {
 }
 
 // Derivation: the replay's report is the list after the usual text, whatever the list holds, and
-// the verdict is not changed by it, except that a command with no outcome in a session that closed
-// normally is an error: its close waits for every entry.
+// the verdict is not changed by it. A session that was killed is said to have a command with no
+// outcome in the log, and what the chain beside it has of it: here there is none. The same command
+// in a session that closed normally is an error: its close waits for every entry.
 // REQ: OA-REG-116
 #[test]
 fn the_report_lists_without_changing_the_verdict_and_an_unresolved_command_after_a_normal_close_is_an_error(
@@ -1757,20 +1929,27 @@ fn the_report_lists_without_changing_the_verdict_and_an_unresolved_command_after
         &prefix(&bytes, records_before_the_first_apply(&bytes)),
         "report-cut",
     );
-    let text = crate::cli::unapplied_report("replay ok".into(), &rt, false).unwrap();
+    let nowhere = replay_dir.join("elsewhere").join("run.log");
+    let text = crate::stopped_replay::with_outcomes("replay ok".into(), &rt, &nowhere, None);
     assert!(
-        text.starts_with("replay ok\nrecorded_not_applied\t"),
+        text.starts_with("replay ok\noutcome_not_logged\t1\tflight entry "),
         "{text}"
     );
-    let error = crate::cli::unapplied_report("replay ok".into(), &rt, true).unwrap_err();
+    assert!(
+        text.contains(
+            "\tno entry-audit.log is beside the log; whether it took effect is not known: "
+        ),
+        "{text}"
+    );
+    let error = crate::cli::unapplied_report("replay ok".into(), &rt).unwrap_err();
     assert!(
         error.contains("no outcome in a session that closed normally"),
         "{error}"
     );
-    assert!(error.contains("recorded_not_applied\t"), "{error}");
+    assert!(error.contains("outcome_not_logged\t"), "{error}");
     let (clean, clean_dir) = replayed_runtime(&bytes, "report-whole");
     assert_eq!(
-        crate::cli::unapplied_report("replay ok".into(), &clean, true).unwrap(),
+        crate::cli::unapplied_report("replay ok".into(), &clean).unwrap(),
         "replay ok"
     );
     for dir in [replay_dir, clean_dir, dir] {
@@ -1842,6 +2021,22 @@ fn a_resumed_log_keeps_the_mode_its_own_records_gave_it() {
         fresh.side_mut().entry_audit_path = Some(resume_dir.join("entry-audit.log"));
         let (log, resumed) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
         assert!(resumed.records > 0);
+        // It is rebuilt with nobody at it and goes on as the caller drives it; what was rebuilt is
+        // on disk, and the chain is the old run's, written once.
+        assert_eq!(log.pacing(), Some(crate::durable_sync::Pacing::Paced));
+        let on_disk = log.session.durable_watermark().unwrap().1;
+        assert_eq!(on_disk, log.session.log().records(), "defer {defer}");
+        assert_eq!(
+            bytes_of(&resume_dir.join("entry-audit.log")),
+            bytes_of(&dir.join("entry-audit.log")),
+            "defer {defer}: the chain, byte for byte"
+        );
+        // The flushes and the outcomes are the old log's and none of the rebuild's own.
+        assert_eq!(
+            entry_inputs(&bytes_of(&resume_dir.join("new.log"))),
+            entry_inputs(&bytes_of(&old)),
+            "defer {defer}: the flushes and outcomes in the new log"
+        );
         assert_eq!(
             regional_pending_entries(&rt).is_some(),
             defer,
@@ -2279,6 +2474,105 @@ fn a_hung_chain_delays_no_frame_and_refuses_the_sector_move_it_holds() {
 }
 
 // ---- the special use area family ----
+
+/// Enters one command of a kind.
+type EnterOne = fn(&mut Live);
+
+/// One command of every kind the console can have waiting for its record, in words and as entered.
+const EVERY_KIND: [(&str, EnterOne); 8] = [
+    ("alert-control", |live| {
+        live.alert(area(60));
+    }),
+    ("hold", |live| {
+        let request = hold_enter(live);
+        live.hold(request);
+    }),
+    ("sector", |live| {
+        live.sector(sector_move("POSB", 1));
+    }),
+    ("area-status", |live| {
+        live.sua(crate::sua::SuaStatus::Inactive);
+    }),
+    ("sign-in", |live| {
+        live.signin(1, sign_in("ALPHA"));
+    }),
+    ("view", |live| {
+        live.view(crate::liveview::ViewRequest::Range { nm: 90 });
+    }),
+    ("track", |live| {
+        live.track(crate::track_control::TrackOp::Suspend);
+    }),
+    ("flight-entry", |live| {
+        live.enter(SECOND);
+    }),
+];
+
+/// What the replay says of the one command of a log that stopped while the command waited for its
+/// record: `enter` made it, and it was `refused` after the stop or took effect then.
+fn said_after_a_stop(name: &str, enter: EnterOne, refused: bool) -> String {
+    println!("{name}, refused {refused}");
+    let mut live = Live::start_alerts(&format!("kind-{name}-{refused}"), None, None, &[]);
+    let held = crate::step_io::arm_held_after(&live.dir, "audit-write", 0);
+    enter(&mut live);
+    assert!(live.log.entries_waiting(&live.rt), "{name} waits");
+    live.step(SECOND, Vec::new());
+    loop_until(&mut live, |_| held.held());
+    live.log.stop_for_test("the disk is full");
+    if refused {
+        live.log.set_entry_limit_for_test(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(60));
+        // Its record is still held, and the row of its refusal waits behind it.
+        loop_until(&mut live, |live| !live.log.take_resolutions().is_empty());
+    }
+    held.release();
+    loop_until(&mut live, |live| !live.log.entries_waiting(&live.rt));
+    let (_, dir) = live.finish();
+    let text = crate::cli::replay_given_log(
+        runtime_with(true),
+        &dir.join("run.log"),
+        &crate::cli::MsawSource::Disabled,
+        None,
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    text
+}
+
+// Derivation: every kind of command goes through the same rule, each with the texts of its own
+// module, by the path the engine takes. A command that waits for its record when the log stops and
+// takes effect after has one record on the chain and no refusal, and the replay does not say that it
+// took effect. One refused after the stop has its record and its refusal, whose texts need not agree
+// in a word: it is refused, with the reason and both numbers.
+// REQ: OA-REG-116
+#[test]
+fn a_command_of_every_kind_across_a_stop_is_told_by_what_the_chain_has_of_it() {
+    for (name, enter) in EVERY_KIND {
+        for refused in [false, true] {
+            let text = said_after_a_stop(name, enter, refused);
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.starts_with("outcome_not_logged\t"))
+                .collect();
+            let [line] = lines[..] else {
+                panic!("{name}: one command: {text}");
+            };
+            assert!(
+                line.starts_with("outcome_not_logged\t1\t"),
+                "{name}: {line}"
+            );
+            let what = line.rsplit('\t').next().unwrap();
+            if refused {
+                let reason = what.strip_prefix("recorded as 1 and refused as 2: ");
+                assert!(reason.is_some_and(|why| !why.is_empty()), "{name}: {line}");
+            } else {
+                assert!(
+                    what.starts_with("recorded as 1, no refusal on the chain; whether it took effect is not known: the log had stopped at "),
+                    "{name}: {line}"
+                );
+            }
+        }
+    }
+}
 
 fn sua_request(status: crate::sua::SuaStatus) -> crate::sua::SuaRequest {
     crate::sua::SuaRequest {
@@ -3447,3 +3741,307 @@ fn a_restart_keeps_a_mark_whose_record_was_still_queued_and_says_when_it_is_lost
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- a burst of rows on a disk that is slow and answers every call ----
+
+/// The longest the two sides of a [`RowGate`] wait for each other: far beyond any time a step
+/// takes, so that a test that fails does not leave the writer held.
+const GATE_WAIT: Duration = Duration::from_secs(60);
+
+/// Holds the writer after each batch of rows it has put on the chain, with the results published,
+/// until the test lets it go on: a disk that answers every call and is slower than the loop.
+struct RowGate {
+    /// The batches published, and the batches the writer may go on after.
+    state: std::sync::Mutex<(u64, u64)>,
+    changed: std::sync::Condvar,
+}
+
+impl RowGate {
+    /// The gate on the rows of the chain of `live`, closed.
+    fn on(live: &Live) -> std::sync::Arc<Self> {
+        let gate = std::sync::Arc::new(Self {
+            state: std::sync::Mutex::new((0, 0)),
+            changed: std::sync::Condvar::new(),
+        });
+        let theirs = std::sync::Arc::clone(&gate);
+        let hook: crate::entry_audit::RowHook = std::sync::Arc::new(move |point| {
+            if point != "published" {
+                return;
+            }
+            let mut state = theirs.state.lock().unwrap();
+            state.0 += 1;
+            let batch = state.0;
+            theirs.changed.notify_all();
+            drop(
+                theirs
+                    .changed
+                    .wait_timeout_while(state, GATE_WAIT, |(_, may)| *may < batch)
+                    .unwrap(),
+            );
+        });
+        crate::entry_audit::set_row_hook(&live.dir.join("entry-audit.log"), Some(hook));
+        gate
+    }
+
+    /// Waits until batch `batch` (counted from 1) is published.
+    fn wait_for(&self, batch: u64) {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, GATE_WAIT, |(published, _)| *published < batch)
+            .unwrap();
+        assert!(state.0 >= batch, "batch {batch} was not written");
+    }
+
+    /// Lets the writer go on after batch `batch`.
+    fn pass(&self, batch: u64) {
+        self.state.lock().unwrap().1 = batch;
+        self.changed.notify_all();
+    }
+}
+
+impl Live {
+    /// A step with `count` commands that name a frame the display no longer shows. Each is refused
+    /// in the step, and its refusal is one row of the chain.
+    fn refused_commands(&mut self, count: usize) {
+        let generation = self
+            .frame
+            .controller_views
+            .first()
+            .expect("target view")
+            .generation;
+        let at = self.now_ns + SECOND;
+        let gone = self.frame.sequence + 1;
+        let commands = (0..count)
+            .map(|_| {
+                self.sequence += 1;
+                row(
+                    at,
+                    self.sequence + 1000,
+                    &format!("COMMAND\t{PLAN}\t{generation}\t{gone}\t1\tPO_REQUEST\t2"),
+                )
+            })
+            .collect();
+        self.step(SECOND, commands);
+    }
+
+    /// The rows of the chain that wait for their flush.
+    fn rows_waiting(&self) -> usize {
+        regional_pending_entries(&self.rt)
+            .expect("the entries are deferred")
+            .outbox_len()
+    }
+
+    /// The syncs the log has asked for.
+    fn log_syncs(&self) -> u64 {
+        self.log.session.log().syncs()
+    }
+
+    /// Fails with the reason when the log has stopped.
+    fn assert_logging(&self, when: &str) {
+        if let Some(stop) = self.log.session.stop() {
+            panic!("{when}: the log stopped: {}", stop.reason);
+        }
+    }
+
+    /// Waits until the writer has done all it was handed.
+    fn wait_until_idle(&mut self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        self.log
+            .session
+            .write_behind(
+                Box::new(move || {
+                    let _ = done.send(());
+                    Ok(())
+                }),
+                0,
+            )
+            .unwrap();
+        wait.recv_timeout(GATE_WAIT).expect("the writer is idle");
+    }
+
+    /// Waits until every record of the log is on disk.
+    fn wait_until_durable(&self) {
+        let began = Instant::now();
+        while self.log.session.durable_watermark().unwrap().1 < self.log.session.log().records() {
+            self.assert_logging("catching up");
+            assert!(began.elapsed() < GATE_WAIT, "the log did not catch up");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+// Derivation: the writer is held on the job of the rows, with a flush of the first of them waiting
+// behind it. The three steps made then find 0, 1 and 2 earlier seconds waiting and the strip is
+// quiet; the fourth finds three and says three, not the four cutoffs. The line is in the log, so
+// the replay is the same.
+// REQ: OA-REG-078
+#[test]
+fn the_log_behind_line_counts_seconds_and_a_flush_does_not_raise_it() {
+    let mut live = Live::start("burst-line", None, None, &[]);
+    let gate = RowGate::on(&live);
+    live.refused_commands(5);
+    gate.wait_for(1);
+    live.log.settle_due(&mut live.rt);
+    assert_eq!(live.rows_waiting(), 0, "one flush took the five rows");
+    for _ in 0..3 {
+        live.step(SECOND, Vec::new());
+        assert_eq!(crate::runtime::regional_log_behind(&live.rt), None);
+    }
+    live.step(SECOND, Vec::new());
+    assert_eq!(crate::runtime::regional_log_behind(&live.rt), Some(3));
+    gate.pass(u64::MAX);
+    live.wait_until_durable();
+    let (live_chain, replayed) = live_and_replayed_chain(live);
+    assert_eq!(live_chain, replayed, "the chain, byte for byte");
+}
+
+// Derivation: the step of the refused commands is on disk before its rows are written. The rows
+// land and are flushed, and the disk then does not come back. The steps after it find 0, 1, ... 10
+// seconds waiting; the next, the twelfth, finds eleven and stops the log, as the twelfth does
+// behind a call that hangs with no row flushed: the flush that waits makes it no later.
+// REQ: OA-REG-078, OA-REG-115
+#[test]
+fn a_disk_that_is_down_in_a_burst_of_rows_stops_the_log_at_ten_seconds_behind() {
+    let mut live = Live::start("burst-down", None, None, &[]);
+    let gate = RowGate::on(&live);
+    live.refused_commands(16);
+    gate.wait_for(1);
+    live.log.settle_due(&mut live.rt);
+    let mut steps = 0;
+    while live.log.session.stop().is_none() {
+        assert!(steps < 20, "the log of a disk that is down did not stop");
+        let (applied, _) = live.step(SECOND, Vec::new());
+        assert!(applied.frame.is_some(), "the picture goes on");
+        steps += 1;
+    }
+    let reason = live.log.session.stop().unwrap().reason.clone();
+    assert!(reason.contains("ten seconds are waiting"), "{reason}");
+    assert_eq!(steps, crate::durable_sync::CHANNEL_CUTOFFS + 2);
+    gate.pass(u64::MAX);
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the outbox is full, 256 rows, four batches. The first batch is flushed; its flush
+// waits behind the job of the rows, so while the other three land no flush is made and 192 rows
+// keep their places. Once the first is on disk they are taken 64 at a time, each flush after the
+// one before it is on disk: four syncs for the 256 rows. Every row is recorded and the log replays
+// to the same chain.
+// REQ: OA-REG-078, OA-REG-115, OA-REG-116
+#[test]
+fn one_flush_waits_at_a_time_and_the_next_takes_the_rows_written_meanwhile() {
+    use crate::entry_pending::MAX_OUTBOX;
+    let mut live = Live::start("burst-full", None, None, &[]);
+    let gate = RowGate::on(&live);
+    live.refused_commands(MAX_OUTBOX);
+    assert_eq!(live.rows_waiting(), MAX_OUTBOX, "the outbox is full");
+    let before = live.log_syncs();
+    gate.wait_for(1);
+    live.log.settle_due(&mut live.rt);
+    assert_eq!(live.rows_waiting(), MAX_OUTBOX - 64);
+    for batch in 2..=4 {
+        gate.pass(batch - 1);
+        gate.wait_for(batch);
+        assert!(!live.log.entries_due(&mut live.rt), "batch {batch}");
+        live.log.settle_due(&mut live.rt);
+        assert_eq!(live.rows_waiting(), MAX_OUTBOX - 64, "batch {batch}");
+    }
+    assert_eq!(live.log_syncs(), before + 1, "one flush waits");
+    gate.pass(u64::MAX);
+    let began = Instant::now();
+    while live.rows_waiting() > 0 {
+        assert!(began.elapsed() < GATE_WAIT, "the rows were not flushed");
+        if live.log.wait_for_entries(&mut live.rt, GATE_WAIT) {
+            live.log.settle_due(&mut live.rt);
+        }
+        live.assert_logging("the flushes");
+    }
+    assert_eq!(live.log_syncs(), before + 4);
+    live.wait_until_durable();
+    assert_eq!(live.chain_texts().len(), MAX_OUTBOX, "no row was lost");
+    let (live_chain, replayed) = live_and_replayed_chain(live);
+    assert_eq!(live_chain, replayed, "the chain, byte for byte");
+}
+
+// Derivation: the flush of the first 64 of a hundred rows waits when the log's file is removed under
+// the run, so its sync fails and it is never on disk. No step follows. The 36 rows behind it are
+// not held for it: the drain at the end of a run takes them and is done at once, where holding
+// them would keep it to its limit of thirty seconds and leave them.
+// REQ: OA-REG-113, OA-REG-115, OA-REG-116
+#[test]
+fn rows_are_not_held_for_a_flush_that_failed() {
+    let mut live = Live::start("flush-failed", None, None, &[]);
+    let gate = RowGate::on(&live);
+    live.refused_commands(100);
+    gate.wait_for(1);
+    live.log.settle_due(&mut live.rt);
+    assert_eq!(live.rows_waiting(), 36);
+    std::fs::remove_file(live.dir.join("run.log")).unwrap();
+    gate.pass(u64::MAX);
+    let began = Instant::now();
+    assert!(live.log.drain_entries(&mut live.rt), "rows were left");
+    assert!(began.elapsed() < Duration::from_secs(15));
+    assert_eq!(live.rows_waiting(), 0);
+    let (summary, dir) = live.finish();
+    assert!(summary.stop.is_some(), "the log's file was removed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the rows are the fresh writer's, and the input log's writer is held, so the flush of
+// the first row waits. The second row is written meanwhile and has its result: nothing is to be
+// handed over again, so the loop is not told to look again in the time of a retry, which is past,
+// and sleeps until the flush is on disk.
+// REQ: OA-REG-116
+#[test]
+fn a_row_that_waits_for_the_flush_before_it_gives_the_loop_no_time_to_look() {
+    let mut live = Live::start("flush-idle", None, None, &[]);
+    let gate = RowGate::on(&live);
+    gate.pass(u64::MAX);
+    live.log.session.serve_from_fresh_writer(&mut live.rt);
+    let release = live.log.hold_writer_for_test();
+    live.refused_commands(1);
+    gate.wait_for(1);
+    live.log.settle_due(&mut live.rt);
+    assert_eq!(live.rows_waiting(), 0, "the first row is flushed");
+    live.refused_commands(1);
+    // The fresh writer takes the row when it is idle again.
+    let began = Instant::now();
+    while gate.state.lock().unwrap().0 < 2 {
+        assert!(
+            began.elapsed() < GATE_WAIT,
+            "the second row was not written"
+        );
+        live.log.entries_due(&mut live.rt);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(crate::input_log::entry_pump::CHAIN_RETRY * 2);
+    assert!(!live.log.entries_due(&mut live.rt), "the row waits");
+    assert_eq!(live.rows_waiting(), 1);
+    // What is left is the time the held call on the log's writer has, some seconds from now.
+    let next = live.log.entry_deadline(&live.rt).expect("a call is held");
+    assert!(next > Instant::now() + Duration::from_secs(1));
+    release.send(()).unwrap();
+    let (_, dir) = live.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: each sync of the log takes a quarter of a second. An entry needs two of them, its
+// step's and its flush's, so the loop is watched for half a second at the least: with a step only
+// when an input is due it makes a few, and with one every few milliseconds it would be past the ten
+// seconds the log may be behind before the entry took effect.
+// REQ: OA-REG-115, OA-REG-116
+#[test]
+fn the_loop_of_these_tests_does_not_stop_the_log_of_a_slow_disk() {
+    let mut live = Live::start("slow-loop", None, None, &[]);
+    for _ in 0..40 {
+        arm_stall(&live.dir, "input-log-sync", Duration::from_millis(250));
+    }
+    live.enter(SECOND);
+    loop_until(&mut live, |live| live.open_pointouts() == 1);
+    let (live_chain, replayed) = live_and_replayed_chain(live);
+    assert_eq!(live_chain, replayed, "the chain, byte for byte");
+}
+
+#[path = "entry_slow_disk_tests.rs"]
+mod slow_disk;

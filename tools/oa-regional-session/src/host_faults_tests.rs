@@ -102,7 +102,7 @@ fn a_step_between_two_cutoffs_is_written_once() {
 // REQ: OA-REG-109
 #[test]
 fn a_restarted_watch_writes_the_absence_first_and_once() {
-    let mut watch = HostWatch::after_restart(stamp(50_000, 50));
+    let mut watch = HostWatch::after_restart(stamp(50_000, 50), false);
     assert_eq!(
         kinds(&mut watch, stamp(61_500, 0)),
         vec![(CLASS_RESTARTED, 11_500)]
@@ -113,11 +113,45 @@ fn a_restarted_watch_writes_the_absence_first_and_once() {
 // REQ: OA-REG-109, OA-REG-110
 #[test]
 fn a_restart_across_a_wall_clock_stepped_back_says_so_and_publishes_no_negative_time() {
-    let mut watch = HostWatch::after_restart(stamp(50_000, 50));
+    let mut watch = HostWatch::after_restart(stamp(50_000, 50), false);
     assert_eq!(
         kinds(&mut watch, stamp(20_000, 0)),
         vec![(CLASS_RESTARTED, 0), (CLASS_CLOCK_STEP, -30_000)]
     );
+}
+
+// Derivation: the old run's log had stopped, so its picture went on after the last cutoff in the
+// log for a time nothing holds. The time from that cutoff to the first of the new run is the most
+// the picture can have been absent, and the notice says UP TO. With
+// the wall clock stepped back between the two runs not even that is known.
+// REQ: OA-REG-109, OA-REG-116
+#[test]
+fn a_restart_from_a_stopped_log_gives_the_absence_as_the_most_it_can_have_been() {
+    for (now_ms, notices, says) in [
+        (
+            61_500,
+            vec![(CLASS_RESTARTED_AT_MOST, 11_500)],
+            "UP TO 11.5",
+        ),
+        (
+            20_000,
+            vec![(CLASS_RESTARTED_AT_MOST, 0), (CLASS_CLOCK_STEP, -30_000)],
+            "UNKNOWN",
+        ),
+    ] {
+        let mut watch = HostWatch::after_restart(stamp(50_000, 50), true);
+        assert_eq!(kinds(&mut watch, stamp(now_ms, 0)), notices);
+        assert!(kinds(&mut watch, stamp(now_ms + 1_000, 1)).is_empty());
+        let mut held = HostFaults::default();
+        let (class, value) = notices[0];
+        held.apply(HostNotice { class, value }).unwrap();
+        let (subject, text) = held.standing(0)[0].clone().unwrap();
+        assert_eq!(subject, SUBJECT_RESTARTED);
+        assert_eq!(
+            text,
+            format!("ENGINE RESTARTED - PICTURE ABSENT {says} S - REPORT TO TECHNICIAN")
+        );
+    }
 }
 
 // REQ: OA-REG-111
@@ -257,6 +291,7 @@ fn a_host_notice_is_record_kind_44_of_one_byte_and_eight_and_reads_back() {
         (CLASS_CLOCK_STEP, -7_200_000),
         (CLASS_LATE, 0),
         (CLASS_LATE, i64::MAX),
+        (CLASS_RESTARTED_AT_MOST, 11_500),
     ] {
         let (tag, body) = encode_input(&LogInput::HostNotice { class, value }).unwrap();
         assert_eq!(tag, 44);

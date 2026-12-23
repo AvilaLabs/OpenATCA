@@ -320,6 +320,11 @@
       "test_name": "the_picture_was_absent_from_the_last_logged_cutoff_to_the_first_new_one"
     },
     {
+      "requirement_id": "OA-REG-109",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "a_restart_from_a_stopped_log_gives_the_absence_as_the_most_it_can_have_been"
+    },
+    {
       "requirement_id": "OA-REG-110",
       "file": "tools/oa-regional-session/src/host_faults_tests.rs",
       "test_name": "a_clock_step_is_the_wall_clock_beyond_the_monotonic_clock_past_the_limit"

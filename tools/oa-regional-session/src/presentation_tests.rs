@@ -67,6 +67,11 @@ fn a_text_has_a_message_number_only_by_exact_identity() {
     // A text that fits a message's template, each placeholder one or more characters, is that
     // message; with nothing where a placeholder stands it is not.
     let template = number_of(&table, "NOT SENDABLE: {}");
+    // The three forms of the restart notice are one message.
+    for absent in ["12.3", "UP TO 12.3", "UNKNOWN"] {
+        let text = format!("ENGINE RESTARTED - PICTURE ABSENT {absent} S - REPORT TO TECHNICIAN");
+        assert_eq!(table.number(&text), 700, "{text}");
+    }
     assert_eq!(table.number("NOT SENDABLE: queue full"), template);
     assert_eq!(table.number("NOT SENDABLE: x"), template);
     assert_eq!(table.number("NOT SENDABLE: "), 0);

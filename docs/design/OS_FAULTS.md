@@ -72,6 +72,7 @@ One new kind, 24 (`STATUS_HOST_FAULT`), required, with the technician as its nex
 | Subject | Text | Message |
 |---|---|---|
 | 0 | `ENGINE RESTARTED - PICTURE ABSENT {s.t} S - REPORT TO TECHNICIAN` | 700 |
+| 0, from a log that had stopped | `ENGINE RESTARTED - PICTURE ABSENT UP TO {s.t} S - REPORT TO TECHNICIAN` | 700 |
 | 1 | `HOST CLOCK STEPPED FORWARD\|BACK {s.t} S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN` | 701 |
 | 2 | `PICTURE LATE {ms} MS - REPORT TO TECHNICIAN` | 702 |
 | (start) | `START REFUSED: CANNOT RESERVE {n} BYTES FOR {t} TRACKS, ONLY {g} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN` | 703 |
@@ -108,7 +109,9 @@ required item left unshown.
   the uninterrupted run's, and the picture is the uninterrupted run's at every cutoff after. The full state
   digest equals it again once the 60 s notice has lapsed.
 - **Display is told.** Kind 24, subject 0, the time absent, from the first frame after the restart (MSG-700).
-- **Evidence.** A `HostNotice` record (class 1) in the new log, `host notice 1 {ms}` in its evidence file; a
+  From a log that had stopped, the time since its last cutoff is more than the picture was absent, as the old run went
+  on past it: the notice (class 4) says UP TO, or UNKNOWN when the clock was stepped back as well.
+- **Evidence.** A `HostNotice` record (class 1 or 4) in the new log, `host notice 1 {ms}` in its evidence file; a
   replay of the new log reproduces it.
 - **Missing.** Nothing restarts the engine (above), and the absence the engine publishes is the host wall
   clock's: with the clock also stepped it says so (the negative case) and the number is not to be trusted.
@@ -257,15 +260,17 @@ investigator needs later, and the log's own failure is told on the scope, which 
 
 The rule, and the requirement it ties to (OA-REG-115, with OA-REG-078, OA-REG-113 and HZ-EVIDENCE-001):
 
-> No wait on the log's writer is without an end. A call on the disk that does not return, with no error,
-> stops the input log after at most ten seconds: the session goes on, the strip says `INPUT LOG STOPPED n`
-> from the next frame, and nothing waits on that writer again. A disk that is only slow, as slow as nine
-> seconds a call, is waited for, and the log does not stop.
+> The picture comes first, then the log. A step of a session with a person at it waits for the log's writer for
+> at most 50 ms in a second of the clock, all its waits together. A log eleven seconds behind stops, and the strip
+> says `INPUT LOG STOPPED n, ON DISK TO HH:MM:SS; REPORT TO TECHNICIAN` from the next frame. A run with nobody at
+> it waits for the disk, and its log is whole. No wait on the writer is without an end: a call on the disk that
+> does not return, with no error, stops the input log after at most ten seconds, and nothing waits on that writer
+> again.
 
 A full disk and a failing one answer with an error, and section 3 handles them. A disk that hangs answers
 with nothing. The log's writer is one thread that runs every write and sync in the order the step handed them
 over, so one call that does not return holds every wait behind it. Before this section nothing ended such a
-wait in an engine build: the step that reached the lag limit (ten cutoffs not on disk) waited for room, the
+wait in an engine build: the step that reached the lag limit (ten seconds not on disk) waited for room, the
 command that waits for its own record waited for its sync and then for the audit sync, one after another, and
 a full queue (1,024 items) held the hand-over. The picture was held for as long as the call took, which is for
 ever.
@@ -275,8 +280,19 @@ ever.
   fourteen times the worst slow call measured). Every wait on the writer (for room, the hand-over to a full
   queue, a cutoff's sync, an audit sync) ends at the first of two things: the input's deadline, `WRITER_WAIT`
   after the input began, shared by all the waits the input makes so that they cannot add up past it; and the
-  item the writer is running having run for `WRITER_WAIT`, so a step that reaches the lag limit behind a hung
-  call, which has had its time already, does not wait for a second ten seconds.
+  call the writer is on having run for `WRITER_WAIT`, so a step that reaches the lag limit behind a hung
+  call, which has had its time already, does not wait for a second ten seconds. A job of audit rows makes
+  several calls and says when it begins each (`CallClock`), so a long job on a slow disk is not taken for a
+  call that hangs.
+- **The share of a step** (`STEP_WAIT`, 50 ms). The clock is cut in seconds from the writer's start, and a paced run
+  may wait 50 ms in each, whatever it waits for: room, the queue, a cutoff's sync, an audit sync. Two waits on
+  either side of a boundary are the worst any one second holds, 100 ms. The step of the device session waits for none
+  of these but room, at the bound; its commands are held by their records and not by the step (OA-REG-116). The figure is
+  a twentieth of the second a frame has, and half of the lateness at which the strip says the picture is late
+  (`LATE_STEP_MS`, OA-REG-111). A healthy disk's sync fits it (an audited append took p99 9.8 ms here); a slow
+  disk's does not (the fsync p95 under load was 187 to 690 ms), and is then behind, not waited for.
+- **Which run is which.** `console_log` (`operator.rs`), `recording_log` (`cli.rs`), `drive_log`
+  (`whole_nas_commands.rs`) and `SessionLog::begin_rebuild` set it; OA-REG-115 names each program.
 - **At the limit** the writer is given up: the failure is "the disk did not answer within 10s", the log stops
   through the path of any failed sync (`fail_writer`, kind 11), the step goes on and the log stays a prefix.
   The records the writer had not written are counted as not logged, as for a failed write. After the stop no
@@ -287,12 +303,17 @@ ever.
   the call lands on the disk, so the file can be longer than the stop says by that one record and no more.
 - **The close is bounded by the same limit.** `finish` waits for the writer for at most `WRITER_WAIT`, then gives
   it up, drops the thread's handle (the thread runs on detached and ends when its call returns, or with the
-  process), says so in the stop and in the durable file's `abandoned` state, and does not take the evidence
-  file's lock when the thread may hold it (it tries it once).
+  process), and does not take the evidence file's lock when the thread may hold it (it tries it once). The stop
+  line says whether the disk did not answer a call or did not finish in the time, how many records are known to
+  be on disk and how many seconds of the session are not; the line after it counts the inputs with no record.
+  The log is named among the files that did not answer, so the manifest has a `close_incomplete` line for it
+  and no completion marker is written.
 - **Detected by.** The wait itself, and for a command that does not wait (one that is not at a cutoff and
   shows as recording) the ticket's poll: a ticket whose sync is behind a call that has run for the limit fails.
 - **Evidence.** The stop line in the evidence file ("the disk did not answer within 10s (waiting for the log's
   sync)"), written when the log closes: the step does not write to the disk that hung.
+
+The table is of an unpaced run, but for its plain cutoffs and audited commands, which wait for nothing in either.
 
 | Hang in | Input that waits | What it waited (limit 2 s in the test, the call held for ever) | Test |
 |---|---|---|---|
@@ -301,7 +322,8 @@ ever.
 | the same | an audited command (a ticket, no wait) | none; its ticket fails at the limit | the same |
 | calls of 1.4 s, 1.4 s and 4 s in a row, limit 4 s | an operator step | the limit (4 s), not the 6.8 s of the calls | `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum` |
 | log sync at close | `finish` | the limit, the call being held for ever | `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so` |
-| log write, queue full | a console line | the limit | `a_full_queue_behind_a_hung_write_ends_at_the_limit` |
+| log write, queue full | a console line | the limit; in a paced run its share of the second | `an_unpaced_full_queue_behind_a_hung_write_ends_at_the_limit`, `a_full_queue_behind_a_hung_write_stops_the_log_and_no_line_waits_past_its_share` |
+| log write, log sync | an operator step of a paced run | its share of the second, and the log goes on behind to its bound | `an_operator_step_of_a_paced_run_waits_for_its_share_and_the_log_goes_on_behind_to_its_bound` |
 | log sync, 2 s, limit 10 s | an operator step | 2.02 s, and the log does not stop | `a_two_second_stall_is_waited_for_and_does_not_stop_the_log` |
 
   After each stop the next four inputs (a step, an operator step, an audited command, a console line) took under
@@ -331,6 +353,37 @@ ever.
   - A write that hangs in the kernel in uninterruptible sleep keeps its thread until the device answers; the
     thread's file stays open until then.
 
+### What a stopped log leaves behind (OA-REG-078)
+
+A log that stops because the disk is only slow is the designed result of the rule above, so its traces have to be
+right. `log_stop.rs` holds the one form of the stop, a line with the records kept, the inputs not logged, the last
+second on disk, the second of the stop and the reason, and everything that states a stop uses it.
+
+| What happened to the session | What is on disk |
+|---|---|
+| It closed | the line in the manifest, `CLOSED_LOG_PARTIAL` in place of `COMPLETE`, `<log>.stopped`, the journal's row |
+| It was killed | `<log>.stopped`, without the count of inputs not logged |
+| It was killed and the stop file could not be written | the operator journal's row, handed to the disk once the file has failed or taken ten seconds |
+| It was killed and neither was written | the entry chain, when it has commands of more than 12 cutoffs after the log's last |
+| It was killed soon after the stop, or nobody entered a command | nothing: no trace at all |
+
+- **The thread.** The stop file is made, written and synced, with its folder, by a thread of its own (`log-stop`),
+  because the log's writer may be the one in a call that does not return. A step starts it and looks at where it
+  stands, and waits for nothing. A write that failed is tried again after ten seconds. The close waits for it last,
+  inside its one deadline, except that a write which has just begun has half a second whatever is left: a close can
+  pass its limit by that half second.
+- **Who reads it.** `replay-log`, the bundle's export (which refuses the run) and `resume` (`Resumed::stopped`). The
+  first two also take the entry chain's word where nothing states the stop. A chunk of a rolling log is read with the
+  folder's `stopped.txt`.
+- **What a replay may say.** What is written. Of a command with no outcome in the log it gives the record and the
+  refusal the chain has with the same position, action, target and time, and where there is no refusal it says that the
+  outcome is not known: a refusal may have been lost with the machine, and nothing in the files can show that.
+- **What is not covered.** A crash after a stop can leave no trace at all: the stop file and the journal's row are each
+  written by a thread, on a disk that is by then slow or hung, and until one of them is there only the entry chain can
+  show the stop, when enough was entered after it. A log put in another folder by `--input-log` has its stop file
+  beside it, but the manifest, the journal and the chain are in the output folder and are not looked for there; the
+  replay names each file it did not find.
+
 ### The entry record off the step thread (OA-REG-116): on in the device session
 
 A session that has logged `DeferEntries` (the device session logs it itself, before its first cutoff; scripts, replays and runs of `main.rs` do not, and stay as the bullets above describe them) admits a controller's entry at its step and does not wait for the
@@ -339,16 +392,18 @@ checkpoint moves only through the logged `ChainFlush`, and the entry takes effec
 once the flush that holds its record is synced, so the replay appends the same rows at the same log positions.
 The step makes no call on the chain, the log or the evidence file and makes no wait on the writer.
 
-- **One row, one critical section.** A writer takes the chain's path first; only then does it check that its
-  thread is still wanted and that the row has no result, read the chain's position, add the loss tally ahead
-  of the row, append and sync, and publish the result; the path is freed last. The input log's thread and the
-  fresh thread both go through `entry_audit::append_row`, so a row is either published or still inside the call
+- **One batch of rows, one critical section.** A writer takes the chain's path first; only then does it check
+  that its thread is still wanted and which rows have no result, read the chain's position, add the loss tally
+  ahead of its row, append up to 64 rows with one write and one sync, and publish their results; the path is
+  freed last. A batch that fails is rolled back and tried once more; failing again, its rows are lost and
+  counted. The input log's thread and the
+  fresh thread both go through `entry_audit::append_rows`, so a row is either published or still inside the call
   that holds the path, and "not written" always means the record is not on the chain. A call that does not
   return holds the path; the other writer waits half a second, leaves its row without a result and tries
   again, and the entry is refused at its time (five seconds from admission) or, once the call has run for the
   call limit, at once. When the call returns the record is on the chain once, as requested, with the refusal
   behind it.
-- **A fresh writer** takes the rows when the log's writer cannot (the log stopped, or an item on it has run
+- **A fresh writer** takes the rows when the log's writer cannot (the log stopped, or a call on it has run
   for its limit). At most two threads that have not returned are left behind (`MAX_HUNG_THREADS`), the log
   writer's among them; past that an entry is refused at once and no thread is started.
 - **The loop waits on the writers, not on a clock.** The writers ring a wake (`loop_wake.rs`: a local socket

@@ -2009,34 +2009,25 @@ pub(crate) fn run(
     }
 }
 
-/// Queues the refusal of a held command that was not applied, and gives the text its row shows:
-/// the command is refused for `reason` and nothing changed. It is built as the refusal of a
-/// command that failed its checks, and is not waited for.
-pub(crate) fn queue_refusal(
-    audit: &mut AlertControlAudit,
-    pending: &mut crate::entry_pending::PendingEntries,
+/// The refusal record of a held command that is refused before or after it took effect, from the
+/// command alone. It is built as the refusal of a command that failed its checks; the alert that
+/// was open when the command was entered is not known here, so its start is `none`.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
     cmd: &AlertControlCommand,
     of: &str,
     reason: &str,
-) -> String {
-    let text = format!("REFUSED: {}", reason.to_ascii_uppercase());
-    let Ok(role) = oa_audit_core::authorize_principal(
+) -> Option<Event> {
+    let role = oa_audit_core::authorize_principal(
         &audit.registry,
         cmd.principal,
         Action::AlertAcknowledge,
-    ) else {
-        return text;
-    };
-    let Ok(now_ns) = i64::try_from(cmd.time_ns) else {
-        return text;
-    };
+    )
+    .ok()?;
+    let now_ns = i64::try_from(cmd.time_ns).ok()?;
     let mut planned = plan(cmd, &[], now_ns);
     planned.detail += of;
-    if let Ok(event) = audit_event(cmd.principal, role, &planned, cmd, Err(reason)) {
-        let mut sink = Sink::new(pending, crate::entry_held::Mode::End);
-        let _ = sink.append(audit, event, Record::Refusal);
-    }
-    text
+    audit_event(cmd.principal, role, &planned, cmd, Err(reason)).ok()
 }
 
 #[cfg(test)]

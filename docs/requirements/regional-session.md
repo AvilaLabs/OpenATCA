@@ -437,24 +437,31 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   listed field, and the pixel digest is the one of the drawn frame.
 - **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
   records written so far stay a valid prefix, later inputs are applied and counted as not logged, and the
-  controller's strip says so from the next frame. What is durable when (the group commit): each record and
+  controller's strip says so from the next frame. What a stopped log leaves on disk is in "A stopped log" below. What is durable when (the group commit): each record and
   evidence line is handed to one writer thread, which writes it, and at a frame cutoff the sync is handed to it
-  too; at most ten cutoffs wait behind the one being synced; the step does not wait for the disk, so a frame can be shown before its record is on disk, by up to
+  too; at most ten seconds of the session wait behind the one being synced; the step does not wait for the disk, so a frame can be shown before its record is on disk, by up to
   the lag the strip shows, and a crash can lose the cutoffs not yet synced, at most ten seconds' worth and the
-  one being synced. The writer publishes the cutoffs and records on disk (the durable watermark). When more
-  than two earlier cutoffs are not yet on disk the strip shows INPUT LOG BEHIND n S, after INPUT LOG STOPPED
+  one being synced. Only a cutoff that closes a second (a step) counts as one of the ten and in the lag. A flush
+  of the entry audit chain's rows (`ChainFlush`, OA-REG-116) is synced and numbered in the same order, so that an
+  entry can be held until its flush is on disk, and stands for no second: it neither stops the log nor raises the
+  line below. One flush waits at the most (OA-REG-115). The writer publishes the cutoffs and records on disk (the durable watermark). When more
+  than two earlier seconds are not yet on disk the strip shows INPUT LOG BEHIND n S, after INPUT LOG STOPPED
   where both apply, and the line clears when one or none is behind. The line is a record of the log (input
-  kind 37), written and applied before the cutoff whose frame first shows it and again whenever the lag it
+  kind 37), written and applied before the step whose frame first shows it and again whenever the lag it
   names changes, so a replay of the log shows it at the same frame as the live run and the evidence digests
   agree; it has its own line in the evidence. A measurement that compares two runs byte for byte keeps the
   sync beside the step, where the line cannot be raised. A `durable` line in a file beside the
   evidence (`<log>.durable`, or `durable.txt` in a rolling log's folder; the evidence itself stays one line to
   a record) gives the records and cutoffs on disk, the cutoffs handed over, the times the line was raised, the largest
-  lag, whether it was raised at the end, and the times a full channel made the step wait. A full channel
-  makes the step wait for room and the wait is a missed deadline if it passes the second: no record is dropped.
+  lag, whether it was raised at the end, and the times a hand-over found the channel full or ten seconds
+  waiting. Then the log of a paced run (a person at its picture) stops once the step has waited for its share of the
+  second, and the step of an unpaced run (a script, a recording, a measurement, a rebuild) waits for room, for no
+  longer than the limit of OA-REG-115, which names each program and its side.
   A step that can write the entry audit file (an operator entry in the batch, with the audit configured) waits
   until its own record is on disk before it writes the audit record, so no audit record is durable before its
-  input and an audited command is acknowledged only after its record is durable. The step does not sync the entry audit chain: it writes the record, with the same bytes and hash links as before, and
+  input and an audited command is acknowledged only after its record is durable. In a paced run that does not defer
+  its entries (no program is one: the device session defers) the wait is no longer than the share of OA-REG-115; past it
+  the audit record can reach the disk before its input's, and a ticket says that it is not known to be there. The step does not sync the entry audit chain: it writes the record, with the same bytes and hash links as before, and
   hands the file's sync to the writer, behind the input's own sync. A cutoff that carries an audited request waits
   for that sync before its result is acknowledged. Any other audited input does not wait: the console shows it
   at once as recording, not yet accepted, and as its result only once the sync has run (OA-REG-097 gives the
@@ -469,6 +476,37 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   Measured at 10,000 aircraft on one GitHub runner (run 47027385324) before the group commit: the log added a
   median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to 232 ms beside it. Not measured on
   a physical disk.
+  - **A stopped log.** A log that stopped, whatever the reason (slow, hung, full, an error), is a part of its
+    session, and what the session leaves on disk says so. One line, `input_log_stopped`, gives the records kept, the
+    inputs not logged, the last second on disk, the second of the stop and the reason. It is in the manifest of the
+    console and of a recorded run, and the session is not marked `COMPLETE`: the marker is `CLOSED_LOG_PARTIAL`,
+    which holds the manifest's hash and that line, and says that the session closed and its log is partial. A crash
+    leaves the line too: when the stop is first seen it is written to `<log>.stopped` (`stopped.txt` in a rolling
+    log's folder) and synced, by a thread that does this alone and is never the log's writer; no step waits for it.
+    When it cannot be written, or takes ten seconds, the console's operator journal, which has the line, is queued
+    for the journal's writer without waiting for its window to fill; it is on the disk when that writer has come to
+    it, and nothing waits for it. A crash before any of these is on the disk can leave no trace of the stop. Its
+    count of inputs not logged is `-`, as a killed session leaves nobody to count. A log is not created beside
+    another's stop file.
+  - **Its replay.** `replay-log`, with and without `--check-evidence`, prints the stop and ends with the time it
+    vouches for and that it vouches for nothing after it. It says what is written and concludes nothing. Each
+    command the log holds with no outcome has a line, `outcome_not_logged`, and is no error. The entry chain beside
+    the log is searched for its position, action, target and time, never for the text of the request, and the line
+    says what is there: one record and one refusal, `recorded as n and refused as m`, with the reason; one record
+    and no refusal, `recorded as n, no refusal on the chain; whether it took effect is not known`, with why it is
+    not (the log had stopped, the session was killed, records were lost); no record; or, where more than one
+    command, record or refusal has them, `the chain cannot tell which`, with the numbers. A command entered in the
+    last second the log holds may have had another like it after the log's end, and the line says so. The report
+    names the files it looked for beside the log and did not find: the manifest, the journal, the chain and the stop
+    file, also of a log given from elsewhere; for a chunk of a rolling log the stop file is the folder's
+    `stopped.txt`. A log with no word of a stop whose session did not close is taken for a stopped one when its
+    chain has commands of more than 12 cutoffs after its end, which is the most a log that did not stop is behind
+    (ten waiting, the one being synced and the one being made). The time between them says nothing, as a recording
+    may have a cutoff a minute. A difference the stop does not explain is an error as before.
+  - **Tests.** `operator_log_stopped_tests.rs`, `stopped_replay_tests.rs`, `log_stop_tests.rs`,
+    `tests/input_log_session.rs` (`a_cli_session_whose_log_fills_publishes_every_frame_and_says_so`),
+    `tests/operator_input_log.rs` (`a_console_whose_log_fills_publishes_every_frame_and_says_so`), `tests/os_faults.rs`
+    (`a_process_killed_after_its_log_stopped_leaves_the_stop_on_disk_and_the_restart_reads_it`).
 - **OA-REG-079** `regional-scale-load --recovery DIR` measures how long a session takes to rebuild itself from
   its input log. It runs the synthetic scale load (no recording, no FAA data) for the warm-up and the measured
   seconds, one logged receipt cutoff per second, with a file-backed input log and its evidence file in the new
@@ -1273,7 +1311,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   --keep` leaves such a directory for the synthetic load, with `--render` so the frames have pixels. Export copies each
   file in one bounded pass while it hashes it, walks the chain of the copy with the input log's own reader, takes the
   digests from the last `frame` line of the evidence, and refuses a run whose evidence has a line for a stop of the log,
-  no frame, or a count of lines other than the count of records. The bundle it made is verified (OA-REG-092) before the
+  no frame, or a count of lines other than the count of records. A run whose log stopped is refused first and by name,
+  wherever the stop is stated and where only the entry chain beside the log shows it (OA-REG-078, A stopped log), as it is
+  not a whole run. The bundle it made is verified (OA-REG-092) before the
   receipt is printed; a run that does not make a good bundle leaves no OUT_DIR behind, and an OUT_DIR that already
   exists is refused and left alone. The receipt gives the `MANIFEST`'s own SHA-256, the record count, the two digests and
   the build id, one value to a line. The `MANIFEST`'s SHA-256 is the one number to hand to the receiver by a way other
@@ -1705,7 +1745,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     as one on the step did. The input log's and its evidence's writes, chunk rolls and removals are made by the group
     commit's writer thread (OA-REG-078), in the order the step made them, so the bytes of the log, the evidence and
     the audit chain are those of the sequential form, which a test holds to the digests of the files from before the
-    move. The writer's channel holds 1,024 items and at most ten cutoffs wait behind the one being synced; a write
+    move. The writer's channel holds 1,024 items and at most ten seconds wait behind the one being synced; a write
     that fails there closes the log where it stands, with the records it could write and every later input counted as
     not logged, as one that failed on the step did. An audited command whose record is not on disk by the next cutoff
     is left shown as recording and is shown as accepted at a later second, so the step does not wait for it. A test
@@ -1990,7 +2030,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   host wall clock, measured from the stamp of the last logged cutoff) before the first new cutoff; the frame carries a
   required status of kind 24, subject 0, `ENGINE RESTARTED - PICTURE ABSENT {s.t} S - REPORT TO TECHNICIAN` (message
   700), for 60 seconds of engine time (`NOTICE_SHOWN_NS`). A replay of the new log gives the same status at the same
-  frame. The tracks, flags and open alerts are those of the uninterrupted run at every cutoff.
+  frame. The tracks, flags and open alerts are those of the uninterrupted run at every cutoff. When the old log had
+  stopped (OA-REG-078, A stopped log) the restart is told so (`Resumed::stopped`): what is rebuilt ends at the stop, and the
+  picture went on after it for a time nothing holds. The notice is then of class 4 and the time from the log's last cutoff
+  is given as the most it can have been absent, `PICTURE ABSENT UP TO {s.t} S`, or as `UNKNOWN S` when the wall clock was
+  stepped back as well. A build from before class 4 refuses the record by name. When the new log stops while the session is rebuilt it is told that too
+  (`Resumed::new_log_stop`).
   - **Tests.** `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,
     `host_faults_tests.rs`, the kit scenario `os_faults`.
 
@@ -2044,27 +2089,121 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `a_seam_injected_panic_in_another_thread_or_the_sync_worker_...`,
     `without_the_hook_a_thread_panic_leaves_the_process_running_on_a_dead_thread`).
 
-- **OA-REG-115** No wait on the input log's writer is without an end. A call on the disk that does not return,
+- **OA-REG-115** The picture comes first, then the log. In a session with a person at it a disk too slow for the
+  input log never makes a frame late: an old picture looks current, and a log that ends says so. A step of such a
+  session waits for the log's writer for at most 50 ms in each second of the clock, all its waits together
+  (`STEP_WAIT`; so at most 100 ms in any one second), and what does not fit goes on being behind. The log may be
+  behind by ten seconds and the one being synced, eleven, and by 1,024 items on the writer's queue (`QUEUE_ITEMS`);
+  the records of eleven seconds are 5.3 MB of memory at 10,000 aircraft and 0.5 MB at 1,000. The queue is bounded in bytes
+  too, 32 MiB (`QUEUE_BYTES`), some six times those 5.3 MB; one item larger than that is taken when no other bytes wait.
+  Past any of the three the log stops, and every second that is on disk is kept. The rows of the entry audit chain that wait are at most 256
+  (`MAX_OUTBOX`); past that the log does not stop, and an entry is refused or a row counted as lost (OA-REG-116). The strip says `INPUT LOG STOPPED n, ON DISK TO HH:MM:SS; REPORT TO
+  TECHNICIAN` in the alert colour, n the inputs not logged and the time that of the last second on disk (with none on
+  disk it gives the count alone), and the frames, the alerts and the commands that take effect at once (OA-REG-116) go
+  on. An entry that waits for its record then is under the rule of any stopped log (OA-REG-116, Writers): its row goes to
+  the thread that writes only rows, it takes effect once its record is on the chain there, and it is refused at its
+  five seconds if that does not come. A second here is a step: a run driven through a recording by hand is behind
+  by the steps it has made, however fast they were made.
+  Each program has a side, and it is not a setting. The picture is first in the device session of
+  `oa-regional-console`, live and training. The log is first, and the step waits for the disk so that the log is whole,
+  where nobody is at the picture: a script session of `oa-regional-console`, a recording run by
+  `oa-regional-session`, the loads of `regional-scale-load`, and a session being rebuilt from an old log
+  (`input_log_recover::resume`), which is driven as its caller set it once all it rebuilt is on disk. A replay
+  (`replay-log`) reads a log and writes none. A device session whose log gets no writer thread would sync beside
+  its step, so it does not start, and says REPORT TO TECHNICIAN.
+  No wait on the input log's writer is without an end. A call on the disk that does not return,
   with no error, is given up at the limit `WRITER_WAIT` (ten seconds, `CHANNEL_CUTOFFS` cutoffs at one a second):
   every wait on the writer (for room behind the lag limit, the hand-over to a full queue, a cutoff's own sync,
   an audit sync, and the close) ends at the first of the input's one deadline, shared by all the waits that input
-  makes, and the item the writer is running having run for the limit. At the limit the log stops through the path
+  makes, and the call the writer is on having run for the limit. A job of audit rows makes several calls and each
+  is timed from its own start, here and in the limit of the thread that writes only rows (OA-REG-116). At the limit
+  the log stops through the path
   of any failed sync (`INPUT LOG STOPPED`, OA-REG-113): the session goes on, the log stays a prefix, the records the
   writer had not written are counted as not logged, and nothing waits on that writer again. A call that returns
   after the stop moves no count and no item behind it is run; a write that was already in the call lands, so the log
   file can be longer than the stop says by that record. The close does not join a writer for longer than the limit.
-  A disk that is slow and answers within the limit is waited for and does not stop the log. The entry audit's own
-  append on the step thread is not bounded by this requirement.
+  What a close that runs out of it loses is the end of the session as the disk had not taken it: the seconds still
+  waiting, their records, and the evidence lines behind them. The log says so: the stop line gives the records
+  written, the count of them known to be on disk and the seconds that are not, and the line after it the inputs
+  with no record; the close names the log as incomplete, in the manifest too, and writes no completion marker. A log
+  that stopped before the close began is stated as OA-REG-078 says (A stopped log).
+  A disk that is slow and answers within the limit does not stop the log while fewer than eleven
+  seconds of the session wait for it; at eleven a paced log stops, whatever the disk answers, and an unpaced one
+  holds its step for room, and stops when one wait reaches the limit. A slow spell that ends inside the bound is caught
+  up with nothing lost: thirty seconds at 1 s a sync are. Thirty seconds at 1 s for every call are not, because a second
+  is two calls at the least: the log stops at second 16. A bound of 22 s would carry them, with twice the memory
+  and up to 23 seconds of the log lost in a crash. A burst of audit rows does not
+  bring the log there: rows are put on their chain 64 to a write and a sync, and one flush of them waits at a time,
+  each taking the rows written since the last, up to 64, so a full outbox (256 rows) costs four syncs of the chain
+  and four of the log however slow the disk is. An entry takes effect only when the flush that holds its own row is
+  on disk.
+  The slowest disk the log keeps up with is a limit and not a fault. With a step a second, and every ten seconds 16
+  audit rows with a controller's command entered behind them, the log keeps up and every command takes effect while a
+  sync takes 0.62 s or less (writes that go to the machine's memory at once), or while every call, the writes too,
+  takes 0.26 s or less. Just past that the log still keeps up and commands that wait for their record are refused at
+  their five seconds (OA-REG-116), some at 0.28 s a call and all from 0.64 s a sync. From 0.72 s a sync, or 0.30 s a
+  call, the log falls behind for good: it is ten seconds behind after 317 s and 137 s, and after 33 s and 16 s at 1 s,
+  14 s and 13 s at 3 s. The controller then sees `INPUT LOG BEHIND n S` rise to 10 or 11, and each command that waits
+  for its record refused with "the entry was not recorded in time; REPORT TO TECHNICIAN". At eleven the log stops,
+  the strip says so and the picture goes on.
+  Measured in real time over 60 steps with that load (GitHub run 51291751343), the lateness that of the latest
+  frame, from when its step was due. A step waits for the disk only where the log is at its bound; the rest, some
+  60 ms, is the step's own work on that machine with other tests beside it:
+
+  | Disk | Latest frame | Log | Commands refused |
+  |---|---|---|---|
+  | 0.1 s a sync | 61 ms late | whole | 0 of 6 |
+  | 0.3 s a sync | 62 ms | whole | 0 of 6 |
+  | 1 s a sync | 80 ms | stops at second 33 | 3 of 6 |
+  | 3 s a sync | 99 ms | stops at second 13 | 6 of 6 |
+  | 0.1 s every call | 68 ms | whole | 0 of 6 |
+  | 0.3 s every call | 66 ms | whole, 4 s behind at the end | 6 of 6 |
+  | 1 s every call | 76 ms (98 s before this rule) | stops at second 16 | 2 of 6 |
+  | 3 s every call | 66 ms | stops at second 13 | 6 of 6 |
+
+  The entry audit's own append on the step thread is not bounded by this requirement.
   - **Tests.** `input_log_file_wait_tests.rs` (`a_hung_log_write_...`, `a_hung_log_sync_...`,
     `a_hung_audit_sync_ends_every_kind_of_wait_at_the_limit_and_stops_the_log`,
     `slow_calls_in_a_row_that_together_pass_the_limit_end_at_the_limit_not_at_their_sum`,
     `a_hang_at_close_is_given_up_at_the_limit_and_the_close_says_so`,
     `a_call_that_returns_after_the_stop_changes_nothing`, `a_write_that_returns_late_lands_alone_and_moves_no_count`,
-    `a_full_queue_behind_a_hung_write_ends_at_the_limit`,
+    `an_unpaced_full_queue_behind_a_hung_write_ends_at_the_limit`,
+    `a_full_queue_behind_a_hung_write_stops_the_log_and_no_line_waits_past_its_share`,
+    `an_operator_step_of_a_paced_run_waits_for_its_share_and_the_log_goes_on_behind_to_its_bound`,
     `a_two_second_stall_is_waited_for_and_does_not_stop_the_log`,
-    `without_a_stall_the_bytes_are_the_same_whatever_the_limit`), `durable_sync_tests.rs`
+    `without_a_stall_the_bytes_are_the_same_whatever_the_limit`,
+    `the_bytes_the_queue_holds_are_four_times_what_eleven_seconds_of_10000_aircraft_take`,
+    `a_log_whose_queue_is_full_of_bytes_stops_and_says_so`), `durable_sync_tests.rs`
     (`a_wait_behind_a_hung_call_ends_at_the_limit_and_nothing_waits_after`,
-    `the_close_does_not_join_a_hung_writer_for_ever`). Design: `docs/design/OS_FAULTS.md` section 6.
+    `every_wait_of_a_paced_run_in_one_second_together_is_no_longer_than_its_share`,
+    `the_wait_of_an_unpaced_step_ends_when_the_disk_answers`,
+    `the_last_second_on_disk_is_the_one_the_session_named`,
+    `the_close_does_not_join_a_hung_writer_for_ever`,
+    `a_queue_full_of_bytes_is_met_as_a_queue_full_of_items_is`,
+    `an_item_larger_than_the_bound_is_taken_alone_and_an_unpaced_run_waits_for_the_bytes`,
+    `a_writer_is_hung_until_its_call_returns_and_not_after`,
+    `flushes_do_not_count_toward_the_ten_seconds_and_do_not_put_them_off`,
+    `flushes_that_fill_the_queue_give_the_writer_up_and_no_wait_is_without_an_end`), `entry_live_tests.rs`
+    (`a_disk_that_is_down_in_a_burst_of_rows_stops_the_log_at_ten_seconds_behind`,
+    `one_flush_waits_at_a_time_and_the_next_takes_the_rows_written_meanwhile`), `entry_slow_disk_tests.rs`
+    (`a_burst_of_rows_on_a_slow_disk_does_not_stop_the_log`,
+    `a_burst_of_rows_on_a_slow_disk_does_not_hold_a_loop_that_waits_for_room`,
+    `a_long_job_of_rows_on_a_slow_disk_is_not_taken_for_a_call_that_hangs`,
+    `a_long_job_on_the_fresh_writer_is_not_taken_for_a_call_that_hangs`,
+    `a_call_that_hangs_later_in_a_job_of_rows_is_given_up_at_the_limit_of_a_call`,
+    `a_call_that_hangs_later_in_a_job_of_the_fresh_writer_is_given_up_at_the_limit_of_a_call`,
+    `a_close_that_runs_out_of_time_says_what_is_not_on_disk`,
+    `a_close_behind_a_slow_disk_that_has_time_loses_nothing`,
+    `the_slowest_disk_the_log_keeps_up_with`,
+    `a_slow_spell_of_thirty_seconds_is_caught_up_with_nothing_lost`,
+    `a_log_past_its_bound_stops_and_the_strip_names_the_last_second_on_disk_and_the_picture_goes_on`,
+    `an_entry_that_waits_when_the_log_passes_its_bound_takes_effect_once_its_record_is_on_the_chain`,
+    `a_run_with_nobody_at_it_waits_for_the_disk_and_its_log_is_whole`,
+    `a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on`,
+    `a_restart_is_told_that_its_new_log_stopped_in_the_rebuild`), and for each program's side
+    `a_session_with_a_person_at_it_puts_the_picture_first_and_a_script_waits_for_the_disk`
+    (`operator_loop_tests.rs`), `the_log_of_a_run_over_a_recording_waits_for_the_disk` (`cli.rs`) and
+    `the_log_of_a_load_waits_for_the_disk` (`whole_nas_commands_tests.rs`). Design: `docs/design/OS_FAULTS.md` section 6.
 
 - **OA-REG-116** A controller's entry is recorded on the audit chain after the step that meets it, and takes effect
   only when its record is durable. The step makes no call on the chain, the log or the evidence, so a call that does
@@ -2082,6 +2221,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
     `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows
     at the same positions and reaches the same chain.
+  - **What is on disk first.** The writer writes the record of an input before the rows that follow from it, but only
+    the chain is synced with its rows; the log is synced at the next cutoff. In a process that dies the two are there
+    in that order. After a power loss a row can be on the chain while the record of its input is not in the log. The
+    row then means what it always means, that the entry was requested.
   - **Refusal.** An entry whose record is not on the chain within `ENTRY_RECORD_LIMIT` (five seconds from admission)
     is refused (`EntryRefuse`) and changes nothing. A record that lands after its entry was refused means "requested"
     and the refusal is written behind it. A second entry on a flight with an unresolved one, and an entry that finds
@@ -2089,11 +2232,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     controller can act on keeps its own text.
   - **Loss.** An engine record the outbox cannot hold is counted as lost and marked as a gap in the chain; the lost
     mask is in the log and the replay writes the same marker.
-  - **Writers.** Every row is one critical section on its chain: the writer takes the chain's path first, and only
-    then checks that its thread is still wanted and that the row has no result, reads the chain's position, adds the
-    entries the outbox lost ahead of the row, appends and syncs the record, publishes the result, and frees the path
-    last. The input log's thread and the fresh thread that takes the rows when the log's writer cannot (the log
-    stopped, or an item on it has run for its limit) go through that one function, so a row of the live session is
+  - **Writers.** Every batch of rows, 64 at the most, is one critical section on its chain: the writer takes the
+    chain's path first, and only
+    then checks that its thread is still wanted and which rows have no result, reads the chain's position, adds the
+    entries the outbox lost ahead of a row, appends the records with one write and one sync, publishes the results,
+    and frees the path last. The bytes are those of as many single appends. A batch that fails is rolled back and
+    tried once more, and its rows are lost if it fails again. The input log's thread and the fresh thread that takes the rows when the log's writer cannot (the log
+    stopped, or a call on it has run for its limit) go through that one function, so a row of the live session is
     either published or still inside the call that holds the path. A result of "not written" always means the record
     is not on the chain (the append was rolled back, or the chain is stopped by a rollback that failed), and no
     writer ever asks the chain's file what became of a row.
@@ -2103,8 +2248,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the chain once, as requested, with the refusal behind it. At most two threads that have not returned are left
     behind, the log writer's among them; past that an entry is refused at once.
   - **Restart.** After a restart an entry left unresolved is refused after the chain's tail is read, and one whose
-    record landed is reported as recorded, not applied. Every record that landed is found, each behind the one before
-    it, so one of a command that took effect at once is not told as lost. A held command that was never checked is refused before one
+    record landed is reported as recorded, not applied. Every record the writer left behind the last logged flush is
+    found, not the first only, so one of a command that took effect at once is not told as lost: the chain is read on from the position the session knows, each record is verified to
+    follow the one before it and compared with the rows in order, and a row is passed over only behind the marker a
+    writer puts after a loss. The rows that are not there are lost and counted, the next record is preceded by their
+    marker, and the session goes on with the chain at the length it was found to have, so the logs of the two runs, one
+    after the other, replay to the same chain (`a_restart_finds_every_record_that_landed_and_its_chain_goes_on`,
+    `what_a_writer_left_on_the_chain_is_found_by_its_place_and_only_behind_a_marker_past_a_loss`,
+    `what_did_not_land_is_counted_with_what_the_outbox_lost_and_marked_ahead_of_the_next_record`). While a session is
+    rebuilt from an old log its rows are written where that log says and by nothing else. A held command that was never checked is refused before one
     that was, so no record is queued for a command that is only refused.
   - **Loops.** The loops that serve a session wait on the writers' wake (a row result published, a cutoff durable,
     the log failed) bounded by the nearest deadline of the entries, never on a sleep, and a wake that is lost or

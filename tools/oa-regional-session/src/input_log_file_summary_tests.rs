@@ -21,6 +21,8 @@ fn the_summary_line_is_exact_with_and_without_a_stop() {
         tail: [0; 32],
         stop: None,
         unlogged: 0,
+        note: None,
+        stop_file_missing: None,
         unanswered: Vec::new(),
     };
     assert_eq!(

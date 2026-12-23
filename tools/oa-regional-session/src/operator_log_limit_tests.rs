@@ -15,7 +15,7 @@ const ACCEPTING_PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000
 
 /// A runtime on the synthetic model that takes the facility preset above, as the live run and
 /// the replay both build it.
-fn accepting_runtime() -> crate::runtime::RegionalRuntime {
+pub(super) fn accepting_runtime() -> crate::runtime::RegionalRuntime {
     runtime_on(ACCEPTING_PRESET)
 }
 
@@ -103,21 +103,25 @@ pub(super) fn logged_runner_after(
         runner.log.as_mut().unwrap().sync_beside_step();
     }
     if accepting {
-        runner.runtime = accepting_runtime();
-        // The registry goes through the log, as the console's own does, so a replay takes it
-        // from the log.
-        let registry =
-            b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n";
-        let audit = LogInput::SetAudit {
-            registry: registry.to_vec(),
-        };
-        let log = runner.log.as_mut().unwrap();
-        log.apply_strict(&mut runner.runtime, &audit).unwrap();
+        accept_controls(&mut runner);
     }
     for _ in 0..nexts {
         run_line(&mut runner, "NEXT");
     }
     (runner, output)
+}
+
+/// Gives `runner` the runtime that takes a control command and the registry of who may give one,
+/// which goes through the log, as the console's own does, so a replay takes it from the log.
+pub(super) fn accept_controls(runner: &mut SessionRunner) {
+    runner.runtime = accepting_runtime();
+    let registry =
+        b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n";
+    let audit = LogInput::SetAudit {
+        registry: registry.to_vec(),
+    };
+    let log = runner.log.as_mut().unwrap();
+    log.apply_strict(&mut runner.runtime, &audit).unwrap();
 }
 
 pub(super) fn run_line(runner: &mut SessionRunner, line: &str) {
@@ -205,13 +209,19 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
         Some(&crate::input_log_file::evidence_path(&log)),
     );
     assert_eq!(
-        replayed,
+        first_line(replayed),
         Ok(format!(
             "replay matches live evidence: {} records",
             summary.records
         ))
     );
     let _ = fs::remove_dir_all(output);
+}
+
+/// The first line of a report. The session was not closed, so the lines after it name the files of a
+/// close that are not beside its log.
+pub(super) fn first_line(report: Result<String, String>) -> Result<String, String> {
+    report.map(|text| text.lines().next().unwrap_or_default().to_owned())
 }
 
 // Derivation: with the facility preset and an audit chain, principal 1 (operate) suppresses the

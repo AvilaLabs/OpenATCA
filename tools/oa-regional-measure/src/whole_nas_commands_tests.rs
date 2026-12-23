@@ -38,6 +38,25 @@ fn run(commands: Option<CommandConfig>) -> WholeNasRun {
     .unwrap()
 }
 
+// Derivation: nobody is at the picture of a load, so its log waits for the disk, on a writer thread or
+// beside the step.
+// REQ: OA-REG-115
+#[test]
+fn the_log_of_a_load_waits_for_the_disk() {
+    use oa_regional_session::durable_sync::Pacing;
+    let dir = std::env::temp_dir().join(format!("oa-load-side-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (group_commit, side) in [(true, Some(Pacing::Unpaced)), (false, None)] {
+        let path = dir.join(format!("{group_commit}.log"));
+        let mut log = super::FileLog::create(&path, [0; 32]).unwrap();
+        super::drive_log(&mut log, group_commit);
+        assert_eq!(log.pacing(), side, "group commit: {group_commit}");
+        let _ = log.finish();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // REQ: OA-REG-097
 #[test]
 fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_digest() {

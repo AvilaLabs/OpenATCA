@@ -175,24 +175,47 @@ fn a_close_with_the_evidence_file_hung_for_ever_states_the_record_incomplete_and
         manifest.contains("close_incomplete\tevidence file\tdid not answer\n"),
         "{manifest}"
     );
-    assert!(!manifest.contains("did not answer within"), "{manifest}");
+    // The log's stop is stated beside it, and its own file is there: that disk answers.
+    assert!(manifest.contains("\ninput_log_stopped\t"), "{manifest}");
+    assert!(!manifest.contains("input_log_stop_file"), "{manifest}");
     assert!(!ended.complete());
     assert!(ended.output.join("operator.tsv").exists());
     assert!(ended.output.join(ENTRY_AUDIT_FILE).exists());
     let _ = fs::remove_dir_all(&ended.output);
 }
 
-// Derivation: the input log's sync never returns. The writer is given up at its limit, and the close
-// goes on with the rest and ends inside its own.
-// REQ: OA-REG-116
+// Derivation: the input log's sync never returns, from the third of the recording's four frames on.
+// The writer is given up at its limit, by the log's own close or, when a command is still shown as
+// recording, by the wait for it that comes first; the close goes on with the rest and ends inside
+// its own limit. The last of the log is not known to be on disk, so the manifest names it and no
+// completion marker is written.
+// REQ: OA-REG-115, OA-REG-116
 #[test]
 fn a_close_with_the_input_log_hung_for_ever_ends_inside_its_limit() {
-    let mut closing = session("log");
-    arm_stall(&closing.log, "input-log-sync", FOREVER);
-    run_line(&mut closing.runner, "NEXT");
-    let ended = close(closing);
-    assert_in_limit(&ended, "log");
-    let _ = fs::remove_dir_all(&ended.output);
+    for recording in [false, true] {
+        let mut closing = session_after(&format!("log-{recording}"), 2);
+        let held = crate::step_io::arm_held_after(&closing.log, "input-log-sync", 0);
+        run_line(&mut closing.runner, "NEXT");
+        if recording {
+            run_line(
+                &mut closing.runner,
+                "CA_GROUP 1 operate 60 ABC101,ABC102 EXERCISE",
+            );
+        }
+        let ended = close(closing);
+        assert!(held.held(), "the sync is the call that is held");
+        assert_in_limit(&ended, "log");
+        let error = ended.result.clone().unwrap_err();
+        assert!(error.contains("input log"), "{recording}: {error}");
+        let manifest = ended.manifest().unwrap();
+        assert!(
+            manifest.contains("close_incomplete\tinput log\tdid not answer\n"),
+            "{recording}: {manifest}"
+        );
+        assert!(!ended.complete(), "{recording}");
+        held.release();
+        let _ = fs::remove_dir_all(&ended.output);
+    }
 }
 
 // Derivation: the durable line's file never answers: it is named, and the record is incomplete.

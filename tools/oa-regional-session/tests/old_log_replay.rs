@@ -74,9 +74,14 @@ fn a_console_log_main_wrote_replays_here_to_the_evidence_main_recorded() {
         limits(),
         Some(&config),
     );
-    assert_eq!(
-        report,
-        Ok("replay matches live evidence: 48 records".to_owned())
+    // The fixtures are without the files of their session, which the replay names.
+    let report = report.unwrap();
+    let (matched, missing) = report.split_once('\n').unwrap();
+    assert_eq!(matched, "replay matches live evidence: 48 records");
+    assert!(
+        missing.starts_with("LOOKED FOR BESIDE THE LOG AND NOT FOUND: manifest.tsv, ")
+            && missing.lines().count() == 1,
+        "{missing}"
     );
     // It is a check: a replay without the sector configuration differs, so the match is not vacuous.
     let without = replay_input_log_with_sectors(

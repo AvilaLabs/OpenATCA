@@ -100,6 +100,12 @@ pub struct Resumed {
     pub cutoffs: u64,
     /// The state digest the rebuilt session reached at the last of them.
     pub last_state: Option<[u8; 32]>,
+    /// Whether the old log had stopped before the old run ended, and what is known of it: the
+    /// session is rebuilt as it was up to there, and what it did after is not in it.
+    pub stopped: Option<crate::log_stop::StopNote>,
+    /// Where and why the new log stopped in the rebuild, if it did: it holds a part of the session,
+    /// and another restart from it would lose the rest.
+    pub new_log_stop: Option<crate::input_log::LogStop>,
     /// Why the old run ended, when it ended by a panic: the line its panic hook wrote beside its
     /// log (`host_faults::install_panic_abort`).
     pub panic: Option<String>,
@@ -141,6 +147,8 @@ pub fn resume(
     let mut last_state = None;
     let mut cutoffs = 0u64;
     let mut records = 0u64;
+    // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
+    log.begin_rebuild();
     while let Some((_, input)) = reader
         .next_record()
         .map_err(|fault| crate::input_log_file::fault_text(&fault))?
@@ -166,6 +174,8 @@ pub fn resume(
     // The records were judged again as they were written to the new log, under the present rules
     // whatever the old log named.
     crate::session_rules::name_in_log(runtime, &mut log)?;
+    log.end_rebuild();
+    let new_log_stop = log.stop().cloned();
     Ok((
         log,
         Resumed {
@@ -174,6 +184,8 @@ pub fn resume(
             last_stamp,
             cutoffs,
             last_state,
+            stopped: crate::log_stop::known(old),
+            new_log_stop,
             panic: panic_reason(old),
         },
     ))

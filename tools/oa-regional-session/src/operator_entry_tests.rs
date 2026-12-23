@@ -139,13 +139,13 @@ fn each_entry_is_on_the_input_log_as_its_request_and_the_log_replays() {
     assert_eq!(requests, made + 5, "{kinds:?} from {before}");
     let evidence = crate::input_log_file::evidence_path(&log);
     assert_eq!(
-        replay_input_log_with_files(
+        super::log_limit_tests::first_line(replay_input_log_with_files(
             &log,
             &crate::cli::ModelSource::Synthetic,
             Some(&evidence),
             None,
             &ConsoleFiles::default(),
-        ),
+        )),
         Ok(format!(
             "replay matches live evidence: {} records",
             summary.records

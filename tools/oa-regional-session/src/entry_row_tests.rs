@@ -1,10 +1,12 @@
 //! One row, one critical section (OA-REG-116): the two writers of the outbox's rows, the input
 //! log's thread and a fresh one, meet at exact places on a real chain file, and a record whose
-//! sync failed is never taken for recorded.
+//! sync failed is never taken for recorded. Rows go in batches of one write and one sync.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::{publish, run_rows, JobRows, Progress};
-use crate::entry_audit::{append_queued, note_lost, set_row_hook, waiters_for, RowHook};
+use crate::entry_audit::{
+    append_queued, chain_gap, landed_rows, note_lost, set_row_hook, waiters_for, RowHook,
+};
 use crate::entry_pending::{DropTally, Queued};
 use oa_audit_core::{Action, Checkpoint, Event, Role};
 use oa_audit_log::shell::test_hooks;
@@ -170,9 +172,8 @@ fn two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes
             let run = |job: JobRows, given_up: bool| {
                 let (progress, path, flag) = (&progress, &path, &primary_given_up);
                 move || {
-                    run_rows(progress, path, job, &|| {
-                        given_up && flag.load(Ordering::Acquire)
-                    })
+                    let cancelled = || given_up && flag.load(Ordering::Acquire);
+                    run_rows(progress, path, job, &cancelled, &|| {})
                 }
             };
             let (holder, other) = match first {
@@ -245,11 +246,11 @@ fn a_row_whose_result_a_flush_has_taken_is_not_written_again_by_a_job_that_still
     };
     set_row_hook(&path, Some(hook));
     std::thread::scope(|scope| {
-        let primary = scope.spawn(|| run_rows(&progress, &path, rows(0, 1), &|| false));
+        let primary = scope.spawn(|| run_rows(&progress, &path, rows(0, 1), &|| false, &|| {}));
         until("the first writer to hold the path", || {
             held.load(Ordering::Acquire)
         });
-        let fresh = scope.spawn(|| run_rows(&progress, &path, rows(0, 2), &|| false));
+        let fresh = scope.spawn(|| run_rows(&progress, &path, rows(0, 2), &|| false, &|| {}));
         assert!(!primary.join().unwrap());
         assert!(!fresh.join().unwrap());
     });
@@ -276,9 +277,9 @@ fn a_row_a_flush_has_taken_as_lost_is_not_written_later() {
     let dir = dir("flushed-lost");
     let path = dir.join("entry-audit.log");
     let progress = progress();
-    publish(&progress, 0, None);
+    publish(&progress, std::iter::once((0, None)));
     progress.lock().unwrap().forget_before(1);
-    assert!(!run_rows(&progress, &path, rows(0, 1), &|| false));
+    assert!(!run_rows(&progress, &path, rows(0, 1), &|| false, &|| {}));
     assert!(!path.exists(), "nothing is written");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -292,7 +293,7 @@ fn a_writer_given_up_before_it_takes_the_path_writes_nothing() {
     let dir = dir("given-up");
     let path = dir.join("entry-audit.log");
     let progress = progress();
-    let busy = run_rows(&progress, &path, rows(0, 3), &|| true);
+    let busy = run_rows(&progress, &path, rows(0, 3), &|| true, &|| {});
     assert!(!busy);
     assert!(!path.exists());
     assert!(!progress.lock().unwrap().is_set(0));
@@ -305,9 +306,8 @@ fn a_writer_given_up_before_it_takes_the_path_writes_nothing() {
         }
     });
     set_row_hook(&path, Some(hook));
-    run_rows(&progress, &path, rows(0, 3), &|| {
-        cancel.load(Ordering::Acquire)
-    });
+    let cancelled = || cancel.load(Ordering::Acquire);
+    run_rows(&progress, &path, rows(0, 3), &cancelled, &|| {});
     set_row_hook(&path, None);
     // The early check before the turn saw the flag clear; the one inside the turn saw it set.
     assert!(!progress.lock().unwrap().is_set(0));
@@ -332,7 +332,7 @@ fn a_record_whose_sync_failed_and_whose_cut_failed_is_never_published_as_recorde
         }),
     );
     let progress = progress();
-    run_rows(&progress, &path, rows(0, 1), &|| false);
+    run_rows(&progress, &path, rows(0, 1), &|| false, &|| {});
     let first = progress.lock().unwrap().results[0];
     assert_eq!(first, Some(None), "lost, not recorded");
     assert!(
@@ -341,7 +341,7 @@ fn a_record_whose_sync_failed_and_whose_cut_failed_is_never_published_as_recorde
     );
     // The next writer to take a row is a fresh one; it finds the chain stopped and loses the row.
     test_hooks::clear(&path);
-    run_rows(&progress, &path, rows(1, 2), &|| false);
+    run_rows(&progress, &path, rows(1, 2), &|| false, &|| {});
     assert_eq!(progress.lock().unwrap().results[1], Some(None));
     assert_eq!(progress.lock().unwrap().expected, oa_audit_core::genesis());
     let _ = std::fs::remove_dir_all(&dir);
@@ -384,11 +384,11 @@ fn a_loss_tally_met_while_the_path_is_busy_is_counted_once_and_the_chain_equals_
     };
     let progress = progress();
     std::thread::scope(|scope| {
-        let holder = scope.spawn(|| run_rows(&progress, &live, job(0, 1), &|| false));
+        let holder = scope.spawn(|| run_rows(&progress, &live, job(0, 1), &|| false, &|| {}));
         until("the sync to be reached", || at.load(Ordering::Acquire));
         // The path is held by the call in its sync: the writer of the row that carries the tally
         // waits, is told busy, counts nothing, and leaves the row without a result.
-        let busy = run_rows(&progress, &live, job(1, 2), &|| false);
+        let busy = run_rows(&progress, &live, job(1, 2), &|| false, &|| {});
         assert!(busy, "told the chain is held");
         assert!(!progress.lock().unwrap().is_set(1));
         assert_eq!(progress.lock().unwrap().tallied, 0, "nothing counted");
@@ -396,9 +396,9 @@ fn a_loss_tally_met_while_the_path_is_busy_is_counted_once_and_the_chain_equals_
         assert!(!holder.join().unwrap());
     });
     // Let in, the writer counts the tally once, writes the marker and the row.
-    assert!(!run_rows(&progress, &live, job(1, 2), &|| false));
+    assert!(!run_rows(&progress, &live, job(1, 2), &|| false, &|| {}));
     assert!(
-        !run_rows(&progress, &live, job(1, 2), &|| false),
+        !run_rows(&progress, &live, job(1, 2), &|| false, &|| {}),
         "a second time is a skip"
     );
     test_hooks::clear(&live);
@@ -429,7 +429,6 @@ fn a_loss_tally_met_while_the_path_is_busy_is_counted_once_and_the_chain_equals_
         bytes_of(&replay),
         "the chain, byte for byte"
     );
-    let _ = (publish, Duration::ZERO);
     let _ = std::fs::remove_dir_all(&live_dir);
     let _ = std::fs::remove_dir_all(&replay_dir);
 }
@@ -442,7 +441,286 @@ fn a_published_row_rings_the_wake_after_its_result_is_set() {
     let progress = progress();
     let wake = Arc::clone(&progress.lock().unwrap().wake);
     assert!(!wake.wait(Duration::from_millis(5)), "nothing rung yet");
-    publish(&progress, 0, None);
+    publish(&progress, std::iter::once((0, None)));
     assert!(wake.wait(Duration::from_secs(10)), "the publication rang");
     assert!(progress.lock().unwrap().is_set(0));
+}
+
+/// Rows whose sync the disk has been asked for, and the calls the job said it began.
+fn counted(path: &Path) -> (Arc<AtomicUsize>, AtomicUsize) {
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&syncs);
+    test_hooks::set(
+        path,
+        Arc::new(move |point| {
+            if point == test_hooks::Point::AfterWrite {
+                seen.fetch_add(1, Ordering::AcqRel);
+            }
+            Ok(())
+        }),
+    );
+    (syncs, AtomicUsize::new(0))
+}
+
+// Derivation: 200 rows are three batches of 64 and one of 8, so four syncs, and the bytes are those
+// of 200 appends, which is what the replay makes. The job begins four calls a batch (it takes the
+// file, writes, syncs and one before the first of them) and a fifth, the directory's sync, for the
+// batch that makes the file.
+// REQ: OA-REG-115, OA-REG-116
+#[test]
+fn two_hundred_rows_are_four_syncs_and_the_bytes_of_two_hundred_appends() {
+    let live_dir = dir("batch-live");
+    let live = live_dir.join("entry-audit.log");
+    let (syncs, calls) = counted(&live);
+    let progress = progress();
+    let call = || {
+        calls.fetch_add(1, Ordering::AcqRel);
+    };
+    assert!(!run_rows(&progress, &live, rows(0, 200), &|| false, &call));
+    test_hooks::clear(&live);
+    assert_eq!(syncs.load(Ordering::Acquire), 4);
+    assert_eq!(calls.load(Ordering::Acquire), 4 * 4 + 1);
+    assert_eq!(progress.lock().unwrap().first_unset(), 200);
+    assert_eq!(progress.lock().unwrap().expected.count, 200);
+
+    let replay_dir = dir("batch-replay");
+    let replay = replay_dir.join("entry-audit.log");
+    let mut at = oa_audit_core::genesis();
+    for abs in 0..200 {
+        at = append_queued(&replay, at, event(100 + abs)).unwrap().0;
+        assert_eq!(
+            progress.lock().unwrap().results[usize::try_from(abs).unwrap()],
+            Some(Some(at)),
+            "row {abs} has its own position"
+        );
+    }
+    assert_eq!(bytes_of(&live), bytes_of(&replay));
+    let _ = std::fs::remove_dir_all(&live_dir);
+    let _ = std::fs::remove_dir_all(&replay_dir);
+}
+
+// Derivation: a row with no time is one the chain refuses before any call on the disk. It is tried
+// alone: the rows before and after it are recorded, and only it is lost.
+// REQ: OA-REG-116
+#[test]
+fn a_row_the_chain_cannot_take_loses_no_other_row() {
+    let dir = dir("invalid");
+    let path = dir.join("entry-audit.log");
+    let progress = progress();
+    let mut job = rows(0, 5);
+    job[2].1 = queued(0);
+    assert!(!run_rows(&progress, &path, job, &|| false, &|| {}));
+    let written: Vec<bool> = progress
+        .lock()
+        .unwrap()
+        .results
+        .iter()
+        .map(|result| result.unwrap().is_some())
+        .collect();
+    assert_eq!(written, [true, true, false, true, true]);
+    assert_eq!(records(&path).len(), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: how long a chain has been held is asked to tell a call that hangs. The path is taken
+// a second before the batch's sync begins, and at the sync the time is the sync's own.
+// REQ: OA-REG-115, OA-REG-116
+#[test]
+fn the_time_a_path_is_held_is_that_of_the_call_and_not_of_the_batch() {
+    let dir = dir("held-for");
+    let path = dir.join("entry-audit.log");
+    let before = Duration::from_secs(1);
+    let hook: RowHook = Arc::new(move |point| {
+        if point == "held" {
+            std::thread::sleep(before);
+        }
+    });
+    set_row_hook(&path, Some(hook));
+    let seen = Arc::new(Mutex::new(None));
+    let (asked, noted) = (path.clone(), Arc::clone(&seen));
+    test_hooks::set(
+        &path,
+        Arc::new(move |point| {
+            if point == test_hooks::Point::AfterWrite {
+                *noted.lock().unwrap() = crate::entry_audit::busy_for(&asked);
+            }
+            Ok(())
+        }),
+    );
+    let progress = progress();
+    assert!(!run_rows(&progress, &path, rows(0, 3), &|| false, &|| {}));
+    set_row_hook(&path, None);
+    test_hooks::clear(&path);
+    let held = seen.lock().unwrap().expect("the path is held at the sync");
+    assert!(held < before, "{held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What [`landed_rows`] finds of rows 1 to 4 (times 101 to 104) on `path`, as the sequence of each.
+fn found(path: &Path, at: Checkpoint, tally: Option<DropTally>) -> Vec<Option<u64>> {
+    let mut rows = rows(1, 5);
+    rows[2].2 = tally;
+    landed_rows(path, at, &rows)
+        .into_iter()
+        .map(|at| at.map(|at| at.count))
+        .collect()
+}
+
+// Derivation: the chain has row 0, which the restart knows, and then what a writer put behind it before
+// it was killed. (a) Rows 1 and 2: they are records 2 and 3. (b) Row 1 and, behind a marker, row 4: 2
+// and 4, with 2 and 3 lost. (c) Row 1 and then row 3 with no marker: a writer marks what it
+// loses, so row 3 is not its own and only row 1 is taken. (d) Row 1 and a record cut in two: only row
+// 1. (e) A record of another before row 1: none. In a copy of the file, which this process knows no
+// length of, the chain is walked from its start and the same are found.
+// REQ: OA-REG-116
+#[test]
+fn what_a_writer_left_on_the_chain_is_found_by_its_place_and_only_behind_a_marker_past_a_loss() {
+    let dir = dir("landed");
+    type Put<'a> = &'a [(u64, bool)];
+    let cases: [(&str, Put<'_>, usize, [Option<u64>; 4]); 5] = [
+        (
+            "two",
+            &[(101, false), (102, false)],
+            0,
+            [Some(2), Some(3), None, None],
+        ),
+        (
+            "marked",
+            &[(101, false), (104, true)],
+            0,
+            [Some(2), None, None, Some(4)],
+        ),
+        (
+            "unmarked",
+            &[(101, false), (103, false)],
+            0,
+            [Some(2), None, None, None],
+        ),
+        (
+            "torn",
+            &[(101, false), (102, false)],
+            9,
+            [Some(2), None, None, None],
+        ),
+        (
+            "other",
+            &[(999, false), (101, false)],
+            0,
+            [None, None, None, None],
+        ),
+    ];
+    for (name, put, cut, expected) in cases {
+        let path = dir.join(name);
+        let known = append_queued(&path, oa_audit_core::genesis(), event(100))
+            .unwrap()
+            .0;
+        // The writer's records, made in another file so that the path's account stays at row 0.
+        let theirs = dir.join(format!("{name}-writer"));
+        let mut at = append_queued(&theirs, oa_audit_core::genesis(), event(100))
+            .unwrap()
+            .0;
+        for (time_ns, lost) in put {
+            if *lost {
+                assert!(note_lost(&theirs, 2, 102, 103));
+            }
+            at = append_queued(&theirs, at, event(*time_ns)).unwrap().0;
+        }
+        let bytes = bytes_of(&theirs);
+        std::fs::write(&path, &bytes[..bytes.len() - cut]).unwrap();
+        let copy = dir.join(format!("{name}-copy"));
+        std::fs::write(&copy, &bytes[..bytes.len() - cut]).unwrap();
+        assert_eq!(found(&path, known, None), expected, "{name}");
+        assert_eq!(
+            found(&copy, known, None),
+            expected,
+            "{name}, with no length"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: of four rows the first landed; ahead of the third the outbox had no room for five more.
+// The three rows and the five are lost: the next record is preceded by a marker of eight, with the times
+// of the first (row 2, at 102) and the last (row 4, at 104).
+// REQ: OA-REG-116
+#[test]
+fn what_did_not_land_is_counted_with_what_the_outbox_lost_and_marked_ahead_of_the_next_record() {
+    let dir = dir("landed-lost");
+    let path = dir.join("chain");
+    let genesis = oa_audit_core::genesis();
+    let known = append_queued(&path, genesis, event(100)).unwrap().0;
+    let theirs = dir.join("writer");
+    let at = append_queued(&theirs, genesis, event(100)).unwrap().0;
+    let at = append_queued(&theirs, at, event(101)).unwrap().0;
+    std::fs::write(&path, bytes_of(&theirs)).unwrap();
+    let tally = DropTally {
+        bind_abs: 3,
+        lost: 5,
+        first_ns: 102,
+        last_ns: 103,
+    };
+    assert_eq!(
+        found(&path, known, Some(tally)),
+        [Some(2), None, None, None]
+    );
+    append_queued(&path, at, event(200)).unwrap();
+    let records = records(&path);
+    assert_eq!(records.len(), 4);
+    let marker = String::from_utf8_lossy(&records[2].1).into_owned();
+    assert!(
+        marker.starts_with("CHAIN-GAP-V1\nlost\t8\nfirst_ns\t102\nlast_ns\t104\n"),
+        "{marker}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: two entries found no room in the outbox and are being counted as lost while a writer
+// comes for the chain. Whichever comes first, the count is in the chain's account afterwards: it is
+// not put in the slot of which the writer already has a copy, which would overwrite it. The writer
+// is started at the point between the look at who holds the path and the count, and given time to
+// take the path if it can.
+// REQ: OA-REG-116
+#[test]
+fn a_loss_counted_while_a_writer_takes_the_chain_is_not_lost_itself() {
+    let dir = dir("counted");
+    let path = dir.join("entry-audit.log");
+    let first = append_queued(&path, oa_audit_core::genesis(), event(100))
+        .unwrap()
+        .0;
+    let writer = Arc::new(Mutex::new(None));
+    let holds = Arc::new(AtomicBool::new(false));
+    let (counted, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let hook: RowHook = {
+        let (path, writer, holds) = (path.clone(), Arc::clone(&writer), Arc::clone(&holds));
+        Arc::new(move |point| match point {
+            "note-lost" => {
+                let (path, holding) = (path.clone(), Arc::clone(&holds));
+                *writer.lock().unwrap() = Some(std::thread::spawn(move || {
+                    append_queued(&path, first, event(200)).unwrap().0
+                }));
+                let began = Instant::now();
+                while !holding.load(Ordering::Acquire)
+                    && began.elapsed() < Duration::from_millis(500)
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            // The writer has its copy of the slot and is about to put it back.
+            "releasing" => {
+                holds.store(true, Ordering::Release);
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            }
+            _ => {}
+        })
+    };
+    set_row_hook(&path, Some(hook));
+    let told = note_lost(&path, 2, 150, 160);
+    counted.send(()).unwrap();
+    let handle = writer.lock().unwrap().take().unwrap();
+    let _ = handle.join().unwrap();
+    set_row_hook(&path, None);
+    assert!(told, "nobody held the path");
+    assert_eq!(chain_gap(&path).1, 2, "both are counted");
+    let _ = std::fs::remove_dir_all(&dir);
 }

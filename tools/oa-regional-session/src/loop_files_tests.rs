@@ -149,6 +149,48 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         "the evidence's write, made on the log writer's thread behind the step (write_behind); in the close it is the close's",
     ),
     (
+        "log_stop.rs",
+        "write_stop",
+        4,
+        When::Writer,
+        "the stop file and its directory's sync, on the thread that is started for it alone when the log is seen stopped",
+    ),
+    (
+        "log_stop.rs",
+        "refuse_stale",
+        1,
+        When::Start,
+        "the look for another log's stop file, before the log is created",
+    ),
+    (
+        "log_stop.rs",
+        "read_stop_file",
+        2,
+        When::Elsewhere,
+        "the stop file is read by a replay, a bundle or a restart, not by a running session",
+    ),
+    (
+        "log_stop.rs",
+        "not_found",
+        1,
+        When::Elsewhere,
+        "whether the files of a session are beside its log, looked at by a replay, not by a running session",
+    ),
+    (
+        "log_stop.rs",
+        "in_journal",
+        1,
+        When::Elsewhere,
+        "the journal is looked through by a replay, a bundle or a restart, not by a running session",
+    ),
+    (
+        "log_stop.rs",
+        "in_evidence",
+        2,
+        When::Elsewhere,
+        "the evidence's end is read by a replay, a bundle or a restart, not by a running session",
+    ),
+    (
         "operator.rs",
         "close_output",
         7,
@@ -337,13 +379,14 @@ const CALLS: &[&str] = &[
     "writeln!(evidence",
 ];
 
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     "operator.rs",
     "operator_frames.rs",
     "operator_journal.rs",
     "archive_writer.rs",
     "input_log_file.rs",
     "input_log_identity.rs",
+    "log_stop.rs",
     "signin.rs",
 ];
 

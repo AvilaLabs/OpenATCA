@@ -384,10 +384,23 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     // Every frame was published, as with no log.
     let manifest =
         |dir: &std::path::Path| std::fs::read_to_string(dir.join("out/manifest.tsv")).unwrap();
+    // The manifest is that of the free run with two lines more: the log it is of, and its stop.
     assert_eq!(
         manifest(&dir).lines().count(),
-        manifest(&free).lines().count()
+        manifest(&free).lines().count() + 2
     );
+    let stop = manifest(&dir)
+        .lines()
+        .find(|line| line.starts_with("input_log_stopped\t"))
+        .map(str::to_owned)
+        .expect("the manifest names the stop");
+    assert!(stop.starts_with("input_log_stopped\t4\t"), "{stop}");
+    assert!(stop.contains("input log full"), "{stop}");
+    // A run whose log is a part of it is not marked complete: its marker says what it is.
+    assert!(free.join("out/COMPLETE").exists());
+    assert!(!dir.join("out/COMPLETE").exists());
+    let marker = std::fs::read_to_string(dir.join("out/CLOSED_LOG_PARTIAL")).unwrap();
+    assert_eq!(marker.lines().nth(1), Some(stop.as_str()));
     // The evidence file says where logging stopped, why, and how many inputs went unlogged.
     let evidence = std::fs::read_to_string(evidence_path(&log)).unwrap();
     let lines: Vec<&str> = evidence.lines().collect();
@@ -414,6 +427,11 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     assert!(
         report.contains("replay matches live evidence: 4 records"),
         "{report}"
+    );
+    assert!(report.contains("INPUT LOG STOPPED AT "), "{report}");
+    assert!(
+        report.ends_with("AND FOR NOTHING AFTER IT"),
+        "the last thing said is until when it vouches: {report}"
     );
     // Frames before the stop are those of the free run, byte for byte; each later frame is the
     // same frame (same time, same file) with the strip line drawn.

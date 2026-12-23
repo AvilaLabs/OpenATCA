@@ -509,6 +509,45 @@ fn append_chain(
         validate_event(first)?;
     }
     validate_event(&event)?;
+    let mut made = None;
+    let new_len = append_built(
+        path,
+        expected,
+        expected_len,
+        &mut |bytes| {
+            let first = match first {
+                Some(first) => Some(chain_onto(expected, first, bytes)?),
+                None => None,
+            };
+            let at = first.as_ref().map_or(expected, checkpoint);
+            made = Some((first, chain_onto(at, event, bytes)?));
+            Ok(())
+        },
+        &|| {},
+    )?;
+    let (first, record) = made.ok_or(LogError::CheckpointMismatch)?;
+    Ok((first, record, new_len))
+}
+
+/// Chains `event` onto `at` and adds the record's bytes to `bytes`.
+fn chain_onto(at: Checkpoint, event: Event, bytes: &mut Vec<u8>) -> Result<Record, LogError> {
+    let record = chain_in(Format::V2, at, event)?;
+    let one = encode_v2(&record).map_err(|error| io::Error::other(format!("{error:?}")))?;
+    bytes.extend_from_slice(&one);
+    Ok(record)
+}
+
+/// Appends the bytes `build` makes, one record or several, as one write and one sync: the log is
+/// checked against `expected` first, `build` is called with the log locked and its tail verified,
+/// and a failure rolls all of them back. The events were validated by the caller. `call` is run
+/// before each call on the disk that may wait for it. Returns the log's new length.
+fn append_built(
+    path: &Path,
+    expected: Checkpoint,
+    expected_len: Option<u64>,
+    build: &mut dyn FnMut(&mut Vec<u8>) -> Result<(), LogError>,
+    call: &dyn Fn(),
+) -> Result<u64, LogError> {
     let parent = path
         .parent()
         .filter(|candidate| !candidate.as_os_str().is_empty())
@@ -517,6 +556,7 @@ fn append_chain(
     if is_poisoned(&poison_key) {
         return Err(io::Error::other(POISONED_TEXT).into());
     }
+    call();
     let directory = open_directory(parent)?;
     let mut file = open_log_append_at(path, &directory)?;
     match file.try_lock() {
@@ -537,14 +577,8 @@ fn append_chain(
             });
         }
     }
-    let (first_record, record) = match first {
-        Some(first) => {
-            let marker = chain_in(Format::V2, expected, first)?;
-            let record = chain_in(Format::V2, checkpoint(&marker), event)?;
-            (Some(marker), record)
-        }
-        None => (None, chain_in(Format::V2, expected, event)?),
-    };
+    let mut bytes = Vec::new();
+    build(&mut bytes)?;
     // The directory entry is made durable before any record is written: a failure here leaves
     // the log empty, as it was, and there is nothing to roll back.
     if creates_directory_entry(expected) {
@@ -552,22 +586,20 @@ fn append_chain(
         if tests::DIRECTORY_SYNC_FAILS.with(std::cell::Cell::get) {
             return Err(io::Error::other("directory sync refused by the test").into());
         }
+        call();
         directory.sync_all()?;
     }
-    // The marker and the entry go down in one write, so a crash leaves both or neither whole
-    // records but never the entry without its marker at a record boundary.
-    let mut bytes = Vec::with_capacity(V2_MAX_BYTES * 2);
-    for record in first_record.iter().chain(std::iter::once(&record)) {
-        let one = encode_v2(record).map_err(|error| io::Error::other(format!("{error:?}")))?;
-        bytes.extend_from_slice(&one);
-    }
-    write_rolling_back(&mut file, want, &poison_key, &mut |file| {
+    // The records go down in one write, so a crash leaves whole records from the first of them on
+    // but never an entry without the marker ahead of it.
+    write_rolling_back(&mut file, want, &poison_key, call, &mut |file| {
         #[cfg(test)]
         if tests::WRITE_FAILS.with(std::cell::Cell::get) {
             file.write_all(bytes.get(..10).unwrap_or(&[]))?;
             return Err(io::Error::other("write refused by the test"));
         }
+        call();
         file.write_all(&bytes)?;
+        call();
         #[cfg(feature = "test-hooks")]
         test_hooks::reach(&poison_key, test_hooks::Point::AfterWrite)?;
         if DEFER_SYNCS.with(std::cell::Cell::get) {
@@ -582,8 +614,7 @@ fn append_chain(
         }
         LogError::Io(failure.error)
     })?;
-    let new_len = want.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-    Ok((first_record, record, new_len))
+    Ok(want.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)))
 }
 
 /// The write of an append failed: the error, and whether the cut that should have restored the
@@ -600,6 +631,7 @@ fn write_rolling_back(
     file: &mut File,
     want: u64,
     key: &Path,
+    call: &dyn Fn(),
     write: &mut dyn FnMut(&mut File) -> io::Result<()>,
 ) -> Result<(), WriteFailure> {
     let _ = key;
@@ -608,9 +640,12 @@ fn write_rolling_back(
         if tests::CUT_FAILS.with(std::cell::Cell::get) {
             return Err(io::Error::other("cut refused by the test"));
         }
+        call();
         #[cfg(feature = "test-hooks")]
         test_hooks::reach(key, test_hooks::Point::Cut)?;
-        file.set_len(want).and_then(|()| file.sync_all())
+        file.set_len(want)?;
+        call();
+        file.sync_all()
     })
 }
 
@@ -793,6 +828,15 @@ impl Gap {
         self.length
     }
 
+    /// The account of a log a restart found `length` bytes long at the last record it takes as its
+    /// own: nothing is lost since, and the next append requires that length.
+    pub fn resumed_at(length: u64) -> Self {
+        Self {
+            length: Some(length),
+            ..Self::default()
+        }
+    }
+
     /// Closes the gap, keeping the length.
     fn close(&mut self) {
         *self = Self {
@@ -867,6 +911,95 @@ pub fn append_receipt_resuming(
         }
         Err(other) => Err(other),
     }
+}
+
+/// One entry of [`append_batch_resuming`].
+pub struct BatchEntry {
+    pub event: Box<Event>,
+    /// Entries lost ahead of this one that were never handed to the log: how many, and the times
+    /// of the first and last (see [`Gap::account_lost`]).
+    pub lost: Option<(u64, u64, u64)>,
+}
+
+/// The entries of a batch, in order: called each time they are gone through.
+pub type BatchEntries<'a> = dyn Fn() -> Box<dyn Iterator<Item = BatchEntry> + 'a> + 'a;
+
+/// As [`append_receipt_resuming`] for all of `entries`, in one write and one sync: the bytes are
+/// those of as many appends, and what the disk is asked is that of one.
+/// Returns the position after each entry. The entries stand or fall together. A write or sync that
+/// fails is rolled back and, when there is more than one entry, tried once more, so that a single
+/// failed call takes no more entries than it does from entries appended one at a time; when it
+/// fails again every entry is counted lost in `gap`, as each would have been. `call` is run before
+/// each call on the disk that may wait, so that the caller can time one call and not the batch.
+pub fn append_batch_resuming(
+    path: &Path,
+    expected: Checkpoint,
+    entries: &BatchEntries<'_>,
+    gap: &mut Gap,
+    call: &dyn Fn(),
+) -> Result<Vec<Checkpoint>, LogError> {
+    let mut result = append_batch(path, expected, entries, *gap, call);
+    if matches!(result, Err(LogError::Io(_))) && entries().nth(1).is_some() {
+        result = append_batch(path, expected, entries, *gap, call);
+    }
+    match result {
+        Ok((reached, new_len)) => {
+            gap.close();
+            gap.length = Some(new_len);
+            Ok(reached)
+        }
+        Err(error) => {
+            for BatchEntry { event, lost } in entries() {
+                if let Some((lost, first_ns, last_ns)) = lost {
+                    gap.account_lost(lost, first_ns, last_ns);
+                }
+                if matches!(error, LogError::Io(_)) {
+                    gap.lose(event.time_ns);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+/// One try of [`append_batch_resuming`]: the position after each entry, and the log's length.
+fn append_batch(
+    path: &Path,
+    expected: Checkpoint,
+    entries: &BatchEntries<'_>,
+    gap: Gap,
+    call: &dyn Fn(),
+) -> Result<(Vec<Checkpoint>, u64), LogError> {
+    // Refuse invalid principals/roles/actions before opening or creating any filesystem entry.
+    for BatchEntry { event, .. } in entries() {
+        refuse_chain_gap(&event)?;
+        validate_event(&event)?;
+    }
+    let mut reached = Vec::new();
+    let new_len = append_built(
+        path,
+        expected,
+        gap.length,
+        &mut |bytes| {
+            let (mut at, mut open) = (expected, gap);
+            for BatchEntry { event, lost } in entries() {
+                if let Some((lost, first_ns, last_ns)) = lost {
+                    open.account_lost(lost, first_ns, last_ns);
+                }
+                if open.alarm() {
+                    let marker = gap_event(open, &event)?;
+                    validate_event(&marker)?;
+                    at = checkpoint(&chain_onto(at, marker, bytes)?);
+                    open.close();
+                }
+                at = checkpoint(&chain_onto(at, *event, bytes)?);
+                reached.push(at);
+            }
+            Ok(())
+        },
+        call,
+    )?;
+    Ok((reached, new_len))
 }
 
 /// Writes the record that closes `gap` with no entry after it, for a session that ends with the
@@ -1912,7 +2045,7 @@ mod tests {
         let before = std::fs::read(&file).unwrap();
         let mut handle = OpenOptions::new().append(true).open(&file).unwrap();
         let want = before.len() as u64;
-        let result = write_rolling_back(&mut handle, want, Path::new("."), &mut |file| {
+        let result = write_rolling_back(&mut handle, want, Path::new("."), &|| {}, &mut |file| {
             file.write_all(&[7u8; 1_000])?;
             Err(io::Error::other("disk full"))
         });
@@ -2230,6 +2363,101 @@ mod tests {
         let (after, _) =
             append_receipt_resuming(&file, first, numbered_event(2), &mut gap).unwrap();
         assert_eq!(after.count, 3, "the entry, with the marker before it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `count` entries from event 1 on; the one at index 2 has entries lost ahead of it.
+    fn batch_of(count: u64) -> impl Fn() -> Box<dyn Iterator<Item = BatchEntry>> {
+        move || {
+            Box::new((0..count).map(|i| BatchEntry {
+                event: Box::new(numbered_event(i + 1)),
+                lost: (i == 2).then_some((4, 11, 13)),
+            }))
+        }
+    }
+
+    // Derivation: the bytes of a batch are those of as many appends, the marker of the entries lost
+    // ahead of one of them included, and the disk is asked to write once and to sync once: the file
+    // is taken, written and synced, three calls whatever the batch holds.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_batch_is_one_write_and_one_sync_and_the_bytes_of_as_many_appends() {
+        let dir = dir_path("batch");
+        let (one_by_one, batched) = (dir.join("one.log"), dir.join("batch.log"));
+        let mut gaps = [Gap::default(), Gap::default()];
+        let genesis = oa_audit_core::genesis();
+        let mut at = Vec::new();
+        for (file, gap) in [&one_by_one, &batched].into_iter().zip(&mut gaps) {
+            at.push(
+                append_receipt_resuming(file, genesis, numbered_event(0), gap)
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut each = Vec::new();
+        let mut last = at[0];
+        for BatchEntry { event, lost } in batch_of(5)() {
+            if let Some((lost, first, end)) = lost {
+                gaps[0].account_lost(lost, first, end);
+            }
+            last = append_receipt_resuming(&one_by_one, last, *event, &mut gaps[0])
+                .unwrap()
+                .0;
+            each.push(last);
+        }
+        let calls = std::cell::Cell::new(0);
+        let call = || calls.set(calls.get() + 1);
+        let reached =
+            append_batch_resuming(&batched, at[1], &batch_of(5), &mut gaps[1], &call).unwrap();
+        assert_eq!(reached, each, "the position after each entry");
+        assert_eq!(calls.get(), 3);
+        assert_eq!(
+            std::fs::read(&one_by_one).unwrap(),
+            std::fs::read(&batched).unwrap()
+        );
+        assert_eq!(gaps[0], gaps[1]);
+        verify(&batched, last).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Derivation: a batch whose write fails is cut back and tried once more. When the disk takes it
+    // then, no entry is lost; when it fails again all are, the ones lost ahead of the third among
+    // them, the file is as it was, and the next entry is preceded by the marker with the count.
+    // REQ: OA-AUDIT-004
+    #[test]
+    fn a_batch_that_fails_is_tried_once_more_and_then_lost_whole_and_counted() {
+        let dir = dir_path("batch-fails");
+        let file = dir.join("chain.log");
+        let mut gap = Gap::default();
+        let genesis = oa_audit_core::genesis();
+        let (first, _) =
+            append_receipt_resuming(&file, genesis, numbered_event(0), &mut gap).unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        WRITE_FAILS.with(|flag| flag.set(true));
+        let failed = append_batch_resuming(&file, first, &batch_of(5), &mut gap, &|| {});
+        WRITE_FAILS.with(|flag| flag.set(false));
+        assert!(matches!(failed, Err(LogError::Io(_))));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(gap.lost(), 5 + 4);
+        assert_eq!(gap.first_ns(), numbered_event(1).time_ns);
+        assert_eq!(gap.last_ns(), numbered_event(5).time_ns);
+
+        // The first try fails and the cut that follows it is the call after which the disk is well.
+        WRITE_FAILS.with(|flag| flag.set(true));
+        let calls = std::cell::Cell::new(0);
+        let call = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                WRITE_FAILS.with(|flag| flag.set(false));
+            }
+        };
+        let reached = append_batch_resuming(&file, first, &batch_of(2), &mut gap, &call).unwrap();
+        WRITE_FAILS.with(|flag| flag.set(false));
+        assert_eq!(reached.len(), 2);
+        assert_eq!(reached[1].count, first.count + 1 + 2, "a marker and two");
+        assert!(!gap.alarm());
+        verify(&file, reached[1]).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

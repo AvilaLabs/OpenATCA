@@ -711,6 +711,8 @@ fn lines_mismatch(lines: u64, records: u64) -> String {
 struct Scan {
     state: [u8; 32],
     pixels: [u8; 32],
+    /// The position of the entry chain.
+    entry: [u8; 32],
     lines: u64,
 }
 
@@ -740,15 +742,19 @@ fn scan_evidence<R: BufRead>(source: R) -> Result<Scan, String> {
             let digests: Vec<&str> = fields.collect();
             let state = digests.get(3).and_then(|text| parse_hex32(text));
             let pixels = digests.get(2).and_then(|text| parse_hex32(text));
-            last = state.zip(pixels);
+            let entry = digests.get(5).and_then(|text| parse_hex32(text));
+            last = state
+                .zip(pixels)
+                .map(|frame| (frame, entry.unwrap_or_default()));
         }
         lines += 1;
     }
-    let (state, pixels) =
+    let ((state, pixels), entry) =
         last.ok_or_else(|| format!("{FILE_EVIDENCE}: the run published no frame"))?;
     Ok(Scan {
         state,
         pixels,
+        entry,
         lines,
     })
 }
@@ -792,6 +798,17 @@ fn refuse_training_log(log: &Path, what: &str) -> Result<(), String> {
 }
 
 fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
+    // A log that stopped is a true record of a part of the run, which a bundle does not say.
+    let run_log = run.join(RUN_LOG);
+    let stopped = |note: crate::log_stop::StopNote| {
+        format!(
+            "{FILE_LOG}: the run's log stopped, so the run is not a whole one: {}",
+            note.text()
+        )
+    };
+    if let Some(note) = crate::log_stop::stated(&run_log) {
+        return Err(stopped(note));
+    }
     let sources = [
         FILE_ADAPTATION,
         RUN_LOG,
@@ -812,6 +829,13 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
     let scan = scan_evidence(open_evidence(&out.join(FILE_EVIDENCE))?)?;
     if scan.lines != records {
         return Err(lines_mismatch(scan.lines, records));
+    }
+    // A run that was killed may have a log that stopped before it, with only the entry chain to say so.
+    if !crate::cli::closed_normally(&run_log) {
+        let told = crate::stopped_replay::told_by_the_files(&run_log, &adaptation, scan.entry);
+        if let Some(note) = told {
+            return Err(stopped(note));
+        }
     }
     let manifest = Manifest {
         files,

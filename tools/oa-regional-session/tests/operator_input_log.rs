@@ -207,6 +207,9 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
         report.contains("replay matches live evidence: 6 records"),
         "{report}"
     );
+    assert!(report.ends_with("AND FOR NOTHING AFTER IT"), "{report}");
+    assert!(!logged.join("COMPLETE").exists());
+    assert!(logged.join("CLOSED_LOG_PARTIAL").exists());
     for path in [&input, &script, &log, &evidence] {
         let _ = fs::remove_file(path);
     }

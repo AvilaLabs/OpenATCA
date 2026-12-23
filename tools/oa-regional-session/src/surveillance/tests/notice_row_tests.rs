@@ -414,3 +414,20 @@ fn a_log_that_is_behind_leads_the_row_after_a_stopped_one() {
     s.notice_log_behind = None;
     assert_eq!(loss_row_with_lead_lines(&s, &[], None, 0, 119), "");
 }
+
+// Derivation: the stopped log's line with the last second on disk. 45,296 s of a day are 12:34:56, and
+// so are they a day later; a time before the epoch is the second of its own day (-1 s is 23:59:59).
+// With a count of one digit the line is 62 characters, with nine digits 70, and with the longest there
+// is, twenty digits, 81: the row holds 119.
+// REQ: OA-REG-115
+#[test]
+fn a_stopped_log_names_the_last_second_on_disk_and_who_is_told() {
+    let at = 45_296 * 1_000_000_000;
+    let line = "INPUT LOG STOPPED 7, ON DISK TO 12:34:56; REPORT TO TECHNICIAN";
+    assert_eq!(log_stopped_on_disk_text(7, at), line);
+    let day = 86_400 * 1_000_000_000;
+    assert_eq!(log_stopped_on_disk_text(7, at + day + 999_999_999), line);
+    assert!(log_stopped_on_disk_text(7, -1_000_000_000).contains(" 23:59:59;"));
+    assert_eq!(log_stopped_on_disk_text(999_999_999, at).len(), 70);
+    assert_eq!(log_stopped_on_disk_text(u64::MAX, at).len(), 81);
+}

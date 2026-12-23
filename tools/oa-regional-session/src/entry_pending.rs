@@ -331,6 +331,10 @@ impl std::fmt::Debug for Queued {
     }
 }
 
+/// A row as the outbox hands it to a writer: its absolute number, the row, and the loss tally that
+/// goes ahead of it.
+pub(crate) type OutboxRow = (u64, Queued, Option<DropTally>);
+
 impl Queued {
     /// The row for `event`; `Err` when its text is longer than a row holds.
     pub(crate) fn from_event(

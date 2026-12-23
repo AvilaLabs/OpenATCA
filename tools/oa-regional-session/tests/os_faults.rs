@@ -136,27 +136,29 @@ fn engine_child() {
         "started\tvm_kb\t{}\tbaseline_kb\t{baseline}",
         vm_kb("VmSize:")
     );
-    let (mut log, mut watch, first) = if mode == "resume" {
-        let old = PathBuf::from(env("OA_OS_FAULT_OLD").expect("the old log"));
-        let fresh = make_log(&dir, &runtime, rolling);
-        let (log, resumed) = resume(&old, fresh, &mut runtime).expect("resume");
-        println!(
-            "resumed\trecords\t{}\tcut_bytes\t{}\tcutoffs\t{}\tstate\t{}\tpanic\t{}",
+    let (mut log, mut watch, first) =
+        if mode == "resume" {
+            let old = PathBuf::from(env("OA_OS_FAULT_OLD").expect("the old log"));
+            let fresh = make_log(&dir, &runtime, rolling);
+            let (log, resumed) = resume(&old, fresh, &mut runtime).expect("resume");
+            println!(
+            "resumed\trecords\t{}\tcut_bytes\t{}\tcutoffs\t{}\tstate\t{}\tpanic\t{}\tstopped\t{}",
             resumed.records,
             resumed.cut_bytes,
             resumed.cutoffs,
             resumed.last_state.map_or_else(|| "-".into(), |s| hex(&s)),
             resumed.panic.as_deref().unwrap_or("-").replace('\n', " "),
+            resumed.stopped.as_ref().map_or_else(|| "-".into(), |stop| stop.text()),
         );
-        let last = resumed.last_stamp.expect("the old log held a cutoff");
-        (
-            log,
-            HostWatch::after_restart(last),
-            u32::try_from(resumed.cutoffs).unwrap() + 1,
-        )
-    } else {
-        (make_log(&dir, &runtime, rolling), HostWatch::new(), 1)
-    };
+            let last = resumed.last_stamp.expect("the old log held a cutoff");
+            (
+                log,
+                HostWatch::after_restart(last, resumed.stopped.is_some()),
+                u32::try_from(resumed.cutoffs).unwrap() + 1,
+            )
+        } else {
+            (make_log(&dir, &runtime, rolling), HostWatch::new(), 1)
+        };
 
     let origin = Instant::now();
     let mut worker_seam = None;
@@ -927,6 +929,73 @@ fn a_file_size_limit_stops_the_log_and_not_the_picture_and_the_display_is_told()
         "{evidence}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// REQ: OA-REG-078, OA-REG-109
+#[test]
+fn a_process_killed_after_its_log_stopped_leaves_the_stop_on_disk_and_the_restart_reads_it() {
+    const SECONDS: u32 = 200;
+    let dir = scratch("stopped-kill");
+    // The real faults: a file size limit of 12 KiB stops the log, and SIGKILL ends the engine ten
+    // cutoffs after the display was told, with nothing closed.
+    let mut engine = start(
+        "run",
+        &dir,
+        Limits {
+            file_blocks: Some(24),
+            ..Limits::default()
+        },
+        &[
+            ("OA_OS_FAULT_SECONDS", SECONDS.to_string()),
+            ("OA_OS_FAULT_PACE_MS", "100".into()),
+        ],
+    );
+    let (mut told, mut printed) = (None, 0);
+    while let Some(line) = engine.next() {
+        if let Some(cutoff) = cutoffs(std::slice::from_ref(&line)).first() {
+            printed = cutoff.second;
+            if cutoff.status(KIND_LOG_STOPPED, 0).is_some() {
+                told.get_or_insert(printed);
+            }
+            if told.is_some_and(|at| printed >= at + 10) {
+                break;
+            }
+        }
+    }
+    let told = told.expect("the log stopped");
+    assert!(printed < SECONDS, "the engine is running");
+    engine.kill();
+    drop(engine);
+    let log = dir.join("log");
+    let stop = oa_regional_session::log_stop::known(&log).expect("the stop is on disk");
+    assert!(dir.join("log.stopped").exists());
+    assert!(stop.reason.contains("File too large"), "{}", stop.reason);
+    assert!(stop.records.is_some() && stop.at_ns.is_some(), "{stop:?}");
+    assert_eq!(
+        stop.unlogged, None,
+        "a killed run counts nothing for its reader"
+    );
+
+    let again = scratch("stopped-kill-again");
+    let mut engine = start(
+        "resume",
+        &again,
+        Limits::default(),
+        &[
+            ("OA_OS_FAULT_SECONDS", (told + 5).to_string()),
+            ("OA_OS_FAULT_OLD", log.display().to_string()),
+        ],
+    );
+    let lines = engine.all();
+    let resumed = lines.iter().find(|l| l[0] == "resumed").expect("resumed");
+    let kept: u32 = resumed[6].parse().unwrap();
+    assert!(kept < told, "rebuilt to the stop: {resumed:?}");
+    assert!(
+        resumed[12].starts_with("INPUT LOG STOPPED AT "),
+        "{resumed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&again);
 }
 
 // REQ: OA-REG-078, OA-REG-113

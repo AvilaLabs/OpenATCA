@@ -1,12 +1,15 @@
 //! The live session's side of the deferred entry chain (OA-REG-116). Shell.
 //!
 //! After each input the rows the step queued in the outbox go to the writer thread as one item,
-//! behind the input's own record, so no audit record is on disk before the input it follows. The
+//! behind the input's own record, so no audit record is written before the input it follows. That is
+//! the order of the writes: the chain is synced with its rows and the log at the next cutoff, so in
+//! a process that dies the input is there with its row, and after a power loss the row can be on
+//! the chain without its input. A row alone says "requested" and nothing of the outcome. The
 //! writer appends them in order and publishes what each came to. When the input log's writer
 //! cannot take them (the log stopped, or an item on it has run for its limit) a fresh thread that
 //! does nothing but append rows takes them instead (`entry_chain_writer`); at most two threads that
 //! have not returned are left behind. Both writers append a row the same way, through
-//! `entry_audit::append_row`: the path's slot is taken first, and only then is the row checked
+//! `entry_audit::append_rows`: the path's slot is taken first, and only then are the rows checked
 //! (is its writer still wanted, has it a result), its position read, the record written and synced
 //! and its result published, before the slot is freed. A row is therefore either published or
 //! still inside the call that holds the path, and a result of `None` always means the record is
@@ -20,7 +23,7 @@
 //! across a file call.
 
 use super::*;
-use crate::entry_pending::{EntryState, Queued, ENTRY_RECORD_LIMIT_NS, MAX_PENDING_ENTRIES};
+use crate::entry_pending::{EntryState, ENTRY_RECORD_LIMIT_NS, MAX_PENDING_ENTRIES};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -50,6 +53,11 @@ const MAX_RESOLUTIONS: usize = MAX_PENDING_ENTRIES * 2;
 /// Rows one flush takes: the width of its lost mask.
 const FLUSH_MAX: usize = 64;
 
+/// Rows one write and one sync put on the chain at the most: as many as a flush takes, so the
+/// batches of a burst are no more than its flushes. What a batch holds while it is written is the
+/// bytes of its records, about 300 each for a row that fits the outbox.
+const BATCH_ROWS: usize = FLUSH_MAX;
+
 /// What the writer has done with the rows it was handed, by absolute row number.
 // A7.2: cold struct, size guard waived; one per log.
 struct Progress {
@@ -73,6 +81,9 @@ pub(super) struct EntryPump {
     path: std::path::PathBuf,
     /// The next row number to hand to the writer.
     submitted: u64,
+    /// The cutoff of the flush last logged: while it is not on disk no other is made, and the rows
+    /// that get their results meanwhile are taken by the next.
+    flushing: Option<u64>,
     /// When each admitted entry was first seen, for its time limit.
     ages: Vec<(u64, Instant)>,
     /// Entries recorded by a flush whose cutoff number must be durable before they take effect.
@@ -131,6 +142,7 @@ impl EntryPump {
             })),
             path,
             submitted: base,
+            flushing: None,
             ages: Vec::with_capacity(MAX_PENDING_ENTRIES),
             awaiting: Vec::with_capacity(MAX_PENDING_ENTRIES),
             #[cfg(test)]
@@ -153,6 +165,14 @@ impl EntryPump {
             #[cfg(test)]
             started: 0,
         }
+    }
+
+    /// The absolute number of the first row with no result.
+    fn first_unset(&self) -> u64 {
+        self.progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first_unset()
     }
 
     /// Rows from the first not flushed that the writer has tried, in order, up to a flush.
@@ -236,50 +256,73 @@ impl Progress {
     }
 }
 
-/// The rows of one item, as the outbox holds them: the absolute number, the row, and the loss
-/// tally that goes ahead of it.
-type JobRows = Vec<(u64, Queued, Option<crate::entry_pending::DropTally>)>;
+/// The rows of one item, as the outbox holds them.
+type JobRows = Vec<crate::entry_pending::OutboxRow>;
 
 /// Appends `rows` to the chain at `path`, in order, and publishes each result. It runs on a writer
-/// thread; the step never calls it. Each row is one turn of [`crate::entry_audit::append_row`]:
-/// the row is skipped when `cancelled` says its thread was given up or when it has a result
-/// already, and the loss tally that goes ahead of it is counted once, in the slot the turn holds.
-/// A chain that another call holds leaves the row without a result, to be tried again, and ends the
-/// job so no row is written out of order; a chain that cannot take the row loses it. Returns
-/// whether the job ended on a busy chain.
+/// thread; the step never calls it. The rows go in batches of [`BATCH_ROWS`], each one turn of
+/// [`crate::entry_audit::append_rows`], with one write and one sync whatever it holds: rows are
+/// skipped when `cancelled` says their thread was given up or when they have a result already, and
+/// the loss tally that goes ahead of a row is counted once, with the slot held. A chain that
+/// another call holds leaves the rows without a result, to be tried again, and ends the job so no
+/// row is written out of order; a chain that cannot take a batch loses its rows. `call` is run
+/// before each call on the disk. Returns whether the job ended on a busy chain.
 fn run_rows(
     progress: &Mutex<Progress>,
     path: &std::path::Path,
     rows: JobRows,
     cancelled: &dyn Fn() -> bool,
+    call: &dyn Fn(),
 ) -> bool {
-    for (abs, row, tally) in rows {
+    let mut left = rows.as_slice();
+    while !left.is_empty() {
         // Only an early out: the check that counts is made inside the turn, with the path held.
         if cancelled() {
             return false;
         }
+        // A row the chain can never take is tried alone, so it takes no other with it.
+        let count = left
+            .iter()
+            .take(BATCH_ROWS)
+            .take_while(|(_, row, _)| oa_audit_core::validate_event(&row.event()).is_ok())
+            .count()
+            .max(1);
+        let (batch, rest) = left.split_at(count.min(left.len()));
+        left = rest;
         let mut claim = || {
             if cancelled() {
                 return None;
             }
             let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-            if progress.is_set(abs) {
-                return None;
+            // The rows with a result come first: a batch is published whole, in order, and with
+            // the path held, and the next begins at the first row that has none.
+            let first = batch
+                .iter()
+                .position(|(abs, _, _)| !progress.is_set(*abs))?;
+            let mut lost = Vec::new();
+            for (at, (abs, _, tally)) in batch.iter().enumerate().skip(first) {
+                if let Some(tally) = tally.filter(|_| progress.take_tally(*abs)) {
+                    lost.push((at, (tally.lost, tally.first_ns, tally.last_ns)));
+                }
             }
-            let lost = tally
-                .filter(|_| progress.take_tally(abs))
-                .map(|tally| (tally.lost, tally.first_ns, tally.last_ns));
-            Some(crate::entry_audit::RowClaim {
+            Some(crate::entry_audit::RowsClaim {
                 expected: progress.expected,
+                first,
                 lost,
             })
         };
-        let mut publish = |result| publish(progress, abs, result);
-        let mut turn = crate::entry_audit::RowTurn {
+        let mut publish =
+            |claim: &crate::entry_audit::RowsClaim,
+             results: &[Option<oa_audit_core::Checkpoint>]| {
+                let from = batch.iter().skip(claim.first).map(|(abs, _, _)| *abs);
+                publish(progress, from.zip(results.iter().copied()));
+            };
+        let mut turn = crate::entry_audit::RowsTurn {
             claim: &mut claim,
             publish: &mut publish,
+            call,
         };
-        if crate::entry_audit::append_row(path, *row.event(), &mut turn)
+        if crate::entry_audit::append_rows(path, batch, &mut turn)
             == crate::entry_audit::RowOutcome::Busy
         {
             return true;
@@ -288,9 +331,15 @@ fn run_rows(
     false
 }
 
-fn publish(progress: &Mutex<Progress>, abs: u64, result: Option<oa_audit_core::Checkpoint>) {
+/// Publishes the results of rows, all under one lock, and rings the wake once.
+fn publish(
+    progress: &Mutex<Progress>,
+    results: impl Iterator<Item = (u64, Option<oa_audit_core::Checkpoint>)>,
+) {
     let mut held = progress.lock().unwrap_or_else(PoisonError::into_inner);
-    held.set(abs, result);
+    for (abs, result) in results {
+        held.set(abs, result);
+    }
     let wake = Arc::clone(&held.wake);
     drop(held);
     wake.ring();
@@ -302,13 +351,13 @@ fn append_job(
     path: std::path::PathBuf,
     rows: JobRows,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    calls: crate::durable_sync::CallClock,
 ) -> SyncJob {
     Box::new(move || {
         // A chain another call holds is the fresh writer's to wait for: this item ends and the
         // rows without a result are handed over (the flag is read by the pump).
-        if run_rows(&progress, &path, rows, &|| {
-            cancel.load(std::sync::atomic::Ordering::Acquire)
-        }) {
+        let cancelled = || cancel.load(std::sync::atomic::Ordering::Acquire);
+        if run_rows(&progress, &path, rows, &cancelled, &|| calls.begin()) {
             cancel.store(true, std::sync::atomic::Ordering::Release);
             // The pump moves the rows to the fresh writer when it next looks: ring it.
             let wake = Arc::clone(&progress.lock().unwrap_or_else(PoisonError::into_inner).wake);
@@ -319,10 +368,12 @@ fn append_job(
 }
 
 impl<W: Write> SessionLog<W> {
-    /// Makes the pump when the runtime has begun to defer entries. Entries a restart found
-    /// waiting are refused and their rows are looked for on the chain (see [`Self::inherit`]).
+    /// Makes the pump when the runtime has begun to defer entries, and not while the session is being
+    /// rebuilt: the old log holds the flushes and the outcomes, and the rows are written as its
+    /// records say. Entries a restart found waiting are refused and their rows are looked for on the
+    /// chain (see [`Self::inherit`]).
     fn ensure_pump(&mut self, runtime: &mut RegionalRuntime) {
-        if self.pump.is_some() {
+        if self.pump.is_some() || self.rebuilding.is_some() {
             return;
         }
         let Some((path, at)) = crate::runtime::regional_entry_chain(runtime) else {
@@ -343,9 +394,10 @@ impl<W: Write> SessionLog<W> {
     }
 
     /// What a restart found: entries that waited for a record are refused, because the session
-    /// that admitted them is gone; rows of the outbox are taken as written when the chain's next
-    /// record is that row (by its sequence and its hash chain, not its content alone), and as
-    /// lost when it is not, so a record that landed is "recorded, not applied".
+    /// that admitted them is gone; the rows of the outbox are looked for on the chain, all of them
+    /// ([`crate::entry_audit::landed_rows`]): one that is there, by its place in the hash chain and
+    /// not its content alone, is taken as written, and one that is not as lost, so a record that
+    /// landed is "recorded, not applied".
     fn inherit(&mut self, runtime: &mut RegionalRuntime, next: u64) {
         // A held command that was never checked is refused first: refusing the one ahead of it
         // would check it and queue a record for it, which a restart only refuses.
@@ -374,39 +426,20 @@ impl<W: Write> SessionLog<W> {
             };
             self.apply_settling(runtime, &input);
         }
-        // How far into the file the rows found so far reach: this session appended none of them, so
-        // nothing else says where the next one starts.
-        let mut reached = None;
-        loop {
-            let Some(pending) = crate::runtime::regional_pending_entries(runtime) else {
-                return;
-            };
-            let from = pending.flushed();
-            if from >= next {
-                break;
-            }
-            let Some((path, mut at)) = crate::runtime::regional_entry_chain(runtime) else {
-                return;
-            };
-            let mut receipts = Vec::new();
-            let mut found = true;
-            for (abs, row) in pending.rows_from(from) {
-                if abs >= next || receipts.len() >= FLUSH_MAX {
-                    break;
-                }
-                let landed = found
-                    .then(|| crate::entry_audit::landed_next(&path, at, reached, &row.event()))
-                    .flatten();
-                found = landed.is_some();
-                if let Some(verified) = landed {
-                    at = verified.checkpoint;
-                    reached = landed;
-                }
-                receipts.push(landed.map(|verified| verified.checkpoint));
-            }
-            if receipts.is_empty() {
-                break;
-            }
+        let Some((path, at)) = crate::runtime::regional_entry_chain(runtime) else {
+            return;
+        };
+        let rows: JobRows = crate::runtime::regional_pending_entries(runtime)
+            .map(|pending| {
+                pending
+                    .rows_from(pending.flushed())
+                    .take_while(|(abs, _)| *abs < next)
+                    .map(|(abs, row)| (abs, row.clone(), pending.tally_for(abs)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let landed = crate::entry_audit::landed_rows(&path, at, &rows);
+        for receipts in landed.chunks(FLUSH_MAX) {
             let mut lost = 0u64;
             for (i, receipt) in receipts.iter().enumerate() {
                 if receipt.is_none() {
@@ -414,11 +447,21 @@ impl<W: Write> SessionLog<W> {
                 }
             }
             let records = u32::try_from(receipts.len()).unwrap_or(u32::MAX);
-            crate::runtime::regional_note_receipts(runtime, receipts);
+            crate::runtime::regional_note_receipts(runtime, receipts.to_vec());
             self.apply_settling(runtime, &LogInput::ChainFlush { records, lost });
             // Entries these rows recorded are applied at once: the session that admitted them
             // showed nothing, and the record is on the chain.
             self.note_recorded(runtime, None);
+        }
+        // The rows after these follow the last that was found.
+        if let (Some((_, at)), Some(pump)) = (
+            crate::runtime::regional_entry_chain(runtime),
+            self.pump.as_ref(),
+        ) {
+            pump.progress
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expected = at;
         }
         // An entry whose record landed and was flushed before the restart takes effect now.
         while let Some(ticket) = self.next_recorded(runtime) {
@@ -453,6 +496,7 @@ impl<W: Write> SessionLog<W> {
                 pump.trail.push((*ticket, durable, flushed));
             }
         }
+        let records = self.log.records();
         let applied = if closes_cutoff(input) {
             self.apply_live_grouped_inner(runtime, input)
         } else {
@@ -467,7 +511,10 @@ impl<W: Write> SessionLog<W> {
                 .map(|result| (*ticket, result.to_owned())),
             _ => None,
         };
-        self.notice_applied.push(applied.evidence);
+        // An input a stopped log did not take has no record, and so no line in the evidence.
+        if self.log.records() > records {
+            self.notice_applied.push(applied.evidence);
+        }
         if let (Some(resolution), Some(pump)) = (resolution, self.pump.as_mut()) {
             if pump.resolutions.len() >= MAX_RESOLUTIONS {
                 pump.resolutions.remove(0);
@@ -530,17 +577,17 @@ impl<W: Write> SessionLog<W> {
         // The writer was taken at the close (`drain_writer`): the session is ending, and nothing
         // is written by the caller then.
         let closed = !has_writer && self.drained.is_some();
-        let item_running = self
+        let call_running = self
             .writer
             .as_ref()
-            .and_then(|writer| writer.item_running_for().map(|ran| (ran, writer.limit())));
+            .and_then(|writer| writer.call_running_for().map(|ran| (ran, writer.limit())));
         let Some(pump) = self.pump.as_mut() else {
             return;
         };
         // An item on the input log's writer that has run for the writer's own limit is a call the
         // disk has not answered: the rows are the fresh writer's from now on.
         let primary_ok = primary_ok
-            && item_running.is_none_or(|(ran, limit)| ran < limit)
+            && call_running.is_none_or(|(ran, limit)| ran < limit)
             // A job that met a chain another call holds says so by cancelling itself.
             && !pump.primary_cancel.load(std::sync::atomic::Ordering::Acquire);
         let Some(pending) = crate::runtime::regional_pending_entries(runtime) else {
@@ -567,7 +614,7 @@ impl<W: Write> SessionLog<W> {
             // rows are written here as well. After the close (above) nothing is.
             let rows = rows_from(pump.submitted);
             pump.submitted = next;
-            run_rows(&pump.progress, &pump.path, rows, &|| false);
+            run_rows(&pump.progress, &pump.path, rows, &|| false, &|| {});
             return;
         }
         if primary_ok && !pump.on_fresh {
@@ -575,16 +622,17 @@ impl<W: Write> SessionLog<W> {
             if rows.is_empty() {
                 return;
             }
+            let Some(writer) = self.writer.as_mut() else {
+                return;
+            };
             let job = append_job(
                 Arc::clone(&pump.progress),
                 pump.path.clone(),
                 rows,
                 Arc::clone(&pump.primary_cancel),
+                writer.call_clock(),
             );
             pump.submitted = next;
-            let Some(writer) = self.writer.as_mut() else {
-                return;
-            };
             if let Err(reason) = writer.submit_audit(job) {
                 self.fail_writer(reason);
             }
@@ -599,7 +647,7 @@ impl<W: Write> SessionLog<W> {
         }
         // The input log's writer counts as a thread that has not returned while it is on an item
         // that has run for its limit.
-        let log_hung = log_hung || item_running.is_some_and(|(ran, limit)| ran >= limit);
+        let log_hung = log_hung || call_running.is_some_and(|(ran, limit)| ran >= limit);
         pump.serve_fresh(next, log_hung, &rows_from);
     }
 
@@ -610,6 +658,10 @@ impl<W: Write> SessionLog<W> {
             Some(writer) => writer.durable().0,
             None => u64::MAX,
         };
+        let failed = self
+            .writer
+            .as_ref()
+            .is_some_and(|writer| writer.failure().is_some() || writer.write_failure().is_some());
         let pump = self.pump.as_ref()?;
         let pending = crate::runtime::regional_pending_entries(runtime)?;
         // An entry whose time is up is refused, oldest first, and so is every entry when no writer
@@ -652,8 +704,15 @@ impl<W: Write> SessionLog<W> {
                 reason: reason.into(),
             });
         }
-        // Rows the writer has tried are taken onto the chain.
-        let ready = pump.ready();
+        // Rows the writer has tried are taken onto the chain, one flush at a time: while the last
+        // is not on disk the rows wait for the next, so a burst costs the log a sync for each
+        // [`FLUSH_MAX`] rows and not one for each row. A writer that failed finishes no flush, and
+        // the log stops where it stands, so nothing is held for one.
+        let ready = if !stopped && !failed && pump.flushing.is_some_and(|flush| durable < flush) {
+            Vec::new()
+        } else {
+            pump.ready()
+        };
         if !ready.is_empty() {
             let mut lost = 0u64;
             for (i, receipt) in ready.iter().enumerate() {
@@ -704,6 +763,9 @@ impl<W: Write> SessionLog<W> {
             self.apply_settling(runtime, &input);
             if let LogInput::ChainFlush { .. } = input {
                 let cutoff = self.last_cutoff;
+                if let Some(pump) = self.pump.as_mut() {
+                    pump.flushing = cutoff;
+                }
                 self.note_recorded(runtime, cutoff);
             }
         }
@@ -788,7 +850,7 @@ impl<W: Write> SessionLog<W> {
         if let Some((ran, limit)) = self
             .writer
             .as_ref()
-            .and_then(|writer| writer.item_running_for().map(|ran| (ran, writer.limit())))
+            .and_then(|writer| writer.call_running_for().map(|ran| (ran, writer.limit())))
         {
             if ran < limit {
                 note(now + (limit - ran));
@@ -799,9 +861,11 @@ impl<W: Write> SessionLog<W> {
                 // A call that has not returned: the thread is given up at the limit.
                 Some(ran) if ran < pump.call_limit => note(now + (pump.call_limit - ran)),
                 Some(_) => note(now),
-                // Idle: rows left on a busy chain are handed over again at the retry.
+                // Idle: rows left on a busy chain are handed over again at the retry. Rows with a
+                // result wait for a flush, and its cutoff rings.
                 None => {
-                    if let Some(at) = pump.last_try {
+                    let unwritten = pump.first_unset() < pending.next_abs();
+                    if let Some(at) = pump.last_try.filter(|_| unwritten) {
                         note(at + CHAIN_RETRY);
                     }
                 }
@@ -936,11 +1000,7 @@ impl EntryPump {
             }
         }
         self.exhausted = false;
-        let first = self
-            .progress
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .first_unset();
+        let first = self.first_unset();
         let Some(fresh) = self.fresh.as_ref() else {
             return;
         };
@@ -956,7 +1016,9 @@ impl EntryPump {
             fresh.shared(),
         );
         let job = Box::new(move || {
-            run_rows(&progress, &path, rows, &|| shared.cancelled());
+            run_rows(&progress, &path, rows, &|| shared.cancelled(), &|| {
+                shared.begin_call();
+            });
         });
         if fresh.submit(job).is_ok() {
             self.submitted = next;

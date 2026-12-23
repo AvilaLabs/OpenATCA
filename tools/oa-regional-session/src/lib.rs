@@ -101,6 +101,7 @@ pub mod interference;
 pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;
+pub mod log_stop;
 #[cfg(test)]
 mod loop_files_tests;
 pub mod loop_wake;
@@ -168,6 +169,7 @@ pub use oa_reference_display::stage_clock;
 pub mod step_io;
 #[cfg(test)]
 pub(crate) use oa_reference_display::strip_row;
+pub(crate) mod stopped_replay;
 pub mod sua;
 #[cfg(test)]
 mod sua_tests;

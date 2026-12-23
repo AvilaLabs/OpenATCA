@@ -286,6 +286,16 @@ struct Recording {
     present_ns: u64,
 }
 
+/// Sets how the load's log is driven. The load goes as fast as the machine does with nobody at its
+/// picture: with a writer thread the wait for room is its back pressure, and its log is whole.
+fn drive_log(log: &mut FileLog, group_commit: bool) {
+    if group_commit {
+        log.set_pacing(oa_regional_session::durable_sync::Pacing::Unpaced);
+    } else {
+        log.sync_beside_step();
+    }
+}
+
 impl Commands {
     /// Starts the log over `runtime` and gives it the holds table the query reads.
     pub fn start(
@@ -303,12 +313,7 @@ impl Commands {
                 cap_bytes: 40 << 30,
             },
         )?;
-        if config.group_commit {
-            // The load goes as fast as the machine does: the wait for room is its back pressure.
-            log.set_pacing(oa_regional_session::durable_sync::Pacing::Unpaced);
-        } else {
-            log.sync_beside_step();
-        }
+        drive_log(&mut log, config.group_commit);
         log.side_mut().entry_audit_path = Some(config.dir.join(crate::scale_response::AUDIT_FILE));
         log.apply_strict(
             runtime,

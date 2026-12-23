@@ -746,6 +746,8 @@ pub struct Surveillance {
     notice_refused_inputs: Option<String>,
     /// Inputs not logged since the input log stopped; drawn on the track-loss row.
     notice_log_stopped: Option<u64>,
+    /// The session's time of the last second the stopped log has on disk, when it is known.
+    notice_log_on_disk: Option<i64>,
     /// Seconds the input log is behind the step, while raised.
     notice_log_behind: Option<u32>,
     /// The neighbouring facilities whose link is lost, as the interfacility exchange last gave
@@ -1341,6 +1343,16 @@ fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::Eve
     Ok((alerts, events))
 }
 
+fn checkpoint_onsets(
+    source: &Surveillance,
+) -> Result<Option<crate::ca_onset::CaOnsetLedger>, String> {
+    source
+        .ca_onsets
+        .as_ref()
+        .map(crate::ca_onset::CaOnsetLedger::checkpoint_clone)
+        .transpose()
+}
+
 /// A copy of a list with the room the list has.
 fn clone_with_room<T: Clone>(list: &Vec<T>) -> Result<Vec<T>, String> {
     crate::checkpoint::clone_vec(list, list.capacity())
@@ -1468,11 +1480,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         profile: source.profile,
         tracker_drop_after_ns: source.tracker_drop_after_ns,
         ca_run: source.ca_run,
-        ca_onsets: source
-            .ca_onsets
-            .as_ref()
-            .map(crate::ca_onset::CaOnsetLedger::checkpoint_clone)
-            .transpose()?,
+        ca_onsets: checkpoint_onsets(source)?,
         loss: source.loss.clone(),
         notice_tracks_not_shown: source.notice_tracks_not_shown,
         notice_flood: source.notice_flood,
@@ -1481,6 +1489,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
+        notice_log_on_disk: source.notice_log_on_disk,
         notice_log_behind: source.notice_log_behind,
         links_lost: source.links_lost.clone(),
         #[cfg(test)]
@@ -3292,6 +3301,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
         notice_log_stopped: None,
+        notice_log_on_disk: None,
         notice_log_behind: None,
         links_lost: Vec::new(),
         #[cfg(test)]
@@ -4569,6 +4579,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_log_on_disk = None;
     s.notice_log_behind = None;
     s.notice_route = None;
     s.notice_alt.clear();
@@ -8383,6 +8394,7 @@ pub(crate) fn surveillance_lost_links(s: &Surveillance) -> &[[u8; 4]] {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StripFacts {
     pub log_stopped: Option<u64>,
+    pub log_on_disk: Option<i64>,
     pub log_behind: Option<u32>,
     pub unaudited: u64,
     pub pointouts_unrecorded: u64,
@@ -8394,6 +8406,7 @@ pub(crate) struct StripFacts {
 pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
     StripFacts {
         log_stopped: s.notice_log_stopped,
+        log_on_disk: s.notice_log_on_disk,
         log_behind: s.notice_log_behind,
         unaudited: s.ended_controls.audit_unwritten(),
         pointouts_unrecorded: pointouts_unrecorded_here(s),
@@ -8543,6 +8556,11 @@ pub(crate) fn set_log_stopped_notice(s: &mut Surveillance, unlogged: Option<u64>
     s.notice_log_stopped = unlogged;
 }
 
+/// Sets the session's time of the last second a stopped log has on disk, which its line names.
+pub(crate) fn set_log_on_disk_notice(s: &mut Surveillance, at_ns: Option<i64>) {
+    s.notice_log_on_disk = at_ns;
+}
+
 /// Sets the seconds the input log is behind the step this frame (drawn on the status strip).
 pub(crate) fn set_log_behind_notice(s: &mut Surveillance, seconds: Option<u32>) {
     s.notice_log_behind = seconds;
@@ -8563,6 +8581,16 @@ pub(crate) fn log_behind_text(seconds: u32) -> String {
 /// The strip line a stopped input log shows: fixed words, then how many inputs went unlogged.
 pub(crate) fn log_stopped_text(unlogged: u64) -> String {
     format!("INPUT LOG STOPPED {unlogged}")
+}
+
+/// The same line when the last second on disk is known: it names that second (UTC, the session's
+/// time) and who is told. At the most 81 characters of the row's 119.
+pub(crate) fn log_stopped_on_disk_text(unlogged: u64, at_ns: i64) -> String {
+    format!(
+        "{}, ON DISK TO {}; REPORT TO TECHNICIAN",
+        log_stopped_text(unlogged),
+        crate::log_stop::clock(at_ns)
+    )
 }
 
 /// The strip line for tracks marked ISR: not eligible for a minimum below 5 NM where one can

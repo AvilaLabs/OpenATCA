@@ -631,6 +631,8 @@ pub struct RegionalRuntime {
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
+    /// The session's time of the last second a stopped log has on disk.
+    log_on_disk: Option<i64>,
     /// Seconds the input log is behind the step, while it is raised (OA-REG-078).
     log_behind: Option<u32>,
     /// The facts about the host the log gave: a restart, a clock step, late frames (OA-REG-109).
@@ -1001,6 +1003,7 @@ impl RegionalRuntime {
             sua_sha256: self.sua_sha256,
             terrain_volumes_sha256: self.terrain_volumes_sha256,
             log_stopped: self.log_stopped,
+            log_on_disk: self.log_on_disk,
             log_behind: self.log_behind,
             host_faults: self.host_faults,
             session: self.session,
@@ -5965,6 +5968,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         sua_sha256: None,
         terrain_volumes_sha256: None,
         log_stopped: None,
+        log_on_disk: None,
         log_behind: None,
         host_faults: crate::host_faults::HostFaults::default(),
         session: crate::training::SessionState::default(),
@@ -6520,6 +6524,7 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    surveillance::set_log_on_disk_notice(&mut runtime.surveillance, runtime.log_on_disk);
     surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
     // The holds notice is read once per cutoff, at the session clock of the cutoff.
     let hold_notice = runtime.holds.as_deref().and_then(|holds| {
@@ -7985,6 +7990,17 @@ pub fn regional_defer_entries(runtime: &mut RegionalRuntime) -> Result<(), Strin
     Ok(())
 }
 
+/// What the log a runtime was replayed from leaves open where it ends (see
+/// [`crate::entry_outcome::open`]): nothing for a run that does not defer its entries.
+pub(crate) fn regional_open_entries(runtime: &RegionalRuntime) -> crate::entry_outcome::Open {
+    let pending = runtime.pending_entries.as_ref();
+    pending
+        .zip(runtime.entry_audit.as_ref())
+        .map_or_else(crate::entry_outcome::Open::default, |(pending, audit)| {
+            crate::entry_outcome::open(pending, audit)
+        })
+}
+
 /// The commands whose record is on the chain and that did not take effect (see
 /// [`crate::entry_outcome`]), and the count of those the list let go; empty for a run that does not
 /// defer its entries.
@@ -8395,6 +8411,12 @@ pub fn regional_set_log_stopped(runtime: &mut RegionalRuntime, unlogged: Option<
     runtime.log_stopped = unlogged;
 }
 
+/// Tells the strip the session's time of the last second a stopped log has on disk, which its line
+/// names. Display only, as the count is.
+pub fn regional_set_log_on_disk(runtime: &mut RegionalRuntime, at_ns: Option<i64>) {
+    runtime.log_on_disk = at_ns;
+}
+
 /// Sets the seconds the input log is behind the step, or `None` when it is not (drawn on the
 /// status strip from the next frame, OA-REG-078).
 pub fn regional_set_log_behind(runtime: &mut RegionalRuntime, seconds: Option<u32>) {
@@ -8507,6 +8529,11 @@ pub fn regional_log_behind(runtime: &RegionalRuntime) -> Option<u32> {
 #[cfg(test)]
 pub(crate) fn regional_log_behind_notice(runtime: &RegionalRuntime) -> Option<u32> {
     surveillance::log_behind_notice(&runtime.surveillance)
+}
+
+/// The session's time: the last second stepped, `None` before the first.
+pub(crate) fn regional_clock_ns(runtime: &RegionalRuntime) -> Option<i64> {
+    surveillance::surveillance_clock_ns(&runtime.surveillance)
 }
 
 /// Where the entry chain stands: the position the session expects its log to be at.

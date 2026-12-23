@@ -2228,6 +2228,14 @@ fn shed_statuses(p: &mut Presentation, rt: &RegionalRuntime) {
     push_status(p, dif::STATUS_SHED, subject, dif::FLAG_REQUIRED, &text);
 }
 
+/// The words of a stopped log, with the last second on disk when one is.
+fn log_stopped_status(unlogged: u64, on_disk: Option<i64>) -> String {
+    on_disk.map_or_else(
+        || surv::log_stopped_text(unlogged),
+        |at_ns| surv::log_stopped_on_disk_text(unlogged, at_ns),
+    )
+}
+
 fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &str) {
     use oa_display::core::status_strip::{regional_operator_mode_label, RegionalOperatorMode};
     let required = dif::FLAG_REQUIRED;
@@ -2316,7 +2324,7 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
             dif::STATUS_LOG_STOPPED,
             0,
             required,
-            &surv::log_stopped_text(unlogged),
+            &log_stopped_status(unlogged, facts.log_on_disk),
         );
     }
     if let Some(seconds) = facts.log_behind {

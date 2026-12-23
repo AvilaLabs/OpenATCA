@@ -2283,8 +2283,9 @@ pub trait Durable: Write {
     /// cannot hand its writes over ignores this and goes on writing at once.
     fn set_queued(&mut self, _queued: bool) {}
 
-    /// The writes kept since the last call, as one job for the writer thread.
-    fn take_write(&mut self) -> Option<SyncJob> {
+    /// The writes kept since the last call, as one job for the writer thread, and the bytes it
+    /// holds.
+    fn take_write(&mut self) -> Option<(SyncJob, u64)> {
         None
     }
 }
@@ -2332,6 +2333,29 @@ fn closes_cutoff(input: &LogInput) -> bool {
     )
 }
 
+/// True for the cutoffs that close a second of the session. A flush of the entry audit chain's rows
+/// closes a cutoff and no second: as many come as rows are written, so they say nothing of how many
+/// seconds the disk is behind.
+fn closes_second(input: &LogInput) -> bool {
+    matches!(
+        input,
+        LogInput::Step { .. } | LogInput::StepPerformance { .. }
+    )
+}
+
+/// The session's time of the second `input` closes.
+pub(crate) fn second_of(input: &LogInput) -> Option<i64> {
+    match input {
+        LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } => {
+            Some(batch.receipt_ns)
+        }
+        _ => None,
+    }
+}
+
+/// [`Durable::take_write`] of the sink `W`: the writes it kept, and the bytes they hold.
+type TakeWrite<W> = fn(&mut W) -> Option<(SyncJob, u64)>;
+
 /// The log and the state beside the runtime: every input goes to the log, then is applied.
 // A7.2: cold struct, size guard waived; one per session.
 pub struct SessionLog<W: Write> {
@@ -2343,7 +2367,7 @@ pub struct SessionLog<W: Write> {
     prepare: Option<fn(&mut W) -> std::io::Result<SyncJob>>,
     /// With a group commit: the writes the sink kept for the writer, and the switch that has it
     /// keep them (row w2-67).
-    take_write: Option<fn(&mut W) -> Option<SyncJob>>,
+    take_write: Option<TakeWrite<W>>,
     set_queued: Option<fn(&mut W, bool)>,
     writer: Option<SyncWriter>,
     /// What the writer left on disk, once it has been drained.
@@ -2364,6 +2388,9 @@ pub struct SessionLog<W: Write> {
     wake: Arc<crate::loop_wake::LoopWake>,
     /// The cutoff number the last record's sync was handed over as, when it was.
     last_cutoff: Option<u64>,
+    /// While the session is being rebuilt from an old log, how the run is driven after it (see
+    /// [`SessionLog::begin_rebuild`]).
+    rebuilding: Option<crate::durable_sync::Pacing>,
     stop: Option<LogStop>,
     unlogged: u64,
 }
@@ -2404,6 +2431,7 @@ impl<W: Write> SessionLog<W> {
             pump: None,
             wake: Arc::new(crate::loop_wake::LoopWake::new()),
             last_cutoff: None,
+            rebuilding: None,
             stop: None,
             unlogged: 0,
         })
@@ -2540,8 +2568,9 @@ impl<W: Write> SessionLog<W> {
     /// sync of it handed to the writer thread; the step does not wait for the disk, so a frame
     /// can be shown before its record is durable, by up to the lag the strip shows. A step that
     /// can write the entry audit file waits for its own record first, so no audit record is on
-    /// disk before the input it follows. A failed sync is read at the next input and closes the
-    /// log where it stands; every input goes on being applied.
+    /// disk before the input it follows; a paced run waits no longer than its picture may be held
+    /// ([`crate::durable_sync::STEP_WAIT`]) and goes on. A failed sync is read at the next input and
+    /// closes the log where it stands; every input goes on being applied.
     fn apply_live_grouped(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
         // Every wait this input makes on the writer ends by one deadline (see durable_sync).
         let began = self.begin_input();
@@ -2602,9 +2631,18 @@ impl<W: Write> SessionLog<W> {
         }
     }
 
+    /// Tests: the seconds the log may be behind, in place of the engine's.
+    #[cfg(test)]
+    pub(crate) fn set_most_behind(&mut self, seconds: u64) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_most_behind(seconds);
+        }
+    }
+
     /// Hands the writer the sync of the audit chain's records the last input wrote, if it wrote
     /// any. A cutoff waits for it: its result is acknowledged only once its audit record is on
-    /// disk. Any other input does not wait: the caller takes a ticket for the sync
+    /// disk, or, in a paced run whose wait has run out, a ticket says that it is not. Any other
+    /// input does not wait: the caller takes a ticket for the sync
     /// ([`SessionLog::take_audit_ticket`]) and shows the input as recording until the ticket says
     /// it is durable ([`SessionLog::audit_ticket_state`]). A sync that fails closes the log where
     /// it stands, as any failed sync does.
@@ -2633,17 +2671,20 @@ impl<W: Write> SessionLog<W> {
         }
         let outcome = writer.submit_audit(job).and_then(|number| {
             let waited = std::time::Instant::now();
-            let done = writer.wait_for_audit(number);
+            let done = writer.step_wait_for_audit(number);
             let (queue_ns, sync_ns) = writer.last_timing();
             crate::wait_split::note_audit_wait(
                 crate::wait_split::since_ns(waited),
                 queue_ns,
                 sync_ns,
             );
-            done
+            done.map(|on_disk| (!on_disk).then_some(number))
         });
-        if let Err(reason) = outcome {
-            self.fail_writer(reason);
+        match outcome {
+            // The step has waited for as long as its picture may be held: the sync goes on behind it,
+            // and the caller is told by a ticket that the records are not known to be on disk.
+            Ok(ticket) => self.audit_ticket = ticket,
+            Err(reason) => self.fail_writer(reason),
         }
     }
 
@@ -2695,7 +2736,10 @@ impl<W: Write> SessionLog<W> {
             Some(prepare) if self.stop.is_none() && closes_cutoff(input) => prepare,
             _ => return self.apply_live_sequential(runtime, input),
         };
-        self.note_behind(runtime);
+        let second = closes_second(input);
+        if second {
+            self.note_behind(runtime);
+        }
         if let Err(error) = self.log.append(input) {
             self.unlogged = self.unlogged.saturating_add(1);
             self.stop = Some(LogStop {
@@ -2722,7 +2766,11 @@ impl<W: Write> SessionLog<W> {
         let Some(writer) = self.writer.as_mut() else {
             return apply_with(runtime, &mut self.side, input);
         };
-        let submitted = writer.submit(job, records);
+        let submitted = if second {
+            writer.submit_second(job, records, second_of(input))
+        } else {
+            writer.submit_flush(job, records)
+        };
         if let Ok(cutoff) = &submitted {
             self.last_cutoff = Some(*cutoff);
         }
@@ -2732,7 +2780,9 @@ impl<W: Write> SessionLog<W> {
         let failed = match submitted {
             Ok(cutoff) if wait_for_it => {
                 let waited = std::time::Instant::now();
-                let outcome = writer.wait_for(cutoff).err();
+                // A paced run whose wait has run out goes on: the record is behind, as the records of
+                // the steps that do not wait are.
+                let outcome = writer.step_wait_for(cutoff).err();
                 let (queue_ns, sync_ns) = writer.last_timing();
                 crate::wait_split::note_log_wait(
                     crate::wait_split::since_ns(waited),
@@ -2753,9 +2803,10 @@ impl<W: Write> SessionLog<W> {
         apply_with(runtime, &mut self.side, input)
     }
 
-    /// Reads how far behind the step the log is, as a cutoff is about to be written, and when the
-    /// "log behind" line changes records the change before the cutoff and applies it: the cutoff's
-    /// frame shows the line, and a replay of the log shows it at the same frame.
+    /// Reads how far behind the step the log is, as the cutoff of a second is about to be written,
+    /// and when the "log behind" line changes records the change before the cutoff and applies it:
+    /// the cutoff's frame shows the line, and a replay of the log shows it at the same frame. A flush
+    /// has no frame and reads nothing.
     fn note_behind(&mut self, runtime: &mut RegionalRuntime) {
         let Some(writer) = self.writer.as_mut() else {
             return;
@@ -2848,20 +2899,21 @@ impl<W: Write> SessionLog<W> {
         let (Some(take), Some(writer)) = (self.take_write, self.writer.as_mut()) else {
             return;
         };
-        let Some(job) = take(self.log.sink_mut()) else {
+        let Some((job, bytes)) = take(self.log.sink_mut()) else {
             return;
         };
-        if let Err(reason) = writer.submit_record(job, self.log.tail()) {
+        if let Err(reason) = writer.submit_record(job, self.log.tail(), bytes) {
             self.fail_writer(reason);
         }
     }
 
     /// Runs a write of the log's side files on the writer thread, after everything handed over
-    /// before it, or at once when there is no writer. A write that fails on the writer is read at
-    /// the next input; one made at once is the `Err`.
-    pub(crate) fn write_behind(&mut self, job: SyncJob) -> Result<(), String> {
+    /// before it, or at once when there is no writer; `bytes` is what the job holds until it has
+    /// run. A write that fails on the writer is read at the next input; one made at once is the
+    /// `Err`.
+    pub(crate) fn write_behind(&mut self, job: SyncJob, bytes: u64) -> Result<(), String> {
         match self.writer.as_mut() {
-            Some(writer) => writer.submit_line(job),
+            Some(writer) => writer.submit_line(job, bytes),
             None => job().map_err(|error| error.to_string()),
         }
     }
@@ -2880,11 +2932,55 @@ impl<W: Write> SessionLog<W> {
     }
 
     /// Sets how the run is driven (see [`crate::durable_sync::Pacing`]): a paced run, the default,
-    /// stops its log at once when the disk is too far behind; an unpaced one waits for room.
+    /// puts its picture first and stops its log when the disk is too far behind; an unpaced one waits
+    /// for room.
     /// Called before the first input.
     pub fn set_pacing(&mut self, pacing: crate::durable_sync::Pacing) {
         if let Some(writer) = self.writer.as_mut() {
             writer.set_pacing(pacing);
+        }
+    }
+
+    /// The session is being rebuilt from an old log, record by record, as fast as the machine goes and
+    /// with nobody at it: the log waits for the disk, whatever the run after it does, and the entries
+    /// come to what the old records say.
+    pub(crate) fn begin_rebuild(&mut self) {
+        self.rebuilding = Some(self.pacing().unwrap_or(crate::durable_sync::Pacing::Paced));
+        self.set_pacing(crate::durable_sync::Pacing::Unpaced);
+    }
+
+    /// The session is rebuilt: what was logged of it is on disk before the run goes on, so that the
+    /// run does not begin behind, and is driven as it was set to be. A disk that did not answer or
+    /// that failed is read here, so a log that stopped in the rebuild is known to have.
+    pub(crate) fn end_rebuild(&mut self) {
+        if let Some(writer) = self.writer.as_ref() {
+            let _ = writer.wait_for_each();
+        }
+        self.take_writer_failure();
+        if let Some(pacing) = self.rebuilding.take() {
+            self.set_pacing(pacing);
+        }
+    }
+
+    /// How the run is driven; a log with no writer has no pacing.
+    pub fn pacing(&self) -> Option<crate::durable_sync::Pacing> {
+        self.writer.as_ref().map(SyncWriter::pacing)
+    }
+
+    /// The session's time of the last second known to be on disk, as the writer knows it or left it
+    /// when it was drained.
+    pub fn durable_second(&self) -> Option<i64> {
+        match self.writer.as_ref() {
+            Some(writer) => writer.durable_second(),
+            None => self.drained.as_ref().and_then(|left| left.durable_at_ns),
+        }
+    }
+
+    /// Tests: the bytes the writer's queue holds.
+    #[cfg(test)]
+    pub(crate) fn set_most_bytes(&mut self, bytes: u64) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.set_most_bytes(bytes);
         }
     }
 
@@ -2920,6 +3016,7 @@ impl<W: Write> SessionLog<W> {
         if stopped_before {
             self.unlogged = self.unlogged.saturating_add(1);
             regional_set_log_stopped(runtime, Some(self.unlogged));
+            crate::runtime::regional_set_log_on_disk(runtime, self.durable_second());
         } else if let Err((error, logged)) = self.log_input(input) {
             self.unlogged = self.unlogged.saturating_add(u64::from(!logged));
             self.stop = Some(LogStop {
@@ -2955,8 +3052,25 @@ impl<W: Write> SessionLog<W> {
         }
     }
 
+    /// Adds `text` to the reason the log stopped for, if it did.
+    pub(crate) fn add_to_stop(&mut self, text: &str) {
+        if let Some(stop) = self.stop.as_mut() {
+            stop.reason.push_str(text);
+        }
+    }
+
     /// Where logging stopped, if it did.
     pub fn stop(&self) -> Option<&LogStop> {
+        self.stop.as_ref()
+    }
+
+    /// Where logging stopped, if it did, with what the writer could not write taken off: the
+    /// records a stop counts are those the log holds. For the first look at a stop, which may come
+    /// in the input that met it.
+    pub(crate) fn settled_stop(&mut self) -> Option<&LogStop> {
+        if self.stop.is_some() {
+            self.take_writer_failure();
+        }
         self.stop.as_ref()
     }
 

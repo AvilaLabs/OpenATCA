@@ -831,6 +831,21 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
 
 // Derivation: the default volume covers every place the listed ones do not take, so a default
 // below 5 NM is guarded everywhere, and a listed volume below 5 NM where it is.
+// Derivation: the minima differ when a volume in use has another vertical minimum than the default;
+// a volume past the count in use is none of the preset's.
+// REQ: OA-CA-008
+#[test]
+fn the_vertical_minima_differ_only_when_a_volume_in_use_has_another() {
+    let mut c = cfg();
+    c.default_volume = vol(9260.0, 1000.0);
+    c.volumes[0] = vol(5556.0, 1000.0);
+    c.volumes[1] = vol(9260.0, 2000.0);
+    for (in_use, differ) in [(0, false), (1, false), (2, true)] {
+        c.n_volumes = in_use;
+        assert_eq!(vertical_minima_differ(&c), differ, "{in_use}");
+    }
+}
+
 // REQ: OA-CA-070
 #[test]
 fn a_default_volume_below_five_miles_needs_both_tracks_eligible_too() {

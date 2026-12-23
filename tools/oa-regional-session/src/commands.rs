@@ -1654,6 +1654,22 @@ pub(crate) fn refuse_entry(
     )
 }
 
+/// The record of an entry's refusal, whose position, action, target and time are those of the
+/// entry's own record.
+pub(crate) fn refusal_event(
+    audit: &AlertControlAudit,
+    body: &DispatchBody,
+    reason: &str,
+) -> Option<oa_audit_core::Event> {
+    let trace = Trace {
+        stamp: body.stamp,
+        ..Trace::default()
+    };
+    let result = EntryResult::Refused(reason);
+    let record = entry_record(&body.event, body.request, &trace, result);
+    crate::entry_audit::queued_event(audit, &record).ok()
+}
+
 /// A flight-data entry with the state it is in: what `apply_entry` and the refusal work on.
 struct DispatchEntry {
     state: EntryState,

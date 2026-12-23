@@ -98,52 +98,152 @@ pub fn append_inline_for_test(
         .map_err(|error| format!("{error:?}"))
 }
 
-/// The checkpoint after the record the chain at `path` holds next after `expected`, when that
-/// record is `event`: found by its sequence and its place in the hash chain (the walk verifies
-/// that it follows `expected`'s tail), and then by its content, so two equal entries are two
-/// entries. `None` when the chain holds nothing after `expected`, a torn record, another record,
-/// or when neither the length this session left the chain at nor `reached`, how far a walk before
-/// this one came, says where `expected` ends in the file.
-pub(crate) fn landed_next(
+/// What a restart finds of `rows`, the rows of an outbox whose writer is gone, on the chain at
+/// `path`, which stands at `expected`: for each row the position after its record, or `None` when it
+/// is not there. The records after `expected` are gone through in order, each verified to follow the
+/// one before it (its sequence and its place in the hash chain) and then compared by its content.
+/// The writer puts rows on in order and marks a gap ahead of the row that follows a loss, so rows
+/// are passed over only behind such a marker; the walk ends at the chain's end, at a torn record and
+/// at a record that is none of the rows.
+///
+/// The path's account is left as the writer would have left it: at the length of the last row found,
+/// and with the rows after it, which are lost, counted in the gap that the next record will mark. Both
+/// are what the next append is checked against, so that the session goes on with its chain.
+pub(crate) fn landed_rows(
     path: &std::path::Path,
     expected: oa_audit_core::Checkpoint,
-    reached: Option<oa_audit_log::shell::Verified>,
-    event: &Event,
-) -> Option<oa_audit_log::shell::Verified> {
-    let key = cached_key(path)?;
-    let length = GAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .and_then(|slot| slot.gap.length());
-    let (mut file, _) = oa_sealed::open_regular(path).ok()?;
-    let start = if expected.count == 0 {
-        oa_audit_log::shell::Verified::genesis()
-    } else if let Some(reached) = reached.filter(|r| r.checkpoint == expected) {
-        reached
-    } else {
-        oa_audit_log::shell::Verified {
-            checkpoint: expected,
-            bytes: length?,
-        }
+    rows: &[crate::entry_pending::OutboxRow],
+) -> Vec<Option<oa_audit_core::Checkpoint>> {
+    let mut landed = vec![None; rows.len()];
+    let Some(key) = cached_key(path) else {
+        UNCOUNTED_LOSSES.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        return landed;
     };
+    let Ok(mut slot) = take_slot(&key, file_identity(path), false) else {
+        UNCOUNTED_LOSSES.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        return landed;
+    };
+    let mut next = 0;
+    if let Some((mut file, mut at)) = open_at(path, expected, slot.gap.length()) {
+        let mut marked = false;
+        while next < rows.len() {
+            let Some((record, reached)) = record_after(&mut file, at) else {
+                break;
+            };
+            at = reached;
+            if record.event.action == Action::ChainGap {
+                marked = true;
+                continue;
+            }
+            let left = rows.iter().skip(next);
+            let passed = left
+                .take_while(|(_, row, _)| *row.event() != record.event)
+                .count();
+            let Some(found) = landed.get_mut(next.saturating_add(passed)) else {
+                break;
+            };
+            if passed > 0 && !marked {
+                break;
+            }
+            *found = Some(at.checkpoint);
+            slot.gap = oa_audit_log::shell::Gap::resumed_at(at.bytes);
+            slot.lost_total = slot.lost_total.saturating_add(passed as u64);
+            next = next.saturating_add(passed).saturating_add(1);
+            marked = false;
+        }
+    }
+    for (_, row, tally) in rows.iter().skip(next) {
+        if let Some(tally) = tally {
+            slot.gap
+                .account_lost(tally.lost, tally.first_ns, tally.last_ns);
+            slot.lost_total = slot.lost_total.saturating_add(tally.lost);
+        }
+        slot.gap.account_lost(1, row.time_ns(), row.time_ns());
+        slot.lost_total = slot.lost_total.saturating_add(1);
+        slot.last_event = Some(*row.event());
+    }
+    put_slot(key, slot);
+    landed
+}
+
+/// The chain at `path` open at `expected`, by its `length` there when this process knows it. A
+/// restarted process that has written nothing to the chain does not, and one that the replay left at
+/// another length is wrong: the chain is then walked from its start. `None` when the chain does not
+/// hold `expected`.
+fn open_at(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    length: Option<u64>,
+) -> Option<(std::fs::File, oa_audit_log::shell::Verified)> {
+    use oa_audit_log::shell::{verify_from, Verified};
+    let (mut file, _) = oa_sealed::open_regular(path).ok()?;
+    let known = length.filter(|_| expected.count > 0).and_then(|bytes| {
+        let start = Verified {
+            checkpoint: expected,
+            bytes,
+        };
+        verify_from(&mut file, start, expected, Some(0), &mut |_| {}).ok()
+    });
+    let at = match known {
+        Some(at) => at,
+        None => verify_from(
+            &mut file,
+            Verified::genesis(),
+            expected,
+            Some(expected.count),
+            &mut |_| {},
+        )
+        .ok()?,
+    };
+    (at.checkpoint == expected).then_some((file, at))
+}
+
+/// Gives `visit` every record of the chain at `path`, in order, up to its end or a torn record.
+/// `None` when the chain cannot be read or does not hold `expected`; what was visited is then
+/// not to be used. A record's sequence says whether it is after `expected`.
+pub(crate) fn walk_chain(
+    path: &std::path::Path,
+    expected: oa_audit_core::Checkpoint,
+    visit: &mut dyn FnMut(oa_audit_core::Record),
+) -> Option<()> {
+    use oa_audit_log::shell::{verify_from, Verified};
+    let (mut file, _) = oa_sealed::open_regular(path).ok()?;
+    let mut at = verify_from(
+        &mut file,
+        Verified::genesis(),
+        expected,
+        Some(expected.count),
+        &mut |record| visit(record),
+    )
+    .ok()?;
+    if at.checkpoint != expected {
+        return None;
+    }
+    while let Some((record, reached)) = record_after(&mut file, at) {
+        at = reached;
+        visit(record);
+    }
+    Some(())
+}
+
+/// The record after `at`, when it is whole and follows it, and the position after it.
+fn record_after(
+    file: &mut std::fs::File,
+    at: oa_audit_log::shell::Verified,
+) -> Option<(oa_audit_core::Record, oa_audit_log::shell::Verified)> {
     let mut found = None;
     let reached = oa_audit_log::shell::verify_from(
-        &mut file,
-        start,
+        file,
+        at,
         oa_audit_core::Checkpoint {
-            count: expected.count.saturating_add(1),
+            count: at.checkpoint.count.saturating_add(1),
             tail: [0; 32],
         },
         Some(1),
         &mut |record| found = Some(record),
     )
     .ok()?;
-    let record = found?;
-    (record.sequence == expected.count.saturating_add(1)
-        && record.previous == expected.tail
-        && record.event == *event)
-        .then_some(reached)
+    found.map(|record| (record, reached))
 }
 
 /// Counts `count` entries, from `first_ns` to `last_ns`, that the outbox had no room for, in the
@@ -154,17 +254,20 @@ pub(crate) fn note_lost(path: &std::path::Path, count: u64, first_ns: u64, last_
         UNCOUNTED_LOSSES.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
         return false;
     };
+    let identity = file_identity(path);
     // A path another call is writing keeps its slot until that call puts it back: the losses are
-    // counted in the process's total and the caller is told.
-    let busy = BUSY
+    // counted in the process's total and the caller is told. The list of those paths stays locked
+    // until the count is in the slot: a call that took the path in between would have a copy
+    // without it, and put that back over it. The locks are taken in the order [`take_slot`] does.
+    let paths = BUSY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .any(|(held, _)| *held == key);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let busy = paths.iter().any(|(held, _)| *held == key);
+    #[cfg(test)]
+    row_hook(path, "note-lost");
     let mut gaps = GAPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let identity = file_identity(path);
     let slot = gap_slot(&mut gaps, key, identity, false, MAX_GAP_PATHS).filter(|_| !busy);
     let Some(slot) = slot else {
         UNCOUNTED_LOSSES.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
@@ -177,7 +280,7 @@ pub(crate) fn note_lost(path: &std::path::Path, count: u64, first_ns: u64, last_
 
 /// Appends one record of the outbox to the chain at `path`: the replay's append at the log
 /// position where the live writer's receipt was applied, and any other append that is not a row
-/// of the live outbox (a live row goes through [`append_row`]). In a test run it also holds the
+/// of the live outbox (a live row goes through [`append_rows`]). In a test run it also holds the
 /// read side of the spawn gate, so a test that starts a child process (see
 /// `probe_cycle::test_support`) never starts it while another test holds the log open: a child
 /// made by `fork` carries a copy of every open descriptor until it execs, and the copy keeps the
@@ -205,85 +308,147 @@ pub(crate) fn append_queued(
     result
 }
 
-/// What a row of the live outbox needs to know once it holds its path, and how it is told what
-/// became of it: see [`append_row`].
-pub(crate) struct RowTurn<'a> {
-    /// Called with the path held: `None` when the row is not to be written (its thread was given up,
-    /// or it has a result already); otherwise the chain position it follows and the entries the
-    /// outbox lost ahead of it, if this is the first time they are counted.
-    pub claim: &'a mut dyn FnMut() -> Option<RowClaim>,
-    /// Called with the path still held: `Some` with the position after the record when the record is
-    /// on the chain and synced, `None` when it is not (the append was rolled back, or the chain is
-    /// stopped).
-    pub publish: &'a mut dyn FnMut(Option<oa_audit_core::Checkpoint>),
+/// What a batch of rows of the live outbox needs to know once it holds its path, and how it is told
+/// what became of them: see [`append_rows`].
+pub(crate) struct RowsTurn<'a> {
+    /// Called with the path held: `None` when no row is to be written (the thread was given up, or
+    /// each has a result already); otherwise what is still to be written and where.
+    pub claim: &'a mut dyn FnMut() -> Option<RowsClaim>,
+    /// Called with the path still held, with the claim and a result for each row it named: `Some`
+    /// with the position after the record when the record is on the chain and synced, `None` when
+    /// it is not (the append was rolled back, or the chain is stopped).
+    pub publish: &'a mut dyn FnMut(&RowsClaim, &[Option<oa_audit_core::Checkpoint>]),
+    /// Called before each call on the disk, so the owner of the thread times one call.
+    pub call: &'a dyn Fn(),
 }
 
-/// What [`RowTurn::claim`] gives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RowClaim {
+/// What [`RowsTurn::claim`] gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowsClaim {
     pub expected: oa_audit_core::Checkpoint,
-    /// Entries lost ahead of the row: how many, and the times of the first and last.
-    pub lost: Option<(u64, u64, u64)>,
+    /// The first row of the batch that has no result: it and the rows after it are to be written.
+    pub first: usize,
+    /// Entries lost ahead of a row, if this is the first time they are counted: the row, how many,
+    /// and the times of the first and last.
+    pub lost: Vec<(usize, (u64, u64, u64))>,
 }
 
-/// What a turn on a row came to.
+/// What a turn on a batch of rows came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowOutcome {
-    /// The row was written and its result published, or was not to be written and nothing changed.
+    /// The rows were written and their results published, or were not to be written and nothing
+    /// changed.
     Done,
-    /// Another call has held the path for [`BUSY_WAIT`]: the row has no result and is tried again.
+    /// Another call has held the path for [`BUSY_WAIT`]: the rows have no result and are tried
+    /// again.
     Busy,
 }
 
-/// One row, one critical section. Takes the path's slot, and only then asks `turn.claim`, appends,
-/// calls `turn.publish`, and frees the slot. Every writer of a row of the live outbox (the input
-/// log's writer thread and a fresh one) goes through here, so a row of this process is either
-/// published or its call still holds the path: a record is never on the chain with no result for
-/// it, and no second call can read the chain's position between a write and its publication. A
-/// path held by a call that does not return keeps every other writer out for as long as the call
-/// does, as the file's own lock does; they wait [`BUSY_WAIT`] and are told [`RowOutcome::Busy`].
-pub(crate) fn append_row(
+/// `rows`, one critical section, one write and one sync. Takes the path's slot, and only
+/// then asks `turn.claim`, appends, calls `turn.publish`, and frees the slot. Every writer of the
+/// rows of the live outbox (the input log's writer thread and a fresh one) goes through here, so a
+/// row of this process is either published or its call still holds the path: a record is never on
+/// the chain with no result for it, and no second call can read the chain's position between a
+/// write and its publication. A path held by a call that does not return keeps every other writer
+/// out for as long as the call does, as the file's own lock does; they wait [`BUSY_WAIT`] and are
+/// told [`RowOutcome::Busy`]. The rows stand or fall together (see
+/// [`oa_audit_log::shell::append_batch_resuming`]).
+pub(crate) fn append_rows(
     path: &std::path::Path,
-    event: Event,
-    turn: &mut RowTurn<'_>,
+    rows: &[crate::entry_pending::OutboxRow],
+    turn: &mut RowsTurn<'_>,
 ) -> RowOutcome {
     let Some(key) = cached_key(path) else {
         // No path to hold: no other call can write it either.
-        if let Some(claim) = (turn.claim)() {
-            let _ = claim;
-            UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            (turn.publish)(None);
-        }
-        return RowOutcome::Done;
+        return refuse_rows(rows, turn);
     };
     let new_file = file_is_new(path);
     let mut mine = match take_slot(&key, file_identity(path), new_file) {
         Ok(slot) => slot,
         Err(SlotRefused::Busy) => return RowOutcome::Busy,
-        Err(SlotRefused::Full) => {
-            if (turn.claim)().is_some() {
-                UNCOUNTED_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                (turn.publish)(None);
-            }
-            return RowOutcome::Done;
-        }
+        Err(SlotRefused::Full) => return refuse_rows(rows, turn),
     };
     #[cfg(test)]
     row_hook(path, "before-claim");
     if let Some(claim) = (turn.claim)() {
-        if let Some((lost, first_ns, last_ns)) = claim.lost {
-            mine.gap.account_lost(lost, first_ns, last_ns);
-            mine.lost_total = mine.lost_total.saturating_add(lost);
-        }
         #[cfg(test)]
         row_hook(path, "held");
-        let result = append_in_slot(path, &mut mine, claim.expected, event);
-        (turn.publish)(result.ok().map(|(checkpoint, _)| checkpoint));
+        let results = append_batch_in_slot(path, &key, &mut mine, &claim, rows, turn.call);
+        (turn.publish)(&claim, &results);
         #[cfg(test)]
         row_hook(path, "published");
     }
     put_slot(key, mine);
     RowOutcome::Done
+}
+
+/// The rows cannot be written: each that has no result is lost.
+fn refuse_rows(rows: &[crate::entry_pending::OutboxRow], turn: &mut RowsTurn<'_>) -> RowOutcome {
+    if let Some(claim) = (turn.claim)() {
+        let rows = rows.len().saturating_sub(claim.first);
+        UNCOUNTED_LOSSES.fetch_add(rows as u64, std::sync::atomic::Ordering::Relaxed);
+        (turn.publish)(&claim, &vec![None; rows]);
+    }
+    RowOutcome::Done
+}
+
+/// The rows of `claim` appended as one batch, with the slot of their path held by the caller: a
+/// result for each.
+fn append_batch_in_slot(
+    path: &std::path::Path,
+    key: &std::path::Path,
+    slot: &mut GapSlot,
+    claim: &RowsClaim,
+    rows: &[crate::entry_pending::OutboxRow],
+    call: &dyn Fn(),
+) -> Vec<Option<oa_audit_core::Checkpoint>> {
+    let ahead = claim
+        .lost
+        .iter()
+        .fold(0u64, |sum, (_, (lost, _, _))| sum.saturating_add(*lost));
+    slot.lost_total = slot.lost_total.saturating_add(ahead);
+    let before = slot.gap.lost().saturating_add(ahead);
+    let appending = std::time::Instant::now();
+    let call = || {
+        note_call(key);
+        call();
+    };
+    call();
+    // The path is held (busy) across a call that does not return, as the file's own lock is; the
+    // spawn gate of the tests is not, or a test that starts a process would wait for it for ever.
+    crate::step_io::stall_point(path, "audit-write");
+    #[cfg(test)]
+    let _no_spawn = (!is_ungated(path)).then(|| {
+        crate::probe_cycle::test_support::SPAWN_GATE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    let written = rows.len().saturating_sub(claim.first);
+    let entries = || -> Box<dyn Iterator<Item = oa_audit_log::shell::BatchEntry> + '_> {
+        let rows = rows.iter().enumerate().skip(claim.first);
+        Box::new(rows.map(|(at, (_, row, _))| {
+            let lost = claim.lost.iter().find(|(row, _)| *row == at);
+            oa_audit_log::shell::BatchEntry {
+                event: row.event(),
+                lost: lost.map(|(_, lost)| *lost),
+            }
+        }))
+    };
+    let result = oa_audit_log::shell::append_batch_resuming(
+        path,
+        claim.expected,
+        &entries,
+        &mut slot.gap,
+        &call,
+    );
+    crate::wait_split::note_audit(crate::wait_split::since_ns(appending));
+    note_appended(path, slot, before, written as u64, &result, &|| {
+        rows.last().map(|(_, row, _)| *row.event())
+    });
+    match result {
+        Ok(reached) => reached.into_iter().map(Some).collect(),
+        Err(_) => vec![None; written],
+    }
 }
 
 /// The append, with the slot of its path held by the caller.
@@ -309,11 +474,25 @@ fn append_in_slot(
     });
     let result = oa_audit_log::shell::append_receipt_resuming(path, expected, event, &mut slot.gap);
     crate::wait_split::note_audit(crate::wait_split::since_ns(appending));
+    note_appended(path, slot, before, 1, &result, &|| Some(event));
+    result
+}
+
+/// What an append of `rows` rows came to, in the slot of its path: the losses the gap now counts
+/// past `before`, and the identity of the file. `last` gives the last of the rows.
+fn note_appended<T>(
+    path: &std::path::Path,
+    slot: &mut GapSlot,
+    before: u64,
+    rows: u64,
+    result: &Result<T, oa_audit_log::shell::LogError>,
+    last: &dyn Fn() -> Option<Event>,
+) {
     // Cumulative, so the monitor sees each new loss however many gaps were closed before.
     let lost = slot.gap.lost().saturating_sub(before);
     slot.lost_total = slot.lost_total.saturating_add(lost);
     if lost > 0 {
-        slot.last_event = Some(event);
+        slot.last_event = last();
     }
     // The log is not the length this session left it at: an entry refused as a break, not a gap.
     // It is counted for the fill row and the manifest, and the append error is the technician's
@@ -322,7 +501,7 @@ fn append_in_slot(
         result,
         Err(oa_audit_log::shell::LogError::LengthChanged { .. })
     ) {
-        slot.lost_total = slot.lost_total.saturating_add(1);
+        slot.lost_total = slot.lost_total.saturating_add(rows);
     }
     // The file is the chain's only once an append took: a failed first append can leave an empty
     // file that the next genesis append is still the start of.
@@ -331,10 +510,10 @@ fn append_in_slot(
             slot.file_id = Some(identity);
         }
     }
-    result
 }
 
-/// The paths whose chain a call is writing now, and since when. The global table of gaps is never
+/// The paths whose chain a call is writing now, and since when that call has run (a batch of rows
+/// makes several, each timed from its own start: [`note_call`]). The global table of gaps is never
 /// held across a file call: a writer takes a copy of its path's slot and puts it back when the call
 /// returns, so a call that hangs holds that path only, and no step that reads the table waits
 /// behind it. A second writer on a path that is busy waits [`BUSY_WAIT`] for it, as two threads
@@ -372,8 +551,18 @@ impl SlotRefused {
     }
 }
 
-/// How long the call that holds the chain at `path` has held it, when one does: a call past the
-/// time a disk may take is one it has not answered.
+/// The holder of the path `key` begins another call on the disk.
+fn note_call(key: &std::path::Path) {
+    let mut busy = BUSY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, since)) = busy.iter_mut().find(|(held, _)| held.as_path() == key) {
+        *since = std::time::Instant::now();
+    }
+}
+
+/// How long the call on the disk that holds the chain at `path` has run, when one does: a call past
+/// the time a disk may take is one it has not answered.
 pub(crate) fn busy_for(path: &std::path::Path) -> Option<std::time::Duration> {
     let key = cached_key(path)?;
     BUSY.lock()

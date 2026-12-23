@@ -9664,7 +9664,7 @@ technician = false
 id = "MSG-700"
 text = " S - REPORT TO TECHNICIAN"
 template = "ENGINE RESTARTED - PICTURE ABSENT {seconds} S - REPORT TO TECHNICIAN"
-condition = "the engine was restarted and rebuilt itself from its input log; the text gives the time from the last cutoff the old run logged to the first of the new one, and stands for 60 s of engine time"
+condition = "the engine was restarted and rebuilt itself from its input log; the text gives the time from the last cutoff the old run logged to the first of the new one, with UP TO before it when the old run's log had stopped before the run ended (UNKNOWN when the clock was stepped back as well), and stands for 60 s of engine time"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/host_faults.rs"
 failure = true
@@ -10332,6 +10332,40 @@ changed = false
 no_action = true
 held = false
 technician = false
+
+[[message]]
+id = "MSG-825"
+text = "the input log has no writer thread; REPORT TO TECHNICIAN"
+condition = "a console session with a person at it is started and the system gives no thread for the input log's writes, so the log would hold the picture"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a fault of the machine, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-826"
+text = "THE SESSION CLOSED AND ITS INPUT LOG IS PARTIAL: {}; REPORT TO TECHNICIAN"
+condition = "a session whose input log had stopped was closed in order: the manifest and the marker CLOSED_LOG_PARTIAL give the records kept, the inputs not logged, the last second on disk and the reason, and no COMPLETE is written"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is a fault of the machine's disk, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "the disk did not answer"
+why = "the reason in the terminal's line that the file stating the log's stop was not written, when its write has not returned"
 
 [[label]]
 source = "tools/oa-regional-session/src/operator.rs"

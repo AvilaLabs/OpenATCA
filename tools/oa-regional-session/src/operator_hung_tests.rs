@@ -55,6 +55,12 @@ const ENTRY_LIMIT: Duration = Duration::from_millis(600);
 /// The frames steps made before the entry.
 const FRAMES: usize = 8;
 
+/// The cutoffs [`runner_with`] makes, which are on disk before a file is hung. On a slow disk the
+/// hang could catch the first of them, and the log then had one more waiting than its bound: it
+/// stopped before the entry's time was up. The entry of a stopped log stands on its record on the
+/// entry chain and is accepted, which is right and not the case meant here.
+const SETUP_CUTOFFS: u64 = 2;
+
 /// Whether an entry's record does not need `file`.
 fn behind_the_record(file: &str) -> bool {
     file == EVIDENCE || ARCHIVE_FILES.contains(&file)
@@ -111,6 +117,11 @@ fn run(name: &str, hung: &[(&str, Scope, &'static str)]) -> Run {
     if hung.iter().any(|file| !behind_the_record(file.0)) {
         log_file.set_entry_limit_for_test(ENTRY_LIMIT);
     }
+    let began = Instant::now();
+    while runner.log.as_ref().unwrap().durable_cutoffs_for_test() < SETUP_CUTOFFS {
+        assert!(began.elapsed() < LIMIT, "{name}: the setup is on disk");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     for file in hung {
         arm(&log, &output, *file);
     }
@@ -145,6 +156,10 @@ fn run(name: &str, hung: &[(&str, Scope, &'static str)]) -> Run {
     }
     let entry_took = began.elapsed();
     let entry = console_rows(&runner).last().cloned().unwrap_or_default();
+    // Whatever hangs, ACCEPTED is shown only with the entry's record on the chain.
+    let recorded = oa_sealed::read(output.join(ENTRY_AUDIT_FILE))
+        .is_ok_and(|chain| String::from_utf8_lossy(&chain).contains("result\tACCEPTED"));
+    assert!(recorded || !entry.contains("ACCEPTED"), "{name}: {entry}");
     let ended = close(Closing {
         runner,
         output,

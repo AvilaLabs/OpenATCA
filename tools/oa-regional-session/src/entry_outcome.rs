@@ -2,14 +2,17 @@
 //!
 //! With the entries deferred, the chain's record of an entry means "requested by this position at
 //! this time"; the input log says whether it took effect. A command whose record landed and that
-//! then did not take effect is not an error and not a gap: its refusal is on the chain behind it
-//! (or, when the session ended first, nothing follows it). A replay of the log lists each such
-//! command: the record, the command, the position and why, so nobody has to know to look.
+//! then did not take effect is not an error and not a gap: its refusal is on the chain behind it.
+//! A replay of the log lists each such command, and each one the log ends on with no outcome: the
+//! record, the command, the position and why, so nobody has to know to look. What the chain beside
+//! a log says of the ones with no outcome is in `stopped_replay`.
 //!
 //! The list is a view. It is not state and it is in no digest: two tables are equal whatever it
 //! holds, as with the display list, and what it says is rebuilt by the replay from the log.
 
 use crate::entry_pending::{Body, EntryState, PendingEntry};
+use oa_audit_core::Event;
+use oa_audit_log::shell::refusals::{outcome_of, Outcome};
 use std::collections::VecDeque;
 
 /// The most commands refused after their record that the list keeps, the oldest dropped past it,
@@ -25,16 +28,19 @@ const AWAITING_MAX: usize = crate::entry_pending::MAX_OUTBOX;
 /// The longest command text a line carries.
 const COMMAND_TEXT_MAX: usize = 120;
 
-/// The first word of a line of the list.
+/// The first word of a line of the list for a command the log says was refused.
 pub const LINE_MARK: &str = "recorded_not_applied";
 
-/// Why a command whose record is on the chain did not take effect.
+/// The first word of a line for a command whose outcome the log does not hold (see `stopped_replay`).
+pub const OUTCOME_MARK: &str = "outcome_not_logged";
+
+/// What the log says of a command whose record is on the chain and that it does not say took effect.
 // A7.2: cold enum, size guard waived; one per listed command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
     /// It was refused after its record, and the refusal is on the chain behind the record.
     Refused(String),
-    /// Nothing came of it: the log ends with the command waiting, because the session ended first.
+    /// The log ends with the command waiting, so it does not say what came of it.
     NoOutcome,
 }
 
@@ -42,12 +48,12 @@ impl Why {
     fn text(&self) -> String {
         match self {
             Why::Refused(reason) => format!("refused by its refusal record: {reason}"),
-            Why::NoOutcome => "no outcome: the session ended first".to_owned(),
+            Why::NoOutcome => "no outcome in the log".to_owned(),
         }
     }
 }
 
-/// One command whose record is on the chain and that did not take effect.
+/// One command whose record is on the chain and that the log does not say took effect.
 // A7.2: cold struct, size guard waived; at most MAX_LISTED and the entries waiting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unapplied {
@@ -64,8 +70,12 @@ impl Unapplied {
     /// The line the verifier and the replay print: the mark, the record, the command, the
     /// position and why, separated by tabs.
     pub fn line(&self) -> String {
+        let mark = match self.why {
+            Why::Refused(_) => LINE_MARK,
+            Why::NoOutcome => OUTCOME_MARK,
+        };
         format!(
-            "{LINE_MARK}\t{}\t{}\t{}\t{}",
+            "{mark}\t{}\t{}\t{}\t{}",
             self.sequence,
             self.command,
             self.position,
@@ -195,6 +205,105 @@ fn text_of(entry: &PendingEntry) -> (String, u64) {
         .take(COMMAND_TEXT_MAX)
         .collect();
     (command, position)
+}
+
+/// What the entry chain holds of a command in every record that is of it, whatever else the record
+/// says: the position, the action, the target and the time. Two commands may have the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    principal: u64,
+    action: oa_audit_core::Action,
+    target: Vec<u8>,
+    pub time_ns: u64,
+}
+
+impl Key {
+    pub(crate) fn of(event: &Event) -> Self {
+        Self {
+            principal: event.principal,
+            action: event.action,
+            target: target_of(event).to_vec(),
+            time_ns: event.time_ns,
+        }
+    }
+
+    pub(crate) fn is_of(&self, event: &Event) -> bool {
+        self.time_ns == event.time_ns
+            && self.principal == event.principal
+            && self.action == event.action
+            && self.target == target_of(event)
+    }
+}
+
+fn target_of(event: &Event) -> &[u8] {
+    event
+        .target
+        .get(..usize::from(event.target_len))
+        .unwrap_or(&[])
+}
+
+/// A command that waits for its outcome where the log ends.
+// A7.2: cold struct, size guard waived; at most the entries that can wait.
+pub(crate) struct Waiting {
+    pub command: String,
+    pub position: u64,
+    /// The sequence of its record, when the log has it on the chain.
+    pub sequence: Option<u64>,
+    /// Whether it was entered between two cutoffs, by an input of its own, so that the log may end
+    /// between it and another of the same second; a flight entry is in the record of its cutoff.
+    pub between_cutoffs: bool,
+    /// What its records on the chain are found by, made from the command alone, so a command held
+    /// unchecked has one too; `None` for a command the chain takes no record of.
+    pub key: Option<Key>,
+}
+
+/// What a log leaves open where it ends.
+// A7.2: cold struct, size guard waived; one per replay.
+#[derive(Default)]
+pub(crate) struct Open {
+    /// The commands that wait, in the order they were entered.
+    pub waiting: Vec<Waiting>,
+    /// The records and refusals of other commands that are queued for the chain and not on it: they
+    /// land behind the log's last record, and are not of a command that waits.
+    pub queued: Vec<(Key, Outcome)>,
+}
+
+/// What `pending` leaves open.
+pub(crate) fn open(
+    pending: &crate::entry_pending::PendingEntries,
+    audit: &crate::alert_control::AlertControlAudit,
+) -> Open {
+    let mut rows: Vec<&PendingEntry> = pending.rows.iter().collect();
+    rows.sort_by_key(|entry| entry.ticket);
+    let waiting = rows
+        .iter()
+        .map(|entry| {
+            let (command, position) = text_of(entry);
+            let event = match &entry.body {
+                Body::Held(held) => crate::entry_held::refusal_event(audit, &held.command, "", ""),
+                Body::Dispatch(body) => crate::commands::refusal_event(audit, body, ""),
+            };
+            Waiting {
+                command,
+                position,
+                sequence: match entry.state {
+                    EntryState::Recorded { sequence } => Some(sequence),
+                    EntryState::Admitted => None,
+                },
+                between_cutoffs: matches!(entry.body, Body::Held(_)),
+                key: event.as_ref().map(Key::of),
+            }
+        })
+        .collect();
+    let queued = pending
+        .rows_from(0)
+        .filter(|(_, row)| !rows.iter().any(|entry| row.ticket == Some(entry.ticket)))
+        .filter_map(|(_, row)| {
+            let event = row.event();
+            outcome_of(&event).map(|outcome| (Key::of(&event), outcome))
+        })
+        .collect();
+    Open { waiting, queued }
 }
 
 /// `entry` as a listed command with `why`, when its record is on the chain.

@@ -57,8 +57,24 @@ impl Release {
     }
 }
 
+/// What a test runs at every file operation under a directory, given the operation's label.
+#[doc(hidden)]
+pub type CallHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 static ARMED: AtomicBool = AtomicBool::new(false);
+static CALL_HOOKS: Mutex<Vec<(PathBuf, CallHook)>> = Mutex::new(Vec::new());
 static STALLS: Mutex<Vec<Stall>> = Mutex::new(Vec::new());
+
+/// Runs `hook` at every file operation under `scope` from now on, on the thread that makes the call
+/// and before it is made: a disk that is slow at every call, or one a test lets go on call by call.
+#[doc(hidden)]
+pub fn set_call_hook(scope: &Path, hook: CallHook) {
+    CALL_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((scope.to_path_buf(), hook));
+    ARMED.store(true, Ordering::Release);
+}
 
 /// Arms one stall of `time` for the first run of the operation `label` under `scope`.
 #[doc(hidden)]
@@ -124,6 +140,15 @@ pub fn take_stall(scope: &Path, label: &'static str) -> Option<ThreadId> {
 pub fn stall_point(scope: &Path, label: &str) {
     if !ARMED.load(Ordering::Acquire) {
         return;
+    }
+    let hook = CALL_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(under, _)| scope.starts_with(under))
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = hook {
+        hook(label);
     }
     let stall = {
         let mut stalls = STALLS

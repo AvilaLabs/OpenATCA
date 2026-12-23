@@ -96,6 +96,31 @@ pub(super) fn runner_with(
     (runner, output)
 }
 
+// Derivation: the session with a person at it (the device session, which is the one that defers its
+// entries) puts the picture first; the script does not. A log that syncs beside the step has no
+// writer to leave the disk to: a person's session is refused on one, with who is told, and a
+// script goes on with it.
+// REQ: OA-REG-115
+#[test]
+fn a_session_with_a_person_at_it_puts_the_picture_first_and_a_script_waits_for_the_disk() {
+    use crate::durable_sync::Pacing;
+    let dir = std::env::temp_dir().join(format!("oa-loop-side-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for (person, side) in [(true, Pacing::Paced), (false, Pacing::Unpaced)] {
+        let log = console_log(&dir.join(format!("{person}.log")), [0; 32], person).unwrap();
+        assert_eq!(log.pacing(), Some(side), "a person at it: {person}");
+        let _ = log.finish();
+    }
+    let mut beside = FileLog::create(&dir.join("beside.log"), [0; 32]).unwrap();
+    beside.sync_beside_step();
+    let refused = drive_log(&mut beside, true).unwrap_err();
+    assert!(refused.contains("REPORT TO TECHNICIAN"), "{refused}");
+    assert_eq!(drive_log(&mut beside, false), Ok(()));
+    let _ = beside.finish();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The line of the entry made at step `i`: a pointout request and its cancellation in turn, both
 /// entries the audit records.
 pub(super) fn entry_line(i: usize) -> &'static str {

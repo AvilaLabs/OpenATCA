@@ -70,6 +70,9 @@ pub struct Rebuilt {
     pub last_frame: Option<FrameDigests>,
     /// The terrain volume file digest the log's session was given, if it was given one.
     pub terrain_volumes: Option<[u8; 32]>,
+    /// Whether the log had stopped before its session did, and what is known of it: the session was
+    /// rebuilt to there and has gone on since.
+    pub stopped: Option<crate::log_stop::StopNote>,
     /// One line for each weather file the log names that could not be had, which the spare does not
     /// draw; the pictures from each to the next file shown were not compared.
     pub weather_missing: Vec<String>,
@@ -112,6 +115,9 @@ impl Rebuilt {
                 |d| to_hex(&d)
             )
         ));
+        if let Some(note) = &self.stopped {
+            out.push_str(&format!("\n{}", note.line()));
+        }
         for line in &self.weather_missing {
             out.push_str(&format!("\nweather_missing\t{line}"));
         }
@@ -434,6 +440,7 @@ pub fn rebuild(
         evidence_sha256: compare.chain,
         last_frame: compare.last_frame,
         terrain_volumes: regional_terrain_volumes_sha256(&runtime),
+        stopped: crate::log_stop::known(log),
         weather_missing: weather.missing_lines(),
     })
 }
