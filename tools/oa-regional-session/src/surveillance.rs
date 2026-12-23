@@ -889,12 +889,9 @@ fn adsb_check_memory_row(s: &Surveillance, rows: &mut crate::scale_memory::Rows)
     );
 }
 
-/// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
-/// only; nothing in the session uses it. The scope's target set, scene index and scratch are
-/// private to their crates and come as address and length only.
-pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+/// The memory rows of the radar fusion and of what the session keeps for it, none without radar.
+fn fusion_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
-    tracker_memory_rows(s, rows);
     if let Some(radar) = &s.fusion {
         // The fusion's own tables, reserved at start (OA-REG-098); it counts them, so the row
         // holds its bytes and not their residence.
@@ -907,7 +904,18 @@ pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows
                 used: owned,
             },
         );
+        let name = "callsigns of the reports given to the fusion";
+        rows.vec(RUNTIME, name, &radar.offered);
     }
+}
+
+/// Reads the size of every buffer of the surveillance, for the scale tool's memory report. Read
+/// only; nothing in the session uses it. The scope's target set, scene index and scratch are
+/// private to their crates and come as address and length only.
+pub(crate) fn memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    tracker_memory_rows(s, rows);
+    fusion_memory_rows(s, rows);
     adsb_check_memory_row(s, rows);
     let c = oa_ca::ca_buffers(&s.ca);
     rows.vec(RUNTIME, "CA grid cell tables", c.lon_cells);
@@ -2507,6 +2515,41 @@ fn altitude_age_ds(s: &Surveillance, address: u32, time_ns: i64) -> u16 {
     }
 }
 
+/// Notes what an ADS-B report the tracker took at `accepted` says its aircraft is called, when the
+/// report is the newest of its track. With the radar fusion it is kept until the frame applies it.
+fn note_event_callsign(
+    s: &mut Surveillance,
+    event: &NormalizedEvent,
+    accepted: i64,
+    callsign: Option<[u8; 8]>,
+) {
+    let address = event.identity.aircraft_address;
+    if let Some(radar) = s.fusion.as_mut() {
+        // The fusion applies it at the frame: what it says is read then.
+        radar.offer_callsign(address, event.source_ns, callsign);
+        return;
+    }
+    // The report is the track's newest when the track's own newest update is its time;
+    // the tracker's newest of all is the newest of other tracks too, which reports of
+    // other aircraft arriving out of source order make later than this one.
+    // Where no track has had a later update than this report's time, this track's own
+    // is this time: the tracker's newest of all answers without a lookup of the track.
+    let newest_of_track = if accepted == event.source_ns {
+        #[cfg(test)]
+        assert_eq!(
+            tracker_last_update_ns(&s.tracker, address),
+            Some(event.source_ns),
+            "the newest of all tracks is this report's time but the track's is not"
+        );
+        true
+    } else {
+        tracker_last_update_ns(&s.tracker, address) == Some(event.source_ns)
+    };
+    if newest_of_track {
+        track_callsign_note(s, address, callsign, event.source_ns);
+    }
+}
+
 /// Keeps the altitude and rate of a position report the tracker took, if it had an altitude.
 fn note_event_baro(
     s: &mut Surveillance,
@@ -2608,6 +2651,7 @@ fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
 
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
+    let fusion = &s.fusion;
     let table = &mut s.scope_callsigns;
     s.track_callsigns.retain(|address, evidence| {
         let kept = tracks
@@ -2615,7 +2659,7 @@ fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns:
             .ok()
             .and_then(|index| tracks.get(index))
             .is_some_and(|track| {
-                evidence.source_ns == track.newest_source_ns
+                callsign_is_current(fusion, *address, evidence.source_ns, track.newest_source_ns)
                     && now_ns
                         .checked_sub(evidence.source_ns)
                         .is_some_and(|age| age >= 0 && age <= max_age_ns)
@@ -4755,31 +4799,7 @@ pub fn surveillance_event_backed(
                     s.track_measurement_seen_ns = Some(accepted);
                 }
                 s.track_down = false;
-                // The report is the track's newest when the track's own newest update is its time;
-                // the tracker's newest of all is the newest of other tracks too, which reports of
-                // other aircraft arriving out of source order make later than this one.
-                // Where no track has had a later update than this report's time, this track's own
-                // is this time: the tracker's newest of all answers without a lookup of the track.
-                let newest_of_track = if s.fusion.is_none() && accepted == event.source_ns {
-                    #[cfg(test)]
-                    assert_eq!(
-                        tracker_last_update_ns(&s.tracker, event.identity.aircraft_address),
-                        Some(event.source_ns),
-                        "the newest of all tracks is this report's time but the track's is not"
-                    );
-                    true
-                } else {
-                    tracker_last_update_ns(&s.tracker, event.identity.aircraft_address)
-                        == Some(event.source_ns)
-                };
-                if newest_of_track {
-                    track_callsign_note(
-                        s,
-                        event.identity.aircraft_address,
-                        track_callsign,
-                        event.source_ns,
-                    );
-                }
+                note_event_callsign(s, event, accepted, track_callsign);
                 if after.alt_rejected == before.alt_rejected {
                     note_event_baro(s, event, altitude_ft, vertical_rate_fpm);
                 }
@@ -5779,6 +5799,7 @@ fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
     if s.fusion.is_some() {
         key_rename::apply_key_renames(s, time_ns);
         note_radar_altitude_evidence(s);
+        note_fused_callsigns(s);
     }
     if let (Some(radar), Some(check)) = (s.fusion.as_mut(), s.adsb_check.as_mut()) {
         // What the fusion applied in this advance goes to the position check, in the order and at
@@ -6722,11 +6743,12 @@ fn run_frame_products(
                 policies.clear();
                 policies.reserve(context.tracks.len());
                 for track in context.tracks {
-                    let evidence = s
-                        .track_callsigns
-                        .get(&track.address)
-                        .copied()
-                        .filter(|evidence| evidence.source_ns == track.newest_source_ns);
+                    // Said now: at the track's newest update, whatever source that was.
+                    let evidence =
+                        current_callsign(s, track).map(|callsign| TrackCallsignEvidence {
+                            callsign,
+                            source_ns: track.newest_source_ns,
+                        });
                     let mut policy = select(track, evidence)?;
                     if policy.address != track.address {
                         return Err("traffic policy returned a different track address".into());
@@ -7018,6 +7040,52 @@ fn track_callsign_note(
                 source_ns,
             },
         );
+    }
+}
+
+/// Takes the callsigns of the reports the fusion applied in the frame's advance, by the rule of a
+/// session without radar: the one of the newest report of each track. What was said before a gap
+/// that ends a track was said by the aircraft then on that address, and is no conflict.
+fn note_fused_callsigns(s: &mut Surveillance) {
+    let Some(radar) = s.fusion.as_mut() else {
+        return;
+    };
+    // The list is taken out and put back, so its room is kept (OA-REG-081).
+    let mut offered = core::mem::take(&mut radar.offered);
+    for report in &offered {
+        let newest = s
+            .fusion
+            .as_ref()
+            .and_then(|r| r.last_adsb_ns(report.address));
+        if newest != Some(report.source_ns) {
+            continue;
+        }
+        let ended = s.track_callsigns.get(&report.address).is_some_and(|held| {
+            report.source_ns.saturating_sub(held.source_ns) > s.tracker_drop_after_ns
+        });
+        if ended {
+            track_callsign_drop(s, report.address);
+        }
+        track_callsign_note(s, report.address, report.callsign, report.source_ns);
+    }
+    offered.clear();
+    if let Some(radar) = s.fusion.as_mut() {
+        radar.offered = offered;
+    }
+}
+
+/// Whether the callsign a report gave at `source_ns` is what the track `address`, last updated at
+/// `newest_ns`, says now: the report is the track's newest. With the radar fusion a plot updates
+/// the track too and says no callsign, so the newest report is the newest ADS-B report applied.
+fn callsign_is_current(
+    fusion: &Option<Box<crate::radar_fusion::SessionRadar>>,
+    address: u32,
+    source_ns: i64,
+    newest_ns: i64,
+) -> bool {
+    match fusion {
+        Some(radar) => radar.last_adsb_ns(address) == Some(source_ns),
+        None => source_ns == newest_ns,
     }
 }
 
@@ -7610,7 +7678,14 @@ fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[Obser
 pub(crate) fn current_callsign(s: &Surveillance, track: &ObservedTrack) -> Option<[u8; 8]> {
     s.track_callsigns
         .get(&track.address)
-        .filter(|evidence| evidence.source_ns == track.newest_source_ns)
+        .filter(|evidence| {
+            callsign_is_current(
+                &s.fusion,
+                track.address,
+                evidence.source_ns,
+                track.newest_source_ns,
+            )
+        })
         .map(|evidence| evidence.callsign)
 }
 

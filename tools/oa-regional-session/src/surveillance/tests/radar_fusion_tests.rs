@@ -270,6 +270,79 @@ fn an_aircraft_seen_by_ads_b_and_two_radars_is_one_track_under_its_address() {
     assert_eq!(radar.stats().plots_late, 0);
 }
 
+/// The callsign the session has for the aircraft at each of `seconds`, from 1 s, in its evidence
+/// and in the table the scope reads, which are to be one. `says` is what its report of a second
+/// says: `None` for no report, `Some(None)` for one without a callsign. Two radars see it
+/// throughout. The keys of the last frame are given too.
+fn said_with_radar(
+    seconds: i64,
+    says: impl Fn(i64) -> Option<Option<&'static [u8; 8]>>,
+) -> (Vec<Option<[u8; 8]>>, Vec<u32>) {
+    let sites = sites();
+    let rows = plots(&sites, seconds, &[(0.0, 0.0, 1.0)], [None, None]);
+    let mut s = radar_session(false);
+    let (mut next, mut said, mut last) = (0, Vec::new(), Vec::new());
+    for second in 1..=seconds {
+        let t = second * SECOND_NS;
+        surveillance_begin(&mut s, t).expect("begin");
+        let end = rows.iter().take_while(|r| r.receipt_ns <= t).count();
+        surveillance_offer_radar(&mut s, &rows[next..end]);
+        next = end;
+        if let Some(callsign) = says(second) {
+            let place = at(second as f64, 0.0, 0.0);
+            let mut event = adsb_event(second, ADDRESS, place, (SPEED_MPS * 1000.0) as i32);
+            if let EventKind::Position { track_callsign, .. } = &mut event.kind {
+                *track_callsign = callsign.copied();
+            }
+            surveillance_event(&mut s, &event).expect("position");
+        }
+        let frame = surveillance_finish(&mut s, None).expect("frame");
+        let now = frame
+            .tracks
+            .iter()
+            .find(|t| t.address == ADDRESS)
+            .and_then(|t| current_callsign(&s, t));
+        let scope = oa_scope_replay::rows::callsign_at(&s.scope_callsigns, ADDRESS, t);
+        assert_eq!(scope.callsign != [0; 8], now.is_some(), "at {second} s");
+        said.push(now);
+        last = keys(&frame);
+    }
+    (said, last)
+}
+
+// Derivation: with radar the callsign of an aircraft is that of its newest report, as without. The
+// report at 1 s begins the track and the next is the first applied, so it is known by 5 s. A plot
+// says no callsign and takes none away: with no report after 20 s it is kept for the 60 s a track
+// without one is, though the radars go on with the track.
+// REQ: OA-REG-098
+#[test]
+fn a_callsign_is_read_with_radar_and_a_plot_takes_none_away() {
+    let ual = Some(*b"UAL101\0\0");
+    let (said, last) = said_with_radar(100, |s| (s <= 20).then_some(Some(b"UAL101\0\0")));
+    for (second, now) in (1..).zip(&said).skip(4) {
+        let right = if second <= 80 { ual } else { None };
+        assert_eq!(*now, right, "at {second} s");
+    }
+    assert_eq!(last, [ADDRESS], "the radars have the track still");
+}
+
+// Derivation: a report without a callsign, or with another than the one held, leaves none; the
+// other is held once the next report repeats it. The same as without radar.
+// REQ: OA-REG-098
+#[test]
+fn with_radar_a_callsign_that_changes_is_held_when_it_is_repeated() {
+    let (said, _) = said_with_radar(20, |second| {
+        Some(match second {
+            ..=9 => Some(b"UAL101\0\0"),
+            10..=14 => Some(b"DAL202\0\0"),
+            15 => None,
+            _ => Some(b"DAL202\0\0"),
+        })
+    });
+    let (ual, dal) = (Some(*b"UAL101\0\0"), Some(*b"DAL202\0\0"));
+    assert_eq!(said[8..16], [ual, None, dal, dal, dal, dal, None, dal]);
+}
+
 // REQ: OA-REG-098
 #[test]
 fn a_radar_only_aircraft_is_one_track_under_a_radar_key_with_its_altitude_evidence() {

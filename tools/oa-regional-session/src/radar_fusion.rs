@@ -34,7 +34,7 @@ use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_applied,
     fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_applied,
     fusion_clear_check_events, fusion_config, fusion_enable_applied, fusion_enable_check_events,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
+    fusion_last_adsb_ns, fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
     fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
     fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
     CheckEvent, Fusion, FusionConfig,
@@ -156,6 +156,15 @@ struct LossWatch {
     since_ns: i64,
 }
 
+/// The callsign of an ADS-B report given to the fusion and not yet applied, `None` for a report
+/// without one. A7.2: 24 bytes, at most one for each report of a frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OfferedCallsign {
+    pub(crate) address: u32,
+    pub(crate) source_ns: i64,
+    pub(crate) callsign: Option<[u8; 8]>,
+}
+
 /// The fusion and what it needs to read radar rows. A7.2: cold struct (one per session).
 pub struct SessionRadar {
     losses: LossWatch,
@@ -168,6 +177,9 @@ pub struct SessionRadar {
     sites_sha256: [u8; 32],
     /// The session's per-frame list of radar tracks with an altitude, kept between frames.
     pub(crate) altitude_scratch: Vec<(u32, i64, i32)>,
+    /// What the ADS-B reports queued since the last frame say the aircraft is called, in the order
+    /// they were given: the fusion applies them at the frame, and what is applied is read then.
+    pub(crate) offered: Vec<OfferedCallsign>,
     /// Notices a test puts where the registration state would have raised them.
     #[cfg(test)]
     pub(crate) test_notices: Vec<FeedStatus>,
@@ -249,6 +261,7 @@ impl SessionRadar {
             counts: OfferCounts::default(),
             sites_sha256,
             altitude_scratch: Vec::new(),
+            offered: Vec::new(),
             #[cfg(test)]
             test_notices: Vec::new(),
         })
@@ -449,6 +462,25 @@ impl SessionRadar {
     /// The fusion's tracker, which the session reads as it read its own.
     pub fn tracker(&self) -> &Tracker {
         fusion_tracker(&self.fusion)
+    }
+
+    /// Keeps the callsign of a report given at `source_ns` until the fusion has applied it.
+    pub(crate) fn offer_callsign(
+        &mut self,
+        address: u32,
+        source_ns: i64,
+        callsign: Option<[u8; 8]>,
+    ) {
+        self.offered.push(OfferedCallsign {
+            address,
+            source_ns,
+            callsign,
+        });
+    }
+
+    /// The time of the newest ADS-B report applied to the track of `address`.
+    pub fn last_adsb_ns(&self, address: u32) -> Option<i64> {
+        fusion_last_adsb_ns(&self.fusion, address)
     }
 
     /// The key changes the fusion made since they were last cleared (OA-REG-100), oldest first.

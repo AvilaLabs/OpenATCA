@@ -58,7 +58,34 @@ fn scan_batch(receipt_ns: i64, with_flights: &[(u128, u8, &str)]) -> ReceiptBatc
 /// Steps a ZAU runtime through one scan per second, the flight rows at the first, until
 /// `last_second`; the drawn text rows of the last frame.
 fn drawn_after(flights: &[(u128, u8, &str)], scan_seconds: &[i64]) -> Vec<String> {
+    drawn_by(runtime_with_centre(*b"ZAU\0"), flights, scan_seconds)
+}
+
+/// [`drawn_after`] with the radar fusion attached: its reports are the fusion's, and no radar sees
+/// the aircraft.
+fn drawn_with_radar(flights: &[(u128, u8, &str)], scan_seconds: &[i64]) -> Vec<String> {
     let mut runtime = runtime_with_centre(*b"ZAU\0");
+    let sites = format!(
+        "{}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n",
+        crate::radar_input::SITES_HEADER
+    );
+    regional_attach_radar(
+        &mut runtime,
+        &crate::radar_input::parse_sites(sites.as_bytes()).expect("one site"),
+        [7; 32],
+        crate::radar_fusion::RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .expect("radar fusion");
+    drawn_by(runtime, flights, scan_seconds)
+}
+
+fn drawn_by(
+    mut runtime: RegionalRuntime,
+    flights: &[(u128, u8, &str)],
+    scan_seconds: &[i64],
+) -> Vec<String> {
     for (index, &second) in scan_seconds.iter().enumerate() {
         let flights = if index == 0 { flights } else { &[] };
         regional_step(
@@ -185,6 +212,20 @@ fn a_corroborated_active_plan_shows_its_callsign_and_no_fp() {
     let rows = drawn_after(&[(1, ACTIVE, "N123AB")], &FOUR_SCANS);
     assert!(shows_callsign(&rows), "{rows:?}");
     assert!(!shows_fp(&rows), "{rows:?}");
+}
+
+// The same with the radar fusion: the plan is the aircraft's by the callsign its report gave, so
+// the block is the same, and one that names another callsign is still in doubt.
+// REQ: OA-REG-098
+// REQ: OA-DSP-085
+#[test]
+fn a_plan_is_matched_with_radar_as_it_is_without() {
+    let rows = drawn_with_radar(&[(1, ACTIVE, "N123AB")], &FOUR_SCANS);
+    assert!(shows_callsign(&rows), "{rows:?}");
+    assert!(!shows_fp(&rows), "{rows:?}");
+    let other = drawn_with_radar(&[(1, ACTIVE, "N999ZZ")], &FOUR_SCANS);
+    assert!(shows_fp(&other), "{other:?}");
+    assert!(!shows_callsign(&other), "{other:?}");
 }
 
 // No plan at all: the fallback block as before, without `FP?`.

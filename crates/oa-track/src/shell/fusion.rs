@@ -1852,6 +1852,15 @@ pub fn fusion_tracker(f: &Fusion) -> &Tracker {
     &f.tracker
 }
 
+/// The time of the newest ADS-B report applied to the track of `addr`, `None` for none. A plot does
+/// not move it, nor a report the tracker did not take or one older than another already taken.
+pub fn fusion_last_adsb_ns(f: &Fusion, addr: u32) -> Option<i64> {
+    f.keyinfo
+        .get(&addr)
+        .filter(|k| k.adsb_n > 0)
+        .map(|k| k.last_adsb_ns)
+}
+
 /// Empties the tracker's log of ended tracks, for a reader that has taken its entries (the
 /// regional session does this once a frame). Nothing else of the tracker changes.
 pub fn fusion_tracker_log_clear(f: &mut Fusion) {
@@ -10567,6 +10576,8 @@ mod tests {
             f.keyinfo.get(&a).map(|k| k.last_adsb_ns),
             Some(2 * NS_PER_S)
         );
+        assert_eq!(fusion_last_adsb_ns(&f, a), Some(2 * NS_PER_S));
+        assert_eq!(fusion_last_adsb_ns(&f, a + 1), None);
         let s = fusion_tracker_stats(&f);
         assert_eq!((s.applied, s.duplicates), (2, 1));
     }

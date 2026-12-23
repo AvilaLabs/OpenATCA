@@ -558,6 +558,16 @@
       "test_name": "the_terrain_warning_alerts_alike_for_an_address_keyed_and_a_radar_keyed_track"
     },
     {
+      "requirement_id": "OA-REG-098",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "a_callsign_is_read_with_radar_and_a_plot_takes_none_away"
+    },
+    {
+      "requirement_id": "OA-REG-098",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/flight_doubt_tests.rs",
+      "test_name": "a_plan_is_matched_with_radar_as_it_is_without"
+    },
+    {
       "requirement_id": "OA-DSP-144",
       "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
       "test_name": "two_radars_with_different_codes_on_one_aircraft_draw_the_two_aircraft_tag"

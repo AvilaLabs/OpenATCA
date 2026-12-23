@@ -675,6 +675,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     marks and the flight association, which are by address. The console commands that name an address
     (OA-REG-077) refuse a radar key, and the operated console has no radar option, so no run reaches them;
     giving the console radar is a separate row and must first make them take it.
+  - **Callsign.** The callsign of an address-keyed track is that of the newest ADS-B report the fusion applied to it,
+    read after the advance that applied it, by the rules of a session without radar (OA-REG-085): a report without one,
+    or with another than the one held, leaves none until a report repeats it. Of several reports of a track in one
+    frame the newest is read. A plot says no callsign and takes none away. With no report the callsign is kept for the
+    time a track without one is (60 s), though the radars go on with the track. So a flight plan is matched to its
+    aircraft, and a conflict or lost-track line names it, as they are without radar.
   - **Sensor profile.** `MSSR_EUROCONTROL_1997`, one for every site, since the site table carries no errors: range
     sigma 70 m and azimuth sigma 0.08 degree (EUROCONTROL 1997 MSSR standard as quoted in NLR-CR-2004-472 section 7.1
     Table 4, the row `oa-sensorsim` cites), Mode C altitude quantum 100 ft (NLR-CR-2004-472 section 3), range
