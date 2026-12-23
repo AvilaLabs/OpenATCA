@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-197",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A lost neighbour link shown without the words that alert data may be affected leaves the controller without what 13-1-15 says to be aware of."
+}

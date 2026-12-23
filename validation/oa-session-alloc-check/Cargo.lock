@@ -217,6 +217,10 @@ name = "oa-ieee"
 version = "0.0.1"
 
 [[package]]
+name = "oa-ifc"
+version = "0.0.1"
+
+[[package]]
 name = "oa-json"
 version = "0.0.1"
 
@@ -348,6 +352,7 @@ dependencies = [
  "oa-geo",
  "oa-hold",
  "oa-ieee",
+ "oa-ifc",
  "oa-malloc-tune",
  "oa-math",
  "oa-msaw",

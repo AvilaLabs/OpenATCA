@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-018",
+  "function": "interfacility_simulated_neighbour_test_equipment",
+  "rationale": "This is the simulated neighbour of the tests (test equipment), not part of the facility's operation.",
+  "register_clause": "The simulated neighbour (`oa_ifc::sim`) holds its own end of the link and answers on it, with a wire of its own that holds up to 32 frames, each delayed 20 ms. It acknowledges with the state and, for a handoff or a point-out, the sector it routed to; it can stay silent, state another state, route to another sector, or refuse with any reason; its controller accepts a handoff and approves or refuses a point-out after 2 seconds, or never; a retraction or a cancel stops what its controller was about to do. It also offers us a handoff."
+}

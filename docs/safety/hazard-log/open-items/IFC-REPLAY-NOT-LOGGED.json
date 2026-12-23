@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "IFC-REPLAY-NOT-LOGGED",
+  "revisit": true,
+  "detail": "The exchange with a neighbouring facility is not in the input log: the link events the bridge applies to the flight table, and the list of lost links given to the session (regional_set_peer_links), are not logged inputs, because the bridge works on a flight table beside the regional runtime. A replay of a run with a neighbour does not give its frames, and OA-IFC-022 claims none: a replay of a run with a lost link does not match it, and a facility rebuilt from its log lacks these handoffs. Next: run the bridge inside the runtime, log the frames and controller entries it takes and the lost-link list, and replay them. Mitigates HZ-COORDINATION-001 when closed."
+}

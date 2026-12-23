@@ -99,7 +99,8 @@
   Messages not decoded make the footer `INCOMPLETE` (OA-FLT-046).
 - **OA-FLT-045** A field the SFDPS decoder refused, or an owner or handoff unit given as unknown, is
   marked in doubt on the flight (status, assigned, interim, requested, owner, handoff); the held value
-  stays but is never used as sure. A valid value clears the mark. The session view carries the marks;
+  stays but is never used as sure. A valid value clears the mark, and so does a doubt operation that says it no longer
+  stands, from whoever set it. The session view carries the marks;
   a workstation entry authorized by the owner or the handoff is refused as `OWNER IN DOUBT` or
   `HANDOFF IN DOUBT`; a clearance in doubt reaches the predictor as unavailable and an owner in doubt
   as unknown. On the scope an owner in doubt is drawn as unknown ownership.

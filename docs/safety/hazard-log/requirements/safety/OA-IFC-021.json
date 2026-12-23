@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-021",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An exchange that did not complete and is not told to the controller leaves the controller believing a handoff, a plan transfer or a point-out was done."
+}

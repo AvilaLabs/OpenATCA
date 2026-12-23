@@ -110,6 +110,8 @@ pub const DOUBT_OWNER: u8 = 1 << 4;
 pub const DOUBT_HANDOFF: u8 = 1 << 5;
 /// Every doubt bit.
 pub const DOUBT_ALL: u8 = 0b11_1111;
+/// [`Op::state`] of an [`OP_DOUBT`] that takes marks off; zero sets them.
+pub const DOUBT_ENDS: u8 = 1;
 
 /// Plan views one flight can hold: one per reporting centre. A flight crosses at most the
 /// centres of the country in a day (seven on the longest routes); eight is one more.
@@ -305,7 +307,9 @@ pub const OP_ADDRESS: u8 = 16;
 /// stated and changes nothing).
 pub const OP_IDENTITY: u8 = 17;
 /// Marks the fields in `Op::doubt` as in doubt: the source sent them malformed or unknown, so
-/// the value held for each is no longer known to be current. It changes no value.
+/// the value held for each is no longer known to be current. It changes no value. With
+/// [`DOUBT_ENDS`] in `Op::state` it takes the marks off instead: who set them says that they no
+/// longer stand.
 pub const OP_DOUBT: u8 = 18;
 /// The aircraft type designator (`Op::aircraft_type`): 2 to 4 characters, A to Z and 0 to 9, the
 /// first a letter. A restated value changes nothing; a later one replaces it.
@@ -365,7 +369,8 @@ pub struct Op {
     pub seen_ms: i64,
     /// The message it came from; opaque here.
     pub msg: u64,
-    /// [`ST_PROPOSED`] or [`ST_ACTIVE`] for [`OP_SET_PLAN`].
+    /// [`ST_PROPOSED`] or [`ST_ACTIVE`] for [`OP_SET_PLAN`], zero or [`DOUBT_ENDS`] for
+    /// [`OP_DOUBT`].
     pub state: u8,
     pub alt: Alt,
     pub fix: [u8; 12],

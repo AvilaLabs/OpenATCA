@@ -46,7 +46,8 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # On 7 Dec 2026 the split log was 1,841 files and 1,433,745 bytes, the largest file
 # (a hazard with its test links) 33,700 bytes. The total cap is the 2 MiB the single
 # file had; the per-file cap leaves a hazard room for its 256 verification refs.
-MAX_TOTAL_BYTES = 2 * 1024 * 1024
+# 4 MiB from 23 Dec 2026, when the log came to 1.94 MB on disk and 2 MiB as one document.
+MAX_TOTAL_BYTES = 4 * 1024 * 1024
 MAX_FILE_BYTES = 128 * 1024
 MAX_FILES = 4_096
 

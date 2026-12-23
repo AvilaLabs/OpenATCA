@@ -491,6 +491,10 @@ pub const STATUS_EMERGENCY_NOT_PASSED: u8 = 27;
 /// track by itself, or it points to the same aircraft as another. The text says which. `subject`
 /// is the emergency's number (at most 255), the first of several that came off.
 pub const STATUS_EMERGENCY_CHECK: u8 = 28;
+/// The state of a feed that is a link to a neighbouring facility: it is lost, and alert data may
+/// be affected (OA-DSP-197, JO 7110.65BB 13-1-15). One status for each lost link; `subject` counts
+/// them from 0.
+pub const STATUS_LINK_LOST: u8 = 29;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

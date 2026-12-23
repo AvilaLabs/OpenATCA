@@ -16,7 +16,7 @@ Requirements: OA-DIF-037 to OA-DIF-041. Decided with Connor on 13 Dec (the finis
 | Source | What it is read for | What this repository holds of it |
 |---|---|---|
 | JO 7110.65BB para 13-1-16, "Surveillance and flight data outages" | Loss of surveillance or flight data | The order's own words: "In the event of a surveillance or flight data outage, electronic flight data may be used to support situational awareness while the facility transitions to alternate automation capabilities or non radar procedures." Only the situation is used, not a procedure. |
-| JO 7110.65BB para 13-1-15, "Interfacility connectivity" | Loss of interfacility connectivity | The order's own words: "In the event of a loss of connectivity to an adjacent ERAM facility, continue use of EDST with appropriate recognition that alert data may be affected." The engine has no such link yet (state 5); when one exists, the words of its status must say that alert data may be affected. |
+| JO 7110.65BB para 13-1-15, "Interfacility connectivity" | Loss of interfacility connectivity | The order's own words: "In the event of a loss of connectivity to an adjacent ERAM facility, continue use of EDST with appropriate recognition that alert data may be affected." The link to a neighbour is state 5, built in row w4-17; the words of its status say that alert data may be affected. |
 | JO 3120.4S Appendix D | STARS full service level and emergency service level, as a training topic | `docs/DEMO_FIDELITY.md` STARS-01, STARS-10 and STARS-11: the order names the topic; it is not an interface specification, and the screen or the failover behaviour is not published there. |
 | LS-005 (`docs/LEGACY_SHORTCOMINGS.md`) | When all three ERAM channels fail the fallback is DARC, and controllers reported they were not current on it or on EBUS | Class P: NATCA ATSAP report, Oct to Dec 2015. The product's answer is that degraded modes use the same display and commands as normal mode. |
 | JO 7210.3EE para 3-6-7 | Fusion degradation and facility contingency procedures | The functional reading in `tools/oa-regional-session/README.md` (JO 7110.65BB, linked there). |
@@ -91,21 +91,32 @@ Requirements: OA-DIF-037 to OA-DIF-041. Decided with Connor on 13 Dec (the finis
 
 ### 5. Loss of interfacility connectivity (7110.65 13-1-15), and a failed network
 
-- **Detects.** Nothing. The engine has no interfacility exchange and no monitor of a network link:
-  `docs/safety/FIELD_MONITORING.md` records that no peer exchange exists (the exchange is row w4-17),
-  and no code in the session sets the feed state `Disconnected`, which the feed table holds for a transport
-  that reports it (nothing does yet).
-- **Published now.** Nothing, and the interface has no status for it. A neighbour's data that stops
-  arriving is seen today only as the silence of the feed it arrives on (states 1 and 3).
-- **Cannot be detected yet.** Why: there is no link to lose until the exchange exists, and a status
-  for a link the engine does not hold would be a made-up state. Next step, for row w4-17: when its exchange
-  lands, each peer link is reported up or down as a feed state with the peer's name, and the status is the
-  feed status (kind 8) for that feed, drilled the way the feeds are here. Its text must say that alert data
-  may be affected, as paragraph 13-1-15 says, for example `LINK <peer> LOST - ALERT DATA MAY BE AFFECTED -
-  REPORT TO TECHNICIAN`; a feed line that says only that the peer is lost does not tell the controller what
-  the order does. It has its own message row and a drill that follows it to the display's report and to its
-  end. The network the engine runs on is the buyer's; the engine sees it only through the feeds and the
-  display's reports (state 8).
+- **Detects.** The link to each neighbouring facility (`oa-ifc`, OA-IFC-007 to OA-IFC-009). A link is lost when its
+  request to open has gone unanswered three times, 5 s apart (15 s), or when the neighbour has been silent for 5 s and
+  has not answered two probes, 5 s apart (15 s from the last thing it sent), inside the 60 s in which the ERAM to
+  non-US interface is "designed to detect and recover from failures" (NAS-IC-82422100 3.2.2.2). It asks again every
+  10 s. A link that has not yet come up and is still asking is not lost. The exchanges waiting for an answer when the
+  link is lost fail in the same call with the cause `LinkLost`. The link is not wired to a transport or to the command
+  line yet, and the interfacility messages are not in the input log, so a replay does not reproduce a link: the loss
+  is detected in a session that is given a link (`oa_regional_session::interfacility`) and not in a recording.
+- **Published now.** Each lost link is one required status of kind 29, named (OA-IFC-023, OA-DSP-197):
+  `LINK <peer> LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN` (message 765), the words of paragraph 13-1-15
+  ("continue use of EDST with appropriate recognition that alert data may be affected"). It is no line of the banner, whose
+  rows a lost radar needs: the reference display says it as the last part of the track-loss row, `LINK LOST <peer>` or
+  `LINKS LOST <n>: <peers>` (OA-DSP-198, OA-DSP-199). It goes when the link is up again. The flight whose exchange was
+  waiting is cleared of its handoff and marked in doubt, so the ownership line reads `HANDOFF ?`, and the controller's
+  notice says that the exchange was not completed because the link was lost and to coordinate by voice (message 767;
+  message 768 for an exchange the neighbour did not answer on a link that stayed up, 769 for a refusal, 770 for an
+  acknowledgement that states another picture). When the link is back each side states what it holds of every flight, and a
+  difference is told on both sides (OA-IFC-032, messages 778, 823 and 824). The drill that cuts the link in the middle of a handoff and follows it
+  to the display's report and to the status going away is `tools/oa-regional-session/tests/interfacility_drill.rs`.
+- **Missing.** No transport is connected and the session does not drive the bridge yet. Receiving a flight plan from a
+  neighbour is not built: one that arrives is refused, not acknowledged, and told to the controller (message 822). The notice of an exchange is
+  returned to the shell by the bridge and is not a status of the presentation frame, which has no kind for it. The words say
+  that alert data may be affected and not which: the engine does not mark the neighbour's flights near the boundary. The
+  network the engine runs on is the buyer's; the engine sees it only through the feeds, the links and the display's reports
+  (state 8). The messages themselves are ours and have met only a simulated neighbour (OA-IFC-001): a real ERAM or STARS
+  link needs the definitions of row x-08.
 
 ### 6. A failed sensor
 

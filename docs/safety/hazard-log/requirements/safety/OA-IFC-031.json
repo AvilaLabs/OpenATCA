@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-031",
+  "function": "interfacility_open_entries_end",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An open exchange ended or dropped with no notice leaves a controller waiting for a coordination that will not happen."
+}

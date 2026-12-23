@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-006",
+  "function": "interfacility_frame_bound",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A frame longer than the longest valid message is refused before it is read, so what the link reads is bounded; a bound that failed would let a neighbour's frame reach a reader with less room than it, on the path of a handoff."
+}

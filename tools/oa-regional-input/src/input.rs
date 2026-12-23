@@ -232,6 +232,14 @@ pub enum FlightOperation {
     SetDoubt {
         mask: u8,
     },
+    /// Marks the fields in the `oa_flight::DOUBT_*` mask of the flight of a full key as not
+    /// currently known (`stands`), or takes the marks off: the exchange with a neighbour, which
+    /// set them, says that they no longer stand (row w4-17).
+    DoubtByKey {
+        key: FlightKey,
+        mask: u8,
+        stands: bool,
+    },
     SetIdentity {
         callsign: [u8; 8],
         departure: [u8; 12],

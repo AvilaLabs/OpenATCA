@@ -748,6 +748,9 @@ pub struct Surveillance {
     notice_log_stopped: Option<u64>,
     /// Seconds the input log is behind the step, while raised.
     notice_log_behind: Option<u32>,
+    /// The neighbouring facilities whose link is lost, as the interfacility exchange last gave
+    /// them (OA-DSP-197).
+    links_lost: Vec<[u8; 4]>,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -1479,6 +1482,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
         notice_log_behind: source.notice_log_behind,
+        links_lost: source.links_lost.clone(),
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -3174,6 +3178,15 @@ fn ca_run_settings(ca_config: &CaConfig, preset_sha256: Option<[u8; 32]>) -> CaR
     }
 }
 
+/// How many data blocks the block grid has room for: none when the session draws no scope.
+fn grid_blocks(profile: SurveillanceProfile) -> usize {
+    if profile.render_scope {
+        profile.max_tracks
+    } else {
+        0
+    }
+}
+
 /// As [`surveillance_new_with_profile`], with the conflict-alert volumes taken from an issued
 /// facility preset and the SHA-256 of its exact bytes. With `None` the session runs on the
 /// development settings and conflict alert publishes `Degraded(DevelopmentParameters)` whenever
@@ -3280,6 +3293,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_refused_inputs: None,
         notice_log_stopped: None,
         notice_log_behind: None,
+        links_lost: Vec::new(),
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -3322,11 +3336,7 @@ pub fn surveillance_new_with_profile_and_ca(
         traffic_blocks: Vec::new(),
         scope_rows: RowStore::default(),
         block_grid: BlockGrid::new(
-            if profile.render_scope {
-                profile.max_tracks
-            } else {
-                0
-            },
+            grid_blocks(profile),
             profile.frame_width,
             profile.frame_height,
             BLOCK_GRID_TEXT_ENTRIES,
@@ -8315,6 +8325,18 @@ pub(crate) fn surveillance_pointouts(s: &Surveillance) -> &[crate::commands::Pen
 /// The inhibitions in force at `now_ns`, as the safety layer draws them.
 pub(crate) fn surveillance_inhibits(s: &Surveillance) -> &InhibitTable {
     &s.inhibits
+}
+
+/// Tells the session which neighbours' links are lost, by name; the next frame says so. The list
+/// replaces the last one. Not a frame.
+pub(crate) fn surveillance_set_peer_links(s: &mut Surveillance, lost: &[[u8; 4]]) {
+    s.links_lost.clear();
+    s.links_lost.extend_from_slice(lost);
+}
+
+/// The neighbours whose link is lost.
+pub(crate) fn surveillance_lost_links(s: &Surveillance) -> &[[u8; 4]] {
+    &s.links_lost
 }
 
 /// What the strip says that is not an alert, as the facts the session holds: the log stopped, the

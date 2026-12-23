@@ -403,6 +403,8 @@ pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
         dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
             PictureLineKind::NotPresenting
         }
+        // The engine's text of a kind this display does not know is drawn, not dropped.
+        k if crate::report::unknown_kind(k) => PictureLineKind::Feed,
         _ => return None,
     })
 }
@@ -1408,5 +1410,46 @@ mod word_tests {
             let kept: Vec<u16> = words.iter().map(|w| w.code).collect();
             assert_eq!(kept, [SQUAWK_GENERAL_AND_RADIO]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-DIF-015
+    #[test]
+    fn the_text_of_a_status_kind_the_display_does_not_know_is_a_banner_line() {
+        let mut frame = dif::PresentationFrame::default();
+        for (kind, text) in [
+            (dif::STATUS_LINK_LOST + 1, "ONE KIND NEWER"),
+            (dif::STATUS_MODE, "MODE"),
+            (u8::MAX, "SOMETHING NEW"),
+        ] {
+            let mut status = dif::StatusRecord {
+                kind,
+                ..dif::StatusRecord::default()
+            };
+            status.text.set(text);
+            frame.statuses.push(status);
+        }
+        let (lines, count, _) = banner_lines(&frame);
+        let drawn: Vec<&str> = lines.iter().take(count).map(|l| l.text).collect();
+        assert_eq!(drawn, ["ONE KIND NEWER", "SOMETHING NEW"]);
+    }
+
+    // Mutation killed: take the lost-link status for one the display does not know, which would
+    // add a banner line that hides a lost radar in the two-row banner.
+    // REQ: OA-DSP-197
+    #[test]
+    fn a_lost_link_takes_no_banner_line() {
+        let mut frame = dif::PresentationFrame::default();
+        let mut status = dif::StatusRecord {
+            kind: dif::STATUS_LINK_LOST,
+            ..dif::StatusRecord::default()
+        };
+        status.text.set("LINK ZKC LOST");
+        frame.statuses.push(status);
+        assert_eq!(banner_lines(&frame).1, 0);
     }
 }

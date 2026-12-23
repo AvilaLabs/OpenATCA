@@ -224,6 +224,11 @@ fn alert_outcome(
     }
 }
 
+/// True for a status kind this display does not know: one past the newest it was written for.
+pub(crate) const fn unknown_kind(kind: u8) -> bool {
+    kind > dif::STATUS_LINK_LOST
+}
+
 /// How a status was shown: a banner kind (the two statuses of a display that does not present
 /// what it was sent among them) by its line, if the banner had room; the mode, the loss of
 /// surveillance and the not-provided notice by their own rows; a raw fallback notice when the raw
@@ -266,6 +271,17 @@ fn status_outcome(
                 Ok(())
             } else {
                 Err(dif::REASON_NOT_DRAWN)
+            }
+        }
+        // Said on the row as one part for all lost links, by name or by count.
+        dif::STATUS_LINK_LOST => {
+            let row = &scratch.loss_row;
+            if row.contains("LINK LOST ") || row.contains("LINKS LOST ") {
+                Ok(())
+            } else if row.is_empty() {
+                Err(dif::REASON_NOT_DRAWN)
+            } else {
+                Err(dif::REASON_OFF_AREA)
             }
         }
         dif::STATUS_LOG_STOPPED

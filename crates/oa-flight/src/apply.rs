@@ -9,15 +9,16 @@ use crate::types::{
     Alt, Conflict, Flight, FlightKey, FlightTable, Op, Outcome, Refusal, Stamp, View, ALT_AT_FIX,
     ALT_BLOCK, ALT_MAX_FT, ALT_MIN_FT, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS,
     C_ADDRESS_TWICE, C_PLAN_CHANGED, C_PLAN_REFILED, C_TFMS_KEY_TWICE, DOUBT_ALL, DOUBT_ASSIGNED,
-    DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS, F_ADDRESS,
-    F_ASSIGNED, F_BEACON, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER, F_REQUESTED, F_TYPE,
-    HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, LIVE_STEP_MS, MAX_VIEWS, OP_ADDRESS,
-    OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP,
-    OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY,
-    OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE, R_BAD_KEY, R_BAD_TIME,
-    R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW,
-    R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL,
-    ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    DOUBT_ENDS, DOUBT_HANDOFF, DOUBT_INTERIM, DOUBT_OWNER, DOUBT_REQUESTED, DOUBT_STATUS,
+    F_ADDRESS, F_ASSIGNED, F_BEACON, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER,
+    F_REQUESTED, F_TYPE, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, LIVE_STEP_MS,
+    MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
+    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
+    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
+    R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF,
+    R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT,
+    R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE,
+    ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -680,9 +681,10 @@ fn handoff_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<boo
 
 /// Marks the fields of `op.doubt` as in doubt. A field whose held value is newer than the
 /// operation is left alone (the malformed message is older than what the record holds); an
-/// operation with no field left is stale. `Ok(false)` when every bit was already set.
+/// operation with no field left is stale. With [`DOUBT_ENDS`] the marks are taken off by the same
+/// rule. `Ok(false)` when every bit was already so.
 fn doubt_op(t: &mut FlightTable, slot: u32, op: &Op) -> Result<bool, u8> {
-    if op.doubt == 0 || op.doubt & !DOUBT_ALL != 0 {
+    if op.doubt == 0 || op.doubt & !DOUBT_ALL != 0 || op.state > DOUBT_ENDS {
         return Err(R_BAD_VALUE);
     }
     let f = *t.flights.get(slot as usize).ok_or(R_UNKNOWN_FLIGHT)?;
@@ -710,11 +712,16 @@ fn doubt_op(t: &mut FlightTable, slot: u32, op: &Op) -> Result<bool, u8> {
     if bits == 0 {
         return Err(R_STALE);
     }
-    if f.doubt & bits == bits {
+    let doubt = if op.state == DOUBT_ENDS {
+        f.doubt & !bits
+    } else {
+        f.doubt | bits
+    };
+    if doubt == f.doubt {
         return Ok(false);
     }
     if let Some(g) = t.flights.get_mut(slot as usize) {
-        g.doubt |= bits;
+        g.doubt = doubt;
     }
     Ok(true)
 }

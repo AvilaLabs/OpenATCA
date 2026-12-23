@@ -118,12 +118,15 @@ id = "HZ-COORDINATION-001"
   basis = "ours"
   why = "No requirement states a count, and there is no in-service baseline."
   next = "Set the figures from the first quarter of reports."
-  [[hazard.gap]]
-  missing = "A peer facility's picture differing from ours after a handoff or coordination message."
-  counter = "coordination_peer_state_differs"
-  counts = "Coordination exchanges whose acknowledged state differs from the state we sent, one count per exchange."
-  hole = "FIELD-MON-COORDINATION-PEER"
-  next = "Counter built with the interfacility exchange, row w4-17. No peer exchange exists today: crates/oa-flight/src/apply.rs:571 (`handoff_op`) applies a handoff step to our own flight table only, and no code receives or compares a state sent by a peer facility."
+  [[hazard.indicator]]
+  means = "A neighbour's picture differing from ours after an exchange (an acknowledgement that states another state, or another sector), and the exchanges and links that went without an answer or were refused."
+  names = ["coordination_peer_state_differs", "exchanges_rejected", "exchanges_failed_no_answer", "exchanges_failed_link_lost", "lost"]
+  kind = "field"
+  file = "crates/oa-ifc/src/link.rs"
+  target = "Any `coordination_peer_state_differs` is read by a person; the others against the first field quarter; no figure yet."
+  basis = "ours"
+  why = "No requirement states a count (OA-IFC-014 defines the counter, not a limit), and there is no in-service baseline: the exchange has met only a simulated neighbour."
+  next = "Record the first quarter of reports from a real neighbour, then set the figure."
 
 [[hazard]]
 id = "HZ-CUTOVER-001"

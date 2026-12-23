@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-032",
+  "function": "interfacility_standing_check",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Two facilities that each believe the other has an aircraft, or that both have it, with no controller told, leave it separated by nobody or by two at once."
+}

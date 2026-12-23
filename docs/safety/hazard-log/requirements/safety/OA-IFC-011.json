@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-011",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A wait that is too short fills the link with repeats and a wait that is too long delays the controller's notice that a handoff failed."
+}

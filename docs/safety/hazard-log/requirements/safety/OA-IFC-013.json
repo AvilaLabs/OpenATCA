@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-013",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An answer applied to the wrong exchange, or twice, could accept or refuse the wrong handoff."
+}

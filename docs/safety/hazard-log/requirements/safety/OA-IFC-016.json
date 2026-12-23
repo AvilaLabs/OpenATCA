@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-016",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A repeated request applied twice, or answered differently the second time, could open a second handoff or contradict the first answer."
+}

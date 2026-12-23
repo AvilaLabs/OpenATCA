@@ -185,6 +185,7 @@ fn op_slot(op: &FlightOperation) -> usize {
         FlightOperation::AssignAltitudeForm { .. } => 21,
         FlightOperation::AltitudeFormNotCarried { .. } => 22,
         FlightOperation::SetOwnerFromFeed { .. } => 23,
+        FlightOperation::DoubtByKey { .. } => 24,
     }
 }
 
@@ -324,6 +325,19 @@ fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
                 .done(),
         ));
     }
+    for stands in [true, false] {
+        rows.push((
+            FlightOperation::DoubtByKey {
+                key: key(),
+                mask: 0b10_0000,
+                stands,
+            },
+            key_b(B::default().u8(24))
+                .u8(0b10_0000)
+                .u8(u8::from(stands))
+                .done(),
+        ));
+    }
     rows
 }
 
@@ -342,7 +356,7 @@ fn every_flight_operation_and_handoff_operation_has_its_exact_bytes() {
         rows.iter()
             .map(|(op, _)| op_slot(op))
             .collect::<BTreeSet<_>>(),
-        (0..24).collect()
+        (0..25).collect()
     );
     for (op, bytes) in &rows {
         let framed = B::default().u8(3).raw(bytes).done();
@@ -749,9 +763,9 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         CodecError::UnknownTag("emergency status", 8),
     );
     refuses(
-        &at(&[3, 24]),
+        &at(&[3, 25]),
         decode_event,
-        CodecError::UnknownTag("flight operation", 24),
+        CodecError::UnknownTag("flight operation", 25),
     );
     refuses(
         &at(&[3, 16, 6]),

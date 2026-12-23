@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-003",
+  "function": "interfacility_field_sources",
+  "rationale": "This is a documentation rule: it keeps the list of what no public source states, and no field is changed by it.",
+  "register_clause": "Every field of every message has a row, in wire order, that says where it comes from: public (the document and revision), ours (and why), or UNSOURCED (no public source states it; ours until one does). The fields marked UNSOURCED are exactly: the code of a point-out approval and of a refusal, all four flight fields of a point-out cancel, and the state an acknowledgement states. A new UNSOURCED field is a decision, and the test that pins the list fails until it is made."
+}

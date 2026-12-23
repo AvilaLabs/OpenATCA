@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-008",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A neighbour that never answers a request to open, left unreported, would let the facility believe a link exists that does not."
+}

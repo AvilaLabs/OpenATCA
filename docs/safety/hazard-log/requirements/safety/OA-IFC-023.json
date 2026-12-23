@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-023",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A neighbour link lost and not published as a required status naming the neighbour leaves the controller unaware that alert data may be affected (JO 7110.65BB 13-1-15)."
+}

@@ -75,8 +75,8 @@ the log is at its 32 and HZ-DISPLAY-004 names the status of each state the engin
   The first banner line holds the word whole at the smallest scope the engine accepts.
   - **Residual risk.** A display that does not draw the status is told so by its report (OA-DSP-194) and the engine
     counts a required status not presented and says so on the next frame; a display that sends no report is not helped
-    by this. The interface says a display shows the text of a kind it does not know; the reference display draws no
-    line for one and reports it as not drawn, so a reference display older than kind 26 shows no TRAINING word. The line takes
+    by this. The interface says a display shows the text of a kind it does not know, and the reference display draws the
+    engine's text of one on the banner; a reference display built before it did so shows no TRAINING word. The line takes
     one row of the banner, so a banner that is already full shows one state fewer and counts it in its "more states"
     line (never silent); training is not an operational position, so that is the cost accepted.
   - **Hazard.** HZ-DISPLAY-004.

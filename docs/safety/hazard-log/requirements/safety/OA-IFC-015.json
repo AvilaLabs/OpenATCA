@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-015",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Exchanges left waiting after the link is lost would show handoffs as offered for as long as the link is down."
+}

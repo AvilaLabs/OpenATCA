@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-017",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A frame that cannot be read, dropped without a count or a refusal, leaves the neighbour waiting for an answer it will not get."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-024",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A link cut in the middle of a handoff that leaves the handoff shown as offered or accepted, or tells the controller nothing, leaves the two facilities with different pictures of who has the flight."
+}

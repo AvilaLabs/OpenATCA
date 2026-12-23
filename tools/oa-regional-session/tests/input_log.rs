@@ -469,6 +469,11 @@ fn flight_operations() -> Vec<oa_regional_session::FlightOperation> {
         },
         FlightOperation::SetAddress,
         FlightOperation::SetDoubt { mask: 5 },
+        FlightOperation::DoubtByKey {
+            key,
+            mask: 32,
+            stands: false,
+        },
         FlightOperation::SetIdentity {
             callsign: *b"N123AB\0\0",
             departure: [6; 12],

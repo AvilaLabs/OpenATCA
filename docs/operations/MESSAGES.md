@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-758 texts, 684 of them failures or refusals: 217 already named a next action, 408 changed to name one (250 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+776 texts, 702 of them failures or refusals: 234 already named a next action, 409 changed to name one (251 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -767,3 +767,21 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-784 | `WX NOT SHOWN AT THIS VIEW, {age} MIN OLD` | a weather file is held and the window of this view holds no point of it or needs more rectangles than there is room for, so no precipitation is drawn and the map has the no-coverage pattern; it stands until the view changes, and the file is not refused | none; the notice is the answer, another range or centre shows the weather | `crates/oa-wx/src/notice.rs` |
 | MSG-785 | `WX {reason}; LAST GOOD {age} MIN OLD; REPORT TO TECHNICIAN` | the weather input has a fault that is not one file's refusal (the decoder has stopped, the watched directory or a file of it is not read, or the file shown is not recorded) and a good file is held; it stands as long as the fault does | REPORT TO TECHNICIAN | `crates/oa-wx/src/notice.rs` |
 | MSG-786 | `WX {reason}; NO WEATHER HELD; REPORT TO TECHNICIAN` | the weather input has a fault that is not one file's refusal and no good file is held, so the layer carries no precipitation | REPORT TO TECHNICIAN | `crates/oa-wx/src/notice.rs` |
+| MSG-771 | `{what} {flight} TO {peer} RETRACTED BY NEIGHBOUR - COORDINATE BY VOICE` | a neighbour took back a handoff that our controller had accepted and that it had not yet applied | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-772 | `{what} {flight} TO {peer} NOT ENTERED IN THE TABLE - COORDINATE BY VOICE` | the flight table refused an operation of an exchange | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-773 | `{what} {flight} TO {peer} NOT TAKEN, TABLE FULL - COORDINATE BY VOICE` | a table of the exchange with a neighbour had no room | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-774 | `{what} {flight} TO {peer} NOT COMPLETED, FLIGHT ENDED - COORDINATE BY VOICE` | a flight ended while an exchange of it was open with a neighbour | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-775 | `{what} {flight} TO {peer} FAILED AT NEIGHBOUR - COORDINATE BY VOICE` | a neighbour said that it does not know what became of a handoff | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-776 | `{what} {flight} TO {peer} NOT ANSWERED IN TIME - COORDINATE BY VOICE` | a point-out with a neighbour was given up by the point-out book | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-777 | `{what} {flight} TO {peer} NOT KNOWN AFTER RESTART - COORDINATE BY VOICE` | the flight table showed a handoff with a neighbour that the exchange, started again, knows nothing of | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-778 | `CHECK {flight}: {us} AND {peer} SHOW TWO DIFFERENT OFFERS - COORDINATE BY VOICE` | for 38 s the neighbour stated another handoff of the flight, from the same side, than the one our table shows | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-820 | `{what} {flight} TO {peer} ENDED, FLIGHT DATA CHANGED - COORDINATE BY VOICE` | the flight table no longer showed the handoff an exchange with a neighbour had open | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-821 | `{count} EARLIER NOTICES LOST - CHECK HANDOFFS AND POINT OUTS` | notices of the exchange with neighbours were dropped before they were taken | CHECK HANDOFFS AND POINT OUTS | `crates/oa-ifc/src/notice.rs` |
+| MSG-822 | `{what} {flight} FROM {peer} NOT TAKEN, PLANS NOT ACCEPTED - COORDINATE BY VOICE` | a neighbour sent a flight plan, which the exchange does not put in the flight table and so refuses | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-823 | `CHECK {flight}: {peer} SAYS {held}; HERE {held} - COORDINATE BY VOICE` | for 38 s no statement of the neighbour's about the flight agreed with our table: which facility each side believes has it | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-824 | `CHECK {flight}: NO WORD FROM {peer}; HERE {held} - COORDINATE BY VOICE` | for 38 s the neighbour stated nothing of the flight on a link that is up | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-765 | `LINK {name} LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN` | the link to a neighbouring facility is lost: it no longer answers, or it never answered a request to open | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/presentation.rs` |
+| MSG-767 | `{what} {flight} TO {peer} NOT COMPLETED, LINK LOST - COORDINATE BY VOICE` | a plan transfer, handoff or point-out was waiting for a neighbour's answer when the link to it was lost | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-768 | `{what} {flight} TO {peer} NOT COMPLETED, NO ANSWER - COORDINATE BY VOICE` | a neighbour did not answer a plan transfer, handoff or point-out after it was sent again twice | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-769 | `{what} {flight} TO {peer} REFUSED: {reason} - COORDINATE BY VOICE` | a neighbour answered a plan transfer, handoff or point-out with a refusal and gave its reason | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-770 | `{what} {flight} TO {peer}: NEIGHBOUR HOLDS A DIFFERENT PICTURE - COORDINATE BY VOICE` | a neighbour acknowledged an exchange but stated a state, or a sector, other than the one sent | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |

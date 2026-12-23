@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-002",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A field outside its rule (a malformed identification, sector or position) sent or accepted could name the wrong flight or the wrong receiving sector in a handoff."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-004",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A message that does not read back as written could change a flight, a sector or a position between the sender and the receiver without either noticing."
+}

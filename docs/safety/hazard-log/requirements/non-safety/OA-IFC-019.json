@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-019",
+  "function": "interfacility_simulated_neighbour_test_equipment",
+  "rationale": "This is the cut wire of the simulated neighbour (test equipment).",
+  "register_clause": "Cutting the wire drops what is on it and what is sent after, in both directions; each end then finds the link lost by its own silence (ours in 15 seconds from the last frame heard, OA-IFC-009), fails what waited in that call, and asks to open again; when the wire is restored the next request to open is answered and the link is up again, and it carries traffic."
+}

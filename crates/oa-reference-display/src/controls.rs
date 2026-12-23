@@ -713,6 +713,112 @@ pub fn loss_row_with_lead_lines(
     text
 }
 
+/// The row with no `ALT` or `RTE` line, holds notice, ghost, wake or code status, when there is
+/// anything to say.
+fn other_row(
+    frame: &dif::PresentationFrame,
+    lead: &[String],
+    isr: Option<&str>,
+    lost: Option<&str>,
+    mut loss: Vec<String>,
+    route: &crate::route_status::RouteStatus,
+    max: usize,
+) -> Option<String> {
+    // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
+    // lines leave.
+    let lead_len: usize = lead.iter().map(|line| line.len() + 3).sum::<usize>()
+        + isr.map_or(0, |text| text.len() + 3);
+    let route_lines = route.lines(max.saturating_sub(lead_len));
+    let routed = !route_lines.is_empty();
+    loss.splice(0..0, route_lines);
+    if !lead.is_empty() || isr.is_some() {
+        Some(loss_row_with_lead_lines(lead, isr, lost, &loss, max))
+    } else if !loss.is_empty() {
+        let mut text = loss.join(" | ");
+        if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| s.subject == 1) || routed {
+            // The refused-input line leads the row and the row is cut to its width, so a refusal
+            // can never push the frame past its bounds.
+            text.truncate(max);
+        }
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// The lost links as one part of at most `room` characters: `LINK LOST <name>`, or the number of
+/// them and as many names as fit. `None` when not even the number fits (OA-DSP-198).
+fn link_part(names: &[&str], room: usize) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    if let [name] = names {
+        let one = format!("LINK LOST {name}");
+        if one.len() <= room {
+            return Some(one);
+        }
+    }
+    let mut text = format!("LINKS LOST {}", names.len());
+    if text.len() > room {
+        return None;
+    }
+    let mut gap = ": ";
+    for name in names {
+        if text.len() + gap.len() + name.len() > room {
+            break;
+        }
+        text.push_str(gap);
+        text.push_str(name);
+        gap = " ";
+    }
+    Some(text)
+}
+
+/// The track-loss row with the lost links as its last part, in the room the other parts leave:
+/// none of them is cut or dropped for it.
+fn with_links(row: Option<String>, frame: &dif::PresentationFrame, max: usize) -> Option<String> {
+    let names: Vec<&str> = statuses_of(frame, dif::STATUS_LINK_LOST)
+        .filter_map(|s| s.text.as_str().strip_prefix("LINK ")?.split_once(" LOST"))
+        .map(|(name, _)| name)
+        .collect();
+    let room = max.saturating_sub(row.as_ref().map_or(0, |text| text.len() + 3));
+    match (row, link_part(&names, room)) {
+        (Some(text), Some(part)) => Some(format!("{text} | {part}")),
+        (row, part) => row.or(part),
+    }
+}
+
+/// The track-loss row that `row` makes of the notices, with the lost links as its last part. The
+/// separation settings (subject 1 of the ISR kind) are the last of the notices, and the one part
+/// that gives way to the links: a lost link is a required status and they are not, so they are left
+/// out where the links would have no room beside them and have it without them (OA-DSP-198).
+fn row_and_links(
+    frame: &dif::PresentationFrame,
+    loss: Vec<String>,
+    max: usize,
+    row: impl Fn(Vec<String>) -> Option<String>,
+) -> Option<String> {
+    let settings: Vec<String> = statuses_of(frame, dif::STATUS_ISR)
+        .filter(|s| s.subject == 1)
+        .map(|s| s.text.as_str().to_owned())
+        .collect();
+    if settings.is_empty() {
+        return with_links(row(loss), frame, max);
+    }
+    let full = row(loss.iter().cloned().chain(settings).collect());
+    let linked = with_links(full.clone(), frame, max);
+    if linked != full || statuses_of(frame, dif::STATUS_LINK_LOST).next().is_none() {
+        return linked;
+    }
+    let short = row(loss);
+    let linked = with_links(short.clone(), frame, max);
+    if linked == short {
+        full
+    } else {
+        linked
+    }
+}
+
 /// What the display counted of its own this draw: the data blocks it could not place and the
 /// ones it shortened.
 // A7.2: cold struct, one per frame.
@@ -880,69 +986,132 @@ fn push_notices(
     let alt = strip_names(frame, dif::STRIP_ALT_NAME);
     // After the stop lines and before every other notice, and never dropped or cut by the row's
     // fit: a track held at 5 NM must stay on screen. The separation settings (subject 1) are an
-    // ordinary notice and may give way.
+    // ordinary notice and may give way (`row_and_links`).
     let held = statuses_of(frame, dif::STATUS_ISR).find(|s| s.subject == 0);
     let isr = isr_count(held.map(|s| s.text.as_str()), blocks.isr_not_shown);
     let isr = isr.as_deref();
-    loss.extend(
-        statuses_of(frame, dif::STATUS_ISR)
-            .filter(|s| s.subject == 1)
-            .map(|s| s.text.as_str().to_owned()),
-    );
     let crda_text = scratch.crda_notice.as_deref();
     let wake_text = scratch.wake_notice.as_deref();
     let codes_text = strip_text(frame, dif::STRIP_NO_CODE);
     let hold = strip_text(frame, dif::STRIP_HOLDS);
     let lead = lead_lines(frame);
     // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
-    if !alt.is_empty()
+    let fitted = !alt.is_empty()
         || !route.raised.is_empty()
         || hold.is_some()
         || crda_text.is_some()
         || wake_text.is_some()
-        || codes_text.is_some()
-    {
-        let text = fit_row(
-            &RowParts {
-                lead,
-                isr,
-                alt: &alt,
-                route: &route,
-                hold,
-                // The ghosts' status and then the flights without a code are the last parts and may
-                // always give way.
-                rest: loss
-                    .iter()
-                    .map(|part| (part.clone(), lost == Some(part.as_str())))
-                    .chain(crda_text.map(|text| (text.to_owned(), false)))
-                    .chain(wake_text.map(|text| (text.to_owned(), false)))
-                    .chain(codes_text.map(|text| (text.to_owned(), false)))
-                    .collect(),
-            },
-            max,
-        );
-        return push_loss_row(scope, scratch, sizes, &text);
-    }
-    // The route lines that may give way (ended, put off) lead the row, fitted to what the lead
-    // lines leave.
-    let lead_len: usize = lead.iter().map(|line| line.len() + 3).sum::<usize>()
-        + isr.map_or(0, |text| text.len() + 3);
-    let route_lines = route.lines(max.saturating_sub(lead_len));
-    let routed = !route_lines.is_empty();
-    loss.splice(0..0, route_lines);
-    if !lead.is_empty() || isr.is_some() {
-        let text = loss_row_with_lead_lines(&lead, isr, lost, &loss, max);
-        push_loss_row(scope, scratch, sizes, &text)?;
-    } else if !loss.is_empty() {
-        let mut text = loss.join(" | ");
-        if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| s.subject == 1) || routed {
-            // The refused-input line leads the row and the row is cut to its width, so a refusal
-            // can never push the frame past its bounds.
-            text.truncate(max);
+        || codes_text.is_some();
+    let row = |loss: Vec<String>| {
+        if !fitted {
+            return other_row(frame, &lead, isr, lost, loss, &route, max);
         }
+        let parts = RowParts {
+            lead: lead.clone(),
+            isr,
+            alt: &alt,
+            route: &route,
+            hold,
+            // The ghosts' status and then the flights without a code are the last parts and may
+            // always give way.
+            rest: loss
+                .iter()
+                .map(|part| (part.clone(), lost == Some(part.as_str())))
+                .chain(crda_text.map(|text| (text.to_owned(), false)))
+                .chain(wake_text.map(|text| (text.to_owned(), false)))
+                .chain(codes_text.map(|text| (text.to_owned(), false)))
+                .collect(),
+        };
+        Some(fit_row(&parts, max))
+    };
+    if let Some(text) = row_and_links(frame, loss, max, row).filter(|text| !text.is_empty()) {
         push_loss_row(scope, scratch, sizes, &text)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    fn frame(names: &[&str]) -> dif::PresentationFrame {
+        let mut frame = dif::PresentationFrame::default();
+        for name in names {
+            let mut status = dif::StatusRecord {
+                kind: dif::STATUS_LINK_LOST,
+                ..dif::StatusRecord::default()
+            };
+            status.text.set(&format!(
+                "LINK {name} LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN"
+            ));
+            frame.statuses.push(status);
+        }
+        frame
+    }
+
+    // Mutation killed: cut or drop a part of the row for the links, put them anywhere but last, or
+    // leave out their number when not every name fits.
+    // REQ: OA-DSP-198
+    #[test]
+    fn the_lost_links_end_the_row_in_the_room_left_and_cut_nothing() {
+        let row = |names: &[&str], before: Option<&str>, max: usize| {
+            with_links(before.map(str::to_owned), &frame(names), max)
+        };
+        assert_eq!(row(&[], Some("ISR 1"), 119).as_deref(), Some("ISR 1"));
+        assert_eq!(row(&[], None, 119), None);
+        assert_eq!(row(&["ZKC"], None, 119).as_deref(), Some("LINK LOST ZKC"));
+        assert_eq!(
+            row(&["ZKC", "ZDC"], Some("ISR 1"), 119).as_deref(),
+            Some("ISR 1 | LINKS LOST 2: ZKC ZDC")
+        );
+        let names = ["KZKC", "KZDC", "CZWG"];
+        assert_eq!(
+            row(&names, Some("ISR 1"), 30).as_deref(),
+            Some("ISR 1 | LINKS LOST 3: KZKC")
+        );
+        assert_eq!(
+            row(&names, Some("ISR 1"), 20).as_deref(),
+            Some("ISR 1 | LINKS LOST 3")
+        );
+        assert_eq!(
+            row(&["KZKC"], Some("ISR 1"), 20).as_deref(),
+            Some("ISR 1 | LINKS LOST 1")
+        );
+        // No room even for the number: the row is as it was, and the status is reported not shown.
+        assert_eq!(row(&names, Some("ISR 1"), 19).as_deref(), Some("ISR 1"));
+    }
+
+    // Mutation killed: let the settings notice keep a lost link off the row, or drop it when the
+    // links have room beside it, have none without it either, or none is lost.
+    // REQ: OA-DSP-198, OA-DSP-140
+    #[test]
+    fn the_separation_settings_give_way_to_a_lost_link_that_has_no_room_beside_them() {
+        let row = |names: &[&str], max: usize| {
+            let mut frame = frame(names);
+            let mut settings = dif::StatusRecord {
+                kind: dif::STATUS_ISR,
+                subject: 1,
+                ..dif::StatusRecord::default()
+            };
+            settings.text.set("SEP TRACK");
+            frame.statuses.push(settings);
+            row_and_links(&frame, vec!["LOST".to_owned()], max, |loss| {
+                Some(loss.join(" | "))
+            })
+        };
+        let full = Some("LOST | SEP TRACK");
+        assert_eq!(row(&[], 20).as_deref(), full);
+        assert_eq!(
+            row(&["KZDC"], 35).as_deref(),
+            Some("LOST | SEP TRACK | LINK LOST KZDC")
+        );
+        assert_eq!(
+            row(&["KZDC"], 31).as_deref(),
+            Some("LOST | SEP TRACK | LINKS LOST 1")
+        );
+        assert_eq!(row(&["KZDC"], 30).as_deref(), Some("LOST | LINK LOST KZDC"));
+        assert_eq!(row(&["KZDC"], 18).as_deref(), full);
+    }
 }
 
 #[cfg(test)]

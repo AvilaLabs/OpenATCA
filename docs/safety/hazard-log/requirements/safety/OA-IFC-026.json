@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-026",
+  "function": "interfacility_handoff_agreement",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Two facilities that differ about who has an aircraft with a controller not told leave one that each may take the other to be controlling, or that both control."
+}

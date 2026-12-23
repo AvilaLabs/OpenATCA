@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-005",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A frame repaired or half-read could be applied as a different handoff than the neighbour sent."
+}

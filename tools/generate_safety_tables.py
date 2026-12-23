@@ -30,12 +30,14 @@ OUT = ROOT / "docs/safety/generated"
 # the 29th; a hazard full at 160 references is split, never trimmed, so the register grows with
 # the references); a 36k ceiling leaves a small explicit margin. Output is
 # conservatively estimated before rendering and capped at 2 MiB.
-MAX_LOG_BYTES = 2 * 1024 * 1024
+# The log itself: 4 MiB from 2 MiB on 23 Dec 2026, when the neighbour link's requirements reached the old cap.
+MAX_LOG_BYTES = 4 * 1024 * 1024
 MAX_JSON_DEPTH = 16
 # 48,000 from 40,000 on 16 Dec 2026: the register reached 40,059 nodes with OA-DIF-013 to 018.
-MAX_JSON_NODES = 48_000
+# 96,000 from 23 Dec 2026, twice what the neighbour link's requirements brought it to.
+MAX_JSON_NODES = 96_000
 MAX_TEXT_CELL_BYTES = 16 * 1024
-MAX_TOTAL_TEXT_BYTES = 1_792 * 1024
+MAX_TOTAL_TEXT_BYTES = 3_584 * 1024
 MAX_HAZARDS = 32
 MAX_REQUIREMENTS = 1_600
 MAX_VERIFICATION_REFS_PER_HAZARD = 160

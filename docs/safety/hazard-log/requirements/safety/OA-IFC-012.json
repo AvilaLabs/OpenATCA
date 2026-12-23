@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-012",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A message lost on the link, if never sent again or never reported as failed, leaves a handoff shown offered that the neighbour never received."
+}

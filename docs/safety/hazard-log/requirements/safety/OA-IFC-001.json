@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-001",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A message kind taken for another, or a reference required and missing, could apply a handoff accept or retract to the wrong exchange and show the controller a transfer that did not happen."
+}

@@ -2168,6 +2168,10 @@ fn flight_data_lost(feeds: &[oa_display::core::safety::FeedStatus]) -> Option<u8
     .then(|| u8::try_from(at).unwrap_or(u8::MAX))
 }
 
+/// What a lost link's status ends with: the order's own recognition (JO 7110.65BB 13-1-15, "continue
+/// use of EDST with appropriate recognition that alert data may be affected") and the step.
+const LINK_LOST_TAIL: &str = " - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN";
+
 /// The flight feed's name in the session's feed list.
 const FLIGHT_FEED: [u8; oa_display::core::safety::FEED_NAME_BYTES] = *b"FLIGHT\0\0";
 
@@ -2199,6 +2203,19 @@ fn training_status(p: &mut Presentation, rt: &RegionalRuntime) {
             dif::FLAG_REQUIRED,
             crate::training::TRAINING_TEXT,
         );
+    }
+}
+
+/// Each neighbour whose link is lost, a feed of another kind (JO 7110.65BB 13-1-15). Not a banner
+/// line: the reference display says it on the track-loss row.
+fn link_statuses(p: &mut Presentation, s: &Surveillance, required: u8) {
+    for (at, name) in surv::surveillance_lost_links(s).iter().enumerate() {
+        let text = format!(
+            "LINK {} LOST{LINK_LOST_TAIL}",
+            String::from_utf8_lossy(name)
+        );
+        let subject = u8::try_from(at).unwrap_or(u8::MAX);
+        push_status(p, dif::STATUS_LINK_LOST, subject, required, &text);
     }
 }
 
@@ -2336,6 +2353,7 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
             push_status(p, dif::STATUS_CAPACITY, *subject, required, text);
         }
     }
+    link_statuses(p, s, required);
     // A display that reported and has stopped, and the required items the last report on time said
     // it did not show: both stand until a report on time clears them.
     if p.monitor.not_presenting() {

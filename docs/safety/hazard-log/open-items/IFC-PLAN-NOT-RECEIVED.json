@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "IFC-PLAN-NOT-RECEIVED",
+  "revisit": true,
+  "detail": "Receiving a flight plan from a neighbouring facility is not built. One that arrives is refused, never acknowledged as held, and told to our controller (OA-IFC-022, message 822), so a flight known only to the neighbour reaches our flight data by no path of the exchange. Next: once the bridge runs inside the session and its writes are in the input log, bind a plan by its GUFI and leave a plan without one to the controller. Mitigates HZ-COORDINATION-001 when closed."
+}

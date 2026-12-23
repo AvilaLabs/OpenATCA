@@ -42,6 +42,7 @@
     "oa-grib2": {"too_many_lines":0,"too_many_arguments":0},
     "oa-hold": {"too_many_lines":0,"too_many_arguments":0},
     "oa-ieee": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-ifc": {"too_many_lines":0,"too_many_arguments":0},
     "oa-iwxxm": {"too_many_lines":5,"too_many_arguments":0},
     "oa-j2k": {"too_many_lines":2,"too_many_arguments":0},
     "oa-json": {"too_many_lines":0,"too_many_arguments":0},

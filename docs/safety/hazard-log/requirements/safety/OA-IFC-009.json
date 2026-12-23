@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-009",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A silent neighbour not found within the bound would leave the controller working from a handoff picture that is no longer exchanged."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-020",
+  "function": "interfacility_simulated_neighbour_test_equipment",
+  "rationale": "This is the end-to-end test of the layer against the simulated neighbour (test equipment).",
+  "register_clause": "A plan transfer, a handoff and a point-out are each exchanged with the simulated neighbour end to end: sent, acknowledged with the state the kind expects, and, for the two the neighbour's controller decides, followed by its accept or its approval naming the number of the request; the same for a handoff the neighbour offers us. No exchange of a clean run counts a differing picture."
+}

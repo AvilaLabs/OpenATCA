@@ -47,7 +47,11 @@
     "OA-REG-126",
     "OA-REG-127",
     "OA-DSP-193",
-    "OA-DSP-194"
+    "OA-DSP-194",
+    "OA-DSP-197",
+    "OA-DSP-198",
+    "OA-DSP-199",
+    "OA-IFC-023"
   ],
   "source_refs": [
     {
@@ -799,6 +803,41 @@
       "requirement_id": "OA-DSP-194",
       "file": "tools/oa-display-kit-reference/tests/training.rs",
       "test_name": "the_display_draws_and_reports_the_training_status_in_every_frame"
+    },
+    {
+      "requirement_id": "OA-DSP-197",
+      "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
+      "test_name": "a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end"
+    },
+    {
+      "requirement_id": "OA-DSP-198",
+      "file": "crates/oa-reference-display/src/controls.rs",
+      "test_name": "the_lost_links_end_the_row_in_the_room_left_and_cut_nothing"
+    },
+    {
+      "requirement_id": "OA-DSP-199",
+      "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
+      "test_name": "a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end"
+    },
+    {
+      "requirement_id": "OA-DSP-199",
+      "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
+      "test_name": "a_session_with_no_link_lost_has_no_link_status"
+    },
+    {
+      "requirement_id": "OA-IFC-023",
+      "file": "tools/oa-regional-session/tests/interfacility.rs",
+      "test_name": "peer_links_are_lost_only_when_the_link_says_so"
+    },
+    {
+      "requirement_id": "OA-IFC-023",
+      "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
+      "test_name": "a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end"
+    },
+    {
+      "requirement_id": "OA-IFC-023",
+      "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
+      "test_name": "a_session_with_no_link_lost_has_no_link_status"
     }
   ],
   "proof_refs": []

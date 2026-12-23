@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-198",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Lost links that do not fit the banner, dropped without a count, leave the controller unaware that more neighbours are lost."
+}

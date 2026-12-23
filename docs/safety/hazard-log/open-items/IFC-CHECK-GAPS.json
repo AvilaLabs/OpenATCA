@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "IFC-CHECK-GAPS",
+  "revisit": true,
+  "detail": "The standing check with a neighbouring facility (OA-IFC-032) can leave a difference about who has a flight untold or its flight unnamed: a facility's code in the flight feed is not mapped to its designator on the link, notices over a neighbour's share are dropped again every minute for the same flights, and a flight that ends on one side is not stated as ended. It also tells of flights that do not differ after a forward clock step. The session does not run the exchange yet. Next: map the codes in the configuration, name the longest untold flight first, state the end of a flight, and widen the exhaustive test to these cases, before the bridge runs inside the session. Mitigates HZ-COORDINATION-001 when closed."
+}

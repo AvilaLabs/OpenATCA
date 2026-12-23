@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-029",
+  "function": "interfacility_heard_both_ways",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A side whose messages do not arrive, shown a link that is up, would offer and accept handoffs the other facility never hears."
+}

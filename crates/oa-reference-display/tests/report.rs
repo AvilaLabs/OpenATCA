@@ -185,7 +185,8 @@ fn a_status_is_presented_by_the_row_that_drew_it_and_only_required_items_are_lis
         dif::STATUS_REQUIRED_NOT_PRESENTED,
         "REQUIRED NOT PRESENTED 3 (LIST FULL 3) - REPORT TO TECHNICIAN",
     ));
-    // A kind the display has never heard of is not drawn, and a status that is not required is left out.
+    // A kind the display has never heard of has its text drawn on the banner, and a status that is
+    // not required is left out.
     f.statuses.push(status(77, "SOMETHING NEW"));
     let mut optional = status(dif::STATUS_ISR, "ISR 4");
     optional.flags = 0;
@@ -200,15 +201,7 @@ fn a_status_is_presented_by_the_row_that_drew_it_and_only_required_items_are_lis
     let report = report_of(&f, &scratch, &[], &[]);
     assert_eq!(
         outcomes(&report),
-        vec![
-            YES,
-            YES,
-            not(dif::REASON_OFF_AREA),
-            YES,
-            YES,
-            YES,
-            not(dif::REASON_NOT_DRAWN)
-        ]
+        vec![YES, YES, not(dif::REASON_OFF_AREA), YES, YES, YES, YES]
     );
     assert!(report.items.iter().all(|i| i.section == dif::ITEM_STATUS));
     assert_eq!(report.items[0].index, 0);

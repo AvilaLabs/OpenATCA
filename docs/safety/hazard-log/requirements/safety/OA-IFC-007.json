@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-007",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "Messages taken before the link is up, or from or to another facility, could be applied to the flight table as the neighbour's."
+}

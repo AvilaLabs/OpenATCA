@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-030",
+  "function": "interfacility_table_answer_final",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An operation the table refused and the neighbour was told had been done leaves the two facilities differing with neither controller told."
+}

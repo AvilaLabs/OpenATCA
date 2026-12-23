@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-014",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A neighbour whose picture differs from ours after an exchange, if not counted and not told, leaves each facility believing a different state of the handoff."
+}

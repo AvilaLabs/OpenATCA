@@ -301,6 +301,12 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.u8(14);
             enc.u8(mask);
         }
+        FlightOperation::DoubtByKey { key, mask, stands } => {
+            enc.u8(24);
+            encode_key(enc, &key);
+            enc.u8(mask);
+            enc.bool(stands);
+        }
         FlightOperation::SetIdentity {
             callsign,
             departure,
@@ -390,6 +396,11 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
         13 => FlightOperation::SetAddress,
         19 => FlightOperation::Live,
         14 => FlightOperation::SetDoubt { mask: dec.u8()? },
+        24 => FlightOperation::DoubtByKey {
+            key: decode_key(dec)?,
+            mask: dec.u8()?,
+            stands: dec.bool()?,
+        },
         15 => FlightOperation::SetIdentity {
             callsign: dec.arr()?,
             departure: dec.arr()?,

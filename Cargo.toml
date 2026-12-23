@@ -82,6 +82,7 @@ members = [
     "crates/oa-adsb-check",
     "crates/oa-sector-plan",
     "crates/oa-hold",
+    "crates/oa-ifc",
     "crates/oa-route-conform",
     "crates/oa-terminal-aids",
     "tools/oa-adapt",

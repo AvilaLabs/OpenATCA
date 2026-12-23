@@ -2990,3 +2990,39 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DSP-196** The text of the status is a row of the message table (763) and no other row has it.
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/presentation_tests.rs` (`the_training_text_is_a_numbered_message_and_no_other_text_is`).
+
+## Neighbour links (row w4-17)
+
+- **OA-DSP-197** Each neighbouring facility whose link is lost is one required status of the presentation frame, kind 29,
+  with the text `LINK <name> LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN` (message 765), where the name is the
+  neighbour's facility; the subject counts the lost links from 0. It is not sent for a link that is up, and it is no line of
+  the banner.
+  - **Source.** JO 7110.65BB 13-1-15, "Interfacility connectivity": "In the event of a loss of connectivity to an adjacent
+    ERAM facility, continue use of EDST with appropriate recognition that alert data may be affected." The words, and the
+    next step for the technician, are ours.
+  - **Residual risk.** A controller reads that alert data may be affected and not which; the paragraph does not say either.
+    On the reference display the words about alert data are in the frame and not on the screen, which names the lost link.
+  - **Hazard.** `HZ-DISPLAY-004`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_drill.rs`
+    (`a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end`).
+
+- **OA-DSP-198** The reference display says the lost links as the last part of the track-loss row: `LINK LOST <name>` for
+  one, and `LINKS LOST <n>: <names>` for more, with as many names as the row has room for and always the number. No other
+  part of the row is cut or dropped for it, but for the separation settings (OA-CA-091), which are not required: they are left
+  out where the links have no room beside them and have it without them.
+  - **Source.** Ours.
+  - **Residual risk.** A row its other parts have filled to within 15 characters of its 119 has no room even for the number;
+    the status is then reported not presented, and the engine says that a required item was not shown.
+  - **Hazard.** `HZ-DISPLAY-004`.
+  - **Tests.** `crates/oa-reference-display/src/controls.rs`
+    (`the_lost_links_end_the_row_in_the_room_left_and_cut_nothing`,
+    `the_separation_settings_give_way_to_a_lost_link_that_has_no_room_beside_them`).
+
+- **OA-DSP-199** The banner is as it is with no link: a lost link takes no line of it and no place among the feed lines, so
+  it never takes the place of a lost radar or a registration notice. A session with no link lost has the frames it had.
+  - **Source.** `docs/design/DEGRADED_STATES.md` state 5.
+  - **Residual risk.** A lost link is one row lower in prominence than a lost feed.
+  - **Hazard.** `HZ-DISPLAY-004`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_drill.rs`
+    (`a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end`,
+    `a_session_with_no_link_lost_has_no_link_status`).

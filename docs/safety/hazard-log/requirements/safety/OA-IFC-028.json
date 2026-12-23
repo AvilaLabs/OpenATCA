@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-028",
+  "function": "interfacility_handoff_identity",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An accept or retraction applied to another handoff, or applied by the receiver before the owner, would show control coordinated when it was not."
+}

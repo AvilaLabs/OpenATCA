@@ -246,6 +246,11 @@ fn owner_change_refused(flight: oa_flight::Flight, unit: [u8; 8]) -> bool {
             || (flight.ho_state == HO_OFFERED && flight.ho_to == unit))
 }
 
+/// The receipt time of the last event the table took, none before the first.
+pub(crate) fn flight_last_receipt_ns(driver: &FlightDriver) -> Option<i64> {
+    driver.last_receipt_ns
+}
+
 /// Predicts adapter-level state-dependent refusals without advancing receipt/order state.
 pub fn flight_stage_adapter_refusal(
     driver: &FlightDriver,
@@ -258,7 +263,8 @@ pub fn flight_stage_adapter_refusal(
         FlightOperation::SetPlanByKey { key, .. }
         | FlightOperation::CancelPlanByKey { key, .. }
         | FlightOperation::SetOwnerByKey { key, .. }
-        | FlightOperation::HandoffByKey { key, .. } => key,
+        | FlightOperation::HandoffByKey { key, .. }
+        | FlightOperation::DoubtByKey { key, .. } => key,
         _ => key_gufi(event.identity.flight_gufi),
     };
     let existing = flight_get(&driver.table, &key);
@@ -837,7 +843,8 @@ fn flight_apply_validated_event(
         FlightOperation::SetPlanByKey { key, .. }
         | FlightOperation::CancelPlanByKey { key, .. }
         | FlightOperation::SetOwnerByKey { key, .. }
-        | FlightOperation::HandoffByKey { key, .. } => key,
+        | FlightOperation::HandoffByKey { key, .. }
+        | FlightOperation::DoubtByKey { key, .. } => key,
         _ => key_gufi(event.identity.flight_gufi),
     };
     let existing = flight_get(&driver.table, &key);
@@ -992,6 +999,9 @@ fn flight_apply_validated_event(
             // The mask rides in `state`; `op.doubt` is set below once the op exists.
             (OP_DOUBT, mask, [0; 12], None, [0; 8], [0; 8], None, None)
         }
+        FlightOperation::DoubtByKey { mask, .. } => {
+            (OP_DOUBT, mask, [0; 12], None, [0; 8], [0; 8], None, None)
+        }
         FlightOperation::SetIdentity {
             callsign,
             departure,
@@ -1097,17 +1107,23 @@ fn flight_apply_validated_event(
                 (OP_HO_ACCEPT, 0, [0; 12], None, [0; 8], to_unit, None, None)
             }
             HandoffOperation::Take => (OP_HO_TAKE, 0, [0; 12], None, [0; 8], to_unit, None, None),
-            HandoffOperation::Retract => (
-                OP_HO_RETRACT,
-                0,
-                [0; 12],
-                None,
-                from_unit,
-                [0; 8],
-                None,
-                None,
-            ),
-            HandoffOperation::Fail => (OP_HO_FAIL, 0, [0; 12], None, from_unit, [0; 8], None, None),
+            // As the staged path: only the unit that offered ends the handoff.
+            HandoffOperation::Retract | HandoffOperation::Fail => {
+                if existing
+                    .is_some_and(|flight| flight.ho_state != HO_NONE && flight.ho_from != from_unit)
+                {
+                    return record_adapter_refusal(
+                        driver,
+                        AdapterRefusal::FailingUnitIsNotOfferingOwner,
+                    );
+                }
+                let kind = if operation == HandoffOperation::Fail {
+                    OP_HO_FAIL
+                } else {
+                    OP_HO_RETRACT
+                };
+                (kind, 0, [0; 12], None, from_unit, [0; 8], None, None)
+            }
         },
     };
     let mut op = op_new(
@@ -1120,7 +1136,10 @@ fn flight_apply_validated_event(
     );
     op.state = state;
     if kind == OP_DOUBT {
-        op.state = 0;
+        op.state = match operation {
+            FlightOperation::DoubtByKey { stands: false, .. } => oa_flight::DOUBT_ENDS,
+            _ => 0,
+        };
         op.doubt = state;
     }
     op.plan_id = plan_id;
@@ -2054,6 +2073,27 @@ pub(crate) fn flight_pointout_ident(
 ) -> Option<[u8; 8]> {
     let flight = flight_get(&driver.table, &key_gufi(subject.gufi))?;
     Some(flight_ident(&flight))
+}
+
+/// Every live flight of the table, read without touching any query counter (for the interfacility
+/// exchange, which looks for a flight a neighbour names that no key finds).
+pub(crate) fn flight_live_records(
+    driver: &FlightDriver,
+) -> impl Iterator<Item = &oa_flight::Flight> {
+    driver
+        .table
+        .flights
+        .iter()
+        .filter(|f| oa_flight::flight_is_live(f))
+}
+
+/// The record of a flight, read without touching any query counter (for the interfacility
+/// exchange, which builds the flight a message names from it).
+pub(crate) fn flight_record(
+    driver: &FlightDriver,
+    key: &oa_flight::FlightKey,
+) -> Option<oa_flight::Flight> {
+    flight_get(&driver.table, key)
 }
 
 /// The sector the flight's open handoff goes to, or `None` when it has none or the flight is not

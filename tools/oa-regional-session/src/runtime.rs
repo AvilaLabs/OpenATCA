@@ -1758,7 +1758,8 @@ fn event_flight_key(event: &crate::input::NormalizedEvent) -> Option<oa_flight::
             FlightOperation::SetPlanByKey { key, .. }
             | FlightOperation::CancelPlanByKey { key, .. }
             | FlightOperation::SetOwnerByKey { key, .. }
-            | FlightOperation::HandoffByKey { key, .. },
+            | FlightOperation::HandoffByKey { key, .. }
+            | FlightOperation::DoubtByKey { key, .. },
         ) => Some(key),
         crate::input::EventKind::Flight(_) if event.identity.flight_gufi != 0 => {
             Some(oa_flight::key_gufi(event.identity.flight_gufi))
@@ -7777,6 +7778,21 @@ pub fn regional_set_radar(
         markers,
         now_ns,
     );
+}
+
+/// Tells the session which neighbours' links are lost (`oa_regional_session::interfacility`), so
+/// that the next frame names each in a required status of the presentation and on the track-loss
+/// row (OA-DSP-197 to OA-DSP-199). A link that has come back is left out of the list.
+pub fn regional_set_peer_links(
+    runtime: &mut RegionalRuntime,
+    links: &[crate::interfacility::PeerLink],
+) {
+    let lost: Vec<[u8; 4]> = links
+        .iter()
+        .filter(|link| link.lost)
+        .map(|link| link.name)
+        .collect();
+    surveillance::surveillance_set_peer_links(&mut runtime.surveillance, &lost);
 }
 
 /// Gives the 3 NM separation mode the facility's adaptation: radar-based or track-based display

@@ -10623,3 +10623,311 @@ no_action = false
 held = false
 technician = true
 why = "the cause is a feed, disk or program fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-771"
+text = " RETRACTED BY NEIGHBOUR - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} RETRACTED BY NEIGHBOUR - COORDINATE BY VOICE"
+condition = "a neighbour took back a handoff that our controller had accepted and that it had not yet applied"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-772"
+text = " NOT ENTERED IN THE TABLE - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT ENTERED IN THE TABLE - COORDINATE BY VOICE"
+condition = "the flight table refused an operation of an exchange"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-773"
+text = " NOT TAKEN, TABLE FULL - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT TAKEN, TABLE FULL - COORDINATE BY VOICE"
+condition = "a table of the exchange with a neighbour had no room"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-774"
+text = " NOT COMPLETED, FLIGHT ENDED - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT COMPLETED, FLIGHT ENDED - COORDINATE BY VOICE"
+condition = "a flight ended while an exchange of it was open with a neighbour"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-775"
+text = " FAILED AT NEIGHBOUR - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} FAILED AT NEIGHBOUR - COORDINATE BY VOICE"
+condition = "a neighbour said that it does not know what became of a handoff"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-776"
+text = " NOT ANSWERED IN TIME - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT ANSWERED IN TIME - COORDINATE BY VOICE"
+condition = "a point-out with a neighbour was given up by the point-out book"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-777"
+text = " NOT KNOWN AFTER RESTART - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT KNOWN AFTER RESTART - COORDINATE BY VOICE"
+condition = "the flight table showed a handoff with a neighbour that the exchange, started again, knows nothing of"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-778"
+text = " SHOW TWO DIFFERENT OFFERS - COORDINATE BY VOICE"
+template = "CHECK {flight}: {us} AND {peer} SHOW TWO DIFFERENT OFFERS - COORDINATE BY VOICE"
+condition = "for 38 s the neighbour stated another handoff of the flight, from the same side, than the one our table shows"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-820"
+text = " ENDED, FLIGHT DATA CHANGED - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} ENDED, FLIGHT DATA CHANGED - COORDINATE BY VOICE"
+condition = "the flight table no longer showed the handoff an exchange with a neighbour had open"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-821"
+text = " EARLIER NOTICES LOST - CHECK HANDOFFS AND POINT OUTS"
+template = "{count} EARLIER NOTICES LOST - CHECK HANDOFFS AND POINT OUTS"
+condition = "notices of the exchange with neighbours were dropped before they were taken"
+next_action = "CHECK HANDOFFS AND POINT OUTS"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-822"
+text = " NOT TAKEN, PLANS NOT ACCEPTED - COORDINATE BY VOICE"
+template = "{what} {flight} FROM {peer} NOT TAKEN, PLANS NOT ACCEPTED - COORDINATE BY VOICE"
+condition = "a neighbour sent a flight plan, which the exchange does not put in the flight table and so refuses"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-823"
+text = " SAYS "
+template = "CHECK {flight}: {peer} SAYS {held}; HERE {held} - COORDINATE BY VOICE"
+condition = "for 38 s no statement of the neighbour's about the flight agreed with our table: which facility each side believes has it"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-824"
+text = "NO WORD FROM "
+template = "CHECK {flight}: NO WORD FROM {peer}; HERE {held} - COORDINATE BY VOICE"
+condition = "for 38 s the neighbour stated nothing of the flight on a link that is up"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-765"
+text = " - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN"
+template = "LINK {name} LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN"
+condition = "the link to a neighbouring facility is lost: it no longer answers, or it never answered a request to open"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/presentation.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-767"
+text = " NOT COMPLETED, LINK LOST - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT COMPLETED, LINK LOST - COORDINATE BY VOICE"
+condition = "a plan transfer, handoff or point-out was waiting for a neighbour's answer when the link to it was lost"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-768"
+text = " NOT COMPLETED, NO ANSWER - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer} NOT COMPLETED, NO ANSWER - COORDINATE BY VOICE"
+condition = "a neighbour did not answer a plan transfer, handoff or point-out after it was sent again twice"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-769"
+text = " REFUSED: "
+template = "{what} {flight} TO {peer} REFUSED: {reason} - COORDINATE BY VOICE"
+condition = "a neighbour answered a plan transfer, handoff or point-out with a refusal and gave its reason"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-770"
+text = ": NEIGHBOUR HOLDS A DIFFERENT PICTURE - COORDINATE BY VOICE"
+template = "{what} {flight} TO {peer}: NEIGHBOUR HOLDS A DIFFERENT PICTURE - COORDINATE BY VOICE"
+condition = "a neighbour acknowledged an exchange but stated a state, or a sector, other than the one sent"
+next_action = "COORDINATE BY VOICE"
+source = "crates/oa-ifc/src/notice.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = " - COORDINATE BY VOICE"
+why = "the ending of a neighbour refusal's line, naming the next action (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "PLAN"
+why = "the exchange a notice is about, said first (MSG-767 to MSG-770)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "HANDOFF"
+why = "the exchange a notice is about, said first (MSG-767 to MSG-770)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "MESSAGE NOT UNDERSTOOD"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "FLIGHT NOT HELD"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "RETRACTED"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "NOT IN THAT STATE"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "ALREADY OPEN"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "NOT ACCEPTING"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "NO ROOM"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[label]]
+source = "crates/oa-ifc/src/notice.rs"
+text = "SECTOR NOT HELD"
+why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"

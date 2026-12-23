@@ -1630,6 +1630,46 @@ fn an_unknown_controlling_unit_marks_the_owner_in_doubt_until_a_valid_owner_come
 
 // REQ: OA-FLT-045
 #[test]
+fn whoever_marked_a_field_in_doubt_can_take_the_mark_off_and_nothing_else_changes() {
+    let mut t = table();
+    let k = gk(4);
+    live(&mut t, k);
+    let ends = |ts, mask| Op {
+        state: DOUBT_ENDS,
+        ..doubt(k, ts, mask)
+    };
+    // No handoff to restate: the mark still comes off, and the owner's stays.
+    apply(&mut t, &owner(k, 2_000, "ZAU12"));
+    apply(&mut t, &doubt(k, 3_000, DOUBT_HANDOFF | DOUBT_OWNER));
+    let before = flight_get(&t, &k).unwrap();
+    assert_eq!(apply(&mut t, &ends(4_000, DOUBT_HANDOFF)), Outcome::Applied);
+    let after = flight_get(&t, &k).unwrap();
+    assert_eq!(after.doubt, DOUBT_OWNER);
+    assert_eq!((after.owner, after.ho_state), (before.owner, HO_NONE));
+    // Nothing left to take off.
+    assert_eq!(
+        apply(&mut t, &ends(5_000, DOUBT_HANDOFF)),
+        Outcome::Unchanged
+    );
+    // One older than the held value is stale, as a mark is.
+    assert_eq!(
+        apply(&mut t, &ends(1_500, DOUBT_OWNER)),
+        Outcome::Refused(R_STALE)
+    );
+    assert_eq!(
+        apply(
+            &mut t,
+            &Op {
+                state: 2,
+                ..doubt(k, 6_000, DOUBT_OWNER)
+            }
+        ),
+        Outcome::Refused(R_BAD_VALUE)
+    );
+}
+
+// REQ: OA-FLT-045
+#[test]
 fn a_doubt_operation_is_refused_for_no_bits_unknown_bits_or_an_unknown_flight() {
     let mut t = table();
     let k = gk(3);

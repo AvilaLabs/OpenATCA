@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-027",
+  "function": "interfacility_connection_stamp",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A late frame of an earlier connection or start, taken as current, could apply a handoff that one side has already given up."
+}

@@ -3698,7 +3698,7 @@ fn append_recorded_event_payload(
                         write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
                     }
                 }
-                FlightOperation::HandoffByKey { .. } => {
+                FlightOperation::HandoffByKey { .. } | FlightOperation::DoubtByKey { .. } => {
                     return Err(AdapterError::UnsupportedEvent);
                 }
             }

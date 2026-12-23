@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-022",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A handoff or point-out applied to the wrong flight, or shown complete when the neighbour never answered, could lead the controller to believe control or a clearance was coordinated when it was not."
+}

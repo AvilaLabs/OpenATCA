@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-025",
+  "function": "interfacility_field_monitoring",
+  "rationale": "This is the field-monitoring indicator of the counter OA-IFC-014 defines; the counter itself is safety-related there.",
+  "register_clause": "The counter `coordination_peer_state_differs` is read from the links through the bridge and is a field indicator of `HZ-COORDINATION-001` in `docs/safety/field-monitoring.toml` (it was a gap, `FIELD-MON-COORDINATION-PEER`); it counts nothing in a run in which the neighbour agrees, and one for each acknowledgement that states another picture."
+}

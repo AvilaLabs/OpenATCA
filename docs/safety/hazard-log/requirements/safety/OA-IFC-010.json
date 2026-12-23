@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-010",
+  "function": "acc_to_acc_flight_coordination_interface",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An exchange sent twice for one flight or past the table, or on a link that is not up, could leave two handoffs open or a handoff the neighbour never saw."
+}
