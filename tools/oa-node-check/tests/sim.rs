@@ -154,6 +154,8 @@ fn the_landing_gate_seeds_pass_every_check() {
     // an audit that waited for headers in a log its peer had shut, as 20802067: two healthy nodes were
     // apart for longer than check (m) gives; 26709258 check (i) asking at the end of the run, as 24110362.
     // 27400564 check (b) asking for a split that no healthy node could see (a fault of the check).
+    // 29307895 a replay that stood for good at a window whose reports a flipped bit had spoiled, so that
+    // two healthy nodes held different members for good.
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
@@ -162,6 +164,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         28_046_513, 28_048_391, 19_404_106, 19_806_642, 20_802_067, 21_006_502, 21_211_889,
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 27_400_564,
+        29_307_895,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -1031,6 +1034,26 @@ fn a_node_that_decided_a_window_by_a_claim_passed_on_has_no_split_of_it_to_say()
         })
         .collect();
     assert_eq!(named, vec![1, 3]);
+}
+
+// REQ: OA-NOD-029
+#[test]
+fn a_replay_that_reaches_a_report_a_flipped_bit_spoiled_reads_it_from_the_log_and_ends() {
+    // Derivation: seed 29307895 less the faults it does not need. Node 0's disk is damaged at 54 s. Node 1
+    // adopted window 9 without node 2, which was down, and has a replay from it when a bit flips in its
+    // own reports of window 12 at 75.5 s, before node 2 took them in: nobody else has them. The
+    // replay stood at that window to the end, no other revision went ahead, and the two healthy nodes
+    // held different members of window 9 for good (checks (i) and (r)). Now both hold members 1 and 2
+    // in it within 5 s of the flip.
+    let plan = Plan::generate(29_307_895).without(&[0, 5, 6, 7, 8]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    for node in [1, 2] {
+        let held = &outcome.record.held_sets[&(node, 358_938_009)];
+        let (at, last) = held.last().unwrap();
+        assert_eq!(last.unwrap().0.present, 0b110, "n{node}");
+        assert!(*at <= 80_469, "n{node} at {at} ms");
+    }
 }
 
 // REQ: OA-NOD-020

@@ -2152,6 +2152,30 @@ fn a_wait_told_while_a_read_is_open_is_kept_when_the_read_brings_nothing() {
     assert_eq!(told.first(), Some(&(60, 449)));
 }
 
+// REQ: OA-NOD-029
+#[test]
+fn a_report_of_the_nodes_own_that_a_flipped_bit_spoiled_is_read_from_its_log_when_no_peer_has_it() {
+    // Derivation: node 0 of three adopted 40 windows alone but for the empty summaries of member 2. A
+    // report of member 1 for the second window begins a replay of 39 windows in the second lane, 20
+    // ticks at 2 a tick. Then a bit flips in eight of the node's own reports of a window ahead of it.
+    // Nobody else holds them, and no peer answers. The log has them: the node reads one block for them, once, and
+    // ends the replay in its 20 ticks and one or two more. A node that asks its peers only stands at
+    // that window for good, and takes no other summary in (seed 29307895).
+    let (mut m, mut disk, _) = search_node(40);
+    let second = SCENARIO.first_window() + 1;
+    let has = |m: &M| m.cover().get(1).unwrap().present >> 1 & 1 == 1;
+    give_a_report(&mut m, &mut disk, 1, second);
+    tick_read(&mut m, &mut disk);
+    assert!(!has(&m));
+    assert!(m.corrupt_cache(150));
+    let mut reads = 0;
+    for _ in 0..25 {
+        reads += usize::from(reads_log(&tick_read(&mut m, &mut disk)));
+    }
+    assert!(has(&m), "the replay did not end");
+    assert_eq!(reads, 1);
+}
+
 /// The members whose summary of `window` the actions give peer 1, whole or as a header.
 fn given_to_1(actions: &[Act], window: u64) -> BTreeSet<usize> {
     let mut given = BTreeSet::new();

@@ -723,6 +723,7 @@ impl<E: Engine> Machine<E> {
                 // member's reports, which are asked for as those of a stale one).
                 if mask & !have == 0 {
                     self.blocked.insert(window);
+                    self.read_lost(window);
                 }
                 None
             }

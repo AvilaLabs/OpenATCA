@@ -292,11 +292,16 @@ impl<E: Engine> Machine<E> {
         if self.loading.contains_key(&block) {
             return;
         }
-        let ranges: Vec<(u64, u64)> = self.index.ranges(block).to_vec();
-        if self.block_held(block) || ranges.is_empty() {
+        if self.block_held(block) || self.index.ranges(block).is_empty() {
             self.block_done(block);
             return;
         }
+        self.load_block(block);
+    }
+
+    /// Asks for the ranges of a block, whether or not the node holds it.
+    fn load_block(&mut self, block: u64) {
+        let ranges: Vec<(u64, u64)> = self.index.ranges(block).to_vec();
         self.loading.insert(block, ranges.len());
         for (start, end) in ranges {
             self.reading.insert(start, (block, end - start));
@@ -305,6 +310,27 @@ impl<E: Engine> Machine<E> {
                 len: end - start,
             });
         }
+    }
+
+    /// A report of a window the node adopted is not in memory any more, or a bit of it flipped
+    /// there: it is read from the log, which has every report the node adopted. A peer is asked for
+    /// it too (`lacking`), but a report of the node's own that no peer took in is held by nobody else, and
+    /// a replay that stood at its window stood there for good, with every revision after it
+    /// (seed 29307895). A block is not read for this again for [`super::DEEP_COOLDOWN`] ticks.
+    pub(super) fn read_lost(&mut self, window: u64) {
+        let block = self.block_of(window);
+        let again = self.lost_read.get(&block);
+        if self.loading.contains_key(&block)
+            || again.is_some_and(|at| self.ticks.saturating_sub(*at) < DEEP_COOLDOWN)
+            || self.index.ranges(block).is_empty()
+        {
+            return;
+        }
+        let now = self.ticks;
+        self.lost_read
+            .retain(|_, at| now.saturating_sub(*at) < DEEP_COOLDOWN);
+        self.lost_read.insert(block, now);
+        self.load_block(block);
     }
 
     /// A frame of the log from `start` on was written for a window of `block`. A read of the block

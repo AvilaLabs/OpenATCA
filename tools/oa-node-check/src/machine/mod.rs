@@ -690,6 +690,8 @@ pub struct Machine<E: Engine> {
     /// Windows adopted whole whose reports are not all held now, that keep a revision from going over them
     /// (a report of a window long adopted that was lost, say): asked for like those of a stale one.
     blocked: BTreeSet<u64>,
+    /// The blocks of the log read for such a window, each with the tick it was asked for.
+    lost_read: BTreeMap<u64, u64>,
     /// The tick a late summary of a window came, for the windows adopted without it.
     stale_since: BTreeMap<u64, u64>,
     /// The tick the blocks of the session are dropped again, while one is held.
@@ -873,6 +875,7 @@ impl<E: Engine> Machine<E> {
             last_heard: vec![0; members],
             stale_since: BTreeMap::new(),
             blocked: BTreeSet::new(),
+            lost_read: BTreeMap::new(),
             deep: None,
             deep_reading: false,
             deep_wanted_by: BTreeSet::new(),

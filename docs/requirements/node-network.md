@@ -629,7 +629,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   peer whose own checkpoint for that window or a later one covers the member that listed it, so a member that gives a
   report to some peers only does not leave the others behind. A report of the node's own is asked of those peers
   too when a flipped bit spoiled it in memory: before, it was asked of nobody, and a replay that reached the window
-  waited there until the window left memory and came back from the log (seed 25,033,074: 100 s). A report that a
+  waited there until the window left memory and came back from the log (seed 25,033,074: 100 s). A report of a window
+  the node adopted that is lost in memory is also read again from the node's own log, which has it, one read of the
+  block in `DEEP_COOLDOWN` ticks at most: when no peer had taken it in, a replay in the second lane stood at the
+  window for good, every later revision waited behind it, and two healthy nodes held different members of a window to
+  the end of the run (seed 29,307,895). The search of OA-NOD-032 is not made for that: it is for equal members and
+  different records. A report that a
   flipped bit spoiled in memory is also replaced by the copy of the log when the node reads the log, and a peer refuses a copy that does not hash to its
   leaf, so a node does not pass the spoiled one on for good. Tests: `tests/machine.rs`, `tests/sim.rs`.
 - **OA-NOD-030** A node names a member for a compute fault only when more than half of the members hold the other
