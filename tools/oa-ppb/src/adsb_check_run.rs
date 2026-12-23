@@ -60,6 +60,20 @@ impl Pass {
     }
 }
 
+/// Gives the position check what the fusion of `radars` radars applied in its step to `until`.
+fn check_step(c: &mut AdsbCheck, f: &oa_track::fusion::Fusion, radars: usize, until: i64) {
+    for i in 0..radars {
+        let bias = fusion_registration(f, i).and_then(|(state, _)| site_bias(state));
+        c.set_registration(i, bias);
+    }
+    c.feed(
+        fusion_check_events(f),
+        fusion_check_events_lost(f),
+        &|address, radar| oa_track::fusion::fusion_last_plot_ns(f, address, radar),
+    );
+    c.advance(until);
+}
+
 fn run_pass(
     cap: &Capture,
     fits: &[SiteFit],
@@ -137,14 +151,7 @@ fn run_pass(
         fusion_advance(&mut f, until, &mut step);
         if let Some(c) = check.as_mut() {
             let t1 = Instant::now();
-            for i in 0..fits.len() {
-                c.set_registration(
-                    i,
-                    fusion_registration(&f, i).and_then(|(state, _)| site_bias(state)),
-                );
-            }
-            c.feed(fusion_check_events(&f), fusion_check_events_lost(&f));
-            c.advance(until);
+            check_step(c, &f, fits.len(), until);
             pass.check_ns += t1.elapsed().as_nanos();
         }
         let spent = t0.elapsed().as_nanos();
@@ -157,6 +164,7 @@ fn run_pass(
                 let key = match e {
                     CheckEvent::Adsb(m) => m.addr,
                     CheckEvent::Plot { key, .. } => *key,
+                    CheckEvent::Lone { .. } => continue,
                 };
                 let q = recent.entry(key).or_default();
                 if q.len() == CONTEXT {
@@ -354,6 +362,7 @@ pub fn measure(
                         f64::from(m.pos_cov_m2[0]).sqrt()
                     );
                 }
+                CheckEvent::Lone { .. } => {}
                 CheckEvent::Plot {
                     radar, how, plot, ..
                 } => {

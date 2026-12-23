@@ -17,6 +17,7 @@ pub mod reader;
 pub mod row;
 pub mod run;
 pub mod score;
+pub mod self_alert;
 pub mod sites;
 pub mod split_score;
 pub mod tail;

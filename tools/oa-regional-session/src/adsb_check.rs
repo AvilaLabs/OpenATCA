@@ -58,9 +58,9 @@ use oa_adsb_check::{
 };
 use oa_track::fusion::CheckEvent;
 use oa_track::fusion_params::{REG_RATE_ARM_SIGMA_AZ_DEG, REG_RATE_ARM_SIGMA_M};
-use oa_track::radar::{RadarPlot, RadarSite, NONE_ALT};
+use oa_track::radar::{plot_convert, radar_geom, RadarPlot, RadarSite, NONE_ALT, NO_BIAS};
 use oa_track::registration::RegState;
-use oa_track::{Measurement, M_HAS_VEL, M_LOW_QUALITY, NONE_I32};
+use oa_track::{Measurement, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR};
 
 use crate::interference::{Area, AreaKind, GridCounts, Interference};
 
@@ -77,6 +77,38 @@ pub const PAIR_NS: u64 = 15_000_000_000;
 const SEEN: usize = 4;
 /// Room for the events of one frame: the fusion's two queues (16,384 each) between them.
 pub const EVENT_ROOM: usize = 32_768;
+
+/// The radars' clocks are judged at the end of each span of this length, on the plots compared in it
+/// and in the one before it, or in more when those give no answer (OA-REG-098).
+const CLOCK_SPAN_NS: i64 = 30_000_000_000;
+/// The fewest plots on which one is judged. While the last two spans give no answer, up to
+/// [`CLOCK_MAX_SPANS`] count together: 5 minutes, after which the oldest go.
+const CLOCK_MIN_RESULTS: u32 = 20;
+const CLOCK_MAX_SPANS: usize = 10;
+/// The clock is slow when the plots are ahead of the reports by more than this, seconds, with
+/// [`CLOCK_SIGMAS`] of the estimate's own error taken off. Ours: 14 CFR 91.227(e) allows an ADS-B
+/// position 0.6 s of latency it does not make up for, which looks the same.
+const CLOCK_AHEAD_S: f64 = 0.6;
+const CLOCK_SIGMAS: f64 = 3.0;
+/// It is right again when the plots are ahead by less than this, and with the error added still by less
+/// than [`CLOCK_AHEAD_S`]. Between the two figures the last judgement stands, so that a radar near one of
+/// them does not come and go. Ours.
+const CLOCK_RIGHT_S: f64 = 0.4;
+/// Radars whose plots are ahead by as much as each other to within this, seconds, have one cause. Ours.
+const CLOCK_ALIKE_S: f64 = 0.5;
+/// The fewest radars ahead alike that are not named themselves. Ours.
+const CLOCK_ALIKE_MIN: usize = 3;
+/// A plot is compared for its radar's clock with a report up to this far from it in time: the 10 s a late
+/// plot may have (OA-TRK-088) and the second between two reports.
+const CLOCK_CONFIG: Config = Config {
+    max_age_ns: 11_000_000_000,
+    ..CONFIG
+};
+/// A plot of a radar-only track is taken for a second sight of an aircraft that reports ADS-B when that
+/// is the only one within this distance of it, metres, and this height, feet: what an aircraft at 300 m/s
+/// flies in the 10 s of the oldest plot used, and three steps of Mode C. Ours.
+const LONE_REACH_M: f64 = 3_000.0;
+const LONE_HEIGHT_FT: f64 = 300.0;
 
 /// The library's thresholds, all ours (see the module text).
 pub const CONFIG: Config = Config {
@@ -267,6 +299,220 @@ pub fn site_bias(state: &RegState) -> Option<SiteBias> {
     })
 }
 
+/// How far ahead of the reports a radar's plots are, in seconds of each aircraft's own flight: the
+/// sums of a straight-line fit of what a plot is off by on how fast the aircraft moves, in range and
+/// in azimuth, each over its sigma and with a constant of its own. So a radar with a range or
+/// azimuth offset, which does not follow the aircraft, is not taken for one with a slow clock.
+/// Plain data (A1); A7.2: cold struct, one a radar.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ClockFit {
+    n: u32,
+    /// The rate and the difference of each axis, summed: range, azimuth.
+    rate: [f64; 2],
+    diff: [f64; 2],
+    /// Products summed over both axes: rate and rate, rate and difference, difference and
+    /// difference.
+    products: [f64; 3],
+}
+
+impl ClockFit {
+    /// Adds one result: `(rate, difference)` in range and in azimuth, each over its sigma.
+    fn add(&mut self, axes: [(f64, f64); 2]) {
+        self.n = self.n.saturating_add(1);
+        for ((rate, diff), (r, d)) in self.rate.iter_mut().zip(&mut self.diff).zip(axes) {
+            *rate += r;
+            *diff += d;
+            for (sum, product) in self.products.iter_mut().zip([r * r, r * d, d * d]) {
+                *sum += product;
+            }
+        }
+    }
+
+    /// How far ahead the plots are, seconds, and the error of that, one sigma; the scatter of the
+    /// plots about the line counts where it is more than their sigmas say. `None` with too few
+    /// results, or aircraft that all fly alike, which an offset of the radar would explain as well.
+    fn ahead_s(&self) -> Option<(f64, f64)> {
+        if self.n < CLOCK_MIN_RESULTS {
+            return None;
+        }
+        let n = f64::from(self.n);
+        let [mut rr, mut rd, mut dd] = self.products;
+        for (r, d) in self.rate.iter().zip(&self.diff) {
+            rr -= r * r / n;
+            rd -= r * d / n;
+            dd -= d * d / n;
+        }
+        if rr.is_nan() || rr <= 0.0 {
+            return None;
+        }
+        let ahead = rd / rr;
+        // Two constants and the slope are fitted.
+        let scatter = (dd - ahead * rd) / (2.0 * n - 3.0);
+        let sigma = oa_ieee::sqrt(oa_math::max_f64(scatter, 1.0) / rr);
+        (ahead.is_finite() && sigma.is_finite()).then_some((ahead, sigma))
+    }
+
+    /// The results of both together.
+    fn with(&self, other: &Self) -> Self {
+        let sum = |a: &[f64; 2], b: &[f64; 2]| [a[0] + b[0], a[1] + b[1]];
+        let ([a, b, c], [d, e, f]) = (self.products, other.products);
+        Self {
+            n: self.n.saturating_add(other.n),
+            rate: sum(&self.rate, &other.rate),
+            diff: sum(&self.diff, &other.diff),
+            products: [a + d, b + e, c + f],
+        }
+    }
+}
+
+/// What the positions say of a radar's clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClockSays {
+    /// Nothing: too few plots to compare in the last [`CLOCK_MAX_SPANS`] spans, or none that decide.
+    #[default]
+    CannotTell,
+    /// The plots lie where the aircraft were at the times the radar states.
+    Right,
+    /// They lie ahead: the clock is slow, so a plot states a time before its own.
+    Slow,
+}
+
+/// The clock of one radar: the results of the span now running and of those before it, and the last
+/// judgement. Plain data (A1); A7.2: cold struct, one a radar.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Clock {
+    /// The span now running and the last ones, newest first, of which `held` are over.
+    spans: [ClockFit; CLOCK_MAX_SPANS],
+    held: usize,
+    /// The spans since the last judgement of a right clock.
+    since_right: usize,
+    says: ClockSays,
+    /// How far ahead the plots were at the last judgement that gave an answer, seconds.
+    ahead_s: f64,
+}
+
+/// What a fit says: slow, right, or with a figure between the two limits nothing.
+fn clock_answer((ahead, sigma): (f64, f64)) -> Option<ClockSays> {
+    let error = CLOCK_SIGMAS * sigma;
+    if ahead - error > CLOCK_AHEAD_S {
+        Some(ClockSays::Slow)
+    } else if ahead < CLOCK_RIGHT_S && ahead + error < CLOCK_AHEAD_S {
+        Some(ClockSays::Right)
+    } else {
+        None
+    }
+}
+
+impl Clock {
+    /// The results of the span now running.
+    fn now(&mut self) -> &mut ClockFit {
+        let [now, ..] = &mut self.spans;
+        now
+    }
+
+    /// Judges the spans held and begins the next: the last two, and while they give no answer one more,
+    /// to all of them. The shortest that answers stands, since the older spans can be of the clock as it
+    /// was. With no answer a slow clock stays slow; a right one is believed for [`CLOCK_MAX_SPANS`] spans.
+    fn turn(&mut self) {
+        self.since_right = self.since_right.saturating_add(1);
+        let mut sum = ClockFit::default();
+        // The newest span with results: a right clock is believed from then.
+        let mut newest = None;
+        for (back, span) in self.spans.iter().enumerate().take(self.held + 1) {
+            sum = sum.with(span);
+            if sum.n > 0 {
+                newest = newest.or(Some(back));
+            }
+            if back == 0 && self.held > 0 {
+                continue;
+            }
+            let Some(fit) = sum.ahead_s() else { continue };
+            if let Some(says) = clock_answer(fit) {
+                (self.says, self.ahead_s) = (says, fit.0);
+                if says == ClockSays::Right {
+                    self.since_right = newest.unwrap_or(0).saturating_sub(1);
+                }
+                break;
+            }
+        }
+        if self.says == ClockSays::Right && self.since_right >= CLOCK_MAX_SPANS {
+            self.says = ClockSays::CannotTell;
+        }
+        self.held = (self.held + 1).min(CLOCK_MAX_SPANS - 1);
+        self.spans.rotate_right(1);
+        *self.now() = ClockFit::default();
+    }
+}
+
+/// How far ahead the plots of most radars are, seconds, when they are ahead alike, and how many are: at
+/// least two slow ones within [`CLOCK_ALIKE_S`] of the middle one, and more than half of the radars
+/// judged. The reports' times explain it as well as a clock of each. `ahead` is room for the figures.
+fn ahead_alike(clocks: &[Clock], ahead: &mut Vec<f64>) -> Option<(f64, usize)> {
+    let judged = clocks
+        .iter()
+        .filter(|c| c.says != ClockSays::CannotTell)
+        .count();
+    ahead.clear();
+    ahead.extend(
+        clocks
+            .iter()
+            .filter(|c| c.says == ClockSays::Slow)
+            .map(|c| c.ahead_s),
+    );
+    ahead.sort_unstable_by(|a, b| oa_math::cmp_canon_f64(*a, *b));
+    let middle = ahead.get(ahead.len() / 2).copied()?;
+    let alike = ahead
+        .iter()
+        .filter(|a| (*a - middle).abs() <= CLOCK_ALIKE_S)
+        .count();
+    (alike >= 2 && alike * 2 > judged).then_some((middle, alike))
+}
+
+/// What a result adds to its radar's [`ClockFit`]; nothing when the report gives no velocity.
+fn clock_axes(held: &Held, plot: &Plot, r: &Residual) -> Option<[(f64, f64); 2]> {
+    let v = held.report.velocity?;
+    let cos_e = elevation_cos(held, plot, r);
+    let ground = r.predicted_range_m.max(1.0) * cos_e;
+    let (s, c) = oa_math::sin_cos(r.predicted_azimuth_rad);
+    let radial = (v.east_mps * s + v.north_mps * c) * cos_e;
+    let across = (v.east_mps * c - v.north_mps * s) / ground;
+    Some([
+        (
+            radial / plot.range_sigma_m,
+            r.range_diff_m / plot.range_sigma_m,
+        ),
+        (
+            across / plot.azimuth_sigma_rad,
+            r.azimuth_diff_rad / plot.azimuth_sigma_rad,
+        ),
+    ])
+}
+
+/// Degrees of latitude in a metre, in the unit of [`Measurement::lat_e7`].
+const E7_PER_M: f64 = 1.0e7 / 111_200.0;
+
+/// Whether the aircraft of `held` can be the one a plot `p` at `(lat, lon)` (1e-7 degree) shows: its
+/// report, carried to the plot's time, is within [`LONE_REACH_M`], and its height, if it gives one,
+/// within [`LONE_HEIGHT_FT`].
+fn can_be_at(held: &Held, (lat, lon): (i32, i32), p: &RadarPlot) -> bool {
+    let age_ns = p
+        .time_ns
+        .saturating_sub(i64::try_from(held.report.time_ns).unwrap_or(i64::MAX));
+    let age_s = oa_math::clamp_f64(age_ns as f64 / 1e9, -60.0, 60.0);
+    let (east, north) = held
+        .report
+        .velocity
+        .map_or((0.0, 0.0), |v| (v.east_mps * age_s, v.north_mps * age_s));
+    let (_, cos_lat) = oa_math::sin_cos((f64::from(lat) / 1e7).to_radians());
+    let dy = f64::from(lat) / E7_PER_M - f64::from(held.lat_e7) / E7_PER_M - north;
+    let dx = (f64::from(lon) - f64::from(held.lon_e7)) / E7_PER_M * cos_lat - east;
+    let height = held
+        .report
+        .altitude_ft
+        .is_none_or(|ft| (ft - f64::from(p.alt_ft)).abs() <= LONE_HEIGHT_FT);
+    height && oa_math::hypot(dx, dy) <= LONE_REACH_M
+}
+
 /// The session's ADS-B position check. A7.2: cold struct (one per session).
 pub struct AdsbCheck {
     sites: Vec<RadarSite>,
@@ -275,6 +521,15 @@ pub struct AdsbCheck {
     held: Vec<Held>,
     /// The registration of each radar, by the fusion's source ordinal, set each frame.
     bias: Vec<Option<SiteBias>>,
+    /// The clock of each radar, by the same ordinal, and when the span they are judged on began.
+    clocks: Vec<Clock>,
+    clocks_since_ns: Option<i64>,
+    /// How far ahead most radars' plots are alike (see [`ahead_alike`]), and room to work it out.
+    alike: Option<(f64, usize)>,
+    ahead: Vec<f64>,
+    /// The aircraft of `held` by latitude, for the plots of radar-only tracks; made when one needs it.
+    by_lat: Vec<(i32, u32)>,
+    by_lat_made: bool,
     /// The addresses now suspect or stale suspect, ascending.
     flagged: Vec<u32>,
     grid: Interference,
@@ -367,10 +622,8 @@ struct Judgement {
     first_two_radars: bool,
 }
 
-/// The plot's displacement from the carried report, metres east and north, with the covariance of
-/// the radar's own noise there (the plot's sigmas, and the registration's where it is applied).
-/// The range difference is slant; it is taken to the ground by the elevation the heights give.
-fn displacement(held: &Held, plot: &Plot, r: &Residual) -> (f64, f64, [f64; 3]) {
+/// The cosine of the elevation the heights give the aircraft from the radar.
+fn elevation_cos(held: &Held, plot: &Plot, r: &Residual) -> f64 {
     let height_m = plot
         .height_ft
         .or(held.report.altitude_ft)
@@ -378,8 +631,15 @@ fn displacement(held: &Held, plot: &Plot, r: &Residual) -> (f64, f64, [f64; 3]) 
         - plot.site_height_m;
     let range = r.predicted_range_m.max(1.0);
     let sin_e = oa_math::clamp_f64(height_m / range, -0.99, 0.99);
-    let cos_e = oa_ieee::sqrt(1.0 - sin_e * sin_e);
-    let ground = range * cos_e;
+    oa_ieee::sqrt(1.0 - sin_e * sin_e)
+}
+
+/// The plot's displacement from the carried report, metres east and north, with the covariance of
+/// the radar's own noise there (the plot's sigmas, and the registration's where it is applied).
+/// The range difference is slant; it is taken to the ground by the elevation the heights give.
+fn displacement(held: &Held, plot: &Plot, r: &Residual) -> (f64, f64, [f64; 3]) {
+    let cos_e = elevation_cos(held, plot, r);
+    let ground = r.predicted_range_m.max(1.0) * cos_e;
     let (s, c) = oa_math::sin_cos(r.predicted_azimuth_rad);
     let (radial, cross) = (r.range_diff_m / cos_e, r.azimuth_diff_rad * ground);
     let (u, v) = ((s, c), (c, -s));
@@ -492,11 +752,19 @@ impl AdsbCheck {
     /// reserved.
     pub fn new(sites: Vec<RadarSite>) -> Self {
         let bias = vec![None; sites.len()];
+        let clocks = vec![Clock::default(); sites.len()];
+        let ahead = Vec::with_capacity(sites.len());
         Self {
             sites,
             table: Box::new(CheckTable::new()),
             held: Vec::with_capacity(TABLE_SIZE),
             bias,
+            clocks,
+            clocks_since_ns: None,
+            alike: None,
+            ahead,
+            by_lat: Vec::with_capacity(TABLE_SIZE),
+            by_lat_made: false,
             flagged: Vec::with_capacity(TABLE_SIZE),
             grid: Interference::new(),
             counts: CheckCounts::ZERO,
@@ -511,17 +779,29 @@ impl AdsbCheck {
             + self.flagged.capacity() * core::mem::size_of::<u32>()
             + self.sites.capacity() * core::mem::size_of::<RadarSite>()
             + self.bias.capacity() * core::mem::size_of::<Option<SiteBias>>()
+            + self.clocks.capacity() * core::mem::size_of::<Clock>()
+            + self.ahead.capacity() * core::mem::size_of::<f64>()
+            + self.by_lat.capacity() * core::mem::size_of::<(i32, u32)>()
             + self.grid.reserved_bytes()
     }
 
     /// Takes the fusion's events, oldest first, then `lost` more that did not fit its table.
-    pub fn feed(&mut self, events: &[CheckEvent], lost: u64) {
+    /// `taken` gives the time of the newest plot of a radar that an aircraft's own track took.
+    pub fn feed(
+        &mut self,
+        events: &[CheckEvent],
+        lost: u64,
+        taken: &dyn Fn(u32, usize) -> Option<i64>,
+    ) {
         for event in events {
             match event {
                 CheckEvent::Adsb(m) => self.adsb(m),
                 CheckEvent::Plot {
                     key, radar, plot, ..
                 } => self.plot(*key, usize::from(*radar), plot),
+                CheckEvent::Lone { radar, plot } => {
+                    self.lone_plot(usize::from(*radar), plot, taken);
+                }
             }
         }
         self.counts.events_lost = lost;
@@ -618,6 +898,11 @@ impl AdsbCheck {
         match observed {
             Ok(result) => {
                 held.used = true;
+                if let (Some(clock), Some(axes)) =
+                    (self.clocks.get_mut(radar), clock_axes(held, &plot, &result))
+                {
+                    clock.now().add(axes);
+                }
                 let j = judge(held, radar_id, &plot, &result, bias.is_some());
                 let held = *held;
                 self.count_judgement(&j);
@@ -632,11 +917,92 @@ impl AdsbCheck {
                     Err(_) => self.counts.refused = self.counts.refused.saturating_add(1),
                 }
             }
-            Err(Refusal::AgeTooLarge | Refusal::StationaryAgeTooLarge) => {
+            Err(reason @ (Refusal::AgeTooLarge | Refusal::StationaryAgeTooLarge)) => {
+                if reason == Refusal::AgeTooLarge {
+                    let held = *held;
+                    self.compare_for_clock(radar, &held, &plot);
+                }
                 self.counts.no_report_in_window = self.counts.no_report_in_window.saturating_add(1);
             }
             Err(_) => self.counts.refused = self.counts.refused.saturating_add(1),
         }
+    }
+
+    /// Adds to the radar's clock a plot the check itself leaves out: its report is carried further.
+    fn compare_for_clock(&mut self, radar: usize, held: &Held, plot: &Plot) {
+        let axes = oa_adsb_check::residual(&held.report, plot, &CLOCK_CONFIG)
+            .ok()
+            .and_then(|result| clock_axes(held, plot, &result));
+        if let (Some(clock), Some(axes)) = (self.clocks.get_mut(radar), axes) {
+            clock.now().add(axes);
+        }
+    }
+
+    /// Adds a plot of a radar-only track to the radar's clock when it can only be of one aircraft that
+    /// reports: then the track is a second one of that aircraft. The plot is no evidence about the report,
+    /// so nothing else is counted.
+    fn lone_plot(
+        &mut self,
+        radar: usize,
+        p: &RadarPlot,
+        taken: &dyn Fn(u32, usize) -> Option<i64>,
+    ) {
+        let Some(site) = self.sites.get(radar).copied() else {
+            return;
+        };
+        let bias = self.bias.get(radar).copied().flatten();
+        let Some(plot) = plot_of(&site, p, bias.as_ref()) else {
+            return;
+        };
+        let Some(held) = self.only_aircraft_at(&site, p) else {
+            return;
+        };
+        // An aircraft whose own track the radar's plots go to has no second one: the plot is another's.
+        let own = taken(held.report.address, radar)
+            .is_some_and(|t| t.abs_diff(p.time_ns) < site.period_ns.unsigned_abs() * 3 / 2);
+        if !own {
+            self.compare_for_clock(radar, &held, &plot);
+        }
+    }
+
+    /// The one aircraft of the table that can be the one of the plot `p` of the radar at `site`, by place
+    /// and height; `None` when there is none or more than one.
+    fn only_aircraft_at(&mut self, site: &RadarSite, p: &RadarPlot) -> Option<Held> {
+        if p.alt_ft == NONE_ALT {
+            return None;
+        }
+        let at = plot_convert(&radar_geom(site), site, p, &NO_BIAS, None, NO_ADDR).ok()?;
+        let (lat, lon) = (at.m.lat_e7, at.m.lon_e7);
+        if !self.by_lat_made {
+            self.by_lat.clear();
+            let held = self.held.iter();
+            self.by_lat
+                .extend(held.map(|h| (h.lat_e7, h.report.address)));
+            self.by_lat.sort_unstable();
+            self.by_lat_made = true;
+        }
+        // The list is as old as the frame's first such plot, and a report as old as the plot may be: both
+        // together are less than as far again.
+        let band = (2.0 * LONE_REACH_M * E7_PER_M) as i32;
+        let from = self
+            .by_lat
+            .partition_point(|&(l, _)| l < lat.saturating_sub(band));
+        let near = self.by_lat.get(from..).unwrap_or(&[]).iter();
+        let mut found = None;
+        for &(_, address) in near.take_while(|&&(l, _)| l <= lat.saturating_add(band)) {
+            let held = self
+                .held
+                .binary_search_by_key(&address, |h| h.report.address)
+                .ok()
+                .and_then(|i| self.held.get(i));
+            let Some(held) = held.filter(|h| can_be_at(h, (lat, lon), p)) else {
+                continue;
+            };
+            if found.replace(*held).is_some() {
+                return None;
+            }
+        }
+        found
     }
 
     /// Counts what the judge said and the aircraft's coverage.
@@ -728,6 +1094,36 @@ impl AdsbCheck {
             });
         }
         self.grid.advance(now_ns);
+        self.by_lat_made = false;
+        let since = *self.clocks_since_ns.get_or_insert(now_ns);
+        if now_ns.saturating_sub(since) >= CLOCK_SPAN_NS {
+            self.clocks_since_ns = Some(now_ns);
+            self.clocks.iter_mut().for_each(Clock::turn);
+            self.alike = ahead_alike(&self.clocks, &mut self.ahead);
+        }
+    }
+
+    /// What the positions say of radar `radar`'s clock. Of one of [`CLOCK_ALIKE_MIN`] radars or more that
+    /// are ahead alike, nothing: the reports' times explain it ([`Self::adsb_is_late`]). Fewer can as well
+    /// be slow by one cause, so they are named beside the reports.
+    pub fn clock_says(&self, radar: usize) -> ClockSays {
+        let Some(clock) = self.clocks.get(radar) else {
+            return ClockSays::CannotTell;
+        };
+        let alike = self.alike.is_some_and(|(ahead, radars)| {
+            radars >= CLOCK_ALIKE_MIN && (clock.ahead_s - ahead).abs() <= CLOCK_ALIKE_S
+        });
+        if clock.says == ClockSays::Slow && alike {
+            ClockSays::CannotTell
+        } else {
+            clock.says
+        }
+    }
+
+    /// Whether most radars' plots are ahead of the ADS-B reports by the same time: the reports then state
+    /// times later than their positions.
+    pub fn adsb_is_late(&self) -> bool {
+        self.alike.is_some()
     }
 
     /// Whether `address` carries the doubt mark.
@@ -785,6 +1181,13 @@ mod tests {
 
     /// Three radars about the aircraft: south-west, east and north-west of 41.3 N, 87.0 W.
     const SITES: [(f64, f64); 3] = [(41.0, -87.0), (41.3, -86.4), (41.7, -87.5)];
+
+    impl AdsbCheck {
+        /// [`Self::feed`] where no radar's plots go to an aircraft's own track.
+        fn feed_alone(&mut self, events: &[CheckEvent], lost: u64) {
+            self.feed(events, lost, &|_, _| None);
+        }
+    }
 
     fn site() -> RadarSite {
         site_n(0)
@@ -949,7 +1352,7 @@ mod tests {
     #[test]
     fn a_report_older_than_the_one_held_does_not_replace_it() {
         let mut c = check();
-        c.feed(
+        c.feed_alone(
             &[adsb(report(5, 10 * S, 0.1)), adsb(report(5, 9 * S, 0.1))],
             0,
         );
@@ -959,7 +1362,7 @@ mod tests {
             c.counts.reports_no_plot_in_window, 0,
             "the newer report stands"
         );
-        c.feed(&[adsb(report(5, 11 * S, 0.1))], 0);
+        c.feed_alone(&[adsb(report(5, 11 * S, 0.1))], 0);
         assert_eq!(c.counts.reports_no_plot_in_window, 1);
     }
 
@@ -994,7 +1397,7 @@ mod tests {
     #[test]
     fn an_honest_aircraft_is_checked_and_not_flagged() {
         let mut c = check();
-        c.feed(&honest(7, 1, 20, 0.3), 0);
+        c.feed_alone(&honest(7, 1, 20, 0.3), 0);
         c.advance(25 * S);
         let f = c.frame();
         assert_eq!(f.counts.plots_seen, 20);
@@ -1012,7 +1415,7 @@ mod tests {
     fn four_results_outside_make_an_aircraft_suspect_and_not_three() {
         let mut c = check();
         for k in 1..=5 {
-            c.feed(&spoofed(9, k, k), 0);
+            c.feed_alone(&spoofed(9, k, k), 0);
             // The first result has no second radar to confirm it and counts for nothing.
             assert_eq!(c.is_doubtful(9), k == 5, "after {k}");
         }
@@ -1031,7 +1434,7 @@ mod tests {
     fn a_suspect_stays_through_silence_and_new_results_clear_it() {
         let mut c = check();
         for k in 1..=5 {
-            c.feed(&spoofed(9, k, k), 0);
+            c.feed_alone(&spoofed(9, k, k), 0);
         }
         c.advance(100 * S);
         let f = c.frame();
@@ -1040,7 +1443,7 @@ mod tests {
         // Five plots that agree leave three failures in the window of eight.
         for k in 0..5 {
             let t = (200 + k) * S;
-            c.feed(
+            c.feed_alone(
                 &[
                     adsb(report(9, t, 0.3)),
                     assigned(9, plot(t + S / 2, 0.3, 0.0)),
@@ -1057,15 +1460,15 @@ mod tests {
     #[test]
     fn a_plot_with_no_report_in_the_window_is_counted_so() {
         let mut c = check();
-        c.feed(&[assigned(3, plot(S, 0.3, 0.0))], 0);
-        c.feed(
+        c.feed_alone(&[assigned(3, plot(S, 0.3, 0.0))], 0);
+        c.feed_alone(
             &[
                 adsb(report(3, 10 * S, 0.3)),
                 assigned(3, plot(13 * S + 1, 0.3, 0.0)),
             ],
             0,
         );
-        c.feed(&[assigned(3, plot(13 * S, 0.3, 0.0))], 0);
+        c.feed_alone(&[assigned(3, plot(13 * S, 0.3, 0.0))], 0);
         let f = c.frame();
         assert_eq!(f.counts.no_report_in_window, 2, "{:?}", f.counts);
         assert_eq!(
@@ -1087,7 +1490,7 @@ mod tests {
         p.alt_ft = NONE_ALT;
         let mut unknown = report(6, S, 0.3);
         unknown.pos_cov_m2 = [(378.307_f64 * 378.307_f64) as f32, 0.0, 0.0];
-        c.feed(
+        c.feed_alone(
             &[
                 adsb(m),
                 assigned(4, p),
@@ -1111,7 +1514,7 @@ mod tests {
         let mut c = check();
         let mut late = plot(S, 0.3, 0.0);
         late.time_ns = -1;
-        c.feed(
+        c.feed_alone(
             &[
                 adsb(report(2, S, 0.3)),
                 CheckEvent::Plot {
@@ -1134,7 +1537,7 @@ mod tests {
     #[test]
     fn a_report_ends_compared_or_with_no_plot_in_the_window() {
         let mut c = check();
-        c.feed(
+        c.feed_alone(
             &[
                 adsb(report(1, S, 0.3)),
                 adsb(report(1, 2 * S, 0.3)),
@@ -1160,7 +1563,7 @@ mod tests {
         assert_ledger(&f);
         // At exactly 60 s it is still held.
         let mut c = check();
-        c.feed(&[adsb(report(1, S, 0.3))], 0);
+        c.feed_alone(&[adsb(report(1, S, 0.3))], 0);
         c.advance(61 * S);
         assert_eq!(c.frame().counts.reports_held, 1);
         c.advance(61 * S + 1);
@@ -1175,7 +1578,7 @@ mod tests {
         let events: Vec<CheckEvent> = (0..TABLE_SIZE as u32 + 3)
             .map(|a| adsb(report(a + 1, S, 0.3)))
             .collect();
-        c.feed(&events, 0);
+        c.feed_alone(&events, 0);
         let f = c.frame().counts;
         assert_eq!((f.reports_held, f.reports_not_held), (TABLE_SIZE as u64, 3));
         assert_ledger(&f);
@@ -1188,10 +1591,10 @@ mod tests {
     fn integrity_drops_make_an_area_when_three_aircraft_lose_it_together() {
         let mut c = check();
         for a in 1..=3u32 {
-            c.feed(&[adsb(report(a, 10 * S, 0.3))], 0);
+            c.feed_alone(&[adsb(report(a, 10 * S, 0.3))], 0);
             let mut low = report(a, 12 * S, 0.3);
             low.flags |= M_LOW_QUALITY;
-            c.feed(&[adsb(low)], 0);
+            c.feed_alone(&[adsb(low)], 0);
         }
         c.advance(13 * S);
         let f = c.frame();
@@ -1205,12 +1608,12 @@ mod tests {
         let mut c = check();
         let mut low = report(1, 10 * S, 0.3);
         low.flags |= M_LOW_QUALITY;
-        c.feed(&[adsb(low)], 0);
-        c.feed(&[adsb(low)], 0);
-        c.feed(&[adsb(report(2, 10 * S, 0.3))], 0);
+        c.feed_alone(&[adsb(low)], 0);
+        c.feed_alone(&[adsb(low)], 0);
+        c.feed_alone(&[adsb(report(2, 10 * S, 0.3))], 0);
         let mut late = report(2, 71 * S, 0.3);
         late.flags |= M_LOW_QUALITY;
-        c.feed(&[adsb(late)], 0);
+        c.feed_alone(&[adsb(late)], 0);
         assert_eq!(c.frame().counts.integrity_drops, 0);
     }
 
@@ -1222,7 +1625,7 @@ mod tests {
         let mut c = check();
         for a in 1..=3u32 {
             for k in 1..=5i64 {
-                c.feed(&spoofed(a, k, 20 * i64::from(a) + k), 0);
+                c.feed_alone(&spoofed(a, k, 20 * i64::from(a) + k), 0);
             }
         }
         c.advance(100 * S);
@@ -1245,7 +1648,7 @@ mod tests {
                 ev.push(adsb(report(9, k * S, 0.3)));
                 ev.push(assigned(9, plot(k * S + S / 2, 0.3, 0.045)));
             }
-            c.feed(&ev, 2);
+            c.feed_alone(&ev, 2);
             c.advance(30 * S);
             c.frame()
         };
@@ -1262,7 +1665,7 @@ mod tests {
         let events: Vec<CheckEvent> = (0..TABLE_SIZE as u32)
             .flat_map(|a| honest(a + 1, 1, 2, 0.3))
             .collect();
-        c.feed(&events, 0);
+        c.feed_alone(&events, 0);
         assert_eq!(
             (c.held.capacity(), c.flagged.capacity(), c.reserved_bytes()),
             before
@@ -1291,7 +1694,7 @@ mod tests {
     fn a_spoof_displaced_against_three_radars_is_a_suspect() {
         let mut c = check();
         for k in 1..=8 {
-            c.feed(&spoofed(5, k, k), 0);
+            c.feed_alone(&spoofed(5, k, k), 0);
         }
         let f = c.frame();
         assert!(c.is_doubtful(5), "{:?}", f.counts);
@@ -1310,8 +1713,8 @@ mod tests {
     fn a_single_biased_radar_is_not_a_suspect() {
         let mut c = check();
         for k in 1..=20 {
-            c.feed(&biased(5, 0, 2 * k, (0.0, 0.5)), 0);
-            c.feed(&biased(5, 1, 2 * k + 1, (0.0, 0.0)), 0);
+            c.feed_alone(&biased(5, 0, 2 * k, (0.0, 0.5)), 0);
+            c.feed_alone(&biased(5, 1, 2 * k + 1, (0.0, 0.0)), 0);
         }
         let f = c.frame();
         assert!(!c.is_doubtful(5) && f.doubt.is_empty());
@@ -1322,7 +1725,7 @@ mod tests {
         // Alone, with no other radar at all, the same.
         let mut c = check();
         for k in 1..=20 {
-            c.feed(&biased(6, 0, k, (0.0, 0.5)), 0);
+            c.feed_alone(&biased(6, 0, k, (0.0, 0.5)), 0);
         }
         assert!(!c.is_doubtful(6));
         assert_eq!(c.frame().counts.unconfirmed_single_radar, 20);
@@ -1335,8 +1738,8 @@ mod tests {
     fn two_radars_with_opposite_biases_are_not_a_suspect() {
         let mut c = check();
         for k in 1..=20 {
-            c.feed(&biased(5, 0, 2 * k, (0.0, 0.5)), 0);
-            c.feed(&biased(5, 1, 2 * k + 1, (0.0, -0.5)), 0);
+            c.feed_alone(&biased(5, 0, 2 * k, (0.0, 0.5)), 0);
+            c.feed_alone(&biased(5, 1, 2 * k + 1, (0.0, -0.5)), 0);
         }
         let f = c.frame();
         assert!(!c.is_doubtful(5));
@@ -1348,8 +1751,8 @@ mod tests {
         // A range offset on one and an azimuth offset on the other disagree too.
         let mut c = check();
         for k in 1..=20 {
-            c.feed(&biased(5, 0, 2 * k, (900.0, 0.0)), 0);
-            c.feed(&biased(5, 2, 2 * k + 1, (0.0, 0.5)), 0);
+            c.feed_alone(&biased(5, 0, 2 * k, (900.0, 0.0)), 0);
+            c.feed_alone(&biased(5, 2, 2 * k + 1, (0.0, 0.5)), 0);
         }
         assert!(!c.is_doubtful(5));
     }
@@ -1369,7 +1772,7 @@ mod tests {
         c.set_registration(0, Some(registered));
         for k in 1..=4 {
             assert!(!c.is_doubtful(8), "before result {k}");
-            c.feed(
+            c.feed_alone(
                 &[
                     adsb(report(8, k * S, 0.3)),
                     assigned(8, plot(k * S + S / 2, 0.3, 0.045)),
@@ -1385,7 +1788,7 @@ mod tests {
         // The same displacement from a radar with no registration is not.
         let mut c = check();
         for k in 1..=8 {
-            c.feed(
+            c.feed_alone(
                 &[
                     adsb(report(8, k * S, 0.3)),
                     assigned(8, plot(k * S + S / 2, 0.3, 0.045)),
@@ -1410,7 +1813,7 @@ mod tests {
         let mut c = check();
         c.set_registration(0, Some(b));
         for k in 1..=6 {
-            c.feed(&biased(4, 0, k, (30.0, 0.25)), 0);
+            c.feed_alone(&biased(4, 0, k, (30.0, 0.25)), 0);
         }
         let f = c.frame();
         assert_eq!((f.counts.checked, f.counts.checked_outside), (6, 0));
@@ -1418,7 +1821,7 @@ mod tests {
         let mut c = check();
         c.set_registration(0, None);
         for k in 1..=6 {
-            c.feed(&biased(4, 0, k, (30.0, 0.5)), 0);
+            c.feed_alone(&biased(4, 0, k, (30.0, 0.5)), 0);
         }
         assert_eq!(c.frame().counts.checked, 0);
     }
@@ -1428,19 +1831,19 @@ mod tests {
     #[test]
     fn two_radars_confirm_each_other_only_within_the_pair_window() {
         let mut c = check();
-        c.feed(&spoofed(5, 0, 100), 0);
-        c.feed(&spoofed(5, 1, 100 + 14), 0);
+        c.feed_alone(&spoofed(5, 0, 100), 0);
+        c.feed_alone(&spoofed(5, 1, 100 + 14), 0);
         assert_eq!(c.frame().counts.confirmed_by_radars, 1);
         let mut c = check();
-        c.feed(&spoofed(5, 0, 100), 0);
-        c.feed(&spoofed(5, 1, 100 + 16), 0);
+        c.feed_alone(&spoofed(5, 0, 100), 0);
+        c.feed_alone(&spoofed(5, 1, 100 + 16), 0);
         let o = c.frame().counts;
         assert_eq!((o.confirmed_by_radars, o.unconfirmed_single_radar), (0, 2));
         // And the coverage: two radars within the window count once, one radar never does.
         assert_eq!(o.aircraft_with_two_radars, 0);
         let mut c = check();
         for k in 0..3 {
-            c.feed(&spoofed(5, k, 100 + k), 0);
+            c.feed_alone(&spoofed(5, k, 100 + k), 0);
         }
         assert_eq!(c.frame().counts.aircraft_with_two_radars, 1);
     }
@@ -1481,7 +1884,7 @@ mod tests {
         let mut c = check();
         for k in 1..=12 {
             let t = k * S;
-            c.feed(
+            c.feed_alone(
                 &[
                     adsb(report(5, t, 0.3)),
                     assigned_at(0, 5, plot_with(0, t + S / 2, 0.3, 0.045, (0.0, 0.0))),
@@ -1497,5 +1900,419 @@ mod tests {
         assert_eq!(f.counts.checked_outside, 1);
         assert!(f.counts.radars_inconsistent >= 20, "{:?}", f.counts);
         assert_ledger(&f.counts);
+    }
+
+    /// Seconds `from` to `to` of `velocities.len()` aircraft, each reporting every second and seen by
+    /// radar 0 half a second later, where it is `ahead_s` after the time the plot states, with the
+    /// radar's own offsets of range (metres) and azimuth (degrees). Every `stray`th plot is 9 km north of
+    /// that. With `lone` the plots are a radar-only track's.
+    fn clock_seconds(
+        c: &mut AdsbCheck,
+        velocities: &[(f64, f64)],
+        (ahead_s, lone): (f64, bool),
+        (range_m, az_deg): (f64, f64),
+        stray: usize,
+        seconds: core::ops::RangeInclusive<i64>,
+    ) {
+        let g = radar_geom(&site());
+        let place = |i: usize, t: f64| {
+            let (e, n) = velocities[i];
+            (
+                41.4 + 0.05 * i as f64 + n * t / 111_200.0,
+                -87.2 + 0.08 * i as f64 + e * t / 83_900.0,
+            )
+        };
+        let mut plots = 0;
+        for second in seconds {
+            let mut events = Vec::new();
+            for (i, &(e, n)) in velocities.iter().enumerate() {
+                let (lat, lon) = place(i, second as f64);
+                let mut m = report(1 + i as u32, second * S, 0.0);
+                (m.lat_e7, m.lon_e7) = ((lat * 1e7) as i32, (lon * 1e7) as i32);
+                (m.vel_east_mps, m.vel_north_mps) = (e as f32, n as f32);
+                let (lat, lon) = place(i, second as f64 + 0.5 + ahead_s);
+                plots += 1;
+                let off = if plots % stray == 0 { 0.08 } else { 0.0 };
+                let (range, az) = polar_of(&g, lat + off, lon, f64::from(ALT_FT) * FT);
+                let mut p = plot(second * S + S / 2, 0.3, 0.0);
+                (p.range_m, p.az_deg) = (range + range_m, az + az_deg);
+                events.push(adsb(m));
+                events.push(if lone {
+                    CheckEvent::Lone { radar: 0, plot: p }
+                } else {
+                    assigned(1 + i as u32, p)
+                });
+            }
+            c.feed_alone(&events, 0);
+            c.advance(second * S);
+        }
+    }
+
+    /// The first minute of such traffic.
+    fn clock_run(
+        velocities: &[(f64, f64)],
+        ahead_s: f64,
+        offsets: (f64, f64),
+        stray: usize,
+    ) -> AdsbCheck {
+        let mut c = check();
+        let ahead = (ahead_s, false);
+        clock_seconds(&mut c, velocities, ahead, offsets, stray, 0..=29);
+        assert_eq!(
+            c.clock_says(0),
+            ClockSays::CannotTell,
+            "judged before its time"
+        );
+        clock_seconds(&mut c, velocities, ahead, offsets, stray, 30..=60);
+        c
+    }
+
+    const FOUR_WAYS: [(f64, f64); 4] = [(200.0, 0.0), (-200.0, 0.0), (0.0, 200.0), (0.0, -200.0)];
+
+    // A radar's plots ahead of the reports by a second of flight or more give its clock away; none, or
+    // plots behind them (as the recorded long-range radars', by 1.2 to 1.6 s), or offsets of the radar's
+    // own, or plots of other aircraft, leave it right; half a second is neither. With nothing more to
+    // compare a slow clock stays slow and a right one is believed for five minutes.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_slow_clock_is_told_from_offsets_and_strays() {
+        use ClockSays::{CannotTell, Right, Slow};
+        for (ahead_s, offsets, stray, want) in [
+            (1.0, (0.0, 0.0), usize::MAX, Slow),
+            (1.0, (-500.0, -0.5), usize::MAX, Slow),
+            (2.4, (500.0, 0.5), usize::MAX, Slow),
+            (0.5, (0.0, 0.0), usize::MAX, CannotTell),
+            (0.0, (0.0, 0.0), usize::MAX, Right),
+            (0.0, (500.0, 0.5), usize::MAX, Right),
+            (0.0, (-500.0, -0.5), usize::MAX, Right),
+            (-1.6, (0.0, 0.0), usize::MAX, Right),
+        ] {
+            let mut c = clock_run(&FOUR_WAYS, ahead_s, offsets, stray);
+            assert_eq!(c.clock_says(0), want, "{ahead_s} {offsets:?} {stray}");
+            assert_eq!((c.clock_says(1), c.clock_says(9)), (CannotTell, CannotTell));
+            for k in 1..=20 {
+                c.advance((60 + 30 * k) * S);
+                let after = if want == Right && k > 10 {
+                    CannotTell
+                } else {
+                    want
+                };
+                assert_eq!(c.clock_says(0), after, "{ahead_s} {offsets:?}, span {k}");
+            }
+        }
+        let c = clock_run(&FOUR_WAYS, 0.0, (0.0, 0.0), 10);
+        assert_ne!(c.clock_says(0), Slow);
+        // One aircraft flying straight cannot tell an offset from a clock, and names nothing.
+        for (ahead_s, offsets) in [(0.0, (500.0, 0.5)), (0.0, (-500.0, -0.5))] {
+            let c = clock_run(&FOUR_WAYS[..1], ahead_s, offsets, usize::MAX);
+            assert_ne!(c.clock_says(0), Slow, "{ahead_s} {offsets:?}");
+        }
+    }
+
+    // Once named, a clock is cleared by plots that lie right and by nothing else: a clock put right is
+    // cleared within 90 s, one brought to half a second slow stays named, and one that comes from right to
+    // half a second is not named.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_clock_is_cleared_by_plots_that_lie_right_and_by_nothing_else() {
+        use ClockSays::{Right, Slow};
+        let run = |ahead: [f64; 2], from: i64| {
+            let mut c = check();
+            let still = (0.0, 0.0);
+            let far = usize::MAX;
+            clock_seconds(&mut c, &FOUR_WAYS, (ahead[0], false), still, far, 0..=from);
+            let before = c.clock_says(0);
+            let second = (ahead[1], false);
+            clock_seconds(&mut c, &FOUR_WAYS, second, still, far, from + 1..=from + 90);
+            (before, c.clock_says(0))
+        };
+        for from in [60, 70, 89] {
+            assert_eq!(run([2.0, 0.0], from), (Slow, Right), "{from}");
+            assert_eq!(run([2.0, 0.5], from), (Slow, Slow), "{from}");
+            assert_eq!(run([0.0, 0.5], from), (Right, Right), "{from}");
+        }
+    }
+
+    // Plots of a radar-only track count as those of the one aircraft that can be there: not with two
+    // aircraft within reach, not at another height, and not when the radar's plots of that aircraft go to
+    // its own track.
+    // REQ: OA-REG-098
+    #[test]
+    fn the_plots_of_a_second_track_show_the_clock_too() {
+        let still = (0.0, 0.0);
+        let far = usize::MAX;
+        let mut c = check();
+        clock_seconds(&mut c, &FOUR_WAYS, (2.5, true), still, far, 0..=60);
+        assert_eq!(c.clock_says(0), ClockSays::Slow);
+        assert_eq!(c.frame().counts.plots_seen, 0);
+        let lone = |p: RadarPlot| CheckEvent::Lone { radar: 0, plot: p };
+        let count = |events: &[CheckEvent]| {
+            let mut c = check();
+            c.feed_alone(events, 0);
+            c.clocks[0].now().n
+        };
+        let p = plot(S, 0.3, 0.02);
+        assert_eq!(count(&[adsb(report(5, S, 0.3)), lone(p)]), 1);
+        assert_eq!(count(&[adsb(report(5, S, 0.4)), lone(p)]), 0);
+        let two = [adsb(report(5, S, 0.3)), adsb(report(6, S, 0.31)), lone(p)];
+        assert_eq!(count(&two), 0);
+        for (feet, want) in [(300, 1), (400, 0)] {
+            let high = RadarPlot {
+                alt_ft: ALT_FT + feet,
+                ..p
+            };
+            assert_eq!(count(&[adsb(report(5, S, 0.3)), lone(high)]), want);
+        }
+        let without = RadarPlot {
+            alt_ft: NONE_ALT,
+            ..p
+        };
+        assert_eq!(count(&[adsb(report(5, S, 0.3)), lone(without)]), 0);
+        // Not when the radar's plots of the aircraft go to its own track, however many other radars see
+        // it; one of another radar, or an old one, is no such plot.
+        for (radar, t_ns, want) in [(0, S, 0), (0, 6 * S, 0), (0, 9 * S, 1), (1, S, 1)] {
+            let mut c = check();
+            let events = [adsb(report(5, S, 0.3)), lone(p)];
+            c.feed(&events, 0, &|key, of| {
+                (key == 5 && of == radar).then_some(t_ns)
+            });
+            assert_eq!(c.clocks[0].now().n, want, "radar {radar} at {t_ns}");
+        }
+    }
+
+    // Radars ahead alike: the reports' times are late. Three or more of them are not named; two are, since
+    // they can be slow by one cause; and a radar ahead by more than that has a slow clock of its own.
+    // REQ: OA-REG-098
+    #[test]
+    fn radars_ahead_alike_show_late_reports_and_not_slow_clocks() {
+        let clock = |says, ahead_s| Clock {
+            says,
+            ahead_s,
+            ..Clock::default()
+        };
+        let slow = |ahead_s| clock(ClockSays::Slow, ahead_s);
+        let right = clock(ClockSays::Right, 0.1);
+        let none = Clock::default();
+        for (clocks, want) in [
+            (vec![slow(1.0), slow(1.3), right], Some((1.3, 2))),
+            (vec![slow(1.0), slow(1.3), slow(4.0), none], Some((1.3, 2))),
+            (vec![slow(1.0), slow(1.3), right, right], None),
+            (vec![slow(1.0), slow(1.6), slow(2.2)], None),
+            (vec![slow(1.0), none, none], None),
+            (vec![slow(1.0), right], None),
+            (vec![], None),
+        ] {
+            let got = ahead_alike(&clocks, &mut Vec::new());
+            assert_eq!(got, want, "{clocks:?}");
+        }
+        let mut c = check();
+        use ClockSays::{CannotTell, Slow};
+        for (alike, want) in [
+            (vec![slow(1.0), slow(1.3)], Slow),
+            (vec![slow(1.0), slow(1.3), slow(1.2)], CannotTell),
+        ] {
+            let n = alike.len();
+            c.clocks = alike;
+            c.clocks.push(slow(4.0));
+            c.alike = ahead_alike(&c.clocks, &mut c.ahead);
+            assert!(c.adsb_is_late(), "{n}");
+            assert!((0..n).all(|radar| c.clock_says(radar) == want), "{n}");
+            assert_eq!(c.clock_says(n), Slow, "{n}");
+        }
+    }
+
+    // The fit by hand: ten results of rate 1 and ten of rate -1 in range, the plots 2 s ahead and
+    // 5 sigmas off, and nothing in azimuth. Centred, the squares of the rates sum to 20 and so
+    // sigma is 1 / sqrt(20). With 19 results there is no figure.
+    // REQ: OA-REG-098
+    #[test]
+    fn the_clock_fit_gives_the_slope_and_its_error() {
+        let mut fit = ClockFit::default();
+        for k in 0..20 {
+            assert_eq!(fit.ahead_s(), None, "{k}");
+            let rate = if k % 2 == 0 { 1.0 } else { -1.0 };
+            fit.add([(rate, 2.0 * rate + 5.0), (0.0, 0.0)]);
+        }
+        let (ahead, sigma) = fit.ahead_s().unwrap();
+        assert!((ahead - 2.0).abs() < 1e-9, "{ahead}");
+        assert!((sigma - 1.0 / oa_ieee::sqrt(20.0)).abs() < 1e-9, "{sigma}");
+        // 2 - 3 / sqrt(20) is 1.33, over the 0.6 s.
+        let mut clock = Clock::default();
+        *clock.now() = fit;
+        clock.turn();
+        assert_eq!((clock.says, clock.now().n), (ClockSays::Slow, 0));
+        let mut fit = ClockFit::default();
+        // Scatter past the sigmas widens the error: 20 results 3 sigmas either side of the line, in
+        // pairs, sum to 180 over 37 degrees of freedom.
+        for k in 0..20 {
+            let rate = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let off = if k % 4 < 2 { 3.0 } else { -3.0 };
+            fit.add([(rate, 2.0 * rate + off), (0.0, 0.0)]);
+        }
+        let (ahead, sigma) = fit.ahead_s().unwrap();
+        assert!((ahead - 2.0).abs() < 1e-9, "{ahead}");
+        let want = oa_ieee::sqrt(180.0 / 37.0 / 20.0);
+        assert!((sigma - want).abs() < 1e-9, "{sigma} {want}");
+        // 2 - 3 x 0.49 is 0.52, under it.
+        let mut clock = Clock::default();
+        *clock.now() = fit;
+        clock.turn();
+        assert_eq!(clock.says, ClockSays::CannotTell);
+        // Fifteen results a span: the first span alone says nothing, the two together do.
+        let mut clock = Clock::default();
+        for want in [ClockSays::CannotTell, ClockSays::Slow] {
+            for k in 0..15 {
+                let rate = if k % 2 == 0 { 1.0 } else { -1.0 };
+                clock.now().add([(rate, 2.0 * rate), (0.0, 0.0)]);
+            }
+            clock.turn();
+            assert_eq!(clock.says, want);
+        }
+        // Fifteen results a span of a clock put right: 0.1 s and 3 / sqrt(30) are over 0.6 s, so the
+        // last two spans cannot tell; with the third, 3 / sqrt(45), they can. The spans from before do not
+        // count then.
+        let mut clock = Clock::default();
+        for (ahead, want) in [
+            (2.0, ClockSays::CannotTell),
+            (2.0, ClockSays::Slow),
+            (0.1, ClockSays::Slow),
+            (0.1, ClockSays::Slow),
+            (0.1, ClockSays::Right),
+        ] {
+            for k in 0..15 {
+                let rate = if k % 2 == 0 { 1.0 } else { -1.0 };
+                clock.now().add([(rate, ahead * rate), (0.0, 0.0)]);
+            }
+            clock.turn();
+            assert_eq!(clock.says, want);
+        }
+        // One result a span: ten spans are held, and then the oldest go.
+        let mut clock = Clock::default();
+        for k in 1..=25_u8 {
+            clock.now().add([(1.0, 0.0), (0.0, 0.0)]);
+            let held: u32 = clock.spans.iter().map(|fit| fit.n).sum();
+            assert_eq!(held, u32::from(k.min(10)), "{k}");
+            clock.turn();
+        }
+        // Every aircraft at one rate: nothing to fit.
+        let mut fit = ClockFit::default();
+        (0..30).for_each(|_| fit.add([(1.0, 7.0), (1.0, 7.0)]));
+        assert_eq!(fit.ahead_s(), None);
+    }
+
+    /// A fixed run of numbers from 0 to 1, and with it a normal one.
+    struct Draw(u64);
+
+    impl Draw {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn normal(&mut self) -> f64 {
+            let radius = oa_ieee::sqrt(-2.0 * (self.next() + 1e-12).ln());
+            radius * oa_math::sin_cos(core::f64::consts::TAU * self.next()).0
+        }
+    }
+
+    /// Seconds from when a clock 2.5 s slow for two minutes is put right, or to `ahead_s`, until it is
+    /// called right; `None` if not within half an hour. `aircraft` within 60 km at `speed` m/s, each on a
+    /// course that lasts five minutes, reported each second and seen each 4.8 s with the errors the
+    /// session gives a radar.
+    fn time_to_clear(aircraft: usize, speed: f64, ahead_s: f64, seed: u64) -> Option<i64> {
+        const RIGHT_FROM_S: i64 = 120;
+        let (g, home) = (radar_geom(&site()), site());
+        let mut draw = Draw(seed);
+        let mut c = check();
+        let mut leg = vec![[0.0; 4]; aircraft];
+        for second in 0..RIGHT_FROM_S + 1_800 {
+            let mut events = Vec::new();
+            let ahead = if second < RIGHT_FROM_S { 2.5 } else { ahead_s };
+            for (i, leg) in leg.iter_mut().enumerate() {
+                let into = (second + 25 * i as i64) % 300;
+                if second == 0 || into == 0 {
+                    let (far, bearing, course) = (draw.next(), draw.next(), draw.next());
+                    let (s, k) = oa_math::sin_cos(core::f64::consts::TAU * bearing);
+                    let (e, n) = oa_math::sin_cos(core::f64::consts::TAU * course);
+                    let far = 10_000.0 + 50_000.0 * oa_ieee::sqrt(far);
+                    *leg = [far * s, far * k, speed * e, speed * n];
+                }
+                let [x, y, e, n] = *leg;
+                let place = |t: f64| {
+                    let lat = home.lat_deg + (y + n * t) / 111_200.0;
+                    let (_, k) = oa_math::sin_cos(home.lat_deg.to_radians());
+                    (lat, home.lon_deg + (x + e * t) / 111_200.0 / k)
+                };
+                let (lat, lon) = place(into as f64);
+                let mut m = report(1 + i as u32, second * S, 0.0);
+                (m.lat_e7, m.lon_e7) = ((lat * 1e7) as i32, (lon * 1e7) as i32);
+                (m.vel_east_mps, m.vel_north_mps) = (e as f32, n as f32);
+                events.push(adsb(m));
+                // One plot in the second, 4.8 s after the last.
+                let scan = (second * 10 + 7 * i as i64).div_euclid(48);
+                if scan == ((second - 1) * 10 + 7 * i as i64).div_euclid(48) {
+                    continue;
+                }
+                let (lat, lon) = place(into as f64 + 0.5 + ahead);
+                let (range, az) = polar_of(&g, lat, lon, f64::from(ALT_FT) * FT);
+                let mut p = plot(second * S + S / 2, 0.3, 0.0);
+                p.range_m = range + home.sigma_range_m * draw.normal();
+                p.az_deg = az + home.sigma_az_deg * draw.normal();
+                events.push(assigned(1 + i as u32, p));
+            }
+            c.feed_alone(&events, 0);
+            c.advance(second * S);
+            if second >= RIGHT_FROM_S && c.clock_says(0) == ClockSays::Right {
+                return Some(second - RIGHT_FROM_S);
+            }
+        }
+        None
+    }
+
+    // How long the line of a clock put right stays (the table of OA-REG-098).
+    #[test]
+    #[ignore = "measurement"]
+    fn time_to_clear_figures() {
+        use std::io::Write;
+        const RUNS: usize = 101;
+        for ahead_s in [0.0, 0.34] {
+            for aircraft in [3, 12] {
+                for speed in [60.0, 75.0, 100.0, 200.0] {
+                    let mut times: Vec<i64> = (0..RUNS as u64)
+                        .map(|seed| {
+                            time_to_clear(aircraft, speed, ahead_s, 1 + seed * 7_919)
+                                .unwrap_or(i64::MAX)
+                        })
+                        .collect();
+                    times.sort_unstable();
+                    let never = times.iter().filter(|t| **t == i64::MAX).count();
+                    let longest = times.iter().rev().find(|t| **t != i64::MAX);
+                    writeln!(
+                        std::io::stderr(),
+                        "CLEAR {ahead_s} s ahead, {aircraft} aircraft, {speed} m/s: median {} s, \
+                         longest {longest:?} s, {never} of {RUNS} not in 1800 s",
+                        times[RUNS / 2],
+                    )
+                    .expect("stderr");
+                }
+            }
+        }
+    }
+
+    // A clock put right loses its line though the last two spans seldom decide: over three slow aircraft,
+    // within 4 minutes when it is right, and within half an hour when it is still 0.34 s slow.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_clock_put_right_is_cleared_over_slow_and_few_aircraft() {
+        for (speed, ahead_s, most_s) in [(75.0, 0.0, 240), (60.0, 0.34, 1_800)] {
+            let times: Vec<_> = (0..25)
+                .map(|seed| time_to_clear(3, speed, ahead_s, 5 + seed))
+                .collect();
+            let in_time = times.iter().all(|t| t.is_some_and(|t| t <= most_s));
+            assert!(in_time, "{speed} m/s, {ahead_s} s: {times:?}");
+        }
     }
 }

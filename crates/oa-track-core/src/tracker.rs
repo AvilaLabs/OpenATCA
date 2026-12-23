@@ -63,10 +63,10 @@ use oa_adsb_model::{
 
 use crate::confirm::{confirm_window_ns, move_is_large, resolve_decide, Resolve, Seen, NO_VOTE_NS};
 use crate::filter::{
-    filter_altitude_forecast, filter_apply, filter_association_output_checked, filter_hold,
-    filter_init, filter_miss_m, filter_out_of_reach, filter_output, filter_output_checked,
-    filter_plausible_after_last, filter_replay, filter_restart, filter_row_distance_m, Applied,
-    Filter, StoredFilter,
+    filter_altitude_forecast, filter_apply, filter_association_output_checked,
+    filter_begin_altitude, filter_hold, filter_init, filter_miss_m, filter_out_of_reach,
+    filter_output, filter_output_checked, filter_plausible_after_last, filter_replay,
+    filter_restart, filter_row_distance_m, take_vertical, Applied, Filter, StoredFilter,
 };
 use crate::flood::{FloodState, POOL_DIVISOR, POOL_FLOOR, RESERVE, RESERVE_FROM, TOY_TABLE};
 use crate::hfilter::{h_combine, HFilter};
@@ -960,6 +960,20 @@ fn end_track(t: &mut Tracker, slot: usize, reason: u8) {
 fn set_last(t: &mut Tracker, slot: usize, ns: i64) {
     put(&mut t.last_ns, slot, ns);
     t.newest_update_ns = t.newest_update_ns.max(ns);
+}
+
+/// What a radar's repeat of a plot says of the aircraft (see [`tracker_complete_report`]). Plain data
+/// (A1); A7.2: transient value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportExtra {
+    /// The plot's time of applicability and its sensor.
+    pub toa_ns: i64,
+    pub sensor: u16,
+    /// The Mode 3/A code, or [`NO_IDENT`].
+    pub ident: u16,
+    /// The altitude, feet, or [`crate::types::NONE_I32`], and its quantisation step.
+    pub alt_ft: i32,
+    pub alt_quant_ft: u16,
 }
 
 /// The Mode 3/A code a live track holds ([`NO_IDENT`] if none) and its conflict level (nonzero
@@ -2499,6 +2513,101 @@ fn update_observed_ident(t: &mut Tracker, slot: usize, m: &Measurement) {
             slot,
             ident_conflict_higher(prior, ident_conflict_level(m.ident)),
         );
+    }
+}
+
+/// Gives the live track of `key` what a radar says when it sends a plot again that the track already
+/// took (OA-TRK-088): `extra` is the plot's time, sensor, Mode 3/A code and altitude. The position is
+/// not updated and no counter moves. Returns whether the track's code changed.
+///
+/// A code counts as the plot's own: one that differs from the plot's first replaces it, except that an
+/// emergency code stands in conflict with another, as between two sensors, and is not hidden by it. A
+/// newer code stands. The altitude takes the place of the one the plot came with, where the history
+/// still holds the plot and the track is not in an unconfirmed move.
+pub fn tracker_complete_report(t: &mut Tracker, key: u32, extra: &ReportExtra) -> bool {
+    let Some(slot) = lookup(t, key).filter(|&s| col(&t.state, s, FREE) != FREE) else {
+        return false;
+    };
+    let held = |t: &Tracker| {
+        (
+            col(&t.ident, slot, NO_IDENT),
+            col(&t.ident_ns, slot, NO_IDENT_NS),
+            col(&t.ident_conflict, slot, 0),
+        )
+    };
+    let before = held(t);
+    if extra.ident <= 0o7777 {
+        let (code, at_ns, _) = before;
+        if at_ns == extra.toa_ns && code != NO_IDENT && ident_conflict_level(code) == 1 {
+            put(&mut t.ident, slot, extra.ident);
+        } else {
+            let said = Measurement {
+                toa_ns: extra.toa_ns,
+                ident: extra.ident,
+                ..blank_measurement()
+            };
+            update_observed_ident(t, slot, &said);
+        }
+    }
+    let entry = (0..ring_len(t, slot)).find(|&k| {
+        let m = col(&t.ring_m, ring_ix(t, slot, k), blank_measurement());
+        (m.toa_ns, m.sensor) == (extra.toa_ns, extra.sensor)
+    });
+    if let Some(k) = entry {
+        let at = ring_ix(t, slot, k);
+        let mut m = col(&t.ring_m, at, blank_measurement());
+        // A later replay of the history gives the code again.
+        if extra.ident <= 0o7777 && (m.ident == NO_IDENT || ident_conflict_level(m.ident) == 1) {
+            m.ident = extra.ident;
+            put(&mut t.ring_m, at, m);
+        }
+        if extra.alt_ft != crate::types::NONE_I32 && extra.alt_ft != m.alt_ft {
+            complete_altitude(t, slot, k, extra);
+        }
+    }
+    held(t) != before
+}
+
+/// The code ([`NO_IDENT`] for none) and the altitude ([`crate::types::NONE_I32`] for none) of the report of
+/// `sensor` timed `toa_ns` that the live track of `key` took; `None` when its history does not hold it.
+pub fn tracker_report_said(t: &Tracker, key: u32, toa_ns: i64, sensor: u16) -> Option<(u16, i32)> {
+    let slot = lookup(t, key).filter(|&s| col(&t.state, s, FREE) != FREE)?;
+    (0..ring_len(t, slot))
+        .map(|k| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement()))
+        .find(|m| (m.toa_ns, m.sensor) == (toa_ns, sensor))
+        .map(|m| (m.ident, m.alt_ft))
+}
+
+/// Puts the altitude of `extra` in the history's entry `k` and runs the vertical channel through the
+/// history again. Nothing changes where the state before the entry is not held or a step is refused.
+fn complete_altitude(t: &mut Tracker, slot: usize, k: usize, extra: &ReportExtra) {
+    let at = ring_ix(t, slot, k);
+    let (was, anchor) = (
+        col(&t.ring_m, at, blank_measurement()),
+        load(&t.anchor, slot),
+    );
+    if move_active(t, slot) || (k == 0 && anchor.has_alt != 0) {
+        return;
+    }
+    let m = Measurement {
+        alt_ft: extra.alt_ft,
+        alt_quant_ft: extra.alt_quant_ft,
+        ..was
+    };
+    if k == 0 {
+        let mut begun = anchor;
+        filter_begin_altitude(&mut begun, &m);
+        store(&mut t.anchor, slot, &begun);
+    }
+    put(&mut t.ring_m, at, m);
+    let mut now = load(&t.cur, slot);
+    let again = ring_state(t, slot, ring_len(t, slot).saturating_sub(1));
+    if let Some(again) = again.filter(|f| f.t_ns == now.t_ns) {
+        take_vertical(&mut now, &again);
+        store(&mut t.cur, slot, &now);
+    } else {
+        put(&mut t.ring_m, at, was);
+        store(&mut t.anchor, slot, &anchor);
     }
 }
 
@@ -4131,6 +4240,130 @@ mod tests {
             (t.ident[0], t.ident_conflict[0], t.stats.ident_conflicts),
             (0o7700, 0, 0)
         );
+    }
+
+    // What a repeat of a report says replaces what the report said, as if it had said so at first: the
+    // vertical state is bit for bit that of a track that had the right altitude from the start, and the
+    // horizontal state, the counters and the times are untouched. The entry the anchor holds, with an
+    // altitude, an entry not held and a track that is not there change nothing.
+    // REQ: OA-TRK-088
+    #[test]
+    fn a_repeat_completes_the_altitude_of_its_report_and_nothing_else() {
+        const ALTS: [i32; 6] = [20_000, 20_025, 20_050, 20_075, 20_100, 20_125];
+        let said = |k: usize, alt_ft: i32| Measurement {
+            alt_ft,
+            alt_quant_ft: 25,
+            ..at(k as i64, 0, 100.0)
+        };
+        let run = |alts: [i32; 6]| {
+            let mut t = tracker_new(&cfg(2, 0)).unwrap();
+            let mut out = output_new(1 << 12);
+            for (k, alt_ft) in alts.into_iter().enumerate() {
+                tracker_update(&mut t, &said(k, alt_ft), &mut out);
+            }
+            t
+        };
+        let extra = |k: usize, alt_ft: i32| ReportExtra {
+            toa_ns: said(k, 0).toa_ns,
+            sensor: 1,
+            ident: NO_IDENT,
+            alt_ft,
+            alt_quant_ft: 25,
+        };
+        let vertical = |f: &Filter| format!("{:?} {} {}", f.v, f.has_alt, f.last_baro_alt_ft);
+        let flat = |t: &Tracker| {
+            let f = load(&t.cur, 0);
+            format!("{:?} {} {} {}", f.h, f.t_ns, f.lat_e7, f.lon_e7)
+        };
+        let right = run(ALTS);
+        assert_eq!((right.updates[0], ring_len(&right, 0)), (6, 6));
+        for k in 1..6 {
+            for first in [crate::types::NONE_I32, ALTS[k] - 25] {
+                let mut alts = ALTS;
+                alts[k] = first;
+                let mut t = run(alts);
+                let before = (flat(&t), columns_but_state(&t));
+                assert_ne!(
+                    vertical(&load(&t.cur, 0)),
+                    vertical(&load(&right.cur, 0)),
+                    "{k}"
+                );
+                assert!(!tracker_complete_report(&mut t, ADDR, &extra(k, ALTS[k])));
+                assert_eq!(
+                    vertical(&load(&t.cur, 0)),
+                    vertical(&load(&right.cur, 0)),
+                    "{k} {first}"
+                );
+                assert_eq!((flat(&t), columns_but_state(&t)), before, "{k}");
+            }
+        }
+        // The first report, with no altitude: the track has none until the second, and then has both.
+        let mut alts = ALTS;
+        alts[0] = crate::types::NONE_I32;
+        let mut t = run(alts);
+        tracker_complete_report(&mut t, ADDR, &extra(0, ALTS[0]));
+        assert_eq!(vertical(&load(&t.cur, 0)), vertical(&load(&right.cur, 0)));
+        let mut t = run(ALTS);
+        let all = |t: &Tracker| {
+            let f = load(&t.cur, 0);
+            (flat(t), vertical(&f), columns_but_state(t))
+        };
+        let before = all(&t);
+        assert!(!tracker_complete_report(&mut t, ADDR, &extra(0, 21_000)));
+        let mut other = extra(3, 21_000);
+        other.sensor = 2;
+        assert!(!tracker_complete_report(&mut t, ADDR, &other));
+        assert!(!tracker_complete_report(
+            &mut t,
+            ADDR + 1,
+            &extra(3, 21_000)
+        ));
+        assert_eq!(all(&t), before);
+    }
+
+    // The code of a repeat: it fills a missing one, replaces an ordinary one of the same report, stands
+    // in conflict with an emergency one so that the emergency is kept, and gives way to a newer code. A
+    // repeat with no code changes nothing.
+    // REQ: OA-TRK-088
+    #[test]
+    fn a_repeat_gives_its_code_and_never_hides_an_emergency() {
+        use crate::types::NONE_I32;
+        for (first, newer, again, want) in [
+            (NO_IDENT, NO_IDENT, 0o7700, (0o7700, 0)),
+            (0o1234, NO_IDENT, 0o7700, (0o7700, 0)),
+            (0o1234, NO_IDENT, 0o4321, (0o4321, 0)),
+            (0o7700, NO_IDENT, 0o1234, (NO_IDENT, 3)),
+            (0o7500, NO_IDENT, 0o7700, (NO_IDENT, 4)),
+            (0o7700, NO_IDENT, NO_IDENT, (0o7700, 0)),
+            (0o1234, 0o1234, 0o7700, (0o1234, 0)),
+        ] {
+            let mut t = tracker_new(&cfg(2, 0)).unwrap();
+            let mut out = output_new(1 << 12);
+            for (k, ident) in [first, newer].into_iter().enumerate() {
+                let mut m = at(k as i64, 0, 100.0);
+                m.ident = ident;
+                tracker_update(&mut t, &m, &mut out);
+            }
+            let before = tracker_held_ident(&t, ADDR);
+            let counted = format!("{:?}", t.stats);
+            let changed = tracker_complete_report(
+                &mut t,
+                ADDR,
+                &ReportExtra {
+                    toa_ns: at(0, 0, 1.0).toa_ns,
+                    sensor: 1,
+                    ident: again,
+                    alt_ft: NONE_I32,
+                    alt_quant_ft: 0,
+                },
+            );
+            let after = tracker_held_ident(&t, ADDR);
+            let (code, level, _) = after.unwrap();
+            assert_eq!((code, level), want, "{first:o} {newer:o} {again:o}");
+            assert_eq!(changed, after != before, "{first:o} {newer:o} {again:o}");
+            // Only a conflict is counted, as between two reports.
+            assert!(level > 0 || format!("{:?}", t.stats) == counted);
+        }
     }
 
     fn baro(t_ns: i64, altitude_ft: i32, rate_fpm: i32) -> Measurement {

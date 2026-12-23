@@ -1075,6 +1075,7 @@ fn the_tables_reserve_what_the_adoption_counts_and_nothing_when_it_is_off() {
     let f = make_fusion(|_| {});
     let a = f.adopt.as_ref().unwrap();
     let expected = a.pairs_capacity() * AdoptState::pair_size()
+        + a.offers_capacity() * AdoptState::offer_size()
         + a.log_capacity() * core::mem::size_of::<AdoptRecord>()
         + a.renames_capacity() * core::mem::size_of::<(u32, u32)>();
     assert_eq!(fusion_addr_adopt_bytes(&f), expected);

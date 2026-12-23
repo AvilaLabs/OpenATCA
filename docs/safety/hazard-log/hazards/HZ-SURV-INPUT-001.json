@@ -649,7 +649,7 @@
     {
       "requirement_id": "OA-TRK-452",
       "file": "crates/oa-track/src/shell/fusion/check_events_tests.rs",
-      "test_name": "a_radar_only_plot_is_not_recorded"
+      "test_name": "a_radar_only_plot_is_recorded_as_naming_no_aircraft"
     },
     {
       "requirement_id": "OA-TRK-452",

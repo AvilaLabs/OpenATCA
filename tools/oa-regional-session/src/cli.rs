@@ -783,6 +783,7 @@ fn feed_state_text(state: oa_display::core::safety::FeedState) -> String {
             format!("REGISTRATION_NOT_CONVERGING_{events}")
         }
         FeedState::RegistrationMore { radars } => format!("REGISTRATION_MORE_{radars}"),
+        FeedState::NoticesMore { notices } => format!("NOTICES_MORE_{notices}"),
     }
 }
 

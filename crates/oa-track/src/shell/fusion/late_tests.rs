@@ -313,9 +313,10 @@ fn late_buckets_past_the_work_limit_are_taken_by_the_next_advances() {
         };
         frame(&mut f, second, &[], &adsb, &mut out);
         let st = fusion_stats(&f);
-        waits.push((st.processed - done, st.late_work_waits));
+        waits.push((st.processed - done, st.late_work_waits, st.late_waits_run));
     }
-    assert_eq!(waits, [(2, 3), (3, 5), (4, 6), (5, 6)]);
+    // The last: advances in a row that left something waiting.
+    assert_eq!(waits, [(2, 3, 1), (3, 5, 2), (4, 6, 3), (5, 6, 0)]);
     let st = fusion_stats(&f);
     assert_eq!((st.adsb_late, st.adsb_past_window), (0, 0));
     assert!(tracker_predict_checked(&f.tracker, OTHER, 24 * NS).is_ok());
@@ -805,6 +806,9 @@ fn a_track_moved_back_keeps_its_height_and_flags_and_only_in_a_late_bucket() {
 /// The seconds of the step-time measurement.
 const STEP_SECONDS: i64 = 60;
 
+/// The case of the step-time measurement in which every plot comes again 0.3 s later with another code.
+const AGAIN: &str = "late, every plot sent again with another code";
+
 /// The step-time measurement's radars and traffic.
 struct StepTraffic {
     sites: Vec<RadarSite>,
@@ -898,6 +902,7 @@ fn late_step_time_at_10_000_aircraft() {
     let StepTraffic { sites, adsb, plots } = step_traffic();
     for (name, bound, on_time, gap, new_at) in [
         ("on time", LATE_BOUND_NS, true, false, 0),
+        (AGAIN, LATE_BOUND_NS, false, false, 0),
         ("late, bound 0 s", 0, false, false, 0),
         ("late, bound 10 s", LATE_BOUND_NS, false, false, 0),
         (
@@ -940,6 +945,10 @@ fn late_step_time_at_10_000_aircraft() {
             vec![Vec::new(); STEP_SECONDS as usize + 4];
         for &(latency, r, p) in &plots {
             plots_at[frame_of(p.time_ns, latency)].push((r, p));
+            if name == AGAIN {
+                let mode_a = CODE + 1;
+                plots_at[frame_of(p.time_ns, latency + 300)].push((r, RadarPlot { mode_a, ..p }));
+            }
         }
         let tc = fusion_tracker_config(
             &TrackerConfig {
@@ -1559,5 +1568,567 @@ fn late_plots_of_many_radars_figures() {
                 on.0, on.1, on.2, on.3, late.0, late.1, late.2, late.3
             );
         }
+    }
+}
+
+// At a full queue a report that comes in takes the place of the oldest one waiting for work: the
+// new ones all stay, the newest of the waiting ones stay longest, and an emergency code keeps its
+// place. A report older than those waiting displaces none of them.
+// REQ: OA-TRK-088
+#[test]
+fn at_a_full_queue_new_reports_go_before_waiting_ones() {
+    let other = |t: f64, code| report(OTHER, t, 5_000.0, 20_000, code);
+    let full = || {
+        let (mut f, mut out) = tracked(&[(ADDR, 0.0)], 20);
+        f.late_work_max = 0;
+        let late: Vec<Measurement> = (15..20)
+            .map(|t| other(f64::from(t), if t == 15 { 0o7700 } else { NO_IDENT }))
+            .collect();
+        frame(&mut f, 21, &[], &late, &mut out);
+        assert_eq!(f.pend_adsb.len(), 5);
+        f.pending_max = 8;
+        f
+    };
+    let times = |f: &Fusion| {
+        let mut t: Vec<i64> = f.pend_adsb.iter().map(|m| m.toa_ns / NS).collect();
+        t.sort_unstable();
+        t
+    };
+    let mut f = full();
+    for i in 0..6 {
+        let m = report(ADDR + i, 22.0, 20_000.0 * f64::from(i), 20_000, NO_IDENT);
+        fusion_adsb(&mut f, &m);
+    }
+    assert_eq!(times(&f), [15, 19, 22, 22, 22, 22, 22, 22]);
+    let st = fusion_stats(&f);
+    assert_eq!((st.pending_overflow, st.pending_displaced), (3, 3));
+    // The seventh takes the last ordinary one, and then the rotation decides.
+    for i in 6..8 {
+        let m = report(ADDR + i, 22.0, 20_000.0 * f64::from(i), 20_000, NO_IDENT);
+        fusion_adsb(&mut f, &m);
+    }
+    assert_eq!(times(&f), [15, 22, 22, 22, 22, 22, 22, 22]);
+    assert_eq!(f.waiting_adsb, (5, 5));
+    let mut f = full();
+    for t in [22.0, 22.1, 22.2, 14.0] {
+        fusion_adsb(&mut f, &other(t, NO_IDENT));
+    }
+    // The rotation begins at the first place, which it leaves for its code.
+    assert_eq!(times(&f), [14, 15, 17, 18, 19, 22, 22, 22]);
+    assert_eq!(f.waiting_adsb, (0, 5));
+}
+
+// The same for plots, and the loss is the radar's whose plot it was.
+// REQ: OA-TRK-088
+#[test]
+fn at_a_full_queue_new_plots_go_before_waiting_ones() {
+    let (mut f, mut out) = tracked(&[(ADDR, 0.0)], 20);
+    f.late_work_max = 0;
+    // One of a second still open comes first in the queue, where the rotation begins.
+    let late: Vec<RadarPlot> = std::iter::once(22.2)
+        .chain((15..20).map(f64::from))
+        .map(|t| plot_at(t, 0.0, ADDR, CODE))
+        .collect();
+    frame(&mut f, 21, &late, &[], &mut out);
+    f.pending_max = 6;
+    let new = [
+        plot_at(22.0, 0.0, ADDR, CODE),
+        plot_at(22.5, 9_000.0, OTHER, CODE),
+    ];
+    fusion_plots(&mut f, 0, &new);
+    let mut times: Vec<i64> = f.pend_plots.iter().map(|p| p.plot.time_ns / NS).collect();
+    times.sort_unstable();
+    assert_eq!(times, [17, 18, 19, 22, 22, 22]);
+    let st = fusion_stats(&f);
+    assert_eq!((st.pending_plot_displaced, st.plots_lost_radar[0]), (2, 2));
+}
+
+// A repeat of a processed plot with its address, altitude or code put right is not an exact copy:
+// one no track took the first time is used, one a track took goes to that track, and one that says all
+// the same is still left out.
+// REQ: OA-TRK-088
+#[test]
+fn a_repeat_with_another_address_altitude_or_code_is_not_a_copy() {
+    let right = plot_at(20.4, 0.0, ADDR, CODE);
+    let height = plot_at(20.4, 0.0, ADDR, CODE).alt_ft + 100;
+    for (first, applied) in [
+        (right, 0),
+        (
+            RadarPlot {
+                addr: OTHER,
+                ..right
+            },
+            1,
+        ),
+        (
+            RadarPlot {
+                alt_ft: height,
+                ..right
+            },
+            0,
+        ),
+        (
+            RadarPlot {
+                mode_a: 0o7700,
+                ..right
+            },
+            0,
+        ),
+    ] {
+        let (mut f, mut out) = tracked(&[(ADDR, 0.0)], 20);
+        frame(&mut f, 21, &[first], &[], &mut out);
+        let before = *fusion_stats(&f);
+        frame(&mut f, 22, &[right], &[], &mut out);
+        let st = *fusion_stats(&f);
+        let copies =
+            u64::from(first.addr == ADDR && first.alt_ft == right.alt_ft && first.mode_a == CODE);
+        assert_eq!(st.plots_duplicate, copies, "{first:?}");
+        assert_eq!(
+            st.plots_applied - before.plots_applied,
+            applied,
+            "{first:?}"
+        );
+        assert_eq!(st.plots_repeated, 1 - copies - applied, "{first:?}");
+        assert_eq!((st.plots_second_of_scan, st.plots_lost_radar[0]), (0, 0));
+        assert_eq!(fusion_plots_unaccounted(&f), 0);
+    }
+}
+
+/// An aircraft without ADS-B whose every plot is sent again with a code the first did not have: both
+/// in their own second, or (`late`) two and three seconds after it. The candidates confirmed and
+/// the most tracks live at once.
+fn repeats_with_a_code(late: bool) -> (u64, usize) {
+    let mut f = make_fusion(|_| {});
+    let mut out = output_new(1 << 18);
+    let mut most = 0;
+    for s in 1..=70_i64 {
+        let mut now = Vec::new();
+        for scan in 0..14 {
+            let t = 1.7 + 4.8 * f64::from(scan);
+            let first = plot_at(t, 0.0, NO_ADDR, crate::radar::NONE_CODE);
+            let again = plot_at(t, 0.0, NO_ADDR, 0o7700);
+            let at = first.time_ns / NS;
+            let wait = i64::from(late);
+            if at + 2 * wait == s {
+                now.push(first);
+            }
+            if at + 3 * wait == s {
+                now.push(again);
+            }
+        }
+        frame(&mut f, s, &now, &[], &mut out);
+        most = most.max(live_keys(&f).len());
+    }
+    let st = fusion_stats(&f);
+    println!(
+        "REPEATS late {late}: confirmed {} most {most} {st:?}",
+        st.cand_confirmed
+    );
+    (st.cand_confirmed, most)
+}
+
+// A radar that sends its plots again with a code makes no more tracks late than on time.
+// REQ: OA-TRK-088
+#[test]
+fn repeats_with_a_corrected_code_make_no_more_tracks_late_than_on_time() {
+    let (on, late) = (repeats_with_a_code(false), repeats_with_a_code(true));
+    assert!(late.1 <= on.1, "on time {on:?} late {late:?}");
+}
+
+/// What a radar says of an aircraft in a plot: the Mode S address, the altitude and the code.
+type Said = (u32, i32, u16);
+
+/// [`sent_after`] with both in the plot's own second, or (`late`) the first in its own and the second two
+/// seconds later.
+fn sent_twice(said: (Said, Said), late: bool, adsb: bool) -> (Vec<(u16, u8, i32)>, FusionStats) {
+    sent_after(said, (0, 2 * i64::from(late)), adsb)
+}
+
+/// An aircraft that `adsb` reports each second or not, and a radar that sends each plot of its scans
+/// twice, saying `first` and then `again` of the aircraft, from the third scan on, so many seconds after
+/// the plot's own (`waits`). After each frame a repeat came in, gives the code the aircraft's one track
+/// holds with its conflict level, and its altitude; and the counts at the end.
+fn sent_after(
+    (first, again): (Said, Said),
+    waits: (i64, i64),
+    adsb: bool,
+) -> (Vec<(u16, u8, i32)>, FusionStats) {
+    let mut f = make_fusion(|_| {});
+    let mut out = output_new(1 << 18);
+    let mut after = Vec::new();
+    for s in 1..=70_i64 {
+        let (mut now, mut repeated) = (Vec::new(), false);
+        for scan in 0..14 {
+            let t = 1.7 + 4.8 * f64::from(scan);
+            let plot = |(addr, alt_ft, code): Said| RadarPlot {
+                alt_ft,
+                ..plot_at(t, 0.0, addr, code)
+            };
+            let at = plot(first).time_ns / NS;
+            if at + waits.0 == s {
+                now.push(plot(first));
+            }
+            if scan >= 3 && at + waits.1 == s {
+                now.push(plot(again));
+                repeated = true;
+            }
+        }
+        let reports = if adsb {
+            vec![report(ADDR, s as f64, 0.0, 20_000, NO_IDENT)]
+        } else {
+            Vec::new()
+        };
+        frame(&mut f, s, &now, &reports, &mut out);
+        if repeated {
+            let keys = live_keys(&f);
+            let st = fusion_stats(&f);
+            assert_eq!(
+                keys.len(),
+                1,
+                "{first:?} {again:?} {waits:?}, second {s}: {keys:x?} {st:?}"
+            );
+            let (code, level, _) =
+                crate::shell::tracker::tracker_held_ident(&f.tracker, keys[0]).unwrap();
+            let (row, _, _) =
+                crate::shell::tracker::tracker_predict_checked(&f.tracker, keys[0], (s + 1) * NS)
+                    .unwrap();
+            let height = if row.flags & O_HAS_ALT == 0 {
+                NONE_I32
+            } else {
+                (row.alt_ft / 100.0).round() as i32 * 100
+            };
+            after.push((code, level, height));
+        }
+    }
+    assert_eq!(fusion_plots_unaccounted(&f), 0);
+    (after, *fusion_stats(&f))
+}
+
+// A plot sent again with a code the first did not have gives it to the track in the frame it comes
+// in, every scan, whether both are on time or the second is late, with an address or without; the
+// position is updated once a scan and the radar has lost nothing.
+// REQ: OA-TRK-088
+#[test]
+fn a_repeat_gives_its_emergency_code_to_the_track_in_the_same_frame() {
+    let none = crate::radar::NONE_CODE;
+    let mut wrong = Vec::new();
+    for code in [0o7500, 0o7600, 0o7700] {
+        for (first, again) in [(none, code), (code, none), (CODE, code), (code, CODE)] {
+            for (late, addr, adsb) in [
+                (false, NO_ADDR, true),
+                (false, ADDR, true),
+                (true, NO_ADDR, true),
+                (true, ADDR, true),
+                (false, NO_ADDR, false),
+                (true, NO_ADDR, false),
+                (true, ADDR, false),
+            ] {
+                let said = ((addr, 20_000, first), (addr, 20_000, again));
+                let (after, st) = sent_twice(said, late, adsb);
+                let shows = |&(held, level, _): &(u16, u8, i32)| {
+                    held == code || level == crate::types::ident_conflict_level(code)
+                };
+                let text = format!(
+                    "{first:o} then {again:o}, late {late}, addr {addr:x}, ADS-B {adsb}: \
+                     {} of {} show it, applied {} lost {} confirmed {}",
+                    after.iter().filter(|a| shows(a)).count(),
+                    after.len(),
+                    st.plots_applied,
+                    st.plots_lost_radar[0],
+                    st.cand_confirmed,
+                );
+                println!("REPEAT {text}");
+                // As many as when the second plot is a late copy of the first, which is left out.
+                let (_, once) = sent_twice((said.0, said.0), true, adsb);
+                assert!(once.plots_applied >= 11 && once.plots_repeated == 0);
+                if !after.iter().all(shows)
+                    || (st.plots_applied, st.plots_lost_radar[0]) != (once.plots_applied, 0)
+                {
+                    wrong.push(text);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// The altitude of a repeat reaches the track too, in the same frame, and the
+// position is the one the first plot gave: every scan's track is where it is without the repeats.
+// REQ: OA-TRK-088
+#[test]
+fn a_repeat_gives_its_altitude_to_the_track() {
+    let none = crate::radar::NONE_CODE;
+    for late in [false, true] {
+        // Without the repeat (a late copy is left out) the track has the wrong altitude.
+        let said = (NO_ADDR, 20_100, none);
+        let (wrong, once) = sent_twice((said, said), true, false);
+        assert!(wrong.iter().all(|a| a.2 == 20_100), "{wrong:?}");
+        let (after, st) = sent_twice((said, (NO_ADDR, 20_000, none)), late, false);
+        // The first three scans had no repeat, so the altitude comes down from there.
+        assert!(
+            after[6..].iter().all(|a| a.2 == 20_000),
+            "late {late}: {after:?}"
+        );
+        let applied = (st.plots_applied, st.plots_lost_radar[0]);
+        assert_eq!(applied, (once.plots_applied, 0), "late {late}");
+    }
+}
+
+/// When the first plot and its repeat come in, seconds after the plot: both in the open second, both late
+/// in one frame, one of each, and late in two frames.
+const WAITS: [(i64, i64); 4] = [(0, 0), (2, 2), (0, 2), (1, 3)];
+
+// Of a plot and its correction the later word stands, lower or higher, whether both are late in one
+// frame, both in the open second or one of each, and with a first plot that gave no address.
+// REQ: OA-TRK-088
+#[test]
+fn the_later_word_of_a_plot_sent_twice_stands() {
+    let none = crate::radar::NONE_CODE;
+    let mut wrong = Vec::new();
+    for waits in WAITS {
+        for (first, again) in [
+            ((NO_ADDR, 20_100, CODE), (NO_ADDR, 20_000, CODE)),
+            ((NO_ADDR, 19_900, CODE), (NO_ADDR, 20_000, CODE)),
+            ((NO_ADDR, 20_100, CODE), (ADDR, 20_000, CODE)),
+            ((NO_ADDR, 19_900, none), (ADDR, 20_000, CODE)),
+            ((NO_ADDR, 20_000, CODE + 1), (NO_ADDR, 20_000, CODE)),
+            ((NO_ADDR, 20_000, CODE - 1), (NO_ADDR, 20_000, CODE)),
+            ((NO_ADDR, 20_000, CODE + 1), (ADDR, 20_000, CODE)),
+            ((ADDR, 20_100, CODE - 1), (ADDR, 20_000, CODE)),
+        ] {
+            // With no ADS-B the altitude is the plots' alone; it takes the first scans to come to it.
+            for (adsb, from) in [(true, 4), (false, 6)] {
+                if !adsb && again.0 != NO_ADDR {
+                    continue;
+                }
+                let copy = (waits.0, waits.0 + 2);
+                let (_, once) = sent_after((first, first), copy, adsb);
+                let (after, st) = sent_after((first, again), waits, adsb);
+                let stands = after[from..].iter().all(|a| (a.0, a.2) == (CODE, 20_000));
+                if !stands || st.plots_applied != once.plots_applied || st.plots_repeated != 11 {
+                    let (applied, repeated) = (st.plots_applied, st.plots_repeated);
+                    wrong.push(format!(
+                        "{waits:?} {first:?} {again:?} ADS-B {adsb}: applied {applied} of {}, \
+                         repeated {repeated}, {after:?}",
+                        once.plots_applied
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An aircraft that reports 20,000 ft each second, and one plot of it said three times, `waits` seconds
+/// after its time, with the altitudes `says` and the address in the word `named` or in none. The code and
+/// altitude of the plot in the track's history, and the plots applied and repeated.
+fn three_words(waits: [i64; 3], says: [i32; 3], named: usize) -> (Option<(u16, i32)>, (u64, u64)) {
+    let mut f = make_fusion(|_| {});
+    let mut out = output_new(1 << 18);
+    let word = |w: usize| RadarPlot {
+        alt_ft: says[w],
+        addr: if w == named { ADDR } else { NO_ADDR },
+        ..plot_at(20.5, 0.0, NO_ADDR, CODE)
+    };
+    for s in 1..=24_i64 {
+        let now: Vec<_> = (0..3).filter(|&w| 20 + waits[w] == s).map(word).collect();
+        let reports = [report(ADDR, s as f64, 0.0, 20_000, NO_IDENT)];
+        frame(&mut f, s, &now, &reports, &mut out);
+    }
+    assert_eq!(fusion_plots_unaccounted(&f), 0);
+    let sensor = f.sites[0].sensor;
+    let held = tracker_report_said(&f.tracker, ADDR, word(0).time_ns, sensor);
+    let st = fusion_stats(&f);
+    (held, (st.plots_applied, st.plots_repeated))
+}
+
+// Of three words about one plot the last stands, whichever of them come together, on time or late, with an
+// address in the first, the second, the third or none; the report the track holds says it. Also where the
+// first is 200 ft off, so that no track takes it, and the second, which names the aircraft, is the plot.
+// REQ: OA-TRK-088
+#[test]
+fn the_last_of_three_words_about_a_plot_stands() {
+    let mut wrong = Vec::new();
+    for waits in [[0, 0, 0], [2, 2, 2], [0, 2, 2], [0, 0, 2], [1, 3, 4]] {
+        for named in 0..=3 {
+            for says in [
+                [19_900, 20_000, 20_100],
+                [20_100, 20_000, 19_900],
+                [20_000, 20_100, 19_900],
+            ] {
+                let got = three_words(waits, says, named);
+                if got != (Some((CODE, says[2])), (1, 2)) {
+                    wrong.push(format!("{waits:?} named {named} {says:?}: {got:?}"));
+                }
+            }
+        }
+    }
+    for waits in [[0, 0, 0], [2, 2, 2]] {
+        let says = [20_200, 20_000, 20_100];
+        let got = three_words(waits, says, 1);
+        if got != (Some((CODE, says[2])), (1, 1)) {
+            wrong.push(format!("{waits:?} {says:?}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A radar-only aircraft of 11 scans, whose plots the radar sends again as `again` says: the scan, the
+/// seconds after the plot, what it says. `other` reports each second 10 km north or not. The fusion after
+/// `seconds`.
+fn sent_again(again: &[(i64, i64, Said)], other: Option<u32>, seconds: i64) -> Fusion {
+    let mut f = make_fusion(|_| {});
+    fusion_set_addr_adopt(&mut f, true);
+    let mut out = output_new(1 << 18);
+    for s in 1..=seconds {
+        let mut now = Vec::new();
+        for scan in 0..11 {
+            let t = 1.7 + 4.8 * scan as f64;
+            let first = plot_at(t, 0.0, NO_ADDR, CODE);
+            if first.time_ns / NS == s {
+                now.push(first);
+            }
+            for &(of, wait, (addr, alt_ft, code)) in again {
+                if of == scan && first.time_ns / NS + wait == s {
+                    now.push(RadarPlot {
+                        alt_ft,
+                        ..plot_at(t, 0.0, addr, code)
+                    });
+                }
+            }
+        }
+        let reports: Vec<_> = other
+            .map(|addr| report(addr, s as f64, 10_000.0, 20_000, NO_IDENT))
+            .into_iter()
+            .collect();
+        frame(&mut f, s, &now, &reports, &mut out);
+    }
+    assert_eq!(fusion_plots_unaccounted(&f), 0);
+    f
+}
+
+// A radar-born track takes the address of its repeats when two scans in a row name it: not on one, not
+// when another comes between, not address 0, and not one another track has. A repeat of a plot the track
+// took before it was renamed still reaches it.
+// REQ: OA-TRK-088, OA-TRK-443
+#[test]
+fn a_track_takes_the_address_two_scans_of_repeats_give() {
+    let says = |addr| (addr, 20_000, CODE);
+    for wait in [0, 2] {
+        let on = |scans: &[(i64, u32)]| -> Vec<(i64, i64, Said)> {
+            scans.iter().map(|&(s, a)| (s, wait, says(a))).collect()
+        };
+        let named = |scans: &[(i64, u32)]| live_keys(&sent_again(&on(scans), None, 58));
+        assert_eq!(named(&[(5, ADDR), (6, ADDR)]), [ADDR], "{wait}");
+        assert_eq!(named(&[(5, ADDR), (7, ADDR), (8, ADDR)]), [ADDR], "{wait}");
+        for scans in [
+            vec![(5, ADDR)],
+            vec![(5, ADDR), (6, OTHER), (7, ADDR)],
+            vec![(5, 0), (6, 0), (7, 0)],
+        ] {
+            let keys = named(&scans);
+            assert!(
+                keys.len() == 1 && keys[0] >= KEY_RADAR_BASE,
+                "{scans:x?}: {keys:x?}"
+            );
+        }
+        // One plot sent again twice is one scan.
+        let mut twice = on(&[(5, ADDR)]);
+        twice.push((5, wait + 1, (ADDR, 20_100, CODE)));
+        let keys = live_keys(&sent_again(&twice, None, 58));
+        assert!(
+            keys.len() == 1 && keys[0] >= KEY_RADAR_BASE,
+            "{wait}: {keys:x?}"
+        );
+        // Another track has the address: the repeat is a plot of its own, and moves neither.
+        let f = sent_again(&on(&[(5, ADDR), (6, ADDR)]), Some(ADDR), 58);
+        let keys = live_keys(&f);
+        assert!(keys.len() == 2 && keys.contains(&ADDR), "{keys:x?}");
+        assert_eq!(fusion_stats(&f).plots_repeated, 0, "{wait}");
+        assert_eq!(fusion_last_plot_ns(&f, ADDR, 0), None);
+        // The plot of scan 6 again, after the track has the address.
+        let mut late = on(&[(5, ADDR), (6, ADDR)]);
+        late.push((6, 4, (NO_ADDR, 20_000, 0o7700)));
+        let f = sent_again(&late, None, 34);
+        assert_eq!(live_keys(&f), [ADDR], "{wait}");
+        assert_eq!(fusion_stats(&f).plots_repeated, 3, "{wait}");
+        let said = crate::shell::tracker::tracker_held_ident(&f.tracker, ADDR).unwrap();
+        assert!(said.0 == 0o7700 || said.1 == crate::types::ident_conflict_level(0o7700));
+    }
+}
+
+// Two plots of one place whose altitude and discrete code both differ are of two aircraft, on time and
+// late, and each has its track; with one code, or a code that is not discrete, the second corrects the
+// first.
+// REQ: OA-TRK-088
+#[test]
+fn two_plots_at_one_place_with_other_altitude_and_code_are_two_aircraft() {
+    for waits in WAITS {
+        for (code, want) in [(CODE + 1, 2), (CODE, 1), (0o1200, 1)] {
+            let mut f = make_fusion(|_| {});
+            let mut out = output_new(1 << 18);
+            for s in 1..=70_i64 {
+                let mut now = Vec::new();
+                for scan in 0..14 {
+                    let p = plot_at(1.7 + 4.8 * f64::from(scan), 0.0, NO_ADDR, CODE);
+                    let other = RadarPlot {
+                        alt_ft: 25_000,
+                        mode_a: code,
+                        ..p
+                    };
+                    if p.time_ns / NS + waits.0 == s {
+                        now.push(p);
+                    }
+                    if p.time_ns / NS + waits.1 == s {
+                        now.push(other);
+                    }
+                }
+                frame(&mut f, s, &now, &[], &mut out);
+            }
+            let keys = live_keys(&f);
+            let st = fusion_stats(&f);
+            assert_eq!(keys.len(), want, "{waits:?} {code:o}: {keys:?} {st:?}");
+            assert_eq!(st.plots_repeated == 0, want == 2, "{waits:?} {code:o}");
+            assert_eq!(fusion_plots_unaccounted(&f), 0);
+        }
+    }
+}
+
+// The position of the track with repeats is bit for bit the one without them.
+// REQ: OA-TRK-088
+#[test]
+fn a_repeat_moves_no_position() {
+    let run = |again: Option<Said>| {
+        let mut f = make_fusion(|_| {});
+        let mut out = output_new(1 << 18);
+        for s in 1..=60_i64 {
+            let mut now = Vec::new();
+            for scan in 0..12 {
+                let t = 1.7 + 4.8 * f64::from(scan);
+                let first = plot_at(t, 0.0, NO_ADDR, CODE);
+                if first.time_ns / NS == s {
+                    now.push(first);
+                }
+                if first.time_ns / NS + 2 == s && scan > 3 {
+                    now.extend(again.map(|(addr, alt_ft, code)| RadarPlot {
+                        alt_ft,
+                        ..plot_at(t, 0.0, addr, code)
+                    }));
+                }
+            }
+            frame(&mut f, s, &now, &[], &mut out);
+        }
+        let ticks: Vec<(i64, i32, i32)> = (0..out.t_ns.len())
+            .filter(|&i| out.flags[i] & crate::types::O_TICK != 0)
+            .map(|i| (out.t_ns[i], out.lat_e7[i], out.lon_e7[i]))
+            .collect();
+        (ticks, fusion_stats(&f).plots_repeated)
+    };
+    let (alone, none) = run(None);
+    assert!(alone.len() > 30 && none == 0);
+    for said in [(NO_ADDR, 20_000, 0o7700), (NO_ADDR, 20_100, CODE)] {
+        let (with, repeated) = run(Some(said));
+        assert_eq!(repeated, 8, "{said:?}");
+        assert_eq!(with, alone, "{said:?}");
     }
 }

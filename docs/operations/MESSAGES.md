@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-776 texts, 702 of them failures or refusals: 234 already named a next action, 409 changed to name one (251 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+777 texts, 703 of them failures or refusals: 234 already named a next action, 410 changed to name one (252 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -72,8 +72,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-061 | `SEP needs two different targets` | SEP has the same target twice | the text says what to give | `crates/oa-display/src/core/ctl_tools.rs` |
 | MSG-062 | `SEP table full (4 readouts): CLEAR SEP first` | a fifth SEP readout is asked for | the text says to CLEAR SEP | `crates/oa-display/src/core/ctl_tools.rs` |
 | MSG-063 | `TRAIL must be 0 to 10` | TRAIL is outside its range | the text gives the range | `crates/oa-display/src/core/ctl_tools.rs` |
-| MSG-064 | `FEED {name} CLOCK MISMATCH - REPORT TO TECHNICIAN` | a feed's clock disagrees with the picture's | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
-| MSG-065 | `FEED {name} COVERAGE LIMITED - REPORT TO TECHNICIAN` | a feed covers less than the picture | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-064 | `FEED {name} CLOCK MISMATCH - REPORT TO TECHNICIAN` | a feed's times are later than the picture's; or a radar's plots lie ahead of the ADS-B reports (a slow clock), or all come over 3 s late with too few compared to tell a slow clock from a slow link; under ADSB, most radars are ahead alike | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
+| MSG-065 | `FEED {name} COVERAGE LIMITED - REPORT TO TECHNICIAN` | reports of the feed were not used: they came too late, were more than there was room for, or were passed by newer ones; under BACKLOG they wait and none is lost yet | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-066 | `FEED {name} DISCONNECTED - REPORT TO TECHNICIAN` | a feed is disconnected | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-067 | `FEED {name} HEALTH INCONSISTENT - REPORT TO TECHNICIAN` | a feed's health report contradicts itself | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-068 | `FEED {name} LOST - REPORT TO TECHNICIAN, AGE {age}` | a feed has sent nothing for longer than its limit | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
@@ -522,6 +522,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-509 | `the relief offered at unit {} timed out; enter RELIEF {} {} again` | ACCEPT RELIEF is entered after the offer's five minutes | enter RELIEF again | `crates/oa-relief/src/core/signin.rs` |
 | MSG-510 | `TERRAIN NOT LOADED - REPORT TO TECHNICIAN` | terrain tiles were not loaded: refused at setup or needed by an aircraft and missing (the standing notice carries the number of tiles) | REPORT TO TECHNICIAN | `crates/oa-net-state/src/net.rs` |
 | MSG-511 | `REG NOTICES +{radars} MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | the ending of the line carries the step | `crates/oa-display/src/core/safety.rs` |
+| MSG-819 | `MORE NOTICES - REPORT TO TECHNICIAN, COUNT {notices}` | more kinds of notice (lost radars, sources losing reports, wrong clocks, reports waiting, registration) have something to say than the scope has lines for; the line counts those of the kinds without one | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-512 | ` MORE RADARS - REPORT TO TECHNICIAN` | more radars have registration notices than the scope has room for | REPORT TO TECHNICIAN | `crates/oa-display/src/core/safety.rs` |
 | MSG-515 | `{verb} takes unit 1 to {positions}` | the unit of a sign-in entry is not one of the positions of a demo of more than two | the text gives the units | `crates/oa-relief/src/core/signin.rs` |
 | MSG-516 | `the position must be unit 1 or 2` | the unit of a sign-in entry is not 1 or 2 | the text gives the units | `crates/oa-relief/src/core/signin.rs` |

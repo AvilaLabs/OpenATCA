@@ -298,6 +298,8 @@ pub const LATE_WORK_PER_REPORT: u64 = 12;
 pub const NETWORK_SEEN_PLOT_SETS: usize = 1 << 15;
 pub const SEEN_PLOT_SETS: usize = 1 << 12;
 pub const SEEN_WAYS: usize = 4;
+/// How many plots of its radar and time a plot is looked for among, to find the plot it repeats.
+pub const REPEAT_LOOK_BACK: usize = 16;
 /// Gated pairs one source forms in one bucket in the network profile, 256. The same run: the most
 /// pairs any one source formed in one 1 s bucket was 83 (81 at 120 sites; at most 52 plots), so
 /// 2 x 83 = 166, rounded up to the power of two 256. Pairs beyond it are not formed and the

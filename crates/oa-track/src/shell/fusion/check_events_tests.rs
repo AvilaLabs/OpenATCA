@@ -102,7 +102,7 @@ fn reports_and_assigned_plots_are_recorded_in_the_order_applied() {
             CheckEvent::Plot { key, plot, how, .. } => {
                 Some((*key, plot.time_ns, *how & !HOW_UNAPPLIED))
             }
-            CheckEvent::Adsb(_) => None,
+            CheckEvent::Adsb(_) | CheckEvent::Lone { .. } => None,
         })
         .collect();
     assert_eq!(
@@ -118,18 +118,17 @@ fn reports_and_assigned_plots_are_recorded_in_the_order_applied() {
         .iter()
         .map(|e| match e {
             CheckEvent::Adsb(m) => m.toa_ns,
-            CheckEvent::Plot { plot, .. } => plot.time_ns,
+            CheckEvent::Plot { plot, .. } | CheckEvent::Lone { plot, .. } => plot.time_ns,
         })
         .collect();
     assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
     assert_eq!(fusion_check_events_lost(&f), 0);
 }
 
-// A plot of a radar-only track has no report to compare and is not recorded; nor is one before the
-// record is on.
+// A plot of a radar-only track is recorded as one that names no aircraft, once the tracker took it.
 // REQ: OA-TRK-452
 #[test]
-fn a_radar_only_plot_is_not_recorded() {
+fn a_radar_only_plot_is_recorded_as_naming_no_aircraft() {
     let (mut f, mut out) = fusion(4096);
     let mut far = plot_of_aircraft(SEC, NO_ADDR);
     far.range_m = 120_000.0;
@@ -144,8 +143,16 @@ fn a_radar_only_plot_is_not_recorded() {
         .all(|e| !matches!(e, CheckEvent::Plot { .. })));
     // The same note for a key above every address, directly.
     let before = fusion_check_events(&f).len();
-    check_events::note_plot_assigned(&mut f, MAX_AIRCRAFT_ADDRESS + 1, 0, HOW_ASSOC, &far);
+    let refused = HOW_ASSOC + HOW_UNAPPLIED;
+    check_events::note_plot_assigned(&mut f, MAX_AIRCRAFT_ADDRESS + 1, 0, refused, &far);
     assert_eq!(fusion_check_events(&f).len(), before);
+    check_events::note_plot_assigned(&mut f, MAX_AIRCRAFT_ADDRESS + 1, 0, HOW_ASSOC, &far);
+    let lone = CheckEvent::Lone {
+        radar: 0,
+        plot: far,
+    };
+    assert_eq!(fusion_check_events(&f)[before..], [lone]);
+    let before = before + 1;
     check_events::note_plot_assigned(&mut f, MAX_AIRCRAFT_ADDRESS, 0, HOW_ASSOC, &far);
     assert_eq!(fusion_check_events(&f).len(), before + 1);
 }
@@ -248,7 +255,7 @@ fn an_addressed_plot_refused_as_too_far_is_recorded_as_not_taken() {
         .iter()
         .filter_map(|e| match e {
             CheckEvent::Plot { key, how, .. } => Some((*key, *how)),
-            CheckEvent::Adsb(_) => None,
+            CheckEvent::Adsb(_) | CheckEvent::Lone { .. } => None,
         })
         .collect();
     assert_eq!(refused.len() as u64, fusion_stats(&on).hard_mismatch);
@@ -282,7 +289,7 @@ fn a_report_that_is_not_direct_adsb_is_not_recorded() {
         .iter()
         .filter_map(|e| match e {
             CheckEvent::Adsb(m) => Some(m.sensor),
-            CheckEvent::Plot { .. } => None,
+            CheckEvent::Plot { .. } | CheckEvent::Lone { .. } => None,
         })
         .collect();
     assert_eq!(recorded, [ReportKind::Direct.sensor()]);

@@ -1029,9 +1029,10 @@ fn take_back_if_ghosts(r: &mut RegState, t_ns: i64) {
     }
 }
 
-/// Holds each established axis to its step per minute from where it stood when the window opened.
+/// Holds each established axis to its step per minute from where it stood when the window opened. A
+/// residual timed before the window opened (a late plot's) is held by it too and opens none.
 fn rate_limit(r: &mut RegState, before: &Estimate, t_ns: i64) {
-    if r.rate_t_ns == i64::MIN || t_ns < r.rate_t_ns || t_ns - r.rate_t_ns >= REG_RATE_WINDOW_NS {
+    if r.rate_t_ns == i64::MIN || t_ns.saturating_sub(r.rate_t_ns) >= REG_RATE_WINDOW_NS {
         r.rate_t_ns = t_ns;
         r.rate0_range_m = before.range_m;
         r.rate0_az_deg = before.az_deg;
@@ -1040,7 +1041,9 @@ fn rate_limit(r: &mut RegState, before: &Estimate, t_ns: i64) {
     // back is walked to at the limit, and a track that starts at the references' plots meanwhile
     // stops the walk.
     let forced = t_ns < r.limited_until_ns;
-    if !forced && t_ns.saturating_sub(r.in_use_ns) < REG_RATE_ARM_NS {
+    // The hour is over for a late plot too, once the radar's newest has passed it.
+    let newest_ns = t_ns.max(r.t_ns);
+    if !forced && newest_ns.saturating_sub(r.in_use_ns) < REG_RATE_ARM_NS {
         return;
     }
     if forced || oa_ieee::sqrt(before.var_range_m2) <= REG_RATE_ARM_SIGMA_M {
@@ -2493,8 +2496,9 @@ mod tests {
 
     // REQ: OA-TRK-074
     #[test]
-    fn a_step_at_the_same_instant_stays_in_the_window_and_one_back_in_time_opens_a_new_one() {
-        let t0 = REG_RATE_ARM_NS;
+    fn a_step_at_the_same_instant_or_back_in_time_stays_in_the_window() {
+        // Past the arming hour by a window, so that a step a little back in time is past it too.
+        let t0 = REG_RATE_ARM_NS + REG_RATE_WINDOW_NS;
         let start = |r: &mut RegState| {
             r.in_use_ns = 0;
             r.var_range_m2 = 1.0;
@@ -2511,13 +2515,37 @@ mod tests {
         r.range_m = 3.0;
         rate_limit(&mut r, &before, t0);
         assert_eq!((r.range_m, r.rate_clipped), (2.0, 1));
-        // A step stamped earlier than the window opens a new one from where the estimate stood.
+        // A step stamped before the window opened, as a late plot's is, is held by it and opens
+        // none: with every other plot late the estimate still moves 2 m in the minute and no more.
         let mut r = reg_new();
         start(&mut r);
-        let before = Estimate::of(&r);
-        r.range_m = 3.0;
-        rate_limit(&mut r, &before, t0 - 1);
-        assert_eq!((r.range_m, r.rate_clipped), (3.0, 0));
+        for k in 1..=20 {
+            let before = Estimate::of(&r);
+            r.range_m += 1.0;
+            let late = if k % 2 == 1 { 3 * NS_PER_S } else { 0 };
+            rate_limit(&mut r, &before, t0 + k * NS_PER_S - late);
+            assert_eq!((r.range_m, r.rate_t_ns), (2.0, t0), "{k}");
+        }
+        assert_eq!(r.rate_clipped, 20);
+    }
+
+    // Once the radar's newest plot is past the arming hour, a late plot timed before the hour ended is
+    // held like any other; before that nothing is.
+    // REQ: OA-TRK-074
+    #[test]
+    fn a_late_step_from_before_the_arming_hour_is_held_once_the_hour_is_over() {
+        for (newest_ns, want) in [
+            (REG_RATE_ARM_NS - 1, 100.0),
+            (REG_RATE_ARM_NS, REG_RATE_LIMIT_RANGE_M_PER_MIN),
+        ] {
+            let mut r = reg_new();
+            (r.in_use_ns, r.t_ns) = (0, newest_ns);
+            (r.var_range_m2, r.var_az_deg2) = (1.0, 1.0e-6);
+            let before = Estimate::of(&r);
+            r.range_m = 100.0;
+            rate_limit(&mut r, &before, REG_RATE_ARM_NS - 5 * NS_PER_S);
+            assert_eq!(r.range_m, want, "{newest_ns}");
+        }
     }
 
     // REQ: OA-TRK-074

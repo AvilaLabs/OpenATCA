@@ -382,11 +382,12 @@
   always equals the slots found in the confirmed state by a scan of all of them, and the rows, their order and
   every count are those of the scan. A row is computed from the track's filter where it lies: only its
   reacquisition mark is written back, and a snapshot writes nothing.
-- **OA-TRK-443** A fusion gives a radar-born track the address its aircraft broadcasts, by either of two rules, and
-  by no other. The adoption is off in `fusion_new` and `fusion_new_network`; `fusion_set_addr_adopt(f, true)` turns
-  it on and keeps what it already holds, `false` drops it. Both rules rest on the 24-bit address in the ADS-B
-  report; the Mode 3/A code and the altitude only confirm it, and a code alone never joins, takes or retires
-  anything.
+- **OA-TRK-443** A fusion gives a radar-born track the address its aircraft broadcasts, by either of two rules, and by
+  no other but the radar's own: a radar that sends plots of two scans, which the track took, again with one
+  24-bit address that no track has, gives the track that address (OA-TRK-088), under the limits of room and with the record below. The
+  adoption is off in `fusion_new` and `fusion_new_network`; `fusion_set_addr_adopt(f, true)` turns it on and keeps
+  what it already holds, `false` drops it. The two rules rest on the 24-bit address in the ADS-B report; the Mode 3/A
+  code and the altitude only confirm it, and a code alone never joins, takes or retires anything.
   - **Consumer.** Each adoption and retirement is a record (below) that the consumer reads and empties at least
     once a minute of data. A consumer that does not read it is not harmed: once 32 records are held the next
     adoption or retirement is refused and counted (`adopt_log_full`), and the fusion behaves as with the adoption
@@ -995,7 +996,9 @@
     a displaced reference needs to show, and the time for an aircraft entering coverage to do the same.
     It is a guess, and the scenario tests report the time. Once an axis has been in use for an hour with
     a deviation of 10 m (0.02 degree), it moves at most 2 m (0.002 degree) a minute from where it stood
-    at the start of the minute, and each step cut back is counted. The 2 m is a guess, eight times the
+    at the start of the minute, and each step cut back is counted. A late plot timed before the minute began is
+    held by it too and begins no new one. Whether the hour is over is told by the radar's newest plot, so a late plot
+    timed before it was over is held like the rest. The 2 m is a guess, eight times the
     model's one-sigma drift of 0.25 m a minute; no measured radar bias history exists here. A realigned
     radar is followed at that rate after the hour (as soon as the estimate has restarted and its deviation
     is above 10 m, at once), and not at all while the state is suspect. Outside that hour a radar in use for
@@ -1071,10 +1074,36 @@
     candidate. A plot that reaches a track which has the radar's plot of that scan (less than half a scan from it,
     before or after) is not applied, one plot of a radar for a track in a scan: it is deferred and starts no
     track. A plot of an older scan than one the track has is superseded, not lost. An exact copy of a plot already
-    processed (the same radar, time, range and azimuth) is counted a duplicate and left out. A late plot of an older
+    processed (the same radar, time, range, azimuth, address, altitude and Mode A code) is counted a duplicate and left
+    out, also when the plot has been corrected since. A late plot of an older
     scan than a candidate of its radar holds, lying where that candidate then was, is superseded and starts no second
     candidate. Late plots of one scan count once toward a run of held plots. A candidate takes one hit a scan, as
     before. A report older than one already applied does not move back what the fusion keeps about the track.
+  - **Repeats.** A plot of the same radar, time, range and azimuth as one before it that says something else of the
+    aircraft is a repeat: the radar has added or corrected its address, altitude or Mode A code. It never updates a
+    position. Of a plot of the same bucket it fills in what that plot says before the bucket is processed. Of a plot
+    processed earlier it goes to the track that took that plot, in the advance it arrives in, whatever other tracks
+    are near: the code and the altitude as the plot's own, with the vertical estimate run again from the plot on. The
+    later word stands, by arrival, whether the plot and its repeat come in one advance or in two. A 24-bit address
+    that no track has goes to a radar-born track when the repeats of two scans, at most 36 s apart and with no other
+    address between, name it (OA-TRK-443); address 0 is none. A repeat that gives no code clears none.
+    One that gives another code replaces the plot's, except that 7400, 7500, 7600 and 7700 are not put out by another
+    code: the two then stand in conflict and the emergency is shown (OA-TRK-460). A newer code of the track stands. A
+    repeat is counted (`plots_repeated`), neither applied nor lost. It is a plot of its own, on time or late, when no
+    track took the first, when that track has ended, when it names another aircraft than the first plot or its track,
+    or when both the altitude and the discrete code differ from the first plot's and no address the two share says
+    they are one: two aircraft at one place. Where
+    only the track can tell, because the first plot named no aircraft and the repeat does, the repeat waits until the
+    bucket's plots have gone to their tracks. The repeat of a plot that a candidate took starts no second candidate.
+    Two exact copies on time are two plots, as before.
+  - **Limit of repeats.** The altitude is not given when the plot is no longer in the track's history of 12
+    measurements, or is the oldest there and came with an altitude, or the track is in an unconfirmed move. A plot
+    whose altitude is so far from its track's that no track takes it has no track for its repeat either. What the late
+    repeat of a plot says that only a candidate has is not kept: an emergency code sent that way in an aircraft's first
+    scans is shown with the first plot or repeat that brings it once the track exists, a scan later at 4.8 to 12 s a
+    scan. The track
+    that took a plot is known for the last 16,384 plots, 131,072 in the network profile (4 bytes each: 65,536 and
+    524,288 bytes).
   - **Limit of solving a second in several passes.** A pass commits on the plots it has. Of two aircraft 0.1 NM or less
     apart, the first pass can give its one plot to the other's track. With a second return of one aircraft in separate
     advances, short-lived radar-only tracks can come and go more often than with both on time, but no more are live
@@ -1088,9 +1117,10 @@
   - **Work of one advance**: buckets processed again are taken oldest first until they have cost 12 million units of work
     (tracks visited, pairs tested, initiation and index work, 12 a report or forecast from history). The rest wait in
     the input queue and are taken in the next advance, oldest first, while still inside the 10 s; a wait that passes
-    the 10 s is counted as late. They share the queue's room with new reports, so a queue that fills sheds by its
-    own rule, counted. Buckets not processed before are never held back. The waiting itself is not shown to the
-    controller; the losses it leads to are (OA-REG-098).
+    the 10 s is counted as late. They share the queue's room with new reports: a report that arrives
+    at a full queue takes the place of the oldest one waiting there that is of an older bucket and carries no emergency
+    code, and with none left the queue sheds by its own rule; either is counted. Buckets not processed before are never
+    held back. A wait that lasts is shown to the controller, and so are the losses it leads to (OA-REG-098).
   - **Superseded.** A plot or report older than everything its track's history holds (because 12 newer measurements are
     in, or the track began or restarted later) is not applied, starts no track, and is counted superseded by source. It
     is not a loss. Measured with 2 to 24
@@ -1102,7 +1132,8 @@
     batched for the same arrivals, and the same arrivals give the same bytes. It does not depend on the order, inside
     one advance, of the reports of closed buckets, which are ordered by all they say (time, position, squawk, velocity,
     flags), an emergency code first, so that of two such reports of one aircraft and time the emergency code is the
-    one kept; reports of the bucket the advance closes keep their order of arrival where their times are equal, except that an
+    one kept. Plots of closed buckets are ordered by time, radar and place; those of one place, a plot and its
+    repeats, keep their order of arrival, since the later corrects the earlier. Reports of the bucket the advance closes keep their order of arrival where their times are equal, except that an
     emergency code goes before another report of the same aircraft and time (the first 64 emergency reports of an
     advance). Reports
     given in time order are processed as before, bit for bit.
@@ -1299,10 +1330,10 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
 - **OA-TRK-452** A fusion with the record turned on (`fusion_enable_check_events`, off by default) copies what it
   applies into one table reserved at that time: each direct ADS-B report that reaches the tracker, taken or not (a
   multilateration, rebroadcast or other report is not an aircraft's own statement of where it is and is not recorded;
-  `a_report_that_is_not_direct_adsb_is_not_recorded`), and each
-  radar plot assigned to an address-keyed track (`HOW_HARD` or `HOW_ASSOC`, with `HOW_UNAPPLIED` added when the
-  tracker did not take it, which includes an addressed plot the fusion's own gate refused as too far from the track),
-  in the order and at the time the fusion applies them. A plot of a radar-only track is not recorded. The caller
+  `a_report_that_is_not_direct_adsb_is_not_recorded`), and each radar plot assigned to an address-keyed track
+  (`HOW_HARD` or `HOW_ASSOC`, with `HOW_UNAPPLIED` added when the tracker did not take it, which includes an addressed
+  plot the fusion's own gate refused as too far from the track), in the order and at the time the fusion applies them.
+  A plot applied to a radar-only track is recorded as one that names no aircraft (`CheckEvent::Lone`). The caller
   empties the table after each advance; an event with no room is counted (`fusion_check_events_lost`). The record
   reads and changes no decision, counter or output row of the fusion, and its table is not part of
   `network_fusion_owned_bytes`. The fusion adds one pointer for it. The consumer is the regional session's ADS-B
@@ -2016,9 +2047,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   differ; the track's turn is then used, so that it is not offered again until noise lets a sample through. At most 256 pairs have a calibration; a pair past that has none and is counted
   (`cal.table_full`). The calibrations are held in the fusion's own struct, in no buffer, so the detector's table
   (6,553,600 bytes) and the evidence table are what they were and nothing grows while they are learned; the struct
-  itself is 65,608 bytes larger, which `fusion_network_owned_bytes` counts (the session's reserve for 543 sites
-  goes from 68,435,365 to 68,500,973 bytes, under the 83,886,080 of OA-REG-098, and with registration on, which that
-  limit does not cover, from 433,135,885 to 433,201,493). They start again
+  itself is 65,608 bytes larger, which `fusion_network_owned_bytes` counts (the session's reserve for 543 sites is
+  69,026,125 bytes with it, under the 83,886,080 of OA-REG-098, and 433,726,645 with registration on, which that
+  limit does not cover). They start again
   whenever the detector's table does (`fusion_set_radar_split`, `fusion_restore_tracker`) and are in no checkpoint.
   - **Source.** None; ours.
   - **Our own choice.** Every figure in the requirement. Learning from the traffic instead of a setting was chosen

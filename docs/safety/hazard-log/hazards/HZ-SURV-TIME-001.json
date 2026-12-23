@@ -127,7 +127,7 @@
     {
       "requirement_id": "OA-TRK-074",
       "file": "crates/oa-track/src/core/registration.rs",
-      "test_name": "a_step_at_the_same_instant_stays_in_the_window_and_one_back_in_time_opens_a_new_one"
+      "test_name": "a_step_at_the_same_instant_or_back_in_time_stays_in_the_window"
     },
     {
       "requirement_id": "OA-TRK-074",

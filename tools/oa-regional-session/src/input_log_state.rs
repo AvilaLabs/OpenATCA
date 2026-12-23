@@ -414,6 +414,10 @@ fn feed(w: &mut DigestWriter, value: &FeedStatus) {
             w.u8(13);
             w.u64(*radars);
         }
+        FeedState::NoticesMore { notices } => {
+            w.u8(14);
+            w.u64(*notices);
+        }
     }
 }
 

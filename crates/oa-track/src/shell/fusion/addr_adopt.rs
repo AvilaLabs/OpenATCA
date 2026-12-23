@@ -14,6 +14,9 @@
 //!    disagreement in between, the radar-born track ends at the end of the bucket (`tracker_retire`)
 //!    and its plots go to the address track from then on.
 //!
+//! A radar that sends a plot of a radar-born track again with the Mode S address the first did not
+//! have gives the track that address too, on two scans ([`take_from_plot`], OA-TRK-088).
+//!
 //! The identity comes from the 24-bit address the aircraft broadcasts; the code only confirms it,
 //! and a code alone never joins anything. A disagreement of code, or of altitude, at any step
 //! stops the path; an address that has a live track is never taken by a radar track.
@@ -68,9 +71,18 @@ struct AdoptPair {
     last_ns: i64,
 }
 
+/// The address a radar gave a radar-born track in a repeat timed `t_ns` (see [`take_from_plot`]).
+#[derive(Debug, Clone, Copy)]
+struct AddrOffer {
+    radar_key: u32,
+    addr: u32,
+    t_ns: i64,
+}
+
 /// The state of the adoption. Plain tables made at start; A7.2: cold.
 pub(super) struct AdoptState {
     pairs: Vec<AdoptPair>,
+    offers: Vec<AddrOffer>,
     log: Vec<AdoptRecord>,
     scans_left: usize,
     reads_left: usize,
@@ -83,6 +95,7 @@ pub(super) struct AdoptState {
 pub(super) fn adopt_state_new() -> AdoptState {
     AdoptState {
         pairs: Vec::with_capacity(ADOPT_PAIRS_MAX),
+        offers: Vec::with_capacity(ADOPT_PAIRS_MAX),
         log: Vec::with_capacity(ADOPT_LOG_MAX),
         scans_left: ADOPT_SCANS_PER_BUCKET,
         reads_left: ADOPT_PAIR_READS_PER_BUCKET,
@@ -94,6 +107,7 @@ pub(super) fn adopt_state_new() -> AdoptState {
 pub fn fusion_addr_adopt_bytes(f: &Fusion) -> usize {
     f.adopt.as_ref().map_or(0, |a| {
         a.pairs.capacity() * core::mem::size_of::<AdoptPair>()
+            + a.offers.capacity() * core::mem::size_of::<AddrOffer>()
             + a.log.capacity() * core::mem::size_of::<AdoptRecord>()
             + a.renames.capacity() * core::mem::size_of::<(u32, u32)>()
     })
@@ -253,6 +267,14 @@ impl AdoptState {
         self.renames.push((old, new));
     }
 
+    pub(super) fn offers_capacity(&self) -> usize {
+        self.offers.capacity()
+    }
+
+    pub(super) fn offer_size() -> usize {
+        core::mem::size_of::<AddrOffer>()
+    }
+
     pub(super) fn pair_size() -> usize {
         core::mem::size_of::<AdoptPair>()
     }
@@ -348,18 +370,60 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
         f.stats.adopt_two_or_more += 1;
         return;
     }
+    take(f, key, m.addr, m.toa_ns);
+}
+
+/// The radar-born track `key` takes `addr`, if there is room to record it.
+fn take(f: &mut Fusion, key: u32, addr: u32, t_ns: i64) {
     if !room_for_taking(f) {
         return;
     }
-    if tracker_rekey(&mut f.tracker, key, m.addr) {
-        rekey_bookkeeping(f, key, m.addr);
-        applied_log::note_began(f, m.addr, m.toa_ns);
+    if tracker_rekey(&mut f.tracker, key, addr) {
+        rekey_bookkeeping(f, key, addr);
+        applied_log::note_began(f, addr, t_ns);
         if let Some(a) = f.adopt.as_mut() {
-            a.renames.push((key, m.addr));
+            a.renames.push((key, addr));
             f.stats.adopt_renames_peak = f.stats.adopt_renames_peak.max(a.renames.len() as u64);
         }
         f.stats.adopt_taken += 1;
-        record(f, ADOPT_TAKEN, key, m.addr, m.toa_ns);
+        record(f, ADOPT_TAKEN, key, addr, t_ns);
+    }
+}
+
+/// A radar with scans of `period_ns` sent a plot of the radar-born track `key`, timed `t_ns`, again, now
+/// with the Mode S address `addr`: it is the plot the track took, so nothing has to be matched. The track
+/// takes the address when it is a 24-bit ICAO one that no track has, and a repeat of an earlier scan, at
+/// most [`ADOPT_PAIR_AGE_NS`] old, named it too with none between that named another: one garbled reply
+/// renames nothing.
+pub(super) fn take_from_plot(f: &mut Fusion, key: u32, addr: u32, (t_ns, period_ns): (i64, i64)) {
+    let icao = addr != 0 && addr & NON_ICAO_BIT == 0;
+    let free = icao && !tracker_has_key(&f.tracker, addr);
+    let Some(a) = f.adopt.as_mut() else { return };
+    if !(KEY_RADAR_BASE..NO_ADDR).contains(&key) || !free {
+        return;
+    }
+    let age = |o: &AddrOffer| t_ns.saturating_sub(o.t_ns);
+    a.offers
+        .retain(|o| o.radar_key == key || age(o) <= ADOPT_PAIR_AGE_NS);
+    let held = a.offers.iter().position(|o| o.radar_key == key);
+    let Some(offer) = held.and_then(|i| a.offers.get_mut(i)) else {
+        if a.offers.len() < ADOPT_PAIRS_MAX {
+            a.offers.push(AddrOffer {
+                radar_key: key,
+                addr,
+                t_ns,
+            });
+        } else {
+            f.stats.adopt_pair_full += 1;
+        }
+        return;
+    };
+    let apart = age(offer);
+    if offer.addr != addr || apart > ADOPT_PAIR_AGE_NS {
+        (offer.addr, offer.t_ns) = (addr, t_ns.max(offer.t_ns));
+    } else if apart.saturating_mul(2) > period_ns {
+        a.offers.retain(|o| o.radar_key != key);
+        take(f, key, addr, t_ns);
     }
 }
 
@@ -393,6 +457,7 @@ fn rekey_bookkeeping(f: &mut Fusion, old: u32, new: u32) {
             f.hold_run.remove(&(old, r));
         }
     }
+    seen_rekey(&mut f.seen_plots, old, new);
     f.codes.remove(&old);
     if let Some(sp) = f.split.as_mut() {
         sp.table.remove(&old);
@@ -574,6 +639,7 @@ pub(super) fn retire_ready(f: &mut Fusion, now_ns: i64) {
         }
         if tracker_retire(&mut f.tracker, p.radar_key) {
             rekey_bookkeeping_retired(f, p.radar_key);
+            seen_rekey(&mut f.seen_plots, p.radar_key, p.addr);
             f.stats.adopt_retired += 1;
             record(f, ADOPT_RETIRED, p.radar_key, p.addr, p.last_ns);
         }

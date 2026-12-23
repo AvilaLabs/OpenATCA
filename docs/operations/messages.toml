@@ -835,7 +835,7 @@ technician = false
 id = "MSG-064"
 text = " CLOCK MISMATCH - REPORT TO TECHNICIAN"
 template = "FEED {name} CLOCK MISMATCH - REPORT TO TECHNICIAN"
-condition = "a feed's clock disagrees with the picture's"
+condition = "a feed's times are later than the picture's; or a radar's plots lie ahead of the ADS-B reports (a slow clock), or all come over 3 s late with too few compared to tell a slow clock from a slow link; under ADSB, most radars are ahead alike"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
@@ -850,7 +850,7 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 id = "MSG-065"
 text = " COVERAGE LIMITED - REPORT TO TECHNICIAN"
 template = "FEED {name} COVERAGE LIMITED - REPORT TO TECHNICIAN"
-condition = "a feed covers less than the picture"
+condition = "reports of the feed were not used: they came too late, were more than there was room for, or were passed by newer ones; under BACKLOG they wait and none is lost yet"
 next_action = "REPORT TO TECHNICIAN"
 source = "crates/oa-display/src/core/safety.rs"
 failure = true
@@ -6903,6 +6903,21 @@ no_action = false
 held = false
 technician = false
 why = "the line this text is part of always carries REPORT TO TECHNICIAN in its other part, so it is not repeated here"
+
+[[message]]
+id = "MSG-819"
+text = "MORE NOTICES - REPORT TO TECHNICIAN, COUNT "
+template = "MORE NOTICES - REPORT TO TECHNICIAN, COUNT {notices}"
+condition = "more kinds of notice (lost radars, sources losing reports, wrong clocks, reports waiting, registration) have something to say than the scope has lines for; the line counts those of the kinds without one"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-display/src/core/safety.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-512"

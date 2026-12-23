@@ -30,11 +30,12 @@ fn variant(state: FeedState) -> &'static str {
         FeedState::RegistrationSuspect { .. } => "RegistrationSuspect",
         FeedState::RegistrationNotConverging { .. } => "RegistrationNotConverging",
         FeedState::RegistrationMore { .. } => "RegistrationMore",
+        FeedState::NoticesMore { .. } => "NoticesMore",
     }
 }
 
 /// One state of each kind, with the sample numbers the text below is filled in with.
-const SAMPLES: [FeedState; 14] = [
+const SAMPLES: [FeedState; 15] = [
     FeedState::Live,
     FeedState::Slow { age_ms: 3200 },
     FeedState::Lost { age_ms: 12_300 },
@@ -49,6 +50,7 @@ const SAMPLES: [FeedState; 14] = [
     FeedState::RegistrationSuspect { events: 3 },
     FeedState::RegistrationNotConverging { events: 4 },
     FeedState::RegistrationMore { radars: 5 },
+    FeedState::NoticesMore { notices: 6 },
 ];
 
 fn name() -> [u8; FEED_NAME_BYTES] {
@@ -65,7 +67,9 @@ fn filled(row: &FeedNoticeDoc, state: FeedState) -> String {
             0,
             0,
         ),
-        FeedState::RejectedInput { count } => (String::new(), count, 0, 0),
+        FeedState::RejectedInput { count } | FeedState::NoticesMore { notices: count } => {
+            (String::new(), count, 0, 0)
+        }
         FeedState::RegistrationSuspect { events }
         | FeedState::RegistrationNotConverging { events } => (String::new(), 0, events, 0),
         FeedState::RegistrationMore { radars } => (String::new(), 0, 0, radars),
@@ -75,6 +79,7 @@ fn filled(row: &FeedNoticeDoc, state: FeedState) -> String {
         .replace("<name>", "ADSB")
         .replace("<age>", &age)
         .replace("<count>", &count.to_string())
+        .replace("<notices>", &count.to_string())
         .replace("<events>", &events.to_string())
         .replace("<radars>", &radars.to_string())
 }

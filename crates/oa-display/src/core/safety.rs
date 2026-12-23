@@ -182,6 +182,12 @@ pub enum FeedState {
     RegistrationMore {
         radars: u64,
     },
+    /// More kinds of notice have something to say than the feed lines have room for; `notices` is
+    /// how many radars, sources and notices of the kinds without a line there are (OA-DSP-144).
+    /// The feed name is not read.
+    NoticesMore {
+        notices: u64,
+    },
 }
 
 /// One feed: its name (ASCII, zero padded) and state.
@@ -471,7 +477,7 @@ pub const FEED_REJECTED_INPUT: FeedNoticeDoc = FeedNoticeDoc {
 pub const FEED_CLOCK_MISMATCH: FeedNoticeDoc = FeedNoticeDoc {
     state: "ClockMismatch",
     shown: "FEED <name> CLOCK MISMATCH - REPORT TO TECHNICIAN",
-    means: "The latest message timestamp is later than the time it is compared with.",
+    means: "The latest message timestamp is later than the time it is compared with; or a radar's plots lie ahead of the ADS-B reports (its clock is slow), or all come over 3 s late with too few compared to tell a slow clock from a slow link (so in the first 30 to 60 s of any link over 3 s late). A clock put right loses the line after 1 to 4 minutes over a few aircraft, longer if it is still a third of a second slow, and keeps it while too few plots can be compared; no entry clears it, only a restart of the session. Under the name ADSB, most radars are ahead alike, so the reports' times or those radars' clocks are wrong.",
     req: "OA-DSP-064",
 };
 pub const FEED_SLOW_AGE_OVERFLOW: FeedNoticeDoc = FeedNoticeDoc {
@@ -495,7 +501,7 @@ pub const FEED_DISCONNECTED: FeedNoticeDoc = FeedNoticeDoc {
 pub const FEED_COVERAGE_LIMITED: FeedNoticeDoc = FeedNoticeDoc {
     state: "CoverageLimited",
     shown: "FEED <name> COVERAGE LIMITED - REPORT TO TECHNICIAN",
-    means: "Surveillance processing omitted work during the reported interval.",
+    means: "Surveillance processing omitted work during the reported interval: a source named here had reports come too late, or more than there was room for, and they were not used, or most of them were passed by newer ones. Under the name BACKLOG reports wait to be used and none is omitted yet.",
     req: "OA-DSP-073",
 };
 pub const FEED_INVALID_HEALTH: FeedNoticeDoc = FeedNoticeDoc {
@@ -522,9 +528,15 @@ pub const FEED_REGISTRATION_MORE: FeedNoticeDoc = FeedNoticeDoc {
     means: "More radars have a registration notice than the feed lines have room for; radars is how many are not named.",
     req: "OA-DSP-144",
 };
+pub const FEED_NOTICES_MORE: FeedNoticeDoc = FeedNoticeDoc {
+    state: "NoticesMore",
+    shown: "MORE NOTICES - REPORT TO TECHNICIAN, COUNT <notices>",
+    means: "More kinds of notice (lost radars, sources losing reports, wrong clocks, reports waiting, registration) have something to say than the feed lines have room for; notices is how many of the kinds without a line there are.",
+    req: "OA-DSP-144",
+};
 /// Every notice of a feed that is not live, in the order of the [`FeedState`] variants; a live feed
 /// has none.
-pub const FEED_NOTICES: [FeedNoticeDoc; 13] = [
+pub const FEED_NOTICES: [FeedNoticeDoc; 14] = [
     FEED_SLOW,
     FEED_LOST,
     FEED_NO_MESSAGE_SEEN,
@@ -538,6 +550,7 @@ pub const FEED_NOTICES: [FeedNoticeDoc; 13] = [
     FEED_REGISTRATION_SUSPECT,
     FEED_REGISTRATION_NOT_CONVERGING,
     FEED_REGISTRATION_MORE,
+    FEED_NOTICES_MORE,
 ];
 
 /// The banner line of a feed that is not live (empty for a live one).
@@ -579,6 +592,11 @@ pub fn feed_line(b: &mut TextBuf, f: &FeedStatus) {
             text_push_str(b, "REG NOTICES +");
             push_capped(b, radars, SHOW_MAX);
             text_push_str(b, " MORE RADARS - REPORT TO TECHNICIAN");
+            return;
+        }
+        FeedState::NoticesMore { notices } => {
+            text_push_str(b, "MORE NOTICES - REPORT TO TECHNICIAN, COUNT ");
+            push_capped(b, notices, SHOW_MAX);
             return;
         }
     };
@@ -1575,6 +1593,7 @@ pub(crate) fn reserved_header_maximum_width(
         FeedState::RegistrationSuspect { events: u64::MAX },
         FeedState::RegistrationNotConverging { events: u64::MAX },
         FeedState::RegistrationMore { radars: u64::MAX },
+        FeedState::NoticesMore { notices: u64::MAX },
     ] {
         feed_line(
             &mut text,

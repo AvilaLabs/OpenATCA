@@ -9,6 +9,7 @@
 //! ppb-run card LIST
 //! ppb-run card-session LIST
 //! ppb-run adsb-check LIST [NAME] [--registration] [--quick]
+//! ppb-run self-alerts LIST
 //! ppb-run card-diff BEFORE AFTER
 //! ppb-run incident FILE --ads NAME[,NAME] (--aircraft CALLSIGN|0xADDR [--with CALLSIGN|0xADDR] | --event TIME)
 //!                  [--from TIME] [--to TIME] [--h-nm 3] [--v-ft 1000] [--pre-min 12] [--post-min 5] [--window-min 5]
@@ -19,7 +20,8 @@
 //! `card` prints the scorecard of each capture of LIST (lines of name, file and ADS-B names
 //! separated by tabs; keep the list local); `card-session` is the same card with the fusion the regional session builds
 //! (the session's sensor profile and settings) in place of the offline one, and `card-diff` sets two such outputs
-//! side by side. Each block ends with the tracks that carry the two-aircraft flag.
+//! side by side. Each block ends with the tracks that carry the two-aircraft flag. `self-alerts` counts the conflict
+//! alerts two tracks of one aircraft raise against each other on each capture of LIST.
 //!
 //! `split` runs the session's fusion on the radar plots alone and scores the two-aircraft flag of
 //! the radars-split detector: each stretch of flagged rows against the ADS-B reports and the STARS
@@ -40,11 +42,25 @@ use oa_ppb::reader::{read_capture, Capture, Options};
 use oa_ppb::row::parse_time;
 use oa_ppb::run::{run, run_engine, run_plots_with, site_plots, Engine, Tweaks};
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
+use oa_ppb::self_alert;
 use oa_ppb::sites::{fit_sites, SiteFit};
 use oa_ppb::split_score::{self, PlantCodes, PlantSpec, DEFAULT_SPLIT};
 use oa_track::{O_CODE_CONFLICT, O_RADARS_SPLIT};
 use std::io::{BufReader, Read};
 use std::path::Path;
+
+/// The conflict alerts of two tracks of one aircraft on one capture of the list.
+fn self_alerts_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>> {
+    let opts = Options {
+        ads_sensors: e.ads.split(',').map(str::to_owned).collect(),
+        ..Options::default()
+    };
+    let file = oa_sealed::open(Path::new(&e.path))?;
+    let cap = read_capture(&mut BufReader::with_capacity(1 << 20, file), &opts)?;
+    let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
+        .ok_or("plane map fit failed")?;
+    Ok(self_alert::measure(&e.name, &cap, &fit_sites(&cap, &map))?)
+}
 
 /// The card of one capture of the list: the network fusion without the ADS-B reports, scored
 /// against them.
@@ -286,6 +302,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 adsb_check_run::measure(&e.name, &cap, &fits, registration, quick)?
             );
+        }
+        return Ok(());
+    }
+    if cmd == "self-alerts" {
+        let list = args.get(1).ok_or("usage: ppb-run self-alerts LIST")?;
+        for e in card::parse_list(&read_text(list)?)? {
+            print!("{}", self_alerts_of(&e)?);
         }
         return Ok(());
     }

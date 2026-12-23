@@ -6142,9 +6142,10 @@ fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
         // the times it was applied (OA-REG-105).
         let (events, lost) = radar.check_events();
         radar.give_registrations(check);
-        check.feed(events, lost);
+        check.feed(events, lost, &|address, of| radar.last_plot_ns(address, of));
         radar.clear_check_events();
         check.advance(time_ns);
+        radar.note_clocks(check);
     }
     if let Some(before) = s.outage_tracks.take() {
         let dropped = before
@@ -10104,20 +10105,24 @@ pub(crate) fn feed_statuses_with_track_period(
         };
         feeds.push(FeedStatus { name, state });
     }
+    use crate::radar_fusion::SourceLine;
     // The lines after the five feeds, by what the controller must know first: a radar that has
-    // lost its north markers (no data at all), then a source losing reports (the picture is
-    // incomplete), then registration (positions may be offset). Each kind names its own or counts
-    // them (OA-REG-098). The scope draws at most `MAX_FEEDS` feed lines.
+    // lost its north markers (no data at all), a source losing reports (the picture is incomplete), a
+    // wrong clock (positions and second tracks are wrong), reports still waiting, then registration
+    // (positions may be offset). Each kind names its own or counts them; the kinds there is no line for
+    // are counted together on the last (OA-REG-098). The scope draws at most `MAX_FEEDS` feed lines.
     let room = oa_display::core::safety::MAX_FEEDS.saturating_sub(feeds.len());
-    let (losing, noticed) = s
-        .fusion
-        .as_ref()
-        .map_or((0, 0), |r| (r.losing_count(), r.notice_count()));
-    let [lost_lines, losing_lines, notice_lines] =
-        line_shares([s.separation.lost_count(time_ns), losing, noticed], room);
+    let count = |kind| s.fusion.as_ref().map_or(0, |r| r.source_count(kind));
+    let noticed = s.fusion.as_ref().map_or(0, |r| r.notice_count());
+    let lost = s.separation.lost_count(time_ns);
+    let [losing, clocks, backlog] = SourceLine::ALL.map(count);
+    let (shares, hidden) = line_shares([lost, losing, clocks, backlog, noticed], room);
+    let [lost_lines, losing, clocks, backlog, notice_lines] = shares;
     s.separation.push_lost(&mut feeds, lost_lines, time_ns);
     if let Some(radar) = &s.fusion {
-        radar.push_losing(&mut feeds, losing_lines);
+        for (kind, lines) in SourceLine::ALL.into_iter().zip([losing, clocks, backlog]) {
+            radar.push_sources(&mut feeds, kind, lines);
+        }
         // Suspect radars first; when there are more notices than lines the last one counts the
         // radars it leaves out, so none is dropped without a count (OA-DSP-144).
         if noticed <= notice_lines {
@@ -10132,27 +10137,38 @@ pub(crate) fn feed_statuses_with_track_period(
             });
         }
     }
+    if hidden > 0 && feeds.len() < oa_display::core::safety::MAX_FEEDS {
+        feeds.push(FeedStatus {
+            name: *b"NOTICES\0",
+            state: FeedState::NoticesMore {
+                notices: hidden as u64,
+            },
+        });
+    }
     Ok(feeds)
 }
 
 /// How many of `room` lines each kind of notice gets, `want` of each, in the order of what must be
-/// known first: every kind with something to say gets one, then the rest go to the earlier kinds.
-fn line_shares(want: [usize; 3], mut room: usize) -> [usize; 3] {
-    let mut got = [0; 3];
-    for (lines, want) in got.iter_mut().zip(want) {
-        if want > 0 && room > 0 {
-            *lines = 1;
-            room -= 1;
-        }
-    }
-    for (lines, want) in got.iter_mut().zip(want) {
-        if *lines > 0 {
-            let more = want.saturating_sub(*lines).min(room);
+/// known first, and how many notices the last line counts instead. Every kind with something to say gets a
+/// line, then the rest go to the earlier kinds. With more such kinds than lines, the last line counts all
+/// of the kinds that have none.
+fn line_shares(want: [usize; 5], room: usize) -> ([usize; 5], usize) {
+    let kinds = want.iter().filter(|n| **n > 0).count();
+    let mut left = if kinds > room {
+        room.saturating_sub(1)
+    } else {
+        room
+    };
+    let mut got = [0; 5];
+    for most in [1, usize::MAX] {
+        for (lines, want) in got.iter_mut().zip(want) {
+            let more = want.min(most).saturating_sub(*lines).min(left);
             *lines += more;
-            room -= more;
+            left -= more;
         }
     }
-    got
+    let hidden = got.iter().zip(want).filter(|(lines, _)| **lines == 0);
+    (got, hidden.map(|(_, want)| want).sum())
 }
 
 /// The counters of the radar fusion, for a test.

@@ -2,8 +2,8 @@
 //!
 //! Off unless [`fusion_enable_check_events`] is called, and then it only copies: it reads and
 //! changes no decision, no counter and no output row of the fusion. Each direct ADS-B report the tracker
-//! took, and each radar plot the fusion assigned to an address-keyed track (or refused as too far
-//! from the track its Mode S address names), is appended in the order
+//! took, each radar plot the fusion assigned to an address-keyed track (or refused as too far
+//! from the track its Mode S address names), and each applied to a radar-only track, is appended in the order
 //! and at the time the fusion applied it, to a table reserved once. A caller drains it with
 //! [`fusion_check_events`] and [`fusion_clear_check_events`] after each advance. An event that
 //! does not fit is counted in [`fusion_check_events_lost`], never dropped silently.
@@ -26,6 +26,9 @@ pub enum CheckEvent {
         how: u8,
         plot: RadarPlot,
     },
+    /// A radar plot applied to a radar-only track. It names no aircraft; a second track of one that
+    /// also reports is told by such plots alone.
+    Lone { radar: u16, plot: RadarPlot },
 }
 
 /// The table and its loss count. A7.2: cold struct (one per fusion that has the record on).
@@ -104,13 +107,19 @@ pub(super) fn note_adsb_applied(f: &mut Fusion, m: &Measurement) {
     push(f, CheckEvent::Adsb(*m));
 }
 
-/// A plot assigned to the track `key`, whether or not the tracker took it. A key above every
-/// aircraft address (a radar-only track) has no ADS-B report to compare and is not recorded.
+/// A plot assigned to the track `key`, whether or not the tracker took it. With a key above every
+/// aircraft address (a radar-only track) one the tracker took is recorded as [`CheckEvent::Lone`].
 pub(super) fn note_plot_assigned(f: &mut Fusion, key: u32, radar: usize, how: u8, p: &RadarPlot) {
-    if f.check_events.is_none() || key > MAX_AIRCRAFT_ADDRESS {
+    if f.check_events.is_none() {
         return;
     }
     let radar = u16::try_from(radar).unwrap_or(u16::MAX);
+    if key > MAX_AIRCRAFT_ADDRESS {
+        if how < HOW_UNAPPLIED {
+            push(f, CheckEvent::Lone { radar, plot: *p });
+        }
+        return;
+    }
     push(
         f,
         CheckEvent::Plot {

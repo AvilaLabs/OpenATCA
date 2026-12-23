@@ -26,6 +26,7 @@
 //! Next step: when such figures are cited, add a class column to the site table and one profile
 //! per class here.
 
+use crate::adsb_check::ClockSays;
 use oa_display::core::safety::FeedStatus;
 use oa_scope_replay::adapt::registration_notice;
 use oa_track::applied::TrackChange;
@@ -34,10 +35,10 @@ use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_applied,
     fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_applied,
     fusion_clear_check_events, fusion_config, fusion_enable_applied, fusion_enable_check_events,
-    fusion_last_adsb_ns, fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
-    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
-    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
-    CheckEvent, Fusion, FusionConfig,
+    fusion_last_adsb_ns, fusion_last_plot_ns, fusion_network_owned_bytes, fusion_new_network,
+    fusion_plots_for_sensor, fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt,
+    fusion_set_apply_drill, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_tracker_log_clear, AdoptRecord, CheckEvent, Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -63,11 +64,29 @@ pub const LOSS_SHARE_PERCENT: u64 = 5;
 pub const LOSS_MIN_LOST: u64 = 5;
 /// A source with few reports is shown too: this many in the window, and more than half of them lost.
 pub const LOSS_SPARSE_MIN_REPORTS: u64 = 3;
+/// A source is shown too when at least this many of its reports in the window were superseded, and
+/// they are more than half of them: what it sends is always passed by newer reports.
+pub const LOSS_MIN_SUPERSEDED: u64 = 5;
 /// The window is the last whole span of this length and the one now running, so 15 to 30 s; two
 /// scans of a 12 s radar fit in it.
 const LOSS_HALF_NS: i64 = 15 * BUCKET_NS;
 /// A source that has been shown stays shown until this long, a whole window, without the condition.
 const LOSS_HOLD_NS: i64 = 2 * LOSS_HALF_NS;
+/// A radar is shown with a clock mismatch when every plot it gave in the window, at least
+/// [`CLOCK_MIN_PLOTS`], states a time more than this before its receipt. GUESS: an ordinary plot takes
+/// 0.3 to 2.5 s to arrive, and no public source states a bound.
+pub const CLOCK_LEAST_AGE_MS: u32 = 3_000;
+/// The fewest plots on which that is judged.
+pub const CLOCK_MIN_PLOTS: u32 = 5;
+/// Advances in a row that left reports waiting for work after which the backlog is shown.
+pub const BACKLOG_MIN_ADVANCES: u64 = 5;
+/// The name of the backlog's feed line.
+const BACKLOG_NAME: [u8; 8] = *b"BACKLOG\0";
+/// The name of the ADS-B reports' feed line.
+const ADSB_NAME: [u8; 8] = *b"ADSB\0\0\0\0";
+/// This long after the session's first frame a source is not blamed for reports timed before it, which
+/// may come too late to be used: they were on their way when the session began.
+const START_NS: i64 = 30 * BUCKET_NS;
 
 /// Settings of a run's radar fusion. Plain data (A1); A7.2: cold struct (one per session).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,52 +119,149 @@ pub struct LedgerStep {
     pub drill_dropped: u64,
 }
 
-/// One source's reports offered and lost: the totals as last read, the span now running and the one
-/// before it. Plain data (A1); A7.2: cold struct.
+/// A feed line that stays for a while after its condition last held. Plain data (A1); A7.2: cold
+/// struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shown {
+    /// The last frame at which the condition held.
+    held_ns: Option<i64>,
+    on: bool,
+}
+
+impl Shown {
+    fn judge(&mut self, condition: bool, now_ns: i64) {
+        if condition {
+            self.held_ns = Some(now_ns);
+        }
+        self.on = self
+            .held_ns
+            .is_some_and(|held| now_ns.saturating_sub(held) < LOSS_HOLD_NS);
+    }
+}
+
+/// One source's reports offered, lost and superseded: the totals as last read, the span now running
+/// and the one before it. Plain data (A1); A7.2: cold struct.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct LossSource {
     /// A radar's rows refused for their record's time before the fusion was given them: offered
     /// and lost.
     refused: u64,
-    seen: (u64, u64),
-    now: (u64, u64),
-    before: (u64, u64),
-    /// The last frame at which the condition held.
-    held_ns: Option<i64>,
-    shown: bool,
+    seen: [u64; 3],
+    now: [u32; 3],
+    before: [u32; 3],
+    line: Shown,
+    /// Its reports timed before the session's first frame, and how many of those lost or superseded in
+    /// the first [`START_NS`] they may be.
+    early: u64,
+    excused: u64,
 }
 
 impl LossSource {
-    /// Takes the source's totals `(offered, lost)` as they are now, and judges at `now_ns`.
-    fn take(&mut self, total: (u64, u64), now_ns: i64) {
-        let (offered, lost) = (
-            total.0.saturating_add(self.refused),
-            total.1.saturating_add(self.refused),
-        );
-        self.now.0 = self
-            .now
-            .0
-            .saturating_add(offered.saturating_sub(self.seen.0));
-        self.now.1 = self.now.1.saturating_add(lost.saturating_sub(self.seen.1));
-        self.seen = (offered, lost);
-        if self.condition() {
-            self.held_ns = Some(now_ns);
+    /// The totals `[offered, lost, superseded]` without the reports timed before the session began;
+    /// `starting` in the first [`START_NS`] of it.
+    fn without_early(&mut self, [offered, lost, superseded]: [u64; 3], starting: bool) -> [u64; 3] {
+        if starting {
+            self.excused = self.early.min(lost.saturating_add(superseded));
         }
-        self.shown = self
-            .held_ns
-            .is_some_and(|held| now_ns.saturating_sub(held) < LOSS_HOLD_NS);
+        let of_lost = self.excused.min(lost);
+        [
+            offered.saturating_sub(self.early),
+            lost - of_lost,
+            superseded.saturating_sub(self.excused - of_lost),
+        ]
     }
 
-    /// Whether the window's reports are being lost.
+    /// Takes the source's totals `[offered, lost, superseded]` as they are now, and judges at
+    /// `now_ns`.
+    fn take(&mut self, total: [u64; 3], now_ns: i64) {
+        let [offered, lost, superseded] = total;
+        let total = [
+            offered.saturating_add(self.refused),
+            lost.saturating_add(self.refused),
+            superseded,
+        ];
+        for ((now, seen), total) in self.now.iter_mut().zip(&mut self.seen).zip(total) {
+            let new = total.saturating_sub(*seen);
+            *now = now.saturating_add(u32::try_from(new).unwrap_or(u32::MAX));
+            *seen = total;
+        }
+        self.line.judge(self.condition(), now_ns);
+    }
+
+    /// Whether the window's reports are being lost, or always passed by newer ones.
     fn condition(&self) -> bool {
-        let offered = self.now.0.saturating_add(self.before.0);
-        let lost = self.now.1.saturating_add(self.before.1);
+        let mut window = [0u64; 3];
+        for ((sum, now), before) in window.iter_mut().zip(self.now).zip(self.before) {
+            *sum = u64::from(now) + u64::from(before);
+        }
+        let [offered, lost, superseded] = window;
         // Wide products: the counts themselves saturate.
         let share = lost >= LOSS_MIN_LOST
             && u128::from(lost) * 100 > u128::from(offered) * u128::from(LOSS_SHARE_PERCENT);
         let sparse =
             offered >= LOSS_SPARSE_MIN_REPORTS && u128::from(lost) * 2 > u128::from(offered);
-        share || sparse
+        let passed = superseded >= LOSS_MIN_SUPERSEDED && superseded * 2 > offered;
+        share || sparse || passed
+    }
+}
+
+/// The plots of one radar in the span now running and the one before it, and the least time any of
+/// them took from the time it states to its receipt, milliseconds. Plain data (A1); A7.2: cold
+/// struct.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ClockWatch {
+    plots: [u32; 2],
+    least_ms: [u32; 2],
+    /// Every plot of the window was old when it came.
+    old: Shown,
+    /// What the position check finds (`crate::adsb_check::AdsbCheck::clock_says`).
+    says: ClockSays,
+}
+
+impl ClockWatch {
+    fn note(&mut self, age_ns: i64) {
+        let age_ms = u32::try_from(age_ns.max(0) / 1_000_000).unwrap_or(u32::MAX);
+        let ([plots, _], [least, _]) = (&mut self.plots, &mut self.least_ms);
+        *least = if *plots == 0 {
+            age_ms
+        } else {
+            age_ms.min(*least)
+        };
+        *plots = plots.saturating_add(1);
+    }
+
+    /// Begins a new span.
+    fn turn(&mut self) {
+        let ([plots, _], [least, _]) = (self.plots, self.least_ms);
+        (self.plots, self.least_ms) = ([0, plots], [0, least]);
+    }
+
+    /// The plots of the window.
+    fn given(&self) -> u32 {
+        self.plots.iter().fold(0, |sum, n| sum.saturating_add(*n))
+    }
+
+    /// Judges the window at `now_ns`: whether not one of its plots arrived in ordinary time.
+    fn judge(&mut self, now_ns: i64) {
+        let old = self
+            .plots
+            .iter()
+            .zip(self.least_ms)
+            .all(|(&plots, least)| plots == 0 || least > CLOCK_LEAST_AGE_MS);
+        self.old
+            .judge(self.given() >= CLOCK_MIN_PLOTS && old, now_ns);
+    }
+
+    /// Whether the clock line is up. The positions decide where they can: plots that lie right and are
+    /// old are late, and the clock is not wrong. Where they cannot, plots that are all old show it. A
+    /// radar that sends nothing has none: it is lost, or sees no one.
+    fn shown(&self) -> bool {
+        self.given() > 0
+            && match self.says {
+                ClockSays::Slow => true,
+                ClockSays::Right => false,
+                ClockSays::CannotTell => self.old.on,
+            }
     }
 }
 
@@ -153,7 +269,46 @@ impl LossSource {
 /// site table. Made at start.
 struct LossWatch {
     sources: Vec<LossSource>,
+    /// The radars' clocks, in the order of the site table.
+    clocks: Vec<ClockWatch>,
+    /// The ADS-B reports state times later than their positions
+    /// (`crate::adsb_check::AdsbCheck::adsb_is_late`).
+    adsb_late: bool,
+    /// Reports wait for work advance after advance.
+    backlog: Shown,
     since_ns: i64,
+    /// The first and the newest frame.
+    started_ns: Option<i64>,
+    now_ns: i64,
+}
+
+impl LossWatch {
+    /// Whether the session is within [`START_NS`] of its first frame, or before it.
+    fn starting(&self) -> bool {
+        self.started_ns
+            .is_none_or(|start| self.now_ns.saturating_sub(start) < START_NS)
+    }
+
+    /// Whether a report timed at `t_ns` that comes now is one from before the session.
+    fn is_early(&self, t_ns: i64) -> bool {
+        self.starting() && self.started_ns.is_none_or(|start| t_ns < start)
+    }
+}
+
+/// The kinds of line about the sources, each with its own words, in the order they are shown: what the
+/// picture is missing, what is wrong in it, what is still to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceLine {
+    /// Losing reports.
+    Losing,
+    /// A wrong clock.
+    Clock,
+    /// Reports wait for work.
+    Backlog,
+}
+
+impl SourceLine {
+    pub const ALL: [SourceLine; 3] = [SourceLine::Losing, SourceLine::Clock, SourceLine::Backlog];
 }
 
 /// The callsign of an ADS-B report given to the fusion and not yet applied, `None` for a report
@@ -198,6 +353,9 @@ pub struct SessionRadar {
     /// Notices a test puts where the registration state would have raised them.
     #[cfg(test)]
     pub(crate) test_notices: Vec<FeedStatus>,
+    /// The times of the reports and plots the fusion applied, in the order it applied them.
+    #[cfg(test)]
+    pub(crate) test_applied: Vec<i64>,
 }
 
 /// The name of a line that counts `more` of a `kind` not named: `+3 SRC` after named ones,
@@ -267,7 +425,12 @@ impl SessionRadar {
         Ok(Self {
             losses: LossWatch {
                 sources: vec![LossSource::default(); sites.rows().len() + 1],
+                clocks: vec![ClockWatch::default(); sites.rows().len()],
+                adsb_late: false,
+                backlog: Shown::default(),
                 since_ns: i64::MIN,
+                started_ns: None,
+                now_ns: i64::MIN,
             },
             ledger_seen: LedgerStep::default(),
             fusion,
@@ -281,6 +444,8 @@ impl SessionRadar {
             same_time: Vec::new(),
             #[cfg(test)]
             test_notices: Vec::new(),
+            #[cfg(test)]
+            test_applied: Vec::new(),
         })
     }
 
@@ -309,6 +474,7 @@ impl SessionRadar {
             st.adsb_address_refused + st.pending_refused + st.pending_protected_refused
         };
         let before = lost(&self.fusion);
+        self.note_early(0, m.toa_ns);
         fusion_adsb(&mut self.fusion, m);
         lost(&self.fusion) == before
     }
@@ -323,7 +489,7 @@ impl SessionRadar {
                 self.counts.not_plots += 1;
                 continue;
             }
-            let (Some(table), Some(_)) = (
+            let (Some(table), Some(radar)) = (
                 self.sites.table_of(row.sac),
                 self.sites.sensor(row.sac, row.sic),
             ) else {
@@ -344,6 +510,10 @@ impl SessionRadar {
                     }
                     if fusion_plots_for_sensor(&mut self.fusion, plot.sensor, &[plot.plot]) {
                         self.counts.plots += 1;
+                        let early = self.note_early(radar + 1, plot.plot.time_ns);
+                        if let Some(clock) = self.losses.clocks.get_mut(radar).filter(|_| !early) {
+                            clock.note(row.receipt_ns.saturating_sub(plot.plot.time_ns));
+                        }
                     } else {
                         self.counts.not_plots += 1;
                     }
@@ -353,7 +523,9 @@ impl SessionRadar {
                     // Refused for the record's time (too far from the receipt, or after it).
                     let ahead = c.plots == 1
                         && out.first().is_some_and(|p| p.plot.time_ns > row.receipt_ns);
-                    if c.outside_window > 0 || ahead {
+                    // One outside the window is older than it, or wrong by more.
+                    let oldest = row.receipt_ns.saturating_sub(RADAR_TIME_WINDOW_NS);
+                    if ahead || (c.outside_window > 0 && !self.losses.is_early(oldest)) {
                         self.note_refused(row.sac, row.sic);
                     }
                 }
@@ -386,9 +558,21 @@ impl SessionRadar {
         }
     }
 
+    /// Counts a report of `source` timed at `t_ns` that is from before the session; whether it is.
+    fn note_early(&mut self, source: usize, t_ns: i64) -> bool {
+        let early = self.losses.is_early(t_ns);
+        if let Some(s) = self.losses.sources.get_mut(source).filter(|_| early) {
+            s.early = s.early.saturating_add(1);
+        }
+        early
+    }
+
     /// Reads each source's totals after the frame's advance.
     fn watch_losses(&mut self, now_ns: i64) {
         let st = fusion_stats(&self.fusion);
+        self.losses.started_ns.get_or_insert(now_ns);
+        self.losses.now_ns = now_ns;
+        let starting = self.losses.starting();
         if self.losses.since_ns == i64::MIN {
             self.losses.since_ns = now_ns;
         } else if now_ns.saturating_sub(self.losses.since_ns) >= LOSS_HALF_NS {
@@ -396,7 +580,15 @@ impl SessionRadar {
             for s in &mut self.losses.sources {
                 s.before = std::mem::take(&mut s.now);
             }
+            for clock in &mut self.losses.clocks {
+                clock.turn();
+            }
         }
+        for clock in &mut self.losses.clocks {
+            clock.judge(now_ns);
+        }
+        let waits = st.late_waits_run >= BACKLOG_MIN_ADVANCES;
+        self.losses.backlog.judge(waits, now_ns);
         // Every way an ADS-B report is left unused that is not the aircraft's own.
         let adsb_lost = [
             st.adsb_late,
@@ -411,52 +603,83 @@ impl SessionRadar {
         .fold(0u64, u64::saturating_add);
         for (i, s) in self.losses.sources.iter_mut().enumerate() {
             let total = match i.checked_sub(1) {
-                None => (st.adsb_in, adsb_lost),
-                Some(radar) => (
-                    // Copies are not reports given.
+                None => [st.adsb_in, adsb_lost, st.adsb_superseded],
+                Some(radar) => [
+                    // Copies and repeats are not reports given.
                     st.plots_in_radar
                         .get(radar)
                         .copied()
                         .unwrap_or(0)
                         .saturating_sub(st.plots_duplicate_radar.get(radar).copied().unwrap_or(0)),
                     st.plots_lost_radar.get(radar).copied().unwrap_or(0),
-                ),
+                    st.plots_superseded_radar.get(radar).copied().unwrap_or(0),
+                ],
             };
+            let total = s.without_early(total, starting);
             s.take(total, now_ns);
         }
     }
 
-    /// How many sources are shown as losing reports.
-    pub fn losing_count(&self) -> usize {
-        self.losses.sources.iter().filter(|s| s.shown).count()
+    /// Takes what the ADS-B position check has made of the radars' clocks and of the reports' times.
+    pub fn note_clocks(&mut self, check: &crate::adsb_check::AdsbCheck) {
+        for (radar, clock) in self.losses.clocks.iter_mut().enumerate() {
+            clock.says = check.clock_says(radar);
+        }
+        self.losses.adsb_late = check.adsb_is_late();
     }
 
-    /// Names the sources that are losing reports on at most `lines` feed lines: ADS-B first, then
-    /// the radars by the site's name. When they are more than the lines, the last line counts
-    /// those not named.
-    pub fn push_losing(&self, out: &mut Vec<FeedStatus>, lines: usize) {
-        let state = oa_display::core::safety::FeedState::CoverageLimited;
-        let losing = self.losing_count();
-        if losing == 0 || lines == 0 {
+    /// The name of source `i` of the losses: ADS-B, then the radars by the site's name.
+    fn source_name(&self, i: usize) -> [u8; 8] {
+        i.checked_sub(1)
+            .map_or(ADSB_NAME, |radar| self.sites.label(radar))
+    }
+
+    /// The names on the lines of `kind`, one a source. A source with a wrong clock that is also losing
+    /// reports has the line of the loss alone.
+    fn names(&self, kind: SourceLine) -> impl Iterator<Item = [u8; 8]> + '_ {
+        let sources = (0..self.losses.sources.len()).filter(move |&i| {
+            let losing = self.losses.sources.get(i).is_some_and(|s| s.line.on);
+            match kind {
+                SourceLine::Losing => losing,
+                SourceLine::Clock if losing => false,
+                SourceLine::Clock => i.checked_sub(1).map_or(self.losses.adsb_late, |radar| {
+                    self.losses.clocks.get(radar).is_some_and(ClockWatch::shown)
+                }),
+                SourceLine::Backlog => false,
+            }
+        });
+        let backlog = kind == SourceLine::Backlog && self.losses.backlog.on;
+        sources
+            .map(|i| self.source_name(i))
+            .chain(backlog.then_some(BACKLOG_NAME))
+    }
+
+    /// How many lines of `kind` there are to show ([`Self::push_sources`]).
+    pub fn source_count(&self, kind: SourceLine) -> usize {
+        self.names(kind).count()
+    }
+
+    /// Names the sources of `kind` on at most `lines` feed lines. When they are more than the lines, the
+    /// last line counts those not named, all of the one kind.
+    pub fn push_sources(&self, out: &mut Vec<FeedStatus>, kind: SourceLine, lines: usize) {
+        use oa_display::core::safety::FeedState;
+        let count = self.source_count(kind);
+        if count == 0 || lines == 0 {
             return;
         }
-        let named = if losing <= lines { losing } else { lines - 1 };
-        for (i, _) in self
-            .losses
-            .sources
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.shown)
-            .take(named)
-        {
-            let name = i
-                .checked_sub(1)
-                .map_or(*b"ADSB\0\0\0\0", |radar| self.sites.label(radar));
-            out.push(FeedStatus { name, state });
-        }
-        if losing > named {
+        let state = match kind {
+            SourceLine::Losing | SourceLine::Backlog => FeedState::CoverageLimited,
+            SourceLine::Clock => FeedState::ClockMismatch,
+        };
+        let named = if count <= lines { count } else { lines - 1 };
+        out.extend(
+            self.names(kind)
+                .take(named)
+                .map(|name| FeedStatus { name, state }),
+        );
+        if count > named {
             out.push(FeedStatus {
-                name: count_name(named > 0, losing - named, "SRC"),
+                name: count_name(named > 0, count - named, "SRC"),
                 state,
             });
         }
@@ -466,8 +689,23 @@ impl SessionRadar {
     #[cfg(test)]
     pub(crate) fn test_losing(&mut self, n: usize) {
         for (i, s) in self.losses.sources.iter_mut().enumerate() {
-            s.shown = i < n;
+            s.line.on = i < n;
         }
+    }
+
+    /// Shows the first `n` radars with a wrong clock and, with `backlog`, reports that wait, for a test
+    /// of the feed lines.
+    #[cfg(test)]
+    pub(crate) fn test_clocks(&mut self, n: usize, backlog: bool) {
+        for (i, clock) in self.losses.clocks.iter_mut().enumerate() {
+            clock.plots = [1, 0];
+            clock.says = if i < n {
+                ClockSays::Slow
+            } else {
+                ClockSays::Right
+            };
+        }
+        self.losses.backlog.on = backlog;
     }
 
     /// Lowers the fusion's work limit on processed buckets, for a test.
@@ -502,6 +740,11 @@ impl SessionRadar {
         fusion_last_adsb_ns(&self.fusion, address)
     }
 
+    /// The time of the newest plot of radar `radar` that the track of `address` took.
+    pub fn last_plot_ns(&self, address: u32, radar: usize) -> Option<i64> {
+        fusion_last_plot_ns(&self.fusion, address, radar)
+    }
+
     /// The key changes the fusion made since they were last cleared (OA-REG-100), oldest first.
     pub fn adoptions(&self) -> &[AdoptRecord] {
         fusion_adoptions(&self.fusion)
@@ -529,6 +772,14 @@ impl SessionRadar {
 
     /// Empties the record of what the fusion applied.
     pub fn clear_check_events(&mut self) {
+        #[cfg(test)]
+        for event in fusion_check_events(&self.fusion) {
+            self.test_applied.push(match event {
+                CheckEvent::Adsb(m) => m.toa_ns,
+                CheckEvent::Plot { plot, .. } => plot.time_ns,
+                CheckEvent::Lone { .. } => continue,
+            });
+        }
         fusion_clear_check_events(&mut self.fusion);
     }
 
@@ -758,8 +1009,8 @@ mod loss_rule_tests {
 
     fn shown(offered: u64, lost: u64) -> bool {
         let mut s = LossSource::default();
-        s.take((offered, lost), S);
-        s.shown
+        s.take([offered, lost, 0], S);
+        s.line.on
     }
 
     // At least five lost and more than five in a hundred; or at least three reports and more than
@@ -782,12 +1033,12 @@ mod loss_rule_tests {
     #[test]
     fn a_line_shown_stays_until_a_whole_window_without_the_condition() {
         let mut s = LossSource::default();
-        s.take((10, 6), S);
-        assert!(s.shown);
+        s.take([10, 6, 0], S);
+        assert!(s.line.on);
         for (later_ns, want) in [(S, true), (29 * S, true), (30 * S, false)] {
-            (s.now, s.before) = ((0, 0), (0, 0));
+            (s.now, s.before) = ([0; 3], [0; 3]);
             s.take(s.seen, S + later_ns);
-            assert_eq!(s.shown, want, "{later_ns}");
+            assert_eq!(s.line.on, want, "{later_ns}");
         }
     }
 
@@ -799,9 +1050,111 @@ mod loss_rule_tests {
             refused: u64::MAX,
             ..LossSource::default()
         };
-        s.take((u64::MAX, u64::MAX), S);
-        (s.seen, s.before) = ((0, 0), s.now);
-        s.take((u64::MAX, u64::MAX), 2 * S);
-        assert!(s.shown);
+        s.take([u64::MAX, u64::MAX, 0], S);
+        (s.seen, s.before) = ([0; 3], s.now);
+        s.take([u64::MAX, u64::MAX, 0], 2 * S);
+        assert!(s.line.on);
+    }
+
+    // At least five superseded, and more than half of what the source gave.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_source_whose_reports_are_superseded_is_shown_at_the_share_and_count_the_rule_states() {
+        for (offered, superseded, want) in [
+            (5, 5, true),
+            (4, 4, false),
+            (9, 5, true),
+            (10, 5, false),
+            (11, 6, true),
+            (12, 6, false),
+        ] {
+            let mut s = LossSource::default();
+            s.take([offered, 0, superseded], S);
+            assert_eq!(s.line.on, want, "{superseded} of {offered}");
+        }
+    }
+
+    // Five plots or more in the window, and every one of them over three seconds old at its receipt;
+    // the window is the span now running and the one before it.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_radars_clock_is_judged_by_its_least_plot_age_over_the_window() {
+        let shown = |ages_ms: &[i64], turn_after: usize| {
+            let mut c = ClockWatch::default();
+            for (i, ms) in ages_ms.iter().enumerate() {
+                if i == turn_after {
+                    c.turn();
+                }
+                c.note(ms * 1_000_000);
+            }
+            c.judge(S);
+            c.shown()
+        };
+        assert!(shown(&[3_001; 5], 9));
+        assert!(!shown(&[3_000; 5], 9));
+        assert!(!shown(&[3_001; 4], 9));
+        assert!(!shown(&[9_000, 9_000, 3_000, 9_000, 9_000], 9));
+        for turn in 0..5 {
+            assert!(shown(&[4_000; 5], turn), "{turn}");
+            assert!(!shown(&[300, 4_000, 4_000, 4_000, 4_000], turn), "{turn}");
+        }
+        let mut c = ClockWatch::default();
+        c.note(300_000_000);
+        c.turn();
+        c.turn();
+        (0..5).for_each(|_| c.note(4_000_000_000));
+        c.judge(S);
+        assert!(c.shown(), "an age two spans old no longer counts");
+    }
+
+    // The positions decide where they can: right, and plots that are all old show no wrong clock; ahead,
+    // and plots that come in time show one. A radar that has sent nothing for the whole window has no
+    // clock line, whatever was said of it, and has it again with its next plot.
+    // REQ: OA-REG-098
+    #[test]
+    fn a_radars_clock_line_follows_the_positions_where_they_can_be_compared() {
+        for (says, age_ms, want) in [
+            (ClockSays::Right, 5_000, false),
+            (ClockSays::CannotTell, 5_000, true),
+            (ClockSays::CannotTell, 500, false),
+            (ClockSays::Slow, 500, true),
+        ] {
+            let mut c = ClockWatch {
+                says,
+                ..ClockWatch::default()
+            };
+            (0..5).for_each(|_| c.note(age_ms * 1_000_000));
+            c.judge(S);
+            assert_eq!(c.shown(), want, "{says:?} {age_ms}");
+            c.turn();
+            c.judge(2 * S);
+            assert_eq!(c.shown(), want, "{says:?} {age_ms}, a span later");
+            c.turn();
+            c.judge(3 * S);
+            assert!(!c.shown(), "{says:?} {age_ms}, silent");
+            c.note(age_ms * 1_000_000);
+            c.judge(4 * S);
+            assert_eq!(c.shown(), want, "{says:?} {age_ms}, back");
+        }
+    }
+
+    // Reports timed before the session's first frame are not held against their source: as many as came,
+    // and no more, and none lost after the first thirty seconds.
+    // REQ: OA-REG-098
+    #[test]
+    fn reports_from_before_the_session_are_not_counted_as_lost() {
+        let mut s = LossSource {
+            early: 8,
+            ..LossSource::default()
+        };
+        assert_eq!(s.without_early([20, 5, 2], true), [12, 0, 0]);
+        assert_eq!(s.without_early([20, 7, 4], true), [12, 0, 3]);
+        assert_eq!(s.without_early([30, 12, 0], true), [22, 4, 0]);
+        let mut s = LossSource {
+            early: 8,
+            ..LossSource::default()
+        };
+        assert_eq!(s.without_early([20, 3, 0], true), [12, 0, 0]);
+        assert_eq!(s.without_early([90, 10, 0], false), [82, 7, 0]);
     }
 }

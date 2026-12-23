@@ -99,8 +99,8 @@ use crate::fusion_params::{
     NETWORK_SEEN_PLOT_SETS, RADAR_DISAGREE_SCANS, RADAR_INIT_M, RADAR_INIT_N, RADAR_PLOTS_MAX,
     REG_HISTORY_MAX, REG_LIMIT_RANGE_M, REG_MAX_ADSB_AGE_NS, REG_MAX_TRACK_SIGMA_M,
     REG_MIN_ADSB_UPDATES, REG_MIN_NACP, REG_MIN_RANGE_M, REG_MIN_REFS, REG_PUBLISH_NS,
-    REG_REF_SLOTS, REG_REF_SLOTS_MAX, RESCUED_COST_FRACTION, SEEN_PLOT_SETS, SEEN_WAYS,
-    SHED_SCAN_MAX, WIDE_TRACKS_MAX,
+    REG_REF_SLOTS, REG_REF_SLOTS_MAX, REPEAT_LOOK_BACK, RESCUED_COST_FRACTION, SEEN_PLOT_SETS,
+    SEEN_WAYS, SHED_SCAN_MAX, WIDE_TRACKS_MAX,
 };
 use crate::params::{ALT_BASE_SIGMA_FT, NS_PER_S, OOO_WINDOW_NS};
 use crate::radar::{
@@ -118,20 +118,20 @@ use crate::registration::{
     RegState, Residual,
 };
 use crate::shell::tracker::{
-    check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
-    tracker_flush, tracker_forecast_before, tracker_has_key, tracker_is_confirmed,
+    check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_complete_report,
+    tracker_end_key, tracker_flush, tracker_forecast_before, tracker_has_key, tracker_is_confirmed,
     tracker_live_iter, tracker_new, tracker_note_radar_disagreement, tracker_observed_ident,
     tracker_predict_checked, tracker_predict_for_association,
-    tracker_predict_for_association_if_altitude, tracker_radar_latched, tracker_set_adsb_silent,
-    tracker_set_code_conflict, tracker_set_expected_interval, tracker_set_radars_split,
-    tracker_stats, tracker_update, Tracker,
+    tracker_predict_for_association_if_altitude, tracker_radar_latched, tracker_report_said,
+    tracker_set_adsb_silent, tracker_set_code_conflict, tracker_set_expected_interval,
+    tracker_set_radars_split, tracker_stats, tracker_update, ReportExtra, Tracker,
 };
 #[cfg(test)]
 use crate::shell::tracker::{tracker_latch_radar_for_test, tracker_predict_if_altitude};
 use crate::types::{
-    output_clear, output_new, output_push, Measurement, OutRow, PredictError, TrackError,
-    TrackOutput, TrackerConfig, TrackerStats, MAX_AIRCRAFT_ADDRESS, M_CORROBORATED, M_LOW_QUALITY,
-    NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
+    ident_conflict_level, output_clear, output_new, output_push, Measurement, OutRow, PredictError,
+    TrackError, TrackOutput, TrackerConfig, TrackerStats, MAX_AIRCRAFT_ADDRESS, M_CORROBORATED,
+    M_LOW_QUALITY, NONE_I32, NO_ADDR, NO_IDENT, NO_IDENT_NS, O_HAS_ALT, TIME_LIMIT_NS,
 };
 use oa_track_core::source_contract::ReportKind;
 
@@ -528,12 +528,18 @@ pub struct FusionStats {
     /// for the next advance when that reached [`LATE_WORK_MAX`].
     pub late_work_peak: u64,
     pub late_work_waits: u64,
+    /// Advances in a row, up to the newest, that left reports waiting so.
+    pub late_waits_run: u64,
     /// ADS-B reports the tracker had no room to start a track for.
     pub adsb_refused_room: u64,
     /// Plots of a processed bucket that were exact copies of a plot already processed (the same
-    /// radar, time, range and azimuth), in all and per source ordinal: not used and not lost.
+    /// radar, time, range, azimuth, address, altitude and Mode A code), in all and per source
+    /// ordinal: not used and not lost. The count by source also holds the repeats.
     pub plots_duplicate: u64,
     pub plots_duplicate_radar: RadarStatsArray<u64, MAX_NETWORK_RADARS>,
+    /// Plots of the radar, time and place of one before them that say something else of the aircraft:
+    /// what they say went to that plot or to the track that took it. Neither applied nor lost.
+    pub plots_repeated: u64,
     /// Late plots not applied because the track already had this radar's plot of the scan.
     pub plots_second_of_scan: u64,
     /// Plots decided to be applied, and lost because the bucket's event list was full.
@@ -1095,6 +1101,10 @@ pub struct Fusion {
     seq_plots: Vec<u32>,
     next_plots: u32,
     shed_plots: Shed,
+    /// Where in the two queues the reports lie that the last advance left waiting for want of work,
+    /// oldest first: the first place of them still there, and the place after the last.
+    waiting_adsb: (usize, usize),
+    waiting_plots: (usize, usize),
     /// The inputs ready at one call, in arrival order with their place in the queue (so an
     /// unstable sort gives the order of a stable one), and then in time order: [`READY_MAX`].
     sort_a: Vec<(u32, Measurement)>,
@@ -1397,6 +1407,8 @@ fn fusion_new_profile(
         seq_plots: Vec::with_capacity(pending_max),
         next_plots: 0,
         shed_plots: Shed::default(),
+        waiting_adsb: (0, 0),
+        waiting_plots: (0, 0),
         pend_plots: Vec::with_capacity(pending_max),
         sort_a: Vec::with_capacity(pending_max),
         sort_p: Vec::with_capacity(pending_max),
@@ -1544,6 +1556,7 @@ pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
     touch_spare(&mut f.pend_adsb, &mut acc);
     touch_spare(&mut f.seen_plots.slots, &mut acc);
     touch_spare(&mut f.seen_plots.next, &mut acc);
+    touch_spare(&mut f.seen_plots.keys, &mut acc);
     touch_spare(&mut f.pend_plots, &mut acc);
     touch_spare(&mut f.seq_adsb, &mut acc);
     touch_spare(&mut f.seq_plots, &mut acc);
@@ -1638,6 +1651,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
     }
     add::<u64>(&mut total, f.seen_plots.slots.capacity());
     add::<u8>(&mut total, f.seen_plots.next.capacity());
+    add::<u32>(&mut total, f.seen_plots.keys.capacity());
     add::<FixedMap<(u32, u16), i64>>(&mut total, f.plot_scan.capacity());
     add::<Option<((u32, u16), i64)>>(
         &mut total,
@@ -1835,6 +1849,7 @@ pub fn fusion_plots_unaccounted(f: &Fusion) -> u64 {
         st.pending_plot_displaced,
         st.plots_late,
         st.plots_duplicate,
+        st.plots_repeated,
         st.bucket_plot_overflow,
         decided,
         f.pend_plots.len() as u64,
@@ -2120,8 +2135,16 @@ pub fn fusion_adsb(f: &mut Fusion, m: &Measurement) {
     }
     if f.pend_adsb.len() >= f.pending_max {
         let emergency = is_emergency_code(m.ident);
-        let (r, _) = shed(&mut f.pend_adsb, &mut f.shed_adsb, m, &|w| {
-            is_emergency_code(w.ident)
+        let (b, done) = (f.cfg.bucket_ns, f.done_bucket);
+        let bucket = bucket_of(f, m.toa_ns);
+        let put_off = displace_waiting(&mut f.pend_adsb, &mut f.waiting_adsb, m, &|w| {
+            let waits = w.toa_ns.div_euclid(b);
+            (waits <= done && waits < bucket).then(|| is_emergency_code(w.ident))
+        });
+        let (r, _) = put_off.unwrap_or_else(|| {
+            shed(&mut f.pend_adsb, &mut f.shed_adsb, m, &|w| {
+                is_emergency_code(w.ident)
+            })
         });
         let st = &mut f.stats;
         st.pending_overflow += 1;
@@ -2238,6 +2261,29 @@ fn shed<T: Copy>(
     }
 }
 
+/// Before the rotation of [`shed`]: a report that arrives at a full queue takes the place of the
+/// oldest one the last advance left waiting there, so that a backlog does not cost the reports that
+/// come in now (OA-TRK-088). `waiting` is where those lie, and moves past each one looked at. `put_off`
+/// gives nothing for a report that is not older than the new one or is no longer one of those, and
+/// else whether it carries an emergency code, which keeps its place. `None`: the rotation decides.
+fn displace_waiting<T: Copy>(
+    queue: &mut [T],
+    waiting: &mut (usize, usize),
+    new: &T,
+    put_off: &dyn Fn(&T) -> Option<bool>,
+) -> Option<(Shed1, Option<T>)> {
+    for at in waiting.0..waiting.1 {
+        let slot = queue.get_mut(at)?;
+        let emergency = put_off(slot)?;
+        waiting.0 = at + 1;
+        if !emergency {
+            let old = std::mem::replace(slot, *new);
+            return Some((Shed1::Displaced(at), Some(old)));
+        }
+    }
+    None
+}
+
 /// Offers one radar's plots. Plots refused by validation are counted and dropped.
 pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
     let Ok(r) = u16::try_from(radar) else { return };
@@ -2258,8 +2304,16 @@ pub fn fusion_plots(f: &mut Fusion, radar: usize, plots: &[RadarPlot]) {
         let pend = PendPlot { radar: r, plot: *p };
         if f.pend_plots.len() >= f.pending_max {
             let emergency = is_emergency_code(p.mode_a);
-            let (res, old) = shed(&mut f.pend_plots, &mut f.shed_plots, &pend, &|w| {
-                is_emergency_code(w.plot.mode_a)
+            let (b, done) = (f.cfg.bucket_ns, f.done_bucket);
+            let bucket = bucket_of(f, p.time_ns);
+            let put_off = displace_waiting(&mut f.pend_plots, &mut f.waiting_plots, &pend, &|w| {
+                let waits = w.plot.time_ns.div_euclid(b);
+                (waits <= done && waits < bucket).then(|| is_emergency_code(w.plot.mode_a))
+            });
+            let (res, old) = put_off.unwrap_or_else(|| {
+                shed(&mut f.pend_plots, &mut f.shed_plots, &pend, &|w| {
+                    is_emergency_code(w.plot.mode_a)
+                })
             });
             let st = &mut f.stats;
             st.pending_overflow += 1;
@@ -2368,7 +2422,8 @@ fn bucket_of(f: &Fusion, t_ns: i64) -> i64 {
 
 fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
     if f.pend_min_bucket >= complete {
-        // Nothing pending is ready.
+        // Nothing pending is ready, so nothing waits.
+        f.stats.late_waits_run = 0;
         return;
     }
     // Ready: buckets strictly before `complete`. The queues keep their order; the ready ones go,
@@ -2390,6 +2445,7 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
     });
     f.next_adsb = u32::try_from(f.pend_adsb.len()).unwrap_or(u32::MAX);
     f.next_plots = u32::try_from(f.pend_plots.len()).unwrap_or(u32::MAX);
+    let (kept_adsb, kept_plots) = (f.pend_adsb.len(), f.pend_plots.len());
     f.stats.scratch_full += refused;
     for st in [&mut f.shed_adsb, &mut f.shed_plots] {
         if st.now > 0 {
@@ -2406,7 +2462,8 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         .unwrap_or(i64::MAX);
     // Time order, ties in arrival order (the place in the queue is the last key). Reports of
     // buckets already processed are tied by what they say first, so that the order they arrived in
-    // within one cutoff does not show.
+    // within one cutoff does not show; plots by their place, since of a plot sent twice from one place the
+    // later corrects the earlier.
     let closed = f.done_bucket;
     sort_a.sort_unstable_by_key(|(q, m)| {
         let said = (m.toa_ns.div_euclid(b) <= closed).then_some(said_by_report(m));
@@ -2414,8 +2471,8 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
     });
     emergency_first(&mut sort_a);
     sort_p.sort_unstable_by_key(|(q, p)| {
-        let said = (p.plot.time_ns.div_euclid(b) <= closed).then_some(said_by_plot(&p.plot));
-        (p.plot.time_ns, p.radar, said, *q)
+        let place = (p.plot.time_ns.div_euclid(b) <= closed).then_some(place_of_plot(&p.plot));
+        (p.plot.time_ns, p.radar, place, *q)
     });
     // The oldest time of a processed bucket still used: measured back from the end of the newest.
     let bound = f.cfg.late_bound_ns.min(f.cfg.tracker.ooo_window_ns).max(0);
@@ -2462,14 +2519,18 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
             continue;
         }
         let in_bucket = ready_p.get_mut(pi..p_end).unwrap_or(&mut []);
-        let kept = drop_copies(&mut f.stats, &mut f.seen_plots, in_bucket, late);
+        let bound = late.then_some(oldest);
+        let kept = drop_copies(f, in_bucket, bound, &mut sort_p);
         let mut adsb = ready_a.get(ai..a_end).unwrap_or(&[]);
-        let mut plots = ready_p.get(pi..pi + kept).unwrap_or(&[]);
+        let (used, own) = in_bucket.split_at_mut(kept);
+        let mut plots: &[PendPlot] = used;
         ai = a_end;
         pi = p_end;
         if late {
             (adsb, plots) = drop_too_old(f, adsb, plots, oldest);
             if adsb.is_empty() && plots.is_empty() {
+                let n = give_repeats(f, &sort_p, own);
+                process_own_plots(f, bucket, own.get(..n).unwrap_or(&[]), bound, out);
                 continue;
             }
             f.stats.adsb_reopened = f.stats.adsb_reopened.saturating_add(adsb.len() as u64);
@@ -2480,6 +2541,8 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         f.late = late;
         addr_adopt::adopt_new_bucket(f);
         process_bucket(f, adsb, plots, out);
+        let n = give_repeats(f, &sort_p, own);
+        process_own_plots(f, bucket, own.get(..n).unwrap_or(&[]), bound, out);
         let now = adsb
             .last()
             .map(|m| m.toa_ns)
@@ -2500,6 +2563,15 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
     f.sort_p = sort_p;
     f.ready_a = ready_a;
     f.ready_p = ready_p;
+    // What waits was put after the reports of buckets still open, oldest first.
+    f.waiting_adsb = (kept_adsb, f.pend_adsb.len());
+    f.waiting_plots = (kept_plots, f.pend_plots.len());
+    let waits = kept_adsb < f.pend_adsb.len() || kept_plots < f.pend_plots.len();
+    f.stats.late_waits_run = if waits {
+        f.stats.late_waits_run.saturating_add(1)
+    } else {
+        0
+    };
 }
 
 /// Everything a report says beside its time, as a key: who and where, then the squawk, the
@@ -2554,12 +2626,9 @@ fn emergency_first(sorted: &mut [(u32, Measurement)]) {
     }
 }
 
-/// [`said_by_report`] for a plot.
-fn said_by_plot(p: &RadarPlot) -> impl Ord {
-    (
-        (p.addr, p.range_m.to_bits(), p.az_deg.to_bits(), p.alt_ft),
-        (p.mode_a, p.label, p.primary_only),
-    )
+/// Where a radar's plot lies, as a key.
+fn place_of_plot(p: &RadarPlot) -> (u64, u64) {
+    (p.range_m.to_bits(), p.az_deg.to_bits())
 }
 
 /// Leaves out, and counts as late, the reports of a processed bucket timed before `oldest`; the
@@ -2766,51 +2835,150 @@ fn note_plot_refusals(st: &mut FusionStats, radar: usize, before: Refusals, afte
     }
 }
 
-/// The plots processed lately, to know an exact copy of one: a table of [`SEEN_WAYS`] hashes a
+/// The plots processed lately, to know a copy or a repeat of one: a table of [`SEEN_WAYS`] entries a
 /// set, the oldest of a full set making room.
 struct SeenPlots {
+    /// Which plot it is (radar, time, range, azimuth) in the bits above [`SAID_BITS`], and what it says
+    /// of the aircraft (address, altitude, Mode A code) in those.
     slots: Vec<u64>,
+    /// The track that took the plot, [`TAKEN_BY_CANDIDATE`], or [`NO_ADDR`].
+    keys: Vec<u32>,
     next: Vec<u8>,
 }
+
+/// The bits of an entry that say what the plot says; the set comes from as many bits of the rest.
+const SAID_BITS: u64 = (1 << 24) - 1;
+/// Marks a plot that began or joined a candidate; no track has this key (see [`next_local_key`]).
+const TAKEN_BY_CANDIDATE: u32 = KEY_RADAR_BASE;
 
 fn seen_new(sets: usize) -> SeenPlots {
     SeenPlots {
         slots: vec![0; sets.saturating_mul(SEEN_WAYS)],
+        keys: vec![NO_ADDR; sets.saturating_mul(SEEN_WAYS)],
         next: vec![0; sets],
     }
 }
 
-/// Notes the plot; true when the table already held it.
-fn seen_note(s: &mut SeenPlots, p: &PendPlot) -> bool {
-    let mut hash = 0u64;
-    for word in [
-        u64::from(p.radar),
-        p.plot.time_ns as u64,
-        p.plot.range_m.to_bits(),
-        p.plot.az_deg.to_bits(),
-    ] {
+/// What the table held of a plot before it was noted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    New,
+    /// The same plot saying the same in everything the fusion reads.
+    Copy,
+    /// The same plot with another address, altitude or Mode A code.
+    Repeat,
+}
+
+fn hash_words(words: &[u64]) -> u64 {
+    words.iter().fold(0u64, |hash, word| {
         // The SplitMix64 finaliser, chained over the words.
-        hash = (hash ^ word).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut hash = (hash ^ word).wrapping_add(0x9E37_79B9_7F4A_7C15);
         hash = (hash ^ (hash >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         hash = (hash ^ (hash >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        hash ^= hash >> 31;
+        hash ^ (hash >> 31)
+    })
+}
+
+/// Which plot it is: a hash of the radar, the time and the place.
+fn place_hash(radar: u16, p: &RadarPlot) -> u64 {
+    hash_words(&[
+        u64::from(radar),
+        p.time_ns as u64,
+        p.range_m.to_bits(),
+        p.az_deg.to_bits(),
+    ])
+}
+
+/// The entries of the set of `place` in the table.
+fn seen_set(s: &SeenPlots, place: u64) -> (usize, core::ops::Range<usize>) {
+    let set = ((place & SAID_BITS) % s.next.len().max(1) as u64) as usize;
+    (set, set * SEEN_WAYS..(set + 1) * SEEN_WAYS)
+}
+
+/// The entries of the plot at `place`, as indices of the table.
+fn seen_places(s: &SeenPlots, place: u64) -> impl Iterator<Item = usize> + '_ {
+    seen_set(s, place).1.filter(move |&i| {
+        s.slots
+            .get(i)
+            .is_some_and(|&slot| slot != 0 && slot & !SAID_BITS == place & !SAID_BITS)
+    })
+}
+
+/// The entry of a plot at `place`.
+fn seen_slot(place: u64, p: &RadarPlot) -> u64 {
+    let said = hash_words(&[
+        (u64::from(p.addr) << 32) | u64::from(p.alt_ft.cast_unsigned()),
+        u64::from(p.mode_a),
+    ]);
+    ((place & !SAID_BITS) | (said & SAID_BITS)).max(1)
+}
+
+/// Notes the plot and gives what the table held of it.
+fn seen_note(s: &mut SeenPlots, p: &PendPlot) -> Seen {
+    let place = place_hash(p.radar, &p.plot);
+    let slot = seen_slot(place, &p.plot);
+    let (set, ways) = seen_set(s, place);
+    if s.slots.get(ways.clone()).is_some_and(|w| w.contains(&slot)) {
+        return Seen::Copy;
     }
-    let hash = hash.max(1);
-    let sets = s.next.len().max(1);
-    let set = (hash % sets as u64) as usize;
-    let Some(ways) = s.slots.get_mut(set * SEEN_WAYS..(set + 1) * SEEN_WAYS) else {
-        return false;
+    let seen = if seen_places(s, place).next().is_some() {
+        Seen::Repeat
+    } else {
+        Seen::New
     };
-    if ways.contains(&hash) {
-        return true;
-    }
+    let key = seen_key(s, p.radar, &p.plot).unwrap_or(NO_ADDR);
     if let Some(next) = s.next.get_mut(set) {
-        if let Some(way) = ways.get_mut(usize::from(*next)) {
-            *way = hash;
-        }
+        let at = ways.start + usize::from(*next);
         *next = ((usize::from(*next) + 1) % SEEN_WAYS) as u8;
+        if let (Some(way), Some(taken)) = (s.slots.get_mut(at), s.keys.get_mut(at)) {
+            (*way, *taken) = (slot, key);
+        }
     }
-    false
+    seen
+}
+
+/// The tracks that took plots at the place of `p`, with [`TAKEN_BY_CANDIDATE`] for a candidate, and more
+/// than once where more than one entry has them; none when nothing did or the table no longer holds the
+/// plot.
+fn seen_keys<'a>(s: &'a SeenPlots, radar: u16, p: &RadarPlot) -> impl Iterator<Item = u32> + 'a {
+    seen_places(s, place_hash(radar, p))
+        .filter_map(|i| s.keys.get(i).copied())
+        .filter(|&key| key != NO_ADDR)
+}
+
+/// The one track or candidate that took plots at the place of `p`; `None` for none or two.
+fn seen_key(s: &SeenPlots, radar: u16, p: &RadarPlot) -> Option<u32> {
+    let mut keys = seen_keys(s, radar, p);
+    let first = keys.next()?;
+    keys.all(|key| key == first).then_some(first)
+}
+
+/// Notes that `key` took the plot: in the entry that says what the plot says, and in those at its place
+/// that no track has, which are its repeats.
+fn seen_taken(s: &mut SeenPlots, radar: usize, p: &RadarPlot, key: u32) {
+    let Ok(radar) = u16::try_from(radar) else {
+        return;
+    };
+    let place = place_hash(radar, p);
+    let exact = seen_slot(place, p);
+    for i in seen_set(s, place).1 {
+        let Some(&slot) = s.slots.get(i) else { break };
+        if slot == 0 || slot & !SAID_BITS != place & !SAID_BITS {
+            continue;
+        }
+        if let Some(taken) = s.keys.get_mut(i) {
+            if slot == exact || matches!(*taken, NO_ADDR | TAKEN_BY_CANDIDATE) {
+                *taken = key;
+            }
+        }
+    }
+}
+
+/// The track `old` goes on as `new`.
+fn seen_rekey(s: &mut SeenPlots, old: u32, new: u32) {
+    for key in s.keys.iter_mut().filter(|key| **key == old) {
+        *key = new;
+    }
 }
 
 /// The work done so far, in the units of [`LATE_WORK_MAX`].
@@ -2855,21 +3023,43 @@ pub fn fusion_set_late_work_max(f: &mut Fusion, max: u64) {
     f.late_work_max = max;
 }
 
-/// Notes each plot of a bucket as processed. In a late bucket an exact copy of one already
-/// processed is counted and left out; the plots kept move to the front. Gives how many.
+/// Notes each plot of a bucket as processed, and moves the plots to use to the front, in their order;
+/// gives how many. The others go to `left_out`, in their order: in a late bucket (`oldest` is then the
+/// time before which it uses none) the exact copies of a plot already processed, which say nothing more
+/// and are only counted, and the repeats, for [`give_repeats`]. A repeat of a plot of this bucket fills
+/// in that plot; one of a plot processed before is for the track that took it. Where no track did, it is
+/// a plot of its own.
 fn drop_copies(
-    st: &mut FusionStats,
-    seen: &mut SeenPlots,
+    f: &mut Fusion,
     plots: &mut [PendPlot],
-    late: bool,
+    oldest: Option<i64>,
+    left_out: &mut Vec<(u32, PendPlot)>,
 ) -> usize {
+    left_out.clear();
     let mut kept = 0;
     for i in 0..plots.len() {
         let Some(&p) = plots.get(i) else { break };
-        if seen_note(seen, &p) && late {
-            st.plots_duplicate = st.plots_duplicate.saturating_add(1);
-            if let Some(n) = st.plots_duplicate_radar.get_mut(usize::from(p.radar)) {
-                *n = n.saturating_add(1);
+        let seen = seen_note(&mut f.seen_plots, &p);
+        if seen == Seen::Copy && oldest.is_some() {
+            f.stats.plots_duplicate = f.stats.plots_duplicate.saturating_add(1);
+            note_not_a_report(f, p.radar);
+            continue;
+        }
+        let mut again = p;
+        let role = if seen == Seen::Repeat {
+            let taken = oldest.is_some_and(|t| p.plot.time_ns >= t);
+            let before = plots.get_mut(..kept).unwrap_or(&mut []);
+            repeat_role(before, left_out, &mut again)
+                .or_else(|| (taken && track_of_repeat(f, &p).is_some()).then_some(WHOLE))
+        } else {
+            None
+        };
+        if let Some(role) = role {
+            // At most a queue of plots, which the buffer holds.
+            left_out.push((role, again));
+            if role == REST {
+                f.stats.plots_repeated = f.stats.plots_repeated.saturating_add(1);
+                note_not_a_report(f, p.radar);
             }
             continue;
         }
@@ -2879,6 +3069,218 @@ fn drop_copies(
         kept += 1;
     }
     kept
+}
+
+/// Counts a copy or a repeat of `radar`, which is no report of its own.
+fn note_not_a_report(f: &mut Fusion, radar: u16) {
+    if let Some(n) = f.stats.plots_duplicate_radar.get_mut(usize::from(radar)) {
+        *n = n.saturating_add(1);
+    }
+}
+
+/// What a repeat that was left out still holds: all it says, and it is not counted yet; or, counted, a
+/// code its plot could not take.
+const WHOLE: u32 = 1;
+const REST: u32 = 0;
+
+/// Whether a plot gives a Mode S address: 0 is none.
+fn names(addr: u32) -> bool {
+    addr != NO_ADDR && addr != 0
+}
+
+/// Whether two plots at one place, with altitude and code each, are of two aircraft: the altitudes and
+/// the discrete codes both differ. A radar that corrects a plot changes what it had wrong. Not asked where
+/// one address says that they are one.
+fn two_aircraft((alt_ft, code): (i32, u16), p: &RadarPlot) -> bool {
+    let altitudes = alt_ft != NONE_ALT && p.alt_ft != NONE_ALT && alt_ft != p.alt_ft;
+    altitudes && code_is_discrete(code) && code_is_discrete(p.mode_a) && code != p.mode_a
+}
+
+/// What becomes of `again` where the plot it repeats is among `before`, the plots of the bucket kept so
+/// far: it fills that plot in, and holds the rest; or it waits whole until that plot has gone to a track.
+/// It waits when it names an aircraft and the plot does not, since only the track tells whether both are
+/// of one, and when another repeat of the plot waits, so that the later word is the later one given.
+/// `None`: not a repeat of any of them.
+fn repeat_role(
+    before: &mut [PendPlot],
+    left_out: &[(u32, PendPlot)],
+    again: &mut PendPlot,
+) -> Option<u32> {
+    let p = again.plot;
+    let place = |b: &RadarPlot| (b.range_m.to_bits(), b.az_deg.to_bits());
+    let one = |b: &RadarPlot| {
+        if names(b.addr) && names(p.addr) {
+            b.addr == p.addr
+        } else {
+            !two_aircraft((b.alt_ft, b.mode_a), &p)
+        }
+    };
+    let same = |b: &PendPlot| {
+        (b.plot.time_ns, b.radar, place(&b.plot)) == (p.time_ns, again.radar, place(&p))
+            && one(&b.plot)
+    };
+    let first = before
+        .iter_mut()
+        .rev()
+        .take(REPEAT_LOOK_BACK)
+        .take_while(|b| (b.plot.time_ns, b.radar) == (p.time_ns, again.radar))
+        .find(|b| same(b))?;
+    let waits = left_out.iter().rev().take(REPEAT_LOOK_BACK);
+    let another = waits
+        .take_while(|(_, b)| (b.plot.time_ns, b.radar) == (p.time_ns, again.radar))
+        .any(|(role, b)| *role == WHOLE && same(b));
+    if another || (names(p.addr) && p.addr != first.plot.addr) {
+        return Some(WHOLE);
+    }
+    fill_in(&mut first.plot, &mut again.plot);
+    Some(REST)
+}
+
+/// Puts what `again` says of the aircraft in the plot `first` it repeats: the code that plot does not
+/// have, and a corrected altitude or code. The later word stands. Of two codes, when the plot has an
+/// emergency one, the other stays in `again` for [`give_repeats`].
+fn fill_in(first: &mut RadarPlot, again: &mut RadarPlot) {
+    if again.alt_ft != NONE_ALT {
+        first.alt_ft = again.alt_ft;
+    }
+    first.primary_only &= again.primary_only;
+    if again.mode_a != NONE_CODE && (first.mode_a == NONE_CODE || !keeps_code(first.mode_a)) {
+        first.mode_a = again.mode_a;
+    }
+    if again.mode_a == first.mode_a {
+        again.mode_a = NONE_CODE;
+    }
+    (again.addr, again.alt_ft) = (NO_ADDR, NONE_ALT);
+}
+
+/// Whether the code is one that another code of the same plot does not put out: 7500, 7600, 7700
+/// or 7400.
+fn keeps_code(code: u16) -> bool {
+    ident_conflict_level(code) > 1
+}
+
+/// The live track that took the plot `again` repeats, when what it says can go to that track: it gives
+/// no address, the track's own, or, to a radar-born track, one no track has, and it is not of a second
+/// aircraft at the place. Where tracks of two aircraft took plots at the place, the one whose plot has
+/// the altitude or the code of `again`.
+fn track_of_repeat(f: &Fusion, again: &PendPlot) -> Option<u32> {
+    let p = &again.plot;
+    let sensor = f.sites.get(usize::from(again.radar))?.sensor;
+    let (mut found, mut alike) = (None, None);
+    for key in seen_keys(&f.seen_plots, again.radar, p) {
+        let same = !f.cfg.use_address
+            || !names(p.addr)
+            || p.addr == key
+            || (key >= KEY_RADAR_BASE && !tracker_has_key(&f.tracker, p.addr));
+        if key == TAKEN_BY_CANDIDATE || !same || !tracker_has_key(&f.tracker, key) {
+            continue;
+        }
+        let (code, alt_ft) =
+            tracker_report_said(&f.tracker, key, p.time_ns, sensor).unwrap_or((NO_IDENT, NONE_I32));
+        let alt_ft = if alt_ft == NONE_I32 { NONE_ALT } else { alt_ft };
+        if p.addr != key && two_aircraft((alt_ft, code), p) {
+            continue;
+        }
+        let shares = (alt_ft != NONE_ALT && alt_ft == p.alt_ft)
+            || (code_is_discrete(code) && code == p.mode_a);
+        let slot = if shares { &mut alike } else { &mut found };
+        if slot.is_some_and(|k| k != key) {
+            return None;
+        }
+        *slot = Some(key);
+    }
+    alike.or(found)
+}
+
+/// Gives the repeats of a bucket to the tracks that took the plots they repeat: the code, the altitude
+/// and, to a radar-born track, the address, with no second update of the position (OA-TRK-088). One that
+/// is of another aircraft than the track, or whose plot no track took, is a plot of its own and goes to
+/// `own`; gives how many.
+fn give_repeats(f: &mut Fusion, repeats: &[(u32, PendPlot)], own: &mut [PendPlot]) -> usize {
+    let mut n = 0;
+    for (role, again) in repeats {
+        let radar = usize::from(again.radar);
+        let (p, whole) = (&again.plot, *role == WHOLE);
+        let key = track_of_repeat(f, again);
+        if key.is_none() && whole {
+            // A later word about a plot that is already of its own corrects that one.
+            let before = own.get_mut(..n).unwrap_or(&mut []);
+            if repeat_role(before, &[], &mut { *again }) == Some(REST) {
+                f.stats.plots_repeated = f.stats.plots_repeated.saturating_add(1);
+                note_not_a_report(f, again.radar);
+                continue;
+            }
+        }
+        if key.is_none() && whole && !waits_with_candidate(f, again) {
+            if let Some(slot) = own.get_mut(n) {
+                *slot = *again;
+                n += 1;
+            }
+            continue;
+        }
+        if whole {
+            f.stats.plots_repeated = f.stats.plots_repeated.saturating_add(1);
+            note_not_a_report(f, again.radar);
+        }
+        let (Some(key), Some(&site)) = (key, f.sites.get(radar)) else {
+            continue;
+        };
+        let extra = ReportExtra {
+            toa_ns: p.time_ns,
+            sensor: site.sensor,
+            ident: if p.mode_a == NONE_CODE {
+                NO_IDENT
+            } else {
+                p.mode_a
+            },
+            alt_ft: if p.alt_ft == NONE_ALT {
+                NONE_I32
+            } else {
+                p.alt_ft
+            },
+            alt_quant_ft: site.alt_quantum_ft,
+        };
+        if tracker_complete_report(&mut f.tracker, key, &extra) {
+            note_plot_code(f, key, radar, p);
+        }
+        if f.cfg.use_address && names(p.addr) {
+            addr_adopt::take_from_plot(f, key, p.addr, (p.time_ns, site.period_ns));
+        }
+    }
+    n
+}
+
+/// Whether only a candidate has the plot `again` repeats and no track has the address it names: it can
+/// say nothing to a track yet, and is no second plot of the candidate.
+fn waits_with_candidate(f: &Fusion, again: &PendPlot) -> bool {
+    let p = &again.plot;
+    let mut keys = seen_keys(&f.seen_plots, again.radar, p);
+    keys.next().is_some_and(|key| key == TAKEN_BY_CANDIDATE)
+        && keys.all(|key| key == TAKEN_BY_CANDIDATE)
+        && !(f.cfg.use_address && names(p.addr) && tracker_has_key(&f.tracker, p.addr))
+}
+
+/// The repeats of `bucket` that are plots of their own, in a second pass of it: each is compared with the
+/// tracks as a late plot is, since the plots of the bucket are in. In a late bucket those timed before
+/// `oldest` are too old.
+fn process_own_plots(
+    f: &mut Fusion,
+    bucket: i64,
+    plots: &[PendPlot],
+    oldest: Option<i64>,
+    out: &mut TrackOutput,
+) {
+    let plots = match oldest {
+        Some(oldest) => drop_too_old(f, &[], plots, oldest).1,
+        None => plots,
+    };
+    if plots.is_empty() {
+        return;
+    }
+    let before = (f.done_bucket, f.late);
+    (f.done_bucket, f.late) = (bucket, true);
+    process_bucket(f, &[], plots, out);
+    (f.done_bucket, f.late) = before;
 }
 
 // ---- one bucket -----------------------------------------------------------------------
@@ -5111,6 +5513,7 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
         tracker_report_mark(after),
     );
     if applied {
+        seen_taken(&mut f.seen_plots, radar, p, dj.key);
         explain_evidence(f, dj.key, radar, p);
         note_plot_residual(f, dj.key, radar, &dj.m, p);
     } else if jumped {
@@ -6321,6 +6724,14 @@ fn note_plot_scan(f: &mut Fusion, key: u32, radar: usize, t_ns: i64) {
     }
 }
 
+/// The time of the newest plot of `radar` the track `key` took, if it is in the notes, which hold the
+/// last scans.
+pub fn fusion_last_plot_ns(f: &Fusion, key: u32, radar: usize) -> Option<i64> {
+    let map_index = if f.network_profile { radar } else { 0 };
+    let radar = u16::try_from(radar).ok()?;
+    f.plot_scan.get(map_index)?.get(&(key, radar)).copied()
+}
+
 /// Sets the expected update interval of the track `key`, updated at `t_ns`: the shortest scan
 /// period among the radars that updated it within their last three periods; none such leaves it
 /// to the configured interval.
@@ -6675,7 +7086,13 @@ fn initiate_candidates(
         return;
     }
     for j in 0..plots.len() {
-        if dec.get(j).is_some_and(|d| d.kind == D_UNASSIGNED) {
+        // A late repeat of a plot that a candidate has is no second plot.
+        let had = f.late
+            && plots.get(j).is_some_and(|p| {
+                let radar = u16::try_from(radar).unwrap_or(u16::MAX);
+                seen_key(&f.seen_plots, radar, p) == Some(TAKEN_BY_CANDIDATE)
+            });
+        if !had && dec.get(j).is_some_and(|d| d.kind == D_UNASSIGNED) {
             free.push(j);
         }
     }
@@ -6751,10 +7168,14 @@ fn initiate_candidates(
                         if let Some(cd) = f.cands.get_mut(i) {
                             add_hit(cd, c.m, p.label, scan);
                         }
+                        seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                         f.stats.cand_joined += 1;
                     }
                 }
-                None => start_candidate(f, radar, p.addr, c.m, p.label, scan),
+                None => {
+                    start_candidate(f, radar, p.addr, c.m, p.label, scan);
+                    seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
+                }
             }
         } else {
             anon.push(j);
@@ -7120,6 +7541,7 @@ fn initiate_candidates(
             if let (Some(m), Some(&i)) = (m, cand_ix.get(ci as usize)) {
                 if let Some(cd) = f.cands.get_mut(i) {
                     add_hit(cd, m, p.label, scan);
+                    seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                     f.stats.cand_joined += 1;
                 }
                 continue;
@@ -7130,6 +7552,7 @@ fn initiate_candidates(
             Ok(c) => {
                 if !(f.late && behind_a_candidate(f, radar, &cand_ix, &c.m, scan)) {
                     start_candidate(f, radar, NO_ADDR, c.m, p.label, scan);
+                    seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                 }
             }
             Err(error) => {
@@ -7172,7 +7595,9 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
         if same_radar && c_n >= f.cfg.init_m {
             // Confirmation reads a copy of the record, never the candidate collection.
             if let Some(c) = f.cands.get(read).copied() {
-                let _ = confirm(f, radar, &c, out);
+                if let Some((key, t_ns)) = confirm(f, radar, &c, out) {
+                    note_birth_plot(f, radar, plots, (key, t_ns));
+                }
             }
         } else if same_radar
             && now_scan
@@ -7192,6 +7617,21 @@ fn retire_candidates(f: &mut Fusion, radar: usize, plots: &[RadarPlot], out: &mu
         }
     }
     f.cands.truncate(kept);
+}
+
+/// Notes that the new track `key` has the plot of `t_ns` that confirmed it, unless plots of two places
+/// have that time.
+fn note_birth_plot(f: &mut Fusion, radar: usize, plots: &[RadarPlot], (key, t_ns): (u32, i64)) {
+    let from = plots.partition_point(|p| p.time_ns < t_ns);
+    let mut of_time = plots
+        .get(from..)
+        .unwrap_or(&[])
+        .iter()
+        .take_while(|p| p.time_ns == t_ns);
+    let Some(p) = of_time.next() else { return };
+    if of_time.all(|o| (o.range_m, o.az_deg) == (p.range_m, p.az_deg)) {
+        seen_taken(&mut f.seen_plots, radar, p, key);
+    }
 }
 
 /// Accounts for one refused radar input batch before classifying any of its plots.

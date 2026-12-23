@@ -394,6 +394,23 @@ pub(crate) fn filter_init(m: &Measurement, mode: u8) -> Filter {
     }
 }
 
+/// Starts the vertical channel of a filter that has none at the altitude of `m`, the measurement the
+/// filter started at. The horizontal state stays.
+pub(crate) fn filter_begin_altitude(f: &mut Filter, m: &Measurement) {
+    let begun = filter_init(m, f.h_mode);
+    take_vertical(f, &begun);
+}
+
+/// Gives `f` the vertical channel of `from`, with its altitude history and refusals, and nothing else.
+pub(crate) fn take_vertical(f: &mut Filter, from: &Filter) {
+    f.v = from.v;
+    f.has_alt = from.has_alt;
+    f.last_baro_alt_ft = from.last_baro_alt_ft;
+    f.last_baro_t_ns = from.last_baro_t_ns;
+    f.last_baro_quant_ft = from.last_baro_quant_ft;
+    f.rej_v = from.rej_v;
+}
+
 /// Applies `m` (at `m.toa_ns >= f.t_ns`) to `f`. Counters go to `stats`. With `cfg.confirm_moves`
 /// a move over `cfg.confirm_move_m` that passed the gate is returned as [`Applied::Large`],
 /// unapplied.

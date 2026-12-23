@@ -13,6 +13,8 @@ use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::radar::{polar_of, radar_geom};
 use std::collections::BTreeSet;
 
+mod late_sources_tests;
+
 /// Altitude evidence with no reported rate.
 fn baro_evidence(source_ns: i64, alt_ft: i32) -> BaroEvidence {
     BaroEvidence {
@@ -47,8 +49,20 @@ pub(super) fn plot_row_at(
     sites: &RadarSites,
     site: usize,
     t_ns: i64,
-    (lat, lon): (f64, f64),
+    seen: (f64, f64),
     code: Option<u16>,
+    raw: i16,
+) -> RadarRow {
+    plot_row_from(sites, site, t_ns, seen, (None, code), raw)
+}
+
+/// The same with the Mode S address the record gives, before the code.
+fn plot_row_from(
+    sites: &RadarSites,
+    site: usize,
+    t_ns: i64,
+    (lat, lon): (f64, f64),
+    (address, code): (Option<u32>, Option<u16>),
     raw: i16,
 ) -> RadarRow {
     let list = sites.fusion_sites();
@@ -81,6 +95,7 @@ pub(super) fn plot_row_at(
             garbled: false,
             raw,
         }),
+        address,
         ..Cat048::default()
     };
     RadarRow {
@@ -1227,12 +1242,15 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     // Each is 8 bytes more for the pointer of the fusion's record of what the tracker applied, which
     // the 3 NM mode reads (OA-CA-090).
     // With the radar pairs' learned offsets (OA-TRK-478) each is 65,608 bytes more: their table.
-    assert_eq!(off, 68_500_973);
+    // And 525,152 bytes more for a plot sent twice (OA-TRK-088): 4 bytes for each of the 131,072
+    // plots remembered, the track that took it, 792 for the addresses a repeat offered, and 72
+    // bytes of counters and table headers.
+    assert_eq!(off, 69_026_125);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 433_201_493);
+    assert_eq!(on, 433_726_645);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);
@@ -2986,12 +3004,12 @@ fn five_named_sites() -> RadarSites {
     parse_sites(text.as_bytes()).expect("test site table")
 }
 
-// Every number of lost radars, of sources losing reports and of registration notices together:
-// each of them is named or counted on a line of its own kind, the counts add up, and every kind
-// with something to say has a line.
+// Every number of lost radars, of sources losing reports, of wrong clocks and of registration notices
+// together, with a backlog and without: each kind that has something to say names or counts all of its own
+// there and nothing else, and where there are more kinds than lines the last line counts all of the rest.
 // REQ: OA-REG-098
 #[test]
-fn every_lost_radar_losing_source_and_notice_is_named_or_counted() {
+fn every_lost_radar_losing_source_and_notice_is_named_or_counted_with_its_own_kind() {
     for lost in 0..=5usize {
         let mut s = new_surveillance();
         surveillance_attach_radar(
@@ -3010,63 +3028,99 @@ fn every_lost_radar_losing_source_and_notice_is_named_or_counted() {
             }
             surveillance_finish(&mut s, None).expect("frame");
         }
-        for (losing, notices) in (0..=5usize).flat_map(|a| (0..=5usize).map(move |b| (a, b))) {
+        let all = (0..=5usize).flat_map(|losing| {
+            (0..=5usize).flat_map(move |clocks| {
+                (0..=5usize).flat_map(move |notices| {
+                    [false, true].map(|backlog| (losing, clocks, backlog, notices))
+                })
+            })
+        });
+        for (losing, clocks, backlog, notices) in all {
             let radar = s.fusion.as_mut().unwrap();
             radar.test_losing(losing);
+            radar.test_clocks(clocks, backlog);
             radar.test_notices = (0..notices)
                 .map(|r| notice(r, FeedState::RegistrationSuspect { events: 1 }))
                 .collect();
             let feeds =
                 feed_statuses_with_track_period(&s, 60 * SECOND_NS, SECOND_NS).expect("feeds");
-            let case = format!("lost {lost}, losing {losing}, notices {notices}");
+            let case = format!(
+                "lost {lost}, losing {losing}, clocks {clocks}, backlog {backlog}, notices \
+                 {notices}: {:?}",
+                &feeds[5..]
+            );
             assert!(feeds.len() <= oa_display::core::safety::MAX_FEEDS, "{case}");
-            // Named, and counted, of each kind.
-            let mut shown = [(0usize, 0usize); 3];
-            let mut names = Vec::new();
+            // The first of the losing sources is ADS-B; a radar that loses reports has that line alone.
+            let clocks = clocks.saturating_sub(losing.saturating_sub(1));
+            let want = [lost, losing, clocks, usize::from(backlog), notices];
+            // Lines, and radars or sources named and counted, of each kind.
+            let mut lines = [0usize; 5];
+            let mut shown = [0usize; 5];
+            let mut first = [None, None, None, None, None];
+            let mut hidden = 0;
             for f in &feeds[5..] {
                 let name = String::from_utf8_lossy(&f.name)
                     .trim_end_matches('\0')
                     .to_string();
+                let kind = match f.state {
+                    FeedState::Lost { .. } => 0,
+                    FeedState::CoverageLimited if name == "BACKLOG" => 3,
+                    FeedState::CoverageLimited => 1,
+                    FeedState::ClockMismatch => 2,
+                    FeedState::RegistrationSuspect { .. } | FeedState::RegistrationMore { .. } => 4,
+                    FeedState::NoticesMore { notices } => {
+                        assert_eq!(hidden, 0, "{case}");
+                        hidden = usize::try_from(notices).unwrap();
+                        assert!(hidden > 0, "{case}");
+                        continue;
+                    }
+                    state => unreachable!("{case}: {state:?}"),
+                };
                 let count = name
                     .trim_start_matches('+')
                     .split_once(' ')
                     .map(|(n, _)| n.parse::<usize>().expect("a count"));
-                let kind = match f.state {
-                    FeedState::Lost { .. } => 0,
-                    FeedState::CoverageLimited => 1,
-                    FeedState::RegistrationSuspect { .. } => 2,
-                    FeedState::RegistrationMore { radars } => {
-                        shown[2].1 += usize::try_from(radars).unwrap();
-                        continue;
+                lines[kind] += 1;
+                shown[kind] += match (f.state, count) {
+                    (FeedState::RegistrationMore { radars }, _) => usize::try_from(radars).unwrap(),
+                    (_, Some(n)) => n,
+                    (_, None) => {
+                        first[kind].get_or_insert(name);
+                        1
                     }
-                    _ => 3,
                 };
-                assert!(kind < 3, "{case}: {:?}", f.state);
-                match count {
-                    Some(n) => shown[kind].1 += n,
-                    None => {
-                        shown[kind].0 += 1;
-                        names.push((kind, name));
-                    }
+            }
+            let kinds = want.iter().filter(|n| **n > 0).count();
+            let named = if kinds > 3 { 2 } else { kinds };
+            let mut left_out = 0;
+            let mut before = 0;
+            for kind in 0..5 {
+                if want[kind] == 0 {
+                    assert_eq!(lines[kind], 0, "{case}");
+                    continue;
+                }
+                before += 1;
+                if before <= named {
+                    assert!(lines[kind] > 0, "{case}");
+                    assert_eq!(shown[kind], want[kind], "{case}");
+                } else {
+                    assert_eq!(lines[kind], 0, "{case}");
+                    left_out += want[kind];
                 }
             }
-            for ((named, counted), want) in shown.iter().zip([lost, losing, notices]) {
-                assert_eq!(named + counted, want, "{case}: {feeds:?}");
-            }
-            // With one kind alone, as many as fit are named.
-            if losing == 0 && notices == 0 {
-                assert_eq!(shown[0].0, if lost <= 3 { lost } else { 2 }, "{case}");
-            }
-            // The first of a kind are the ones named.
-            for (kind, first) in [(0, "A"), (1, "ADSB")] {
-                assert!(
-                    names
-                        .iter()
-                        .find(|(k, _)| *k == kind)
-                        .is_none_or(|(_, n)| n == first),
-                    "{case}: {names:?}"
-                );
-            }
+            assert_eq!(hidden, left_out, "{case}");
+            // No line stays empty while a kind counts what a line could name.
+            let all_named = want.iter().sum::<usize>() <= 3;
+            assert!(
+                all_named || feeds.len() == oa_display::core::safety::MAX_FEEDS,
+                "{case}"
+            );
+            assert!(!all_named || lines == want, "{case}");
+            assert!(
+                lost == 0 || first[0].as_deref() == Some("A") || lines[0] == 1,
+                "{case}"
+            );
+            assert!(first[1].as_deref().is_none_or(|n| n == "ADSB"), "{case}");
         }
     }
 }
@@ -3140,7 +3194,7 @@ fn a_burst_after_a_gap_leaves_nothing_out_without_a_line() {
 }
 
 /// Runs `seconds` with each radar row received at its receipt stamp and an ADS-B report each
-/// second, `age` seconds old, and returns the most sources named as losing reports on any frame.
+/// second, `age` seconds old, and returns the most sources named on any frame.
 fn most_losing(s: &mut Surveillance, seconds: i64, mut rows: Vec<RadarRow>, age: i64) -> usize {
     rows.sort_by_key(|row| row.receipt_ns);
     let (mut next, mut most) = (0, 0);
@@ -3161,7 +3215,9 @@ fn most_losing(s: &mut Surveillance, seconds: i64, mut rows: Vec<RadarRow>, age:
             surveillance_event(s, &event).expect("position");
         }
         surveillance_finish(s, None).expect("frame");
-        most = most.max(s.fusion.as_ref().expect("radar").losing_count());
+        let radar = s.fusion.as_ref().expect("radar");
+        let lines = crate::radar_fusion::SourceLine::ALL.map(|kind| radar.source_count(kind));
+        most = most.max(lines.iter().sum());
     }
     most
 }

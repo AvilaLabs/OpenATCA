@@ -648,17 +648,87 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     real one or more loses half its plots), not used to start a track for want of room, or a radar row whose record's
     time is outside the radar input's window or after its receipt. A plot held as ambiguous, matching no track or
     refused by the geometry is not such a loss,
-    and neither is an exact copy or a superseded report (OA-TRK-088).
-  - **Limits of the naming.** A source whose reports always come after 12 newer ones of the same aircraft (a radar 8 s
-    behind, over aircraft that ADS-B and three other radars see) has them all superseded and is not named. A radar whose
-    clock is less than 10 s slow is not named: its plots are used at the time it states, so they are placed behind the
-    aircraft.
+    and neither is an exact copy, a repeat that gave its track what it says, or a superseded report (OA-TRK-088). For
+    the first 30 s after the session's first frame, reports timed before that frame name no source: they were on their
+    way when it began. A source is named the same way when at least 5 of
+    the reports it gave in that time, and more than half of them, were superseded: what it sends is always passed by
+    newer reports (a radar 8 s behind, over aircraft that ADS-B and four other radars see). With 2 to 24 radars of 4.8 s
+    and ordinary latency, with ADS-B or without, none is named.
+  - **Waiting.** When five advances in a row leave late reports waiting for work (OA-TRK-088), the line `BACKLOG`
+    (`COVERAGE LIMITED`) is shown until 30 s after the last such advance. Nothing is omitted yet: the reports are used in
+    a later advance, at their own times, while they are inside the 10 s. If they pass it they are lost, and their
+    source then has a line of its own.
+  - **A radar's clock.** The fusion uses a plot at the time the radar states. A clock slow by a second puts the plots
+    ahead of the aircraft by what it flies in a second. With ADS-B the plots then miss the aircraft's track, and from
+    about 1 s some aircraft, from 3 s every one, get a second track that raises a conflict alert against the first
+    (twelve aircraft at 200 m/s: 1 at 1 s, 6 at 1.5 s, 9 at 2 s, 12 from 3 to 8 s); at 9 s no plot is used. The radar's
+    line is `CLOCK MISMATCH - REPORT TO TECHNICIAN`, which means that its clock is slow or its plots come over 3 s late.
+    It never changes a plot, a track or an alert.
+    - *Positions.* Every 30 s the plots of the last 30 to 60 s are compared with the ADS-B reports of their aircraft,
+      up to 11 s apart; an offset of the radar in range or azimuth is fitted beside the time, so it is not taken for a
+      clock. While that gives no answer (fewer than 20 plots, or a figure too uncertain), 30 s more are taken in at a
+      time, to at most 5 minutes, and the shortest time that answers stands. There are three answers. Slow:
+      the plots lie ahead by more than 0.6 s of flight with three standard deviations of the estimate taken off.
+      Right: by less than 0.4 s, and less than 0.6 s with them added. Else it cannot tell, and a radar once named
+      stays named: only plots that lie right clear it. Those can be plots from before the fault: in the first 5
+      minutes after a right clock goes slow, with few aircraft, the line can go and come back while the clock is still
+      slow (in a model of the rule, 3 aircraft at 75 m/s and 0.8 s slow: in 19 of 400 runs, for 6 minutes at the
+      longest). A right clock is believed for 5 minutes without a new answer.
+    - *Second tracks.* The plots of a second track name no aircraft. One counts when a single aircraft with ADS-B is
+      within 3 km and 300 ft of it and the aircraft's own track has taken no plot of that radar within one and a half
+      of its scans. A plot with no
+      altitude never counts.
+    - *Age.* Where the positions cannot tell (no ADS-B, too few plots), the radar is named when it gave at least 5
+      plots in the last 15 to 30 s and every one came more than 3 s after the time it states, until 30 s after that
+      last held. Then a slow clock and a slow link look the same. So they do in the first 30 to 60 s of a radar,
+      before enough of its plots have been compared. Where the positions say the clock is right, plots
+      that all come late do not name it: they are used at their own times, and the line of lost or superseded reports
+      is shown when they come too late.
+    - *Delay.* The fault goes on until the radar is named: second tracks, and alerts between them. From 3 s slow that
+      is 12 to 30 s. Below 3 s it is 30 to 90 s, longer with fewer than 20 plots a minute. This is the residual risk
+      of the hazard-log entry RADAR-CLOCK-NAMING-DELAY (HZ-SURV-TIME-001). A source that is also losing reports has that line instead, and a
+      radar that has sent nothing for 15 to 30 s has no clock line: with north markers it is by then shown as lost. If
+      it comes back it has the line again until its plots lie right.
+    - *A clock put right.* The line goes at the first judgement whose plots show the clock right. Seconds from the
+      correction to that, median and longest of 101 runs, for a radar of 4.8 s that was 2.5 s slow, aircraft within
+      60 km on courses that change every 5 minutes, and errors of 70 m and 0.08 degree
+      (`time_to_clear_figures`; the correction falls on a judgement, so up to 30 s can come on top):
+
+      | aircraft, speed | clock right | clock 0.34 s slow |
+      |---|---|---|
+      | 12, 60 m/s | 60, 60 | 60, 210 |
+      | 12, 75 m/s | 60, 60 | 60, 150 |
+      | 12, 100 m/s | 60, 60 | 60, 150 |
+      | 12, 200 m/s | 60, 60 | 60, 150 |
+      | 3, 60 m/s | 90, 210 | 210, 1110 |
+      | 3, 75 m/s | 60, 210 | 180, 660 |
+      | 3, 100 m/s | 60, 210 | 120, 360 |
+      | 3, 200 m/s | 60, 180 | 60, 210 |
+
+      The line can stay though the clock is right: with fewer than 20 plots to compare in 5 minutes, without ADS-B
+      velocities, over aircraft that all fly alike past the radar, or with a clock left 0.4 s slow or more. No entry
+      ends it. The technician checks the clock at the radar; the line then goes when enough traffic passes, or with a
+      restart of the session, which forgets what it held of every radar.
+    - *All radars alike.* When at least two radars, and more than half of those judged, are ahead by the same time to
+      within 0.5 s, the reports state times later than their positions: the line is `ADSB` (`CLOCK MISMATCH`). Of three or more
+      such radars none has a line of its own. Two can as well be slow by one cause (one time source), so they are named
+      beside it, and the technician checks both. A radar that is ahead by more than that has its own.
+  - **Limits of the naming.** Without ADS-B a clock less than about 3 s slow is not named, and one radar alone places
+    its tracks 200 m ahead for each second. Nor is a clock that is fast by less than the plots' delay (one faster is
+    refused as timed after its receipt), or one under 3 s slow over aircraft that all fly alike past the radar, which
+    an offset explains as well. A radar whose position in the site table is wrong can look slow, or right when it is
+    slow, in traffic that mostly flies one way: its plots are then off along the way the aircraft fly. A source with
+    half of its reports superseded or fewer is not named. One radar alone with reports of late times is named itself.
+    The session takes no north markers (CAT034) for the clock.
   - **Order of the feed lines.** After the five feeds, what the controller must know first: a radar lost (no data from
-    it), then a source losing reports (the picture is incomplete), then registration (positions may be offset). Every
-    kind with something to say has a line; lines left over go to the earlier kinds. A kind with more than its lines
-    uses the last to count those it does not name (`N RADS` or `+N RAD` lost, with the age of the longest lost;
-    `N SRCS` or `+N SRC` losing reports; the registration count line its radars), so every one is named or counted
-    on a line of its own kind.
+    it), a source losing reports (the picture is incomplete), a clock mismatch (positions and second tracks are
+    wrong), a backlog, then registration (positions may be offset). Each kind with something to say has one line, and
+    lines left over go to the earlier kinds, to name more of them. A
+    kind with more than its lines uses the last to count those it does not name (`N RADS` or `+N RAD` lost, with the
+    age of the longest lost; `N SRCS` or `+N SRC` losing reports or with a wrong clock; the registration count line
+    its radars). Such a line counts one kind only. There are three lines. With four or five kinds the first two have one each and
+    the last reads `MORE NOTICES - REPORT TO TECHNICIAN, COUNT N`: N is what the other kinds have to say, a radar, a
+    source or a backlog each counted once.
   - **Ledger.** Every report the fusion takes in, ADS-B or plot, ends in exactly one counted disposition (OA-DSP-146):
     `FusionStats` counts, for an ADS-B report, a refusal when offered, a displacement, a closed bucket, a full event
     list and the tracker's own counters, and for a plot a refusal when offered, a displacement, a closed bucket, the
@@ -777,8 +847,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Feed.** The fusion records each ADS-B report that reaches its tracker, taken or not, and each radar plot it
     assigns to an address-keyed track, in the order and at the time it applies them (OA-TRK-452); the session reads
     the record each frame after the fusion has advanced, feeds it to the check and empties it. A plot of a radar-only
-    key has no report to compare and is not fed. A plot the fusion's own gate refused as too far from the track its
-    Mode S address names is fed as an assignment the tracker did not take: that is the case the check is for.
+    track names no aircraft: it is evidence about the radar's clock (OA-REG-098) and none about a report, and no count
+    of the check has it. A plot the fusion's own gate refused as too far from the track its Mode S address names is
+    fed as an assignment the tracker did not take: that is the case the check is for.
   - **Compare.** A plot is compared with the newest report of its address, carried to the plot's time by the report's
     velocity, if the two are within 3 s (0.5 s for a report with no velocity). Radar errors are the session's sourced
     profile, taken from the fusion's own site list (`radar_fusion`: range 70 m and azimuth 0.08 degree,
