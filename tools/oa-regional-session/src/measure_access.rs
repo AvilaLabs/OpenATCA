@@ -63,6 +63,18 @@ pub fn ca_alert_shown(alert: &oa_ca::Alert, time_ns: i64) -> bool {
     crate::surveillance::ca_alert_shown(alert, time_ns)
 }
 
+/// Inhibits conflict alert in a rectangle from `now_ns` to the end of the run, with none of the
+/// limits a facility's policy sets on an inhibit. The corners are south-west and north-east.
+pub fn inhibit_conflict_alert(
+    runtime: &mut RegionalRuntime,
+    south_west: (i32, i32),
+    north_east: (i32, i32),
+    band_ft: (i32, i32),
+    now_ns: i64,
+) -> Result<(), String> {
+    crate::runtime::regional_measure_inhibit(runtime, (south_west, north_east), band_ft, now_ns)
+}
+
 /// The vertical-rate bound in force (`surveillance::ca_vrate_bound_fpm`).
 pub fn ca_vrate_bound_fpm() -> f64 {
     crate::surveillance::ca_vrate_bound_fpm()

@@ -51,6 +51,7 @@ compile_error!("core supports native64 and audited wasm32-unknown-unknown only")
 
 extern crate alloc;
 
+mod area_hide;
 mod cycle;
 pub mod grade;
 mod grid;
@@ -64,6 +65,7 @@ mod state;
 mod types;
 mod volume;
 
+pub use area_hide::AREA_REHIDE_S;
 pub use cycle::{
     ca_cycle, ca_cycle_with_inhibits, ca_finish, ca_publish_refused, net_report_of, CycleOut,
 };
@@ -87,7 +89,7 @@ pub use types::{
 };
 pub use volume::{
     has_reduced_minimum, in_reduced_position, in_three_nm_area, pair_minima, pair_minima_over,
-    volume_maxima, volume_minima, widest_minima, Place,
+    vertical_minima_differ, volume_maxima, volume_minima, widest_minima, Place,
 };
 
 #[cfg(test)]

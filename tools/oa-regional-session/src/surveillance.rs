@@ -3682,6 +3682,7 @@ fn mci_as_open(open: &[McOpen]) -> impl Iterator<Item = oa_ca::Alert> + '_ {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        area_shown: 0,
     })
 }
 
@@ -3768,7 +3769,7 @@ pub(crate) fn surveillance_alert_control_with(
         called: s.controls_view.mark_called,
         failed,
     };
-    crate::alert_control::run(
+    let ran = crate::alert_control::run(
         &mut s.inhibits,
         (&mut s.emergency_marks, &facts),
         &mut s.ended_controls,
@@ -3781,7 +3782,13 @@ pub(crate) fn surveillance_alert_control_with(
         audit,
         command,
         sink,
-    )
+    );
+    s.separation.rules.area_inhibit |= ran.is_ok()
+        && matches!(
+            command.request,
+            crate::alert_control::AlertControlRequest::AreaInhibit { .. }
+        );
+    ran
 }
 
 /// The marked emergencies (OA-CA-094).
@@ -4185,6 +4192,36 @@ pub(crate) fn surveillance_take_ca_onsets(
 /// The most grid work one track's search spent in the last conflict-alert cycle.
 pub(crate) fn surveillance_ca_track_work_max(s: &Surveillance) -> u64 {
     oa_ca::ca_last_max_track_work(&s.ca)
+}
+
+/// Makes a conflict-alert area inhibit with no facility limit on it, for the measurement of what an
+/// area hides. The corners are south-west and north-east.
+#[cfg(feature = "measure")]
+pub(crate) fn surveillance_measure_inhibit(
+    s: &mut Surveillance,
+    ((south, west), (north, east)): ((i32, i32), (i32, i32)),
+    (alt_low_ft, alt_high_ft): (i32, i32),
+    now_ns: i64,
+) -> Result<(), String> {
+    /// Longer than any recording.
+    const DAY_NS: i64 = 86_400 * SECOND_NS;
+    let mut config = oa_safety::inhibit::inhibit_config_none();
+    config.max_duration_ns = [Some(DAY_NS); oa_safety::net::NET_COUNT];
+    config.max_start_ahead_ns = Some(0);
+    config.max_extent_e7 = Some(i32::MAX);
+    let request = oa_safety::inhibit::InhibitRequest {
+        net: NetId::ConflictAlert,
+        vertices: &[(south, west), (north, west), (north, east), (south, east)],
+        alt_low_ft,
+        alt_high_ft,
+        start_ns: now_ns,
+        end_ns: now_ns.saturating_add(DAY_NS),
+        reason: "MEASUREMENT",
+        author: "MEASUREMENT",
+    };
+    oa_safety::inhibit::inhibit_create(&mut s.inhibits, &config, &request, now_ns)
+        .map(|_| ())
+        .map_err(|error| format!("inhibit refused: {error:?}"))
 }
 
 /// Every alert the conflict-alert service holds open, shown or only held (a read for the harness's
@@ -10332,6 +10369,18 @@ pub(crate) fn surveillance_set_separation(
     settings: crate::separation_mode::SeparationSettings,
 ) {
     s.separation.set_settings(settings);
+}
+
+pub(crate) fn surveillance_rules(s: &Surveillance) -> crate::session_rules::SessionRules {
+    s.separation.rules
+}
+
+pub(crate) fn surveillance_set_rules(s: &mut Surveillance, number: u16) {
+    s.separation.rules.named = number;
+}
+
+pub(crate) fn surveillance_ca_config(s: &Surveillance) -> &CaConfig {
+    s.separation.config()
 }
 
 /// [`crate::separation_mode::SeparationMode::rule_unstated`] of the session.

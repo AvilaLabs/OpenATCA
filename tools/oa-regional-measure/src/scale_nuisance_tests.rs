@@ -53,6 +53,7 @@ fn alert(a: u32, b: u32, start_s: i64, end_s: i64) -> Alert {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        area_shown: 0,
     }
 }
 
@@ -553,13 +554,10 @@ fn the_altitude_difference_bands_and_the_examples_follow_the_recorded_pair() {
     );
 }
 
-// Two aircraft 3 km apart at the same altitude, flying east together at 450 kt: a clip file is
-// streamed through the runtime, the session alerts on the 5 NM preset, and the measurement judges
-// the pair by address on the recorded reports.
-// REQ: OA-REG-084
-#[test]
-fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
-    let dir = std::env::temp_dir().join(format!("oa_nuisance_clip_{}", std::process::id()));
+/// Writes a clip of a minute of two aircraft `apart_e7` of latitude apart at the same altitude,
+/// flying east together at 450 kt, and returns its folder, named with `name`, and its path.
+fn pair_clip(name: &str, apart_e7: i32) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("oa_nuisance_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let clip = dir.join("hour.clip");
     let base = 1_893_456_780_000_000_000i64;
@@ -569,7 +567,12 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         let lon = -980_000_000 + i32::try_from(second).unwrap() * 26_800;
         let rows = [
             crate::recordings::test_support::valid_adsb_row(time, 0x00a0_0001, 390_000_000, lon),
-            crate::recordings::test_support::valid_adsb_row(time, 0x00a0_0002, 390_270_000, lon),
+            crate::recordings::test_support::valid_adsb_row(
+                time,
+                0x00a0_0002,
+                390_000_000 + apart_e7,
+                lon,
+            ),
         ];
         let frame = crate::recordings::test_support::adsb_frame(
             1,
@@ -584,6 +587,43 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
         bytes.extend(crate::recordings::test_support::encode_adsb_frame(&frame).unwrap());
     }
     std::fs::write(&clip, bytes).unwrap();
+    (dir, clip)
+}
+
+// The preset given to a run is the one it judges by: two aircraft 11 km apart are outside the 5 NM
+// of the synthetic one and inside 12 km, and a preset of another facility is refused.
+// REQ: OA-REG-084
+#[test]
+fn a_run_takes_the_preset_it_is_given_in_place_of_the_synthetic_one() {
+    let (dir, clip) = pair_clip("preset", 990_000);
+    let run = |preset: Option<&str>| {
+        let setup = ClipSetup {
+            preset,
+            ..ClipSetup::default()
+        };
+        run_clip_windowed(&clip, false, &[], None, None, &setup)
+    };
+    let wide = synthetic_preset_text().replace(",9260,1000", ",12000,1000");
+    let synthetic = run(None).unwrap();
+    let given = run(Some(&wide)).unwrap();
+    let elsewhere = run(Some(&wide.replace("facility=ZAU", "facility=ZNY")));
+    std::fs::remove_dir_all(&dir).unwrap();
+    for (report, minima, alerts) in [
+        (&synthetic.0, "default 9260 m / 1000 ft", "alerts raised 0 "),
+        (&given.0, "default 12000 m / 1000 ft", "alerts raised 1 "),
+    ] {
+        assert!(report.contains(minima), "{report}");
+        assert!(report.contains(alerts), "{report}");
+    }
+    assert!(elsewhere.unwrap_err().starts_with("conflict-alert preset:"));
+}
+
+// Two aircraft 3 km apart: the clip is streamed through the runtime, the session alerts on the 5 NM
+// preset, and the measurement judges the pair by address on the recorded reports.
+// REQ: OA-REG-084
+#[test]
+fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
+    let (dir, clip) = pair_clip("clip", 270_000);
     let (report, list, _, events) = run_clip_probed(&clip, false, &[], None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
@@ -607,7 +647,7 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert_eq!(lines.len(), 2, "{list}");
     assert_eq!(
         lines[0],
-        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise"
+        "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise\talt_a_ft\talt_b_ft\trate_a_fpm\trate_b_fpm\tttl_first_s"
     );
     assert!(
         lines[1].starts_with("a00001\ta00002\t1893456781\t"),
@@ -617,7 +657,11 @@ fn a_clip_file_with_a_close_pair_gives_one_loss_alert_judged_by_address() {
     assert!(lines[1].contains("\t0\t300"), "{list}");
     // The pair is in loss from the alert's first second, and the seconds in loss are counted.
     let cols: Vec<&str> = lines[1].split('\t').collect();
-    assert_eq!(cols.len(), 15, "{list}");
+    assert_eq!(cols.len(), 20, "{list}");
+    // Level at one altitude; no rate, since the reports do not reach 10 s before the first cycle.
+    assert_eq!(cols[15], cols[16], "{list}");
+    assert!(cols[15].parse::<i32>().unwrap() > 1_000, "{list}");
+    assert_eq!(cols[17..], ["", "", "0.0"], "{list}");
     assert_eq!(cols[8], cols[2], "{list}");
     assert!(cols[9].parse::<u32>().unwrap() > 50, "{list}");
     let lines: Vec<&str> = events.lines().collect();

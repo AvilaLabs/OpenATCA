@@ -27,8 +27,11 @@ in the crate; the tests use made-up values.
    is the solution of a quadratic, the vertical one of a linear inequality, both with strict
    edges and exact handling of zero relative speed (`solve`). A pair is in conflict when the
    two intervals overlap inside the look-ahead.
-3. **Minima.** The volume a pair falls in gives its minima, with a required default volume for a
-   pair outside every listed one. A poor track widens them: both 95 % radii are added to the
+3. **Minima.** A volume gives the minima of a place, with a required default volume for a place
+   outside every listed one. A pair has three: where each aircraft is, by its own position and
+   altitude, and the midpoint at the mean altitude. Its horizontal minimum is the largest of the three, and
+   so, by itself, is its vertical one (OA-CA-008). They are the places now, not where the pair will
+   meet. A poor track widens them: both 95 % radii are added to the
    horizontal minimum, and `COAST_V_ALLOWANCE_FT` to the vertical for each coasting or uncertain
    track. A pair with an altitude unknown on either track is tested horizontally only and
    carries `AF_ALT_UNKNOWN`.
@@ -37,6 +40,24 @@ in the crate; the tests use made-up values.
 5. **State.** The net publishes `running` when every candidate was evaluated, `degraded` with
    the count when a budget ran out or input was missing, and `unavailable` when the cycle was
    refused.
+
+## Area inhibits
+
+`ca_cycle_with_inhibits` takes the facility's table of inhibits. An area hides the alert of a pair only
+while it holds both aircraft and the midpoint, now and at the predicted start of the loss. An alert
+it has hidden and let go is shown at once and hidden again only after `AREA_REHIDE_S` (60 s) without
+a break (OA-CA-035).
+
+## Where to start the upper volume
+
+FAA JO 7110.65BB para 4-5-1 gives 1,000 ft up to and including FL 410 and 2,000 ft above it. The crate
+holds no level of its own: a preset lists a volume with the 2,000 ft. Start it at 41,300 ft. That is
+where EUROCONTROL's guidelines for STCA (Part III, 3.2) set the level, "to allow some tolerance for
+normal mode C fluctuation"; from 41,001 ft an aircraft level at FL 410 that reads a little high is
+judged at 2,000 ft from one at FL 400. The cost is that an aircraft truly between 41,001 and 41,299 ft is
+judged at 1,000 ft.
+
+The conflict probe (`probe`) reads no volume: 5 NM and 1,000 ft everywhere.
 
 ## Facility preset
 

@@ -4,6 +4,10 @@
 //! the shared issue-time predictor; each adjacent pair of knots is joined by the straight-line
 //! segment used by `solve`. The result is bounded to 20 minutes and uses the requested 5 NM / 1,000
 //! ft engineering thresholds. Those values are not facility minima or an operational claim.
+//!
+//! They are constants: the probe reads no volume of a `CaConfig` or a preset, so where the cycle
+//! judges a pair at the largest minimum of three lookups (each aircraft and the midpoint, OA-CA-008)
+//! the probe judges it at 5 NM and 1,000 ft, inside a 3 NM area and above FL 410 too.
 
 use oa_geo::{wgs84, LatLon};
 

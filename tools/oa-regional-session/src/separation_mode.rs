@@ -504,6 +504,8 @@ pub struct SeparationMode {
     in_use: bool,
     /// The host has given the settings, so the status says them.
     configured: bool,
+    /// The rules the session's log named (OA-REG-136).
+    pub(crate) rules: crate::session_rules::SessionRules,
     sites: Vec<SiteView>,
     feeds: Vec<SensorFeed>,
     /// Receipt of the latest north marker of each radar, as the session last told it.
@@ -557,6 +559,7 @@ impl SeparationMode {
             in_use,
             settings: SeparationSettings::default(),
             configured: false,
+            rules: crate::session_rules::SessionRules::default(),
             sites: Vec::new(),
             feeds: Vec::new(),
             markers: Vec::new(),
@@ -584,6 +587,7 @@ impl SeparationMode {
             in_use: self.in_use,
             settings: self.settings,
             configured: self.configured,
+            rules: self.rules,
             sites: self.sites.clone(),
             feeds: self.feeds.clone(),
             markers: self.markers.clone(),
@@ -623,6 +627,11 @@ impl SeparationMode {
     pub fn set_settings(&mut self, settings: SeparationSettings) {
         self.settings = settings;
         self.configured = true;
+    }
+
+    /// The conflict-alert settings the session runs.
+    pub(crate) fn config(&self) -> &CaConfig {
+        &self.cfg
     }
 
     /// The adaptation in force.

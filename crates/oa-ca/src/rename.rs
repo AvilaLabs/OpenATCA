@@ -137,6 +137,7 @@ fn worse_peak(b: &Alert, a: &Alert) -> bool {
 /// - The peak (`peak_ns`, `ttl_peak_s`, the miss and separation at the peak, the effective limits,
 ///   the altitude and the position) is that of the alert with the more urgent peak (smaller
 ///   `ttl_peak_s`, then smaller `h_miss_peak_m`, then earlier `peak_ns`; the base if all equal).
+/// - `area_shown` is the larger: an alert an area has let go is not hidden sooner for the merge.
 /// - The three tick counts mean cycles of the alert. Two alerts of one pair that were open in
 ///   the same cycle (their spans share a cycle: the later start is not after the earlier end)
 ///   counted those cycles twice, so the larger of each count stands; alerts whose spans are
@@ -153,6 +154,8 @@ fn merge_alerts(standing: &Alert, renamed: &Alert, old: u32, new: u32) -> Alert 
     out.end_ns = first.end_ns.max(second.end_ns);
     out.flags = first.flags | second.flags;
     out.ground_either = first.ground_either | second.ground_either;
+    // The later second out of every area, so the alert stays shown as long as either would.
+    out.area_shown = first.area_shown.max(second.area_shown);
     out.min_h_miss_m = oa_math::min_f32(first.min_h_miss_m, second.min_h_miss_m);
     out.min_v_miss_ft = oa_math::min_f32(first.min_v_miss_ft, second.min_v_miss_ft);
     let peak = if worse_peak(second, first) {

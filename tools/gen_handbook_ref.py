@@ -247,7 +247,10 @@ def render_limits(rows):
         if r["group"] not in groups:
             groups.append(r["group"])
     for g in groups:
-        out += [f"## {g}", "", "| Name | Value | Unit | Why it matters | Source |", "| --- | ---: | --- | --- | --- |"]
+        out += [f"## {g}", ""]
+        for note in [r["note"] for r in rows if r["group"] == g and r.get("note")]:
+            out += [note, ""]
+        out += ["| Name | Value | Unit | Why it matters | Source |", "| --- | ---: | --- | --- | --- |"]
         for r in rows:
             if r["group"] == g:
                 out.append(

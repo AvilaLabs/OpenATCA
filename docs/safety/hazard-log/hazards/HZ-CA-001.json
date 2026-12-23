@@ -1,7 +1,7 @@
 {
   "id": "HZ-CA-001",
   "function": "conflict_alert",
-  "cause": "A conflict alert is omitted, delayed, silently unavailable, or suppressed by incorrect inputs or capacity loss. Alerts that open on brief or borderline geometry, flicker, or arrive in numbers that bury a real one have the same effect: the real alert is discounted or missed. An aircraft of unknown vertical rate that closes faster than the bound of OA-CA-064 (10,000 ft/min) is not alerted where the horizontal test alone alerted it; the bound is above the 99.99th percentile of the rate of altitude change on two recorded days, and the residual risk is the rate beyond it. The bound of 10,000 ft/min is Avila Labs' own development value, not an FAA value. An aircraft whose newest report within 10 s gave a vertical rate above 8,333 ft/min is given 1.2 times the newest rate as its own bound, so on a real descent of 19,000 ft/min the first 5 s of the alert that the horizontal test gave are still lost (measured on the 17 November 2026 public hour: 11 s before onset without the bound, 6 s with it; a variant requiring a second fast report was measured and declined, 1 s), and an aircraft that finds the table of fast rates full is given the default bound (counted in fast_rates_table_full, apart from baro_table_full) and loses the alert the bound alone loses, 11 s on that descent. An aircraft whose own rate (the rate of its newest report, else the rate of its altitudes, one evidence shared with the terrain warning) is at most 600 s old (25 s before OA-CA-077), and which the altitudes do not disagree with, is given that rate plus or minus the larger of 1,000 ft/min and a quarter of it, plus 386 ft/min for each second of the age of the report (500 before OA-CA-077, 0.2 g from no standard) the growth of the margin capped at the default bound, the interval always holding zero, instead of the default bound (OA-CA-065, Avila Labs' own values), so one whose rate changes by more than that since the report is not alerted where the default bound alerted it; measured on the 17 November 2026 public hour no loss alert open at its first second of loss on a04b88e was lost, but only with the growth of the margin with age (the version without it lost five of 27,406 by 1 to 11 s). An aircraft of known rate whose altitude is old has its altitude aged by the drift of its rate (the larger of three standard deviations and 500 ft/min, OA-CA-064); before, a known rate aged its altitude by nothing, and the default bound on the other aircraft had covered for it (ad0f1e/12b290e). The lead on the real 19,000 ft/min descent stays at 6 s against 11 s on main; the interval cannot recover it, because the loss comes before the first fast report. An aircraft whose tracker rate is not known by the 5 ft/s rule but whose deviation is at most 20 ft/s is given its tracker rate plus or minus six deviations, holding zero, instead of the flat bound, but not in place of its own reported-rate range or a raised bound, which stand (OA-CA-087, Avila Labs' own factor, measured on the Potomac capture: 99.12 % of truth rates at 5 to 10 ft/s inside it, so under 1 % outside it is a residual risk, and a pair whose rate leaves the range inside the look-ahead is not alerted where the flat bound alerted it).",
+  "cause": "A conflict alert is omitted, delayed, silently unavailable, or suppressed by incorrect inputs or capacity loss. Alerts that open on brief or borderline geometry, flicker, or arrive in numbers that bury a real one have the same effect: the real alert is discounted or missed. An aircraft of unknown vertical rate that closes faster than the bound of OA-CA-064 (10,000 ft/min) is not alerted where the horizontal test alone alerted it; the bound is above the 99.99th percentile of the rate of altitude change on two recorded days, and the residual risk is the rate beyond it. The bound of 10,000 ft/min is Avila Labs' own development value, not an FAA value. An aircraft whose newest report within 10 s gave a vertical rate above 8,333 ft/min is given 1.2 times the newest rate as its own bound, so on a real descent of 19,000 ft/min the first 5 s of the alert that the horizontal test gave are still lost (measured on the 17 November 2026 public hour: 11 s before onset without the bound, 6 s with it; a variant requiring a second fast report was measured and declined, 1 s), and an aircraft that finds the table of fast rates full is given the default bound (counted in fast_rates_table_full, apart from baro_table_full) and loses the alert the bound alone loses, 11 s on that descent. An aircraft whose own rate (the rate of its newest report, else the rate of its altitudes, one evidence shared with the terrain warning) is at most 600 s old (25 s before OA-CA-077), and which the altitudes do not disagree with, is given that rate plus or minus the larger of 1,000 ft/min and a quarter of it, plus 386 ft/min for each second of the age of the report (500 before OA-CA-077, 0.2 g from no standard) the growth of the margin capped at the default bound, the interval always holding zero, instead of the default bound (OA-CA-065, Avila Labs' own values), so one whose rate changes by more than that since the report is not alerted where the default bound alerted it; measured on the 17 November 2026 public hour no loss alert open at its first second of loss on a04b88e was lost, but only with the growth of the margin with age (the version without it lost five of 27,406 by 1 to 11 s). An aircraft of known rate whose altitude is old has its altitude aged by the drift of its rate (the larger of three standard deviations and 500 ft/min, OA-CA-064); before, a known rate aged its altitude by nothing, and the default bound on the other aircraft had covered for it (ad0f1e/12b290e). The lead on the real 19,000 ft/min descent stays at 6 s against 11 s on main; the interval cannot recover it, because the loss comes before the first fast report. An aircraft whose tracker rate is not known by the 5 ft/s rule but whose deviation is at most 20 ft/s is given its tracker rate plus or minus six deviations, holding zero, instead of the flat bound, but not in place of its own reported-rate range or a raised bound, which stand (OA-CA-087, Avila Labs' own factor, measured on the Potomac capture: 99.12 % of truth rates at 5 to 10 ft/s inside it, so under 1 % outside it is a residual risk, and a pair whose rate leaves the range inside the look-ahead is not alerted where the flat bound alerted it). An area inhibit withholds the alert of a real conflict when it is taken at places that are not where the pair is or will meet: it goes by both aircraft and the midpoint, now and at the predicted start of the loss (OA-CA-035).",
   "effect": "The controller may not receive a timely warning of a developing loss of separation.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -207,6 +207,21 @@
       "test_name": "the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands"
     },
     {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_with_one_aircraft_above_fl_410_is_judged_at_two_thousand_feet"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_from_the_level_and_not_before"
+    },
+    {
       "requirement_id": "OA-CA-009",
       "file": "crates/oa-ca/tests/ca.rs",
       "test_name": "the_grid_finds_every_pair_a_brute_force_test_finds_and_skips_vertical_pairs_counted"
@@ -345,6 +360,31 @@
       "requirement_id": "OA-CA-035",
       "file": "crates/oa-ca/tests/ca.rs",
       "test_name": "an_area_inhibit_uses_its_altitude_and_half_open_time_window_for_conflict_alert"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_area_inhibit_hides_a_pair_only_when_it_holds_both_aircraft_and_the_midpoint"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_area_inhibit_hides_a_predicted_conflict_only_when_the_loss_is_in_it_too"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_aircraft_reading_an_inhibits_ceiling_by_turns_does_not_hide_and_show_its_alert_by_turns"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-net-state/src/inhibit.rs",
+      "test_name": "an_area_inhibition_hides_no_pair_with_an_aircraft_or_the_midpoint_out_of_it"
+    },
+    {
+      "requirement_id": "OA-CA-035",
+      "file": "crates/oa-ca/src/cycle_equiv.rs",
+      "test_name": "the_cycle_equals_the_oracle_over_generated_traffic"
     },
     {
       "requirement_id": "OA-CA-036",

@@ -230,7 +230,7 @@ pub struct CaConfig {
 }
 
 /// One alert: one pair in conflict, from its first cycle to its last.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct Alert {
     pub addr_a: u32,
@@ -270,9 +270,71 @@ pub struct Alert {
     pub flags: u16,
     /// 1 if either aircraft was on the ground at the peak cycle, else 0.
     pub ground_either: u8,
+    /// Whether an area inhibit hid the alert, and since when none does (OA-CA-035): 0 until one first
+    /// hides it, 1 while one does, and from then on, while it is shown, the second (Unix, plus 2)
+    /// of the last cycle no area held the pair.
+    pub area_shown: u32,
 }
-// Budget: one per open alert, searched every evaluated pair.
+// Budget: one per open alert, searched every evaluated pair. The last field is in what was padding.
 const _: () = assert!(core::mem::size_of::<Alert>() == 96);
+
+/// Every field by name, as a derive prints them, but `area_shown` only once an area inhibit has hidden
+/// the alert: the text of every other alert, and each digest recorded over it, is what it was before the
+/// field was.
+impl core::fmt::Debug for Alert {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            addr_a,
+            addr_b,
+            start_ns,
+            end_ns,
+            peak_ns,
+            ttl_first_s,
+            ttl_peak_s,
+            h_now_peak_m,
+            h_miss_peak_m,
+            min_h_miss_m,
+            min_v_miss_ft,
+            h_eff_m,
+            v_eff_ft,
+            alt_ft,
+            lat_e7,
+            lon_e7,
+            ticks_conflict,
+            ticks_current,
+            ticks_unevaluated,
+            flags,
+            ground_either,
+            area_shown,
+        } = self;
+        let mut out = f.debug_struct("Alert");
+        out.field("addr_a", addr_a)
+            .field("addr_b", addr_b)
+            .field("start_ns", start_ns)
+            .field("end_ns", end_ns)
+            .field("peak_ns", peak_ns)
+            .field("ttl_first_s", ttl_first_s)
+            .field("ttl_peak_s", ttl_peak_s)
+            .field("h_now_peak_m", h_now_peak_m)
+            .field("h_miss_peak_m", h_miss_peak_m)
+            .field("min_h_miss_m", min_h_miss_m)
+            .field("min_v_miss_ft", min_v_miss_ft)
+            .field("h_eff_m", h_eff_m)
+            .field("v_eff_ft", v_eff_ft)
+            .field("alt_ft", alt_ft)
+            .field("lat_e7", lat_e7)
+            .field("lon_e7", lon_e7)
+            .field("ticks_conflict", ticks_conflict)
+            .field("ticks_current", ticks_current)
+            .field("ticks_unevaluated", ticks_unevaluated)
+            .field("flags", flags)
+            .field("ground_either", ground_either);
+        if *area_shown != 0 {
+            out.field("area_shown", area_shown);
+        }
+        out.finish()
+    }
+}
 
 /// A track that had a known altitude and has lost it (M5 rule 4), raised once per loss.
 #[derive(Debug, Clone, Copy, PartialEq)]

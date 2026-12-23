@@ -514,6 +514,10 @@ pub enum GroupSuppressPurpose {
     Other = 255,
 }
 
+/// A place an area inhibition is looked up at: latitude and longitude, 1e-7 degree, and altitude,
+/// feet (`None` if it is unknown).
+pub type InhibitPlace = (i32, i32, Option<i32>);
+
 /// One alert candidate shared by the area and explicit pair/group control queries.
 #[derive(Clone, Copy, Debug)]
 pub struct AlertCandidate {
@@ -524,6 +528,9 @@ pub struct AlertCandidate {
     pub lat_e7: i32,
     pub lon_e7: i32,
     pub alt_ft: Option<i32>,
+    /// Where each aircraft is itself. `lat_e7`, `lon_e7` and `alt_ft` are the alert's own, the
+    /// midpoint of the pair, and an area hides the pair only when it holds all three.
+    pub own: [InhibitPlace; 2],
     pub now_ns: TimeNs,
     pub control_work_budget: u32,
 }
@@ -1396,19 +1403,27 @@ pub fn inhibit_suppressors(
     alt_ft: Option<i32>,
     now_ns: TimeNs,
 ) -> Suppressors {
+    suppressors_of_all(t, net, &[(lat_e7, lon_e7, alt_ft)], now_ns)
+}
+
+/// The inhibitions on `net` in force that hold every one of `places` (see [`inhibit_suppressors`]):
+/// none when an altitude is unknown.
+fn suppressors_of_all(
+    t: &InhibitTable,
+    net: NetId,
+    places: &[InhibitPlace],
+    now_ns: TimeNs,
+) -> Suppressors {
     let mut out = Suppressors {
         count: 0,
         ids: [0; INHIBIT_CAP],
     };
-    let Some(alt) = alt_ft else {
-        return out;
-    };
     for i in inhibits_slice(t) {
-        if i.net == net
-            && in_force(i.start_ns, i.end_ns, now_ns)
-            && in_band(i.alt_low_ft, i.alt_high_ft, alt)
-            && polygon_contains(&i.area, lat_e7, lon_e7)
-        {
+        let holds = |&(lat_e7, lon_e7, alt_ft): &InhibitPlace| {
+            alt_ft.is_some_and(|alt| in_band(i.alt_low_ft, i.alt_high_ft, alt))
+                && polygon_contains(&i.area, lat_e7, lon_e7)
+        };
+        if i.net == net && in_force(i.start_ns, i.end_ns, now_ns) && places.iter().all(holds) {
             if let Some(slot) = out.ids.get_mut(out.count as usize) {
                 *slot = i.id;
                 out.count += 1;
@@ -1460,17 +1475,40 @@ pub fn inhibit_suppress(
     s
 }
 
-/// Area inhibition query and audit for one identified conflict alert. Each matching area
-/// inhibition yields one acknowledgement record bound to the alert's canonical pair and start.
-pub fn inhibit_suppress_pair(t: &mut InhibitTable, candidate: &AlertCandidate) -> Suppressors {
-    let s = inhibit_suppressors(
-        t,
-        candidate.net,
-        candidate.lat_e7,
-        candidate.lon_e7,
-        candidate.alt_ft,
-        candidate.now_ns,
-    );
+/// The area inhibitions that hold a pair: each holds both aircraft, each at its own place, the
+/// midpoint, and every place of `later`, where the caller predicts them (OA-CA-035). One place out of
+/// an area, or of unknown altitude, and that area holds nothing. Pure. Work: that of one
+/// [`inhibit_suppressors`] for each place.
+pub fn inhibit_pair_holders(
+    t: &InhibitTable,
+    candidate: &AlertCandidate,
+    later: &[InhibitPlace],
+) -> Suppressors {
+    let mid = (candidate.lat_e7, candidate.lon_e7, candidate.alt_ft);
+    let [a, b] = candidate.own;
+    let now = suppressors_of_all(t, candidate.net, &[mid, a, b], candidate.now_ns);
+    if now.count == 0 || later.is_empty() {
+        return now;
+    }
+    let then = suppressors_of_all(t, candidate.net, later, candidate.now_ns);
+    let mut both = Suppressors {
+        count: 0,
+        ids: [0; INHIBIT_CAP],
+    };
+    for &id in now.ids.iter().take(now.count as usize) {
+        if then.ids.iter().take(then.count as usize).any(|x| *x == id) {
+            if let Some(slot) = both.ids.get_mut(both.count as usize) {
+                *slot = id;
+                both.count += 1;
+            }
+        }
+    }
+    both
+}
+
+/// Records that each of the inhibitions `s` hides the alert of the pair: one acknowledgement record
+/// each, bound to the alert's canonical pair and start.
+pub fn inhibit_log_pair(t: &mut InhibitTable, candidate: &AlertCandidate, s: &Suppressors) {
     let (a, b) = if candidate.addr_a < candidate.addr_b {
         (candidate.addr_a, candidate.addr_b)
     } else {
@@ -1498,7 +1536,6 @@ pub fn inhibit_suppress_pair(t: &mut InhibitTable, candidate: &AlertCandidate) -
             }
         }
     }
-    s
 }
 
 /// The suppressed-alert log, oldest first.
@@ -2745,6 +2782,7 @@ mod id_tests {
             lat_e7: 420_000_000,
             lon_e7: -880_000_000,
             alt_ft: Some(2000),
+            own: [(420_000_000, -880_000_000, Some(2000)); 2],
             now_ns: 200 * S,
             control_work_budget: CONTROL_LOOKUP_WORK_MAX,
         }
@@ -2760,8 +2798,9 @@ mod id_tests {
         let second = inhibit_create(&mut t, &config(), &request(0, 9000), 100 * S).unwrap();
         for (a, b) in [(11, 22), (22, 11)] {
             suppressed_clear(&mut t);
-            let s = inhibit_suppress_pair(&mut t, &candidate(a, b));
+            let s = inhibit_pair_holders(&t, &candidate(a, b), &[]);
             assert_eq!(s.count, 2);
+            inhibit_log_pair(&mut t, &candidate(a, b), &s);
             let log = suppressed_log(&t);
             assert_eq!(log.len(), 2);
             for (entry, id) in log.iter().zip([first, second]) {
@@ -2777,5 +2816,56 @@ mod id_tests {
                 assert_eq!(entry.alert_start_ns, 7 * S);
             }
         }
+    }
+
+    // The candidate is hidden by an inhibition only while all three of its places are in it: each
+    // is moved out in turn, by position and by altitude, and one of unknown altitude is in none.
+    // REQ: OA-CA-035, OA-SAF-009
+    #[test]
+    fn an_area_inhibition_hides_no_pair_with_an_aircraft_or_the_midpoint_out_of_it() {
+        let mut t = inhibits_new();
+        inhibit_create(&mut t, &config(), &request(1000, 5000), 100 * S).unwrap();
+        let here = (420_000_000, -880_000_000, Some(2000));
+        for out in [
+            (520_000_000, -880_000_000, Some(2000)),
+            (420_000_000, -980_000_000, Some(2000)),
+            (420_000_000, -880_000_000, Some(5001)),
+            (420_000_000, -880_000_000, None),
+        ] {
+            for (moved, places) in [[out, here, here], [here, out, here], [here, here, out]]
+                .into_iter()
+                .enumerate()
+            {
+                let [(lat_e7, lon_e7, alt_ft), a, b] = places;
+                let c = AlertCandidate {
+                    lat_e7,
+                    lon_e7,
+                    alt_ft,
+                    own: [a, b],
+                    ..candidate(11, 22)
+                };
+                assert_eq!(
+                    inhibit_pair_holders(&t, &c, &[here]).count,
+                    0,
+                    "{moved} {out:?}"
+                );
+            }
+            // And with the pair in it now, no place it is predicted at may be out.
+            let later = [here, out, here];
+            assert_eq!(
+                inhibit_pair_holders(&t, &candidate(11, 22), &later).count,
+                0,
+                "{out:?}"
+            );
+        }
+        for later in [&[][..], &[here, here]] {
+            assert_eq!(inhibit_pair_holders(&t, &candidate(11, 22), later).count, 1);
+        }
+        // Two areas that hold the pair now, of which one holds it later: that one hides it.
+        let wide = inhibit_create(&mut t, &config(), &request(1000, 9000), 100 * S).unwrap();
+        let above = (420_000_000, -880_000_000, Some(7000));
+        assert_eq!(inhibit_pair_holders(&t, &candidate(11, 22), &[]).count, 2);
+        let s = inhibit_pair_holders(&t, &candidate(11, 22), &[above]);
+        assert_eq!((s.count, s.ids[0]), (1, wide));
     }
 }

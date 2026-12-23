@@ -1020,6 +1020,116 @@ fn a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_ar
     }
 }
 
+/// 1,000 ft up to and including FL 410 and 2,000 ft above it in `area_box`, 5 NM throughout: the
+/// minima of JO 7110.65BB 4-5-1a and c, as a preset states them.
+fn fl_410() -> CaConfig {
+    let mut c = cfg();
+    c.default_volume = vol(FIVE_NM_M, 1000.0);
+    c.volumes[0] = Volume {
+        area: area_box(),
+        alt_lo_ft: 41_001,
+        alt_hi_ft: 60_000,
+        h_m: FIVE_NM_M,
+        v_ft: 2000.0,
+    };
+    c.n_volumes = 1;
+    c
+}
+
+// Derivation: JO 7110.65BB 4-5-1 gives 1,000 ft "Up to and including FL 410" and 2,000 ft "Above FL
+// 410". 41,500 and 40,300 ft are 1,200 ft apart, and their mean, 40,900, is under the level: the
+// pair has one aircraft above it, so 2,000 ft. The edge is strict: 2,000 ft apart is no conflict.
+// REQ: OA-CA-008
+#[test]
+fn a_pair_with_one_aircraft_above_fl_410_is_judged_at_two_thousand_feet() {
+    let c = fl_410();
+    for (alts, conflict) in [
+        ([41_500.0, 40_300.0], true),
+        ([40_300.0, 41_500.0], true),
+        ([41_500.0, 39_501.0], true),
+        ([41_500.0, 39_500.0], false),
+        ([41_001.0, 39_900.0], true),
+        // Neither above it, FL 410 itself included: 1,000 ft.
+        ([41_000.0, 40_001.0], true),
+        ([41_000.0, 40_000.0], false),
+        ([41_000.0, 39_900.0], false),
+        ([36_000.0, 35_000.0], false),
+        // Both above it, and FL 410 with the next level assigned above it, FL 430.
+        ([43_000.0, 41_500.0], true),
+        ([45_000.0, 43_000.0], false),
+        ([43_000.0, 41_000.0], false),
+        ([42_900.0, 41_000.0], true),
+    ] {
+        assert_eq!(
+            in_conflict(&c, abreast(FOUR_NM_M, alts)),
+            conflict,
+            "{alts:?}"
+        );
+        // Over 5 NM apart no altitude makes a conflict.
+        assert!(!in_conflict(&c, abreast(9_300.0, alts)), "{alts:?}");
+    }
+}
+
+// Derivation: the volume of 2,000 ft ends 100 m north of aircraft 1, or starts 100 m south of
+// aircraft 2. The midpoint is out of it both times; the pair is level, 1,500 ft apart.
+// REQ: OA-CA-008
+#[test]
+fn the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair() {
+    let edge = |y: f64| (place(0.0, y).0 * 1.0e7) as i32;
+    let mut c = cfg();
+    c.default_volume = vol(FIVE_NM_M, 1000.0);
+    c.n_volumes = 1;
+    let apart = [9_000.0, 10_500.0];
+    for (south, north, conflict) in [
+        (410_000_000, edge(100.0), true),
+        (edge(FOUR_NM_M - 100.0), 420_000_000, true),
+        (410_000_000, edge(-100.0), false),
+        (edge(FOUR_NM_M + 100.0), 420_000_000, false),
+        // The midpoint alone is in it: its lookup stays.
+        (
+            edge(FOUR_NM_M / 2.0 - 100.0),
+            edge(FOUR_NM_M / 2.0 + 100.0),
+            true,
+        ),
+    ] {
+        c.volumes[0] = Volume {
+            area: Area::Box {
+                lat_min_e7: south,
+                lat_max_e7: north,
+                lon_min_e7: -885_000_000,
+                lon_max_e7: -875_000_000,
+            },
+            ..vol(FIVE_NM_M, 2000.0)
+        };
+        assert_eq!(
+            in_conflict(&c, abreast(FOUR_NM_M, apart)),
+            conflict,
+            "{south} {north}"
+        );
+    }
+}
+
+// Derivation: aircraft 2 climbs away from aircraft 1, level at 39,500 ft, at 600 ft/min, 10 ft a
+// cycle, from 40,700 to 41,300 ft: 1,200 to 1,800 ft apart and never less again. At 1,000 ft that
+// is no conflict; above FL 410 it is one, from the first cycle over the level.
+// REQ: OA-CA-008
+#[test]
+fn a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_from_the_level_and_not_before() {
+    let c = fl_410();
+    let mut r = rig_with(&c);
+    let mut cycles = [0, 0];
+    for t in 0..=60 {
+        let alt = 40_700.0 + 10.0 * t as f32;
+        let mut rows = abreast(FOUR_NM_M, [39_500.0, alt]);
+        rows[1].vrate_fpm = 600.0;
+        let out = step(&mut r, t, &rows);
+        assert_eq!(out.stats.evaluated + out.stats.pairs_skipped_vertical, 1);
+        assert_eq!(out.stats.in_conflict, u64::from(alt > 41_000.0), "{alt}");
+        cycles[usize::from(alt > 41_000.0)] += 1;
+    }
+    assert_eq!(cycles, [31, 30]);
+}
+
 // Derivation: aircraft 1 is where a 5 NM volume from 18,000 ft up is named, aircraft 2 and the
 // midpoint are not, and 3 NM is the default. Known at 9,000 ft aircraft 1 is under the volume;
 // unknown, it may be in it. Unknown for aircraft 2 it changes nothing.
@@ -1104,10 +1214,10 @@ fn an_area_inhibit_uses_its_altitude_and_half_open_time_window_for_conflict_aler
     let mut net = state_table_new(30 * S, 5 * S).unwrap();
     let mut inhibits = inhibits_new();
     let vertices = [
-        (414_000_000, -881_000_000),
-        (417_000_000, -881_000_000),
-        (417_000_000, -879_000_000),
-        (414_000_000, -879_000_000),
+        (414_000_000, -884_000_000),
+        (417_000_000, -884_000_000),
+        (417_000_000, -876_000_000),
+        (414_000_000, -876_000_000),
     ];
     let config = InhibitConfig {
         max_duration_ns: [Some(20 * S); NET_COUNT],
@@ -1171,6 +1281,336 @@ fn an_area_inhibit_uses_its_altitude_and_half_open_time_window_for_conflict_aler
     );
     assert_eq!(ca_open(&st)[0].start_ns, instance_start);
     assert_eq!(ca_open(&st)[0].flags & AF_SUPPRESSED, 0);
+}
+
+// Derivation: the pair closes head on from 20 km either side of 88 W (about 0.24 degree of longitude
+// each), 200 ft apart at most, so it is always in conflict and the midpoint is on 88 W. Largest
+// protection: an area hides it only when it holds both aircraft and the midpoint, by position and by
+// altitude. A withheld alert of a pair with one aircraft out of the area is what must not happen.
+// REQ: OA-CA-035, OA-SAF-009
+#[test]
+fn an_area_inhibit_hides_a_pair_only_when_it_holds_both_aircraft_and_the_midpoint() {
+    // A name, the areas inhibited, each aircraft's altitude, and whether the pair is hidden.
+    type Case = (&'static str, Vec<Vec<(i32, i32)>>, [f32; 2], bool);
+    let square = |west: i32, east: i32| {
+        vec![
+            (414_000_000, west),
+            (417_000_000, west),
+            (417_000_000, east),
+            (414_000_000, east),
+        ]
+    };
+    let both = || square(-884_000_000, -876_000_000);
+    // A square with a slot cut from the north over 88 W: both aircraft are in it, the midpoint is not.
+    let slot = vec![
+        (414_000_000, -884_000_000),
+        (417_000_000, -884_000_000),
+        (417_000_000, -880_500_000),
+        (414_500_000, -880_500_000),
+        (414_500_000, -879_500_000),
+        (417_000_000, -879_500_000),
+        (417_000_000, -876_000_000),
+        (414_000_000, -876_000_000),
+    ];
+    let level = [10_000.0, 10_000.0];
+    let cases: [Case; 10] = [
+        ("both in it", vec![both()], level, true),
+        (
+            "the midpoint alone",
+            vec![square(-881_000_000, -879_000_000)],
+            level,
+            false,
+        ),
+        (
+            "aircraft 2 out",
+            vec![square(-884_000_000, -879_000_000)],
+            level,
+            false,
+        ),
+        (
+            "aircraft 1 out",
+            vec![square(-881_000_000, -876_000_000)],
+            level,
+            false,
+        ),
+        // The band is 9,000 to 11,000 ft, both ends in it.
+        (
+            "both at the ceiling",
+            vec![both()],
+            [11_000.0, 11_000.0],
+            true,
+        ),
+        (
+            "one over the ceiling",
+            vec![both()],
+            [10_900.0, 11_100.0],
+            false,
+        ),
+        (
+            "one under the floor",
+            vec![both()],
+            [9_100.0, 8_900.0],
+            false,
+        ),
+        (
+            "one altitude unknown",
+            vec![both()],
+            [10_000.0, f32::NAN],
+            false,
+        ),
+        // Each area holds one aircraft and the midpoint: no one area holds the pair.
+        (
+            "an area for each",
+            vec![
+                square(-884_000_000, -879_000_000),
+                square(-881_000_000, -876_000_000),
+            ],
+            level,
+            false,
+        ),
+        ("the midpoint out", vec![slot], level, false),
+    ];
+    let policy = InhibitConfig {
+        max_duration_ns: [Some(20 * S); NET_COUNT],
+        max_start_ahead_ns: Some(0),
+        max_extent_e7: Some(30_000_000),
+        max_alert_suppression_ns: Some(20 * S),
+        allow_military_group_suppression: false,
+    };
+    for (name, areas, alts, hidden) in cases {
+        let mut r = rig();
+        let mut inhibits = inhibits_new();
+        for vertices in &areas {
+            let request = InhibitRequest {
+                net: NetId::ConflictAlert,
+                vertices,
+                alt_low_ft: 9_000,
+                alt_high_ft: 11_000,
+                start_ns: 0,
+                end_ns: 10 * S,
+                reason: "SECTOR COORDINATION",
+                author: "SUP A",
+            };
+            inhibit_create(&mut inhibits, &policy, &request, S).unwrap();
+        }
+        let rows = [
+            trk(1, -20_000.0, 0.0, 200.0, 0.0, alts[0]),
+            trk(2, 20_000.0, 0.0, -200.0, 0.0, alts[1]),
+        ];
+        let out = ca_cycle_with_inhibits(
+            &mut r.st,
+            S,
+            &rows,
+            &mut r.alerts,
+            &mut r.events,
+            &mut r.net,
+            &mut inhibits,
+        );
+        assert_eq!(out.stats.in_conflict, 1, "{name}");
+        assert_eq!(out.stats.suppressed, u64::from(hidden), "{name}");
+        assert_eq!(
+            suppressed_log(&inhibits).len(),
+            usize::from(hidden),
+            "{name}"
+        );
+        let flagged = ca_open(&r.st)[0].flags & AF_SUPPRESSED != 0;
+        assert_eq!(flagged, hidden, "{name}");
+    }
+}
+
+// Derivation: the area is 41.4 to 41.7 N, 88.4 to 87.6 W (33 km either side of 88 W) and 9,000 to 11,000
+// ft, and both aircraft are in it in every case. The minima are 5 km and 300 ft. Head on from 40 km at
+// 400 m/s the loss is 87.5 s on, 2.5 km either side of 88 W. In trail, the first 25 km behind at 250
+// m/s and the second at 50, it is 100 s on, 5 km further east for the second. From 26 km east that is
+// 31 km, in the area; from 29 km, 34, out of it. Climbing at 1,000 ft/min from 9,000 ft both are at
+// 10,458 ft at the head-on loss, and from 9,900 ft at 11,358. A pair of unknown rate may be anywhere
+// in 8,000 ft/min of its altitude by then, and is where it is only when the loss is now. In trail from
+// 10 km east the two are at 10 and 15 km at the loss and the midpoint at 12.5, in the slot of the
+// second area, which none of the three is in now. From 16 km all three are past it.
+// REQ: OA-CA-035
+#[test]
+fn an_area_inhibit_hides_a_predicted_conflict_only_when_the_loss_is_in_it_too() {
+    let policy = InhibitConfig {
+        max_duration_ns: [Some(20 * S); NET_COUNT],
+        max_start_ahead_ns: Some(0),
+        max_extent_e7: Some(30_000_000),
+        max_alert_suppression_ns: None,
+        allow_military_group_suppression: false,
+    };
+    let trail = |east: f64| {
+        [
+            trk(1, east - 25_000.0, 0.0, 250.0, 0.0, 10_000.0),
+            trk(2, east, 0.0, 50.0, 0.0, 10_000.0),
+        ]
+    };
+    let meeting = |half_m: f64, alt: f32, rate: f32| {
+        [
+            trk(1, -half_m, 0.0, 200.0, 0.0, alt),
+            trk(2, half_m, 0.0, -200.0, 0.0, alt),
+        ]
+        .map(|o| CaTrack {
+            vrate_fpm: rate,
+            ..o
+        })
+    };
+    let square = vec![
+        (414_000_000, -884_000_000),
+        (417_000_000, -884_000_000),
+        (417_000_000, -876_000_000),
+        (414_000_000, -876_000_000),
+    ];
+    // The same with a slot cut from the north, 11.5 to 13.5 km east of 88 W.
+    let mut slot = square.clone();
+    slot.splice(
+        2..2,
+        [
+            (417_000_000, -878_621_000),
+            (414_500_000, -878_621_000),
+            (414_500_000, -878_381_000),
+            (417_000_000, -878_381_000),
+        ],
+    );
+    for (name, rows, hidden) in [
+        ("midpoint then in the slot", trail(10_000.0), false),
+        ("midpoint then east of the slot", trail(16_000.0), true),
+        ("loss in it", trail(26_000.0), true),
+        ("loss past its edge", trail(29_000.0), false),
+        (
+            "climbing, loss in the band",
+            meeting(20_000.0, 9_000.0, 1_000.0),
+            true,
+        ),
+        (
+            "climbing, loss over the ceiling",
+            meeting(20_000.0, 9_900.0, 1_000.0),
+            false,
+        ),
+        (
+            "descending, loss under the floor",
+            meeting(20_000.0, 10_000.0, -1_000.0),
+            false,
+        ),
+        (
+            "rate unknown, loss to come",
+            meeting(20_000.0, 10_000.0, f32::NAN),
+            false,
+        ),
+        (
+            "rate unknown, loss now",
+            meeting(2_000.0, 10_000.0, f32::NAN),
+            true,
+        ),
+        (
+            "climbing, loss now",
+            meeting(2_000.0, 11_000.0, 1_000.0),
+            true,
+        ),
+    ] {
+        let mut r = rig();
+        let mut inhibits = inhibits_new();
+        let request = InhibitRequest {
+            net: NetId::ConflictAlert,
+            vertices: if name.contains("slot") {
+                &slot
+            } else {
+                &square
+            },
+            alt_low_ft: 9_000,
+            alt_high_ft: 11_000,
+            start_ns: S,
+            end_ns: 10 * S,
+            reason: "SECTOR COORDINATION",
+            author: "SUP A",
+        };
+        inhibit_create(&mut inhibits, &policy, &request, S).unwrap();
+        let out = ca_cycle_with_inhibits(
+            &mut r.st,
+            S,
+            &rows,
+            &mut r.alerts,
+            &mut r.events,
+            &mut r.net,
+            &mut inhibits,
+        );
+        assert_eq!(out.stats.in_conflict, 1, "{name}");
+        assert_eq!(out.stats.suppressed, u64::from(hidden), "{name}");
+        assert_eq!(
+            suppressed_log(&inhibits).len(),
+            usize::from(hidden),
+            "{name}"
+        );
+    }
+}
+
+// Derivation: two aircraft level 2 km apart and still, so in loss at every cycle, one at 10,900 ft and
+// one that reads the ceiling, 11,000 ft, and 25 ft over it by turns, a second each, for 600 s. The
+// area holds the pair at the first and at every second cycle after it. Hidden and shown by turns the
+// alert would come up, and sound, 300 times; it comes up once, at the second cycle, and stays. Then the
+// aircraft keeps to 11,000 ft. The last cycle out of the area is at 600 s, so the alert is hidden again
+// 60 s after it, at 660 s and no sooner, and shown at the first cycle it reads 11,025 ft again, 680 s.
+// A receipt is written for each cycle the alert is hidden and no other.
+// REQ: OA-CA-035
+#[test]
+fn an_aircraft_reading_an_inhibits_ceiling_by_turns_does_not_hide_and_show_its_alert_by_turns() {
+    let policy = InhibitConfig {
+        max_duration_ns: [Some(2_000 * S); NET_COUNT],
+        max_start_ahead_ns: Some(0),
+        max_extent_e7: Some(30_000_000),
+        max_alert_suppression_ns: None,
+        allow_military_group_suppression: false,
+    };
+    let mut r = rig();
+    let mut inhibits = inhibits_new();
+    let request = InhibitRequest {
+        net: NetId::ConflictAlert,
+        vertices: &[
+            (414_000_000, -884_000_000),
+            (417_000_000, -884_000_000),
+            (417_000_000, -876_000_000),
+            (414_000_000, -876_000_000),
+        ],
+        alt_low_ft: 9_000,
+        alt_high_ft: 11_000,
+        start_ns: S,
+        end_ns: 1_000 * S,
+        reason: "SECTOR COORDINATION",
+        author: "SUP A",
+    };
+    inhibit_create(&mut inhibits, &policy, &request, S).unwrap();
+    let mut hidden = Vec::new();
+    for t_s in 1..=750i64 {
+        let over = if t_s <= 600 { t_s % 2 == 0 } else { t_s == 680 };
+        let rows = [
+            trk(1, 0.0, 0.0, 0.0, 0.0, 10_900.0),
+            trk(
+                2,
+                2_000.0,
+                0.0,
+                0.0,
+                0.0,
+                if over { 11_025.0 } else { 11_000.0 },
+            ),
+        ];
+        let out = ca_cycle_with_inhibits(
+            &mut r.st,
+            t_s * S,
+            &rows,
+            &mut r.alerts,
+            &mut r.events,
+            &mut r.net,
+            &mut inhibits,
+        );
+        assert_eq!(out.stats.in_conflict, 1, "{t_s}");
+        let flagged = ca_open(&r.st)[0].flags & AF_SUPPRESSED != 0;
+        assert_eq!(out.stats.suppressed, u64::from(flagged), "{t_s}");
+        if flagged {
+            hidden.push(t_s);
+        }
+    }
+    let expected: Vec<i64> = [1].into_iter().chain(660..=679).chain(740..=750).collect();
+    assert_eq!(hidden, expected);
+    assert_eq!(suppressed_log(&inhibits).len(), expected.len());
+    assert_eq!(ca_open_len(&r.st), 1);
 }
 
 // REQ: OA-SAF-021, OA-SAF-023, OA-CA-035
@@ -1449,7 +1889,7 @@ fn the_widest_minima_bound_what_any_pair_is_given() {
         (seed >> 33) % n
     };
     let minima = [1300.0, 4000.0, THREE_NM_M, 9259.0, FIVE_NM_M, 12_000.0];
-    let (mut raised, mut over_midpoint) = (0, 0);
+    let (mut raised, mut over_midpoint, mut taller) = (0, 0, 0);
     for _ in 0..20_000 {
         let mut c = cfg();
         c.development_settings = next(8) == 0;
@@ -1480,12 +1920,14 @@ fn the_widest_minima_bound_what_any_pair_is_given() {
             };
             let own = [place(), place()];
             let pair = pair_minima_over(&c, (lat, lon, alt), own, ineligible);
-            assert!(pair.0 <= widest.0 && pair.1 == given.1, "{c:?}");
-            assert!(pair.0 >= given.0);
+            assert!(pair.0 <= widest.0 && pair.1 <= widest.1, "{c:?}");
+            assert!(pair.0 >= given.0 && pair.1 >= given.1, "{c:?}");
             for (lat, lon, alt) in own {
-                assert!(pair.0 >= pair_minima(&c, lat, lon, alt, ineligible).0);
+                let there = pair_minima(&c, lat, lon, alt, ineligible);
+                assert!(pair.0 >= there.0 && pair.1 >= there.1, "{c:?}");
             }
             over_midpoint += u32::from(pair.0 > given.0);
+            taller += u32::from(pair.1 > given.1);
         }
         let n = c.n_volumes;
         let configured = c.volumes[..n]
@@ -1497,6 +1939,7 @@ fn the_widest_minima_bound_what_any_pair_is_given() {
     }
     assert!(raised > 1_000, "{raised}");
     assert!(over_midpoint > 1_000, "{over_midpoint}");
+    assert!(taller > 1_000, "{taller}");
 }
 
 // With no minimum below 5 NM the eligibility flag changes nothing: under a budget that leaves
@@ -2014,10 +2457,10 @@ fn a_pair_that_waits_for_room_is_suppressed_and_audited_once() {
     let mut r = rig_with(&c);
     let mut inhibits = inhibits_new();
     let vertices = [
-        (414_000_000, -881_000_000),
-        (417_000_000, -881_000_000),
-        (417_000_000, -879_000_000),
-        (414_000_000, -879_000_000),
+        (414_000_000, -884_000_000),
+        (417_000_000, -884_000_000),
+        (417_000_000, -876_000_000),
+        (414_000_000, -876_000_000),
     ];
     let config = InhibitConfig {
         max_duration_ns: [Some(20 * S); NET_COUNT],

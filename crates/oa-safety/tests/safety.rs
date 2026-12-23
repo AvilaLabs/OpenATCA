@@ -71,6 +71,7 @@ fn alert_candidate(
         lat_e7: INSIDE.0,
         lon_e7: INSIDE.1,
         alt_ft: Some(2000),
+        own: [(INSIDE.0, INSIDE.1, Some(2000)); 2],
         now_ns,
         control_work_budget: work,
     }
@@ -1730,7 +1731,9 @@ fn every_kind_of_suppression_still_hides_with_the_log_full_and_counts_what_it_lo
     assert_eq!(suppressed_log(&t).len(), SUPPRESSED_CAP);
     assert_eq!(suppressed_overflow(&t), 0);
     let candidate = alert_candidate(1, 2, 0, S, CONTROL_LOOKUP_WORK_MAX);
-    assert_eq!(inhibit_suppress_pair(&mut t, &candidate).count, 1);
+    let area = inhibit_pair_holders(&t, &candidate, &[]);
+    assert_eq!(area.count, 1);
+    inhibit_log_pair(&mut t, &candidate, &area);
     assert_eq!(suppressed_overflow_net(&t, NetId::ConflictAlert), 1);
     assert!(pair_controlled(&mut t, 1, 2, 0, S));
     assert_eq!(suppressed_overflow_net(&t, NetId::ConflictAlert), 2);

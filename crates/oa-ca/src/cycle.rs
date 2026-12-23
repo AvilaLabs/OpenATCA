@@ -3,11 +3,12 @@
 
 use oa_geo::aeqd::{frame_new, project, try_frame_from_true_velocity_at};
 use oa_safety::inhibit::{
-    alert_control_suppress, inhibit_suppress_pair, AlertCandidate, InhibitTable,
+    alert_control_suppress, inhibit_log_pair, inhibit_pair_holders, AlertCandidate, InhibitTable,
     CONTROL_LOOKUP_WORK_MAX,
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
+use crate::area_hide::{area_hides, loss_places, Motion};
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
     aged_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded,
@@ -272,10 +273,19 @@ fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
+/// Where a track is: its position rounded to 1e-7 degree and its altitude, `None` if unknown.
+fn place_of(o: &CaTrack) -> Place {
+    (
+        oa_ieee::round(o.lat_deg * 1.0e7) as i32,
+        oa_ieee::round(o.lon_deg * 1.0e7) as i32,
+        o.alt_ft.is_finite().then_some(f64::from(o.alt_ft)),
+    )
+}
+
 /// The horizontal and vertical minima of a pair of tracks whose midpoint is `lat_e7`, `lon_e7`
-/// (OA-CA-008): horizontally the largest at each track's own position and altitude and at the
-/// midpoint and mean altitude, and at least 5 NM when either track is not eligible for less
-/// (OA-CA-070); vertically that of the midpoint. An unknown altitude is looked up as unknown.
+/// (OA-CA-008): each the largest at each track's own position and altitude and at the midpoint and
+/// mean altitude, the horizontal one at least 5 NM when either track is not eligible for less
+/// (OA-CA-070). An unknown altitude is looked up as unknown.
 fn pair_volume_minima(
     cfg: &CaConfig,
     a: &CaTrack,
@@ -283,26 +293,19 @@ fn pair_volume_minima(
     lat_e7: i32,
     lon_e7: i32,
 ) -> (f64, f64) {
-    let own = |o: &CaTrack| -> Place {
-        (
-            oa_ieee::round(o.lat_deg * 1.0e7) as i32,
-            oa_ieee::round(o.lon_deg * 1.0e7) as i32,
-            o.alt_ft.is_finite().then_some(f64::from(o.alt_ft)),
-        )
-    };
     let known = a.alt_ft.is_finite() && b.alt_ft.is_finite();
     let mid_alt = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
     let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
     pair_minima_over(
         cfg,
         (lat_e7, lon_e7, known.then_some(mid_alt)),
-        [own(a), own(b)],
+        [place_of(a), place_of(b)],
         ineligible,
     )
 }
 
 /// Midpoint of two longitudes, degrees, across the antimeridian.
-fn mid_lon(a: f64, b: f64) -> f64 {
+pub(crate) fn mid_lon(a: f64, b: f64) -> f64 {
     let mut d = b - a;
     if d > 180.0 {
         d -= 360.0;
@@ -361,6 +364,7 @@ fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        area_shown: 0,
     }
 }
 
@@ -378,6 +382,8 @@ pub(crate) struct Seen {
     pub(crate) lon_e7: i32,
     pub(crate) flags: u16,
     pub(crate) ground_either: bool,
+    /// What [`Alert::area_shown`] is after this cycle.
+    pub(crate) area_shown: u32,
 }
 
 /// A separation, metres, within which every point of the chart of a frame is inside its domain
@@ -653,7 +659,7 @@ fn evaluate(
         stats.untracked_pairs += 1;
         return true;
     }
-    let seen = Seen {
+    let mut seen = Seen {
         t_ns,
         p,
         h_now_m: h_now,
@@ -668,38 +674,38 @@ fn evaluate(
         lon_e7,
         flags,
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
+        area_shown: 0,
     };
     if let Some(table) = inhibits.as_deref_mut() {
+        let motion = Motion::new(&st.cfg, fi, (x, y), ((vix, viy), (vjx, vjy)));
         if control_suppressed(
             st,
             table,
             [&oi, &oj],
-            &seen,
-            alt_known,
+            &mut seen,
+            &motion,
             stats,
             CONTROL_LOOKUP_WORK_MAX,
         ) {
             stats.suppressed += 1;
             // Keep the condition and original alert instance in `st.open`; only current presentation
             // state changes. When suppression ends this same instance becomes visible again.
-            let mut suppressed_seen = seen;
-            suppressed_seen.flags |= AF_SUPPRESSED;
-            record(st, &oi, &oj, &suppressed_seen, stats);
-            return true;
+            seen.flags |= AF_SUPPRESSED;
         }
     }
     record(st, &oi, &oj, &seen, stats);
     true
 }
 
-/// True if the facility's controls hide the alert of the pair `[oi, oj]` seen as `seen`; the
+/// True if the facility's controls hide the alert of the pair `[oi, oj]` seen as `seen`, in which
+/// the alert's `area_shown` after this cycle is left; the
 /// lookups' refusals (a `control_work_budget` under the lookup's worst case, which the cycle never gives), and dropped records are counted in `stats`.
 fn control_suppressed(
     st: &CaState,
     table: &mut InhibitTable,
     [oi, oj]: [&CaTrack; 2],
-    seen: &Seen,
-    alt_known: bool,
+    seen: &mut Seen,
+    motion: &Motion,
     stats: &mut CycleStats,
     control_work_budget: u32,
 ) -> bool {
@@ -713,7 +719,11 @@ fn control_suppressed(
         .and_then(|at| st.open.get(at));
     let alert_start_ns = existing.map_or(seen.t_ns, |a| a.start_ns);
     let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
-    let altitude = alt_known.then_some(oa_ieee::round(seen.alt_ft) as i32);
+    // Known only when both altitudes are.
+    let altitude = seen
+        .alt_ft
+        .is_finite()
+        .then(|| oa_ieee::round(seen.alt_ft) as i32);
     let candidate = AlertCandidate {
         net: NetId::ConflictAlert,
         addr_a: oi.addr,
@@ -722,11 +732,24 @@ fn control_suppressed(
         lat_e7: seen.lat_e7,
         lon_e7: seen.lon_e7,
         alt_ft: altitude,
+        own: [oi, oj].map(|o| {
+            let (lat_e7, lon_e7, alt_ft) = place_of(o);
+            (lat_e7, lon_e7, alt_ft.map(|z| oa_ieee::round(z) as i32))
+        }),
         now_ns: seen.t_ns,
         control_work_budget,
     };
-    let area_controls = inhibit_suppress_pair(table, &candidate);
-    let mut controlled = area_controls.count > 0;
+    let mut area = inhibit_pair_holders(table, &candidate, &[]);
+    if area.count > 0 && !seen.p.now {
+        let later = loss_places(motion, [oi, oj], seen.p.ttl_s);
+        area = inhibit_pair_holders(table, &candidate, &later);
+    }
+    let area_shown = existing.map_or(0, |a| a.area_shown);
+    let (mut controlled, area_shown) = area_hides(area_shown, area.count > 0, seen.t_ns);
+    seen.area_shown = area_shown;
+    if controlled {
+        inhibit_log_pair(table, &candidate, &area);
+    }
     match alert_control_suppress(table, &candidate) {
         Ok(controlled_by_pair_or_group) => controlled |= controlled_by_pair_or_group,
         Err(_) => {
@@ -840,6 +863,7 @@ fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
         a.ticks_current = a.ticks_current.saturating_add(1);
     }
     a.flags = (a.flags & !AF_SUPPRESSED) | s.flags;
+    a.area_shown = s.area_shown;
     let hm = s.p.h_miss_m as f32;
     if hm < a.min_h_miss_m {
         a.min_h_miss_m = hm;
@@ -1050,7 +1074,7 @@ pub fn ca_cycle_with_inhibits(
     ca_cycle_inner(st, t_ns, rows, alerts, events, net, Some(inhibits))
 }
 
-fn ca_cycle_inner(
+pub(crate) fn ca_cycle_inner(
     st: &mut CaState,
     t_ns: i64,
     rows: &[CaTrack],
@@ -1441,6 +1465,7 @@ mod lifetime_stats_tests {
 #[allow(clippy::unwrap_used)]
 mod control_tests {
     use super::{control_suppressed, Seen};
+    use crate::area_hide::Motion;
     use crate::ca_new;
     use crate::solve::Prediction;
     use crate::types::{Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES};
@@ -1495,6 +1520,7 @@ mod control_tests {
             lon_e7: 0,
             flags: 0,
             ground_either: false,
+            area_shown: 0,
         }
     }
 
@@ -1524,6 +1550,12 @@ mod control_tests {
         let st = ca_new(&config()).unwrap();
         let mut table = inhibits_new();
         let (a, b) = (track(1), track(2));
+        let motion = Motion {
+            frame: oa_geo::aeqd::frame_new(0.0, 0.0),
+            second: (0.0, 0.0),
+            velocities: ((0.0, 0.0), (0.0, 0.0)),
+            vrate_bound_fpm: 8_000.0,
+        };
         let mut stats = CycleStats {
             control_lookup_refused: 5,
             ..CycleStats::default()
@@ -1534,8 +1566,15 @@ mod control_tests {
             (CONTROL_LOOKUP_WORK_MAX, 7),
             (u32::MAX, 7),
         ] {
-            let controlled =
-                control_suppressed(&st, &mut table, [&a, &b], &seen(), true, &mut stats, budget);
+            let controlled = control_suppressed(
+                &st,
+                &mut table,
+                [&a, &b],
+                &mut seen(),
+                &motion,
+                &mut stats,
+                budget,
+            );
             assert!(!controlled, "{budget}");
             assert_eq!(stats.control_lookup_refused, refused, "{budget}");
         }

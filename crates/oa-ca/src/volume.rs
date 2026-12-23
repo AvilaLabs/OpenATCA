@@ -103,6 +103,14 @@ pub fn has_reduced_minimum(cfg: &CaConfig) -> bool {
             .any(|v| is_reduced_minimum(cfg, v.h_m))
 }
 
+/// Whether two volumes of `cfg`, the default included, have different vertical minima.
+pub fn vertical_minima_differ(cfg: &CaConfig) -> bool {
+    let n = cfg.n_volumes.min(cfg.volumes.len());
+    let first = cfg.default_volume.v_ft;
+    let same = |v: &Volume| v.v_ft == first;
+    !cfg.volumes.iter().take(n).all(same)
+}
+
 /// [`volume_minima`], raised to 5 NM horizontally when `either_ineligible` and the minimum is
 /// below it (OA-CA-070): never a lower value than the volume's.
 pub fn pair_minima(
@@ -124,9 +132,9 @@ pub fn pair_minima(
 /// (`None` if it is unknown).
 pub type Place = (i32, i32, Option<f64>);
 
-/// The minima of a pair (OA-CA-008): horizontally the largest of [`pair_minima`] at the midpoint
-/// `mid` and at each aircraft's own place `own`, so that a pair is given a smaller minimum only
-/// where both aircraft are; vertically that of the midpoint. Work: three lookups.
+/// The minima of a pair (OA-CA-008): horizontally and vertically, each by itself, the largest of
+/// [`pair_minima`] at the midpoint `mid` and at each aircraft's own place `own`, so that a pair is
+/// given a smaller minimum only where both aircraft are. Work: three lookups.
 pub fn pair_minima_over(
     cfg: &CaConfig,
     mid: Place,
@@ -136,9 +144,11 @@ pub fn pair_minima_over(
     let at = |(lat_e7, lon_e7, alt_ft): Place| {
         pair_minima(cfg, lat_e7, lon_e7, alt_ft, either_ineligible)
     };
-    let (mut h, z) = at(mid);
+    let (mut h, mut z) = at(mid);
     for place in own {
-        h = oa_math::max_f64(h, at(place).0);
+        let there = at(place);
+        h = oa_math::max_f64(h, there.0);
+        z = oa_math::max_f64(z, there.1);
     }
     (h, z)
 }

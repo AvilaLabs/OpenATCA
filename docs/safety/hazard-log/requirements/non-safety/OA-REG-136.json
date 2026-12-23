@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-136",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The record says which rules a run was judged under and changes no judgement; the rules themselves are OA-CA-008 and OA-CA-035. Without it a replay that differs from an older run is read as a fault of the log or of the run.",
+  "register_clause": "The log names the rules of its run and a replay under others says so first."
+}

@@ -217,6 +217,11 @@ pub enum LogInput {
     /// which tracks are held at 5 NM, so a replay takes them from the log (OA-CA-090, OA-CA-091).
     /// A log without the record replays with the default.
     SeparationSettings(crate::separation_mode::SeparationSettings),
+    /// The rules the run judged its traffic under (tag 57), by their number in
+    /// [`crate::session_rules`], logged once before the first cutoff.
+    SessionRules {
+        number: u16,
+    },
     /// One controller entry on the table of holds, audited on the entry chain.
     Hold(HoldCommand),
     /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
@@ -473,6 +478,7 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             25
         }
         LogInput::SeparationSettings(settings) => encode_separation(enc, *settings),
+        LogInput::SessionRules { number } => crate::session_rules::encode(enc, *number),
         LogInput::Hold(command) => {
             encode_hold_command(enc, command);
             23
@@ -747,6 +753,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         23 => LogInput::Hold(decode_hold_command(dec)?),
         54 => decode_separation(dec)?,
+        crate::session_rules::KIND => crate::session_rules::decode(dec)?,
         26 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
@@ -1883,6 +1890,7 @@ fn apply_weather(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
 
 fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
     match input {
+        LogInput::SessionRules { number } => crate::session_rules::apply(runtime, *number),
         LogInput::Select {
             address,
             generation,
@@ -3185,6 +3193,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::WeatherSetup(_)
             | LogInput::SetPosition { .. }
             | LogInput::SeparationSettings(_)
+            | LogInput::SessionRules { .. }
             | LogInput::EnableSyntheticMsaw
             | LogInput::EnableMsaw { .. }
             | LogInput::EnableRouteConform(_)

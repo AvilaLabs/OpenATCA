@@ -16,6 +16,11 @@ const ACCEPTING_PRESET: &str = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000
 /// A runtime on the synthetic model that takes the facility preset above, as the live run and
 /// the replay both build it.
 fn accepting_runtime() -> crate::runtime::RegionalRuntime {
+    runtime_on(ACCEPTING_PRESET)
+}
+
+/// As [`accepting_runtime`], on another preset of the same facility.
+fn runtime_on(preset: &str) -> crate::runtime::RegionalRuntime {
     let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
     crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
         model,
@@ -27,7 +32,7 @@ fn accepting_runtime() -> crate::runtime::RegionalRuntime {
             range_nm: 180.0,
         },
         crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-        ACCEPTING_PRESET.as_bytes(),
+        preset.as_bytes(),
     )
     .unwrap()
 }
@@ -257,13 +262,16 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
     // This preset has a 5,556 m minimum, below 5 NM, and the log states no separation settings, so
     // every replay says first that the present rule is used: checked and matching, unchecked, and
     // against evidence this build does not reach, as an earlier build's under this preset may be.
+    // It names no rules either, and an area inhibit was made in it, so that is said next.
     let note = crate::cli::SEPARATION_RULE_CHANGED;
+    let replayed = replayed.unwrap();
+    let said: Vec<&str> = replayed.lines().collect();
+    assert_eq!(said.len(), 3, "{replayed}");
+    assert_eq!(said[0], note);
+    assert!(said[1].starts_with(RULE_CHANGED), "{replayed}");
     assert_eq!(
-        replayed,
-        Ok(format!(
-            "{note}\nreplay matches live evidence: {} records",
-            summary.records
-        ))
+        said[2],
+        format!("replay matches live evidence: {} records", summary.records)
     );
     let unchecked = crate::cli::replay_runtime_log(
         accepting_runtime(),
@@ -286,6 +294,121 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
     assert!(refused.contains("differs"), "{refused}");
     assert!(refused.starts_with(&format!("{note}\n")), "{refused}");
     let _ = fs::remove_dir_all(output);
+}
+
+/// How the notice of a log that names no rules begins (OA-REG-136).
+const RULE_CHANGED: &str = "CONFLICT ALERT RULE CHANGED: ";
+
+/// A log of a session on `preset`: a registry and an area inhibit when `inhibit`, and the rules named
+/// as a session's start names them when `named`. Then what an unchecked replay of it says.
+fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
+    let dir = std::env::temp_dir().join(format!("oa-rules-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let log = dir.join("run.oalog");
+    let mut runtime = runtime_on(preset);
+    let model_sha = crate::runtime::regional_adaptation_sha256(&runtime);
+    let mut file = FileLog::create(&log, model_sha).unwrap();
+    *file.side_mut() = InputSide::in_dir(&dir);
+    if named {
+        crate::cli::set_session_separation(&mut runtime, Some(&mut file), None).unwrap();
+    }
+    if inhibit {
+        let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n53\tconfigure\n".to_vec();
+        file.apply_strict(&mut runtime, &LogInput::SetAudit { registry })
+            .unwrap();
+        let command = crate::alert_control::AlertControlCommand {
+            principal: 53,
+            time_ns: 1_000_000_000,
+            reason: "EXERCISE".into(),
+            role: None,
+            request: crate::alert_control::AlertControlRequest::AreaInhibit {
+                vertices: vec![
+                    (400_000_000, -880_000_000),
+                    (420_000_000, -880_000_000),
+                    (420_000_000, -860_000_000),
+                    (400_000_000, -860_000_000),
+                ],
+                alt_low_ft: 0,
+                alt_high_ft: 60_000,
+                duration_ns: 60_000_000_000,
+            },
+        };
+        file.apply_strict(&mut runtime, &LogInput::AlertControl(command))
+            .unwrap();
+    }
+    assert_eq!(file.finish().stop, None);
+    let said = crate::cli::replay_runtime_log(
+        runtime_on(preset),
+        &log,
+        &crate::cli::MsawSource::Disabled,
+        None,
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    said
+}
+
+// Derivation: the rules before 1 took the vertical minimum, and the place an area inhibit was looked
+// up at, at the midpoint alone. With one vertical minimum everywhere and no area inhibit the two
+// rules give the same alerts, so nothing is said. With a second vertical minimum, or with an area
+// inhibit made in the log, a log that names no rules is said to be replayed under others; one whose
+// session named them is not. 9,260 m is 5 NM, so the 3 NM notice has no part in it.
+// REQ: OA-REG-136, OA-CA-008, OA-CA-035
+#[test]
+fn a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered() {
+    let one = ACCEPTING_PRESET.replace(",5556,1000", ",9260,1000");
+    let upper = "volume=box,-900000000,900000000,-1800000000,1800000000,41300,60000,9260,";
+    let two = format!("{one}{upper}2000\n");
+    let same = format!("{one}{upper}1000\n");
+    for (name, preset, inhibit, named, expected) in [
+        ("one", &one, false, false, false),
+        ("same", &same, false, false, false),
+        ("two", &two, false, false, true),
+        ("two-named", &two, false, true, false),
+        ("inhibit", &one, true, false, true),
+        ("inhibit-named", &one, true, true, false),
+    ] {
+        let said = replay_said(name, preset, inhibit, named);
+        assert_eq!(said.starts_with(RULE_CHANGED), expected, "{name}: {said}");
+        assert_eq!(said.matches("RULE CHANGED").count(), usize::from(expected));
+    }
+}
+
+// Derivation: the old log names no rules, as one of a build before them. A session resumed from it
+// judges its records again as it writes the new log, under the present rules, so the new log names
+// them and its replay has nothing to say, where the old log's says the rules changed.
+// REQ: OA-REG-136
+#[test]
+fn a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own() {
+    let dir = std::env::temp_dir().join(format!("oa-rules-resume-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let preset = format!(
+        "{}volume=box,-900000000,900000000,-1800000000,1800000000,41300,60000,9260,2000\n",
+        ACCEPTING_PRESET.replace(",5556,1000", ",9260,1000")
+    );
+    let (old, new) = (dir.join("old.oalog"), dir.join("new.oalog"));
+    let mut runtime = runtime_on(&preset);
+    let sha = crate::runtime::regional_adaptation_sha256(&runtime);
+    let mut file = FileLog::create(&old, sha).unwrap();
+    file.apply(&mut runtime, &LogInput::EnableSyntheticMsaw);
+    assert_eq!(file.finish().stop, None);
+    let mut runtime = runtime_on(&preset);
+    let file = FileLog::create(&new, sha).unwrap();
+    let (file, _) = crate::input_log_recover::resume(&old, file, &mut runtime).unwrap();
+    assert_eq!(file.finish().stop, None);
+    for (log, says) in [(&old, true), (&new, false)] {
+        let said = crate::cli::replay_runtime_log(
+            runtime_on(&preset),
+            log,
+            &crate::cli::MsawSource::Disabled,
+            None,
+        )
+        .unwrap();
+        assert_eq!(said.starts_with(RULE_CHANGED), says, "{said}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // Derivation: the preset has a 5,556 m minimum, which only eligible tracks may have, and no log

@@ -164,6 +164,13 @@ class Tests(unittest.TestCase):
         text = (f.root / "docs/guide/reference/limits.md").read_text()
         self.assertIn("| `oa_x::MAX_A` | 65,536 | bytes | because | `crates/x/lib.rs:1` |", text)
 
+    def test_a_note_of_a_group_stands_once_over_its_table(self):
+        f = self.fx(limits=LIMITS.replace('why = "because"', 'why = "because"\nnote = "Read this."', 1))
+        self.assertEqual(f.run(), [])
+        text = (f.root / "docs/guide/reference/limits.md").read_text()
+        self.assertEqual(text.count("Read this."), 1)
+        self.assertIn("\n\nRead this.\n\n| Name |", text)
+
     def test_value_differs(self):
         f = self.fx()
         f.write("docs/guide/ch.md", "ok\n<!-- val:oa_x::MAX_A=65535 -->\n")

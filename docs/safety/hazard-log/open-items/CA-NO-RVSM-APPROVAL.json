@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-NO-RVSM-APPROVAL",
+  "revisit": true,
+  "detail": "Conflict alert is not told whether an aircraft is approved for RVSM. FAA JO 7110.65BB para 4-5-1b asks 2,000 ft at or above FL 290 from an aircraft that is not, and such a pair at or below FL 410 is judged at the volume's 1,000 ft (OA-CA-008). To close: the equipment suffix or the plan's PBN and surveillance fields reach the alert as a flag of the track."
+}

@@ -457,6 +457,7 @@ fn synthetic(a: u32, b: u32, start: i64, end: i64) -> Alert {
         ticks_unevaluated: 2,
         flags: AF_COAST,
         ground_either: 0,
+        area_shown: 0,
     }
 }
 
@@ -695,6 +696,35 @@ fn with_equal_starts_the_alert_of_the_smaller_original_key_stands() {
         assert_eq!(kept.ttl_first_s, 2.0, "{old}->{new}");
         assert_eq!(kept.start_ns, 3 * S - 1);
     }
+}
+
+// An alert an area inhibit has let go stays shown as long as either of the two joined would (0 never
+// hidden, 1 hidden, more the second it was last out of every area).
+// REQ: OA-CA-072, OA-CA-035
+#[test]
+fn a_joined_alert_keeps_the_later_time_out_of_an_inhibited_area() {
+    for (a, b, expect) in [(0, 1, 1), (1, 90, 90), (90, 1, 90), (90, 120, 120)] {
+        let mut first = synthetic(0, 0, 1, 3);
+        first.area_shown = a;
+        let mut second = synthetic(0, 0, 2, 4);
+        second.area_shown = b;
+        let (_, _, kept) = join(5, 9, first, second);
+        assert_eq!(kept.area_shown, expect, "{a} {b}");
+    }
+}
+
+// The text of an alert names every field, the time out of an inhibited area only once there is one.
+// REQ: OA-CA-035
+#[test]
+fn the_text_of_an_alert_names_the_time_out_of_an_area_only_when_it_has_one() {
+    let mut alert = synthetic(0, 0, 1, 3);
+    let plain = format!("{alert:?}");
+    assert!(plain.starts_with("Alert { addr_a: "), "{plain}");
+    assert!(plain.ends_with("ground_either: 0 }"), "{plain}");
+    assert_eq!(plain.matches(": ").count(), 21, "{plain}");
+    alert.area_shown = 1;
+    let hidden = plain.replace(" }", ", area_shown: 1 }");
+    assert_eq!(format!("{alert:?}"), hidden);
 }
 
 // Both alerts on the ground at their peak stay on the ground; neither does not; one does.

@@ -169,6 +169,7 @@ fn alert(w: &mut DigestWriter, value: &Alert) {
         ticks_unevaluated,
         flags,
         ground_either,
+        area_shown,
     } = value;
     w.u32(*addr_a);
     w.u32(*addr_b);
@@ -191,6 +192,11 @@ fn alert(w: &mut DigestWriter, value: &Alert) {
     w.u32(*ticks_unevaluated);
     w.u16(*flags);
     w.u8(*ground_either);
+    // Only where an area inhibit has hidden the alert: every other digest is what it was before the
+    // field was.
+    if *area_shown != 0 {
+        w.u32(*area_shown);
+    }
 }
 
 fn altitude_lost(w: &mut DigestWriter, value: &AltLost) {

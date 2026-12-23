@@ -85,6 +85,7 @@ fn candidate(a: u32, b: u32, alert_start_ns: i64) -> AlertCandidate {
         lat_e7: 420_000_000,
         lon_e7: -880_000_000,
         alt_ft: Some(2000),
+        own: [(420_000_000, -880_000_000, Some(2000)); 2],
         now_ns: 6 * S,
         control_work_budget: CONTROL_LOOKUP_WORK_MAX,
     }

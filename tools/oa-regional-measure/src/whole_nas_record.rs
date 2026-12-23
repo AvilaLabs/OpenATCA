@@ -478,6 +478,7 @@ mod tests {
             ticks_unevaluated: 1,
             flags: 7,
             ground_either: 1,
+            area_shown: 0,
         });
         let dir = std::env::temp_dir().join(format!("oa-recorder-alerts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -597,6 +598,7 @@ mod tests {
             ticks_unevaluated: 1,
             flags: 7,
             ground_either: 1,
+            area_shown: 0,
         };
         let load = ScaleLoad::new(LoadSpec {
             seed: 7,

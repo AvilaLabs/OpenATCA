@@ -163,6 +163,9 @@ pub fn resume(
         }
         records += 1;
     }
+    // The records were judged again as they were written to the new log, under the present rules
+    // whatever the old log named.
+    crate::session_rules::name_in_log(runtime, &mut log)?;
     Ok((
         log,
         Resumed {

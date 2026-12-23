@@ -1,13 +1,15 @@
 //! Test oracle: the conflict-alert cycle as it was before the evaluation sort cached its key and
 //! the frames were made at first use (`cycle.rs` at 86861d0), kept verbatim except that it keeps
 //! its frames in the `Option` slots of the state and builds every one up front. `cycle_equiv`
-//! runs it against the live cycle. Test only.
-#![allow(dead_code, clippy::all, clippy::pedantic)]
+//! runs it against the live cycle. Test only. The area inhibits came later: their rule (OA-CA-035)
+//! is written here a second time, from the requirement ([`area_ids`]), and not taken from the live
+//! cycle; `cycle_equiv` says what the two still share.
+#![allow(dead_code, clippy::all, clippy::pedantic, clippy::indexing_slicing)]
 
-use oa_geo::aeqd::{frame_new, project, try_frame_from_true_velocity_at};
+use oa_geo::aeqd::{frame_new, project, try_frame_from_true_velocity_at, unproject};
 use oa_safety::inhibit::{
-    alert_control_suppress, inhibit_suppress_pair, AlertCandidate, InhibitTable,
-    CONTROL_LOOKUP_WORK_MAX,
+    alert_control_suppress, inhibit_log_pair, inhibits_slice, AlertCandidate, InhibitTable,
+    Suppressors, CONTROL_LOOKUP_WORK_MAX, INHIBIT_CAP,
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
@@ -246,9 +248,9 @@ fn pair_key(a: u32, b: u32) -> u64 {
 }
 
 /// The horizontal and vertical minima of a pair of tracks whose midpoint is `lat_e7`, `lon_e7`,
-/// written apart from the cycle's: the vertical minimum is the midpoint's; the horizontal one
-/// starts there and is raised to that of the volume each track itself is in, then to 5 NM when
-/// either track may not have less (OA-CA-008, OA-CA-070).
+/// written apart from the cycle's: both start at the midpoint's and are raised to those of the
+/// volume each track itself is in, then the horizontal one to 5 NM when either track may not have
+/// less (OA-CA-008, OA-CA-070).
 fn pair_volume_minima(
     cfg: &CaConfig,
     a: &CaTrack,
@@ -257,15 +259,18 @@ fn pair_volume_minima(
     lon_e7: i32,
 ) -> (f64, f64) {
     let mean = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
-    let (mut horizontal, vertical) =
+    let (mut horizontal, mut vertical) =
         volume_minima(cfg, lat_e7, lon_e7, Some(mean).filter(|m| m.is_finite()));
     for o in [a, b] {
         let lat = oa_ieee::round(o.lat_deg * 1.0e7) as i32;
         let lon = oa_ieee::round(o.lon_deg * 1.0e7) as i32;
         let altitude = f64::from(o.alt_ft);
-        let (there, _) = volume_minima(cfg, lat, lon, Some(altitude).filter(|z| z.is_finite()));
-        if there > horizontal {
-            horizontal = there;
+        let (wide, tall) = volume_minima(cfg, lat, lon, Some(altitude).filter(|z| z.is_finite()));
+        if wide > horizontal {
+            horizontal = wide;
+        }
+        if tall > vertical {
+            vertical = tall;
         }
     }
     let five = crate::types::FIVE_NM_M;
@@ -336,6 +341,7 @@ fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        area_shown: 0,
     }
 }
 
@@ -445,7 +451,7 @@ fn evaluate(
         return true;
     };
     stats.in_conflict += 1;
-    let seen = Seen {
+    let mut seen = Seen {
         t_ns,
         p,
         h_now_m: h_now,
@@ -460,48 +466,186 @@ fn evaluate(
         lon_e7,
         flags,
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
+        area_shown: 0,
     };
     if let Some(table) = inhibits.as_deref_mut() {
-        let key = pair_key(oi.addr, oj.addr);
-        let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
-        let alert_start_ns = existing.map_or(t_ns, |a| a.start_ns);
-        let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
-        let altitude = alt_known.then_some(oa_ieee::round(mid_alt) as i32);
-        let candidate = AlertCandidate {
-            net: NetId::ConflictAlert,
-            addr_a: oi.addr,
-            addr_b: oj.addr,
-            alert_start_ns,
-            lat_e7,
-            lon_e7,
-            alt_ft: altitude,
-            now_ns: t_ns,
-            control_work_budget: CONTROL_LOOKUP_WORK_MAX,
-        };
-        let area_controls = inhibit_suppress_pair(table, &candidate);
-        let mut controlled = area_controls.count > 0;
-        match alert_control_suppress(table, &candidate) {
-            Ok(controlled_by_pair_or_group) => controlled |= controlled_by_pair_or_group,
-            Err(_) => {
-                stats.control_lookup_refused += 1;
-            }
+        let moving = [(oi, (0.0, 0.0), (vix, viy)), (oj, (x, y), (vjx, vjy))];
+        let mut spots = pair_spots(&st.cfg, &fi, &moving, 0.0, true);
+        if !p.now {
+            spots.extend(pair_spots(&st.cfg, &fi, &moving, p.ttl_s, false));
         }
-        let overflow_after = oa_safety::inhibit::suppressed_overflow(table);
-        stats.suppressions_dropped = stats
-            .suppressions_dropped
-            .saturating_add(overflow_after.saturating_sub(overflow_before));
-        if controlled {
+        if hidden(st, table, [&oi, &oj], &mut seen, &spots, stats) {
             stats.suppressed += 1;
-            // Keep the condition and original alert instance in `st.open`; only current presentation
-            // state changes. When suppression ends this same instance becomes visible again.
-            let mut suppressed_seen = seen;
-            suppressed_seen.flags |= AF_SUPPRESSED;
-            record(st, &oi, &oj, &suppressed_seen, stats);
-            return true;
+            seen.flags |= AF_SUPPRESSED;
         }
     }
     record(st, &oi, &oj, &seen, stats);
     true
+}
+
+/// Whether an area that holds every one of `spots`, or a pair or group control, hides the alert.
+fn hidden(
+    st: &CaState,
+    table: &mut InhibitTable,
+    [oi, oj]: [&CaTrack; 2],
+    seen: &mut Seen,
+    spots: &[Spot],
+    stats: &mut CycleStats,
+) -> bool {
+    let key = pair_key(oi.addr, oj.addr);
+    let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
+    let lost_before = oa_safety::inhibit::suppressed_overflow(table);
+    let place = |s: &Spot| (s.lat_e7, s.lon_e7, s.band.map(|(z, _)| z));
+    let (a, b, middle) = (place(&spots[0]), place(&spots[1]), place(&spots[2]));
+    let candidate = AlertCandidate {
+        net: NetId::ConflictAlert,
+        addr_a: oi.addr,
+        addr_b: oj.addr,
+        alert_start_ns: existing.map_or(seen.t_ns, |a| a.start_ns),
+        lat_e7: middle.0,
+        lon_e7: middle.1,
+        alt_ft: middle.2,
+        own: [a, b],
+        now_ns: seen.t_ns,
+        control_work_budget: CONTROL_LOOKUP_WORK_MAX,
+    };
+    let area = area_ids(table, spots, seen.t_ns);
+    let mut hides = false;
+    let before = existing.map_or(0, |a| a.area_shown);
+    let second = seen.t_ns / 1_000_000_000;
+    if area.count == 0 {
+        // Out of every area: once an area has hidden the alert, the second is kept.
+        seen.area_shown = if before == 0 { 0 } else { (second + 2) as u32 };
+    } else if before >= 2 && second < i64::from(before) - 2 + REHIDE_S {
+        // Held again, but not yet for long enough: still shown.
+        seen.area_shown = before;
+    } else {
+        seen.area_shown = 1;
+        hides = true;
+        inhibit_log_pair(table, &candidate, &area);
+    }
+    match alert_control_suppress(table, &candidate) {
+        Ok(by_pair_or_group) => hides |= by_pair_or_group,
+        Err(_) => stats.control_lookup_refused += 1,
+    }
+    let lost = oa_safety::inhibit::suppressed_overflow(table) - lost_before;
+    stats.suppressions_dropped = stats.suppressions_dropped.saturating_add(lost);
+    hides
+}
+
+/// The requirement's wait before an alert is hidden again, seconds, not taken from the live rule.
+const REHIDE_S: i64 = 60;
+
+/// A place an area has to hold, with the lowest and highest altitude there, feet; `None` when an
+/// altitude is unknown or there is no such place.
+struct Spot {
+    lat_e7: i32,
+    lon_e7: i32,
+    band: Option<(i32, i32)>,
+}
+
+fn spot(lat: f64, lon: f64, (lo, hi): (f64, f64)) -> Spot {
+    Spot {
+        lat_e7: oa_ieee::round(lat * 1.0e7) as i32,
+        lon_e7: oa_ieee::round(lon * 1.0e7) as i32,
+        band: (lo.is_finite() && hi.is_finite())
+            .then(|| (oa_ieee::round(lo) as i32, oa_ieee::round(hi) as i32)),
+    }
+}
+
+/// The two aircraft and their midpoint `after_s` seconds on, each aircraft given with its place and
+/// velocity in `frame`; the places now are the tracks' own.
+fn pair_spots(
+    cfg: &CaConfig,
+    frame: &oa_geo::aeqd::Frame,
+    moving: &[(CaTrack, (f64, f64), (f64, f64)); 2],
+    after_s: f64,
+    now: bool,
+) -> alloc::vec::Vec<Spot> {
+    let ranges = crate::cycle::track_ranges(cfg.vrate_bound_fpm, (&moving[0].0, &moving[1].0));
+    let mut at = alloc::vec::Vec::new();
+    for ((o, (x, y), (vx, vy)), unknown) in moving.iter().zip([ranges.0, ranges.1]) {
+        let place = if now {
+            Some((o.lat_deg, o.lon_deg))
+        } else {
+            unproject(frame, x + vx * after_s, y + vy * after_s)
+        };
+        let Some((lat, lon)) = place else {
+            return alloc::vec![Spot {
+                lat_e7: 0,
+                lon_e7: 0,
+                band: None
+            }];
+        };
+        let rates = if o.vrate_fpm.is_nan() {
+            unknown
+        } else {
+            (f64::from(o.vrate_fpm), f64::from(o.vrate_fpm))
+        };
+        let z = f64::from(o.alt_ft);
+        let alts = if now {
+            (z, z)
+        } else {
+            (z + rates.0 * after_s / 60.0, z + rates.1 * after_s / 60.0)
+        };
+        at.push((lat, lon, alts));
+    }
+    let (a, b) = (at[0], at[1]);
+    let middle = (
+        (a.0 + b.0) / 2.0,
+        mid_lon(a.1, b.1),
+        ((a.2 .0 + b.2 .0) / 2.0, (a.2 .1 + b.2 .1) / 2.0),
+    );
+    [a, b, middle].iter().map(|m| spot(m.0, m.1, m.2)).collect()
+}
+
+/// The conflict-alert areas in force at `t_ns` that hold every spot over its whole band.
+fn area_ids(table: &InhibitTable, spots: &[Spot], t_ns: i64) -> Suppressors {
+    let mut out = Suppressors {
+        count: 0,
+        ids: [0; INHIBIT_CAP],
+    };
+    for area in inhibits_slice(table) {
+        if area.net != NetId::ConflictAlert || t_ns < area.start_ns || t_ns >= area.end_ns {
+            continue;
+        }
+        let outside = spots.iter().any(|s| match s.band {
+            None => true,
+            Some((lo, hi)) => {
+                lo < area.alt_low_ft
+                    || hi > area.alt_high_ft
+                    || !winds_round(&area.area, i128::from(s.lon_e7), i128::from(s.lat_e7))
+            }
+        });
+        if !outside {
+            out.ids[out.count as usize] = area.id;
+            out.count += 1;
+        }
+    }
+    out
+}
+
+/// Whether the polygon winds round the point, which is on none of its edges: the winding number,
+/// where the live rule counts the edges a ray crosses.
+fn winds_round(p: &oa_safety::geom::Polygon, x: i128, y: i128) -> bool {
+    let n = usize::from(p.n);
+    let at = |k: usize| (i128::from(p.lon_e7[k % n]), i128::from(p.lat_e7[k % n]));
+    let mut turns = 0i32;
+    for k in 0..n {
+        let ((x0, y0), (x1, y1)) = (at(k), at(k + 1));
+        let side = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0);
+        let (left, right) = (x0.min(x1), x0.max(x1));
+        let (low, high) = (y0.min(y1), y0.max(y1));
+        if side == 0 && (left..=right).contains(&x) && (low..=high).contains(&y) {
+            return false;
+        }
+        if y0 <= y && y < y1 && side > 0 {
+            turns += 1;
+        } else if y1 <= y && y < y0 && side < 0 {
+            turns -= 1;
+        }
+    }
+    turns != 0
 }
 
 /// The second pass of the cycle, with its own choice of victim: the pairs that found the open table
@@ -586,6 +730,7 @@ fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
         a.ticks_current = a.ticks_current.saturating_add(1);
     }
     a.flags = (a.flags & !AF_SUPPRESSED) | s.flags;
+    a.area_shown = s.area_shown;
     let hm = s.p.h_miss_m as f32;
     if hm < a.min_h_miss_m {
         a.min_h_miss_m = hm;

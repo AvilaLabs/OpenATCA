@@ -328,6 +328,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   cycle is never reported clear. While any pair is left out, the safety banner shows
   `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
   `PROBE: SUA NOT LOADED (<k>)`.
+  - **Its minima are constants and not a preset's.** 5 NM and 1,000 ft hold at every place: inside a 3 NM area, where conflict alert
+    may judge at 3 NM, and above FL 410, where it judges at 2,000 ft on a preset with an upper volume (OA-CA-008). So the
+    probe reports pairs the alert does not in the first, and in the second does not report a pair predicted 1,000 to 2,000 ft apart
+    (open item `CA-PROBE-1000-FT-ABOVE-FL-410`).
   - **The oldest track the probe predicts from (Connor, 12 Dec 2026, replacing the fixed 5 s).** A track is stale, and the
     flight is not probed (`StaleTrack`), once its age at the cutoff (the cutoff less the newest source time) is over the
     larger of `MIN_TRACK_AGE_MS` (5 s) and `STALE_INTERVALS` (2) times the expected update interval of its source
@@ -1128,7 +1132,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   within 120 s of the clearing of the previous one for the same pair or aircraft, each by class. The classes
   are judged on the last recorded report of each aircraft, not on the tracker, and the table prints every
   class rule. It changes nothing the session presents. The `nuisance` input of `.github/workflows/measure.yml`
-  runs it on the real recorded hour; it is a report and gates nothing.
+  runs it on the real recorded hour; it is a report and gates nothing. `--preset FILE` takes another conflict-alert preset
+  of facility ZAU in place of the synthetic one, `--separation-config FILE` the session's own 3 NM settings (OA-CA-091), and
+  `--ca-inhibit FILE` rectangles in which conflict alert is inhibited for the whole run (OA-CA-035), after which the report says
+  how many alerts they hid, for how long, and how often one was shown again.
+  The list of alerts (`--list`) gives each pair's recorded altitudes and climb rates at the first cycle and the seconds to
+  the loss predicted then.
 - **OA-REG-103** `regional-nuisance` also prints, for the clip, the load of the alert lists and the alarms the sound list
   would have made (rows w2-72 and w2-69), and counts the conflict alerts in the FAA's seven nuisance categories
   (FAA TC-07/22, HFES 2008) as far as a recording can tell them apart. Each frame the open alerts are put in the
@@ -2314,6 +2323,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `training.oalog`. A live session's say `RECORDED_REPLAY` as they always did.
   - **Source.** Ours.
   - **Tests.** `tests/operator_training.rs` (`a_training_run_is_recorded_apart_from_a_live_one`).
+
+- **OA-REG-136** The input log of a session on a facility's conflict-alert preset names the rules its run judged traffic
+  under, by a number, before the first cutoff (record 57). The numbers and what each means are the table at the head of
+  `tools/oa-regional-session/src/session_rules.rs`; a change of rule that can change a replay takes the next one. A
+  replay runs the present rules, whatever the log names, and says first, naming both, when the log's are earlier ones that
+  can have judged that session otherwise. A log that names a later number than the program knows is refused.
+  - **When it is said.** For the conflict-alert rules of number 1 (OA-CA-008, OA-CA-035): when the preset has two vertical minima, or an
+    area inhibit of conflict alert was accepted in the log. A session with no preset has one minimum and admits no inhibit
+    (OA-CA-060), so its log names no rules and its replay says nothing.
+  - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
+  - **Source.** Ours.
+  - **Tests.** `a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered` (`operator_log_limit_tests.rs`),
+    `a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own` (the same file),
+    `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`).
 
 - **OA-REG-135** The rows of a frame are the tracks the tracker holds at the frame's time, one row each: the rows of
   the tick that ends the frame, which is made after every report and plot of the frame is applied.

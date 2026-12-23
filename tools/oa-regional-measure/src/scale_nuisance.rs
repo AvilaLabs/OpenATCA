@@ -17,6 +17,7 @@ use crate::scale_load::LoadVariant;
 use crate::scale_run::{centre_for, measure_step, new_runtime_with_ca_preset, profile_for};
 use crate::session::ReceiptBatch;
 use oa_ca::{Alert, CaConfig};
+use oa_regional_session::separation_mode::SeparationSettings;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
@@ -133,7 +134,18 @@ pub fn run_clip_probed(
     probes: &[(u32, u32, i64)],
     dump_at_s: Option<i64>,
 ) -> Result<(String, String, String, String), String> {
-    run_clip_windowed(clip, msaw, probes, dump_at_s, None)
+    run_clip_windowed(clip, msaw, probes, dump_at_s, None, &ClipSetup::default())
+}
+
+/// What a run of a clip takes in place of the measurement's own settings (OA-REG-084).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClipSetup<'a> {
+    /// The text of a conflict-alert preset of facility ZAU, for [`synthetic_preset_text`].
+    pub preset: Option<&'a str>,
+    /// The 3 NM separation settings of the session (OA-CA-091), for its default.
+    pub separation: Option<SeparationSettings>,
+    /// Areas to inhibit conflict alert in for the whole run (OA-CA-035); none by default.
+    pub inhibits: &'a [crate::scale_inhibit::InhibitBox],
 }
 
 /// [`run_clip_probed`] over the part of the clip whose receipt time, Unix seconds, is in
@@ -145,11 +157,14 @@ pub fn run_clip_windowed(
     probes: &[(u32, u32, i64)],
     dump_at_s: Option<i64>,
     window: Option<(i64, i64)>,
+    setup: &ClipSetup<'_>,
 ) -> Result<(String, String, String, String), String> {
     let profile = profile_for(false);
-    let text = synthetic_preset_text();
+    let text = setup
+        .preset
+        .map_or_else(synthetic_preset_text, str::to_string);
     let preset = oa_ca::ca_preset_parse(text.as_bytes(), "ZAU")
-        .map_err(|e| format!("synthetic preset: {e}"))?;
+        .map_err(|e| format!("conflict-alert preset: {e}"))?;
     let config = crate::surveillance::regional_ca_config(profile.surveillance, Some(&preset));
     let mut runtime = new_runtime_with_ca_preset(
         centre_for(LoadVariant::Conus),
@@ -157,8 +172,12 @@ pub fn run_clip_windowed(
         msaw,
         text.as_bytes(),
     )?;
+    if let Some(settings) = setup.separation {
+        crate::runtime::regional_set_separation(&mut runtime, settings);
+    }
     let mut nuisance = Nuisance::new(config);
     let mut load = crate::scale_alert_load::AlertLoad::new();
+    let mut hidden = crate::scale_inhibit::HiddenRuns::default();
     nuisance.set_probes(probes);
     let mut previous_rows = 0u64;
     let mut index = 0u32;
@@ -169,6 +188,17 @@ pub fn run_clip_windowed(
                     route_text: crate::input::RouteTexts|
      -> Result<(), String> {
         nuisance.record_events(&events);
+        if index == 0 {
+            for area in setup.inhibits {
+                crate::measure_access::inhibit_conflict_alert(
+                    &mut runtime,
+                    area.south_west,
+                    area.north_east,
+                    area.band_ft,
+                    receipt_ns,
+                )?;
+            }
+        }
         let batch = ReceiptBatch {
             receipt_ns,
             source_clock_regressions: 0,
@@ -190,6 +220,9 @@ pub fn run_clip_windowed(
         nuisance.scan_losses(receipt_ns);
         nuisance.note_open_exclusions(receipt_ns, &s.ca_open);
         load.frame(receipt_ns, &s.ca_open, &s.tracks, &s.ca_closed);
+        if !setup.inhibits.is_empty() {
+            hidden.frame(receipt_ns, &crate::measure_access::ca_open_all(&runtime));
+        }
         if dump.is_empty() && dump_at_s.is_some_and(|at| receipt_ns / SECOND_NS >= at) {
             dump = crate::scale_frame_dump::frame_dump(receipt_ns, &s.ca_open, &s.tracks);
         }
@@ -221,6 +254,9 @@ pub fn run_clip_windowed(
     let mut report = nuisance.report(peak_tracks, msaw);
     report.push_str(&load.report());
     report.push_str(&dump);
+    if !setup.inhibits.is_empty() {
+        report.push_str(&hidden.report());
+    }
     report.push_str(&format!(
         "reported vertical rates the altitudes disagreed with (rate disagrees) {}\n",
         runtime.rate_disagrees()
@@ -500,8 +536,8 @@ pub fn distance_m(a: &Fix, b: &Fix) -> f64 {
 }
 
 /// The minima of a pair of recorded reports as conflict alert takes them for eligible aircraft
-/// (OA-CA-008): the largest horizontal minimum at either aircraft and at their midpoint, and the
-/// midpoint's vertical one. `None` when either altitude is unknown.
+/// (OA-CA-008): the largest horizontal and the largest vertical minimum at either aircraft and at
+/// their midpoint. `None` when either altitude is unknown.
 fn pair_minima_of(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(f64, f64)> {
     let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
     let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
@@ -614,6 +650,12 @@ struct CaEpisode {
     /// pair was not both recorded with altitudes then.
     dz_ft: f64,
     h_m: f64,
+    /// Of the pair, in the order of `pair`, at the first second: the recorded altitudes, feet, and
+    /// the climb rates of [`Nuisance::recorded_rate`], feet per minute.
+    alts_ft: [Option<i32>; 2],
+    rates_fpm: [Option<i64>; 2],
+    /// Seconds from the first cycle to the loss the code predicted then, 0 for a pair in loss.
+    ttl_first_s: f32,
     /// The first second of the alert's window at which the pair was in loss, and how many seconds
     /// in loss fell between the alert's first and last cycle (OA-CA-065).
     loss_first_ns: i64,
@@ -1075,6 +1117,9 @@ impl Nuisance {
             terminal: false,
             dz_ft: f64::NAN,
             h_m: f64::NAN,
+            alts_ft: [None; 2],
+            rates_fpm: [None; 2],
+            ttl_first_s: alert.ttl_first_s,
             loss_first_ns: i64::MAX,
             loss_open_s: 0,
             faults: crate::scale_tracking_causes::pair_faults(
@@ -1190,6 +1235,11 @@ impl Nuisance {
                     continue;
                 };
                 if time_ns == episode.start_ns {
+                    episode.alts_ft = [a.alt_ft, b.alt_ft];
+                    episode.rates_fpm = [
+                        self.recorded_rate(episode.pair.0, time_ns),
+                        self.recorded_rate(episode.pair.1, time_ns),
+                    ];
                     let code = |addr: u32| self.squawks.get(&addr).copied();
                     episode.vfr = code(episode.pair.0) == Some(VFR_CODE)
                         || code(episode.pair.1) == Some(VFR_CODE);
@@ -1308,7 +1358,7 @@ impl Nuisance {
     /// loss between the first and last cycle. Call after [`Nuisance::report`].
     pub fn alert_list(&self) -> String {
         let mut out = String::from(
-            "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise\n",
+            "addr_a\taddr_b\tstart_s\tend_s\tclass\tflags\tdz_ft\th_m\tloss_first_s\tloss_open_s\tflags_first\tvfr_both\tlow_far\tform_max_s\treraise\talt_a_ft\talt_b_ft\trate_a_fpm\trate_b_fpm\tttl_first_s\n",
         );
         let number = |v: f64| {
             if v.is_nan() {
@@ -1317,9 +1367,10 @@ impl Nuisance {
                 format!("{v:.0}")
             }
         };
+        let known = |v: Option<i64>| v.map_or_else(String::new, |v| v.to_string());
         for e in &self.ca {
             out.push_str(&format!(
-                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "{:06x}\t{:06x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.1}\n",
                 e.pair.0,
                 e.pair.1,
                 e.start_ns / SECOND_NS,
@@ -1338,7 +1389,12 @@ impl Nuisance {
                 u8::from(e.vfr_both),
                 u8::from(e.low_far),
                 e.form_max_s,
-                u8::from(e.reraise)
+                u8::from(e.reraise),
+                known(e.alts_ft[0].map(i64::from)),
+                known(e.alts_ft[1].map(i64::from)),
+                known(e.rates_fpm[0]),
+                known(e.rates_fpm[1]),
+                e.ttl_first_s
             ));
         }
         out
@@ -2103,7 +2159,7 @@ impl Nuisance {
 const RULES_CA: &str = "class rules (conflict alert; first cycle in conflict to last, judged on the recorded reports):\n\
   position of an aircraft at a second: its recorded report at that second, or the linear interpolation of the two recorded reports around it if they are no more than 30 s apart; none otherwise\n\
   separation: great-circle distance on a 6,371,008.8 m sphere, and the difference of the two recorded altitudes\n\
-  minima: the largest horizontal minimum at each aircraft and at the pair midpoint and mean altitude, and the midpoint's vertical one (oa_ca::pair_minima_over, as the code applies them to eligible aircraft)\n\
+  minima: the largest horizontal and the largest vertical minimum at each aircraft and at the pair midpoint and mean altitude (oa_ca::pair_minima_over, as the code applies them to eligible aircraft)\n\
   window: every second from the alert's first cycle to 120 s after the cycle it was reported cleared (cut at the end of the run)\n\
   loss: at some second of the window both reports exist, both altitudes are known, distance < H and altitude difference < V\n\
   near: not loss, and at some second distance < 1.5 H and altitude difference < 1.5 V\n\

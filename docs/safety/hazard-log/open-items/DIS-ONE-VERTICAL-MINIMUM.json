@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "DIS-ONE-VERTICAL-MINIMUM",
+  "revisit": true,
+  "detail": "The dissimilar backup has one vertical minimum for every altitude (dissimilar/SPEC.md DIS-30), 1,000 ft unless its settings give another, so while it stands in for conflict alert a pair above FL 410 that is 1,000 to 2,000 ft apart is not alerted. A setting of 2,000 ft would alert every pair at adjacent levels below FL 410. To close: a second minimum and the level it starts at, in DIS-30 and both programs of the backup."
+}

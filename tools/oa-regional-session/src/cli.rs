@@ -1917,14 +1917,18 @@ fn admit_session_input<'a>(
     })
 }
 
-/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
+/// Names the rules of the run in its log, then sets the 3 NM settings before the first cutoff,
+/// through the log when there is one: the host's,
 /// or the default under a minimum below 5 NM, so that every log written under such a minimum
 /// states them and a replay can tell a log from before the rule (OA-CA-070).
 pub(crate) fn set_session_separation(
     runtime: &mut crate::runtime::RegionalRuntime,
-    log: Option<&mut FileLog>,
+    mut log: Option<&mut FileLog>,
     given: Option<crate::separation_mode::SeparationSettings>,
 ) -> Result<(), String> {
+    if let Some(log) = log.as_deref_mut() {
+        crate::session_rules::name_in_log(runtime, log)?;
+    }
     let Some(settings) = given
         .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
     else {
@@ -2541,14 +2545,23 @@ pub(crate) fn replay_runtime_log(
         text
     });
     let replayed = replayed.and_then(|text| unapplied_report(text, &runtime, closed));
-    if !crate::runtime::regional_separation_unstated(&runtime) {
-        return replayed;
+    // Said first, whether or not the replay matches or was checked: the log does not state what it
+    // was run with, so it is run under the present rules.
+    let separation = crate::runtime::regional_separation_unstated(&runtime);
+    let mut notes = String::new();
+    for note in [
+        separation.then_some(SEPARATION_RULE_CHANGED),
+        crate::session_rules::changes_since(&runtime),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        notes.push_str(note);
+        notes.push('\n');
     }
-    // Said first, whether or not the replay matches or was checked: the settings the log was run
-    // with are not known, so it is run under the present rule.
     replayed
-        .map(|text| format!("{SEPARATION_RULE_CHANGED}\n{text}"))
-        .map_err(|why| format!("{SEPARATION_RULE_CHANGED}\n{why}"))
+        .map(|text| format!("{notes}{text}"))
+        .map_err(|why| format!("{notes}{why}"))
 }
 
 /// What a replay says first for a log with no settings record under a preset with a minimum below

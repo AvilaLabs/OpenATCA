@@ -7,6 +7,14 @@
 //! oracle ran out of its budget is the other exception, and is compared against the unlimited
 //! oracle (`a_cycle_that_ran_the_oracle_out_of_budget_...`). Every configuration value below is a
 //! SYNTHETIC TEST VALUE.
+//!
+//! Half of the scenarios run both cycles with a table of area inhibits and a group suppression, and
+//! the suppression receipts must be equal too. The oracle's rule for an area is its own: which
+//! places it must hold, now and at the predicted loss, the band, the time, the polygon, and how long an
+//! alert it has let go stays shown. What the two
+//! share, so that a fault in it is not found here: the prediction and its rate ranges (`predict_pair`,
+//! `track_ranges`), the projection and its inverse (`oa_geo::aeqd`), the pair and group controls
+//! (`alert_control_suppress`), and the writing of a receipt (`inhibit_log_pair`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,12 +28,18 @@ use alloc::vec::Vec;
 use std::time::Instant;
 use std::{eprintln, format};
 
-use oa_safety::net::{state_table_new, StateTable};
+use oa_safety::inhibit::{
+    group_suppress_create, inhibit_config_none, inhibit_create, inhibits_new, suppressed_clear,
+    suppressed_log, suppressed_overflow, AlertControlText, GroupSuppressPurpose,
+    GroupSuppressRequest, InhibitRequest, InhibitTable,
+};
+use oa_safety::net::{state_table_new, NetId, StateTable, NET_COUNT};
 
 use crate::state::Cand;
 use crate::types::{
     Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AIRBORNE,
-    F_COAST, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
+    COAST_V_ALLOWANCE_FT, F_COAST, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_VOLUMES,
+    ON_GROUND,
 };
 use crate::{
     alert_log_clear, alert_log_new, ca_new, ca_open, ca_totals, event_log_clear, event_log_new,
@@ -102,6 +116,8 @@ struct Rig {
     alerts: AlertLog,
     events: EventLog,
     net: StateTable,
+    /// The table of a run with inhibits.
+    inhibits: Option<InhibitTable>,
 }
 
 fn rig(c: &CaConfig, alert_capacity: usize) -> Rig {
@@ -110,7 +126,80 @@ fn rig(c: &CaConfig, alert_capacity: usize) -> Rig {
         alerts: alert_log_new(alert_capacity).unwrap(),
         events: event_log_new(alert_capacity).unwrap(),
         net: state_table_new(10 * S, S).unwrap(),
+        inhibits: None,
     }
+}
+
+/// A table of area inhibits about the tracks of `rows`, some with a corner cut out, some of them
+/// ending or beginning in the run, and one group suppressed. Traffic is at 9,000 to 9,900 ft, so a
+/// band's end is often between two aircraft.
+fn inhibits_about(g: &mut Lcg, rows: &[CaTrack], t_ns: i64) -> InhibitTable {
+    let mut table = inhibits_new();
+    let mut policy = inhibit_config_none();
+    policy.max_duration_ns = [Some(1_000 * S); NET_COUNT];
+    policy.max_start_ahead_ns = Some(100 * S);
+    policy.max_extent_e7 = Some(100_000_000);
+    policy.max_alert_suppression_ns = Some(1_000 * S);
+    policy.allow_military_group_suppression = true;
+    for _ in 0..(1 + g.below(6)) {
+        let Some(o) = rows.get(g.below(rows.len().max(1) as u64) as usize) else {
+            break;
+        };
+        let e7 = |v: f64| (v * 1.0e7) as i32;
+        let (south, north) = (
+            o.lat_deg - g.range(0.01, 0.6),
+            o.lat_deg + g.range(0.01, 0.6),
+        );
+        let (west, east) = (
+            o.lon_deg - g.range(0.01, 0.8),
+            o.lon_deg + g.range(0.01, 0.8),
+        );
+        let mut vertices = Vec::from([
+            (e7(south), e7(west)),
+            (e7(north), e7(west)),
+            (e7(north), e7(east)),
+        ]);
+        if g.below(2) == 0 {
+            // The corner cut out begins by the track, so it can lie between it and another.
+            let (lat, lon) = (
+                (o.lat_deg + g.range(-0.03, 0.03)).clamp(south + 0.001, north - 0.001),
+                (o.lon_deg + g.range(-0.04, 0.04)).clamp(west + 0.001, east - 0.001),
+            );
+            vertices.extend([
+                (e7(lat), e7(east)),
+                (e7(lat), e7(lon)),
+                (e7(south), e7(lon)),
+            ]);
+        } else {
+            vertices.push((e7(south), e7(east)));
+        }
+        let start_ns = t_ns + g.below(4) as i64 * 10 * S;
+        let request = InhibitRequest {
+            net: NetId::ConflictAlert,
+            vertices: &vertices,
+            alt_low_ft: g.range(0.0, 9_300.0) as i32,
+            alt_high_ft: g.range(9_300.0, 14_000.0) as i32,
+            start_ns,
+            end_ns: start_ns + (1 + g.below(300) as i64) * S,
+            reason: "TEST",
+            author: "TEST",
+        };
+        // One near a pole or over the antimeridian may be refused; the run then has one fewer.
+        let _ = inhibit_create(&mut table, &policy, &request, t_ns);
+    }
+    let members: Vec<u32> = (0..4).map(|k| 1 + k * 5 + g.below(5) as u32).collect();
+    let group = GroupSuppressRequest {
+        members: &members,
+        start_ns: t_ns,
+        end_ns: t_ns + 25 * S,
+        purpose: GroupSuppressPurpose::MilitarySpecialOperation,
+        text: AlertControlText {
+            reason: "TEST",
+            author: "TEST",
+        },
+    };
+    group_suppress_create(&mut table, &policy, &group, t_ns).unwrap();
+    table
 }
 
 pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> CaTrack {
@@ -356,7 +445,7 @@ fn alert_bits(a: &Alert) -> [u64; 21] {
         u64::from(a.ticks_unevaluated),
         u64::from(a.flags),
         u64::from(a.ground_either),
-        0,
+        u64::from(a.area_shown),
     ]
 }
 
@@ -448,6 +537,11 @@ fn compare(
         format!("{:?}", old.net),
         "state table {ctx}"
     );
+    let receipts = |r: &Rig| {
+        let table = r.inhibits.as_ref()?;
+        Some((suppressed_log(table).to_vec(), suppressed_overflow(table)))
+    };
+    assert_eq!(receipts(new), receipts(old), "receipts {ctx}");
     same_cands(&new.st.cands, &old.st.cands, new.st.cfg.eval_budget, ctx);
     assert_eq!(new.st.obs.len(), old.st.obs.len(), "tracks {ctx}");
 }
@@ -476,6 +570,9 @@ struct Seen {
     eval_failed: u64,
     keep_alive_ticks: u64,
     fallback_runs: u64,
+    suppressed: u64,
+    receipts_by_area: u64,
+    hidden_again: u64,
 }
 
 fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
@@ -505,27 +602,38 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
         seen.fallback_runs += 1;
     }
     let mut rows = make_rows(&mut g, kind, &new.st);
+    if seed % 12 < 6 {
+        let table = inhibits_about(&mut Lcg(seed ^ 0x51), &rows, 1_005 * S);
+        new.inhibits = Some(table.clone());
+        old.inhibits = Some(table);
+    }
     let mut addr_max = rows.len() as u32 + 10;
     let mut t = 1_000 * S;
+    let mut was_let_go: Vec<(u32, u32, i64)> = Vec::new();
+    // Half of the runs with inhibits take 20 s a cycle, so that an alert an area has let go is held
+    // again for the whole of the wait before it is hidden, and for exactly the wait.
+    let step = if seed % 12 < 3 { 20 * S } else { 5 * S };
     for cycle in 0..cycles {
         // The same time twice is refused: the out-of-order path is part of the cycle.
-        t = if g.below(40) == 0 { t } else { t + 5 * S };
+        t = if g.below(40) == 0 { t } else { t + step };
         let ctx = format!("seed {seed} {kind:?} cycle {cycle}");
-        let out_new = crate::cycle::ca_cycle(
+        let out_new = crate::cycle::ca_cycle_inner(
             &mut new.st,
             t,
             &rows,
             &mut new.alerts,
             &mut new.events,
             &mut new.net,
+            new.inhibits.as_mut(),
         );
-        let out_old = crate::cycle_oracle::ca_cycle(
+        let out_old = crate::cycle_oracle::ca_cycle_inner(
             &mut old.st,
             t,
             &rows,
             &mut old.alerts,
             &mut old.events,
             &mut old.net,
+            old.inhibits.as_mut(),
         );
         if out_old.stats.tracks_unscanned > 0 {
             // The oracle ran out of work: the new scan, which needs less, reached at least as
@@ -545,8 +653,27 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
             return;
         }
         compare(&new, &old, &out_new, &out_old, &ctx);
+        // Hidden now by an area, and shown after one at the cycle before.
+        let hidden = ca_open(&new.st).iter().filter(|a| a.area_shown == 1);
+        seen.hidden_again += hidden
+            .filter(|a| {
+                let key = (a.addr_a, a.addr_b, a.start_ns);
+                was_let_go.contains(&key)
+            })
+            .count() as u64;
+        was_let_go.clear();
+        let let_go = ca_open(&new.st).iter().filter(|a| a.area_shown > 1);
+        was_let_go.extend(let_go.map(|a| (a.addr_a, a.addr_b, a.start_ns)));
+        if let Some(table) = &new.inhibits {
+            let by_area = suppressed_log(table).iter().filter(|r| r.source == 0);
+            seen.receipts_by_area += by_area.count() as u64;
+        }
         let s = out_new.stats;
         seen.cycles += 1;
+        seen.suppressed += s.suppressed;
+        for table in [&mut new.inhibits, &mut old.inhibits].into_iter().flatten() {
+            suppressed_clear(table);
+        }
         seen.evaluated += s.evaluated;
         seen.in_conflict += s.in_conflict;
         seen.candidates_dropped += s.candidates_dropped;
@@ -577,7 +704,7 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
     }
 }
 
-// REQ: OA-CA-011
+// REQ: OA-CA-011, OA-CA-035
 #[test]
 fn the_cycle_equals_the_oracle_over_generated_traffic() {
     let mut seen = Seen::default();
@@ -646,9 +773,22 @@ fn the_cycle_equals_the_oracle_over_generated_traffic() {
         seen.keep_alive_ticks
     );
     assert!(seen.fallback_runs > 100, "fallback {}", seen.fallback_runs);
+    assert!(
+        seen.receipts_by_area > 200 && seen.suppressed < seen.in_conflict / 2,
+        "by area {} suppressed {}",
+        seen.receipts_by_area,
+        seen.suppressed
+    );
+    assert!(seen.hidden_again > 20, "hidden again {}", seen.hidden_again);
     eprintln!(
-        "cycles {} evaluated {} in_conflict {} eval_failed {}",
-        seen.cycles, seen.evaluated, seen.in_conflict, seen.eval_failed
+        "cycles {} evaluated {} in_conflict {} eval_failed {} suppressed {} by area {} hidden again {}",
+        seen.cycles,
+        seen.evaluated,
+        seen.in_conflict,
+        seen.eval_failed,
+        seen.suppressed,
+        seen.receipts_by_area,
+        seen.hidden_again
     );
 }
 
@@ -877,12 +1017,13 @@ fn cut_config(g: &mut Lcg) -> CaConfig {
 }
 
 // Derivation: the oracle's minimum of a pair is written apart from the cycle's, and the limit of
-// an open alert is in what the two are compared by. The traffic holds alerts whose limit is over
-// the midpoint's, by an aircraft's own place alone.
+// an open alert is in what the two are compared by. The traffic holds alerts whose limit, the
+// horizontal or the vertical, is over the midpoint's, by an aircraft's own place alone.
 // REQ: OA-CA-008, OA-CA-011, OA-CA-070
 #[test]
 fn the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands() {
     let (mut over_midpoint, mut at_midpoint) = (0, 0);
+    let (mut taller, mut as_tall) = (0, 0);
     for seed in 0..1_500u64 {
         let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let c = cut_config(&mut g);
@@ -900,13 +1041,22 @@ fn the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands()
         for a in ca_open(&r.st) {
             let of = |addr| r.st.obs.iter().find(|o| o.addr == addr).unwrap();
             let (x, y) = (of(a.addr_a), of(a.addr_b));
+            let alt = Some(f64::from(a.alt_ft)).filter(|z| z.is_finite());
+            let middle = crate::volume_minima(&c, a.lat_e7, a.lon_e7, alt);
+            let unsure = [x, y].map(|o| o.flags & (F_COAST | F_UNCERTAIN) != 0);
+            let allowed = unsure.iter().filter(|u| **u).count() as f64 * COAST_V_ALLOWANCE_FT;
+            if a.v_eff_ft.is_finite() {
+                if f64::from(a.v_eff_ft) - allowed > middle.1 + 1.0 {
+                    taller += 1;
+                } else {
+                    as_tall += 1;
+                }
+            }
             if (x.flags | y.flags) & F_SEP_INELIGIBLE != 0 {
                 continue;
             }
             let given = f64::from(a.h_eff_m) - f64::from(x.r95_m) - f64::from(y.r95_m);
-            let alt = Some(f64::from(a.alt_ft)).filter(|z| z.is_finite());
-            let middle = crate::volume_minima(&c, a.lat_e7, a.lon_e7, alt).0;
-            if given > middle + 1.0 {
+            if given > middle.0 + 1.0 {
                 over_midpoint += 1;
             } else {
                 at_midpoint += 1;
@@ -917,6 +1067,7 @@ fn the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands()
         over_midpoint > 500 && at_midpoint > 500,
         "{over_midpoint} {at_midpoint}"
     );
+    assert!(taller > 500 && as_tall > 500, "{taller} {as_tall}");
 }
 
 /// A configuration whose largest vertical minimum (5,000 ft, in a box the pairs are not in) lets a

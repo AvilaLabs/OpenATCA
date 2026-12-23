@@ -563,6 +563,17 @@ pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert]
     surveillance::surveillance_ca_open_all(&runtime.surveillance)
 }
 
+/// `surveillance::surveillance_measure_inhibit` of the runtime.
+#[cfg(feature = "measure")]
+pub(crate) fn regional_measure_inhibit(
+    runtime: &mut RegionalRuntime,
+    corners: ((i32, i32), (i32, i32)),
+    band_ft: (i32, i32),
+    now_ns: i64,
+) -> Result<(), String> {
+    surveillance::surveillance_measure_inhibit(&mut runtime.surveillance, corners, band_ft, now_ns)
+}
+
 /// A deep copy of the runtime as the session stages it before a cutoff: every table the runtime
 /// holds, so a copy fed the inputs the original is fed next reaches the same state. A node's
 /// snapshot is this copy (docs/NODE_NETWORK.md section 6); the runtime has no serialised form.
@@ -7809,6 +7820,21 @@ pub fn regional_set_separation(
 /// [`surveillance::surveillance_separation_unstated`] of the runtime.
 pub(crate) fn regional_separation_unstated(runtime: &RegionalRuntime) -> bool {
     surveillance::surveillance_separation_unstated(&runtime.surveillance)
+}
+
+/// The rules the session's log named, and what of them can have mattered.
+pub(crate) fn regional_rules(runtime: &RegionalRuntime) -> crate::session_rules::SessionRules {
+    surveillance::surveillance_rules(&runtime.surveillance)
+}
+
+pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
+    surveillance::surveillance_set_rules(&mut runtime.surveillance, number);
+}
+
+/// The conflict-alert settings of a session on a facility's issued preset; `None` without one.
+pub(crate) fn regional_ca_config_in_use(runtime: &RegionalRuntime) -> Option<&oa_ca::CaConfig> {
+    let config = surveillance::surveillance_ca_config(&runtime.surveillance);
+    (!config.development_settings).then_some(config)
 }
 
 /// [`surveillance::surveillance_reduced_minimum`] of the runtime.

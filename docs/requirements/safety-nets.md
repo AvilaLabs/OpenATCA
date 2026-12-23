@@ -203,7 +203,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   loss and again only after the altitude has returned and gone; the event log is bounded, counts what it
   loses and degrades the net.
 - **OA-CA-008** The horizontal minimum of a pair is the largest of three: at each aircraft's own position and
-  altitude, and at the midpoint of the pair and their mean altitude; the vertical minimum is the midpoint's. The
+  altitude, and at the midpoint of the pair and their mean altitude; so is the vertical minimum, by itself. The
   minima at a place are those of the first configured volume whose area holds the position and whose altitude band
   holds the altitude; a place outside every volume has those of the required default volume; with an unknown altitude
   the larger horizontal and the larger vertical minimum among the volumes whose area holds the position AND the default
@@ -215,17 +215,48 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   - **Source.** FAA JO 7110.65BB para 5-5-4 allows 3 miles within the facility's 3 NM separation area, so both aircraft
     have to be in it. A pair at 10,300 and 9,500 ft over an area up to 10,000 ft has its midpoint in the area and one
     aircraft out of it: 5 NM.
-  - **Our own choice.** The midpoint's lookup stays beside the aircraft's own, so a larger minimum between two aircraft,
-    where neither is, holds too.
-  - **Not done.** The vertical minimum is still the midpoint's alone: with 1,000 ft up to FL 410 and 2,000 ft above it, a
-    pair at 41,500 and 40,300 ft has a mean of 40,900 ft and is judged at 1,000 ft, and one of the two is above FL 410.
+  - **Source, vertical.** FAA JO 7110.65BB para 4-5-1 gives the minima "between altitudes": "a. Up to and including FL 410 -
+    1,000 feet", "b. Apply 2,000 feet at or above FL 290 between non-RVSM aircraft and all other aircraft at or above FL
+    290" and "c. Above FL 410 - 2,000 feet", with two exceptions (4,000 ft from a supersonic aircraft above FL 450 in
+    oceanic airspace, 5,000 ft between military aircraft above FL 600). In TBL 4-5-1 the first level above FL 410 is FL
+    430, outside altitude reservations and refueling. Para 5-5-5a asks that "the applicable separation minima is maintained at all times".
+  - **Our own choice.** The paragraph does not say which minimum holds between an aircraft at or below FL 410 and one above
+    it. We read a as covering only a pair of which both are up to and including FL 410, so the pair at 41,500 and 40,300 ft is
+    judged at 2,000 ft. The EUROCONTROL reference system (Guidelines for STCA, Part III, 2.6) chooses the other way, 2,000 ft when
+    "both aircraft are above UpperSeparationFlightLevel". The midpoint's lookup stays beside the aircraft's own, so a larger
+    minimum between two aircraft, where neither is, holds too.
+  - **The level in a preset.** The engine holds no flight level of its own: the two minima are a preset's volumes, and an
+    aircraft is above the level when its altitude is in the band of the upper volume. An aircraft level at FL 410 reads a
+    little over 41,000 ft at times, and a band from 41,001 ft gives it 2,000 ft from one at FL 400 while it does. The same
+    EUROCONTROL text (3.2) sets its level at 41,300 ft "to allow some tolerance for normal mode C fluctuation". Where the band
+    starts is the facility's. We recommend 41,300 ft. The cost is that an aircraft truly between 41,001 and 41,299 ft is judged at
+    1,000 ft.
+  - **Climbing and descending aircraft.** Each cycle uses the aircraft's altitude of that cycle: one climbing through the
+    level is given 2,000 ft from the cycle it is in the upper volume, and one descending keeps it until it has left. It
+    is not given 2,000 ft ahead of the level.
+  - **Measured.** `regional-nuisance`, before and after the vertical minimum followed both aircraft, on the hour of public ADS-B of
+    OA-REG-084 with the synthetic preset and a 2,000 ft volume above FL 410. Volume from 41,001 ft: 127,112 alerts before
+    and 127,155 after, none lost or later, 179 a median of 1 s earlier. Of the 43 added, 7 are of two level aircraft (under
+    500 ft/min), 33 have one climbing or descending, 3 have no recorded rate. Climbing pairs are added because the 2,000 ft goes by
+    where the upper aircraft is now, not by where the two will be. Of the 33, 26 last under 3 s, the longest 35 s,
+    and none came near a loss: the two are 6,000 to 35,000 ft apart and a rate is unknown to the tracker, so the test at the
+    range of rates reaches 2,000 ft where it did not reach 1,000. Four of the 7 are an aircraft at FL 390 and one at FL 410 reading
+    a little over 41,000 ft, 1,925 to 2,038 ft apart, for 0, 17, 42 and 248 s. Volume from 41,300 ft: 127,112 and 127,148, and
+    those four are not among the 36 added (3 level, 31 climbing, 2 without a rate). No added alert
+    with recorded altitudes is of a pair 1,000 to 1,900 ft apart, so the hour holds no example of the fault itself. On the committed excerpt of 5 minutes: 526 and 526.
+  - **Not done.** Whether an aircraft is approved for RVSM is not given to conflict alert, so subparagraph b is not applied: a
+    pair between FL 290 and FL 410 of which one is not approved has the minimum of the volume, 1,000 ft in a preset
+    that states a. Para 2-1-29 keeps such aircraft out of that airspace unless excepted. The two exceptions of c are not applied.
   - **Tests.** In `crates/oa-ca/tests/ca.rs`:
     `a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five`,
     `a_pair_with_one_aircraft_under_the_floor_of_the_three_mile_area_is_judged_at_five`,
     `a_pair_with_one_aircraft_in_a_five_mile_volume_is_judged_at_five_though_its_midpoint_is_not`,
     `a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_area`,
     `an_aircraft_of_unknown_altitude_has_the_largest_minimum_of_where_it_is`,
-    `the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds`; against the oracle,
+    `the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds`,
+    `a_pair_with_one_aircraft_above_fl_410_is_judged_at_two_thousand_feet`,
+    `the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair`,
+    `a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_from_the_level_and_not_before`; against the oracle,
     `the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands` (`crates/oa-ca/src/cycle_equiv.rs`).
 - **OA-CA-009** The candidate grid finds every pair inside its radius (look-ahead times the closing speed
   bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and
@@ -380,6 +411,43 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   ends, that same instance is presented again and the flag clears. The report separates detected,
   suppressed/acknowledged and presented pair cycles; lost receipts and refused lookups are counted
   and degrade the net.
+  - **Which pair an area hides.** An area inhibit hides the alert of a pair only while that one inhibit holds all three of
+    each aircraft, at its own position and altitude, and the midpoint of the pair at their mean altitude, each by OA-SAF-009. A pair with one
+    aircraft out of the area or its band is alerted, and so is one whose two aircraft are each in an inhibit of their own.
+  - **Where the pair will meet.** Unless the pair is in loss now, that same inhibit must also hold the two aircraft and the midpoint at the
+    start of the predicted loss: each aircraft moved along its velocity to that time, at its altitude moved by its rate. An unknown
+    rate gives a range of altitudes then (OA-CA-064), and the band must hold the whole of it. The time since the altitude was reported is not
+    added to that range, though the prediction allows for it: 5 s at 10,000 ft/min is about 830 ft, by which an area can hide a pair that might be out of its band. So a conflict predicted past the area's
+    edge, or above or below its band, is shown while both aircraft are still inside.
+  - **Hiding again.** An area hides an alert the first time it holds the pair. An alert it has hidden is shown at the first cycle
+    it does not hold the pair, and is then hidden again only when 60 s have passed since the last cycle no area held it
+    (`AREA_REHIDE_S`), by the same area or another. A cycle whose pair is not in conflict is not looked up. While the alert is held but
+    shown no suppression receipt is written. The wait is the alert's own: a new alert of the pair begins without it.
+  - **How the 60 s was chosen.** On the hour of public ADS-B of OA-REG-084, 19,582 stretches of level flight (2,551 hours) read two adjacent
+    altitudes, 25 or 100 ft apart, by turns. With an inhibit's ceiling at the lower one and no wait, an alert would be shown again
+    52,423 times. With a wait of 36 s, 25,511 times; of 60 s, 20,270; of 180 s, 16,884, near the one a stretch no wait removes. 60 s takes away nine
+    tenths of what 180 s does, and three quarters of the returns to the higher reading come within 57 s. The cost is an alert
+    shown for up to 60 s after the pair is back inside, 12 % of the time of those stretches.
+  - **Source.** FAA JO 7110.65BB para 5-14-6c2: "The inhibit function must only be used to inhibit the display of CA for
+    aircraft routinely engaged in operations where approved separation criteria do not apply." JO 7210.3EE para 8-2-4b lets
+    a facility manager "inhibit the display of CA at specified sectors and within ERAM Aircraft Alert Volumes (AAVs)".
+    Neither says how a pair with one aircraft in the volume is taken.
+  - **Our own choice.** All three, as the group suppression asks for both members (OA-SAF-022): an aircraft out of the area is
+    not one of those engaged in what goes on in it. EUROCONTROL's test scenario of an aircraft leaving an exclusion region (Guidelines
+    for STCA, Part III, 7.12) expects the alert "on the first cycle that the aircraft emerges", so its reference system
+    withholds the alert of a pair with one aircraft in the region; ours does not.
+  - **Measured.** `regional-nuisance --ca-inhibit` on the same hour, with 60 areas of our own: a box of 1 degree by 1.2 about each of the 30 airports
+    of OA-REG-084, from 0 to 10,000 ft and from 23,000 to 35,000. The 127,148 alerts are the same ones under each rule. Hidden for their whole life:
+    37,987 when an area is asked for the present places only, 20,962 when for the predicted loss too. Of the 16,225 of these that ended
+    in the hour, 976 are of pairs that lost separation in the recorded reports, 1,763 of pairs that came near it, 11,333 nuisance and 2,153 not
+    verifiable. 14,466 of them have a rate unknown to the tracker, and only 1,759 known rates. An alert is shown again after an area hid it 6,921
+    times under the first rule, 40,058 under the second with no wait, since a predicted place moves more than an aircraft does, and 17,055 with the wait of 60 s.
+    Alerts that sound: 83,242 and, with the second rule and the wait, 99,972.
+  - **Tests.** In `crates/oa-ca/tests/ca.rs`: `an_area_inhibit_hides_a_pair_only_when_it_holds_both_aircraft_and_the_midpoint`,
+    `an_area_inhibit_hides_a_predicted_conflict_only_when_the_loss_is_in_it_too` and
+    `an_aircraft_reading_an_inhibits_ceiling_by_turns_does_not_hide_and_show_its_alert_by_turns`. In `crates/oa-net-state/src/inhibit.rs`:
+    `an_area_inhibition_hides_no_pair_with_an_aircraft_or_the_midpoint_out_of_it`. Against an oracle whose rule is written apart:
+    `the_cycle_equals_the_oracle_over_generated_traffic` (`crates/oa-ca/src/cycle_equiv.rs`), which says what the two share.
 - **OA-CA-036** The adaptation API issues and verifies a v3 package bound to an independent manifest pin
   and a CA preset component. The shared core parser checks the schema and facility and returns typed volumes
   and alert-control policy. A regional session started from an issued package parses the package's preset
@@ -508,7 +576,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   log, the default when none are given (OA-CA-091). A replay of a log without that record under such a preset, which is one
   from an earlier build, says first that the present rule is used and that what that build recorded may differ; a log with the
   record says nothing of it. The log holds no radar feed state and, without the radar fusion, no radar plot, so a replay
-  cannot make a track eligible by radar as the run did: it holds such a pair at 5 NM. Under such a preset the settings
+  cannot make a track eligible by radar as the run did: it holds such a pair at 5 NM. What a replay says of the vertical
+  minimum and of area inhibits is OA-REG-136, by a record of its own. Under such a preset the settings
   record's evidence, in the live run and in every replay, says so (`SEPARATION ELIGIBILITY BY RADAR NOT IN THIS LOG`).
   - **Source.** FAA JO 7110.65BB para 5-5-4 (read on faa.gov, HTML, December 2026): in ERAM, 5 miles below FL 600 and
     3 miles up to and including FL 230 only where all of these are met: within the facility's 3 NM separation area; within
@@ -575,9 +644,23 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     (`tests/separation_session.rs`); the eligibility tests are listed under OA-CA-089 to OA-CA-092.
   - **Not done.** The reliability test of the preferred sensor beyond plots and feed state (the position of a plot against
     the track, a registration check, an equipment ISR trigger); whether a facility's directive narrows the area further; the
-    conflict probe's own minima (it keeps the default volume); the nuisance measurement of `scale_nuisance`, which counts 3 NM
+    conflict probe's own minima (it reads no preset: 9,260 m and 1,000 ft everywhere, OA-REG-073, so above FL 410 it judges at 1,000 ft
+    where 2,000 ft applies); the nuisance measurement of `scale_nuisance`, which counts 3 NM
     volumes without eligibility. The 60 NM limit of an MSSR is OA-CA-089, ADS-B OA-CA-090, track-based mode OA-CA-091, the scan
     gap OA-CA-092, WAM OA-CA-093 and the tag OA-DSP-181. Each of the others is a hole to revisit after 0.1.0.
+  - **Not done: the minimum of the place a loss is predicted at.** Two eligible aircraft in a 3 NM area that will be under 5 NM
+    apart outside it are alerted when one has left, not before. Measured on the public hour of OA-REG-084 with the synthetic
+    preset's 30 areas and both ADS-B declarations given: 127,155 alerts at 5 NM for every pair and 127,035 at 3 NM where it is allowed;
+    519 begin later than at 5 NM and 132 are not raised. Of the 519, 3 begin when the pair is already in loss, all with one aircraft climbing
+    or descending (1 near, 2 nuisance), and at 5 NM they began 18, 37 and 48 s sooner. *Design.* Predict with the widest minima first and stop
+    if that finds nothing, so most pairs cost what they do now; else walk the look-ahead in steps of 5 s, take the largest minima at
+    both ends of each step for the three places of OA-CA-008 moved along the prediction, and solve each step at them. The
+    scan radius and the vertical skip already use the widest minima. Still to settle: the altitude band of an aircraft whose rate is unknown
+    (the range of rates makes it the largest minimum of all bands, so 5 NM for most); an area crossed inside a step; the work
+    of up to 25 lookups of three places for each pair in conflict, against the evaluation budget; and JO 7110.65BB para 5-5-4d4,
+    which allows "3 miles increasing to 5 miles or greater" from terminal to en route control on diverging courses or behind a
+    faster aircraft, pairs this rule would alert. It needs its own
+    oracle.
 - **OA-CA-089** The range inside which a track may be separated by 3 NM from its radar is 60 NM for a radar that the site
   table names MSSR and 40 NM for every other radar, including one whose kind the table does not state or does not know. The
   limit is strict, as for 40 NM: a track at exactly 60 NM from an MSSR is not eligible. It changes the range test of OA-CA-070
