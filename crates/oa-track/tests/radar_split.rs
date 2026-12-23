@@ -1050,17 +1050,19 @@ fn the_cover_metric_is_zero_for_one_aircraft_alone_and_for_two_5_nm_apart() {
 // REQ: OA-TRK-431
 #[test]
 fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
+    // A pair 0.4 NM apart with no other traffic, so judged on the prior (OA-TRK-477). It was a
+    // pair converging to 0.3 NM, which the fixed allowance of before raised and the prior does
+    // not.
     let c = Cell {
-        kind: Kind::Converge,
+        kind: Kind::Pair,
         pair: near(),
-        sep_m: 0.3 * NM,
+        sep_m: 0.4 * NM,
         bias: 0.0,
     };
     let freed: Vec<u64> = (1..=3)
         .map(|seed| run(c, seed, Mode::Free).freed_plots)
         .collect();
-    // Was [4, 4, 5]: the detector now sees applied plots only, so it raises later.
-    assert_eq!(freed, [3, 3, 3]);
+    assert_eq!(freed, [1, 3, 3]);
     for seed in 1..=3 {
         assert_eq!(run(c, seed, Mode::Off).freed_plots, 0, "off, seed {seed}");
         assert_eq!(
@@ -1105,4 +1107,536 @@ fn radar_split_own_track_diag() {
         }
     }
     panic!("\n{text}");
+}
+
+// The calibrated cells (OA-TRK-477, OA-TRK-478): the same aircraft as the cells above, flown cold
+// (alone in the world, as above) and warm (ten other aircraft that both radars see have flown for
+// 264 s before, so the pair of radars has a calibration in use).
+
+/// What one cold or warm run came to.
+#[derive(Default, Clone, Copy)]
+struct WarmOutcome {
+    /// The cell's aircraft were on one track at the end (a key took plots of both in the last 36 s).
+    joined: bool,
+    /// Seconds from the cell's start with such a key, and those of them with the flag up on it.
+    joined_s: i64,
+    joined_flagged_s: i64,
+    /// A track that took a plot of the cell's aircraft carried the flag at some second.
+    flagged: bool,
+    /// A track that took no plot of the cell's aircraft carried the flag (a background aircraft).
+    background_flagged: bool,
+}
+
+/// Background aircraft `k` (0 to 9) at `t_s`: lines 15 to 105 km north and south of the cell's,
+/// the even ones eastbound and the odd ones westbound, at 100 to 190 m/s and 15,000 to 24,000 ft.
+fn background(w: &World, c: &Cell, k: u32, t_s: f64) -> (f64, f64, i32) {
+    let (x0, y0, _) = truth(w, c, 0, 0.0);
+    let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+    let v = 100.0 + 10.0 * f64::from(k);
+    (
+        x0 + 30_000.0 + side * (v * t_s - 30_000.0),
+        y0 + side * (15_000.0 + 10_000.0 * f64::from(k)),
+        15_000 + 1000 * k as i32,
+    )
+}
+
+/// One radar's plot of a point, with the world's noise and the radar's bias.
+fn plot_of(
+    w: &World,
+    site: usize,
+    (t_ns, label): (i64, u32),
+    (x, y, alt): (f64, f64, i32),
+    bias: (f64, f64),
+    rng: &mut Rng,
+) -> RadarPlot {
+    let g = oa_track::radar::radar_geom(&w.sites[site]);
+    let (lat, lon) = unproject(&w.frame, x, y).unwrap();
+    let h = f64::from(alt) * oa_track::radar::FT_M;
+    let (rho, az) = oa_track::radar::polar_of(&g, lat, lon, h);
+    RadarPlot {
+        time_ns: t_ns,
+        range_m: rho + SIGMA_RANGE_M * rng.normal() + bias.0,
+        az_deg: (az + SIGMA_AZ_DEG * rng.normal() + bias.1).rem_euclid(360.0),
+        alt_ft: alt,
+        addr: oa_track::NO_ADDR,
+        label,
+        mode_a: oa_track::radar::NONE_CODE,
+        primary_only: false,
+    }
+}
+
+/// The cell `c` flown cold or warm with the detector flagging.
+fn run_warm(c: Cell, seed: u64, warm: bool) -> WarmOutcome {
+    let w = world(16, 8);
+    let mut rng = Rng::from_seed(seed);
+    let radars = [c.pair.0, c.pair.1];
+    let bias: Vec<(f64, f64)> = radars
+        .iter()
+        .map(|_| {
+            (
+                c.bias * 50.0 * (2.0 * rng.unit() - 1.0),
+                c.bias * 0.05 * (2.0 * rng.unit() - 1.0),
+            )
+        })
+        .collect();
+    let labels: &[u32] = match c.kind {
+        Kind::Single | Kind::Turn | Kind::Turn3 | Kind::Climb => &[0],
+        _ => &[0, 1],
+    };
+    // The cell's aircraft start 22 scans in when warm.
+    let shift = if warm { 22 } else { 0 };
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    for (i, (&site, off)) in radars.iter().zip([0i64, NS / 10]).enumerate() {
+        for &label in labels {
+            if c.kind == Kind::Pair && label as usize != i {
+                continue;
+            }
+            for k in i64::from(label == 1 && c.kind == Kind::Pair)..24 {
+                let t_ns = (10 + 12 * k) * NS + off + i64::from(label) * 10_000_000;
+                let at = truth(&w, &c, label, t_ns as f64 / 1e9);
+                let t_ns = t_ns + shift * 12 * NS;
+                plots[site].push(plot_of(&w, site, (t_ns, label), at, bias[i], &mut rng));
+            }
+        }
+        for k in 0..if warm { 46 } else { 0 } {
+            for b in 0..10u32 {
+                let t_ns = (10 + 12 * k) * NS + off + i64::from(10 + b) * 10_000_000;
+                let at = background(&w, &c, b, t_ns as f64 / 1e9);
+                plots[site].push(plot_of(&w, site, (t_ns, 10 + b), at, bias[i], &mut rng));
+            }
+        }
+        plots[site].sort_by_key(|p| p.time_ns);
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    fusion_set_radar_split(&mut f, true, false);
+    let mut out = big_output();
+    let mut next = vec![0usize; plots.len()];
+    let mut o = WarmOutcome::default();
+    let mut flagged: Vec<(i64, u32)> = Vec::new();
+    let run_s = 300 + shift * 12;
+    for sec in 1..=run_s {
+        let until = sec * NS;
+        for (si, list) in plots.iter().enumerate() {
+            let mut to = next[si];
+            while to < list.len() && list[to].time_ns < until {
+                to += 1;
+            }
+            if to > next[si] {
+                assert!(fusion_plots_for_sensor(
+                    &mut f,
+                    w.sites[si].sensor,
+                    &list[next[si]..to]
+                ));
+            }
+            next[si] = to;
+        }
+        fusion_advance(&mut f, until, &mut out);
+        for r in 0..out.addr.len() {
+            if out.flags[r] & O_RADARS_SPLIT != 0 {
+                flagged.push((out.t_ns[r].div_euclid(NS), out.addr[r]));
+            }
+        }
+        output_clear(&mut out);
+    }
+    // Which keys took the cell's aircraft's plots, and when.
+    let a = fusion_assign_log(&f);
+    let mut cell_keys: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        if a.label[i] < 10 && a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0 {
+            cell_keys
+                .entry(a.key[i])
+                .or_default()
+                .push((a.t_ns[i], a.label[i]));
+        }
+    }
+    let joined_at = |key: u32, sec: i64| -> bool {
+        let took = |label: u32| {
+            cell_keys[&key]
+                .iter()
+                .any(|(t, l)| *l == label && *t <= sec * NS && *t > (sec - 36) * NS)
+        };
+        took(0) && took(1)
+    };
+    if labels.len() == 2 {
+        for sec in shift * 12..=run_s {
+            let keys: Vec<u32> = cell_keys
+                .keys()
+                .copied()
+                .filter(|k| joined_at(*k, sec))
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            o.joined_s += 1;
+            o.joined = sec == run_s;
+            let up = flagged
+                .iter()
+                .any(|(t, k)| keys.contains(k) && *t <= sec && *t > sec - 13);
+            o.joined_flagged_s += i64::from(up);
+        }
+    }
+    o.flagged = flagged.iter().any(|(_, k)| cell_keys.contains_key(k));
+    o.background_flagged = flagged.iter().any(|(_, k)| !cell_keys.contains_key(k));
+    o
+}
+
+/// The cells of [`radar_split_report`] with the detector flagging, each flown cold and warm over
+/// `SPLIT_SEEDS` seeds (6 unless set) from `SPLIT_SEED_FROM` (1 unless set). Report only: one
+/// line a cell, tab-separated, so that runs of six seeds a process can be summed: runs, runs
+/// with the flag up, runs with the pair on one track at the end, those of them never flagged,
+/// seconds on one track, those of them flagged, and runs with a background aircraft flagged.
+// REQ: OA-TRK-477, OA-TRK-478
+#[test]
+#[ignore = "report: always fails to print"]
+fn radar_split_calibrated_report() {
+    let var = |name: &str, or: u64| -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let (from, n) = (var("SPLIT_SEED_FROM", 1), var("SPLIT_SEEDS", 6));
+    let mut all = String::new();
+    for (gname, pair) in [("far (7,8)", (7usize, 8usize)), ("near (8,9)", near())] {
+        let mut cells: Vec<(String, Cell)> = Vec::new();
+        for m in [100.0f64, 200.0, 300.0, 0.3 * NM, 0.5 * NM, NM, 1.5 * NM] {
+            let cell = Cell {
+                kind: Kind::Pair,
+                pair,
+                sep_m: m,
+                bias: 1.0,
+            };
+            cells.push((format!("pair {m:.0} m bias x1"), cell));
+        }
+        for bias in [0.0f64, 1.0, 2.0] {
+            for (kname, kind) in [
+                ("single", Kind::Single),
+                ("turn", Kind::Turn),
+                ("turn3", Kind::Turn3),
+                ("climb", Kind::Climb),
+                ("crossing", Kind::Crossing),
+            ] {
+                let cell = Cell {
+                    kind,
+                    pair,
+                    sep_m: 0.0,
+                    bias,
+                };
+                cells.push((format!("{kname} bias x{bias}"), cell));
+            }
+        }
+        for (name, c) in &cells {
+            for warm in [false, true] {
+                let outs: Vec<WarmOutcome> =
+                    (from..from + n).map(|s| run_warm(*c, s, warm)).collect();
+                let count = |f: fn(&WarmOutcome) -> bool| outs.iter().filter(|o| f(o)).count();
+                let (js, jf): (i64, i64) = outs
+                    .iter()
+                    .fold((0, 0), |a, o| (a.0 + o.joined_s, a.1 + o.joined_flagged_s));
+                all += &format!(
+                    "CELL\t{gname} {name} [{}]\t{n}\t{}\t{}\t{}\t{js}\t{jf}\t{}\n",
+                    if warm { "warm" } else { "cold" },
+                    count(|o| o.flagged),
+                    count(|o| o.joined),
+                    count(|o| o.joined && !o.flagged),
+                    count(|o| o.background_flagged),
+                );
+            }
+        }
+    }
+    panic!("{all}");
+}
+
+// Two aircraft whose codes, heights or velocities differ (OA-TRK-484, OA-TRK-485): each seen by
+// one radar of the near pair, after ten other aircraft that both radars see have flown for 384 s.
+
+/// How the second aircraft flies against the first (east at 120 m/s, 20,000 ft).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Second {
+    /// Beside it, this many metres north, at its velocity.
+    Beside(f64),
+    /// Across its path at this many degrees, through its position at 150 s.
+    Crossing(f64),
+    /// Along its path at this many m/s more, passing it at 150 s.
+    Overtaking(f64),
+}
+
+/// One case of two aircraft. A7.2: cold.
+#[derive(Clone, Copy, Debug)]
+struct Two {
+    second: Second,
+    /// The two aircraft's Mode 3/A codes, when they have one.
+    codes: (Option<u16>, Option<u16>),
+    /// The second aircraft is this many feet above the first.
+    dalt_ft: i32,
+    /// The rule that keeps a plot off a track by its code is on.
+    code_apart: bool,
+}
+
+/// What one run of a [`Two`] came to, over the 300 s the two aircraft fly.
+#[derive(Default, Clone, Copy, Debug)]
+struct TwoOutcome {
+    /// Seconds with one key that took plots of both in the last 36 s, those of them with either
+    /// two-aircraft flag on such a key, and the longest run of them with neither.
+    joined_s: i64,
+    tagged_s: i64,
+    silent_s: i64,
+    /// Seconds with each aircraft's plots on a key of its own and no key with both.
+    two_s: i64,
+    /// A flag on a track that took no plot of the two aircraft.
+    background_flagged: bool,
+}
+
+fn run_two(c: Two, seed: u64) -> TwoOutcome {
+    let w = world(16, 8);
+    let mut rng = Rng::from_seed(seed);
+    let base = Cell {
+        kind: Kind::Single,
+        pair: near(),
+        sep_m: 0.0,
+        bias: 1.0,
+    };
+    let radars = [base.pair.0, base.pair.1];
+    let bias: Vec<(f64, f64)> = radars
+        .iter()
+        .map(|_| {
+            (
+                50.0 * (2.0 * rng.unit() - 1.0),
+                0.05 * (2.0 * rng.unit() - 1.0),
+            )
+        })
+        .collect();
+    let at = |label: u32, t_s: f64| -> (f64, f64, i32) {
+        let (x, y, alt) = truth(&w, &base, 0, t_s);
+        if label == 0 {
+            return (x, y, alt);
+        }
+        let (x150, _, _) = truth(&w, &base, 0, 150.0);
+        match c.second {
+            Second::Beside(m) => (x, y + m, alt + c.dalt_ft),
+            Second::Crossing(deg) => {
+                let (s, a) = (120.0 * (t_s - 150.0), deg.to_radians());
+                (x150 + s * a.cos(), y + s * a.sin(), alt + c.dalt_ft)
+            }
+            Second::Overtaking(dv) => (x150 + (120.0 + dv) * (t_s - 150.0), y, alt + c.dalt_ft),
+        }
+    };
+    // The two aircraft start 32 scans in: the calibration of the pair of radars is in use from
+    // about 340 s (a track gives its sample at the sixteenth plot its record holds).
+    let shift = 32i64;
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    for (i, (&site, off)) in radars.iter().zip([0i64, NS / 10]).enumerate() {
+        let label = i as u32;
+        let code = if i == 0 { c.codes.0 } else { c.codes.1 };
+        for k in i64::from(label)..24 {
+            let t_ns = (10 + 12 * k) * NS + off + i64::from(label) * 10_000_000;
+            let truth_at = at(label, t_ns as f64 / 1e9);
+            let t_ns = t_ns + shift * 12 * NS;
+            let mut p = plot_of(&w, site, (t_ns, label), truth_at, bias[i], &mut rng);
+            p.mode_a = code.unwrap_or(oa_track::radar::NONE_CODE);
+            plots[site].push(p);
+        }
+        for k in 0..56 {
+            for b in 0..10u32 {
+                let t_ns = (10 + 12 * k) * NS + off + i64::from(10 + b) * 10_000_000;
+                let truth_at = background(&w, &base, b, t_ns as f64 / 1e9);
+                plots[site].push(plot_of(
+                    &w,
+                    site,
+                    (t_ns, 10 + b),
+                    truth_at,
+                    bias[i],
+                    &mut rng,
+                ));
+            }
+        }
+        plots[site].sort_by_key(|p| p.time_ns);
+    }
+    let mut f = network_fusion(&w.sites, true, 4096);
+    fusion_set_radar_split(&mut f, true, false);
+    oa_track::fusion::fusion_set_code_apart(&mut f, c.code_apart);
+    let mut out = big_output();
+    let mut next = vec![0usize; plots.len()];
+    let mut flagged: Vec<(i64, u32)> = Vec::new();
+    let tag = O_RADARS_SPLIT | oa_track::O_CODE_CONFLICT;
+    let run_s = 300 + shift * 12;
+    for sec in 1..=run_s {
+        let until = sec * NS;
+        for (si, list) in plots.iter().enumerate() {
+            let mut to = next[si];
+            while to < list.len() && list[to].time_ns < until {
+                to += 1;
+            }
+            if to > next[si] {
+                assert!(fusion_plots_for_sensor(
+                    &mut f,
+                    w.sites[si].sensor,
+                    &list[next[si]..to]
+                ));
+            }
+            next[si] = to;
+        }
+        fusion_advance(&mut f, until, &mut out);
+        for r in 0..out.addr.len() {
+            if out.flags[r] & tag != 0 {
+                flagged.push((out.t_ns[r].div_euclid(NS), out.addr[r]));
+            }
+        }
+        output_clear(&mut out);
+    }
+    let a = fusion_assign_log(&f);
+    let mut keys: BTreeMap<u32, Vec<(i64, u32)>> = BTreeMap::new();
+    for i in 0..a.key.len() {
+        if a.label[i] < 10 && a.how[i] & oa_track::fusion::HOW_UNAPPLIED == 0 {
+            keys.entry(a.key[i])
+                .or_default()
+                .push((a.t_ns[i], a.label[i]));
+        }
+    }
+    let took = |key: u32, label: u32, sec: i64| {
+        keys[&key]
+            .iter()
+            .any(|(t, l)| *l == label && *t <= sec * NS && *t > (sec - 36) * NS)
+    };
+    let mut o = TwoOutcome::default();
+    let mut silent = 0i64;
+    for sec in shift * 12..=run_s {
+        let both: Vec<u32> = keys
+            .keys()
+            .copied()
+            .filter(|k| took(*k, 0, sec) && took(*k, 1, sec))
+            .collect();
+        if both.is_empty() {
+            silent = 0;
+            let own = |label: u32| keys.keys().any(|k| took(*k, label, sec));
+            o.two_s += i64::from(own(0) && own(1));
+            continue;
+        }
+        o.joined_s += 1;
+        let up = flagged
+            .iter()
+            .any(|(t, k)| both.contains(k) && *t <= sec && *t > sec - 13);
+        o.tagged_s += i64::from(up);
+        silent = if up { 0 } else { silent + 1 };
+        o.silent_s = o.silent_s.max(silent);
+    }
+    o.background_flagged = flagged.iter().any(|(_, k)| !keys.contains_key(k));
+    o
+}
+
+/// With the code rule on, two aircraft 0.3 NM apart on codes of their own (or one of them on 1200),
+/// each seen by one radar, are two tracks from the start; with it off they are one track with the
+/// tag; and two aircraft on one code are what they were either way (OA-TRK-484).
+// REQ: OA-TRK-484
+#[test]
+fn two_aircraft_on_codes_of_their_own_stay_two_tracks_with_the_code_rule_on() {
+    let (a, b, vfr) = (Some(0o4321u16), Some(0o2345u16), Some(0o1200u16));
+    let case = |codes, code_apart| Two {
+        second: Second::Beside(0.3 * NM),
+        codes,
+        dalt_ft: 0,
+        code_apart,
+    };
+    for seed in 1..=3 {
+        for codes in [(a, b), (a, vfr), (vfr, a)] {
+            let on = run_two(case(codes, true), seed);
+            assert_eq!(on.joined_s, 0, "seed {seed} {codes:?}: {on:?}");
+            assert!(on.two_s >= 200, "seed {seed} {codes:?}: {on:?}");
+            assert!(!on.background_flagged, "seed {seed} {codes:?}");
+        }
+        let off = run_two(case((a, b), false), seed);
+        assert!(
+            off.joined_s >= 200 && off.tagged_s > 0,
+            "seed {seed}: {off:?}"
+        );
+        // One code: the rule has nothing to say, and the run is the same with it.
+        let same_on = run_two(case((a, a), true), seed);
+        let same_off = run_two(case((a, a), false), seed);
+        assert_eq!(
+            (same_on.joined_s, same_on.tagged_s, same_on.two_s),
+            (same_off.joined_s, same_off.tagged_s, same_off.two_s),
+            "seed {seed}"
+        );
+        assert!(same_off.joined_s >= 200, "seed {seed}: {same_off:?}");
+    }
+}
+
+/// Two aircraft whose codes, heights or velocities differ, with the code rule off and on, over
+/// `SPLIT_SEEDS` seeds (6 unless set) from `SPLIT_SEED_FROM` (`TWO_ONLY` keeps the cases whose
+/// name has that text). Report only: one line a case,
+/// tab-separated: runs, seconds joined, seconds of them tagged, the longest silent run of any
+/// seed, seconds on two tracks, runs with a background aircraft flagged.
+// REQ: OA-TRK-484, OA-TRK-485
+#[test]
+#[ignore = "report: always fails to print"]
+fn two_aircraft_report() {
+    let var = |name: &str, or: u64| -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let (from, n) = (var("SPLIT_SEED_FROM", 1), var("SPLIT_SEEDS", 6));
+    let (a, b, vfr) = (Some(0o4321u16), Some(0o2345u16), Some(0o1200u16));
+    let code_cases = [
+        ("one code", (a, a)),
+        ("own codes", (a, b)),
+        ("discrete and 1200", (a, vfr)),
+        ("both 1200", (vfr, vfr)),
+        ("code and none", (a, None)),
+    ];
+    let mut all = String::new();
+    let only = std::env::var("TWO_ONLY").ok();
+    let mut line = |name: String, c: Two| {
+        // `TWO_ONLY` keeps the cases whose name has it.
+        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+            return;
+        }
+        let outs: Vec<TwoOutcome> = (from..from + n).map(|s| run_two(c, s)).collect();
+        let sum = |f: fn(&TwoOutcome) -> i64| outs.iter().map(f).sum::<i64>();
+        all += &format!(
+            "TWO\t{name} [{}]\t{n}\t{}\t{}\t{}\t{}\t{}\n",
+            if c.code_apart { "apart" } else { "as is" },
+            sum(|o| o.joined_s),
+            sum(|o| o.tagged_s),
+            outs.iter().map(|o| o.silent_s).max().unwrap_or(0),
+            sum(|o| o.two_s),
+            outs.iter().filter(|o| o.background_flagged).count(),
+        );
+    };
+    for code_apart in [false, true] {
+        for (cname, codes) in code_cases {
+            for m in [300.0, 0.3 * NM, 0.4 * NM] {
+                for dalt_ft in [0, 500, 1000] {
+                    if dalt_ft != 0 && m != 0.3 * NM {
+                        continue;
+                    }
+                    let c = Two {
+                        second: Second::Beside(m),
+                        codes,
+                        dalt_ft,
+                        code_apart,
+                    };
+                    line(format!("beside {m:.0} m, {dalt_ft} ft, {cname}"), c);
+                }
+            }
+            for (sname, second) in [
+                ("crossing at 45 degrees", Second::Crossing(45.0)),
+                ("crossing at 10 degrees", Second::Crossing(10.0)),
+                ("crossing at 4 degrees", Second::Crossing(4.0)),
+                ("overtaking by 30 m/s", Second::Overtaking(30.0)),
+                ("overtaking by 10 m/s", Second::Overtaking(10.0)),
+                ("overtaking by 4 m/s", Second::Overtaking(4.0)),
+            ] {
+                let c = Two {
+                    second,
+                    codes,
+                    dalt_ft: 0,
+                    code_apart,
+                };
+                line(format!("{sname}, {cname}"), c);
+            }
+        }
+    }
+    panic!("{all}");
 }

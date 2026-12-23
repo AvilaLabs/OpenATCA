@@ -31,12 +31,23 @@
     "OA-ADSB-182",
     "OA-ADSB-183",
     "OA-ADSB-184",
-    "OA-CA-073"
+    "OA-CA-073",
+    "OA-TRK-476",
+    "OA-TRK-477",
+    "OA-TRK-478",
+    "OA-TRK-479",
+    "OA-TRK-480",
+    "OA-TRK-482",
+    "OA-TRK-483",
+    "OA-TRK-484",
+    "OA-TRK-485",
+    "OA-TRK-486",
+    "OA-TRK-487"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/tracking.md",
-      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451, OA-TRK-461 to OA-TRK-466, OA-TRK-470 to OA-TRK-474"
+      "locator": "OA-TRK-429, OA-TRK-431, OA-TRK-440, OA-TRK-448 to OA-TRK-451, OA-TRK-461 to OA-TRK-466, OA-TRK-470 to OA-TRK-474, OA-TRK-476 to OA-TRK-480, OA-TRK-482 to OA-TRK-487"
     },
     {
       "document": "docs/requirements/display.md",
@@ -642,6 +653,86 @@
       "requirement_id": "OA-CA-073",
       "file": "crates/oa-ca/src/cycle_overflow_tests.rs",
       "test_name": "a_track_in_a_stack_stops_at_its_limit_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-TRK-476",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_pair_needs_three_plots_of_each_radar_in_the_window_and_two_in_the_common_span"
+    },
+    {
+      "requirement_id": "OA-TRK-476",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "the_joint_fit_gives_the_offset_its_variance_and_the_slope_exactly"
+    },
+    {
+      "requirement_id": "OA-TRK-477",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_new_calibration_holds_the_prior_and_is_used_from_eight_tracks"
+    },
+    {
+      "requirement_id": "OA-TRK-477",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_pair_is_judged_on_the_prior_until_its_calibration_is_in_use_and_then_on_it"
+    },
+    {
+      "requirement_id": "OA-TRK-478",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_calibration_in_use_leaves_out_a_sample_above_13_8_and_takes_one_at_it"
+    },
+    {
+      "requirement_id": "OA-TRK-478",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_track_gives_a_pair_a_sample_each_eight_plots_of_the_leading_radar"
+    },
+    {
+      "requirement_id": "OA-TRK-479",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "the_floor_adds_the_height_error_along_the_beam"
+    },
+    {
+      "requirement_id": "OA-TRK-480",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder"
+    },
+    {
+      "requirement_id": "OA-TRK-482",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "plots_with_nothing_to_judge_hold_the_flag_and_its_counts_and_the_25th_clears_it"
+    },
+    {
+      "requirement_id": "OA-TRK-482",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_plot_with_no_height_keeps_its_radar_heard_and_holds_the_flag"
+    },
+    {
+      "requirement_id": "OA-TRK-483",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "eight_tracks_in_a_row_left_out_on_one_side_start_the_calibration_again"
+    },
+    {
+      "requirement_id": "OA-TRK-484",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "a_plot_with_a_code_another_radar_does_not_give_the_track_is_kept_off"
+    },
+    {
+      "requirement_id": "OA-TRK-484",
+      "file": "crates/oa-track/src/core/code_conflict.rs",
+      "test_name": "an_aircraft_that_changes_its_code_keeps_its_track"
+    },
+    {
+      "requirement_id": "OA-TRK-485",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "two_paths_of_different_velocity_are_judged_on_their_velocities"
+    },
+    {
+      "requirement_id": "OA-TRK-486",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_pair_near_both_radars_is_judged_on_13_8_and_one_beyond_150_km_on_18_4"
+    },
+    {
+      "requirement_id": "OA-TRK-487",
+      "file": "crates/oa-track/src/core/radar_split.rs",
+      "test_name": "a_raised_flag_clears_at_half_the_threshold_and_not_between_it_and_the_threshold"
     }
   ],
   "proof_refs": []

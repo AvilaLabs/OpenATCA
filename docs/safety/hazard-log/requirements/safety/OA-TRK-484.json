@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-484",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "With the code rule on, a plot whose Mode 3/A code is another aircraft's is kept off a radar-only track, so two aircraft on codes of their own stay two tracks and a track does not go over to an aircraft with another code."
+}

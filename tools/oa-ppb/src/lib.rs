@@ -18,4 +18,6 @@ pub mod row;
 pub mod run;
 pub mod score;
 pub mod sites;
+pub mod split_score;
+pub mod tail;
 pub mod truth;

@@ -83,7 +83,8 @@
     "OA-TRK-443",
     "OA-TRK-445",
     "OA-FLT-083",
-    "OA-FLT-084"
+    "OA-FLT-084",
+    "OA-DSP-201"
   ],
   "source_refs": [
     {
@@ -869,6 +870,11 @@
       "requirement_id": "OA-FLT-084",
       "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
       "test_name": "an_address_join_is_unaffected_by_the_check"
+    },
+    {
+      "requirement_id": "OA-DSP-201",
+      "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
+      "test_name": "two_aircraft_joined_into_one_track_draw_the_two_aircraft_tag"
     }
   ],
   "proof_refs": [

@@ -4,6 +4,8 @@
 //! ```text
 //! ppb-run inspect FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
+//! ppb-run split   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--offline] [--plant METRES [--along] [--every N]
+//!                 [--codes own|vfr|both-vfr|none] [--dalt FEET] [--both-seen]] [--flat-threshold] [--code-apart] [--views] [--swaps] [--untracked] [--tail]
 //! ppb-run card LIST
 //! ppb-run card-session LIST
 //! ppb-run adsb-check LIST [NAME] [--registration] [--quick]
@@ -19,6 +21,12 @@
 //! (the session's sensor profile and settings) in place of the offline one, and `card-diff` sets two such outputs
 //! side by side. Each block ends with the tracks that carry the two-aircraft flag.
 //!
+//! `split` runs the session's fusion on the radar plots alone and scores the two-aircraft flag of
+//! the radars-split detector: each stretch of flagged rows against the ADS-B reports and the STARS
+//! track records, the pairs of tracks that lie on one another, and, with `--plant`, pairs made of
+//! every N-th (3rd) ADS-B aircraft two radars see, the second radar's plots moved that far beside
+//! (or behind) it (`oa_ppb::split_score`).
+//!
 //! `TIME` is the file's own form, such as `Apr 12 2024 20:00:00.000`. `score` runs the fusion on
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
 //! files are read, never copied; the report quotes no row.
@@ -28,11 +36,12 @@ use oa_ppb::card;
 use oa_ppb::incident_cmd;
 use oa_ppb::inspect::{counts_report, sites_report};
 use oa_ppb::plane::PlaneMap;
-use oa_ppb::reader::{read_capture, Options};
+use oa_ppb::reader::{read_capture, Capture, Options};
 use oa_ppb::row::parse_time;
-use oa_ppb::run::{run, run_engine, Engine};
+use oa_ppb::run::{run, run_engine, run_plots_with, site_plots, Engine, Tweaks};
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
-use oa_ppb::sites::fit_sites;
+use oa_ppb::sites::{fit_sites, SiteFit};
+use oa_ppb::split_score::{self, PlantCodes, PlantSpec, DEFAULT_SPLIT};
 use oa_track::{O_CODE_CONFLICT, O_RADARS_SPLIT};
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -71,6 +80,169 @@ fn read_text(path: &str) -> Result<String, Box<dyn std::error::Error>> {
     let mut s = String::new();
     oa_sealed::open(Path::new(path))?.read_to_string(&mut s)?;
     Ok(s)
+}
+
+/// The planting options of `ppb-run split`.
+struct PlantOptions {
+    on: bool,
+    spec: PlantSpec,
+    tweaks: Tweaks,
+    swaps: bool,
+    tail: bool,
+}
+
+impl Default for PlantOptions {
+    fn default() -> Self {
+        PlantOptions {
+            on: false,
+            swaps: false,
+            tail: false,
+            tweaks: Tweaks::default(),
+            spec: PlantSpec {
+                sep_m: 0.0,
+                along: false,
+                every: 3,
+                min_plots: 20,
+                codes: PlantCodes::Recorded,
+                dalt_ft: 0,
+                both_seen: false,
+            },
+        }
+    }
+}
+
+impl PlantOptions {
+    /// Takes the option `a` (and its value from `it`) if it is one of these; false if not.
+    fn take<'a>(
+        &mut self,
+        a: &str,
+        it: &mut impl Iterator<Item = &'a String>,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        match a {
+            "--along" => self.spec.along = true,
+            "--both-seen" => self.spec.both_seen = true,
+            "--flat-threshold" => self.tweaks.flat_threshold = true,
+            "--code-apart" => self.tweaks.code_apart = true,
+            "--views" => self.tweaks.views = true,
+            "--untracked" => self.tweaks.trace = true,
+            "--swaps" => self.swaps = true,
+            "--tail" => {
+                self.tail = true;
+                self.tweaks.views = true;
+            }
+            "--plant" => {
+                self.on = true;
+                self.spec.sep_m = it
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|v| *v > 0)
+                    .map(f64::from)
+                    .ok_or("--plant needs a separation in whole metres")?;
+            }
+            "--every" => {
+                self.spec.every = it
+                    .next()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|v| *v > 0)
+                    .ok_or("--every needs a count")?;
+            }
+            "--dalt" => {
+                self.spec.dalt_ft = it
+                    .next()
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .filter(|v| v.abs() <= 10_000)
+                    .ok_or("--dalt needs a height difference in feet")?;
+            }
+            "--codes" => {
+                self.spec.codes = match it.next().map(String::as_str) {
+                    Some("own") => PlantCodes::Own,
+                    Some("vfr") => PlantCodes::OneVfr,
+                    Some("both-vfr") => PlantCodes::BothVfr,
+                    Some("none") => PlantCodes::OneNone,
+                    _ => return Err("--codes needs own, vfr, both-vfr or none".into()),
+                };
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn spec(&self) -> Option<PlantSpec> {
+        self.on.then_some(self.spec)
+    }
+}
+
+/// `ppb-run split`: the session's fusion (the offline one with `offline`) on the radar plots
+/// alone, as recorded or with pairs planted (`plant`: the separation in metres, behind in place
+/// of beside, and every which aircraft), scored by `oa_ppb::split_score`.
+fn split_cmd(
+    (cap, map, fits): (&Capture, &PlaneMap, &[SiteFit]),
+    offline: bool,
+    (plant, tweaks, (swaps, tail)): (Option<PlantSpec>, Tweaks, (bool, bool)),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let engine = if offline {
+        Engine::Offline
+    } else {
+        Engine::Session
+    };
+    let (plots, planted) = match plant {
+        Some(spec) => split_score::plant(cap, map, fits, &DEFAULT_SPLIT, &spec),
+        None => (
+            site_plots(cap, fits, false),
+            split_score::PlantSet::default(),
+        ),
+    };
+    let res = run_plots_with(cap, fits, &plots, (false, engine), &tweaks)?;
+    println!("detector: {:?}", res.split);
+    println!(
+        "settings: {tweaks:?}; pairs of a plot and a track refused by the code: {}",
+        res.code_apart_refused
+    );
+    let rep = split_score::score_split(cap, map, &res, &DEFAULT_SPLIT, &planted);
+    let name = match plant {
+        Some(spec) => format!(
+            "planted {:.0} m {}, codes {:?}, {} ft above{}",
+            spec.sep_m,
+            if spec.along { "behind" } else { "beside" },
+            spec.codes,
+            spec.dalt_ft,
+            if spec.both_seen {
+                ", the kept radar sees both"
+            } else {
+                ""
+            }
+        ),
+        None => "as recorded".to_owned(),
+    };
+    print!("{}", split_score::render_split(&name, &rep, &DEFAULT_SPLIT));
+    if tweaks.views {
+        print!("{}", split_score::render_null(&res, &planted));
+    }
+    if tail {
+        print!("{}", oa_ppb::tail::render_tail((cap, map), fits, &res));
+        print!("{}", oa_ppb::tail::render_primary((cap, map), fits, &res));
+    }
+    if tweaks.trace {
+        print!(
+            "{}",
+            split_score::render_untracked(&res, &planted, &DEFAULT_SPLIT, (30, 4, fits))
+        );
+        print!("{}", split_score::render_few(&res, &planted, &rep.few, 3));
+    }
+    if swaps {
+        let general = score(cap, map, fits, &res, &DEFAULT_SCORE);
+        print!(
+            "{}",
+            split_score::render_swaps(
+                cap,
+                &res.out,
+                &DEFAULT_SPLIT,
+                &general.swaps,
+                DEFAULT_SCORE.swap_near_ns
+            )
+        );
+    }
+    Ok(())
 }
 
 fn main() {
@@ -139,6 +311,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut opts = Options::default();
     let (mut calibrate, mut only) = (false, String::new());
+    let (mut offline, mut plant) = (false, PlantOptions::default());
     let mut it = args.iter().skip(2);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -156,8 +329,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(parse_time(it.next().ok_or("--to needs a time")?).ok_or("bad --to time")?)
             }
             "--calibrate" => calibrate = true,
+            "--offline" => offline = true,
             "--only" => only = it.next().ok_or("--only needs a value")?.clone(),
-            other => return Err(format!("unknown argument {other}").into()),
+            other => {
+                if !plant.take(other, &mut it)? {
+                    return Err(format!("unknown argument {other}").into());
+                }
+            }
         }
     }
     let file = oa_sealed::open(Path::new(path))?;
@@ -170,6 +348,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     print!("{}", sites_report(&map, &fits));
     if cmd == "inspect" {
         return Ok(());
+    }
+    if cmd == "split" {
+        return split_cmd(
+            (&cap, &map, fits.as_slice()),
+            offline,
+            (plant.spec(), plant.tweaks, (plant.swaps, plant.tail)),
+        );
     }
     if cmd != "score" {
         return Err("unknown command".into());

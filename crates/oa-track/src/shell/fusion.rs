@@ -109,13 +109,13 @@ use crate::radar::{
     NONE_CODE, NO_BIAS,
 };
 use crate::radar_split::{
-    bias_cov, RejectNote, SplitEdge, SplitEvidence, SplitPlot, SplitReject, TrackSplit,
-    SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
+    bias_cov, floor_cov, CalCounts, PairCal, RejectNote, SplitCals, SplitEdge, SplitEvidence,
+    SplitPlot, SplitReject, TrackSplit, SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
     reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_note_refused,
-    reg_offer, reg_predict, reg_ref_slot_count, reg_residual, reg_sample, RegSample, RegState,
-    Residual,
+    reg_offer, reg_predict, reg_ref_slot_count, reg_residual, reg_sample, RegOutcome, RegSample,
+    RegState, Residual,
 };
 use crate::shell::tracker::{
     check_advance_time, tracker_advance, tracker_clear_radars_split, tracker_end_key,
@@ -1142,10 +1142,19 @@ pub struct Fusion {
     /// `code_conflict_table_full` and reads as unchecked ([`fusion_code_check`]).
     codes: FixedMap<u32, TrackCodes>,
     codes_max: usize,
+    /// Keep a plot off a radar-only track on which another radar has a different steady
+    /// Mode 3/A code ([`fusion_set_code_apart`], OA-TRK-484): off unless set.
+    code_apart: bool,
+    /// Pairs of a plot and a track inside the gate that rule refused.
+    code_apart_refused: u64,
     /// The radars-split detector ([`crate::radar_split`]): on from `fusion_new`, flagging only, and
     /// then it costs one fixed table and one prediction per applied plot of a radar-only track.
     /// [`fusion_set_radar_split`] turns it off, or on with freeing.
     split: Option<SplitState>,
+    /// The detector's calibrations of the pairs of radars ([`SplitCals`]), learned from the
+    /// radar-only tracks two radars feed. Held here, in the fusion's own struct and not in a
+    /// buffer, and started again whenever the detector's table is.
+    split_cals: SplitCals,
     /// Per (key, radar): the time of that radar's newest plot the track took. A radar gives one
     /// plot per aircraft per scan, so a candidate of that radar whose latest plot is in a scan the
     /// track already took a plot in is another aircraft, not the track's; and the radars whose
@@ -1416,7 +1425,10 @@ fn fusion_new_profile(
         hold_run_max: MAX_ASSOC_TRACKS,
         codes: FixedMap::new(CODE_RECORDS_MAX.saturating_mul(2)),
         codes_max: CODE_RECORDS_MAX,
+        code_apart: false,
+        code_apart_refused: 0,
         split: Some(split_state_new(false)),
+        split_cals: SplitCals::new(),
         plot_scan: (0..plot_scan_maps)
             .map(|_| FixedMap::new(plot_scan_slots))
             .collect(),
@@ -3988,7 +4000,9 @@ fn assoc_plot(
                 }
                 continue;
             }
-            if refuse_gated_pair(f, t.key, p, &conv.m, &pc, (last_ns, s.period_ns, t.sigma)) {
+            if refuse_gated_pair(f, t.key, p, &conv.m, &pc, (last_ns, s.period_ns, t.sigma))
+                || refuse_other_code(f, (t.key, ra.r8), p, &pc, (last_ns, s.period_ns, t.sigma))
+            {
                 continue;
             }
             f.stats.pairs_gated += 1;
@@ -4028,6 +4042,45 @@ fn end_key_in_bucket(f: &mut Fusion, key: u32) {
         }
         f.ended_n = (f.ended_n + 1).min(ENDED_KEYS_MAX);
     }
+}
+
+/// Whether the plot `p` of radar `radar`, inside the gate of the radar-only track `key`, is kept
+/// off it as another aircraft's by its Mode 3/A code ([`TrackCodes::keeps_apart`]); nothing is
+/// refused unless [`fusion_set_code_apart`] turned the rule on. A stray is a plot farther from
+/// the forecast than [`CODE_MISMATCH_RESIDUAL_M`] or [`COAST_TIGHT_SIGMAS`] of the track, or one
+/// that comes more than a scan and a half of its radar after the track's last update.
+fn refuse_other_code(
+    f: &mut Fusion,
+    (key, radar): (u32, u16),
+    p: &RadarPlot,
+    pc: &PairCost,
+    (last_ns, period_ns, sigma_m): (i64, i64, f64),
+) -> bool {
+    if !f.code_apart || key < KEY_RADAR_BASE || p.mode_a == NONE_CODE {
+        return false;
+    }
+    let off = pc.miss_m > oa_math::max_f64(CODE_MISMATCH_RESIDUAL_M, COAST_TIGHT_SIGMAS * sigma_m);
+    let late = p.time_ns.saturating_sub(last_ns) > period_ns.saturating_add(period_ns / 2);
+    let apart = f
+        .codes
+        .get(&key)
+        .is_some_and(|c| c.keeps_apart(radar, p.mode_a, p.time_ns, off || late));
+    if apart {
+        f.code_apart_refused = f.code_apart_refused.saturating_add(1);
+    }
+    apart
+}
+
+/// Turns on or off keeping a plot off a radar-only track by its Mode 3/A code (OA-TRK-484). Off
+/// from `fusion_new`. On, a radar whose code is valid and not discrete is followed on a track as
+/// well as one with a discrete code.
+pub fn fusion_set_code_apart(f: &mut Fusion, on: bool) {
+    f.code_apart = on;
+}
+
+/// Pairs of a plot and a track inside the gate that [`fusion_set_code_apart`]'s rule refused.
+pub fn fusion_code_apart_refused(f: &Fusion) -> u64 {
+    f.code_apart_refused
 }
 
 fn refuse_gated_pair(
@@ -5384,8 +5437,11 @@ fn offer_registration(f: &mut Fusion, r: usize, plots: &[RadarPlot], dec: &[Deci
             if let Some(st) = f.reg.get_mut(r) {
                 if dj.how == HOW_REFUSED {
                     reg_note_refused(st, &z);
-                } else {
-                    reg_offer(st, p.time_ns, dj.key, &z);
+                } else if reg_offer(st, p.time_ns, dj.key, &z) == RegOutcome::Reset {
+                    // The radar was re-aligned: what the detector learned of it with the other
+                    // radars no longer holds (OA-TRK-483).
+                    f.split_cals
+                        .restart_radar(u16::try_from(r).unwrap_or(u16::MAX));
                 }
             }
         }
@@ -5438,6 +5494,10 @@ struct SplitState {
     /// Leave the plots of the later radar of a split track free ([`fusion_set_radar_split`]).
     free_plots: bool,
     onsets: u64,
+    /// Onsets with no pair of radars apart: raised on rejected plots alone.
+    onsets_evidence: u64,
+    /// Applied plots not noted because they have no height of their own.
+    no_height: u64,
     evicted: u64,
     table_full: u64,
     freed_plots: u64,
@@ -5463,6 +5523,7 @@ struct RejectCounts {
     ignored_lost_assignment: u64,
     ignored_other_track: u64,
     ignored_no_record: u64,
+    ignored_no_height: u64,
     ignored_unusable: u64,
     ignored_out_of_order: u64,
     ignored_table_full: u64,
@@ -5478,6 +5539,12 @@ struct RejectCounts {
 pub struct SplitStats {
     /// Raises of [`crate::types::O_RADARS_SPLIT`] (counts raises, not rows).
     pub onsets: u64,
+    /// Of them, raises on rejected plots alone (no pair of radars' applied plots apart).
+    pub onsets_evidence: u64,
+    /// Applied plots of radar-only tracks not noted because they carry no height of their own.
+    pub no_height: u64,
+    /// The calibrations of the pairs of radars ([`crate::radar_split::CalCounts`]).
+    pub cal: CalCounts,
     /// A radar's record on a track taken over by a fifth radar (a possible missed onset).
     pub slot_evicted: u64,
     /// Plots of radar-only tracks that got no record because the table held
@@ -5520,6 +5587,8 @@ pub struct SplitStats {
     pub reject_ignored_other_track: u64,
     /// The nearest track has no record in the detector.
     pub reject_ignored_no_record: u64,
+    /// The plot carries no height of its own.
+    pub reject_ignored_no_height: u64,
     /// A value that is not finite, a covariance that is not positive definite, or a scan period
     /// out of range.
     pub reject_ignored_unusable: u64,
@@ -5553,6 +5622,7 @@ pub struct SplitStats {
 /// code-conflict mark is not); a detector that is on raises it again where the paths still differ.
 pub fn fusion_set_radar_split(f: &mut Fusion, on: bool, free_plots: bool) {
     f.split = on.then(|| split_state_new(free_plots));
+    f.split_cals = SplitCals::new();
     tracker_clear_radars_split(&mut f.tracker);
     f.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(f);
 }
@@ -5567,6 +5637,7 @@ pub fn fusion_restore_tracker(f: &mut Fusion, tracker: Tracker) {
     if let Some(free_plots) = f.split.as_ref().map(|s| s.free_plots) {
         f.split = Some(split_state_new(free_plots));
     }
+    f.split_cals = SplitCals::new();
     tracker_clear_radars_split(&mut f.tracker);
 }
 
@@ -5582,6 +5653,8 @@ fn split_state_new(free_plots: bool) -> SplitState {
         swept_at: u64::MAX,
         free_plots,
         onsets: 0,
+        onsets_evidence: 0,
+        no_height: 0,
         evicted: 0,
         table_full: 0,
         freed_plots: 0,
@@ -5606,6 +5679,9 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
         .as_ref()
         .map_or_else(SplitStats::default, |s| SplitStats {
             onsets: s.onsets,
+            onsets_evidence: s.onsets_evidence,
+            no_height: s.no_height,
+            cal: f.split_cals.counts(),
             slot_evicted: s.evicted,
             table_full: s.table_full,
             freed_plots: s.freed_plots,
@@ -5624,6 +5700,7 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_ignored_lost_assignment: s.rejects.ignored_lost_assignment,
             reject_ignored_other_track: s.rejects.ignored_other_track,
             reject_ignored_no_record: s.rejects.ignored_no_record,
+            reject_ignored_no_height: s.rejects.ignored_no_height,
             reject_ignored_unusable: s.rejects.ignored_unusable,
             reject_ignored_out_of_order: s.rejects.ignored_out_of_order,
             reject_ignored_table_full: s.rejects.ignored_table_full,
@@ -5640,6 +5717,34 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
 /// off or the track has no record. For measurement; no decision reads it.
 pub fn fusion_split_stat(f: &Fusion, key: u32) -> Option<f64> {
     f.split.as_ref()?.table.get(&key).map(TrackSplit::stat_run)
+}
+
+/// Calls `each` with every track the detector holds a record of and that record, and with the
+/// calibrations. For measurement (the scorer of the two-aircraft tag reads what each pair of
+/// radars was judged on); nothing is changed and no decision reads it.
+pub fn fusion_split_each(f: &Fusion, each: &mut dyn FnMut(u32, &TrackSplit, &SplitCals)) {
+    let Some(s) = f.split.as_ref() else {
+        return;
+    };
+    for (key, t) in s.table.slots.iter().flatten() {
+        each(*key, t, &f.split_cals);
+    }
+}
+
+/// Sets the detector's threshold for a pair near both its radars
+/// ([`crate::radar_split::SPLIT_RAISE_NEAR_CHI2`] unless set), for measurement:
+/// [`crate::radar_split::SPLIT_RAISE_CHI2`] makes one threshold of the two. It lasts until the
+/// detector's table starts again.
+pub fn fusion_set_split_near_chi2(f: &mut Fusion, chi2: f64) {
+    f.split_cals.set_near_chi2(chi2);
+}
+
+/// The calibration the detector holds for the radars `x` and `y` (ordinals in the site list, in
+/// either order), or `None` when it has none. For measurement; no decision reads it here.
+pub fn fusion_split_cal(f: &Fusion, x: usize, y: usize) -> Option<PairCal> {
+    let (x, y) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+    f.split.as_ref()?;
+    f.split_cals.pair(x, y).copied()
 }
 
 /// Whether the plots of `radar` are left free of the track `key` (the detector is on with
@@ -5687,16 +5792,38 @@ fn count_freed_plots(
 /// Notes the position of a plot of radar `radar` that the radar-only track `key` has applied (the
 /// caller checks the tracker's verdict; a plot it refused is never noted), in metres east and
 /// north of the record's first plot, with the plot's covariance. Reads the tracker and changes
-/// only the detector and the track's radars-split mark, which is restated after every plot while
+/// only the detector and the track's radars-split mark, which is restated after every plot with a height while
 /// the record is raised (a restart inside the tracker's update clears it) and cleared when it is
 /// not.
 fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p: &RadarPlot) {
     if key < KEY_RADAR_BASE || key == NO_ADDR {
         return;
     }
-    let Some(period_ns) = f.sites.get(radar).map(|s| s.period_ns) else {
+    let Some((period_ns, site_h_m)) = f.sites.get(radar).map(|s| (s.period_ns, s.height_m)) else {
         return;
     };
+    // A plot with no height of its own was placed with the track's: where it lies says nothing
+    // the track did not already say.
+    if p.alt_ft == NONE_ALT {
+        let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+        let mut cleared = false;
+        if let Some(st) = f.split.as_mut() {
+            st.no_height = st.no_height.saturating_add(1);
+            // It is still a plot of that radar on the track: its rejected plots end their run,
+            // and the radar is heard. A flag is held through such plots, not cleared by them.
+            if let Some(ev) = st.evidence.get_mut(&key) {
+                ev.applied(radar16);
+            }
+            if let Some(rec) = st.table.get_mut(&key) {
+                cleared = rec.touch(radar16, p.time_ns) == SplitEdge::Cleared;
+            }
+        }
+        if cleared {
+            tracker_set_radars_split(&mut f.tracker, key, false);
+        }
+        return;
+    }
+    let above_m = f64::from(p.alt_ft) * FT_M - site_h_m;
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
     let buckets = f.stats.buckets;
     let Some(st) = f.split.as_mut() else {
@@ -5735,13 +5862,20 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
         east_m,
         north_m,
         cov: cov_f64(m.pos_cov_m2),
-        bias: bias_cov(p.range_m, p.az_deg),
+        bias: floor_cov(p.range_m, p.az_deg, above_m),
+        range_m: p.range_m,
+        az_deg: p.az_deg,
     };
     // A radar that has a plot applied feeds the track: its rejected plots end their run.
     if let Some(ev) = st.evidence.get_mut(&key) {
         ev.applied(radar16);
     }
-    let obs = entry.observe_with(radar16, m.toa_ns, period_ns, &plot, st.evidence.get(&key));
+    let obs = entry.observe_cal(
+        (radar16, m.toa_ns, period_ns),
+        &plot,
+        st.evidence.get(&key),
+        Some(&mut f.split_cals),
+    );
     let raised = entry.is_active();
     if obs.evicted {
         st.evicted = st.evicted.saturating_add(1);
@@ -5753,17 +5887,21 @@ fn note_plot_residual(f: &mut Fusion, key: u32, radar: usize, m: &Measurement, p
     }
     if obs.edge == SplitEdge::Raised && accepted {
         st.onsets = st.onsets.saturating_add(1);
+        if !entry.is_apart() {
+            st.onsets_evidence = st.onsets_evidence.saturating_add(1);
+        }
     }
 }
 
 /// The offset of the plot `p` of radar `radar` from the prediction of the track `key` at the
-/// plot's time, with the sum of their covariances; `None` when either cannot be had.
-fn plot_offset_from(
+/// plot's time, with the sum of their covariances and the track's predicted velocity (east and
+/// north, m/s); `None` when either cannot be had.
+fn plot_offset_vel(
     f: &Fusion,
     key: u32,
     radar: usize,
     p: &RadarPlot,
-) -> Option<([f64; 2], [f64; 3])> {
+) -> Option<([f64; 2], [f64; 3], [f64; 2])> {
     let (g, s) = f.geoms.get(radar).zip(f.sites.get(radar))?;
     let bias = if f.cfg.registration {
         f.reg.get(radar).map_or(NO_BIAS, reg_bias)
@@ -5778,7 +5916,9 @@ fn plot_offset_from(
             .0
     };
     let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
-    Some(plot_offset(&row, &conv.m))
+    let (o, c) = plot_offset(&row, &conv.m);
+    let vel = [f64::from(row.vel_east_mps), f64::from(row.vel_north_mps)];
+    Some((o, c, vel))
 }
 
 /// The radar-only track `key` applied the plot `p` of radar `radar`, having applied one of the
@@ -5821,10 +5961,13 @@ fn explain_evidence(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
         st.rejects.explain_cap_hit = st.rejects.explain_cap_hit.saturating_add(1);
     }
     for other in near.into_iter().filter(|k| *k != NO_ADDR) {
-        let Some(([east, north], cov)) = plot_offset_from(f, other, radar, p) else {
+        let Some(reject) = f
+            .split
+            .as_ref()
+            .and_then(|st| reject_of(f, st.table.get(&other), other, radar, p))
+        else {
             continue;
         };
-        let reject = split_reject([east, north], cov, bias_cov(p.range_m, p.az_deg));
         let Some(st) = f.split.as_mut() else {
             return;
         };
@@ -5920,8 +6063,12 @@ fn note_rejected_with(f: &Fusion, st: &mut SplitState, dj: &Decision, radar: usi
         counts.ignored_feeding = counts.ignored_feeding.saturating_add(1);
         return;
     }
-    let offset = plot_offset_from(f, key, radar, p);
-    let Some(([east, north], cov)) = offset else {
+    if p.alt_ft == NONE_ALT {
+        // Placed with the track's height, not its own: it cannot say it lies apart.
+        counts.ignored_no_height = counts.ignored_no_height.saturating_add(1);
+        return;
+    }
+    let Some(reject) = reject_of(f, Some(rec), key, radar, p) else {
         counts.ignored_unusable = counts.ignored_unusable.saturating_add(1);
         return;
     };
@@ -5943,7 +6090,6 @@ fn note_rejected_with(f: &Fusion, st: &mut SplitState, dj: &Decision, radar: usi
         counts.ignored_table_full = counts.ignored_table_full.saturating_add(1);
         return;
     };
-    let reject = split_reject([east, north], cov, bias_cov(p.range_m, p.az_deg));
     let (note, evicted) = ev.note(radar16, p.time_ns, period_ns, &reject);
     if evicted {
         counts.evidence_evicted = counts.evidence_evicted.saturating_add(1);
@@ -5971,6 +6117,30 @@ fn note_rejected_with(f: &Fusion, st: &mut SplitState, dj: &Decision, radar: usi
         };
         *n = n.saturating_add(1);
     }
+}
+
+/// The plot `p` of radar `radar` as a rejected plot of the track `key`, whose record is `rec`: its
+/// offset from the track's prediction less what the calibration of that radar with the radar
+/// feeding the track expects ([`TrackSplit::expected_offset`]; nothing, and the prior's
+/// covariance, until that calibration is in use), on the sum of the covariances
+/// ([`split_reject`]). `None` when the offset cannot be had.
+fn reject_of(
+    f: &Fusion,
+    rec: Option<&TrackSplit>,
+    key: u32,
+    radar: usize,
+    p: &RadarPlot,
+) -> Option<SplitReject> {
+    let ([east, north], cov, vel) = plot_offset_vel(f, key, radar, p)?;
+    let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
+    let (mean, add) = rec
+        .and_then(|r| r.expected_offset(radar16, (p.range_m, p.az_deg), vel, &f.split_cals))
+        .unwrap_or(([0.0; 2], [0.0; 3]));
+    Some(split_reject(
+        [east - mean[0], north - mean[1]],
+        [cov[0] + add[0], cov[1] + add[1], cov[2] + add[2]],
+        bias_cov(p.range_m, p.az_deg),
+    ))
 }
 
 /// The offset `resid_m` of a rejected plot from the prediction, with its covariance `cov` (the
@@ -6085,6 +6255,13 @@ fn split_expire(f: &mut Fusion, t_ns: i64) {
 /// Reads only the plot's code and time and the radar's scan period; it changes nothing the
 /// association, the gates or the filters use.
 fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
+    let code = (p.mode_a != NONE_CODE).then_some(p.mode_a);
+    note_code(f, key, radar, code, p.time_ns);
+}
+
+/// [`note_plot_code`] for a code and a time: the plot's own, or those of a plot that a new track
+/// began with.
+fn note_code(f: &mut Fusion, key: u32, radar: usize, code: Option<u16>, time_ns: i64) {
     if key < KEY_RADAR_BASE || key == NO_ADDR {
         return;
     }
@@ -6092,10 +6269,10 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
         return;
     };
     let radar16 = u16::try_from(radar).unwrap_or(u16::MAX);
-    let code = (p.mode_a != NONE_CODE).then_some(p.mode_a);
+    let all = f.code_apart;
     if !f.codes.contains_key(&key) {
         // A track with no record only needs one for a code that could count.
-        if !code.is_some_and(code_is_discrete) {
+        if !code.is_some_and(|c| code_is_discrete(c) || (all && c <= 0o7777)) {
             return;
         }
         if f.codes.len() >= f.codes_max {
@@ -6110,7 +6287,7 @@ fn note_plot_code(f: &mut Fusion, key: u32, radar: usize, p: &RadarPlot) {
     let Some(entry) = f.codes.get_mut(&key) else {
         return;
     };
-    let obs = entry.observe(radar16, code, p.time_ns, period_ns);
+    let obs = entry.observe_all(radar16, code, time_ns, period_ns, all);
     if obs.evicted {
         f.stats.code_conflict_slot_evicted = f.stats.code_conflict_slot_evicted.saturating_add(1);
     }
@@ -7267,6 +7444,12 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         );
         log_assign(f, m.toa_ns, key, label, radar as u16, HOW_INIT);
         note_plot_scan(f, key, radar, m.toa_ns);
+        // With the code rule on, the plots a track began with say what its code is, so that
+        // the first plot of another radar is judged against it (OA-TRK-484).
+        if f.code_apart {
+            let code = (m.ident != NO_IDENT).then_some(m.ident);
+            note_code(f, key, radar, code, m.toa_ns);
+        }
     }
     refresh_expected(
         f,

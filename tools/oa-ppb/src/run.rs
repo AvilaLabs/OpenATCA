@@ -13,7 +13,7 @@ use oa_track::fusion::{
 use oa_track::radar::{RadarPlot, RadarSite};
 use oa_track::{
     output_clear, output_new_with_meas, to_e7, Measurement, TrackOutput, DEFAULT_CONFIG, NONE_I32,
-    NO_IDENT,
+    NO_ADDR, NO_IDENT,
 };
 use std::collections::HashMap;
 
@@ -45,6 +45,67 @@ pub struct RunResult {
     pub last_ns: i64,
     /// Every address adoption and retirement the fusion recorded.
     pub adoptions: Vec<oa_track::fusion::AdoptRecord>,
+    /// The assignment log's rows: time, key, the plot's label, radar ordinal and how.
+    pub assigned: Vec<(i64, u32, u32, u16, u8)>,
+    /// The radars-split detector's counts.
+    pub split: oa_track::fusion::SplitStats,
+    /// Pairs of a plot and a track that the code rule refused ([`Tweaks::code_apart`]).
+    pub code_apart_refused: u64,
+    /// The detector's calibrations at the end of the run: the two radars (indexes in the
+    /// capture's sensor list, lower first) and the tracks that had given the pair a sample.
+    pub cals: Vec<(u8, u8, u16)>,
+    /// With [`Tweaks::views`]: every pair of radars on every track of the detector, each second.
+    pub views: Vec<ViewRow>,
+    /// With [`Tweaks::trace`]: what the association did with every plot.
+    pub trace: Vec<TraceRow>,
+}
+
+/// What the association did with one plot (a row of the fusion's forensics record,
+/// `oa_track::fusion::AssocForensics`): the plot's time and label, its radar's ordinal, the
+/// action (`FORENSIC_*`), the track chosen and the next best with their costs (`u32::MAX` and
+/// under zero when there is none), and whether the choice was ambiguous. Plain data (A1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraceRow {
+    pub t_ns: i64,
+    pub label: u32,
+    pub radar: u16,
+    pub action: u8,
+    pub key: u32,
+    pub cost: f64,
+    pub other_key: u32,
+    pub other_cost: f64,
+    pub ambiguous: bool,
+    pub forced: bool,
+    pub incomplete: bool,
+    /// The plot's range, metres, and height, feet, as the association had them.
+    pub range_m: f64,
+    pub alt_ft: i32,
+}
+
+/// Moves the fusion's forensics rows to `rows` and empties its record.
+fn drain_trace(f: &mut Fusion, rows: &mut Vec<TraceRow>) {
+    let l = oa_track::fusion::fusion_forensics(f);
+    for i in 0..l.t_ns.len() {
+        let row = (|| {
+            Some(TraceRow {
+                t_ns: *l.t_ns.get(i)?,
+                label: *l.label.get(i)?,
+                radar: *l.radar.get(i)?,
+                action: *l.action.get(i)?,
+                key: *l.selected_key.get(i)?,
+                cost: *l.selected_cost.get(i)?,
+                other_key: *l.alternate_key.get(i)?,
+                other_cost: *l.alternate_cost.get(i)?,
+                ambiguous: *l.ambiguous.get(i)?,
+                forced: *l.forced.get(i)?,
+                incomplete: *l.incomplete.get(i)?,
+                range_m: *l.plot_range_m.get(i)?,
+                alt_ft: *l.plot_alt_ft.get(i)?,
+            })
+        })();
+        rows.extend(row);
+    }
+    oa_track::fusion::fusion_clear_forensics(f);
 }
 
 pub(crate) fn adsb_measurement(r: &AdsReport) -> Option<Measurement> {
@@ -130,12 +191,23 @@ pub fn session_fusion(sites: &[RadarSite]) -> Result<Fusion, FusionError> {
 
 /// [`session_fusion`] with registration on or off, as the session's `--radar-registration`.
 pub fn session_fusion_with(sites: &[RadarSite], registration: bool) -> Result<Fusion, FusionError> {
+    session_fusion_traced(sites, registration, false)
+}
+
+/// [`session_fusion_with`], keeping the forensics record of the association when `trace`: the
+/// record is written beside the decisions and none reads it.
+fn session_fusion_traced(
+    sites: &[RadarSite],
+    registration: bool,
+    trace: bool,
+) -> Result<Fusion, FusionError> {
     let list: Vec<RadarSite> = sites.iter().map(session_site).collect();
     let mut base = DEFAULT_CONFIG;
     base.out_capacity = STEP_OUT_ROWS;
     base.max_tracks = MAX_TRACKS;
     let mut cfg = session_fusion_config(&base, &list, registration);
     cfg.log_assign = true;
+    cfg.association_forensics = trace;
     fusion_new_network(&cfg, &list)
 }
 
@@ -154,7 +226,7 @@ pub fn site_plots(cap: &Capture, fits: &[SiteFit], calibrate: bool) -> Vec<Vec<R
         .map(|(i, f)| (f.site.sensor, i))
         .collect();
     let mut v: Vec<Vec<RadarPlot>> = vec![Vec::new(); fits.len()];
-    for p in &cap.plots {
+    for (n, p) in cap.plots.iter().enumerate() {
         let sensor = u16::from(p.site) + 1;
         let Some(&i) = ids.get(&sensor) else { continue };
         let cal = fits
@@ -162,7 +234,11 @@ pub fn site_plots(cap: &Capture, fits: &[SiteFit], calibrate: bool) -> Vec<Vec<R
             .filter(|_| calibrate)
             .map_or(Calib::default(), |f| f.calib);
         if let Some(list) = v.get_mut(i) {
-            list.push(PpbPlot::to_radar_plot(p, &cal));
+            // The label is the plot's place in the capture, so a scorer can find the plot of an
+            // assignment; the fusion carries it and reads nothing from it.
+            let mut plot = PpbPlot::to_radar_plot(p, &cal);
+            plot.label = u32::try_from(n).unwrap_or(NO_ADDR);
+            list.push(plot);
         }
     }
     for list in &mut v {
@@ -190,8 +266,99 @@ pub fn run_engine(
     with_ads: bool,
     engine: Engine,
 ) -> Result<RunResult, FusionError> {
+    run_plots(
+        cap,
+        fits,
+        &site_plots(cap, fits, calibrate),
+        with_ads,
+        engine,
+    )
+}
+
+/// [`run_engine`] on plots already made, one list per fitted site in time order (the scorer of
+/// the two-aircraft flag plants pairs in them, `crate::split_score`).
+pub fn run_plots(
+    cap: &Capture,
+    fits: &[SiteFit],
+    plots: &[Vec<RadarPlot>],
+    with_ads: bool,
+    engine: Engine,
+) -> Result<RunResult, FusionError> {
+    run_plots_with(cap, fits, plots, (with_ads, engine), &Tweaks::default())
+}
+
+/// Settings of a run that are not the session's own, for measurement. A7.2: cold.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tweaks {
+    /// One threshold for every pair of radars in the radars-split detector (18.4), in place of
+    /// the lower one near both radars.
+    pub flat_threshold: bool,
+    /// Keep a plot off a radar-only track by its Mode 3/A code (`fusion_set_code_apart`).
+    pub code_apart: bool,
+    /// Keep what the detector made of each pair of radars on each track, second by second
+    /// ([`RunResult::views`]).
+    pub views: bool,
+    /// Keep what the association did with every plot ([`RunResult::trace`]; the session engine
+    /// only).
+    pub trace: bool,
+}
+
+/// What the radars-split detector made of one pair of radars on one track at the end of one
+/// second of a run: the second, the track, whether its flag was up, its counts
+/// (`TrackSplit::counts`), the two radars as sites of the capture and the detector's view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewRow {
+    pub sec: i64,
+    pub key: u32,
+    pub active: bool,
+    pub counts: (u8, u8, u8),
+    pub sites: (u8, u8),
+    pub view: oa_track::radar_split::PairView,
+}
+
+/// Adds to `rows` what the detector makes of each pair of radars on each track now.
+fn note_views(f: &Fusion, fits: &[SiteFit], sec: i64, rows: &mut Vec<ViewRow>) {
+    let site = |r: u16| {
+        fits.get(usize::from(r))
+            .and_then(|s| u8::try_from(s.site.sensor.checked_sub(1)?).ok())
+    };
+    oa_track::fusion::fusion_split_each(f, &mut |key, t, cals| {
+        let blank = oa_track::radar_split::PairView {
+            radars: (0, 0),
+            plots: (0, 0),
+            kind: oa_track::radar_split::PairKind::Few,
+            chi2: 0.0,
+            limit: 0.0,
+            resid: [0.0; 2],
+            cov: [0.0; 3],
+            in_use: false,
+        };
+        let mut v = [blank; 6];
+        let n = t.views(Some(cals), &mut v);
+        for view in v.iter().take(n) {
+            if let (Some(a), Some(b)) = (site(view.radars.0), site(view.radars.1)) {
+                rows.push(ViewRow {
+                    sec,
+                    key,
+                    active: t.is_active(),
+                    counts: t.counts(),
+                    sites: (a, b),
+                    view: *view,
+                });
+            }
+        }
+    });
+}
+
+/// [`run_plots`] with [`Tweaks`].
+pub fn run_plots_with(
+    cap: &Capture,
+    fits: &[SiteFit],
+    plots: &[Vec<RadarPlot>],
+    (with_ads, engine): (bool, Engine),
+    tweaks: &Tweaks,
+) -> Result<RunResult, FusionError> {
     let sites: Vec<RadarSite> = fits.iter().map(|f| f.site).collect();
-    let plots = site_plots(cap, fits, calibrate);
     let mut ads: Vec<&AdsReport> = if with_ads {
         cap.ads.iter().collect()
     } else {
@@ -210,11 +377,20 @@ pub fn run_engine(
         .unwrap_or(0);
     let mut f = match engine {
         Engine::Offline => network_fusion(&sites)?,
-        Engine::Session => session_fusion(&sites)?,
+        Engine::Session => session_fusion_traced(&sites, false, tweaks.trace)?,
     };
     // The adoption is off by default: this run empties its record every `DRAIN_S` seconds.
     fusion_set_addr_adopt(&mut f, std::env::var_os("OA_PPB_ADOPT_OFF").is_none());
+    if tweaks.flat_threshold {
+        oa_track::fusion::fusion_set_split_near_chi2(
+            &mut f,
+            oa_track::radar_split::SPLIT_RAISE_CHI2,
+        );
+    }
+    oa_track::fusion::fusion_set_code_apart(&mut f, tweaks.code_apart);
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
+    let mut views = Vec::new();
+    let mut trace = Vec::new();
     let mut step = output_new_with_meas(STEP_OUT_ROWS);
     let mut all = growing_output();
     let mut next = vec![0usize; plots.len()];
@@ -249,6 +425,12 @@ pub fn run_engine(
             }
         }
         fusion_advance(&mut f, until, &mut step);
+        if tweaks.views {
+            note_views(&f, fits, sec, &mut views);
+        }
+        if tweaks.trace {
+            drain_trace(&mut f, &mut trace);
+        }
         if sec.rem_euclid(DRAIN_S) == 0 {
             window_peak = window_peak.max(fusion_adoptions(&f).len());
             adopted.extend_from_slice(fusion_adoptions(&f));
@@ -263,6 +445,9 @@ pub fn run_engine(
         &mut step,
     );
     append(&mut all, &step);
+    if tweaks.trace {
+        drain_trace(&mut f, &mut trace);
+    }
     window_peak = window_peak.max(fusion_adoptions(&f).len());
     adopted.extend_from_slice(fusion_adoptions(&f));
     let st = fusion_stats(&f);
@@ -272,6 +457,30 @@ pub fn run_engine(
         st.adopt_pair_full, st.adopt_log_full, st.adopt_blocked, st.adopt_retire_refused, st.adopt_pairs_peak, st.adopt_renames_peak, DRAIN_S, window_peak
     );
     let log = fusion_assign_log(&f);
+    let assigned = (0..log.t_ns.len())
+        .filter_map(|i| {
+            Some((
+                *log.t_ns.get(i)?,
+                *log.key.get(i)?,
+                *log.label.get(i)?,
+                *log.radar.get(i)?,
+                *log.how.get(i)?,
+            ))
+        })
+        .collect();
+    let header_site = |i: usize| {
+        fits.get(i)
+            .and_then(|f| u8::try_from(f.site.sensor.checked_sub(1)?).ok())
+    };
+    let mut cals = Vec::new();
+    for x in 0..fits.len() {
+        for y in x + 1..fits.len() {
+            let cal = oa_track::fusion::fusion_split_cal(&f, x, y);
+            if let (Some(c), Some(a), Some(b)) = (cal, header_site(x), header_site(y)) {
+                cals.push((a.min(b), a.max(b), c.tracks()));
+            }
+        }
+    }
     let mut plot_radar = HashMap::with_capacity(log.t_ns.len());
     for ((t, k), r) in log.t_ns.iter().zip(&log.key).zip(&log.radar) {
         plot_radar.insert((*t, *k), *r);
@@ -286,5 +495,11 @@ pub fn run_engine(
         first_ns: first,
         last_ns: last,
         adoptions: adopted,
+        assigned,
+        split: oa_track::fusion::fusion_split_stats(&f),
+        code_apart_refused: oa_track::fusion::fusion_code_apart_refused(&f),
+        cals,
+        views,
+        trace,
     })
 }

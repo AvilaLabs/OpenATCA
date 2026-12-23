@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-201",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Two aircraft joined into one radar-only track are drawn as one target; the tag on the data block says two are possible when the radars' plots lie apart, in the block's ink, without changing the track or hiding any alert, and its absence does not mean one aircraft."
+}

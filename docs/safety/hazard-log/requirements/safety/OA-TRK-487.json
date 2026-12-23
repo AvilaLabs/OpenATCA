@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-487",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A raised two-aircraft flag is cleared only by plots whose pair statistics are at or under half the threshold, so two aircraft that the radars can only just tell do not lose the flag each time a statistic falls just short of raising it."
+}

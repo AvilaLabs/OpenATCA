@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-486",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The threshold of the radars-split flag is lower where both radars are near enough for the lower one to flag few single aircraft, which raises the share of joined pairs that carry the flag."
+}

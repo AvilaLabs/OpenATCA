@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-476",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "Two radars' plots on one radar-only track are compared by one joint fit; a wrong fit either hides two aircraft on one track or flags one aircraft, and the flag changes no position, gate or assignment."
+}

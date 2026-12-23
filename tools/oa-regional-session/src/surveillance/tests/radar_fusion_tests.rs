@@ -783,6 +783,90 @@ fn two_radars_with_different_codes_on_one_aircraft_draw_the_two_aircraft_tag() {
     assert!(texts.iter().any(|t| t.contains("2AC?")), "{texts:?}");
 }
 
+/// The plots of eight aircraft both radars see, 0.1 degrees of latitude apart, and from second
+/// 60 the plots of the test aircraft by radar A and from second 80, when that aircraft has its
+/// track, those of `second` (latitude and longitude offsets from it) by radar B.
+fn joined_pair_rows(sites: &RadarSites, seconds: i64, second: (f64, f64)) -> Vec<RadarRow> {
+    let others: Vec<(f64, f64, f64)> = [-0.4, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.4]
+        .iter()
+        .map(|dlat| (*dlat, 0.0, 1.0))
+        .collect();
+    let mut rows = plots(sites, seconds, &others, [None, None]);
+    let from = |r: &RadarRow, second: i64| r.receipt_ns >= second * SECOND_NS;
+    let of = |site: usize| sites.rows()[site].sic;
+    rows.extend(
+        plots(sites, seconds, &[(0.0, 0.0, 1.0)], [None, None])
+            .into_iter()
+            .filter(|r| from(r, 60) && r.sic == of(0)),
+    );
+    rows.extend(
+        plots(sites, seconds, &[(second.0, second.1, 1.0)], [None, None])
+            .into_iter()
+            .filter(|r| from(r, 80) && r.sic == of(1)),
+    );
+    rows.sort_by_key(|row| row.receipt_ns);
+    rows
+}
+
+/// Two radars about 34 km either side of the test aircraft's start.
+fn near_sites() -> RadarSites {
+    let text = format!(
+        "{SITES_HEADER}\n1\t0\tA\t40.80000\t-87.30000\t30.0\t5\t200\t0.000\t0.00000\n1\t1\tB\t41.20000\t-86.70000\t30.0\t5\t200\t0.000\t0.00000\n"
+    );
+    parse_sites(text.as_bytes()).expect("test site table")
+}
+
+/// The session run over [`joined_pair_rows`]: the tracks of the last frame, those of them with
+/// the radars-split flag, the scope targets with the two-aircraft flag, and whether `2AC?` is
+/// drawn.
+fn joined_case(second: (f64, f64)) -> (usize, usize, usize, bool) {
+    let sites = near_sites();
+    let seconds = 200;
+    let rows = joined_pair_rows(&sites, seconds, second);
+    let mut s = new_surveillance();
+    surveillance_attach_radar(
+        &mut s,
+        &sites,
+        [7; 32],
+        RadarFusionOptions {
+            registration: false,
+        },
+    )
+    .expect("attach radar");
+    let frames = run(&mut s, seconds, &rows, &[]);
+    assert!(frames
+        .iter()
+        .all(|f| f.flags.iter().all(|x| x & oa_track::O_CODE_CONFLICT == 0)));
+    let last = frames.last().unwrap();
+    let split = last
+        .flags
+        .iter()
+        .filter(|x| *x & oa_track::O_RADARS_SPLIT != 0)
+        .count();
+    let shown = targets_columns(&s.scope.set)
+        .flags
+        .iter()
+        .filter(|f| *f & oa_display::core::traffic::T_TWO_AIRCRAFT != 0)
+        .count();
+    let drawn = rendered_texts(&s).iter().any(|t| t.contains("2AC?"));
+    (last.tracks.len(), split, shown, drawn)
+}
+
+// Two aircraft at one level with no address and no code, each seen by one radar only and close
+// enough that the tracker makes one track of them, are drawn `2AC?` in a live session through the
+// radars-split flag (OA-TRK-431): the eight aircraft both radars see give the pair of radars its
+// calibration (OA-TRK-477, OA-TRK-478), on which the two paths, 445 m apart, lie apart. One
+// aircraft that both radars see is not flagged; nor are two 222 m apart, which is inside what the
+// radars' floor allows one aircraft (the stated limit of OA-TRK-481).
+// REQ: OA-DSP-201, OA-TRK-477
+#[test]
+fn two_aircraft_joined_into_one_track_draw_the_two_aircraft_tag() {
+    // Nine tracks in each case: the eight others and one for the pair.
+    assert_eq!(joined_case((0.004, 0.0)), (9, 1, 1, true));
+    assert_eq!(joined_case((0.0, 0.0)), (9, 0, 0, false));
+    assert_eq!(joined_case((0.002, 0.0)), (9, 0, 0, false));
+}
+
 fn notice(radar: usize, state: FeedState) -> FeedStatus {
     let mut name = [0u8; 8];
     name[0] = b'R';
@@ -1142,12 +1226,13 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     // exact copy of a plot, then the per-source counters of what was lost.
     // Each is 8 bytes more for the pointer of the fusion's record of what the tracker applied, which
     // the 3 NM mode reads (OA-CA-090).
-    assert_eq!(off, 68_435_365);
+    // With the radar pairs' learned offsets (OA-TRK-478) each is 65,608 bytes more: their table.
+    assert_eq!(off, 68_500_973);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 433_135_885);
+    assert_eq!(on, 433_201_493);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);

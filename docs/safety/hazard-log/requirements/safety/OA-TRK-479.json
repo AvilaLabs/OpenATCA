@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-479",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The floor sets the least offset the flag can see for a radar and track; plots with no height of their own are left out, so a track of them is never flagged and is said so."
+}

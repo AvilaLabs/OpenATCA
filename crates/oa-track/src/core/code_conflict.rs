@@ -52,6 +52,11 @@ pub const CODE_RADAR_SLOTS: usize = 4;
 const CODE_MAX: u16 = 0o7777;
 /// The marker of a slot not in use.
 const FREE_RADAR: u16 = u16::MAX;
+/// The marker of a radar that has given the track no valid code.
+const NO_CODE: u16 = u16::MAX;
+/// Plots in a row from one radar with one valid code, discrete or not, that make that code the
+/// radar's steady code of the track for [`TrackCodes::keeps_apart`].
+pub const CODE_STEADY_PLOTS: u8 = 2;
 /// The scans of a radar's silence after which its code is no longer evidence.
 pub const CODE_SILENT_SCANS: i64 = RADAR_DISAGREE_SCANS;
 const MS: i64 = 1_000_000;
@@ -93,6 +98,23 @@ struct RadarRun {
     /// Time of the radar's newest plot applied to the track, ms from the base.
     last_ms: i32,
     run: u8,
+    /// The radar's newest valid code on the track, discrete or not ([`NO_CODE`] before it has
+    /// one), and the plots in a row that carried it (held at 255). Plots with no code are not
+    /// counted and do not end the count.
+    seen: u16,
+    same: u8,
+}
+
+impl RadarRun {
+    /// How long before `now` the radar's newest code was first seen in its present run of plots,
+    /// ms: the plots in a row less one, at the radar's scan period.
+    fn since_ms(&self, now: i32) -> i64 {
+        i64::from(now)
+            .saturating_sub(i64::from(self.last_ms))
+            .saturating_add(
+                i64::from(self.same.saturating_sub(1)).saturating_mul(i64::from(self.period_ms)),
+            )
+    }
 }
 
 const FREE_RUN: RadarRun = RadarRun {
@@ -102,6 +124,8 @@ const FREE_RUN: RadarRun = RadarRun {
     start_ms: 0,
     last_ms: 0,
     run: 0,
+    seen: NO_CODE,
+    same: 0,
 };
 
 /// One track's code runs and flag state. Plain data, fixed size (A7.2: cold, per track).
@@ -111,6 +135,9 @@ pub struct TrackCodes {
     slots: [RadarRun; CODE_RADAR_SLOTS],
     active: bool,
     calm: u8,
+    /// The newest code that a radar had steady on the track ([`CODE_STEADY_PLOTS`] plots in a
+    /// row), kept when that radar falls silent and its slot is freed; [`NO_CODE`] before any.
+    known: u16,
 }
 
 impl Default for TrackCodes {
@@ -131,6 +158,7 @@ impl TrackCodes {
             slots: [FREE_RUN; CODE_RADAR_SLOTS],
             active: false,
             calm: 0,
+            known: NO_CODE,
         }
     }
 
@@ -151,6 +179,20 @@ impl TrackCodes {
     /// [`CODE_SILENT_SCANS`] of its periods no longer counts. Plots arrive in time order for
     /// one radar; an older one than the radar's newest is ignored.
     pub fn observe(&mut self, radar: u16, code: Option<u16>, t_ns: i64, period_ns: i64) -> CodeObs {
+        self.observe_all(radar, code, t_ns, period_ns, false)
+    }
+
+    /// [`TrackCodes::observe`], and with `all` a radar whose code is valid but not discrete
+    /// (1200, or one ending in 00) is given a slot as well, so that its steady code is known to
+    /// [`TrackCodes::keeps_apart`]. The flag is judged as it is without: such a code is no run.
+    pub fn observe_all(
+        &mut self,
+        radar: u16,
+        code: Option<u16>,
+        t_ns: i64,
+        period_ns: i64,
+        all: bool,
+    ) -> CodeObs {
         let none = CodeObs {
             edge: CodeEdge::Same,
             evicted: false,
@@ -166,8 +208,10 @@ impl TrackCodes {
             return none;
         };
         let usable = code.filter(|c| code_is_discrete(*c));
+        let valid = code.filter(|c| *c <= CODE_MAX);
+        let slotted = if all { valid } else { usable };
         if self.radars_held() == 0 {
-            if usable.is_none() {
+            if slotted.is_none() {
                 return none;
             }
             self.base_ns = t_ns;
@@ -184,10 +228,21 @@ impl TrackCodes {
         };
         let mut evicted = false;
         let own = self.slots.iter().position(|s| s.radar == radar);
-        match (own, usable) {
+        match (own, slotted) {
             (Some(i), _) => {
                 if let Some(s) = self.slots.get_mut(i) {
                     if now >= s.last_ms {
+                        if let Some(v) = valid {
+                            s.same = if s.seen == v {
+                                s.same.saturating_add(1)
+                            } else {
+                                1
+                            };
+                            s.seen = v;
+                            if s.same >= CODE_STEADY_PLOTS {
+                                self.known = v;
+                            }
+                        }
                         match usable {
                             Some(c) if s.run > 0 && s.code == c => {
                                 s.run = s.run.saturating_add(1);
@@ -207,7 +262,7 @@ impl TrackCodes {
                     }
                 }
             }
-            (None, Some(c)) => {
+            (None, Some(v)) => {
                 let at = match self.slots.iter().position(|s| s.radar == FREE_RADAR) {
                     Some(i) => Some(i),
                     None => {
@@ -223,11 +278,13 @@ impl TrackCodes {
                 if let Some(s) = at.and_then(|i| self.slots.get_mut(i)) {
                     *s = RadarRun {
                         radar,
-                        code: c,
+                        code: usable.unwrap_or(0),
                         period_ms,
                         start_ms: now,
                         last_ms: now,
-                        run: 1,
+                        run: u8::from(usable.is_some()),
+                        seen: v,
+                        same: 1,
                     };
                 }
             }
@@ -242,6 +299,56 @@ impl TrackCodes {
         }
         let edge = self.judge();
         CodeObs { edge, evicted }
+    }
+
+    /// Whether a plot of `radar` with the valid code `code` at `t_ns`, inside this track's gate,
+    /// is kept off the track as another aircraft's (OA-TRK-484). `stray` says the plot lies off
+    /// the track's path or the track has gone a scan and more with no update. It is another
+    /// aircraft's when a different radar has a steady code on the track
+    /// ([`CODE_STEADY_PLOTS`] plots in a row, not silent for [`CODE_SILENT_SCANS`] scans) that
+    /// is not this plot's, unless
+    /// - this radar's own newest code on the track was that steady code and the plot is not a
+    ///   stray: the aircraft changed its code and this radar is the first to say so; or
+    /// - this radar has given the track this plot's code since before the other radar gave it
+    ///   its own: the track was this radar's aircraft first, and it is the other radar's plots
+    ///   that are kept off.
+    ///
+    /// A stray is kept off whenever the newest code that a radar had steady on the track is
+    /// another and none of the track's radars has given it this plot's code, however long ago
+    /// that was and whether or not the radar is still followed: a track that has lost its
+    /// aircraft does not go over to one with another code.
+    /// A plot with no code, or of a track no radar has a steady code on, is never kept off: a
+    /// code never joins a plot to a track, and the lack of one never parts them.
+    pub fn keeps_apart(&self, radar: u16, code: u16, t_ns: i64, stray: bool) -> bool {
+        if code > CODE_MAX {
+            return false;
+        }
+        let Some(now) = offset_ms(self.base_ns, t_ns) else {
+            return false;
+        };
+        let heard = |s: &RadarRun| {
+            let hold = i64::from(s.period_ms).saturating_mul(CODE_SILENT_SCANS);
+            s.radar != FREE_RADAR
+                && s.seen != NO_CODE
+                && i64::from(now).saturating_sub(i64::from(s.last_ms)) <= hold
+        };
+        let steady = |s: &RadarRun| heard(s) && s.same >= CODE_STEADY_PLOTS;
+        let own = self.slots.iter().find(|s| s.radar == radar && heard(s));
+        if stray {
+            let held = |s: &&RadarRun| s.radar != FREE_RADAR && s.seen != NO_CODE;
+            return self.known != NO_CODE
+                && self.known != code
+                && !self.slots.iter().filter(held).any(|s| s.seen == code);
+        }
+        self.slots
+            .iter()
+            .filter(|o| o.radar != radar && steady(o) && o.seen != code)
+            .any(|o| {
+                let changed_here = own.is_some_and(|s| s.seen == o.seen);
+                let here_first =
+                    own.is_some_and(|s| s.seen == code && s.since_ms(now) > o.since_ms(now));
+                !changed_here && !here_first
+            })
     }
 
     fn judge(&mut self) -> CodeEdge {
@@ -598,5 +705,149 @@ mod tests {
         let mut c = TrackCodes::new();
         c.observe(1, Some(A), 0, 999_999);
         assert_eq!(c.radars_held(), 0);
+    }
+
+    /// A record fed with `all` (non-discrete codes are followed too).
+    fn feed_all(c: &mut TrackCodes, plots: &[Plot]) {
+        let mut v = plots.to_vec();
+        v.sort_by_key(|p| (p.0, p.1));
+        for (t, radar, period, code) in v {
+            c.observe_all(radar, code, t * MS, period * MS, true);
+        }
+    }
+
+    const VFR: u16 = 0o1200;
+
+    // REQ: OA-TRK-484
+    #[test]
+    fn a_plot_with_a_code_another_radar_does_not_give_the_track_is_kept_off() {
+        assert_eq!(CODE_STEADY_PLOTS, 2);
+        // Radar 1 feeds the track with code A, two plots: steady.
+        let mut c = TrackCodes::new();
+        feed_all(&mut c, &train(1, 5000, 0, 5000, |_| Some(A)));
+        // Radar 2's first plot of it: with B it is another aircraft's, with A it is not, and
+        // with no code or a code that cannot be (over 7777) nothing is said.
+        assert!(c.keeps_apart(2, B, 6000 * MS, false));
+        assert!(!c.keeps_apart(2, A, 6000 * MS, false));
+        assert!(!c.keeps_apart(2, 0o10000, 6000 * MS, false));
+        // 1200 is a code too: a VFR aircraft's plot is kept off a track on a discrete code.
+        assert!(c.keeps_apart(2, VFR, 6000 * MS, false));
+        // One plot is not steady: after radar 1's first plot alone nothing is kept off.
+        let mut one = TrackCodes::new();
+        feed_all(&mut one, &train(1, 5000, 0, 0, |_| Some(A)));
+        assert!(!one.keeps_apart(2, B, 1000 * MS, false));
+        // Radar 1 silent for more than three of its scans says nothing: 15 s after its newest
+        // plot it does, a millisecond later it does not.
+        assert!(c.keeps_apart(2, B, 20_000 * MS, false));
+        assert!(!c.keeps_apart(2, B, 20_001 * MS, false));
+        // A track of a VFR aircraft (1200 from radar 1) keeps a discrete code off it as well.
+        let mut v = TrackCodes::new();
+        feed_all(&mut v, &train(1, 5000, 0, 5000, |_| Some(VFR)));
+        assert!(v.keeps_apart(2, A, 6000 * MS, false));
+        assert!(!v.keeps_apart(2, VFR, 6000 * MS, false));
+        // Without `all` a 1200 radar has no slot, as before, and nothing is kept off.
+        let mut plain = TrackCodes::new();
+        feed(&mut plain, &train(1, 5000, 0, 5000, |_| Some(VFR)));
+        assert_eq!(plain.radars_held(), 0);
+        assert!(!plain.keeps_apart(2, A, 6000 * MS, false));
+    }
+
+    // REQ: OA-TRK-484
+    #[test]
+    fn an_aircraft_that_changes_its_code_keeps_its_track() {
+        // Both radars feed the track with A. The aircraft changes to B.
+        let mut c = TrackCodes::new();
+        feed_all(&mut c, &train(1, 5000, 0, 10_000, |_| Some(A)));
+        feed_all(&mut c, &train(2, 5000, 1000, 11_000, |_| Some(A)));
+        // Radar 1 is the first to say so: its own newest code on the track was radar 2's
+        // steady code, so the plot is the track's.
+        assert!(!c.keeps_apart(1, B, 15_000 * MS, false));
+        c.observe_all(1, Some(B), 15_000 * MS, 5000 * MS, true);
+        // Radar 2 next: radar 1's B is one plot, not steady, and nothing is kept off; nor
+        // would a plot of radar 2 still on A be.
+        assert!(!c.keeps_apart(2, B, 16_000 * MS, false));
+        assert!(!c.keeps_apart(2, A, 16_000 * MS, false));
+        c.observe_all(2, Some(B), 16_000 * MS, 5000 * MS, true);
+        assert!(!c.keeps_apart(1, B, 20_000 * MS, false));
+        // From 1200 to a discrete code is the same.
+        let mut v = TrackCodes::new();
+        feed_all(&mut v, &train(1, 5000, 0, 10_000, |_| Some(VFR)));
+        feed_all(&mut v, &train(2, 5000, 1000, 11_000, |_| Some(VFR)));
+        assert!(!v.keeps_apart(1, A, 15_000 * MS, false));
+        // A third radar that has given the track nothing is kept off with the old code once a
+        // radar of the track has the new one steady (two plots), and not before.
+        assert!(!c.keeps_apart(3, A, 19_000 * MS, false));
+        c.observe_all(1, Some(B), 20_000 * MS, 5000 * MS, true);
+        assert!(c.keeps_apart(3, A, 21_000 * MS, false));
+        assert!(!c.keeps_apart(3, B, 21_000 * MS, false));
+        // A plot with no code in between does not end a radar's steady code.
+        let mut n = TrackCodes::new();
+        feed_all(&mut n, &train(1, 5000, 0, 5000, |_| Some(A)));
+        n.observe_all(1, None, 10_000 * MS, 5000 * MS, true);
+        assert!(n.keeps_apart(2, B, 11_000 * MS, false));
+    }
+
+    // REQ: OA-TRK-484
+    #[test]
+    fn a_stray_plot_with_another_code_is_kept_off_and_the_older_radar_keeps_a_joined_track() {
+        // One radar alone, steady on A. A plot of its own with B on the path is the aircraft
+        // changing code; a stray one (off the path, or after a missed scan) is another
+        // aircraft.
+        let mut c = TrackCodes::new();
+        feed_all(&mut c, &train(1, 5000, 0, 10_000, |_| Some(A)));
+        assert!(!c.keeps_apart(1, B, 15_000 * MS, false));
+        assert!(c.keeps_apart(1, B, 15_000 * MS, true));
+        assert!(!c.keeps_apart(1, A, 15_000 * MS, true));
+        // With two radars on A, a stray with B from either is kept off, though that radar's
+        // own newest code was the other's.
+        feed_all(&mut c, &train(2, 5000, 1000, 11_000, |_| Some(A)));
+        assert!(c.keeps_apart(2, B, 16_000 * MS, true));
+        // The track's code is remembered while it has no plots: ten minutes on, a stray with B
+        // is kept off, one with A is not, and a plot on the path is not (no radar is heard).
+        assert!(c.keeps_apart(2, B, 600_000 * MS, true));
+        assert!(c.keeps_apart(3, B, 600_000 * MS, true));
+        assert!(!c.keeps_apart(3, A, 600_000 * MS, true));
+        assert!(!c.keeps_apart(3, B, 600_000 * MS, false));
+        // It is remembered when the radars' slots are gone as well: a plot with no code from a
+        // third radar, a minute later, frees both.
+        c.observe_all(3, None, 80_000 * MS, 5000 * MS, true);
+        c.observe_all(3, Some(VFR), 85_000 * MS, 5000 * MS, true);
+        assert_eq!(c.radars_held(), 1);
+        assert!(c.keeps_apart(1, B, 90_000 * MS, true));
+        assert!(!c.keeps_apart(1, A, 90_000 * MS, true));
+        // A track whose radars gave it one coded plot each has no steady code to lose.
+        let mut thin = TrackCodes::new();
+        feed_all(&mut thin, &train(1, 5000, 0, 0, |_| Some(A)));
+        assert!(!thin.keeps_apart(1, B, 60_000 * MS, true));
+        // A track that two aircraft were joined into: radar 1 gave it A from 0 s and radar 2
+        // B from 6 s. Radar 1 was first and keeps it; radar 2's plots are kept off.
+        let mut j = TrackCodes::new();
+        feed_all(&mut j, &train(1, 5000, 0, 15_000, |_| Some(A)));
+        feed_all(&mut j, &train(2, 5000, 6000, 16_000, |_| Some(B)));
+        assert!(!j.keeps_apart(1, A, 20_000 * MS, false));
+        assert!(j.keeps_apart(2, B, 21_000 * MS, false));
+        // The other way round radar 2 keeps it.
+        let mut k = TrackCodes::new();
+        feed_all(&mut k, &train(2, 5000, 0, 15_000, |_| Some(B)));
+        feed_all(&mut k, &train(1, 5000, 6000, 16_000, |_| Some(A)));
+        assert!(k.keeps_apart(1, A, 21_000 * MS, false));
+        assert!(!k.keeps_apart(2, B, 20_000 * MS, false));
+    }
+
+    // REQ: OA-TRK-429
+    #[test]
+    fn the_record_is_still_96_bytes_and_the_flag_is_judged_the_same_with_all() {
+        assert_eq!(core::mem::size_of::<TrackCodes>(), 96);
+        // The conflict of two discrete codes is raised at the same plot either way.
+        let plots: Vec<Plot> = train(1, 5000, 0, 60_000, |_| Some(A))
+            .into_iter()
+            .chain(train(2, 5000, 1000, 61_000, |_| Some(B)))
+            .collect();
+        let mut plain = TrackCodes::new();
+        let edges = feed(&mut plain, &plots);
+        let mut all = TrackCodes::new();
+        feed_all(&mut all, &plots);
+        assert_eq!(edges.len(), 1);
+        assert!(plain.is_active() && all.is_active());
     }
 }

@@ -1321,19 +1321,19 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     (OA-DSP-131) from the rows a fusion writes; the regional session runs no radar fusion yet, so none of its live
     rows carries it.
 - **OA-TRK-431** `O_RADARS_SPLIT` (1024) marks every row of a radar-only track on which two radars' own plots follow
-  different paths. For each radar the last 8 applied plots (time, east and north in a local frame, the plot's
-  covariance) are fitted with a straight line over time (weighted least squares, each axis alone), or a quadratic
-  when the line's chi-square is above the 1e-4 quantile for its degrees of freedom; a radar whose quadratic is
-  also bad gives no evidence. Two radars with at least 4 plots each inside their common time span are compared at
-  the middle of that span: the difference of the fitted positions is tested with a chi-square (2 degrees of
-  freedom) on the two fits' variances plus each radar's registration bias covariance (range bias 50 m along the
-  beam and azimuth bias 0.05 degrees times the range across it, not divided by any count), and the flag is raised
-  when it is above 18.4 (the 1e-4 quantile) on 3 applied plots in a row. It clears after 3 applied plots without
-  such a pair, or when fewer than 2 radars have an applied plot in the last `RADAR_DISAGREE_SCANS` of their scans,
+  different paths. For each radar the last 8 applied plots are kept (time, east and north in a local frame, the
+  plot's covariance), and each pair of radars is compared by one joint fit of both radars' plots (OA-TRK-476): the
+  offset of one radar's path from the other's, less what the pair's calibration expects (OA-TRK-477, OA-TRK-478), is
+  tested with a chi-square (2 degrees of freedom) on the fit's variance, each radar's floor (OA-TRK-479) and the
+  calibration's uncertainty, and the flag is raised when it is above
+  the pair's threshold (18.4, the 1e-4 quantile, or 13.8 when both radars are near: OA-TRK-486) on 3 applied plots in
+  a row. It clears after 3 applied plots in a row that find every pair at or under half its threshold (OA-TRK-487), or when fewer than 2 radars have an applied plot in the last `RADAR_DISAGREE_SCANS` of their scans,
   though no plot arrives (looked at once per `fusion_advance` or `fusion_finish`, on the raised tracks only, never on
   the whole table). It reads no Mode 3/A code and changes no position, gate or assignment. The detector is on,
   flagging only, in every fusion made by `fusion_new` and `fusion_new_network`; `fusion_set_radar_split` turns it
-  off, or adds freeing.
+  off, or adds freeing. Until 21 Dec 2026 each radar's plots were fitted alone and the two fits compared at the
+  middle of their common span on a fixed bias of 50 m and 0.05 degrees; the evidence paragraphs below that are
+  dated before then were measured with that test.
   - **Applied plots only.** A plot the tracker refused, rejected, held or dropped as late, or began a new track
     with, is not an applied plot and is not used in the fit or in the count of applied plots. The detector is told of
     an applied plot after the tracker has taken it.
@@ -1345,8 +1345,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     on that track (a radar that feeds a track gives no evidence of a second object on it). For a held plot the
     track is the one it was held against, and for a plot the association gave to a track and the tracker
     rejected as a jump (`jump_rejected`) the track it was given to, with the same rule as for a held plot. What is noted is the plot's offset from the track's predicted position
-    at the plot's time and the covariance of the offset (the plot's, the prediction's and twice the radar's
-    registration bias at the plot). It counts toward a run of its radar when the offset is above 18.4 on that
+    at the plot's time, less what the calibration of the plot's radar with the radar feeding the track expects
+    (OA-TRK-480), and the covariance of the offset (the plot's, the prediction's, the calibration's and twice the
+    radar's registration bias at the plot). It counts toward a run of its radar when the offset is above 18.4 on that
     covariance (the plot lies apart from the prediction) and, after the first, the difference from the run's
     newest plot is not above 18.4 on the sum of their covariances (they agree); an apart plot that does not agree
     starts a run of one, a plot not above 18.4 ends the run, and so does an applied plot of the radar. A run
@@ -1369,8 +1370,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     evidence; nor are plots whose nearest track is not radar-only, has no record, is fed by the plot's own radar,
     or whose value cannot be judged. Each plot used and each plot ignored is counted by its reason
     (`fusion_split_stats`).
-  - **The mark.** While a track's record is raised, the track's mark is restated after each applied plot, so a
-    restart of the track (which clears its marks) cannot leave a raised track unmarked past the next one. It is
+  - **The mark.** While a track's record is raised, the track's mark is restated after each applied plot that has a height
+    of its own, so a restart of the track (which clears its marks) cannot leave a raised track unmarked past the next
+    such plot. A plot with no height (OA-TRK-479) can clear the mark and does not restate it. It is
     cleared when the track coasts past the silence limit, when a fusion takes a restored tracker
     (`fusion_restore_tracker`: the checkpoint holds the mark, the detector's table is not in it and starts new, and
     the detector raises the mark again once its record has refilled) and whenever `fusion_set_radar_split` is
@@ -1398,10 +1400,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
     `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) `reject_evidence_evicted` (a fifth radar's run taking the place of another's), `reject_explained_runs`, `reject_flag_cleared_explained` and `reject_explain_cap_hit`
     are counted while the detector is on.
-  - **Limits.** The repository gives no figure for the bias registration leaves, so the 50 m and 0.05 degree
-    figures are the test's. Two aircraft too close for the radars' plot noise and bias are not seen (seen from
-    radars 226 NM away, nothing under about 1 NM); the report in `crates/oa-track/tests/radar_split.rs` gives the
-    rates. The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
+  - **Limits.** Two aircraft too close for the radars' plot noise and what the calibration leaves are not seen
+    (seen from radars 226 NM away, nothing under about 1 NM); OA-TRK-481 gives the rates on the recordings and the
+    reports in `crates/oa-track/tests/radar_split.rs` those on synthetic aircraft. The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
   - **Evidence (5 Dec 2026).** Measured with the detector told of every plot offered to the track, applied or
     not (before), and again with applied plots only (after), by the same `radar_split_report` on GitHub (2 seed
     sets of 200 runs per cell, 88 cells, flagging only; before run 47550207280, after run 47550216501). Lone
@@ -1932,3 +1933,384 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   accuracy), and the session ends with one confirmed track for each aircraft, every report counted under sensor 4101.
   `WamInput` is not wired: no recorded or live input of a run reads CAT020 or CAT019, and only tests call it.
   - **Tests.** `a_session_with_only_wam_tracks_its_aircraft` (`wam_input_tests.rs` of `oa-regional-session`).
+- **OA-TRK-476** Two radars' plots on one radar-only track are compared by one joint fit, not by two fits of their
+  own (row w1-10). The plots taken are those of both radars from the longer of the two scan periods before the later
+  of their two oldest held plots, so a radar that scans every 4.6 s is not set against two minutes of a radar that
+  scans every 12 s. Each axis (east, north) is fitted by weighted least squares with one path over time, a straight
+  line, or a quadratic when the line's chi-square is above the 1e-4 quantile for its degrees of freedom (the table
+  runs to 13), and one constant offset of the first radar's plots from that path. The pair has evidence when each
+  radar has 3 plots or more in the window and 2 or more inside the span both cover, and the fit of each axis is
+  good; a pair whose quadratic is also bad has none. What the fit gives is the offset (east, north), its variance
+  on each axis and the path's velocity at the middle of the window.
+  - **Source.** None: no public FAA, EUROCONTROL or ICAO document gives a test for two aircraft on one radar track.
+    The measurements are ours, on the four NTSB STARS recordings (OA-TRK-481).
+  - **Our own choice.** The joint fit, the window, the 3 and 2 plots and the 1e-4 quantile. Two separate fits
+    compared at the middle of the common span needed 4 plots of each radar inside it, which a terminal radar and a
+    long-range radar almost never have: on the Sarasota recording that rule tested such a pair on 47 to 75 windows
+    and the joint fit on 3,500 to 4,171.
+  - **Residual risk.** A pair whose plots fit neither a line nor a quadratic (a turn sharper than 8 plots can
+    follow, or a track that wanders between two aircraft) gives no evidence and raises nothing.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `the_joint_fit_gives_the_offset_its_variance_and_the_slope_exactly`,
+    `the_inverse_refuses_a_pivot_that_is_not_above_zero`,
+    `a_pair_needs_three_plots_of_each_radar_in_the_window_and_two_in_the_common_span`,
+    `the_pair_statistic_carries_each_covariance_term_exactly`,
+    `the_limits_are_the_1e_4_quantiles_for_one_to_thirteen_degrees_of_freedom` and
+    `a_turn_seen_by_both_radars_is_one_curve_and_raises_nothing` (`core/radar_split.rs`).
+- **OA-TRK-477** Each pair of radars has a calibration that says what the two radars' plots of one aircraft differ
+  by, and a pair is judged on what is left once that is taken off. The calibration is five numbers: each radar's
+  range bias (m) and azimuth bias (degrees), and the difference of the two radars' time stamps (s). A range bias
+  moves a plot along its beam, an azimuth bias across it by the range times the angle, and a time difference along
+  the aircraft's course by its speed; the offset the calibration expects of a track is those five through the
+  beams of the two radars' newest plots (range to 16 m, azimuth to 1/65,536 of the circle) and the fitted velocity.
+  The statistic is the chi-square (2 degrees of freedom) of the fitted offset less the expected one, on the sum of
+  the fit's variance, each radar's floor (OA-TRK-479) and the covariance the calibration's own uncertainty gives
+  the expected offset. A calibration is in use once 8 tracks have given it a sample. Until then, and for a pair
+  that has none, the pair is judged on the prior: nothing expected, and the prior's covariance (37.5 m and 0.06
+  degrees for each radar, 1.5 s between them), which hides more than a learned calibration does and is said so
+  (`fusion_split_stats`: `cal.pairs`, `cal.pairs_in_use`).
+  - **Source.** The range and azimuth priors are half the registration prior's (OA-TRK-445). The time difference is
+    measured: on the four recordings a long-range radar's plots are stamped 0.9 to 1.5 s later than a terminal
+    radar's for the same aircraft, which at 200 m/s is 180 to 300 m along the course, and the range and azimuth
+    differences between radars reach 150 m and 0.22 degrees, three to four times the 50 m and 0.05 degrees the test
+    allowed before.
+  - **Our own choice.** The five parameters, the 1.5 s, the 8 tracks, the judging of an uncalibrated pair on
+    the prior instead of not at all, and the half. A pair's offset carries each radar's floor (OA-TRK-479) as well
+    as the prior, and with half the registration prior the largest difference of two radars on the recordings
+    sits at 2 sigma of the pair, where with the whole of it (as this rule was first built) it sits at 1.2. Measured on
+    every pair observation of the four recordings as recorded (2.1 million), each judged as if its pair had no
+    calibration: the whole prior and the half both flag no track; 0.45 of it flags 1 and 0.3 of it 11; no range
+    or azimuth prior (the 1.5 s kept) flags 100, and none of the three, the fixed allowance of before with the
+    joint fit, 401. With 500 m put between the two radars'
+    paths across the course, the share of those observations over the threshold is 8 %, 1 %, 2 % and 3 %
+    (Sarasota, Knoxville, the two Potomac files) on the whole prior and 50 %, 8 %, 11 % and 11 % on the half; with
+    926 m, 76 %, 19 %, 21 % and 21 % and then 96 %, 42 %, 40 % and 40 %. A sixth and seventh parameter (a constant
+    east and north offset) were tried on the recordings and changed nothing; so did a range gain and an azimuth
+    error that changes with azimuth, fitted to each pair's observations after the fact (the offsets left were
+    within 5 % of the same on most pairs and up to 32 % smaller on single ones).
+  - **Residual risk.** A pair of radars with fewer than 8 common tracks is judged on the prior, where two aircraft
+    under about 0.4 NM apart near the radars, and 1 NM far from them, are not seen. A site whose radars differ by
+    more than those of the four recordings will raise flags on a pair until its calibration is in use. An error of
+    a radar that is not one of the five (a site position or tilt error, which looks like an azimuth bias that
+    changes with azimuth) is left in the offset and can raise a flag on one aircraft; OA-TRK-481 counts them.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `each_calibration_parameter_moves_the_offset_as_its_radar_and_the_velocity_say`,
+    `a_new_calibration_holds_the_prior_and_is_used_from_eight_tracks`,
+    `a_pair_is_judged_on_the_prior_until_its_calibration_is_in_use_and_then_on_it`,
+    `eight_tracks_teach_a_pair_its_bias_and_the_ninth_is_judged_on_it`,
+    `a_slot_keeps_its_newest_plots_range_and_azimuth_in_whole_units`, `the_record_is_792_bytes`
+    (`core/radar_split.rs`); `two_aircraft_joined_into_one_track_draw_the_two_aircraft_tag`
+    (`radar_fusion_tests.rs`).
+- **OA-TRK-478** A calibration is learned from the radar-only tracks that both radars of the pair feed, with no
+  truth and no setting. A track offers a pair a sample (the joint fit's offset, OA-TRK-476) each time the pair's
+  leading radar, the one with the longer scan period (the lower radar at equal periods), has taken 8 more plots
+  while both radars hold 8, so no plot of the leading radar is in two samples. Only the first sample a track
+  offers a pair in its whole life is a first sample; its later ones are counted (`cal.later`) and left out,
+  whether the first was learned from or left out by the gate, and whether or not a radar fell silent on the track
+  and came back in between. The track remembers the pairs it has offered in 16 bits, one a pair by the two
+  radars' numbers, so two pairs can share a bit and the second of them then gets no sample from that track. A sample is taken in by
+  one Kalman update of the five parameters from the prior (OA-TRK-477), and each sample adds a drift of 0.5 m,
+  0.0005 degrees and 0.005 s (1 sigma) so that the calibration follows a slow change and never closes. Once the
+  calibration is in use, a first sample whose statistic is above 13.8 (the 1e-3 quantile) is counted
+  (`cal.gated`) and left out as well, so that two aircraft on one track do not teach the pair that its radars
+  differ; the track's turn is then used, so that it is not offered again until noise lets a sample through. At most 256 pairs have a calibration; a pair past that has none and is counted
+  (`cal.table_full`). The calibrations are held in the fusion's own struct, in no buffer, so the detector's table
+  (6,553,600 bytes) and the evidence table are what they were and nothing grows while they are learned; the struct
+  itself is 65,608 bytes larger, which `fusion_network_owned_bytes` counts (the session's reserve for 543 sites
+  goes from 68,435,365 to 68,500,973 bytes, under the 83,886,080 of OA-REG-098, and with registration on, which that
+  limit does not cover, from 433,135,885 to 433,201,493). They start again
+  whenever the detector's table does (`fusion_set_radar_split`, `fusion_restore_tracker`) and are in no checkpoint.
+  - **Source.** None; ours.
+  - **Our own choice.** Every figure in the requirement. Learning from the traffic instead of a setting was chosen
+    because, on the Sarasota recording's plots with one radar's moved 500 m, the same test on a prior wide enough
+    to raise as few flags found the offset in 7 windows of 100 and the learned one in 75 (a study outside the
+    repository, of single windows), and a fixed setting for each pair is one more thing to be wrong at a site.
+    One sample a track: the samples of one track share that track's own error (the floor of OA-TRK-479, which is
+    larger than the fit's), so they are not so many independent samples, and a track that is two aircraft would
+    teach the pair its own offset. As first built every sample was learned from; with pairs planted in the
+    second Potomac file (OA-TRK-481) a planted pair 950 s on one track from the start of the file then gave its
+    pair of radars, which 20 tracks crossed in that time, a calibration that expected 229 m of the pair's own
+    500 m, and 22 tracks that took no planted plot were flagged where 5 are as recorded; with one sample a track,
+    5 are.
+  - **Residual risk.** The first 8 tracks of a pair are learned from whatever they are: if several of them are two
+    aircraft on one track, the calibration starts wrong and the gate then keeps honest samples out. It
+    starts again only as OA-TRK-483 says, which can take many tracks; `cal.gated` rising with `cal.samples` flat is
+    the sign. 256 pairs is far fewer than a large network has (543 sites have 18,408 pairs that overlap): the pairs
+    past it are judged on the prior for the whole session. A pair of radars that few tracks cross
+    learns slowly, and until its calibration is tight its own uncertainty hides a pair of aircraft that a
+    well-learned calibration shows. After a restart the calibrations are relearned, and until then the pair is
+    judged on the prior.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `a_sample_moves_the_calibration_by_the_gain_and_adds_the_drift`,
+    `a_calibration_in_use_leaves_out_a_sample_above_13_8_and_takes_one_at_it`,
+    `the_table_of_calibrations_holds_256_pairs_and_counts_the_rest`,
+    `a_track_gives_a_pair_a_sample_each_eight_plots_of_the_leading_radar` (`core/radar_split.rs`);
+    `the_calibrations_are_learned_in_the_fusion_and_start_again_with_the_table` (`fusion/split_tests.rs`).
+- **OA-TRK-479** Each radar's floor, the part of its error on one track that no count of plots and no calibration
+  takes away, is the 50 m and 0.05 degrees of before and, along the beam, the error of the height the slant range
+  was turned to a ground position with: 60 m and 4 % of the height above the antenna (1 sigma), times the tangent
+  of the elevation. A plot with no height of its own was placed with the track's height and says nothing the track
+  did not: it is not noted as an applied plot (`no_height`, though it still ends its radar's run of rejected plots)
+  and not as a rejected one (`reject_ignored_no_height`).
+  - **Source.** A Mode C height is a pressure height, which differs from the true height by the day's pressure and
+    temperature (the usual correction is 4 % of height for each 10 degrees C from the standard atmosphere); the 60 m is ours, from
+    the recordings, where the range residual of an aircraft against ADS-B grows with elevation.
+  - **Our own choice.** The 60 m, the 4 % and leaving heightless plots out.
+  - **Residual risk.** A track of primary returns only, or of a transponder with no Mode C, is never tested and
+    never flagged. On the Potomac recording 63 of the 166 flagged stretches of the old test with no reference near
+    were on such tracks.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `the_floor_adds_the_height_error_along_the_beam`,
+    `the_bias_term_is_by_range_and_azimuth_and_not_divided_by_the_plot_count` (`core/radar_split.rs`);
+    `the_floor_of_a_plot_is_taken_at_its_height_above_the_antenna`,
+    `a_plot_with_no_height_of_its_own_is_counted_and_not_noted` (`fusion/split_tests.rs`).
+- **OA-TRK-480** A rejected plot's offset from the track's prediction (OA-TRK-431, rejected plots) has taken from it
+  what the calibration expects between the plot's radar and the radar feeding the track (the radar with the most
+  applied plots held on it, 4 or more; the first of them on a tie), with the calibration's covariance added. When
+  that calibration is not in use nothing is taken, and the covariance added is that of the registration prior
+  whole (75 m and 0.12 degrees for each radar, OA-TRK-445) and 1.5 s between them. With no such feeding radar
+  nothing is taken and nothing added.
+  - **Source.** As OA-TRK-477: a long-range radar's plot of an aircraft that a terminal radar feeds lies a second
+    of flight behind the track, was refused by the gate and counted as a second object.
+  - **Our own choice.** The choice of the feeding radar, and the wider prior for these plots than for two radars'
+    applied plots (OA-TRK-477): a rejected plot is one plot against the track's prediction, with no fit of its
+    own. With the half prior on these plots too, the first Potomac file as recorded has 10 tracks flagged where
+    the whole prior leaves 8 (OA-TRK-481).
+  - **Residual risk.** The prediction's own error is not the feeding radar's alone when three radars feed a track.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder`
+    (`core/radar_split.rs`); the rejected-plot tests of OA-TRK-431 (`fusion/split_tests.rs`).
+- **OA-TRK-481** `ppb-run split` scores the two-aircraft flag of OA-TRK-431 on a STARS playback file with the ADS-B
+  reports withheld from the tracker and used as the truth, and prints counts and seconds only, never an aircraft.
+  It runs the session's fusion on the radar plots alone and reports four things. **Flags.** Every stretch of rows
+  of a radar-only track with the flag up is judged from the plots the track took from 100 s before the flag to its
+  end: a plot is an aircraft's when it lies within 600 m of its ADS-B position at the plot's time and 300 ft of its
+  altitude, with no other aircraft within 400 m more. A stretch is *two aircraft* when two aircraft have 3 such
+  plots or more each over a common time; else *one aircraft* (with or without another aircraft or STARS track
+  within 1 NM) or, with no ADS-B aircraft, by the STARS tracks within 1 NM (two or more, one, none). A track flagged
+  in any stretch that is not two aircraft is counted as a false flag, though for a track with no ADS-B aircraft
+  that cannot be proved. The lengths of those stretches are given (median, longest, and how many last 30 s or
+  more). **Planted pairs.** With `--plant METRES`, every third ADS-B aircraft that two radars each
+  gave 20 plots or more is made into two aircraft each seen by one radar: the plots of the radar with the most are
+  left, those of the radar with the next most are moved that far to the left of its course (`--along`: behind it),
+  and its plots of every other radar are taken out, so noise, bias and time stamps are the recording's own. Each
+  second in which both radars gave a plot of the pair within 30 s is counted as one track for both (a key took
+  plots of both in those 30 s), two tracks, or one aircraft with no track, and the seconds of one track for both
+  with the flag up on it are the detection. Of the seconds of one track for both, those in which that track had
+  taken 3 plots or more of each aircraft within 40 s are counted apart with their flagged share: the detector
+  judges no pair of radars on fewer (OA-TRK-476), and the rest are the first scans of a track taking the second
+  aircraft's plots and the 30 s after it took the last. Each pair is listed with its two radars and the tracks
+  that had taught those radars' calibration by the end. **Changes of aircraft.** A track whose applied plots are
+  10 or more in a row of one ADS-B aircraft (among the plots that are clearly an aircraft's) and then 10 or more
+  of another has gone from the first to the second; these are counted with how far apart the two aircraft were
+  then, whether the Mode 3/A code changed with it, and whether either flag was up within 60 s after, beside the
+  tracks of one aircraft alone whose code changed. **Duplicates.** Pairs of radar-only tracks under 300 m and 100 ft apart
+  (both with an altitude, each where its newest row within 15 s puts it) for 10 s in a row or more, and the seconds
+  they were.
+  - **Source.** The finish line of row w1-10 (7 Dec 2026): the false flags on the NTSB recordings scored and each
+    explained. The four recordings are the NTSB dockets' STARS playback files (Knoxville, Sarasota, and Potomac in
+    two files); none is in the repository.
+  - **Our own choice.** Every figure above, and planting: no radar-only track in any of the recordings holds
+    plots of two ADS-B aircraft over a common time (the tracks that hold two do so one after the other), so
+    what the flag finds cannot be measured on what was recorded.
+  - **Evidence (21 Dec 2026, second round).** Every figure is with registration off (the session's default) and
+    the ADS-B reports withheld; the files are Sarasota, Knoxville and the two Potomac files, in that order. The
+    tag is `2AC?` from either check. Before is `origin/main` f52cd08.
+    **As recorded.** Tracks tagged of 1,059, 5,052, 2,549 and 2,196 radar-only tracks: 23, 134, 226 and 214
+    before (597, 5.5 %); now 1, 22, 8 and 5 (36, 0.33 %, 0.010 a track-hour over 3,728 track-hours), and with
+    18.4 for every pair (OA-TRK-486) 1, 16, 8 and 5 (30). None is two aircraft: of the 36, 18 are on one ADS-B
+    aircraft with nothing within 1 NM, 17 on a track with no ADS-B aircraft and one STARS track and 1 with two;
+    24 of the 39 onsets are on rejected plots alone; 1 track (Knoxville) is tagged by the code check. The
+    stretches are short: median 3 s, 16 s, 9 s and 2 s, the longest 89 s, 8 of them 30 s or more. Those are the
+    stretches before OA-TRK-487; with it, on the same tracks, the median is 3 s, 32 s, 9 s and 2 s, the longest
+    144 s, and 13 are 30 s or more.
+    **How far apart two aircraft must be for the radars to tell.** For each judged pair of radars with a
+    calibration in use, the least separation across the course that is over its threshold (the square root of
+    the threshold times the variance of the offset): 10 % of the pair observations, the median and 90 % are
+    265, 348 and 516 m at Sarasota; 446, 791 and 1,331 m at Knoxville; 402, 834 and 1,461 m and 397, 841 and
+    1,477 m in the Potomac files. So 500 m can be told on 88 %, 17 %, 23 % and 22 % of the observations, 926 m
+    on 100 %, 65 %, 57 % and 57 %, and 1,852 m on 100 %, 99 %, 99 % and 98 %.
+    **Planted pairs, 500 m beside (69, 53, 75 and 64 pairs).** Two of the kinds were measured again on 22 Dec 2026,
+    with OA-TRK-487 and with the scorer put right: it had given planted codes to primary returns, which carry none.
+    *Each on a discrete code of its own*, the code rule on (OA-TRK-484): two tracks for 96.8 %, 97.1 %, 98.1 % and
+    98.5 % of the time; 1,300, 1,125, 604 and 458 joined seconds are left of about 50,000 a file, with the tag up for
+    1.8 %, 3.3 %, 0 % and 0 % of them; the longest time a pair is on one track with no tag is 54, 58, 85 and 30 s.
+    *Both on 1200*, the rule on: two tracks for 70.7 %, 53.9 %, 87.3 % and 80.5 %; the tag is up for 60.7 %, 45.1 %,
+    41.3 % and 45.2 % of the joined seconds; 23 of 64, 17 of 51, 19 of 32 and 13 of 31 pairs on one track for 30 s or
+    more are never tagged; the longest time a pair is on one track with no tag is 174, 753, 358 and 518 s. So two
+    aircraft can be shown as one for minutes with nothing to say so. Everything from here to the end of this
+    paragraph is of the second round, before both changes, and was not measured again; for pairs on codes of their
+    own the old figures were too good. *Each on its own code, second round:* two tracks for 98.5 %, 98.5 %, 98.5 %
+    and 98.9 %, where they were two for 71 %, 46 %, 88 % and 80 % without the rule. With
+    one radar seeing both: 98.8 %, 96.7 %, 98.5 % and 98.6 %, the longest silence 30, 43, 53 and 44 s. With the
+    rule off the tracker joins them as before and the code check tags them: the tag is up for 74.5 %, 79.9 %,
+    70.4 % and 71.9 % of the joined seconds (90.6 %, 97.5 %, 90.6 % and 86.0 % of the settled ones), the longest
+    silence 92, 78, 96 and 114 s, over 60 s for 2, 7, 4 and 3 pairs. *One on a discrete code and one on 1200*,
+    the rule on: two tracks for 98.4 %, 98.5 %, 98.4 % and 98.9 %; longest silence 71, 48, 30 and 30 s (one
+    Sarasota pair over 60 s). *Both on 1200, one with no code, or both on one code*: the code says nothing and
+    the radars-split flag is all there is: the tag is up for 57.1 %, 39.9 %, 35.4 % and 34.5 % of the joined
+    seconds (both on 1200; the other two kinds are within 5 points of it), 70 %, 47 %, 48 % and 43 % of the
+    settled ones, and 21 of 63, 12 of 50, 19 of 33 and 11 of 29 pairs on one track for 30 s or more are never
+    tagged; with 18.4 for every pair it is 43.8 %, 25.4 %, 26.4 % and 24.5 % and 84 of 175 never tagged (the
+    first delivery of this row: 42.9 %, 22.4 %, 36.9 % and 27.2 %, 83 never). Those shares are what the figures
+    above allow: 500 m is under what the radars can tell on four fifths of the Knoxville and Potomac
+    observations. *One code, 926 m*: two tracks for 97.8 %, 90.3 %, 98.3 % and 95.9 %; of the joined seconds
+    4.7 %, 19.5 %, 19.9 % and 48.8 % tagged. *One code, 1,852 m*: two tracks for 97.9 % or more, at most 231
+    joined seconds a file, never tagged, the longest 56 s. *One code, 500 ft apart in height*: two tracks for
+    96.8 %, 97.5 %, 97.9 % and 97.8 %, and 1,000 ft: 97.4 %, 98.1 %, 97.9 % and 98.1 %; what is left are short
+    joins (the longest 53 to 85 s, one pair over 60 s) and is never tagged. *One code, one radar sees both*: two
+    tracks for 95.0 %, 82.5 %, 95.2 % and 93.2 %; the 2,912 to 8,096 joined seconds are tagged for 0 to 3 %.
+    **Duplicates and changes of aircraft, as recorded.** Duplicate pairs 59 (4,571 s), 294 (30,050 s), 423
+    (45,707 s) and 386 (36,360 s), the same before and now with the code rule off, since nothing then moves a
+    plot (the seconds are counted run by run; the first delivery's 3,293, 23,939, 34,700 and 28,413 s counted
+    each pair's first nine seconds once). With the code rule on: 66 (4,788 s), 304 (29,622 s), 418 (45,250 s)
+    and 377 (34,901 s), and 16 more tracks in all of 10,856. Tracks that go from one ADS-B aircraft to another:
+    1, 2, 8 and 6 (17, each with a change of code and none tagged) with the rule off; 0, 0, 2 and 1 with it on.
+    The code also changes on 112 of the 2,053 tracks of one aircraft alone, which keep their track.
+    **Synthetic** (`two_aircraft_report`, the near pair of radars, 6 seeds of 278 s, ten other aircraft flown
+    first so that the pair's calibration is in use): with the code rule on, two aircraft on codes of their own or
+    one of them on 1200 are never joined, beside each other at 300, 556 and 741 m, crossing at 4, 10 and 45
+    degrees, or one overtaking by 4, 10 and 30 m/s. 500 or 1,000 ft apart they are never joined with any codes.
+    On one code: beside at 556 m joined all the time and tagged for 79 % (46 % at the first delivery, on a
+    harness whose pair began before the calibration was in use), the longest silence 48 s; at 741 m 88 %, 36 s;
+    at 300 m 4 %. Crossing at 45 and at 10 degrees: two tracks throughout. Crossing at 4 degrees: joined for
+    1,359 s of 1,668 and tagged for 24 % of it (4 % at the first delivery), the longest silence 228 s.
+    Overtaking by 30 and 10 m/s: joined for 11 and 111 s, not tagged; by 4 m/s (never more than 560 m ahead
+    or behind, along the course, which for these radars is the azimuth): joined throughout and never tagged.
+    `radar_split_calibrated_report` (30 seeds): a lone aircraft flagged in none of 1,800 runs; two aircraft
+    556 m apart near the radars flagged in 25 of 30 runs with no other traffic (48 % of the joined seconds)
+    and 28 of 30 with it (61 %); before, with the fixed allowance, 30 and 29 (67 % and 69 %).
+  - **Residual risk.** The tag is a hint, and for two aircraft on one code, on 1200 or without one it is all
+    there is: at 500 m, both on 1200, it is up for 41 to 61 % of the time they share a track,
+    72 of 178 such pairs are never tagged, and the longest time without it is over 12 minutes. No tagged or untagged case below about 265 m exists on the
+    recordings because no pair of their radars can tell less (the figures above); the synthetic pair at 300 m
+    is tagged for 4 % of its time. Two aircraft on one code that cross at a shallow angle or overtake slowly
+    are joined and mostly silent (the synthetic cases). The planted pairs also teach the calibrations, at a
+    density real traffic does not have. The rate is of these four recordings; a site whose radars err in a
+    way the five parameters do not hold will raise more. A track that goes from one aircraft to another
+    raises nothing with the code rule off.
+  - **Hazard.** None of its own (a measurement tool); it measures OA-TRK-431 for HZ-SURV-IDENT-001.
+  - **Tests.** `split_score::tests` in `tools/oa-ppb/src/split_score.rs`.
+- **OA-TRK-482** A plot with nothing to judge is no judgement that a track is one aircraft. When an applied plot of
+  a radar-only track finds no pair of radars with evidence (OA-TRK-476, OA-TRK-485) and no rejected-plot evidence
+  (OA-TRK-431), or has no height of its own (OA-TRK-479), the radars-split flag, its count of plots apart and its
+  count of calm plots stay as they are. A raised flag is cleared only by 3 plots in a row that were judged and
+  found every pair at or under half its threshold (OA-TRK-487), by fewer than two radars being heard on the track, by the evidence that held it being
+  explained (OA-TRK-431), or by the 25th plot in a row with nothing to judge. A radar that gives the track plots
+  with no height is heard, not silent (its newest such plot is kept as a count of its scans since its newest plot
+  with a height, to 255).
+  - **Source.** None; the independent review of 21 Dec 2026: two aircraft whose paths part give no pair with
+    evidence for a few plots just as they separate, and three such plots used to clear the flag.
+  - **Our own choice.** The 24 plots (`SPLIT_HOLD_PLOTS`): with two radars of 4.6 s that is under a minute, with
+    two of 12 s under five.
+  - **Residual risk.** A flag raised wrongly on one aircraft stays up to 24 plots longer when its radars then give
+    nothing to judge. Three plots apart need no longer be three plots in a row of every kind: plots with nothing
+    to judge between them do not start the count again.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `plots_with_nothing_to_judge_hold_the_flag_and_its_counts_and_the_25th_clears_it`,
+    `a_plot_with_no_height_keeps_its_radar_heard_and_holds_the_flag` (`core/radar_split.rs`).
+- **OA-TRK-483** A calibration that no longer holds starts again. When 8 tracks in a row have had their first
+  sample left out by the gate (OA-TRK-478), each lying on the side of what the calibration expects that the ones
+  before it lay on (the mean of those before and it make an angle under a right angle), the calibration of that
+  pair goes back to the prior, counted (`cal.restarts`), and learns from the next tracks; until 8 of them have
+  taught it the pair is judged on the prior (OA-TRK-477), which hides more and flags less. A sample that is
+  learned from ends the run, and one on the other side starts a new one. One track never does this: it has one first sample. When
+  a radar's registration estimate starts again on a persistent shift (OA-TRK-445, registration on), every pair
+  that radar is in starts again at once.
+  - **Source.** None; the independent review: a radar that is re-aligned or re-timed would otherwise have every
+    honest track left out for good.
+  - **Our own choice.** The 8 tracks and the side rule. The 8 samples themselves are not kept, so the calibration
+    is learned from the 8 tracks after them, not from them. The fusion has no event for a radar's clock being
+    stepped.
+  - **Residual risk.** The side is taken in east and north. A clock step moves the offset along each aircraft's
+    course, and a turned azimuth moves it opposite ways on opposite sides of the radar, so in traffic that goes both
+    ways the tracks do not lie on one side and the run keeps starting over: a simulation of the side rule alone
+    needed about 175 tracks in the middle case and 250 on average, not 8. Until the calibration starts again,
+    tracks of one aircraft that the two radars feed can be flagged, and for the 8 tracks after it pairs of aircraft under about 0.4 NM are not. A first 8 tracks
+    of which several were two aircraft start the calibration wrong (OA-TRK-478); honest tracks are then left
+    out until 8 in a row lie on one side, which is 8 tracks when they all do and can be many more (`a_calibration_that_started_wrong_starts_again_and_a_radars_restart_restarts_its_pairs`).
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `eight_tracks_in_a_row_left_out_on_one_side_start_the_calibration_again`,
+    `a_calibration_that_started_wrong_starts_again_and_a_radars_restart_restarts_its_pairs`
+    (`core/radar_split.rs`).
+- **OA-TRK-484** With the code rule on (`fusion_set_code_apart`; off unless set), a plot that is inside the gate
+  of a radar-only track is kept off it when its Mode 3/A code says it is another aircraft's, and is left free to
+  start a track of its own. Each radar's newest valid code on the track is followed, discrete or not (1200 is a
+  code), with the plots in a row that carried it; two in a row make it that radar's steady code, and the plots a
+  track began with count. A plot with a valid code is kept off when a different radar has a steady code on the
+  track that is not the plot's and has been heard within 3 of its scans, unless this plot's radar gave the track
+  that steady code last (the aircraft has changed its code and this radar is the first to say so), or this radar
+  has given the track the plot's code for longer than the other radar has given it its own (the track was this
+  radar's aircraft first). A stray plot, one farther from the forecast than 1,000 m or 3 standard deviations of
+  the track, or more than a scan and a half of its radar after the track's last update, is kept off whenever the
+  newest steady code the track has had is not the plot's and no radar of the track has given it the plot's code,
+  however long ago that code was seen. A plot with no code, and a track that no radar has had a steady code on,
+  are never parted by this rule, and a code never joins a plot to a track (OA-TRK-323).
+  - **Source.** None; row w1-10 and its review (21 Dec 2026): two aircraft on codes of their own should not
+    become one track at all, and a track that goes from one aircraft to another does so with a change of code.
+  - **Our own choice.** Every figure and the two exceptions. Off by default because it changes which plots a
+    track takes, so the rows of a recorded run change with it; turning it on is a decision for the product.
+  - **Residual risk.** An aircraft that changes its code while its track has gone a scan and a half with no
+    update, or in the one scan in which a radar that has not yet fed its track first sees it, gets a second
+    track, and the first ends unfed. Two aircraft on one code, both on 1200, or one of them with no code, are
+    not parted by it. A radar that reads one aircraft's code wrongly on two plots in a row parts itself from the
+    track until it reads it rightly.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `a_plot_with_a_code_another_radar_does_not_give_the_track_is_kept_off`,
+    `an_aircraft_that_changes_its_code_keeps_its_track`,
+    `a_stray_plot_with_another_code_is_kept_off_and_the_older_radar_keeps_a_joined_track`,
+    `the_record_is_still_96_bytes_and_the_flag_is_judged_the_same_with_all` (`core/code_conflict.rs`);
+    `two_aircraft_on_codes_of_their_own_stay_two_tracks_with_the_code_rule_on` (`tests/radar_split.rs`).
+- **OA-TRK-485** Two radars' plots that lie on no one path are judged as two paths. When the joint fit of a pair
+  (OA-TRK-476) is bad on either axis while each radar's own plots inside the span both cover (3 or more of each)
+  lie well on a line or a quadratic of their own, the pair's statistic is the larger of two: the offset of the two
+  paths at the middle of that span, judged on the calibration as the joint fit's offset is (OA-TRK-477), and the
+  chi-square of the difference of the two velocities there (each axis alone, on the two fits' variances and 1 m/s
+  for each radar), taken as a share of its own threshold of 100. The pair is evidence only when that is over
+  18.4, near the radars too (the 13.8 of OA-TRK-486 is not used here); under it the pair is nothing to judge (OA-TRK-482), since two paths that are close and alike where
+  they cross do not show one aircraft.
+  - **Source.** None; the review of 21 Dec 2026: two aircraft whose velocities differ, crossing or one overtaking
+    the other, fail the joint fit and gave no evidence at all.
+  - **Our own choice.** The 1 m/s and the 100. Measured as recorded on a dump of every judged pair: the joint fit
+    is bad with both own fits good on 0.2 to 0.4 % of pair observations (63 at Sarasota). Among those the two
+    velocities are over 18.4 on 3 plots in a row on 28 tracks at Knoxville, 9 and 6 in the two Potomac files and
+    none at Sarasota, over 40 on 6, 0, 2 and 0, and never over 100; the offset of the two paths is over 18.4 on
+    3 in a row on 1, 1, 0 and 0. With the velocities judged at 18.4 the tracks flagged as recorded went from 21
+    to 45 at Knoxville and from 8 to 18 in the first Potomac file.
+  - **Residual risk.** One aircraft in a manoeuvre that neither a line nor a quadratic follows over the common
+    span gives nothing to judge. A difference of velocity under about 15 m/s on these radars is not evidence by
+    itself; the offset of the two paths then has to be.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `two_paths_of_different_velocity_are_judged_on_their_velocities` (`core/radar_split.rs`).
+- **OA-TRK-486** A pair of radars is judged on the threshold 13.8 (the 1e-3 quantile of chi-square with 2 degrees
+  of freedom) when both radars' newest plots on the track are under 150 km from them, and on 18.4 (the 1e-4
+  quantile) otherwise. The flag's 3 plots in a row and the rest of OA-TRK-431 are unchanged.
+  `fusion_set_split_near_chi2` sets the nearer threshold for a measurement (18.4 makes it one threshold).
+  - **Source.** None; ours, from the recordings (OA-TRK-481).
+  - **Our own choice.** Both figures. The flags that 13.8 adds as recorded are nearly all on tracks that a
+    long-range radar sees from 120 to 350 km, where an offset of 500 to 1,400 m stays for a whole track.
+  - **Residual risk.** More tracks of one aircraft are flagged than at 18.4 everywhere (OA-TRK-481 gives both).
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `a_pair_near_both_radars_is_judged_on_13_8_and_one_beyond_150_km_on_18_4` (`core/radar_split.rs`).
+- **OA-TRK-487** A raised radars-split flag is cleared by plots that agree, not by plots that fall short of raising
+  it. An applied plot counts as calm when the largest pair statistic, taken as a share of that pair's own threshold
+  (OA-TRK-486), is at or under half of it (9.2 on the 18.4 scale, `SPLIT_CALM_CHI2`); 3 calm plots in a row clear
+  the flag as before (OA-TRK-431, OA-TRK-482). A plot whose largest statistic lies between half the threshold and
+  the threshold raises nothing, counts as no calm plot and starts the count of calm plots again. Fewer than two
+  radars heard on the track clear the flag at once, as before, whatever the last statistic was.
+  - **Source.** None; ours. Half of 18.4 is the 1e-2 quantile of chi-square with 2 degrees of freedom: 99
+    of 100 observations of one aircraft lie under it, and 97 of 100 under half of 13.8, the threshold near the radars, so a flag raised wrongly on one aircraft is cleared as soon
+    as before in nearly every case.
+  - **Our own choice.** The half. Measured on the Sarasota recording with pairs planted 500 m beside, both on 1200
+    (OA-TRK-481): the pairs that the radars can only just tell sit about the threshold, and the flag used to come
+    and go on them. Of the seconds a pair was one track alone, those with no tag after the pair's first tag went
+    from 1,076 to 540, and the tag was up for 73.9 % of those seconds where it had been 69.1 %.
+  - **Residual risk.** A flag raised wrongly on one aircraft whose two radars go on differing by more than half
+    the threshold stays up for as long as they do. On the Knoxville recording as recorded, the code rule on, the same 21
+    tracks are flagged as before and the flagged stretches are longer: median 32 s where it was 16 s, longest 141 s
+    where it was 89 s. In the first Potomac file the median goes from 3 to 8 s; on Sarasota and in the second
+    Potomac file nothing changes.
+  - **Hazard.** HZ-SURV-IDENT-001.
+  - **Tests.** `a_raised_flag_clears_at_half_the_threshold_and_not_between_it_and_the_threshold`
+    (`core/radar_split.rs`).
+

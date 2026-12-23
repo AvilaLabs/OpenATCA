@@ -1365,9 +1365,10 @@ frame of their feed has been fed (as the ADS-B table is).
     16 bits wide from the tracker to the store (the row stays 48 bytes) and nothing narrows it to 8 bits. Spill
     files, the canonical row and the output digest hold no more than the low byte and are unchanged. A further
     tracker bit that shares this tag is one more pair in each table.
-  - **Reach today.** The regional session (and so the operated console) runs no radar fusion, the scope replay
-    runs none, and the demo engine's tracker does not run the code check, so no row with the flag can reach any
-    scope today; the mapping is in place and tested so that it shows when fusion feeds a scope.
+  - **Reach today.** A regional session with radar attached (and so the operated console) runs the radar fusion
+    with the code check and the radars-split detector on, so a row with either flag reaches its scope
+    (OA-DSP-144 for the code conflict, OA-DSP-201 for the radars split). The scope replay runs no fusion and the
+    demo engine's tracker does not run the code check, so neither shows the tag from its own tracker.
   - **Limits.** The text `2AC?` is our own choice, a placeholder like `DUP`: no FAA document gives a display text
     for it.
   - **Text allowance.** `BYTES_PER_TARGET` is 223 bytes (it was 134): 168 for the longest text of each row of a
@@ -2645,6 +2646,24 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 
 ## Display interface (oa-display-interface)
 
+- **OA-DSP-201** In a regional session with radar attached, a radar-only track that carries `O_RADARS_SPLIT`
+  (OA-TRK-431: two radars' plots of it lie apart on the pair's calibration, OA-TRK-477) is drawn with `2AC?` on its
+  data block as OA-DSP-131 says, through the same adapter as the code conflict, with no code involved: two aircraft
+  at one level with no address and the same code or none, each seen by one radar and joined into one track, carry
+  the tag for part of the time they are joined when they are far enough apart for the radars to tell them from
+  one aircraft, and not otherwise: on the recordings, with pairs planted 500 m apart, for 34 to 57 % of the joined
+  time, and 63 of 175 such pairs never (OA-TRK-481; row w1-10).
+  - **Source.** None: no FAA document gives a display for it. The finish line of the row is ours (7 Dec 2026): the
+    tag drawn in a live session, and the false flags on the NTSB recordings scored and explained (OA-TRK-481).
+  - **Our own choice.** That the two flags share one tag. A controller cannot tell from the tag which check raised
+    it; both mean the same thing to do (treat the target as possibly two aircraft).
+  - **Residual risk.** The tag does not appear for a pair closer than the radars can tell from one aircraft (the
+    session test's pair 222 m apart at 34 km is not flagged), for a pair of radars with fewer than 8 common tracks
+    judged on the prior, or for aircraft with no Mode C. No flag does not mean one aircraft.
+  - **Hazard.** HZ-SURV-ASSOC-001.
+  - **Tests.** `two_aircraft_joined_into_one_track_draw_the_two_aircraft_tag` (`radar_fusion_tests.rs`): a pair
+    445 m apart on one track is flagged and drawn, one aircraft seen by both radars is not, and a pair 222 m apart
+    is not.
 - **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of
   `docs/interface/PRESENTATION_FRAME.md` (row w2-73): little-endian, a 128-byte header (magic `OADF`, major and minor
   version, length, section count, sequence, engine time, build and adaptation digests, frame digest) and length-prefixed

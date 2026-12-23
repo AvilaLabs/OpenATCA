@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-482",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A plot with nothing to judge leaves the two-aircraft flag and its counts as they are, so two aircraft whose paths part do not lose the flag for want of a pair of radars with evidence, and a track that loses Mode C does not lose it for want of a height."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-477",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The calibration of a pair of radars sets what offset between their plots is taken for one aircraft; too wide it hides two aircraft on one track, too narrow it flags one aircraft, and a pair without one is judged on the prior and counted."
+}

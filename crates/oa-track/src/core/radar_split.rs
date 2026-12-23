@@ -4,21 +4,38 @@
 //! joined into one track give each radar a path of its own, apart from the other's, whatever
 //! Mode 3/A codes they squawk. The track's filter is left out of the comparison: this module
 //! keeps, per radar-only track and radar, that radar's own last [`SPLIT_PLOTS`] applied plots
-//! (time, east and north in a local frame in metres, and the plot's covariance), fits them with
-//! a straight line over time (weighted least squares, each axis alone), and falls back to a
-//! quadratic when the line's own chi-square is above the 1e-4 quantile for its degrees of
-//! freedom. A radar whose quadratic is also bad gives no evidence (a turn too sharp for its
-//! plots, or a track that is not one aircraft's path), judged on its own plots alone.
+//! (time, east and north in a local frame in metres, and the plot's covariance).
 //!
-//! **The test.** For each pair of radars with at least [`SPLIT_OVERLAP_PLOTS`] plots each inside
-//! their common time span, both fits are evaluated at the middle of that span and the difference
-//! is tested with a chi-square (2 degrees of freedom) on the covariance of the two fitted values
-//! plus the two radars' registration bias covariances ([`bias_cov`], not divided by any count).
-//! The fits' east-north cross terms are left out.
+//! **The test.** For each pair of radars the plots of both, from the longer scan period before
+//! the later of their two oldest plots, are fitted together: one path over time (a straight
+//! line, weighted least squares, each axis alone; a quadratic when the line's chi-square is
+//! above the 1e-4 quantile for its degrees of freedom) and a constant offset of the first
+//! radar's plots from it. A pair needs [`SPLIT_JOINT_PLOTS`] plots of each radar in that window
+//! and [`SPLIT_COMMON_PLOTS`] of each inside the span both cover; a pair whose quadratic is also
+//! bad gives no evidence (a turn too sharp for its plots, or a track that is not one path). The
+//! offset, less what the pair's calibration expects, is tested with a chi-square (2 degrees of
+//! freedom) on the covariance of the fitted offset, each radar's floor at its newest plot
+//! ([`floor_cov`], not divided by any count) and the calibration's own uncertainty. The fits'
+//! east-north cross terms are left out.
 //!
-//! **Raised** when some pair's statistic is above [`SPLIT_RAISE_CHI2`] (the 1e-4 quantile) on
+//! **The calibration.** Two radars' plots of one aircraft differ by each radar's range and
+//! azimuth bias and by the difference of their time stamps, which moves a plot along the
+//! aircraft's course by its speed. Those five numbers are learned per pair of radars
+//! ([`SplitCals`], [`PairCal`]) from the radar-only tracks both feed: each track offers a pair
+//! one offset per [`SPLIT_PLOTS`] new plots of the pair's leading radar, and the first that a
+//! track offers is taken in by one Kalman update from the prior [`SPLIT_PRIOR`]. The later ones
+//! of that track are left out: they share the track's own error (the floor, which no count of
+//! plots takes away), and a track that is the two aircraft the detector looks for would teach
+//! the pair its own offset. A calibration is used once [`SPLIT_CAL_TRACKS`] tracks have given it
+//! a sample, and from then on a sample above [`SPLIT_CAL_GATE_CHI2`] is left out of it. Until
+//! then the pair is judged on the prior alone: nothing expected, and the prior's covariance,
+//! which hides more.
+//!
+//! **Raised** when some pair's statistic is above [`SPLIT_RAISE_CHI2`] (the 1e-4 quantile), or
+//! [`SPLIT_RAISE_NEAR_CHI2`] with both radars near, on
 //! [`SPLIT_PERSIST`] applied plots in a row. **Cleared** when [`SPLIT_CALM_PLOTS`] applied plots
-//! in a row find no such pair, or at once when fewer than two radars have an applied plot on the
+//! in a row find every pair at or under [`SPLIT_CALM_CHI2`] (half the threshold: a pair between
+//! the two neither raises nor clears), or at once when fewer than two radars have an applied plot on the
 //! track in the last [`CODE_SILENT_SCANS`] of their scans, whether or not a plot arrives
 //! ([`TrackSplit::expire`]). It never moves a plot, a gate or a position, and it reads no scoring
 //! label.
@@ -33,7 +50,9 @@
 //! from the prediction (chi-square above [`SPLIT_RAISE_CHI2`]) and agree with one another
 //! (chi-square of their difference not above it). The flag may rise on that evidence only when it
 //! holds for [`SPLIT_REJECT_PLOTS`] plots in a row of one radar *and* a different radar has at
-//! least [`SPLIT_OVERLAP_PLOTS`] applied plots on the track whose fit is good. The same
+//! least [`SPLIT_OVERLAP_PLOTS`] applied plots on the track whose own fit (a line, or a quadratic,
+//! of that radar's plots alone) is good. The caller takes from the residual what the calibration
+//! of the two radars expects ([`TrackSplit::expected_offset`]). The same
 //! [`SPLIT_PERSIST`] and clearing rules apply, the flag is still set only by the caller after an
 //! applied plot, and a rejected plot never changes the applied-plot record.
 //!
@@ -49,14 +68,56 @@ use crate::core::code_conflict::CODE_SILENT_SCANS;
 
 /// Plots of one radar kept for its fit.
 pub const SPLIT_PLOTS: usize = 8;
-/// Plots of each radar inside the common span that a pair needs before it is compared.
+/// Applied plots of a different radar that a track needs before rejected plots count against it.
 pub const SPLIT_OVERLAP_PLOTS: usize = 4;
+/// Plots of each radar inside the pair's window that a pair needs before it is compared, and
+/// plots of each inside the span both cover.
+pub const SPLIT_JOINT_PLOTS: usize = 3;
+/// Plots of each radar inside the span both radars cover that a pair needs.
+pub const SPLIT_COMMON_PLOTS: usize = 2;
+/// Pairs of radars with a calibration at once ([`SplitCals`]).
+pub const SPLIT_CAL_PAIRS: usize = 256;
+/// Tracks that must have given a pair of radars a sample before its calibration is used.
+pub const SPLIT_CAL_TRACKS: u16 = 8;
+/// A sample above this on the calibration in use (chi-square, 2 degrees of freedom, the 1e-3
+/// quantile) is not learned from: it may be the second aircraft the detector looks for.
+pub const SPLIT_CAL_GATE_CHI2: f64 = 13.8;
+/// Parameters of a pair's calibration: each radar's range bias (m) and azimuth bias (degrees),
+/// and the difference of the two radars' time stamps (s).
+pub const SPLIT_CAL_PARAMS: usize = 5;
 /// Observations in a row above the threshold that raise the flag.
 pub const SPLIT_PERSIST: u8 = 3;
-/// Observations in a row without a pair that clear a raised flag.
+/// Observations in a row with every pair at or under [`SPLIT_CALM_CHI2`] that clear a raised
+/// flag.
 pub const SPLIT_CALM_PLOTS: u8 = 3;
 /// The chi-square (2 degrees of freedom) above which a pair counts as apart: the 1e-4 quantile.
 pub const SPLIT_RAISE_CHI2: f64 = 18.4;
+/// A raised flag is cleared by observations whose largest pair statistic, as a share of its own
+/// threshold times [`SPLIT_RAISE_CHI2`], is at or under this: half the threshold, the 1e-2
+/// quantile of chi-square with 2 degrees of freedom, under which 99 of 100 observations of one
+/// aircraft lie (97 of 100 on the near threshold). An observation between this and the threshold neither raises nor clears.
+pub const SPLIT_CALM_CHI2: f64 = SPLIT_RAISE_CHI2 / 2.0;
+/// The chi-square above which a pair counts as apart when both its radars are within
+/// [`SPLIT_NEAR_RANGE_M`] of their newest plots on the track: the 1e-3 quantile. Beyond that
+/// range it is [`SPLIT_RAISE_CHI2`] (OA-TRK-486).
+pub const SPLIT_RAISE_NEAR_CHI2: f64 = 13.8;
+/// The range within which a radar's plots are judged on [`SPLIT_RAISE_NEAR_CHI2`], metres.
+pub const SPLIT_NEAR_RANGE_M: f64 = 150_000.0;
+/// Applied plots in a row with nothing to judge (no pair of radars with evidence, or a plot with
+/// no height of its own) through which a raised flag and its counts are held as they are; one
+/// more clears the flag.
+pub const SPLIT_HOLD_PLOTS: u8 = 24;
+/// First samples in a row, of as many tracks, that the gate left out and that lie on one side
+/// of what the calibration expects, after which a pair's calibration starts again.
+pub const SPLIT_RELEARN_TRACKS: u8 = 8;
+/// What two radars' velocities of one aircraft may differ by, each axis (1 sigma, m/s), whatever
+/// the fits say: ours.
+pub const SPLIT_VEL_FLOOR_MPS: f64 = 1.0;
+/// The chi-square (2 degrees of freedom) above which two radars' velocities on one track count
+/// as apart. Far above the 18.4 of an offset: on the Knoxville and first Potomac recordings the
+/// velocities of one aircraft's two paths were over 18.4 on 3 plots in a row on 28 and 9 tracks,
+/// over 40 on 6 and none, and never over 100 (OA-TRK-485).
+pub const SPLIT_VEL_RAISE_CHI2: f64 = 100.0;
 /// Rejected plots of one radar in a row, apart from the track and agreeing with one another, that
 /// make evidence of a second object.
 pub const SPLIT_REJECT_PLOTS: u8 = 3;
@@ -71,6 +132,50 @@ pub const SPLIT_RECORDS_MAX: usize = 4096;
 /// The marker of a slot not in use.
 const FREE_RADAR: u16 = u16::MAX;
 const MS: i64 = 1_000_000;
+/// The unit of a slot's stored range, metres (65,535 of them are 1,048 km).
+const RANGE_UNIT_M: f64 = 16.0;
+/// The units of a slot's stored azimuth to the circle.
+const AZ_UNITS: f64 = 65_536.0;
+
+/// What a pair of radars may differ by before anything is known of it (1 sigma): each radar's
+/// range and azimuth bias, and the difference of their time stamps. The range and azimuth
+/// figures are half the registration prior's (OA-TRK-445, `REG_PRIOR_SIGMA_RANGE_M`,
+/// `REG_PRIOR_SIGMA_AZ_DEG`): a pair's offset carries each radar's floor ([`SPLIT_BIAS`]) as
+/// well, and with it the largest difference of two radars on the four STARS recordings (150 m,
+/// 0.22 degrees) sits at 2 sigma of the pair. The time figure is ours, from the same recordings,
+/// where a long-range radar's plots are stamped 0.9 to 1.5 s later than a terminal radar's.
+pub struct SplitPrior {
+    pub range_m: f64,
+    pub az_deg: f64,
+    pub time_s: f64,
+}
+pub const SPLIT_PRIOR: SplitPrior = SplitPrior {
+    range_m: 37.5,
+    az_deg: 0.06,
+    time_s: 1.5,
+};
+/// What a rejected plot's radar may differ from the radar feeding its track by before their
+/// calibration is in use (1 sigma): the registration prior whole (OA-TRK-445) and the same time
+/// figure. Wider than [`SPLIT_PRIOR`] because a rejected plot is one plot against the track's
+/// prediction, with no fit of its own; OA-TRK-480 gives what the narrower one raised on the
+/// recordings.
+pub const SPLIT_REJECT_PRIOR: SplitPrior = SplitPrior {
+    range_m: 75.0,
+    az_deg: 0.12,
+    time_s: 1.5,
+};
+/// What a calibration may drift by between two samples (1 sigma), so that it follows a slow
+/// change and never closes: ours.
+pub const SPLIT_DRIFT: SplitPrior = SplitPrior {
+    range_m: 0.5,
+    az_deg: 0.0005,
+    time_s: 0.005,
+};
+/// The height error a plot's slant range is turned to a ground position with (1 sigma): this many
+/// metres and this share of the height above the antenna. A Mode C height is a pressure height;
+/// ours, from the same recordings.
+pub const SPLIT_HEIGHT_M: f64 = 60.0;
+pub const SPLIT_HEIGHT_SHARE: f64 = 0.04;
 
 /// The ordinary registration bias of a radar, whose covariance a pair carries whole (a fit over
 /// more plots does not shrink it).
@@ -104,7 +209,27 @@ pub fn bias_cov(range_m: f64, az_deg: f64) -> [f64; 3] {
     ]
 }
 
-/// The 1e-4 upper quantile of chi-square with `dof` degrees of freedom (1 to 6).
+/// The covariance `[ee, en, nn]` in m^2 a track's own share of a radar's error adds to a plot of
+/// range `range_m` and azimuth `az_deg`: [`bias_cov`] and, along the beam, the height error
+/// ([`SPLIT_HEIGHT_M`], [`SPLIT_HEIGHT_SHARE`]) of a target `above_m` above the antenna, which
+/// moves the ground position by the error times the tangent of the elevation.
+pub fn floor_cov(range_m: f64, az_deg: f64, above_m: f64) -> [f64; 3] {
+    let [ee, en, nn] = bias_cov(range_m, az_deg);
+    let above = above_m.abs();
+    let ground2 = range_m * range_m - above * above;
+    // A target at or above the slant range has no ground position to be wrong about here; the
+    // conversion refuses such a plot.
+    if !positive(ground2) {
+        return [ee, en, nn];
+    }
+    let sigma_h = SPLIT_HEIGHT_M + SPLIT_HEIGHT_SHARE * above;
+    let slant = sigma_h * sigma_h * above * above / ground2;
+    let az = az_deg.to_radians();
+    let (s, c) = (oa_math::sin(az), oa_math::cos(az));
+    [ee + slant * s * s, en + slant * s * c, nn + slant * c * c]
+}
+
+/// The 1e-4 upper quantile of chi-square with `dof` degrees of freedom (1 to 13).
 fn chi2_limit(dof: usize) -> Option<f64> {
     match dof {
         1 => Some(15.14),
@@ -113,6 +238,13 @@ fn chi2_limit(dof: usize) -> Option<f64> {
         4 => Some(23.51),
         5 => Some(25.74),
         6 => Some(27.86),
+        7 => Some(29.88),
+        8 => Some(31.83),
+        9 => Some(33.72),
+        10 => Some(35.56),
+        11 => Some(37.37),
+        12 => Some(39.13),
+        13 => Some(40.87),
         _ => None,
     }
 }
@@ -136,14 +268,18 @@ pub struct SplitObs {
     pub evicted: bool,
 }
 
-/// One applied plot: position in the record's local frame, metres, and covariances `[ee, en, nn]`,
-/// m^2 (the plot's own and the radar's bias at the plot, [`bias_cov`]).
+/// One applied plot: position in the record's local frame, metres, covariances `[ee, en, nn]`,
+/// m^2 (the plot's own and the track's own share of the radar's error at the plot,
+/// [`floor_cov`]), and the plot's range (m) and azimuth (degrees clockwise from north) at its
+/// radar, which say how a bias of that radar moves it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplitPlot {
     pub east_m: f64,
     pub north_m: f64,
     pub cov: [f64; 3],
     pub bias: [f64; 3],
+    pub range_m: f64,
+    pub az_deg: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,21 +301,34 @@ struct RadarFit {
     radar: u16,
     /// Plots held (at most [`SPLIT_PLOTS`]), oldest first.
     len: u8,
-    /// The order in which the radar first had a plot applied (the record's counter).
-    born: u32,
+    /// The order in which the radar first had a plot applied (the record's counter, held at
+    /// 65,535).
+    born: u16,
+    /// Plots taken, counted round [`SPLIT_PLOTS`]: 0 when a whole record of new plots is held.
+    fresh: u8,
+    /// Whole scans from the radar's newest held plot to its newest plot applied with no height
+    /// of its own (held at 255): such a plot is not kept, but the radar is not silent.
+    quiet: u8,
     period_ms: u32,
     plots: [PlotRec; SPLIT_PLOTS],
-    /// The radar's bias covariance at its newest plot, `[ee, en, nn]`.
+    /// The radar's floor covariance at its newest plot, `[ee, en, nn]`.
     bias: [f32; 3],
+    /// The newest plot's azimuth, [`AZ_UNITS`] to the circle, and range, in [`RANGE_UNIT_M`].
+    az_q: u16,
+    range_q: u16,
 }
 
 const FREE_FIT: RadarFit = RadarFit {
     radar: FREE_RADAR,
     len: 0,
     born: 0,
+    fresh: 0,
+    quiet: 0,
     period_ms: 0,
     plots: [BLANK_PLOT; SPLIT_PLOTS],
     bias: [0.0; 3],
+    az_q: 0,
+    range_q: 0,
 };
 
 impl RadarFit {
@@ -195,11 +344,27 @@ impl RadarFit {
         self.held().last().map_or(i32::MIN, |p| p.t_ms)
     }
 
-    fn inside(&self, lo: i32, hi: i32) -> usize {
-        self.held()
-            .iter()
-            .filter(|p| p.t_ms >= lo && p.t_ms <= hi)
-            .count()
+    /// The time the radar was last heard on the track: its newest held plot, or the newest plot
+    /// with no height after it.
+    fn heard_ms(&self) -> i64 {
+        i64::from(self.last_ms())
+            .saturating_add(i64::from(self.quiet).saturating_mul(i64::from(self.period_ms)))
+    }
+
+    /// The held plots at or after `lo`.
+    fn since(&self, lo: i32) -> &[PlotRec] {
+        let held = self.held();
+        let at = held.iter().position(|p| p.t_ms >= lo).unwrap_or(held.len());
+        held.get(at..).unwrap_or(&[])
+    }
+
+    /// The newest plot's range, metres, and the unit vector `(east, north)` of its beam.
+    fn beam(&self) -> (f64, [f64; 2]) {
+        let az = (f64::from(self.az_q) * 360.0 / AZ_UNITS).to_radians();
+        (
+            f64::from(self.range_q) * RANGE_UNIT_M,
+            [oa_math::sin(az), oa_math::cos(az)],
+        )
     }
 }
 
@@ -468,13 +633,20 @@ pub struct TrackSplit {
     origin_e7: (i32, i32),
     has_origin: bool,
     slots: [RadarFit; SPLIT_RADAR_SLOTS],
-    born: u32,
+    born: u16,
+    /// The pairs of radars this track has offered a sample for, for its whole life: one bit of
+    /// sixteen a pair ([`pair_bit`]).
+    taught: u16,
     active: bool,
     calm: u8,
     run: u8,
+    /// Applied plots in a row with nothing to judge.
+    unjudged: u8,
+    /// The last observation found a pair above the threshold.
+    apart: bool,
     freed: u16,
     /// The best pair statistic of each of the last [`SPLIT_PERSIST`] observations, oldest first.
-    last_stats: [f64; 3],
+    last_stats: [f32; 3],
 }
 
 impl Default for TrackSplit {
@@ -578,23 +750,849 @@ fn positive(v: f64) -> bool {
     v.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)
 }
 
-/// The pair statistic of two radars' fits, `None` when the pair has no evidence (too few plots in
-/// the common span, or a radar whose fit is bad).
-fn pair_stat(a: &RadarFit, b: &RadarFit) -> Option<f64> {
-    let lo = a.first_ms().max(b.first_ms());
-    let hi = a.last_ms().min(b.last_ms());
-    // Spans that do not meet hold no plot of either radar, so they fall under the count below.
-    if a.inside(lo, hi) < SPLIT_OVERLAP_PLOTS || b.inside(lo, hi) < SPLIT_OVERLAP_PLOTS {
+/// The normal equations of one axis of a joint fit, at most four unknowns.
+type Normal = ([[f64; 4]; 4], [f64; 4]);
+
+/// The inverse of the leading `n` by `n` block of the symmetric positive definite `m` (Gauss and
+/// Jordan, no pivoting: a pivot that is not above zero means the system is singular or not
+/// positive definite and gives `None`).
+fn invert(m: &[[f64; 4]; 4], n: usize) -> Option<[[f64; 4]; 4]> {
+    let mut a = *m;
+    let mut inv = [[0.0f64; 4]; 4];
+    for (i, row) in inv.iter_mut().enumerate().take(n) {
+        if let Some(v) = row.get_mut(i) {
+            *v = 1.0;
+        }
+    }
+    for col in 0..n {
+        let pivot = *a.get(col)?.get(col)?;
+        if !positive(pivot) {
+            return None;
+        }
+        for k in 0..n {
+            *a.get_mut(col)?.get_mut(k)? /= pivot;
+            *inv.get_mut(col)?.get_mut(k)? /= pivot;
+        }
+        let (arow, irow) = (*a.get(col)?, *inv.get(col)?);
+        for r in (0..n).filter(|r| *r != col) {
+            let f = *a.get(r)?.get(col)?;
+            for k in 0..n {
+                *a.get_mut(r)?.get_mut(k)? -= f * arow.get(k)?;
+                *inv.get_mut(r)?.get_mut(k)? -= f * irow.get(k)?;
+            }
+        }
+    }
+    Some(inv)
+}
+
+/// One axis of a joint fit: the offset of the first radar's plots from the second's, its
+/// variance, and the slope of the common path at the evaluation time, per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct JointAxis {
+    offset: f64,
+    var: f64,
+    slope: f64,
+}
+
+/// Weighted least squares of one axis of two radars' plots `a` and `b` with one path, a
+/// polynomial of `degree` (1 or 2) in time from `tc_ms`, and a constant offset of `a` from it:
+/// the offset, its variance, the slope at `tc_ms`, the chi-square and the degrees of freedom.
+/// Time is taken in units of ten seconds so that the sums of its powers stay near one.
+fn joint_wls(
+    (a, b): (&[PlotRec], &[PlotRec]),
+    axis: usize,
+    tc_ms: i32,
+    degree: usize,
+) -> Option<(JointAxis, f64, usize)> {
+    let n = degree + 2;
+    let dof = (a.len() + b.len()).checked_sub(n)?;
+    let (mut m, mut y): Normal = ([[0.0; 4]; 4], [0.0; 4]);
+    let row_of = |p: &PlotRec, first: bool| -> Option<([f64; 4], f64, f64)> {
+        let dt = (f64::from(p.t_ms) - f64::from(tc_ms)) / 10_000.0;
+        let w = 1.0 / f64::from(*p.var.get(axis)?);
+        // Zero, negative, infinite and NaN variances all give a weight that is not a positive
+        // finite number.
+        if !(w > 0.0 && w.is_finite()) {
+            return None;
+        }
+        let mut h = [1.0, dt, 0.0, 0.0];
+        if degree == 2 {
+            h[2] = dt * dt;
+        }
+        if let Some(v) = h.get_mut(n - 1) {
+            *v = if first { 1.0 } else { 0.0 };
+        }
+        Some((h, f64::from(*p.pos.get(axis)?), w))
+    };
+    let all = a
+        .iter()
+        .map(|p| (p, true))
+        .chain(b.iter().map(|p| (p, false)));
+    for (p, first) in all.clone() {
+        let (h, x, w) = row_of(p, first)?;
+        for (i, hi) in h.iter().enumerate().take(n) {
+            for (k, hk) in h.iter().enumerate().take(n) {
+                *m.get_mut(i)?.get_mut(k)? += w * hi * hk;
+            }
+            *y.get_mut(i)? += w * hi * x;
+        }
+    }
+    let inv = invert(&m, n)?;
+    let mut th = [0.0f64; 4];
+    for (i, t) in th.iter_mut().enumerate().take(n) {
+        *t = inv
+            .get(i)?
+            .iter()
+            .zip(y.iter())
+            .take(n)
+            .map(|(c, v)| c * v)
+            .sum();
+    }
+    let mut chi2 = 0.0;
+    for (p, first) in all {
+        let (h, x, w) = row_of(p, first)?;
+        let fit: f64 = h.iter().zip(th.iter()).take(n).map(|(c, v)| c * v).sum();
+        chi2 += w * (x - fit) * (x - fit);
+    }
+    let var = *inv.get(n - 1)?.get(n - 1)?;
+    let axis = JointAxis {
+        offset: *th.get(n - 1)?,
+        var,
+        slope: th[1] / 10.0,
+    };
+    (chi2.is_finite() && axis.offset.is_finite() && positive(var)).then_some((axis, chi2, dof))
+}
+
+/// The joint fit of one axis: the line, or the quadratic when the line's chi-square is above its
+/// limit; `None` when neither is good.
+fn joint_axis(pair: (&[PlotRec], &[PlotRec]), axis: usize, tc_ms: i32) -> Option<JointAxis> {
+    [1usize, 2].into_iter().find_map(|degree| {
+        let (fit, chi2, dof) = joint_wls(pair, axis, tc_ms, degree)?;
+        chi2_limit(dof).is_some_and(|q| chi2 <= q).then_some(fit)
+    })
+}
+
+/// What two radars' plots on one track say of each other: the offset of the first radar's path
+/// from the second's (east, north, metres), its covariance `[ee, en, nn]` (the fit's and the two
+/// radars' floors), the track's velocity (m/s), and how each calibration parameter moves the
+/// offset ([`SPLIT_CAL_PARAMS`] columns of east and north).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PairOffset {
+    d: [f64; 2],
+    cov: [f64; 3],
+    partials: [[f64; SPLIT_CAL_PARAMS]; 2],
+}
+
+/// The plots of a pair of radars that are compared: those in the pair's window, the middle of
+/// the window, and the middle of the span both radars cover.
+struct PairWindow<'a> {
+    a: &'a [PlotRec],
+    b: &'a [PlotRec],
+    mid_ms: i32,
+    /// The span both radars cover: from the later of their first plots in the window to the
+    /// earlier of their newest.
+    common_ms: (i32, i32),
+}
+
+/// The window of a pair: from the later of the two radars' oldest plots, less the longer scan
+/// period, to now. `None` unless each radar has [`SPLIT_JOINT_PLOTS`] plots in it and
+/// [`SPLIT_COMMON_PLOTS`] inside the span both cover.
+fn pair_window<'a>(a: &'a RadarFit, b: &'a RadarFit) -> Option<PairWindow<'a>> {
+    if a.radar == FREE_RADAR || b.radar == FREE_RADAR {
         return None;
     }
-    let tc = i32::try_from(i64::div_euclid(i64::from(lo) + i64::from(hi), 2)).ok()?;
-    let (ae, an) = (axis_fit(a.held(), 0, tc)?, axis_fit(a.held(), 1, tc)?);
-    let (be, bn) = (axis_fit(b.held(), 0, tc)?, axis_fit(b.held(), 1, tc)?);
-    let d = [ae.0 - be.0, an.0 - bn.0];
+    let period = i64::from(a.period_ms.max(b.period_ms));
+    let from = i64::from(a.first_ms().max(b.first_ms())).saturating_sub(period);
+    let from = i32::try_from(from).unwrap_or(i32::MIN);
+    let (pa, pb) = (a.since(from), b.since(from));
+    if pa.len() < SPLIT_JOINT_PLOTS || pb.len() < SPLIT_JOINT_PLOTS {
+        return None;
+    }
+    let first = pa.first()?.t_ms.max(pb.first()?.t_ms);
+    let last = a.last_ms().min(b.last_ms());
+    let common = |p: &[PlotRec]| {
+        p.iter()
+            .filter(|x| x.t_ms >= first && x.t_ms <= last)
+            .count()
+    };
+    if common(pa) < SPLIT_COMMON_PLOTS || common(pb) < SPLIT_COMMON_PLOTS {
+        return None;
+    }
+    let lo = i64::from(pa.first()?.t_ms.min(pb.first()?.t_ms));
+    let hi = i64::from(a.last_ms().max(b.last_ms()));
+    Some(PairWindow {
+        a: pa,
+        b: pb,
+        mid_ms: i32::try_from(i64::div_euclid(lo + hi, 2)).ok()?,
+        common_ms: (first, last),
+    })
+}
+
+/// One radar's own path along one axis at a time: where it is (metres) and how fast it moves
+/// (metres a second), each with its variance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OwnAxis {
+    at: f64,
+    at_var: f64,
+    slope: f64,
+    slope_var: f64,
+}
+
+/// One radar's own path along one axis at `tc_ms`: the line through its plots, or the quadratic
+/// when the line's chi-square is above its limit; `None` when neither is good.
+fn own_path(plots: &[PlotRec], axis: usize, tc_ms: i32) -> Option<OwnAxis> {
+    let mut pts = [(0.0, 0.0, 0.0); SPLIT_PLOTS];
+    let mut n = 0;
+    for (slot, p) in pts.iter_mut().zip(plots.iter()) {
+        // Seconds, so that the slope is in metres a second.
+        *slot = (
+            (f64::from(p.t_ms) - f64::from(tc_ms)) / 1000.0,
+            f64::from(*p.pos.get(axis)?),
+            f64::from(*p.var.get(axis)?),
+        );
+        n += 1;
+    }
+    let pts = pts.get(..n)?;
+    [1usize, 2].into_iter().find_map(|degree| {
+        let (at, at_var, chi2, dof) = wls(pts, degree)?;
+        if !chi2_limit(dof).is_some_and(|q| chi2 <= q) {
+            return None;
+        }
+        let (mut s0, mut s1, mut s2, mut s3, mut s4) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut r0, mut r1, mut r2) = (0.0, 0.0, 0.0);
+        for &(dt, x, var) in pts {
+            let w = 1.0 / var;
+            let d2 = dt * dt;
+            s0 += w;
+            s1 += w * dt;
+            s2 += w * d2;
+            s3 += w * d2 * dt;
+            s4 += w * d2 * d2;
+            r0 += w * x;
+            r1 += w * x * dt;
+            r2 += w * x * d2;
+        }
+        let (slope, slope_var) = if degree == 1 {
+            let det = s0 * s2 - s1 * s1;
+            ((s0 * r1 - s1 * r0) / det, s0 / det)
+        } else {
+            let det =
+                s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
+            let db = s0 * (r1 * s4 - s3 * r2) - r0 * (s1 * s4 - s3 * s2) + s2 * (s1 * r2 - r1 * s2);
+            (db / det, (s0 * s4 - s2 * s2) / det)
+        };
+        (slope.is_finite() && positive(slope_var)).then_some(OwnAxis {
+            at,
+            at_var,
+            slope,
+            slope_var,
+        })
+    })
+}
+
+/// What two radars' plots say of each other when they lie on no one path with a constant offset
+/// (the joint fit of an axis is bad) while each radar's own plots lie well on a path of their
+/// own: the offset of the first radar's path from the second's at the middle of the span both
+/// cover, as [`pair_offset`] gives it, and the chi-square (2 degrees of freedom, each axis alone)
+/// of the difference of the two velocities there, on the two fits' variances and
+/// [`SPLIT_VEL_FLOOR_MPS`] for each radar. Each radar's path is that of its plots inside that
+/// span alone ([`SPLIT_JOINT_PLOTS`] of them or more), so that an aircraft in a turn gives both
+/// radars one stretch of the turn. Two aircraft whose velocities differ, crossing or one
+/// overtaking the other, give this; no calibration enters the velocities (a bias moves a path
+/// and does not turn it). `None` when the pair has no window, its joint fit is good, a radar
+/// has too few plots in the span or its own path there is not good.
+fn pair_paths(a: &RadarFit, b: &RadarFit) -> Option<(PairOffset, f64)> {
+    let w = pair_window(a, b)?;
+    let joint_good = [0usize, 1]
+        .iter()
+        .all(|axis| joint_axis((w.a, w.b), *axis, w.mid_ms).is_some());
+    if joint_good {
+        return None;
+    }
+    let (first, last) = w.common_ms;
+    let inside = |p: &'_ [PlotRec]| -> Option<(usize, usize)> {
+        let from = p.iter().position(|x| x.t_ms >= first)?;
+        let to = p.iter().rposition(|x| x.t_ms <= last)? + 1;
+        (to >= from + SPLIT_JOINT_PLOTS).then_some((from, to))
+    };
+    let ((a0, a1), (b0, b1)) = (inside(w.a)?, inside(w.b)?);
+    let (ca, cb) = (w.a.get(a0..a1)?, w.b.get(b0..b1)?);
+    let mid = i32::try_from(i64::div_euclid(i64::from(first) + i64::from(last), 2)).ok()?;
+    let (ae, an) = (own_path(ca, 0, mid)?, own_path(ca, 1, mid)?);
+    let (be, bn) = (own_path(cb, 0, mid)?, own_path(cb, 1, mid)?);
+    let floor = 2.0 * SPLIT_VEL_FLOOR_MPS * SPLIT_VEL_FLOOR_MPS;
+    let apart = |x: &OwnAxis, y: &OwnAxis| {
+        (x.slope - y.slope) * (x.slope - y.slope) / (x.slope_var + y.slope_var + floor)
+    };
+    let vel_chi2 = apart(&ae, &be) + apart(&an, &bn);
     let [bee, ben, bnn] = a.bias.map(f64::from);
     let [cee, cen, cnn] = b.bias.map(f64::from);
-    let c = [ae.1 + be.1 + bee + cee, ben + cen, an.1 + bn.1 + bnn + cnn];
-    quad_form(d, c)
+    let o = PairOffset {
+        d: [ae.at - be.at, an.at - bn.at],
+        cov: [
+            ae.at_var + be.at_var + bee + cee,
+            ben + cen,
+            an.at_var + bn.at_var + bnn + cnn,
+        ],
+        partials: design(
+            a.beam(),
+            b.beam(),
+            [(ae.slope + be.slope) / 2.0, (an.slope + bn.slope) / 2.0],
+        ),
+    };
+    vel_chi2.is_finite().then_some((o, vel_chi2))
+}
+
+/// The bit of a track's sixteen that stands for the pair of radars `(lo, hi)`. Two pairs can
+/// share a bit; a track that has offered one of them then offers the other no first sample.
+fn pair_bit((lo, hi): (u16, u16)) -> u16 {
+    1 << ((u32::from(lo) * 7 + u32::from(hi) * 13) % 16)
+}
+
+/// The offset of two radars' paths, `None` when the pair has no evidence. The window runs from
+/// the later of the two radars' oldest plots, less the longer scan period, to now; each radar
+/// needs [`SPLIT_JOINT_PLOTS`] plots in it and [`SPLIT_COMMON_PLOTS`] inside the span both
+/// cover, and the joint fit of each axis must be good.
+fn pair_offset(a: &RadarFit, b: &RadarFit) -> Option<PairOffset> {
+    let w = pair_window(a, b)?;
+    let (pa, pb, tc) = (w.a, w.b, w.mid_ms);
+    let (e, n) = (joint_axis((pa, pb), 0, tc)?, joint_axis((pa, pb), 1, tc)?);
+    let [bee, ben, bnn] = a.bias.map(f64::from);
+    let [cee, cen, cnn] = b.bias.map(f64::from);
+    Some(PairOffset {
+        d: [e.offset, n.offset],
+        cov: [e.var + bee + cee, ben + cen, n.var + bnn + cnn],
+        partials: design(a.beam(), b.beam(), [e.slope, n.slope]),
+    })
+}
+
+/// How each calibration parameter moves the offset of the first radar's plot from the second's,
+/// east and north: the beams are each radar's range (m) and unit vector (east, north), `vel` the
+/// track's velocity (m/s). A range bias moves a plot along its beam; an azimuth bias of one
+/// degree moves it across, clockwise, by the range times one degree in radians; a time stamp
+/// that is late by a second leaves the plot a second of flight behind.
+fn design(
+    (ra, ua): (f64, [f64; 2]),
+    (rb, ub): (f64, [f64; 2]),
+    vel: [f64; 2],
+) -> [[f64; SPLIT_CAL_PARAMS]; 2] {
+    let (ka, kb) = (ra.to_radians(), rb.to_radians());
+    [
+        [ua[0], ua[1] * ka, -ub[0], -ub[1] * kb, vel[0]],
+        [ua[1], -ua[0] * ka, -ub[1], ub[0] * kb, vel[1]],
+    ]
+}
+
+/// One pair of radars' calibration: what the two radars' plots of one aircraft differ by, learned
+/// from the tracks both feed. Plain data (A7.2: cold, per pair). `theta` is the first radar's
+/// range bias (m) and azimuth bias (degrees), the second's, and the time difference (s); `p` its
+/// covariance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairCal {
+    /// The pair, lower radar first; [`FREE_RADAR`] in a slot not in use.
+    lo: u16,
+    hi: u16,
+    /// Tracks that have given a sample (held at 65,535), and samples taken.
+    tracks: u16,
+    samples: u32,
+    /// First samples in a row that the gate left out and that lie on one side, the mean of what
+    /// they lay from the expected offset (east and north, whole metres), and the times the
+    /// calibration has started again for [`SPLIT_RELEARN_TRACKS`] of them (held at 255).
+    gated_run: u8,
+    gated_mean: [i16; 2],
+    restarts: u8,
+    theta: [f64; SPLIT_CAL_PARAMS],
+    p: [[f64; SPLIT_CAL_PARAMS]; SPLIT_CAL_PARAMS],
+}
+
+/// The variance `prior` gives each calibration parameter.
+fn prior_var(prior: &SplitPrior) -> [f64; SPLIT_CAL_PARAMS] {
+    let (r, a, t) = (prior.range_m, prior.az_deg, prior.time_s);
+    [r * r, a * a, r * r, a * a, t * t]
+}
+
+/// The drift variance each sample adds to each calibration parameter.
+fn drift_var() -> [f64; SPLIT_CAL_PARAMS] {
+    let (r, a, t) = (SPLIT_DRIFT.range_m, SPLIT_DRIFT.az_deg, SPLIT_DRIFT.time_s);
+    [r * r, a * a, r * r, a * a, t * t]
+}
+
+const FREE_CAL: PairCal = PairCal {
+    lo: FREE_RADAR,
+    hi: FREE_RADAR,
+    tracks: 0,
+    samples: 0,
+    gated_run: 0,
+    gated_mean: [0; 2],
+    restarts: 0,
+    theta: [0.0; SPLIT_CAL_PARAMS],
+    p: [[0.0; SPLIT_CAL_PARAMS]; SPLIT_CAL_PARAMS],
+};
+
+impl PairCal {
+    fn new(lo: u16, hi: u16) -> Self {
+        Self::with_prior(lo, hi, &SPLIT_PRIOR)
+    }
+
+    /// A calibration that knows nothing but `prior`.
+    fn with_prior(lo: u16, hi: u16, prior: &SplitPrior) -> Self {
+        let mut c = PairCal { lo, hi, ..FREE_CAL };
+        for ((row, i), v) in c.p.iter_mut().zip(0..).zip(prior_var(prior)) {
+            if let Some(d) = row.get_mut(i) {
+                *d = v;
+            }
+        }
+        c
+    }
+
+    /// Tracks that have given the pair a sample.
+    pub fn tracks(&self) -> u16 {
+        self.tracks
+    }
+
+    /// Samples the calibration has learned from.
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// The times the calibration has started again because the gate left out
+    /// [`SPLIT_RELEARN_TRACKS`] tracks in a row on one side.
+    pub fn restarts(&self) -> u8 {
+        self.restarts
+    }
+
+    /// Notes a first sample that the gate left out, `resid` from the expected offset (east and
+    /// north, metres). One that lies on the side of those before it (their mean and it make an
+    /// angle under a right angle) lengthens the run; one that does not starts a run of its own.
+    /// True when the run has reached [`SPLIT_RELEARN_TRACKS`]: the radars no longer differ by what
+    /// was learned, and the calibration is to start again.
+    fn gated_sample(&mut self, resid: [f64; 2]) -> bool {
+        let r = resid.map(|v| oa_math::min_f64(oa_math::max_f64(v, -32_000.0), 32_000.0));
+        let mean = self.gated_mean.map(f64::from);
+        let same_side = self.gated_run > 0 && r[0] * mean[0] + r[1] * mean[1] > 0.0;
+        let n = if same_side {
+            self.gated_run.saturating_add(1)
+        } else {
+            1
+        };
+        let k = f64::from(n);
+        let from = if same_side { mean } else { [0.0; 2] };
+        self.gated_mean = [0, 1].map(|i| {
+            let (m, x) = (
+                from.get(i).copied().unwrap_or(0.0),
+                r.get(i).copied().unwrap_or(0.0),
+            );
+            oa_ieee::round(m + (x - m) / k) as i16
+        });
+        self.gated_run = n;
+        n >= SPLIT_RELEARN_TRACKS
+    }
+
+    /// The parameters: the lower radar's range bias (m) and azimuth bias (degrees), the higher
+    /// radar's, and the time difference (s).
+    pub fn theta(&self) -> [f64; SPLIT_CAL_PARAMS] {
+        self.theta
+    }
+
+    /// Whether the calibration is used: [`SPLIT_CAL_TRACKS`] tracks have given it a sample.
+    pub fn in_use(&self) -> bool {
+        self.tracks >= SPLIT_CAL_TRACKS
+    }
+
+    /// `H P` for the two rows of `h`.
+    fn hp(&self, h: &[[f64; SPLIT_CAL_PARAMS]; 2]) -> [[f64; SPLIT_CAL_PARAMS]; 2] {
+        let mut out = [[0.0; SPLIT_CAL_PARAMS]; 2];
+        for (o, hr) in out.iter_mut().zip(h.iter()) {
+            for (k, v) in o.iter_mut().enumerate() {
+                *v = hr
+                    .iter()
+                    .zip(self.p.iter())
+                    .map(|(x, prow)| x * prow.get(k).copied().unwrap_or(0.0))
+                    .sum();
+            }
+        }
+        out
+    }
+
+    /// What the calibration expects the offset to be, and the covariance `[ee, en, nn]` that
+    /// its uncertainty adds.
+    fn expect(&self, h: &[[f64; SPLIT_CAL_PARAMS]; 2]) -> ([f64; 2], [f64; 3]) {
+        let dot = |x: &[f64; SPLIT_CAL_PARAMS], y: &[f64; SPLIT_CAL_PARAMS]| -> f64 {
+            x.iter().zip(y.iter()).map(|(p, q)| p * q).sum()
+        };
+        let hp = self.hp(h);
+        (
+            [dot(&h[0], &self.theta), dot(&h[1], &self.theta)],
+            [dot(&hp[0], &h[0]), dot(&hp[0], &h[1]), dot(&hp[1], &h[1])],
+        )
+    }
+
+    /// Takes the offset `o` as a sample (one Kalman update of the parameters, then the drift).
+    /// A sample whose covariance with the calibration's is not positive definite changes nothing.
+    fn learn(&mut self, o: &PairOffset) {
+        let (mean, add) = self.expect(&o.partials);
+        let s = [o.cov[0] + add[0], o.cov[1] + add[1], o.cov[2] + add[2]];
+        let det = s[0] * s[2] - s[1] * s[1];
+        if !(positive(det) && positive(s[0])) {
+            return;
+        }
+        let si = [s[2] / det, -s[1] / det, s[0] / det];
+        let r = [o.d[0] - mean[0], o.d[1] - mean[1]];
+        let hp = self.hp(&o.partials);
+        // The gain's two columns: `P H' S^-1`.
+        let mut gain = [[0.0f64; 2]; SPLIT_CAL_PARAMS];
+        for (g, (x, y)) in gain.iter_mut().zip(hp[0].iter().zip(hp[1].iter())) {
+            *g = [x * si[0] + y * si[1], x * si[1] + y * si[2]];
+        }
+        for (t, g) in self.theta.iter_mut().zip(gain.iter()) {
+            *t += g[0] * r[0] + g[1] * r[1];
+        }
+        let drift = drift_var();
+        let old = self.p;
+        for (i, row) in self.p.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                // Symmetric by construction: the mean of the two halves keeps it so in rounding.
+                let half = |i: usize, k: usize| -> f64 {
+                    let g = gain.get(i).copied().unwrap_or([0.0; 2]);
+                    let (x, y) = (
+                        hp[0].get(k).copied().unwrap_or(0.0),
+                        hp[1].get(k).copied().unwrap_or(0.0),
+                    );
+                    old.get(i).and_then(|r| r.get(k)).copied().unwrap_or(0.0) - g[0] * x - g[1] * y
+                };
+                *v = 0.5 * (half(i, k) + half(k, i));
+                if i == k {
+                    *v += drift.get(i).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        self.samples = self.samples.saturating_add(1);
+    }
+}
+
+/// What the calibrations have counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CalCounts {
+    /// Samples learned from, and samples left out as above [`SPLIT_CAL_GATE_CHI2`].
+    pub samples: u64,
+    pub gated: u64,
+    /// Pairs with a calibration, and those of them in use.
+    pub pairs: u32,
+    pub pairs_in_use: u32,
+    /// Samples of a pair that found the table full: the pair has no calibration.
+    pub table_full: u64,
+    /// Samples left out because their track had given the pair one.
+    pub later: u64,
+    /// Times a calibration started again: for [`SPLIT_RELEARN_TRACKS`] tracks in a row that the
+    /// gate left out on one side, or for its radar's registration starting again.
+    pub restarts: u64,
+}
+
+/// The calibrations of the pairs of radars: [`SPLIT_CAL_PAIRS`] at most, never dropped. A pair
+/// past the limit has none and is judged on the prior alone. Plain data (A7.2: cold, one per
+/// fusion).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitCals {
+    pairs: [PairCal; SPLIT_CAL_PAIRS],
+    used: usize,
+    samples: u64,
+    gated: u64,
+    table_full: u64,
+    later: u32,
+    restarts: u16,
+    /// The threshold of a pair near both its radars, in hundredths
+    /// ([`SPLIT_RAISE_NEAR_CHI2`] unless set).
+    near_centi: u16,
+}
+
+impl Default for SplitCals {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SplitCals {
+    pub const fn new() -> Self {
+        SplitCals {
+            pairs: [FREE_CAL; SPLIT_CAL_PAIRS],
+            used: 0,
+            samples: 0,
+            gated: 0,
+            table_full: 0,
+            later: 0,
+            restarts: 0,
+            near_centi: (SPLIT_RAISE_NEAR_CHI2 * 100.0) as u16,
+        }
+    }
+
+    /// Sets the threshold of a pair near both its radars, for measurement, to the hundredth:
+    /// [`SPLIT_RAISE_CHI2`] makes every pair judged on one threshold. A value outside 1 to 600
+    /// is ignored.
+    pub fn set_near_chi2(&mut self, chi2: f64) {
+        if (1.0..=600.0).contains(&chi2) {
+            self.near_centi = oa_ieee::round(chi2 * 100.0) as u16;
+        }
+    }
+
+    /// The threshold of a pair near both its radars.
+    pub fn near_chi2(&self) -> f64 {
+        f64::from(self.near_centi) / 100.0
+    }
+
+    /// Starts again the calibration of every pair that `radar` is in: the radar was re-aligned
+    /// or its clock stepped, and what was learned of it no longer holds. Until
+    /// [`SPLIT_CAL_TRACKS`] tracks have taught a pair again it is judged on the prior.
+    pub fn restart_radar(&mut self, radar: u16) {
+        let mut n = 0u16;
+        for c in self.pairs.iter_mut().take(self.used) {
+            if (c.lo == radar || c.hi == radar) && (c.tracks > 0 || c.samples > 0) {
+                let restarts = c.restarts.saturating_add(1);
+                *c = PairCal {
+                    restarts,
+                    ..PairCal::new(c.lo, c.hi)
+                };
+                n += 1;
+            }
+        }
+        self.restarts = self.restarts.saturating_add(n);
+    }
+
+    /// The calibration of the pair of radars `x` and `y`, in either order, if it has one.
+    pub fn pair(&self, x: u16, y: u16) -> Option<&PairCal> {
+        let (lo, hi) = (x.min(y), x.max(y));
+        self.pairs
+            .get(..self.used)?
+            .iter()
+            .find(|c| c.lo == lo && c.hi == hi)
+    }
+
+    pub fn counts(&self) -> CalCounts {
+        let held = self.pairs.get(..self.used).unwrap_or(&[]);
+        CalCounts {
+            samples: self.samples,
+            gated: self.gated,
+            pairs: u32::try_from(held.len()).unwrap_or(u32::MAX),
+            pairs_in_use: u32::try_from(held.iter().filter(|c| c.in_use()).count())
+                .unwrap_or(u32::MAX),
+            table_full: self.table_full,
+            later: u64::from(self.later),
+            restarts: u64::from(self.restarts),
+        }
+    }
+
+    /// The statistic of the offset `o` of the pair `(lo, hi)`, lower radar first: the chi-square
+    /// (2 degrees of freedom) of the offset less what the pair's calibration expects, on the
+    /// offset's covariance and the calibration's. A pair with no calibration in use is judged
+    /// on the prior: nothing expected, and the prior's covariance.
+    fn stat(&self, (lo, hi): (u16, u16), o: &PairOffset) -> Option<f64> {
+        let prior = PairCal::new(lo, hi);
+        let cal = self.pair(lo, hi).filter(|c| c.in_use()).unwrap_or(&prior);
+        let (mean, add) = cal.expect(&o.partials);
+        quad_form(
+            [o.d[0] - mean[0], o.d[1] - mean[1]],
+            [o.cov[0] + add[0], o.cov[1] + add[1], o.cov[2] + add[2]],
+        )
+    }
+
+    /// What a plot of the radar `x` is expected to lie from the path of the radar `y` by, with
+    /// the covariance `[ee, en, nn]` of that expectation: the calibration of the pair when it is
+    /// in use, else nothing expected and the covariance of [`SPLIT_REJECT_PRIOR`]. The beams and
+    /// `vel` are as for [`design`], `x`'s first.
+    fn expect_between(
+        &self,
+        (x, bx): (u16, (f64, [f64; 2])),
+        (y, by): (u16, (f64, [f64; 2])),
+        vel: [f64; 2],
+    ) -> ([f64; 2], [f64; 3]) {
+        let prior = PairCal::with_prior(x.min(y), x.max(y), &SPLIT_REJECT_PRIOR);
+        let cal = self.pair(x, y).filter(|c| c.in_use()).unwrap_or(&prior);
+        if x <= y {
+            return cal.expect(&design(bx, by, vel));
+        }
+        // The calibration is of the lower radar from the higher: the other way round.
+        let (mean, cov) = cal.expect(&design(by, bx, vel));
+        ([-mean[0], -mean[1]], cov)
+    }
+
+    /// Offers the offset `o` of the pair `(lo, hi)` as a sample; `first` when the track has
+    /// offered this pair none before. Only a track's first sample is learned from: its later
+    /// ones are counted and left out. Once the calibration is in use, a first sample whose
+    /// statistic is above [`SPLIT_CAL_GATE_CHI2`] is counted and left out as well; when
+    /// [`SPLIT_RELEARN_TRACKS`] of those in a row lie on one side, the calibration starts again
+    /// from the prior (it is two aircraft on one track that the gate is for, and that many
+    /// tracks in a row on one side are the radars, not aircraft). True when it was learned from.
+    fn offer(&mut self, (lo, hi): (u16, u16), o: &PairOffset, first: bool) -> bool {
+        let at = match self
+            .pairs
+            .get(..self.used)
+            .and_then(|p| p.iter().position(|c| c.lo == lo && c.hi == hi))
+        {
+            Some(i) => i,
+            None => {
+                let Some(slot) = self.pairs.get_mut(self.used) else {
+                    self.table_full = self.table_full.saturating_add(1);
+                    return false;
+                };
+                *slot = PairCal::new(lo, hi);
+                self.used += 1;
+                self.used - 1
+            }
+        };
+        if !first {
+            self.later = self.later.saturating_add(1);
+            return false;
+        }
+        let in_use = self.pairs.get(at).is_some_and(PairCal::in_use);
+        let gated = in_use
+            && !self
+                .stat((lo, hi), o)
+                .is_some_and(|c| c <= SPLIT_CAL_GATE_CHI2);
+        let Some(cal) = self.pairs.get_mut(at) else {
+            return false;
+        };
+        if gated {
+            self.gated = self.gated.saturating_add(1);
+            let (mean, _) = cal.expect(&o.partials);
+            if cal.gated_sample([o.d[0] - mean[0], o.d[1] - mean[1]]) {
+                let restarts = cal.restarts.saturating_add(1);
+                *cal = PairCal {
+                    restarts,
+                    ..PairCal::new(lo, hi)
+                };
+                self.restarts = self.restarts.saturating_add(1);
+            }
+            return false;
+        }
+        cal.learn(o);
+        cal.gated_run = 0;
+        cal.tracks = cal.tracks.saturating_add(1);
+        self.samples = self.samples.saturating_add(1);
+        true
+    }
+}
+
+/// The offset of the pair as the lower radar's from the higher's, with the pair in that order.
+fn ordered_offset(a: &RadarFit, b: &RadarFit) -> Option<((u16, u16), PairOffset)> {
+    let (x, y) = if a.radar <= b.radar { (a, b) } else { (b, a) };
+    Some(((x.radar, y.radar), pair_offset(x, y)?))
+}
+
+/// The pair statistic of two radars' plots, `None` when the pair has no evidence: that of the
+/// offset of their paths ([`pair_offset`]). When the two lie on no one path ([`pair_paths`]) it
+/// is the larger of the statistic of the offset of the two paths where both are seen and that
+/// of their velocities as a share of its own threshold ([`SPLIT_VEL_RAISE_CHI2`]) times
+/// [`SPLIT_RAISE_CHI2`], and only when it is above [`SPLIT_RAISE_CHI2`]: two paths that are
+/// close and alike where they cross are no evidence of one aircraft, so they are nothing to
+/// judge. With no calibrations (`None`) an offset is judged on its own covariance alone.
+fn pair_stat(a: &RadarFit, b: &RadarFit, cals: Option<&SplitCals>) -> Option<f64> {
+    let (x, y) = if a.radar <= b.radar { (a, b) } else { (b, a) };
+    let of = |o: &PairOffset| match cals {
+        Some(c) => c.stat((x.radar, y.radar), o),
+        None => quad_form(o.d, o.cov),
+    };
+    if let Some(o) = pair_offset(x, y) {
+        return of(&o);
+    }
+    let (o, vel) = pair_paths(x, y)?;
+    let vel = vel * SPLIT_RAISE_CHI2 / SPLIT_VEL_RAISE_CHI2;
+    let chi2 = oa_math::max_f64(of(&o).unwrap_or(0.0), vel);
+    (chi2 > SPLIT_RAISE_CHI2).then_some(chi2)
+}
+
+/// [`pair_stat`] as a share of the pair's own threshold, times [`SPLIT_RAISE_CHI2`], so that one
+/// number is compared with that for every pair: a pair whose two radars are both within
+/// [`SPLIT_NEAR_RANGE_M`] of their newest plots is judged on the calibrations' near threshold
+/// ([`SPLIT_RAISE_NEAR_CHI2`] unless set), any other on [`SPLIT_RAISE_CHI2`].
+fn pair_stat_scaled(a: &RadarFit, b: &RadarFit, cals: Option<&SplitCals>) -> Option<f64> {
+    let chi2 = pair_stat(a, b, cals)?;
+    let near = oa_math::max_f64(a.beam().0, b.beam().0) < SPLIT_NEAR_RANGE_M;
+    let limit = cals
+        .filter(|_| near)
+        .map_or(SPLIT_RAISE_CHI2, SplitCals::near_chi2);
+    Some(chi2 * SPLIT_RAISE_CHI2 / limit)
+}
+
+/// How a pair of radars on one track was judged ([`PairView`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairKind {
+    /// Nothing to judge: a radar has too few plots in the pair's window or in the span both
+    /// cover ([`pair_window`]).
+    Few,
+    /// Nothing to judge: the plots are there and lie on no one path, nor each radar's on a
+    /// path of its own.
+    NoPath,
+    /// One path with a constant offset holds both radars' plots ([`pair_offset`]).
+    Joint,
+    /// Each radar's plots lie on a path of their own and on no common one ([`pair_paths`]).
+    Paths,
+}
+
+/// What the detector makes of one pair of radars on a track, for measurement: no decision reads
+/// it. A7.2: cold. `radars` is the pair, lower first, and `plots` the plots each holds; `chi2`
+/// is the statistic as a share of the pair's own threshold times [`SPLIT_RAISE_CHI2`] (what
+/// [`SPLIT_RAISE_CHI2`] is compared with; 0 with nothing to judge, or for two paths that are
+/// alike); `limit` the pair's own threshold; `resid` the offset of the lower radar's path from
+/// the higher's less what the calibration expects (east, north, metres) and `cov` the
+/// covariance `[ee, en, nn]` it is judged on; `in_use` whether the pair's calibration is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairView {
+    pub radars: (u16, u16),
+    pub plots: (u8, u8),
+    pub kind: PairKind,
+    pub chi2: f64,
+    pub limit: f64,
+    pub resid: [f64; 2],
+    pub cov: [f64; 3],
+    pub in_use: bool,
+}
+
+impl SplitCals {
+    /// The offset `o` of the pair `(lo, hi)` less what its calibration expects, and the
+    /// covariance it is judged on, as [`SplitCals::stat`] takes them.
+    fn judged(&self, (lo, hi): (u16, u16), o: &PairOffset) -> ([f64; 2], [f64; 3]) {
+        let prior = PairCal::new(lo, hi);
+        let cal = self.pair(lo, hi).filter(|c| c.in_use()).unwrap_or(&prior);
+        let (mean, add) = cal.expect(&o.partials);
+        (
+            [o.d[0] - mean[0], o.d[1] - mean[1]],
+            [o.cov[0] + add[0], o.cov[1] + add[1], o.cov[2] + add[2]],
+        )
+    }
+}
+
+/// [`PairView`] of two radars' plots; `None` when either slot is free.
+fn pair_view(a: &RadarFit, b: &RadarFit, cals: Option<&SplitCals>) -> Option<PairView> {
+    if a.radar == FREE_RADAR || b.radar == FREE_RADAR {
+        return None;
+    }
+    let (x, y) = if a.radar <= b.radar { (a, b) } else { (b, a) };
+    let near = oa_math::max_f64(x.beam().0, y.beam().0) < SPLIT_NEAR_RANGE_M;
+    let limit = cals
+        .filter(|_| near)
+        .map_or(SPLIT_RAISE_CHI2, SplitCals::near_chi2);
+    let (kind, o) = match (pair_offset(x, y), pair_paths(x, y)) {
+        (Some(o), _) => (PairKind::Joint, Some(o)),
+        (None, Some((o, _))) => (PairKind::Paths, Some(o)),
+        (None, None) if pair_window(x, y).is_none() => (PairKind::Few, None),
+        (None, None) => (PairKind::NoPath, None),
+    };
+    let (resid, cov) = match (o, cals) {
+        (Some(o), Some(c)) => c.judged((x.radar, y.radar), &o),
+        (Some(o), None) => (o.d, o.cov),
+        (None, _) => ([0.0; 2], [0.0; 3]),
+    };
+    Some(PairView {
+        radars: (x.radar, y.radar),
+        plots: (x.len, y.len),
+        kind,
+        chi2: pair_stat_scaled(x, y, cals).unwrap_or(0.0),
+        limit,
+        resid,
+        cov,
+        in_use: cals
+            .and_then(|c| c.pair(x.radar, y.radar))
+            .is_some_and(PairCal::in_use),
+    })
 }
 
 /// The chi-square (2 degrees of freedom) of the difference `d` on the covariance `c` =
@@ -620,9 +1618,12 @@ impl TrackSplit {
             has_origin: false,
             slots: [FREE_FIT; SPLIT_RADAR_SLOTS],
             born: 0,
+            taught: 0,
             active: false,
             calm: 0,
             run: 0,
+            unjudged: 0,
+            apart: false,
             freed: FREE_RADAR,
             last_stats: [0.0; 3],
         }
@@ -644,6 +1645,11 @@ impl TrackSplit {
         self.active
     }
 
+    /// Whether the last observation found a pair of radars' applied plots apart.
+    pub fn is_apart(&self) -> bool {
+        self.apart
+    }
+
     /// Whether a caller that frees plots leaves `radar`'s plots on this track free: the flag is up
     /// and `radar` is the later of the pair that disagrees.
     pub fn frees(&self, radar: u16) -> bool {
@@ -653,7 +1659,7 @@ impl TrackSplit {
     /// The statistic a threshold has to be under for the flag to be up now: the least pair
     /// statistic of the last [`SPLIT_PERSIST`] observations, 0 before there have been that many.
     pub fn stat_run(&self) -> f64 {
-        let [x, y, z] = self.last_stats;
+        let [x, y, z] = self.last_stats.map(f64::from);
         oa_math::min_f64(oa_math::min_f64(x, y), z)
     }
 
@@ -662,6 +1668,12 @@ impl TrackSplit {
     pub(crate) fn newest_pos(&self, radar: u16) -> Option<[f32; 2]> {
         let fit = self.slots.iter().find(|s| s.radar == radar)?;
         fit.held().last().map(|p| p.pos)
+    }
+
+    /// The floor covariance held for `radar`, that of its newest plot (tests).
+    #[cfg(test)]
+    pub(crate) fn newest_floor(&self, radar: u16) -> Option<[f32; 3]> {
+        self.slots.iter().find(|s| s.radar == radar).map(|s| s.bias)
     }
 
     /// Whether `radar` has a slot, so applied plots, on the track.
@@ -692,6 +1704,19 @@ impl TrackSplit {
         plot: &SplitPlot,
         evidence: Option<&SplitEvidence>,
     ) -> SplitObs {
+        self.observe_cal((radar, t_ns, period_ns), plot, evidence, None)
+    }
+
+    /// [`TrackSplit::observe_with`] with the calibrations of the pairs of radars
+    /// ([`SplitCals`]): each pair is judged on its calibration, and a pair whose two radars
+    /// have each taken a whole record of new plots since they last gave a sample gives one.
+    pub fn observe_cal(
+        &mut self,
+        (radar, t_ns, period_ns): (u16, i64, i64),
+        plot: &SplitPlot,
+        evidence: Option<&SplitEvidence>,
+        cals: Option<&mut SplitCals>,
+    ) -> SplitObs {
         let none = SplitObs {
             edge: SplitEdge::Same,
             evicted: false,
@@ -700,6 +1725,7 @@ impl TrackSplit {
             .iter()
             .chain(plot.cov.iter())
             .chain(plot.bias.iter())
+            .chain([plot.range_m, plot.az_deg].iter())
             .all(|v| v.is_finite());
         if radar == FREE_RADAR || !finite || plot.cov[0] <= 0.0 || plot.cov[2] <= 0.0 {
             return none;
@@ -738,7 +1764,7 @@ impl TrackSplit {
             },
         };
         let born = self.born;
-        let mut fresh = false;
+        let (mut fresh, mut took) = (false, false);
         if let Some(s) = at.and_then(|i| self.slots.get_mut(i)) {
             if s.radar != radar {
                 *s = RadarFit {
@@ -750,6 +1776,7 @@ impl TrackSplit {
             }
             // An empty slot's newest time is the least there is, so the first plot always fits.
             if now >= s.last_ms() {
+                took = true;
                 let rec = PlotRec {
                     t_ms: now,
                     pos: [plot.east_m as f32, plot.north_m as f32],
@@ -767,15 +1794,60 @@ impl TrackSplit {
                     s.len += 1;
                 }
                 s.period_ms = period_ms;
+                s.quiet = 0;
                 s.bias = plot.bias.map(|v| v as f32);
+                s.fresh = (s.fresh + 1) % SPLIT_PLOTS as u8;
+                // Whole units, wrapped to the circle and held at the largest range.
+                let az = oa_ieee::round(oa_math::rem_euclid(plot.az_deg, 360.0) * AZ_UNITS / 360.0);
+                s.az_q = (az as u32 % AZ_UNITS as u32) as u16;
+                let range = oa_ieee::round(plot.range_m / RANGE_UNIT_M);
+                s.range_q = oa_math::min_f64(oa_math::max_f64(range, 0.0), 65_535.0) as u16;
             }
         }
         if fresh {
             self.born = self.born.saturating_add(1);
         }
         self.drop_silent(now);
-        let edge = self.judge_with(evidence.map(|e| (e, t_ns)));
+        let mut cals = cals;
+        if let (Some(c), Some(at)) = (cals.as_deref_mut(), at.filter(|_| took)) {
+            self.give_samples(at, c);
+        }
+        let edge = self.judge_cal(evidence.map(|e| (e, t_ns)), cals.as_deref());
         SplitObs { edge, evicted }
+    }
+
+    /// Offers the calibrations a sample of this track for each pair that the radar in slot `at`,
+    /// which has just taken a plot, leads: the radar of a pair with the longer scan period (the
+    /// lower radar when they are equal) leads it. A sample is offered each time the leading radar
+    /// has taken [`SPLIT_PLOTS`] more plots, both radars holding that many, and only the first
+    /// that the track offers a pair in its life is a first sample ([`SplitCals::offer`]).
+    fn give_samples(&mut self, at: usize, cals: &mut SplitCals) {
+        let Some(lead) = self.slots.get(at).copied() else {
+            return;
+        };
+        let whole = |s: &RadarFit| s.radar != FREE_RADAR && usize::from(s.len) == SPLIT_PLOTS;
+        if !(whole(&lead) && lead.fresh == 0) {
+            return;
+        }
+        for k in (0..SPLIT_RADAR_SLOTS).filter(|k| *k != at) {
+            let Some(other) = self.slots.get(k).copied().filter(whole) else {
+                continue;
+            };
+            let leads = (lead.period_ms, other.radar) > (other.period_ms, lead.radar);
+            if !leads {
+                continue;
+            }
+            let Some((pair, o)) = ordered_offset(&lead, &other) else {
+                continue;
+            };
+            // One sample a pair for the track's life, learned from or not: a radar that fades
+            // and comes back does not make the track count twice, and a sample the gate left
+            // out is not offered again until noise lets one through.
+            let bit = pair_bit(pair);
+            let first = self.taught & bit == 0;
+            self.taught |= bit;
+            cals.offer(pair, &o, first);
+        }
     }
 
     /// A radar silent for more than its allowance at `now_ms` (from the record's base) no longer
@@ -783,12 +1855,54 @@ impl TrackSplit {
     fn drop_silent(&mut self, now_ms: i32) {
         for s in &mut self.slots {
             let hold = i64::from(s.period_ms).saturating_mul(CODE_SILENT_SCANS);
-            if s.radar != FREE_RADAR
-                && i64::from(now_ms).saturating_sub(i64::from(s.last_ms())) > hold
-            {
+            if s.radar != FREE_RADAR && i64::from(now_ms).saturating_sub(s.heard_ms()) > hold {
                 *s = FREE_FIT;
             }
         }
+    }
+
+    /// Notes a plot of `radar` at `t_ns` that was applied to the track but has no height of its
+    /// own, so that where it lies says nothing (OA-TRK-479). The radar is heard, not silent; the
+    /// plot is one with nothing to judge, through [`SPLIT_HOLD_PLOTS`] of which a raised flag is
+    /// held. A radar with no plot held on the track is not noted.
+    pub fn touch(&mut self, radar: u16, t_ns: i64) -> SplitEdge {
+        let Some(now) = offset_ms(self.base_ns, t_ns) else {
+            return SplitEdge::Same;
+        };
+        let Some(s) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.radar == radar && s.len > 0)
+        else {
+            return SplitEdge::Same;
+        };
+        let scans = i64::from(now)
+            .saturating_sub(i64::from(s.last_ms()))
+            .checked_div(i64::from(s.period_ms))
+            .unwrap_or(0);
+        s.quiet = s
+            .quiet
+            .max(u8::try_from(scans.clamp(0, 255)).unwrap_or(u8::MAX));
+        self.drop_silent(now);
+        self.unjudged_plot()
+    }
+
+    /// One more applied plot with nothing to judge: the flag and its counts stay as they are
+    /// through [`SPLIT_HOLD_PLOTS`] of them in a row, and the next clears a raised flag. Fewer
+    /// than two radars clear it at once, as always.
+    fn unjudged_plot(&mut self) -> SplitEdge {
+        self.unjudged = self.unjudged.saturating_add(1);
+        if self.active && (self.radars_held() < 2 || self.unjudged > SPLIT_HOLD_PLOTS) {
+            self.active = false;
+            self.run = 0;
+            self.calm = 0;
+            self.unjudged = 0;
+            self.apart = false;
+            self.freed = FREE_RADAR;
+            self.last_stats = [0.0; 3];
+            return SplitEdge::Cleared;
+        }
+        SplitEdge::Same
     }
 
     /// A raised flag at `t_ns` with no plot to judge: drops the radars silent for more than
@@ -818,8 +1932,7 @@ impl TrackSplit {
     /// at `now_ns` (dropped as explained by another track): no pair of applied fits disagrees
     /// at the last observation and no run stands. True when it cleared.
     pub fn clear_explained(&mut self, now_ns: i64, evidence: Option<&SplitEvidence>) -> bool {
-        let held = self.last_stats[2] > SPLIT_RAISE_CHI2
-            || evidence.is_some_and(|e| self.evidence_radar(e, now_ns).is_some());
+        let held = self.apart || evidence.is_some_and(|e| self.evidence_radar(e, now_ns).is_some());
         if !self.active || held {
             return false;
         }
@@ -828,6 +1941,33 @@ impl TrackSplit {
         self.calm = 0;
         self.freed = FREE_RADAR;
         true
+    }
+
+    /// What a plot of `radar`, at `range_m` and `az_deg` from it, is expected to lie from this
+    /// track by, and the covariance of that, on the calibration of `radar` with the radar that
+    /// feeds the track: the one with the most applied plots held, at least
+    /// [`SPLIT_OVERLAP_PLOTS`] (the first slot on a tie). `vel` is the track's velocity, m/s.
+    /// `None` when no other radar feeds the track so.
+    pub fn expected_offset(
+        &self,
+        radar: u16,
+        (range_m, az_deg): (f64, f64),
+        vel: [f64; 2],
+        cals: &SplitCals,
+    ) -> Option<([f64; 2], [f64; 3])> {
+        let mut feeder: Option<&RadarFit> = None;
+        for s in &self.slots {
+            let fit = s.radar != FREE_RADAR
+                && s.radar != radar
+                && usize::from(s.len) >= SPLIT_OVERLAP_PLOTS;
+            if fit && feeder.is_none_or(|f| s.len > f.len) {
+                feeder = Some(s);
+            }
+        }
+        let feeder = feeder?;
+        let az = az_deg.to_radians();
+        let beam = (range_m, [oa_math::sin(az), oa_math::cos(az)]);
+        Some(cals.expect_between((radar, beam), (feeder.radar, feeder.beam()), vel))
     }
 
     /// The radar whose rejected plots stand for a second object at `now_ns`: its run is full and
@@ -847,21 +1987,52 @@ impl TrackSplit {
         ev.full_runs(now_ns).find(|r| feeding(*r))
     }
 
+    /// Each pair of radars that holds plots on the track as the detector judges it now
+    /// ([`PairView`]), into `out`; the number written. For measurement: nothing is changed.
+    pub fn views(&self, cals: Option<&SplitCals>, out: &mut [PairView; 6]) -> usize {
+        let mut n = 0;
+        let mut rest = self.slots.as_slice();
+        while let Some((a, others)) = rest.split_first() {
+            for b in others {
+                if let (Some(v), Some(slot)) = (pair_view(a, b, cals), out.get_mut(n)) {
+                    *slot = v;
+                    n += 1;
+                }
+            }
+            rest = others;
+        }
+        n
+    }
+
+    /// The observations in a row over the threshold, the calm ones in a row while raised, and
+    /// the applied plots in a row with nothing to judge. For measurement.
+    pub fn counts(&self) -> (u8, u8, u8) {
+        (self.run, self.calm, self.unjudged)
+    }
+
     #[cfg(test)]
     fn judge(&mut self) -> SplitEdge {
         self.judge_with(None)
     }
 
     fn judge_with(&mut self, ev: Option<(&SplitEvidence, i64)>) -> SplitEdge {
+        self.judge_cal(ev, None)
+    }
+
+    fn judge_cal(
+        &mut self,
+        ev: Option<(&SplitEvidence, i64)>,
+        cals: Option<&SplitCals>,
+    ) -> SplitEdge {
         // The pair with the largest statistic among those with evidence.
         let mut best = 0.0f64;
-        let mut best_pair: Option<(u16, u32, u16, u32)> = None;
+        let mut best_pair: Option<(u16, u16, u16, u16)> = None;
         let mut any_pair = false;
         let mut rest = self.slots.as_slice();
         while let Some((a, others)) = rest.split_first() {
             for b in others {
                 // A free slot holds no plots, so a pair with one has no evidence.
-                let Some(chi2) = pair_stat(a, b) else {
+                let Some(chi2) = pair_stat_scaled(a, b, cals) else {
                     continue;
                 };
                 any_pair = true;
@@ -872,13 +2043,19 @@ impl TrackSplit {
             }
             rest = others;
         }
+        let evidence = ev.and_then(|(e, now_ns)| self.evidence_radar(e, now_ns));
+        if !any_pair && evidence.is_none() {
+            // Nothing to judge is not a judgement that the track is one aircraft: the flag and
+            // its counts stay as they are (two aircraft whose paths part give no pair for a few
+            // plots just as they separate).
+            return self.unjudged_plot();
+        }
+        self.unjudged = 0;
         if any_pair {
-            self.last_stats = [self.last_stats[1], self.last_stats[2], best];
-        } else {
-            self.last_stats = [0.0; 3];
+            self.last_stats = [self.last_stats[1], self.last_stats[2], best as f32];
         }
         let pair_conflict = best > SPLIT_RAISE_CHI2;
-        let evidence = ev.and_then(|(e, now_ns)| self.evidence_radar(e, now_ns));
+        self.apart = pair_conflict;
         let conflict = pair_conflict || evidence.is_some();
         if conflict {
             self.run = self.run.saturating_add(1);
@@ -906,6 +2083,12 @@ impl TrackSplit {
             self.freed = FREE_RADAR;
             return SplitEdge::Same;
         }
+        if any_pair && best > SPLIT_CALM_CHI2 && self.radars_held() >= 2 {
+            // Short of raising it is not agreement: two aircraft at a separation the radars
+            // can only just tell sit about the threshold, and the flag would come and go.
+            self.calm = 0;
+            return SplitEdge::Same;
+        }
         self.calm = self.calm.saturating_add(1);
         if self.radars_held() < 2 || self.calm >= SPLIT_CALM_PLOTS {
             self.active = false;
@@ -931,6 +2114,8 @@ mod tests {
             north_m: n,
             cov: COV,
             bias: [0.0; 3],
+            range_m: 50_000.0,
+            az_deg: 0.0,
         }
     }
 
@@ -1159,14 +2344,23 @@ mod tests {
         assert!((got - want).abs() <= tol, "got {got}, want {want}");
     }
 
+    /// For values that pass through the joint fit's elimination: equal to nine places.
+    fn near(got: f64, want: f64) {
+        let tol = 1e-9 * want.abs().max(1.0);
+        assert!((got - want).abs() <= tol, "got {got}, want {want}");
+    }
+
     #[test]
-    fn the_limits_are_the_1e_4_quantiles_for_one_to_six_degrees_of_freedom() {
-        let want = [15.14, 18.42, 21.11, 23.51, 25.74, 27.86];
+    fn the_limits_are_the_1e_4_quantiles_for_one_to_thirteen_degrees_of_freedom() {
+        let want = [
+            15.14, 18.42, 21.11, 23.51, 25.74, 27.86, 29.88, 31.83, 33.72, 35.56, 37.37, 39.13,
+            40.87,
+        ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(chi2_limit(i + 1), Some(*w), "dof {}", i + 1);
         }
         assert_eq!(chi2_limit(0), None);
-        assert_eq!(chi2_limit(7), None);
+        assert_eq!(chi2_limit(14), None);
     }
 
     #[test]
@@ -1369,7 +2563,7 @@ mod tests {
 
     fn radar_fit(
         radar: u16,
-        born: u32,
+        born: u16,
         at: &[(i32, f32, f32)],
         var: [f32; 2],
         bias: [f32; 3],
@@ -1388,27 +2582,22 @@ mod tests {
         f
     }
 
-    /// Two radars' plots at 0, 2, 4 and 6 s on straight lines: radar one east 100 + 4 dt and north
-    /// 50 - 2 dt with variances 4 and 16, radar two east 40 + dt and north 10 + 3 dt with
-    /// variances 12 and 8 (dt from 3 s). The fits at 3 s differ by (60, 40) and have variances
-    /// 1 and 4 (radar one), 3 and 2 (radar two).
+    /// Two radars' plots at 0, 5, 10 and 15 s on parallel straight lines: radar one east
+    /// 100 + 4 dt and north 50 - 2 dt with variances 4 and 16, radar two (60, 40) from it with
+    /// variances 12 and 8. Both radars' plots are at the same times, so the joint fit's offset is
+    /// the difference of the two radars' means, (60, 40), with variances 4/4 + 12/4 = 4 and
+    /// 16/4 + 8/4 = 6.
     fn lines(bias_a: [f32; 3], bias_b: [f32; 3]) -> (RadarFit, RadarFit) {
-        let t = [0, 2000, 4000, 6000];
-        let a: Vec<_> = t
-            .iter()
-            .zip([88.0, 96.0, 104.0, 112.0])
-            .zip([56.0, 52.0, 48.0, 44.0])
-            .map(|((&t, e), n)| (t, e, n))
-            .collect();
-        let b: Vec<_> = t
-            .iter()
-            .zip([37.0, 39.0, 41.0, 43.0])
-            .zip([1.0, 7.0, 13.0, 19.0])
-            .map(|((&t, e), n)| (t, e, n))
-            .collect();
+        let at = |de: f32, dn: f32| -> Vec<(i32, f32, f32)> {
+            [-7.5f32, -2.5, 2.5, 7.5]
+                .iter()
+                .zip([0, 5000, 10_000, 15_000])
+                .map(|(dt, t)| (t, 100.0 + 4.0 * dt - de, 50.0 - 2.0 * dt - dn))
+                .collect()
+        };
         (
-            radar_fit(1, 0, &a, [4.0, 16.0], bias_a),
-            radar_fit(2, 1, &b, [12.0, 8.0], bias_b),
+            radar_fit(1, 0, &at(0.0, 0.0), [4.0, 16.0], bias_a),
+            radar_fit(2, 1, &at(60.0, 40.0), [12.0, 8.0], bias_b),
         )
     }
 
@@ -1428,9 +2617,9 @@ mod tests {
         ];
         for (ba, bb, want) in cases {
             let (a, b) = lines(ba, bb);
-            close(pair_stat(&a, &b).unwrap(), want);
+            near(pair_stat(&a, &b, None).unwrap(), want);
             // The order of the two radars does not matter.
-            close(pair_stat(&b, &a).unwrap(), want);
+            near(pair_stat(&b, &a, None).unwrap(), want);
         }
     }
 
@@ -1439,67 +2628,89 @@ mod tests {
         // Bias terms that leave c = [1, 2, 1] (determinant -3): the quotient of the two negatives
         // for the difference (60, 40) is +1466.7, which must not be taken for a statistic.
         let (a, b) = lines([-1.5, 1.0, -2.5], [-1.5, 1.0, -2.5]);
-        assert!(pair_stat(&a, &b).is_none());
+        assert!(pair_stat(&a, &b, None).is_none());
         // c = [4, 2, 1]: determinant exactly zero.
         let (a, b) = lines([0.0, 1.0, -2.5], [0.0, 1.0, -2.5]);
-        assert!(pair_stat(&a, &b).is_none());
+        assert!(pair_stat(&a, &b, None).is_none());
         // A negative-definite covariance (c0 and c2 at -8, determinant 64) with no difference
         // between the fits would give a statistic of zero: still none.
-        let flat = |r: u16, born: u32, bias: [f32; 3]| {
+        let flat = |r: u16, born: u16, bias: [f32; 3]| {
             radar_fit(
                 r,
                 born,
                 &[
                     (0, 1.0, 1.0),
-                    (2000, 1.0, 1.0),
-                    (4000, 1.0, 1.0),
-                    (6000, 1.0, 1.0),
+                    (5000, 1.0, 1.0),
+                    (10_000, 1.0, 1.0),
+                    (15_000, 1.0, 1.0),
                 ],
                 [4.0, 4.0],
                 bias,
             )
         };
         let (a, b) = (flat(1, 0, [-5.0, 0.0, -5.0]), flat(2, 1, [-5.0, 0.0, -5.0]));
-        assert!(pair_stat(&a, &b).is_none());
+        assert!(pair_stat(&a, &b, None).is_none());
         // The same radars with positive bias are a pair with a statistic of zero.
         let (a, b) = (flat(1, 0, [5.0, 0.0, 5.0]), flat(2, 1, [5.0, 0.0, 5.0]));
-        assert_eq!(pair_stat(&a, &b), Some(0.0));
+        assert_eq!(pair_stat(&a, &b, None), Some(0.0));
     }
 
+    // REQ: OA-TRK-476
     #[test]
-    fn a_pair_needs_four_plots_of_each_radar_inside_the_common_span() {
+    fn a_pair_needs_three_plots_of_each_radar_in_the_window_and_two_in_the_common_span() {
         let grid = |t0: i32, step: i32, n: usize| -> Vec<(i32, f32, f32)> {
             (0..n as i32)
-                .map(|k| (t0 + k * step, 10.0 + k as f32, 5.0))
+                .map(|k| (t0 + k * step, 10.0 + (t0 + k * step) as f32 / 1000.0, 5.0))
                 .collect()
         };
-        // Radar two every second from 0, eight plots; radar one 1 s, 3 s, 5 s, 7 s: four inside
-        // 1 s to 7 s for each. Exactly four is enough.
-        let two = radar_fit(2, 1, &grid(0, 1000, 8), [1.0, 1.0], [0.0; 3]);
-        let one4 = radar_fit(1, 0, &grid(1000, 2000, 4), [1.0, 1.0], [0.0; 3]);
-        assert!(pair_stat(&one4, &two).is_some());
-        assert!(pair_stat(&two, &one4).is_some());
-        // Radar one's first three plots: three inside, whichever side it is on.
-        let one3 = radar_fit(1, 0, &grid(1000, 2000, 3), [1.0, 1.0], [0.0; 3]);
-        assert!(pair_stat(&one3, &two).is_none());
-        assert!(pair_stat(&two, &one3).is_none());
+        let fit = |r: u16, at: &[(i32, f32, f32)]| radar_fit(r, r, at, [1.0, 1.0], [0.0; 3]);
+        // Radar two every second from 0 to 7 s; radar one at 1, 3 and 5 s: three is enough.
+        let two = fit(2, &grid(0, 1000, 8));
+        let one3 = fit(1, &grid(1000, 2000, 3));
+        assert!(pair_stat(&one3, &two, None).is_some());
+        assert!(pair_stat(&two, &one3, None).is_some());
+        // Two plots are not, whichever side they are on.
+        let one2 = fit(1, &grid(1000, 2000, 2));
+        assert!(pair_stat(&one2, &two, None).is_none());
+        assert!(pair_stat(&two, &one2, None).is_none());
+        // Radar one at 5, 7 and 10 s: two of its plots are inside the span both cover (5 to 7 s).
+        let at = |ts: [i32; 3]| ts.map(|t| (t, 10.0 + t as f32 / 1000.0, 5.0));
+        assert!(pair_stat(&fit(1, &at([5000, 7000, 10_000])), &two, None).is_some());
+        // At 5, 9 and 10 s only one is.
+        assert!(pair_stat(&fit(1, &at([5000, 9000, 10_000])), &two, None).is_none());
+        assert!(pair_stat(&two, &fit(1, &at([5000, 9000, 10_000])), None).is_none());
         // Spans that do not meet.
-        let late = radar_fit(1, 0, &grid(20_000, 1000, 5), [1.0, 1.0], [0.0; 3]);
-        assert!(pair_stat(&late, &two).is_none());
-        // A radar with one axis that fits neither line nor curve gives nothing.
-        let mut wild = one4;
+        let late = fit(1, &grid(20_000, 1000, 5));
+        assert!(pair_stat(&late, &two, None).is_none());
+        // The window starts the longer scan period before the later of the two oldest plots.
+        // With half-second periods and radar one starting at 5.5 s, radar two's plots from 5 s
+        // count (5, 6 and 7 s: three); with radar one starting at 5.75 s they are two, though
+        // two are inside the common span.
+        let short = |mut f: RadarFit| {
+            f.period_ms = 500;
+            f
+        };
+        let two = short(two);
+        assert!(pair_stat(&short(fit(1, &grid(5500, 750, 3))), &two, None).is_some());
+        assert!(pair_stat(&short(fit(1, &grid(5750, 625, 3))), &two, None).is_none());
+        // The longer of the two periods sets it: radar one at 12 s a scan reaches back past 0 s.
+        assert!(pair_stat(&fit(1, &grid(5750, 625, 3)), &two, None).is_some());
+        // A pair whose plots fit neither one line nor one curve gives nothing.
+        let mut wild = fit(1, &grid(1000, 1000, 6));
         wild.plots[1].pos[1] = 5000.0;
-        assert!(pair_stat(&wild, &two).is_none());
+        assert!(pair_stat(&wild, &two, None).is_none());
         wild.plots[1].pos = [5000.0, 5.0];
-        assert!(pair_stat(&wild, &two).is_none());
-        assert!(pair_stat(&two, &wild).is_none());
+        assert!(pair_stat(&wild, &two, None).is_none());
+        assert!(pair_stat(&two, &wild, None).is_none());
     }
 
-    /// Two radars with four plots each at 0, 2, 4 and 6 s, flat in east at `ea` and `eb` and in
-    /// north at zero, plot variance 1 each way, bias covariances `[ba, 0, 0]` and `[bb, 0, 0]`.
-    /// The fits have variance 1/4 each, so with no bias the statistic is `2 (ea - eb)^2`.
+    /// Two radars with four plots each at 0, 5, 10 and 15 s, flat in east at `ea` and `eb` and
+    /// in north at zero, plot variance 1 each way, bias covariances `[ba, 0, 0]` and
+    /// `[bb, 0, 0]`. The offset is `ea - eb` with variance 1/4 + 1/4, so with no bias the
+    /// statistic is `2 (ea - eb)^2`. (The times from their middle are quarters of the fit's ten
+    /// seconds, so the fit's sums are exact.)
     fn flat_pair(ea: f32, eb: f32, ba: f32, bb: f32) -> TrackSplit {
-        let at = |e: f32| [0, 2000, 4000, 6000].map(|t| (t, e, 0.0));
+        let at = |e: f32| [0, 5000, 10_000, 15_000].map(|t| (t, e, 0.0));
         let mut s = TrackSplit::new();
         s.slots[0] = radar_fit(1, 0, &at(ea), [1.0, 1.0], [ba, 0.0, 0.0]);
         s.slots[1] = radar_fit(2, 1, &at(eb), [1.0, 1.0], [bb, 0.0, 0.0]);
@@ -1507,7 +2718,53 @@ mod tests {
     }
 
     fn stat_of(t: &TrackSplit) -> f64 {
-        pair_stat(&t.slots[0], &t.slots[1]).unwrap()
+        pair_stat(&t.slots[0], &t.slots[1], None).unwrap()
+    }
+
+    // REQ: OA-TRK-481
+    #[test]
+    fn the_view_of_a_pair_is_what_it_is_judged_on_and_changes_nothing() {
+        // 4 m apart east with no bias: the offset is 4 on a variance of a half each way, 32.
+        let t = flat_pair(4.0, 0.0, 0.0, 0.0);
+        let before = t;
+        let blank = PairView {
+            radars: (0, 0),
+            plots: (0, 0),
+            kind: PairKind::Few,
+            chi2: 0.0,
+            limit: 0.0,
+            resid: [0.0; 2],
+            cov: [0.0; 3],
+            in_use: false,
+        };
+        let mut out = [blank; 6];
+        assert_eq!(t.views(None, &mut out), 1);
+        assert_eq!(t, before);
+        let v = out[0];
+        assert_eq!(
+            (v.radars, v.plots, v.kind),
+            ((1, 2), (4, 4), PairKind::Joint)
+        );
+        assert_eq!((v.chi2, v.limit, v.in_use), (32.0, SPLIT_RAISE_CHI2, false));
+        assert_eq!((v.resid, v.cov), ([4.0, 0.0], [0.5, 0.0, 0.5]));
+        assert_eq!(out[1], blank);
+        assert_eq!(t.counts(), (0, 0, 0));
+        // A radar with one plot: the pair is there and has nothing to judge.
+        let mut few = flat_pair(4.0, 0.0, 0.0, 0.0);
+        few.slots[1].len = 1;
+        assert_eq!(few.views(None, &mut out), 1);
+        assert_eq!(
+            (out[0].kind, out[0].chi2, out[0].plots),
+            (PairKind::Few, 0.0, (4, 1))
+        );
+        // One radar: no pair.
+        few.slots[1] = FREE_FIT;
+        assert_eq!(few.views(None, &mut out), 0);
+        // The counts are the run, the calm run and the plots with nothing to judge.
+        let mut up = flat_pair(4.0, 0.0, 0.0, 0.0);
+        up.judge();
+        up.judge();
+        assert_eq!(up.counts(), (2, 0, 0));
     }
 
     // The covariance 0.5 + bias with bias 0.3695652186870575 and -1.2957530604040812e-9 (both
@@ -1558,6 +2815,69 @@ mod tests {
         assert_eq!(held(BIAS_B_ON), (true, false));
         assert_eq!(held(BIAS_B_UNDER), (true, false));
         assert_eq!(held(BIAS_B_OVER), (false, true));
+    }
+
+    // REQ: OA-TRK-487
+    #[test]
+    fn a_raised_flag_clears_at_half_the_threshold_and_not_between_it_and_the_threshold() {
+        assert_eq!(SPLIT_CALM_CHI2, 9.2);
+        // The pair of `the_flag_is_raised_above_18_4_and_not_at_it` with every variance
+        // doubled: each statistic is exactly half, so 18.4 becomes 9.2.
+        let pair = |bias_b: f32| {
+            let at = |e: f32| [0, 5000, 10_000, 15_000].map(|t| (t, e, 0.0));
+            let mut s = TrackSplit::new();
+            s.slots[0] = radar_fit(1, 0, &at(4.0), [2.0, 2.0], [2.0 * BIAS_A, 0.0, 0.0]);
+            s.slots[1] = radar_fit(2, 1, &at(0.0), [2.0, 2.0], [2.0 * bias_b, 0.0, 0.0]);
+            s
+        };
+        assert_eq!(stat_of(&pair(BIAS_B_ON)), 9.2);
+        assert!(stat_of(&pair(BIAS_B_OVER)) > 9.2);
+        assert!(stat_of(&pair(BIAS_B_UNDER)) < 9.2);
+        // At it and under it a raised flag clears with the third observation.
+        for bias_b in [BIAS_B_ON, BIAS_B_UNDER] {
+            let mut t = pair(bias_b);
+            t.active = true;
+            assert_eq!(t.judge(), SplitEdge::Same);
+            assert_eq!(t.judge(), SplitEdge::Same);
+            assert_eq!(t.counts(), (0, 2, 0));
+            assert_eq!(t.judge(), SplitEdge::Cleared);
+        }
+        // Over it the flag stays up and no calm observation is counted, however many come.
+        let mut t = pair(BIAS_B_OVER);
+        t.active = true;
+        for _ in 0..10 {
+            assert_eq!(t.judge(), SplitEdge::Same);
+            assert_eq!(t.counts(), (0, 0, 0));
+        }
+        assert!(t.is_active());
+        // The same observations raise nothing on a track with no flag.
+        let mut t = pair(BIAS_B_OVER);
+        for _ in 0..10 {
+            assert_eq!(t.judge(), SplitEdge::Same);
+        }
+        assert!(!t.is_active());
+        // An observation between the two starts the count of calm ones again: 3 m apart is
+        // a statistic of 18 on the flat pair.
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        t.active = true;
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        set_east(&mut t, 0, 3.0);
+        assert_eq!(stat_of(&t), 18.0);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.counts(), (0, 0, 0));
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert!(t.is_active());
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+        // With one radar left the flag clears at once whatever the last statistic was.
+        let mut t = pair(BIAS_B_OVER);
+        t.active = true;
+        t.judge();
+        t.slots[1] = FREE_FIT;
+        assert_eq!(t.judge(), SplitEdge::Cleared);
     }
 
     /// Sets the east of every plot of slot `i` (the track's two radars flat, `gap` m apart).
@@ -1635,7 +2955,7 @@ mod tests {
 
     #[test]
     fn the_radar_freed_is_the_one_born_later_whichever_slot_it_is_in() {
-        let freed_of = |first: u16, second: u16, born: [u32; 2]| {
+        let freed_of = |first: u16, second: u16, born: [u16; 2]| {
             let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
             t.slots[0].radar = first;
             t.slots[0].born = born[0];
@@ -1672,7 +2992,7 @@ mod tests {
     fn the_least_of_the_last_three_statistics_is_what_the_threshold_has_to_be_under() {
         // The track's own statistic is 50 (its pair 5 m apart); the two before it are set.
         for (q, r, want) in [
-            (10.0, 30.0, 10.0),
+            (10.0f32, 30.0f32, 10.0f64),
             (30.0, 10.0, 10.0),
             (10.0, 90.0, 10.0),
             (90.0, 10.0, 10.0),
@@ -1685,13 +3005,13 @@ mod tests {
             assert_eq!(t.last_stats, [q, r, 50.0]);
             assert_eq!(t.stat_run(), want, "{q} {r}");
         }
-        // No pair with evidence: the history is zeroed.
+        // No pair with evidence is no judgement: the history is as it was.
         let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
         t.slots[1] = FREE_FIT;
         t.last_stats = [1.0, 2.0, 3.0];
         t.judge();
-        assert_eq!(t.last_stats, [0.0; 3]);
-        assert_eq!(t.stat_run(), 0.0);
+        assert_eq!(t.last_stats, [1.0, 2.0, 3.0]);
+        assert_eq!(t.stat_run(), 1.0);
     }
 
     #[test]
@@ -2399,5 +3719,879 @@ mod tests {
             e.note(2, 36 * S, P, &r(-2000.0)),
             (RejectNote::Run(1), false)
         );
+    }
+    // The joint fit, the calibrations and the floor (OA-TRK-476 to OA-TRK-480).
+
+    // REQ: OA-TRK-476
+    #[test]
+    fn the_joint_fit_gives_the_offset_its_variance_and_the_slope_exactly() {
+        // Radar one at -7.5, -2.5, 2.5 and 7.5 s on x = 100 + 4 dt, radar two at the same times
+        // 60 below it: offset 60, variance 4/4 + 12/4, slope 4 m/s, chi-square 0, 8 - 3 degrees
+        // of freedom.
+        let (a, b) = lines([0.0; 3], [0.0; 3]);
+        let (fit, chi2, dof) = joint_wls((a.held(), b.held()), 0, 7500, 1).unwrap();
+        near(fit.offset, 60.0);
+        near(fit.var, 4.0);
+        near(fit.slope, 4.0);
+        assert!(chi2 < 1e-9, "{chi2}");
+        assert_eq!(dof, 5);
+        let (fit, _, dof) = joint_wls((a.held(), b.held()), 1, 7500, 1).unwrap();
+        near(fit.offset, 40.0);
+        near(fit.var, 6.0);
+        near(fit.slope, -2.0);
+        assert_eq!(dof, 5);
+        // The quadratic has one more unknown; on a line it gives the same offset.
+        let (fit, _, dof) = joint_wls((a.held(), b.held()), 0, 7500, 2).unwrap();
+        near(fit.offset, 60.0);
+        assert_eq!(dof, 4);
+        // The offset is of the first radar from the second.
+        let (fit, _, _) = joint_wls((b.held(), a.held()), 0, 7500, 1).unwrap();
+        near(fit.offset, -60.0);
+        // Radars at different times on one curve x = 2 (dt/1 s)^2: the line fails its limit and
+        // the curve is taken, with no offset.
+        let curve = |ts: [i32; 4]| -> Vec<(i32, f32, f32)> {
+            ts.iter()
+                .map(|&t| (t, 2.0 * (t as f32 / 1000.0).powi(2), 0.0))
+                .collect()
+        };
+        let a = radar_fit(1, 0, &curve([0, 4000, 8000, 12_000]), [1.0, 1.0], [0.0; 3]);
+        let b = radar_fit(
+            2,
+            1,
+            &curve([2000, 6000, 10_000, 14_000]),
+            [1.0, 1.0],
+            [0.0; 3],
+        );
+        let (_, chi2, dof) = joint_wls((a.held(), b.held()), 0, 7000, 1).unwrap();
+        assert!(chi2 > chi2_limit(dof).unwrap());
+        let fit = joint_axis((a.held(), b.held()), 0, 7000).unwrap();
+        assert!(fit.offset.abs() < 1e-6, "{}", fit.offset);
+        // Too few plots for the unknowns, and a variance that is not positive, give nothing.
+        assert!(joint_wls((&a.held()[..1], &b.held()[..1]), 0, 0, 1).is_none());
+        let mut bad = a;
+        bad.plots[0].var[0] = 0.0;
+        assert!(joint_wls((bad.held(), b.held()), 0, 7000, 1).is_none());
+    }
+
+    // REQ: OA-TRK-476
+    #[test]
+    fn the_inverse_refuses_a_pivot_that_is_not_above_zero() {
+        let m = [
+            [4.0, 2.0, 0.0, 0.0],
+            [2.0, 3.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+        ];
+        let inv = invert(&m, 2).unwrap();
+        near(inv[0][0], 3.0 / 8.0);
+        near(inv[0][1], -2.0 / 8.0);
+        near(inv[1][0], -2.0 / 8.0);
+        near(inv[1][1], 4.0 / 8.0);
+        // The third pivot is zero.
+        assert!(invert(&m, 3).is_none());
+        // Singular: the second pivot is 1 - 2 * 2 / 4 = 0.
+        let s = [
+            [4.0, 2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+        ];
+        assert!(invert(&s, 2).is_none());
+    }
+
+    // REQ: OA-TRK-479
+    #[test]
+    fn the_floor_adds_the_height_error_along_the_beam() {
+        // No height above the antenna: the bias alone.
+        assert_eq!(floor_cov(100_000.0, 30.0, 0.0), bias_cov(100_000.0, 30.0));
+        // 10 km slant, 6 km above: ground^2 = 6.4e7, sigma = 60 + 0.04 * 6000 = 300, so the
+        // ground error is 300^2 * 3.6e7 / 6.4e7 = 50,625 m^2 along the beam (north at azimuth 0).
+        let (b, f) = (bias_cov(10_000.0, 0.0), floor_cov(10_000.0, 0.0, 6000.0));
+        close(f[0], b[0]);
+        close(f[1], b[1]);
+        close(f[2], b[2] + 50_625.0);
+        // Below the antenna is the same as above it.
+        assert_eq!(floor_cov(10_000.0, 0.0, -6000.0), f);
+        // Due east it is on the east term; at 45 degrees half on each and half on the cross term.
+        let (b, f) = (bias_cov(10_000.0, 90.0), floor_cov(10_000.0, 90.0, 6000.0));
+        close(f[0], b[0] + 50_625.0);
+        close(f[2], b[2]);
+        let (b, f) = (bias_cov(10_000.0, 45.0), floor_cov(10_000.0, 45.0, 6000.0));
+        close(f[0], b[0] + 25_312.5);
+        close(f[1], b[1] + 25_312.5);
+        close(f[2], b[2] + 25_312.5);
+        // At the slant range or above it there is no ground position: the bias alone.
+        assert_eq!(floor_cov(10_000.0, 0.0, 10_000.0), bias_cov(10_000.0, 0.0));
+        assert_eq!(floor_cov(10_000.0, 0.0, 12_000.0), bias_cov(10_000.0, 0.0));
+        assert_eq!(SPLIT_HEIGHT_M, 60.0);
+        assert_eq!(SPLIT_HEIGHT_SHARE, 0.04);
+    }
+
+    // REQ: OA-TRK-477
+    #[test]
+    fn each_calibration_parameter_moves_the_offset_as_its_radar_and_the_velocity_say() {
+        // Radar one's beam north at 10 km, radar two's east at 20 km, velocity (3, 4) m/s.
+        let h = design((10_000.0, [0.0, 1.0]), (20_000.0, [1.0, 0.0]), [3.0, 4.0]);
+        let (ka, kb) = (10_000.0f64.to_radians(), 20_000.0f64.to_radians());
+        assert_eq!(h[0], [0.0, ka, -1.0, 0.0, 3.0]);
+        assert_eq!(h[1], [1.0, 0.0, 0.0, kb, 4.0]);
+        // A beam to the north-east: the range bias along it, the azimuth bias across, clockwise.
+        let u = [0.6, 0.8];
+        let h = design((1000.0, u), (1000.0, u), [0.0, 0.0]);
+        let k = 1000.0f64.to_radians();
+        assert_eq!(h[0], [0.6, 0.8 * k, -0.6, -0.8 * k, 0.0]);
+        assert_eq!(h[1], [0.8, -0.6 * k, -0.8, 0.6 * k, 0.0]);
+    }
+
+    fn offset(d: [f64; 2], cov: [f64; 3], h: [[f64; SPLIT_CAL_PARAMS]; 2]) -> PairOffset {
+        PairOffset {
+            d,
+            cov,
+            partials: h,
+        }
+    }
+
+    /// East measures the first radar's range bias and north the second's.
+    const H_RANGES: [[f64; SPLIT_CAL_PARAMS]; 2] =
+        [[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0]];
+
+    // REQ: OA-TRK-477
+    #[test]
+    fn a_new_calibration_holds_the_prior_and_is_used_from_eight_tracks() {
+        let c = PairCal::new(3, 9);
+        assert_eq!((c.lo, c.hi, c.tracks(), c.samples()), (3, 9, 0, 0));
+        assert_eq!(c.theta(), [0.0; SPLIT_CAL_PARAMS]);
+        let want = [1406.25, 0.0036, 1406.25, 0.0036, 2.25];
+        for (i, row) in c.p.iter().enumerate() {
+            for (k, v) in row.iter().enumerate() {
+                assert_eq!(*v, if i == k { want[i] } else { 0.0 }, "{i} {k}");
+            }
+        }
+        assert_eq!(SPLIT_CAL_TRACKS, 8);
+        let mut c = c;
+        c.tracks = 7;
+        assert!(!c.in_use());
+        c.tracks = 8;
+        assert!(c.in_use());
+        // The prior expects nothing and adds each parameter's variance through its column.
+        let h = design((10_000.0, [0.0, 1.0]), (20_000.0, [1.0, 0.0]), [3.0, 4.0]);
+        let (ka, kb) = (10_000.0f64.to_radians(), 20_000.0f64.to_radians());
+        let (mean, cov) = PairCal::new(1, 2).expect(&h);
+        assert_eq!(mean, [0.0, 0.0]);
+        close(cov[0], ka * ka * 0.0036 + 1406.25 + 9.0 * 2.25);
+        close(cov[1], 12.0 * 2.25);
+        close(cov[2], 1406.25 + kb * kb * 0.0036 + 16.0 * 2.25);
+    }
+
+    // REQ: OA-TRK-477
+    #[test]
+    fn a_sample_moves_the_calibration_by_the_gain_and_adds_the_drift() {
+        // No cross term: each axis is its own update. East: S = 468.75 + 1406.25, gain 3/4, so
+        // the range bias is 75 and its variance 1406.25 / 4 and the drift 0.25. North:
+        // S = 2 * 1406.25, gain 1/2.
+        let mut c = PairCal::new(1, 2);
+        c.learn(&offset([100.0, -50.0], [468.75, 0.0, 1406.25], H_RANGES));
+        near(c.theta[0], 75.0);
+        near(c.theta[2], -25.0);
+        assert_eq!([c.theta[1], c.theta[3], c.theta[4]], [0.0; 3]);
+        near(c.p[0][0], 351.5625 + 0.25);
+        near(c.p[2][2], 703.125 + 0.25);
+        near(c.p[0][2], 0.0);
+        near(c.p[1][1], 0.0036 + 0.0005 * 0.0005);
+        near(c.p[3][3], 0.0036 + 0.0005 * 0.0005);
+        near(c.p[4][4], 2.25 + 0.005 * 0.005);
+        assert_eq!(c.samples(), 1);
+        assert_eq!(c.tracks(), 0);
+        // With a cross term 600: S = [[1875, 600], [600, 2812.5]], determinant 4,913,437.5.
+        let mut c = PairCal::new(1, 2);
+        c.learn(&offset([100.0, -50.0], [468.75, 600.0, 1406.25], H_RANGES));
+        let (v, det) = (1406.25, 4_913_437.5);
+        near(c.theta[0], v * (2812.5 * 100.0 + 600.0 * 50.0) / det);
+        near(c.theta[2], v * (-600.0 * 100.0 - 1875.0 * 50.0) / det);
+        near(c.p[0][0], v - v * v * 2812.5 / det + 0.25);
+        near(c.p[0][2], v * v * 600.0 / det);
+        near(c.p[2][0], c.p[0][2]);
+        near(c.p[2][2], v - v * v * 1875.0 / det + 0.25);
+        // What it then expects of a like offset is the parameters through the columns.
+        let (mean, _) = c.expect(&H_RANGES);
+        assert_eq!(mean, [c.theta[0], c.theta[2]]);
+        // A sample whose covariance is not positive definite changes nothing.
+        let before = c;
+        c.learn(&offset([1.0, 1.0], [-1.0e9, 0.0, 1.0], H_RANGES));
+        c.learn(&offset([1.0, 1.0], [1.0, 1.0e9, 1.0], H_RANGES));
+        assert_eq!(c, before);
+    }
+
+    const H_NONE: [[f64; SPLIT_CAL_PARAMS]; 2] = [[0.0; SPLIT_CAL_PARAMS]; 2];
+
+    // REQ: OA-TRK-478
+    #[test]
+    fn a_calibration_in_use_leaves_out_a_sample_above_13_8_and_takes_one_at_it() {
+        assert_eq!(SPLIT_CAL_GATE_CHI2, 13.8);
+        // (8, 1) on [5, 0, 1] is (64 + 5) / 5 = 13.8 exactly; no parameter moves the offset.
+        let at = offset([8.0, 1.0], [5.0, 0.0, 1.0], H_NONE);
+        let over = offset([8.0, 1.000_001], [5.0, 0.0, 1.0], H_NONE);
+        let mut cals = SplitCals::new();
+        // Before it is in use a track's first sample is learned from, whatever its statistic.
+        // A later sample of a track is counted and left out, before and after.
+        assert!(cals.offer((1, 2), &over, true));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 1);
+        assert!(!cals.offer((1, 2), &over, false));
+        assert!(!cals.offer((1, 2), &at, false));
+        assert_eq!(cals.pair(2, 1).unwrap().tracks(), 1);
+        assert_eq!(cals.pair(1, 2).unwrap().samples(), 1);
+        assert_eq!((cals.counts().later, cals.counts().samples), (2, 1));
+        for _ in 0..6 {
+            assert!(cals.offer((1, 2), &over, true));
+        }
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 7);
+        assert!(!cals.pair(1, 2).unwrap().in_use());
+        assert!(cals.offer((1, 2), &over, true));
+        assert!(cals.pair(1, 2).unwrap().in_use());
+        assert_eq!(cals.stat((1, 2), &at), Some(13.8));
+        assert!(!cals.offer((1, 2), &over, true));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 8);
+        assert!(cals.offer((1, 2), &at, true));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 9);
+        assert!(!cals.offer((1, 2), &at, false));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 9);
+        let c = cals.counts();
+        assert_eq!((c.samples, c.gated, c.later), (9, 1, 3));
+        assert_eq!((c.pairs, c.pairs_in_use), (1, 1));
+        // Another pair is not in use yet.
+        assert!(cals.offer((1, 3), &over, true));
+        let c = cals.counts();
+        assert_eq!((c.pairs, c.pairs_in_use, c.table_full), (2, 1, 0));
+        assert!(cals.pair(2, 3).is_none());
+    }
+
+    // REQ: OA-TRK-478
+    #[test]
+    fn the_table_of_calibrations_holds_256_pairs_and_counts_the_rest() {
+        assert_eq!(SPLIT_CAL_PAIRS, 256);
+        let o = offset([0.0, 0.0], [1.0, 0.0, 1.0], H_NONE);
+        let mut cals = SplitCals::new();
+        for hi in 1..=256u16 {
+            assert!(cals.offer((0, hi), &o, true));
+        }
+        assert_eq!(cals.counts().pairs, 256);
+        assert!(!cals.offer((0, 257), &o, true));
+        assert!(!cals.offer((0, 257), &o, true));
+        assert_eq!(cals.counts().table_full, 2);
+        assert!(cals.pair(0, 257).is_none());
+        // A pair it holds still learns.
+        assert!(cals.offer((0, 256), &o, true));
+        assert_eq!(cals.counts().samples, 257);
+    }
+
+    // REQ: OA-TRK-477
+    #[test]
+    fn a_pair_is_judged_on_the_prior_until_its_calibration_is_in_use_and_then_on_it() {
+        // The offset (60, 40) with fit covariance [4, 0, 6] and slopes (4, -2) m/s; the beams are
+        // north at range zero, so the columns are east [0, 0, 0, 0, 4], north [1, 0, -1, 0, -2].
+        // The prior adds [16 * 2.25, -8 * 2.25, 2 * 1406.25 + 4 * 2.25].
+        let (a, b) = lines([0.0; 3], [0.0; 3]);
+        let mut cals = SplitCals::new();
+        let c = [40.0, -18.0, 2827.5];
+        let want = (3600.0 * c[2] - 2.0 * 2400.0 * c[1] + 1600.0 * c[0]) / (c[0] * c[2] - 324.0);
+        near(pair_stat(&a, &b, Some(&cals)).unwrap(), want);
+        near(pair_stat(&b, &a, Some(&cals)).unwrap(), want);
+        // A calibration with seven tracks is not used.
+        let mut cal = PairCal::new(1, 2);
+        cal.theta = [0.0, 0.0, -40.0, 0.0, 15.0];
+        cal.p = [[0.0; SPLIT_CAL_PARAMS]; SPLIT_CAL_PARAMS];
+        cal.tracks = 7;
+        cals.pairs[0] = cal;
+        cals.used = 1;
+        near(pair_stat(&a, &b, Some(&cals)).unwrap(), want);
+        // With eight it is: it expects (4 * 15, 40 - 2 * 15) = (60, 10), so (0, 30) is left on
+        // the fit's own covariance: 900 / 6.
+        cals.pairs[0].tracks = 8;
+        near(pair_stat(&a, &b, Some(&cals)).unwrap(), 150.0);
+        near(pair_stat(&b, &a, Some(&cals)).unwrap(), 150.0);
+        // With no table at all the offset is judged on its own covariance.
+        near(pair_stat(&a, &b, None).unwrap(), 3500.0 / 3.0);
+    }
+
+    // REQ: OA-TRK-480
+    #[test]
+    fn a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder() {
+        let north = (50_000.0, [0.0, 1.0]);
+        let mut cals = SplitCals::new();
+        // Not in use: nothing expected, and the covariance of the prior for rejected plots,
+        // 75 m and 0.12 degrees a radar.
+        let (mean, cov) = cals.expect_between((2, north), (1, north), [0.0, 0.0]);
+        assert_eq!(mean, [0.0, 0.0]);
+        let k = 50_000.0f64.to_radians();
+        close(cov[0], 2.0 * k * k * 0.0144);
+        close(cov[2], 2.0 * 5625.0);
+        // With a velocity the 1.5 s between the two radars adds its square times the speed's.
+        let (_, cov) = cals.expect_between((2, north), (1, north), [10.0, 0.0]);
+        close(cov[0], 2.0 * k * k * 0.0144 + 100.0 * 2.25);
+        let mut cal = PairCal::new(1, 2);
+        cal.theta = [100.0, 0.0, 0.0, 0.0, 2.0];
+        cal.tracks = 8;
+        cals.pairs[0] = cal;
+        cals.used = 1;
+        // Radar 1's plot from radar 2's path: its range bias north, and two seconds of flight.
+        let (mean, _) = cals.expect_between((1, north), (2, north), [10.0, -5.0]);
+        assert_eq!(mean, [20.0, 90.0]);
+        // Radar 2's plot from radar 1's path is the other way.
+        let (mean, _) = cals.expect_between((2, north), (1, north), [10.0, -5.0]);
+        assert_eq!(mean, [-20.0, -90.0]);
+        // A track fed by radar 1 (four plots or more) expects radar 2's plot there; fed by
+        // three plots, or by radar 2 alone, it expects nothing of it.
+        let mut t = TrackSplit::new();
+        for i in 0..3 {
+            t.observe(1, i * P, P, &plot(0.0, 0.0));
+        }
+        assert!(t
+            .expected_offset(2, (50_000.0, 0.0), [10.0, -5.0], &cals)
+            .is_none());
+        t.observe(1, 3 * P, P, &plot(0.0, 0.0));
+        let (mean, _) = t
+            .expected_offset(2, (50_000.0, 0.0), [10.0, -5.0], &cals)
+            .unwrap();
+        assert!(
+            (mean[0] + 20.0).abs() < 1e-9 && (mean[1] + 90.0).abs() < 1e-9,
+            "{mean:?}"
+        );
+        assert!(t
+            .expected_offset(1, (50_000.0, 0.0), [10.0, -5.0], &cals)
+            .is_none());
+    }
+
+    /// `rounds` rounds of one plot from each of radars 1 and 2 on one path, with calibrations.
+    fn feed_cal(t: &mut TrackSplit, cals: &mut SplitCals, from: i64, rounds: i64, off_n: f64) {
+        for i in from..from + rounds {
+            for radar in [1u16, 2] {
+                let (e, n) = along(radar, i, if radar == 1 { off_n } else { 0.0 });
+                let at = (radar, i * P + i64::from(radar) * 1000 * MS, P);
+                t.observe_cal(at, &plot(e, n), None, Some(&mut *cals));
+            }
+        }
+    }
+
+    // REQ: OA-TRK-478
+    #[test]
+    fn a_track_gives_a_pair_a_sample_each_eight_plots_of_the_leading_radar() {
+        let mut cals = SplitCals::new();
+        let mut t = TrackSplit::new();
+        // Seven rounds: neither radar holds eight plots.
+        feed_cal(&mut t, &mut cals, 0, 7, 0.0);
+        assert_eq!(cals.counts().samples, 0);
+        // The eighth plot of radar 1 (the lower radar leads at equal periods) comes before radar
+        // 2's eighth, so the first sample waits for radar 1's sixteenth, in round 16.
+        feed_cal(&mut t, &mut cals, 7, 8, 0.0);
+        assert_eq!(cals.counts().samples, 0);
+        feed_cal(&mut t, &mut cals, 15, 1, 0.0);
+        assert_eq!(cals.counts().samples, 1);
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 1);
+        assert_eq!(t.taught, pair_bit((1, 2)));
+        // Eight more plots of it: a second sample of the same track, which is left out.
+        feed_cal(&mut t, &mut cals, 16, 7, 0.0);
+        assert_eq!((cals.counts().samples, cals.counts().later), (1, 0));
+        feed_cal(&mut t, &mut cals, 23, 1, 0.0);
+        assert_eq!((cals.counts().samples, cals.counts().later), (1, 1));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 1);
+        // Another track counts as another.
+        let mut u = TrackSplit::new();
+        feed_cal(&mut u, &mut cals, 0, 16, 0.0);
+        assert_eq!(cals.counts().samples, 2);
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 2);
+        // In use it is the same: the second sample of a track is left out.
+        cals.pairs[0].tracks = SPLIT_CAL_TRACKS;
+        feed_cal(&mut u, &mut cals, 16, 8, 0.0);
+        assert_eq!((cals.counts().samples, cals.counts().later), (2, 2));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), SPLIT_CAL_TRACKS);
+        // A radar that takes the place of another has given nothing with what it holds.
+        t.slots[1].radar = 9;
+        let obs = t.observe_cal((2, 30 * P, P), &plot(0.0, 0.0), None, Some(&mut cals));
+        assert!(!obs.evicted);
+        assert_eq!(t.slots[2].radar, 2);
+    }
+
+    // REQ: OA-TRK-477, OA-TRK-478
+    #[test]
+    fn eight_tracks_teach_a_pair_its_bias_and_the_ninth_is_judged_on_it() {
+        // Radar 1's plots lie 200 m north of radar 2's on every track (its beam is north: a
+        // range bias). Cold, 200 m is inside the prior and nothing is raised.
+        let mut cals = SplitCals::new();
+        for k in 0..8 {
+            assert!(!cals.pair(1, 2).is_some_and(PairCal::in_use), "{k}");
+            let mut t = TrackSplit::new();
+            feed_cal(&mut t, &mut cals, 0, 16, 200.0);
+            assert!(!t.is_active());
+        }
+        let cal = *cals.pair(1, 2).unwrap();
+        assert!(cal.in_use());
+        let bias = cal.theta()[0] - cal.theta()[2];
+        assert!((bias - 200.0).abs() < 30.0, "{bias}");
+        // A ninth track with the same 200 m is calm; one a further 240 m off is raised, which
+        // cold it is not (240 m on the prior's 2 * 37.5^2 and the fit is under the threshold,
+        // 13.8 for these radars at 50 km).
+        let mut t = TrackSplit::new();
+        feed_cal(&mut t, &mut cals, 0, 16, 200.0);
+        assert!(!t.is_active());
+        assert!(t.stat_run() < 3.0, "{}", t.stat_run());
+        let mut t = TrackSplit::new();
+        feed_cal(&mut t, &mut cals, 0, 16, 440.0);
+        assert!(t.is_active() && t.is_apart());
+        let mut cold = SplitCals::new();
+        let mut t = TrackSplit::new();
+        feed_cal(&mut t, &mut cold, 0, 12, 240.0);
+        assert!(!t.is_active(), "{}", t.stat_run());
+        // The two-aircraft track was not learned from once the calibration was in use.
+        assert!(cals.counts().gated >= 1);
+    }
+
+    // REQ: OA-TRK-477
+    #[test]
+    fn a_slot_keeps_its_newest_plots_range_and_azimuth_in_whole_units() {
+        let mut t = TrackSplit::new();
+        let mut p = plot(0.0, 0.0);
+        (p.range_m, p.az_deg) = (50_000.0, 90.0);
+        t.observe(1, 0, P, &p);
+        assert_eq!((t.slots[0].range_q, t.slots[0].az_q), (3125, 16_384));
+        let (r, u) = t.slots[0].beam();
+        assert_eq!(r, 50_000.0);
+        assert!((u[0] - 1.0).abs() < 1e-12 && u[1].abs() < 1e-12);
+        // An azimuth below zero or just under the circle wraps; a range past the last unit is
+        // held there.
+        (p.range_m, p.az_deg) = (2_000_000.0, -90.0);
+        t.observe(1, P, P, &p);
+        assert_eq!((t.slots[0].range_q, t.slots[0].az_q), (65_535, 49_152));
+        (p.range_m, p.az_deg) = (23.9, 359.999);
+        t.observe(1, 2 * P, P, &p);
+        assert_eq!((t.slots[0].range_q, t.slots[0].az_q), (1, 0));
+        (p.range_m, p.az_deg) = (24.1, 359.99);
+        t.observe(1, 3 * P, P, &p);
+        assert_eq!((t.slots[0].range_q, t.slots[0].az_q), (2, 65_534));
+        // A range or azimuth that is not finite is not taken.
+        (p.range_m, p.az_deg) = (f64::NAN, 0.0);
+        t.observe(1, 4 * P, P, &p);
+        (p.range_m, p.az_deg) = (1.0, f64::INFINITY);
+        t.observe(1, 5 * P, P, &p);
+        assert_eq!(t.slots[0].len, 4);
+    }
+
+    /// Makes radar 2's plots of a flat pair lie on no path, so that the pair has nothing to judge.
+    fn waver(t: &mut TrackSplit) {
+        for (i, p) in t.slots[1].plots.iter_mut().enumerate() {
+            p.pos[1] = if i % 2 == 0 { 5000.0 } else { -5000.0 };
+        }
+    }
+
+    fn steady(t: &mut TrackSplit) {
+        for p in &mut t.slots[1].plots {
+            p.pos[1] = 0.0;
+        }
+    }
+
+    // REQ: OA-TRK-482
+    #[test]
+    fn plots_with_nothing_to_judge_hold_the_flag_and_its_counts_and_the_25th_clears_it() {
+        assert_eq!(SPLIT_HOLD_PLOTS, 24);
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        // Two apart, one with nothing to judge, one apart: the run was kept and the flag rises.
+        t.judge();
+        t.judge();
+        waver(&mut t);
+        assert!(pair_stat(&t.slots[0], &t.slots[1], None).is_none());
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!((t.run, t.unjudged), (2, 1));
+        steady(&mut t);
+        assert_eq!(t.judge(), SplitEdge::Raised);
+        assert_eq!(t.unjudged, 0);
+        // Raised: 24 plots with nothing to judge leave it up and count no calm.
+        waver(&mut t);
+        for k in 0..24 {
+            assert_eq!(t.judge(), SplitEdge::Same, "{k}");
+            assert!(t.is_active() && t.calm == 0, "{k}");
+        }
+        // Plots that are judged and agree clear it as before, three of them; the plots with
+        // nothing to judge before them counted for nothing.
+        steady(&mut t);
+        set_east(&mut t, 0, SAME);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+        // Raised again, and held with nothing to judge: the 25th such plot in a row clears it.
+        set_east(&mut t, 0, APART);
+        for _ in 0..3 {
+            t.judge();
+        }
+        assert!(t.is_active());
+        waver(&mut t);
+        for k in 0..24 {
+            assert_eq!(t.judge(), SplitEdge::Same, "{k}");
+        }
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+        assert!(!t.is_active() && t.freed == FREE_RADAR && !t.is_apart());
+        // With fewer than two radars it clears at once, as it did.
+        let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+        for _ in 0..3 {
+            t.judge();
+        }
+        t.slots[1] = FREE_FIT;
+        assert_eq!(t.judge(), SplitEdge::Cleared);
+    }
+
+    /// Radar 1 on a path east at `v1` m/s and radar 2 on `path2` (east, north at t ms).
+    fn two_paths(v1: f32, path2: impl Fn(f32) -> (f32, f32)) -> TrackSplit {
+        let times = [0i32, 5000, 10_000, 15_000];
+        let a = times.map(|t| (t, v1 * t as f32 / 1000.0, 0.0));
+        let b = times.map(|t| {
+            let (e, n) = path2(t as f32);
+            (t, e, n)
+        });
+        let mut s = TrackSplit::new();
+        s.slots[0] = radar_fit(1, 0, &a, [1.0, 1.0], [0.0; 3]);
+        s.slots[1] = radar_fit(2, 1, &b, [1.0, 1.0], [0.0; 3]);
+        s
+    }
+
+    // REQ: OA-TRK-485
+    #[test]
+    fn two_paths_of_different_velocity_are_judged_on_their_velocities() {
+        assert_eq!((SPLIT_VEL_FLOOR_MPS, SPLIT_VEL_RAISE_CHI2), (1.0, 100.0));
+        // A velocity statistic is given as a share of 100, times 18.4: 0.184 of itself.
+        // Radar 1's aircraft flies east at 100 m/s and radar 2's north at 100 m/s through its
+        // path (crossing). No one path with a constant offset holds both, so the joint fit is
+        // bad; each radar's own plots lie on a line. The slopes are (100, 0) and (0, 100) m/s,
+        // each with variance 4 / 500 (four plots 5 s apart, 1 m^2 each), and the floor adds 2:
+        // 2 * 100^2 / 2.016.
+        let mut t = two_paths(100.0, |ms| (750.0, 0.1 * (ms - 7500.0)));
+        assert!(pair_offset(&t.slots[0], &t.slots[1]).is_none());
+        near(stat_of(&t), 0.184 * 2.0 * 10_000.0 / 2.016);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Same);
+        assert_eq!(t.judge(), SplitEdge::Raised);
+        // One overtaking the other on one course, 150 against 100 m/s, level with it at the
+        // middle of the span: 50^2 / 2.016.
+        let t = two_paths(100.0, |ms| (0.15 * ms - 375.0, 0.0));
+        assert!(pair_offset(&t.slots[0], &t.slots[1]).is_none());
+        near(stat_of(&t), 0.184 * 2500.0 / 2.016);
+        // One velocity and a constant offset is one path: the joint fit is good and the
+        // velocities are not asked.
+        let t = two_paths(100.0, |ms| (0.1 * ms + 3.0, 0.0));
+        assert!(pair_offset(&t.slots[0], &t.slots[1]).is_some());
+        assert!(pair_paths(&t.slots[0], &t.slots[1]).is_none());
+        // A radar whose own plots lie on no path gives no velocity: nothing to judge.
+        let mut t = two_paths(100.0, |ms| (750.0, 0.1 * (ms - 7500.0)));
+        waver(&mut t);
+        assert!(pair_stat(&t.slots[0], &t.slots[1], None).is_none());
+        // Velocities that agree are nothing to judge, whatever else is wrong with the joint fit:
+        // 14 m/s apart is 196 / 2.016, under 100, and 15 m/s is 225 / 2.016, over it.
+        // (Radar 1's object stands still and radar 2's moves north.) At the middle of the span
+        // the two are 7.5 s of that speed apart, 30 m on a variance of 0.5 (two means of four
+        // plots of 1 m^2 each), which is apart whatever the velocities say. With the paths
+        // made to meet there, the velocities alone are left.
+        let slow = |v2: f32| two_paths(0.0, |ms| (0.0, v2 * ms / 1000.0));
+        let t = slow(4.0);
+        assert!(pair_offset(&t.slots[0], &t.slots[1]).is_none());
+        let (o, vel) = pair_paths(&t.slots[0], &t.slots[1]).unwrap();
+        near(vel, 16.0 / 2.016);
+        near(o.d[0], 0.0);
+        near(o.d[1], -30.0);
+        near(o.cov[2], 0.5);
+        near(stat_of(&t), 900.0 / 0.5);
+        let meet = |v2: f32| two_paths(0.0, |ms| (0.0, v2 * (ms - 7500.0) / 1000.0));
+        let t = meet(14.0);
+        near(
+            pair_paths(&t.slots[0], &t.slots[1]).unwrap().1,
+            196.0 / 2.016,
+        );
+        assert!(pair_stat(&t.slots[0], &t.slots[1], None).is_none());
+        let t = meet(15.0);
+        near(stat_of(&t), 0.184 * 225.0 / 2.016);
+        // Plots before the span both radars cover are left out of a radar's velocity: radar 1
+        // flew north until 0 s and east after; radar 2, east at 150 m/s, is seen from 0 s.
+        let mut t = two_paths(100.0, |ms| (0.15 * ms - 375.0, 0.0));
+        let mut plots = [(0i32, 0.0f32, 0.0f32); 6];
+        for (i, p) in plots.iter_mut().enumerate() {
+            let ms = (i as i32 - 2) * 5000;
+            *p = if ms < 0 {
+                (ms, 0.0, 0.1 * ms as f32)
+            } else {
+                (ms, 0.1 * ms as f32, 0.0)
+            };
+        }
+        t.slots[0] = radar_fit(1, 0, &plots, [1.0, 1.0], [0.0; 3]);
+        assert!(pair_offset(&t.slots[0], &t.slots[1]).is_none());
+        near(stat_of(&t), 0.184 * 2500.0 / 2.016);
+    }
+
+    // REQ: OA-TRK-478
+    #[test]
+    fn a_radar_that_fades_and_returns_does_not_make_the_track_teach_its_pair_twice() {
+        let mut cals = SplitCals::new();
+        let mut t = TrackSplit::new();
+        feed_cal(&mut t, &mut cals, 0, 16, 0.0);
+        assert_eq!((cals.counts().samples, cals.counts().later), (1, 0));
+        // Radar 2 is silent for five scans and is dropped; radar 1 goes on.
+        for i in 16..21 {
+            let (e, n) = along(1, i, 0.0);
+            t.observe_cal(
+                (1, i * P + 1000 * MS, P),
+                &plot(e, n),
+                None,
+                Some(&mut cals),
+            );
+        }
+        assert!(!t.is_fed_by(2));
+        // It returns and both fill again: the track offers the pair a sample, which is no first
+        // sample, though no slot remembers the first.
+        feed_cal(&mut t, &mut cals, 21, 24, 0.0);
+        assert!(t.is_fed_by(2));
+        let c = cals.counts();
+        assert_eq!(c.samples, 1);
+        assert!(c.later >= 1, "{c:?}");
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 1);
+        // The bit of a pair is one of sixteen and the same either way a pair is found.
+        assert_eq!(pair_bit((1, 2)), 1 << 1);
+        assert_eq!(pair_bit((0, 1)), 1 << 13);
+        assert_eq!(pair_bit((3, 9)), 1 << ((21 + 117) % 16));
+    }
+
+    // REQ: OA-TRK-478
+    #[test]
+    fn a_sample_the_gate_left_out_is_not_offered_again_as_a_first() {
+        // A pair in use that expects nothing, and a track 2 km off it.
+        let mut cals = SplitCals::new();
+        let o = offset([0.0, 0.0], [1.0, 0.0, 1.0], H_NONE);
+        for _ in 0..8 {
+            assert!(cals.offer((1, 2), &o, true));
+        }
+        assert!(cals.pair(1, 2).unwrap().in_use());
+        let mut t = TrackSplit::new();
+        feed_cal(&mut t, &mut cals, 0, 16, 2000.0);
+        assert_eq!((cals.counts().gated, cals.counts().later), (1, 0));
+        // Forty more scans of it: it is offered again and never as a first sample, so the gate
+        // is asked once for the track's life.
+        feed_cal(&mut t, &mut cals, 16, 40, 2000.0);
+        let c = cals.counts();
+        assert_eq!((c.gated, c.samples), (1, 8));
+        assert!(c.later >= 4, "{c:?}");
+    }
+
+    // REQ: OA-TRK-483
+    #[test]
+    fn eight_tracks_in_a_row_left_out_on_one_side_start_the_calibration_again() {
+        assert_eq!(SPLIT_RELEARN_TRACKS, 8);
+        let in_use = || {
+            let mut cals = SplitCals::new();
+            let o = offset([0.0, 0.0], [1.0, 0.0, 1.0], H_NONE);
+            for _ in 0..8 {
+                assert!(cals.offer((1, 2), &o, true));
+            }
+            cals
+        };
+        let east = offset([100.0, 5.0], [5.0, 0.0, 1.0], H_NONE);
+        let west = offset([-100.0, 5.0], [5.0, 0.0, 1.0], H_NONE);
+        let fits = offset([1.0, 0.0], [5.0, 0.0, 1.0], H_NONE);
+        // Seven tracks in a row on one side are left out and the calibration stands.
+        let mut cals = in_use();
+        for k in 0..7 {
+            assert!(!cals.offer((1, 2), &east, true), "{k}");
+        }
+        let cal = *cals.pair(1, 2).unwrap();
+        assert!(cal.in_use() && cal.restarts() == 0);
+        assert_eq!((cal.gated_run, cal.gated_mean), (7, [100, 5]));
+        // The eighth starts it again: nothing learned, not in use, counted.
+        assert!(!cals.offer((1, 2), &east, true));
+        let cal = *cals.pair(1, 2).unwrap();
+        assert_eq!((cal.tracks(), cal.samples(), cal.restarts()), (0, 0, 1));
+        assert!(!cal.in_use());
+        assert_eq!(cal.theta(), [0.0; SPLIT_CAL_PARAMS]);
+        let c = cals.counts();
+        assert_eq!((c.gated, c.restarts, c.pairs_in_use), (8, 1, 0));
+        // It then learns from the next tracks as a new one does.
+        assert!(cals.offer((1, 2), &east, true));
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 1);
+        // A track on the other side starts the run again: four east, seven west, and the
+        // eighth west restarts.
+        let mut cals = in_use();
+        for _ in 0..4 {
+            cals.offer((1, 2), &east, true);
+        }
+        for _ in 0..7 {
+            cals.offer((1, 2), &west, true);
+        }
+        assert_eq!(cals.pair(1, 2).unwrap().gated_run, 7);
+        assert!(cals.pair(1, 2).unwrap().in_use());
+        cals.offer((1, 2), &west, true);
+        assert_eq!(cals.pair(1, 2).unwrap().restarts(), 1);
+        // A track that the calibration takes in ends the run.
+        let mut cals = in_use();
+        for _ in 0..7 {
+            cals.offer((1, 2), &east, true);
+        }
+        assert!(cals.offer((1, 2), &fits, true));
+        for _ in 0..7 {
+            cals.offer((1, 2), &east, true);
+        }
+        assert!(cals.pair(1, 2).unwrap().in_use());
+        assert_eq!(cals.counts().restarts, 0);
+        // One track alone never does it: its later samples are not first samples.
+        let mut cals = in_use();
+        cals.offer((1, 2), &east, true);
+        for _ in 0..40 {
+            cals.offer((1, 2), &east, false);
+        }
+        assert_eq!(cals.pair(1, 2).unwrap().gated_run, 1);
+        assert_eq!(cals.counts().restarts, 0);
+    }
+
+    // REQ: OA-TRK-483
+    #[test]
+    fn a_calibration_that_started_wrong_starts_again_and_a_radars_restart_restarts_its_pairs() {
+        // The first eight tracks of a pair all lie 500 m off (two aircraft on each, or a radar
+        // that was then moved): the calibration learns it.
+        let mut cals = SplitCals::new();
+        let off = offset([500.0, 0.0], [100.0, 0.0, 100.0], H_RANGES);
+        let honest = offset([0.0, 0.0], [100.0, 0.0, 100.0], H_RANGES);
+        for _ in 0..8 {
+            assert!(cals.offer((1, 2), &off, true));
+        }
+        assert!(cals.pair(1, 2).unwrap().theta()[0] > 450.0);
+        // Honest tracks are then left out; the eighth in a row starts it again, and the next
+        // eight teach it what the radars do differ by.
+        for k in 0..8 {
+            assert!(!cals.offer((1, 2), &honest, true), "{k}");
+        }
+        assert_eq!(cals.pair(1, 2).unwrap().restarts(), 1);
+        for _ in 0..8 {
+            assert!(cals.offer((1, 2), &honest, true));
+        }
+        let cal = *cals.pair(1, 2).unwrap();
+        assert!(
+            cal.in_use() && cal.theta()[0].abs() < 1.0,
+            "{:?}",
+            cal.theta()
+        );
+        // A radar whose registration starts again restarts every pair it is in and no other.
+        assert!(cals.offer((2, 3), &honest, true));
+        assert!(cals.offer((4, 5), &honest, true));
+        cals.restart_radar(2);
+        assert_eq!(cals.pair(1, 2).unwrap().tracks(), 0);
+        assert_eq!(cals.pair(1, 2).unwrap().restarts(), 2);
+        assert_eq!(cals.pair(2, 3).unwrap().tracks(), 0);
+        assert_eq!(cals.pair(4, 5).unwrap().tracks(), 1);
+        assert_eq!(cals.counts().restarts, 3);
+        // A pair that has learned nothing is not counted again.
+        cals.restart_radar(2);
+        assert_eq!(cals.counts().restarts, 3);
+    }
+
+    // REQ: OA-TRK-479, OA-TRK-482
+    #[test]
+    fn a_plot_with_no_height_keeps_its_radar_heard_and_holds_the_flag() {
+        const S: i64 = 1000 * MS;
+        let raised = || {
+            let mut t = flat_pair(APART, 0.0, 0.0, 0.0);
+            for _ in 0..3 {
+                t.judge();
+            }
+            t
+        };
+        // The radars' newest plots are at 15 s and their period is 12 s: with nothing more they
+        // are silent after 51 s and the flag clears.
+        let mut t = raised();
+        assert_eq!(t.expire(52 * S), SplitEdge::Cleared);
+        // With a plot with no height from each every 12 s they are heard and the flag stays.
+        let mut t = raised();
+        for k in 1..=4 {
+            let at = (15 + 12 * k) * S;
+            assert_eq!(t.touch(1, at), SplitEdge::Same);
+            assert_eq!(t.touch(2, at), SplitEdge::Same);
+        }
+        assert_eq!((t.slots[0].quiet, t.slots[1].quiet), (4, 4));
+        assert_eq!(t.expire(64 * S), SplitEdge::Same);
+        assert!(t.is_active());
+        // Each is a plot with nothing to judge: the 25th in a row clears the flag.
+        assert_eq!(t.unjudged, 8);
+        for k in 0..16 {
+            assert_eq!(
+                t.touch(1 + (k % 2) as u16, (64 + k) * S),
+                SplitEdge::Same,
+                "{k}"
+            );
+        }
+        assert_eq!(t.touch(1, 80 * S), SplitEdge::Cleared);
+        // A plot with a height is the radar's newest again.
+        let mut t = raised();
+        t.touch(2, 27 * S);
+        assert_eq!(t.slots[1].quiet, 1);
+        t.observe(2, 39 * S, 12 * S, &plot(0.0, 0.0));
+        assert_eq!(t.slots[1].quiet, 0);
+        // A radar with no plot held on the track is not noted, and a record that is not raised
+        // is not cleared.
+        let mut t = raised();
+        assert_eq!(t.touch(9, 20 * S), SplitEdge::Same);
+        assert_eq!(t.unjudged, 0);
+        let mut t = flat_pair(SAME, 0.0, 0.0, 0.0);
+        for k in 0..40 {
+            assert_eq!(t.touch(1, (16 + k) * S), SplitEdge::Same);
+        }
+    }
+
+    // REQ: OA-TRK-486
+    #[test]
+    fn a_pair_near_both_radars_is_judged_on_13_8_and_one_beyond_150_km_on_18_4() {
+        assert_eq!(
+            (SPLIT_RAISE_NEAR_CHI2, SPLIT_NEAR_RANGE_M),
+            (13.8, 150_000.0)
+        );
+        // A calibration in use that expects nothing and adds nothing.
+        let mut cals = SplitCals::new();
+        let mut cal = PairCal::new(1, 2);
+        cal.p = [[0.0; SPLIT_CAL_PARAMS]; SPLIT_CAL_PARAMS];
+        cal.tracks = 8;
+        cals.pairs[0] = cal;
+        cals.used = 1;
+        // 2.75 m east on a variance of 0.5: 15.125, between the two thresholds.
+        let mut t = flat_pair(2.75, 0.0, 0.0, 0.0);
+        near(stat_of(&t), 15.125);
+        let scaled = |t: &TrackSplit, c: &SplitCals| {
+            pair_stat_scaled(&t.slots[0], &t.slots[1], Some(c)).unwrap()
+        };
+        // Both radars at range 0: near, and apart.
+        near(scaled(&t, &cals), 15.125 * 18.4 / 13.8);
+        t.judge_cal(None, Some(&cals));
+        assert!(t.is_apart());
+        // One radar's newest plot at 150 km (9,375 units of 16 m): not near, and not apart; a
+        // unit less is near.
+        t.slots[1].range_q = 9375;
+        near(scaled(&t, &cals), 15.125);
+        t.judge_cal(None, Some(&cals));
+        assert!(!t.is_apart());
+        t.slots[1].range_q = 9374;
+        near(scaled(&t, &cals), 15.125 * 18.4 / 13.8);
+        // With the near threshold set to 18.4 there is one threshold; a value out of range is
+        // ignored.
+        cals.set_near_chi2(SPLIT_RAISE_CHI2);
+        assert_eq!(cals.near_chi2(), 18.4);
+        near(scaled(&t, &cals), 15.125);
+        cals.set_near_chi2(0.0);
+        cals.set_near_chi2(f64::NAN);
+        assert_eq!(cals.near_chi2(), 18.4);
+        assert_eq!(SplitCals::new().near_chi2(), 13.8);
+        // With no calibrations at all (the plain observation) every pair is on 18.4.
+        near(
+            pair_stat_scaled(&t.slots[0], &t.slots[1], None).unwrap(),
+            15.125,
+        );
+    }
+
+    // The record's size is what the shell's table figure is made of (OA-TRK-431).
+    #[test]
+    fn the_record_is_792_bytes() {
+        assert_eq!(core::mem::size_of::<RadarFit>(), 188);
+        assert_eq!(core::mem::size_of::<TrackSplit>(), 792);
+        // The calibrations take what they took: a pair 256 bytes, the table eight more than
+        // 256 of them.
+        assert_eq!(core::mem::size_of::<PairCal>(), 256);
+        assert_eq!(core::mem::size_of::<SplitCals>(), 256 * 256 + 40);
     }
 }

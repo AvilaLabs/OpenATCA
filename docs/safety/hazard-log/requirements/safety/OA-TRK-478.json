@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-478",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "The calibration is learned from the traffic; samples of two aircraft on one track are left out once it is in use, and a calibration that starts wrong shows in the gated count and not on the scope."
+}

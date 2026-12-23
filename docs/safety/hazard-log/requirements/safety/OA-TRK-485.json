@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-485",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "Two radars' plots that lie on no one path are judged on the offset and the velocities of their two paths, so two aircraft that cross or overtake on one track are evidence and not a gap in it."
+}

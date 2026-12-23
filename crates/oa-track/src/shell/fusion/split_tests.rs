@@ -87,6 +87,8 @@ fn raised_record() -> TrackSplit {
                 north_m: if radar == 0 { 450.0 } else { -450.0 },
                 cov: [1e4, 0.0, 1e4],
                 bias: [0.0; 3],
+                range_m: 50_000.0,
+                az_deg: 0.0,
             };
             t.observe(radar, i * SCAN + i64::from(radar) * 1_000_000_000, SCAN, &p);
         }
@@ -1688,4 +1690,85 @@ fn a_plot_with_no_live_track_at_all_is_counted_apart_from_one_with_no_track_near
         (st.reject_ignored_no_track_yet, st.reject_ignored_no_track),
         (0, 1)
     );
+}
+
+// REQ: OA-TRK-479
+#[test]
+fn a_plot_with_no_height_of_its_own_is_counted_and_not_noted() {
+    let mut f = fusion();
+    let mut p = plot_at(50_000.0, 90.0);
+    p.alt_ft = NONE_ALT;
+    note_plot_residual(&mut f, KEY, 0, &fix(421_500_000, -879_000_000), &p);
+    assert!(f.split.as_ref().unwrap().table.get(&KEY).is_none());
+    assert_eq!(fusion_split_stats(&f).no_height, 1);
+    // With a height it is noted, and the count stays.
+    p.alt_ft = 20_000;
+    note_plot_residual(&mut f, KEY, 0, &fix(421_500_000, -879_000_000), &p);
+    assert!(f.split.as_ref().unwrap().table.get(&KEY).is_some());
+    assert_eq!(fusion_split_stats(&f).no_height, 1);
+}
+
+// REQ: OA-TRK-479
+#[test]
+fn the_floor_of_a_plot_is_taken_at_its_height_above_the_antenna() {
+    let mut f = fusion();
+    let p = plot_at(50_000.0, 90.0);
+    note_plot_residual(&mut f, KEY, 0, &fix(421_500_000, -879_000_000), &p);
+    let got = f
+        .split
+        .as_ref()
+        .unwrap()
+        .table
+        .get(&KEY)
+        .unwrap()
+        .newest_floor(0)
+        .unwrap();
+    // 20,000 ft less the antenna's 207 m.
+    let want = floor_cov(50_000.0, 90.0, 20_000.0 * FT_M - 207.0).map(|v| v as f32);
+    assert_eq!(got, want);
+    assert!(want[0] > bias_cov(50_000.0, 90.0)[0] as f32 + 100.0);
+}
+
+/// Eight tracks of 16 rounds of both radars on one path: the pair's calibration comes into use.
+fn teach(f: &mut Fusion) {
+    let p = plot_at(50_000.0, 90.0);
+    for k in 0..8u32 {
+        for i in 0..16i64 {
+            for radar in [0usize, 1] {
+                let mut m = fix(
+                    421_500_000 + 20_000 * k as i32,
+                    -879_000_000 + 15_000 * i as i32,
+                );
+                m.toa_ns = i * SCAN + radar as i64 * 1_000_000_000;
+                note_plot_residual(f, KEY + k, radar, &m, &p);
+            }
+        }
+    }
+}
+
+// REQ: OA-TRK-478
+#[test]
+fn the_calibrations_are_learned_in_the_fusion_and_start_again_with_the_table() {
+    let mut f = fusion();
+    assert!(fusion_split_cal(&f, 0, 1).is_none());
+    let bytes = (fusion_split_bytes(&f), fusion_network_owned_bytes(&f));
+    teach(&mut f);
+    let cal = fusion_split_cal(&f, 1, 0).unwrap();
+    assert!(cal.in_use());
+    assert_eq!((cal.tracks(), cal.samples()), (8, 8));
+    let c = fusion_split_stats(&f).cal;
+    assert_eq!((c.samples, c.gated, c.pairs, c.pairs_in_use), (8, 0, 1, 1));
+    // They live in the fusion's own struct: no buffer grew.
+    assert_eq!(
+        (fusion_split_bytes(&f), fusion_network_owned_bytes(&f)),
+        bytes
+    );
+    // Switching the detector, on or off, starts them again; off, none is read.
+    fusion_set_radar_split(&mut f, true, false);
+    assert!(fusion_split_cal(&f, 0, 1).is_none());
+    assert_eq!(fusion_split_stats(&f).cal, CalCounts::default());
+    teach(&mut f);
+    assert!(fusion_split_cal(&f, 0, 1).is_some());
+    fusion_set_radar_split(&mut f, false, false);
+    assert!(fusion_split_cal(&f, 0, 1).is_none());
 }

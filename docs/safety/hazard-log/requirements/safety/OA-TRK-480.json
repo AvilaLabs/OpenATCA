@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-480",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A rejected plot counts as evidence of a second object only after what the calibration expects between its radar and the feeding radar is taken off, so a long-range radar's late time stamp is not read as a second aircraft."
+}

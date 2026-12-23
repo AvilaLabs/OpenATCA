@@ -318,6 +318,9 @@ pub struct ScoreReport {
     pub code_keys: usize,
     pub code_keys_one_ads: usize,
     pub swap_examples: Vec<Example>,
+    /// Every strong swap: the track, the aircraft it left (ICAO address) and the end of its run,
+    /// the aircraft it went to and the start of its run.
+    pub swaps: Vec<(u32, u32, i64, u32, i64)>,
     pub false_examples: Vec<Example>,
     pub dup_examples: Vec<Example>,
     pub gap_examples: Vec<Example>,
@@ -863,6 +866,7 @@ fn key_summary(
         rep.swaps_loose += loose;
         for (a0, end0, a1, start1) in strong {
             let gap = start1 - end0;
+            rep.swaps.push((k, a0, end0, a1, start1));
             if gap <= p.swap_near_ns {
                 rep.swaps_near += 1;
             } else {

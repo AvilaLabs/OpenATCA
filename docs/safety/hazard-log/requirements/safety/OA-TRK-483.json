@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-483",
+  "function": "radar_only_split_flag",
+  "hazard_id": "HZ-SURV-IDENT-001",
+  "rationale": "A calibration that eight tracks in a row contradict on one side starts again, so a radar pair whose offset changes the same way for every track is learned anew. In traffic that goes both ways a re-timed or re-aligned radar can take far more than eight tracks."
+}

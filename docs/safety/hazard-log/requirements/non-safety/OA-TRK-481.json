@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-481",
+  "function": "recorded_replay_and_flight_state_evaluation",
+  "rationale": "This clause specifies an offline scorer of the two-aircraft flag on recorded playback files; it runs the fusion but selects no live track, flag or alert, and its report names no aircraft.",
+  "register_clause": "`ppb-run split` scores the two-aircraft flag of OA-TRK-431 on a STARS playback file with the ADS-B reports withheld from the tracker and used as the truth, and prints counts and seconds only, never an aircraft."
+}
