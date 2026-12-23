@@ -262,6 +262,8 @@ tests, not by review alone.
   [M] clippy `too_many_lines` with the ratchet baseline in `.github/quality/`. The threshold in
   `clippy.toml` is 150 today and drops to 100 as the baseline shrinks. Complexity is [R] until a
   mechanical check exists.
+- **F8 MUST.** No Rust file over 2,000 lines grows, and no other Rust file passes 2,000 lines.
+  `tools/check_size.py` enforces this with the baseline in `.github/quality/`. [M]
 
 ## G. Measurement
 

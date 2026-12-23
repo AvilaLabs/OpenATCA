@@ -199,6 +199,19 @@ jobs:
           git cat-file -e "$base^{commit}"
           python3 tools/test_check_b9_ratchet.py
           python3 tools/check_b9_ratchet.py "$base"
+      - name: Rust file sizes only shrink
+        run: |
+          set -euo pipefail
+          baseline=.github/quality/size-baseline.json
+          base_baseline="$RUNNER_TEMP/size-base-baseline.json"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            base="$(jq -r '.before // empty' "$GITHUB_EVENT_PATH")"
+          else
+            base="$(git merge-base origin/main HEAD)"
+          fi
+          git cat-file -e "$base^{commit}"
+          if [[ -n "$(git ls-tree "$base" -- "$baseline")" ]]; then git show "$base:$baseline" > "$base_baseline"; else : > "$base_baseline"; fi
+          python3 tools/check_size.py check --base "$base_baseline" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check standalone 32-bit XML decoder libraries
         run: |
           rustup target add i686-unknown-linux-gnu --toolchain 1.89.0
@@ -381,6 +394,7 @@ jobs:
           python3 tools/check_f1a_dependency_graph.py
           python3 tools/test_check_audit_coverage.py
           python3 tools/check_audit_coverage.py
+          python3 tools/test_check_size.py
           python3 tools/test_gen_scorecard.py
           python3 tools/gen_scorecard.py --check
           python3 tools/test_gen_capacity.py
