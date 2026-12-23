@@ -86,7 +86,8 @@ pub use types::{
     TRACKER_RANGE_STEP_FPM,
 };
 pub use volume::{
-    in_three_nm_area, in_three_nm_position, pair_minima, volume_maxima, volume_minima,
+    has_reduced_minimum, in_reduced_position, in_three_nm_area, pair_minima, pair_minima_over,
+    volume_maxima, volume_minima, widest_minima, Place,
 };
 
 #[cfg(test)]

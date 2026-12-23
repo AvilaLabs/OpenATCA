@@ -76,6 +76,7 @@ fn config() -> CaConfig {
         default_volume: volume(),
         volumes: [volume(); MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     }
 }
 
@@ -138,13 +139,16 @@ fn alerted(rows: &[CaTrack]) -> bool {
 fn finite_over_cap_radius_can_qualify_uncapped_but_is_absent_from_capped_candidates() {
     // Declare both geometries before asking CA for output. The equal-altitude stationary pair is
     // inside the horizontal limit if its supplied 25 km radii are retained. The spatial grid uses
-    // radii held to the configured 20 km cap. A conservative 1.10 bracket exceeds the current
-    // grid's 1.02 cheap margin, so this fixture remains separated from the capped candidate reach.
+    // radii held to the configured 20 km cap and the widest minimum any pair can be given, which
+    // for this 5,000 m default is 5 NM, 9,260 m (OA-CA-070, `volume_maxima`). A conservative 1.10
+    // bracket exceeds the grid's 1.02 cheap margin: (9,260 + 2 x 20,000) x 1.10 = 54,186 m, past
+    // the grid's (9,260 + 2 x 20,000) x 1.02 = 50,245 m. The pair's own limit uncapped is
+    // 5,000 + 2 x 25,000 = 55,000 m, so at 54,500 m it is in reach without the cap only.
     let cfg = config();
     let uncapped_radius_m = 25_000.0_f32;
-    let expected_distance_m = 50_000.0;
+    let expected_distance_m = 54_500.0;
     let uncapped_conflict_limit_m = cfg.default_volume.h_m + 2.0 * f64::from(uncapped_radius_m);
-    let capped_search_upper_m = (cfg.default_volume.h_m + 2.0 * cfg.r95_cap_m) * 1.10;
+    let capped_search_upper_m = (oa_ca::volume_maxima(&cfg).0 + 2.0 * cfg.r95_cap_m) * 1.10;
     let mut rows = [
         track_xy(501, -expected_distance_m / 2.0, 0.0, 0.0, 0.0, 10_000.0),
         track_xy(502, expected_distance_m / 2.0, 0.0, 0.0, 0.0, 10_000.0),

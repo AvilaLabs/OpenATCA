@@ -25,13 +25,13 @@ fn in_band(v: &Volume, alt_ft: f64) -> bool {
     alt_ft >= f64::from(v.alt_lo_ft) && alt_ft <= f64::from(v.alt_hi_ft)
 }
 
-/// The minima `(horizontal metres, vertical feet)` that apply to a pair whose midpoint is at
-/// `(lat_e7, lon_e7)` and mean altitude `alt_ft` (`None` if either altitude is unknown).
+/// The minima `(horizontal metres, vertical feet)` at the point `(lat_e7, lon_e7)` and `alt_ft`
+/// (`None` if it is unknown). A pair's are not one lookup but [`pair_minima_over`].
 ///
 /// With a known altitude, the first volume of the list whose area and altitude band hold the
-/// midpoint; none: the default volume. With an unknown altitude the band cannot be tested, so the
+/// point; none: the default volume. With an unknown altitude the band cannot be tested, so the
 /// answer is the larger horizontal and the larger vertical minimum among the volumes whose area
-/// holds the midpoint (whatever their band) AND the default volume, which a known altitude
+/// holds the point (whatever their band) AND the default volume, which a known altitude
 /// outside every band would get: a missing altitude never picks a smaller minimum than any
 /// altitude would (M5 rule 4). Work: at most [`crate::MAX_VOLUMES`] volumes.
 pub fn volume_minima(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: Option<f64>) -> (f64, f64) {
@@ -63,41 +63,48 @@ pub fn volume_minima(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: Option<f6
     }
 }
 
-/// Whether a volume is a 3 NM separation area: its horizontal minimum is 3 NM (OA-CA-070).
-fn is_three_nm(v: &Volume) -> bool {
-    is_three_nm_minimum(v.h_m)
+/// Whether a horizontal minimum of this configuration is one only a pair of eligible tracks may
+/// be given (OA-CA-070): below 5 NM, and not of the built-in development settings.
+fn is_reduced_minimum(cfg: &CaConfig, h_m: f64) -> bool {
+    !cfg.development_settings && h_m < FIVE_NM_M
 }
 
-/// Whether a horizontal minimum is 3 NM: within a metre of it (OA-CA-070).
-fn is_three_nm_minimum(h_m: f64) -> bool {
+/// Whether the minimum conflict alert uses for an aircraft at `(lat_e7, lon_e7)` and `alt_ft` is
+/// 3 NM, within a metre: that of the first volume of the list whose area and altitude band hold
+/// it, else the default volume's. The display draws the 3 NM ring by it (OA-DSP-140).
+pub fn in_three_nm_area(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: f64) -> bool {
+    let (h_m, _) = volume_minima(cfg, lat_e7, lon_e7, Some(alt_ft));
     (h_m - THREE_NM_M).abs() < 1.0
 }
 
-/// Whether the point `(lat_e7, lon_e7)` at `alt_ft` is in a 3 NM separation area: the first
-/// volume of the list whose area and altitude band hold it has a horizontal minimum of 3 NM. The
-/// one definition of the area, for the pair minimum and for the display (OA-CA-070).
-pub fn in_three_nm_area(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: f64) -> bool {
+/// Whether a pair could be given a minimum below 5 NM at the point `(lat_e7, lon_e7)`, whatever
+/// its altitude: the default volume's minimum is below it (the default covers every place the
+/// listed volumes do not take), or a listed volume below it holds the point, whatever that
+/// volume's band (OA-CA-070).
+pub fn in_reduced_position(cfg: &CaConfig, lat_e7: i32, lon_e7: i32) -> bool {
     let n = cfg.n_volumes.min(cfg.volumes.len());
-    cfg.volumes
-        .iter()
-        .take(n)
-        .find(|v| in_area(&v.area, lat_e7, lon_e7) && in_band(v, alt_ft))
-        .is_some_and(is_three_nm)
+    is_reduced_minimum(cfg, cfg.default_volume.h_m)
+        || cfg
+            .volumes
+            .iter()
+            .take(n)
+            .any(|v| is_reduced_minimum(cfg, v.h_m) && in_area(&v.area, lat_e7, lon_e7))
 }
 
-/// Whether the point `(lat_e7, lon_e7)` is inside the area of any 3 NM volume, whatever its
-/// altitude band. A track above every band whose position is inside one is not eligible for 3 NM,
-/// and a pair it is in can have its mean altitude inside the band (OA-CA-070).
-pub fn in_three_nm_position(cfg: &CaConfig, lat_e7: i32, lon_e7: i32) -> bool {
+/// Whether any volume of an issued preset, the default included, has a horizontal minimum below
+/// 5 NM, so that the eligibility mode has something to judge (OA-CA-070).
+pub fn has_reduced_minimum(cfg: &CaConfig) -> bool {
     let n = cfg.n_volumes.min(cfg.volumes.len());
-    cfg.volumes
-        .iter()
-        .take(n)
-        .any(|v| is_three_nm(v) && in_area(&v.area, lat_e7, lon_e7))
+    is_reduced_minimum(cfg, cfg.default_volume.h_m)
+        || cfg
+            .volumes
+            .iter()
+            .take(n)
+            .any(|v| is_reduced_minimum(cfg, v.h_m))
 }
 
 /// [`volume_minima`], raised to 5 NM horizontally when `either_ineligible` and the minimum is
-/// 3 NM (OA-CA-070): the larger of the two, never a lower value than the volume's.
+/// below it (OA-CA-070): never a lower value than the volume's.
 pub fn pair_minima(
     cfg: &CaConfig,
     lat_e7: i32,
@@ -106,17 +113,48 @@ pub fn pair_minima(
     either_ineligible: bool,
 ) -> (f64, f64) {
     let (h, z) = volume_minima(cfg, lat_e7, lon_e7, alt_ft);
-    if either_ineligible && is_three_nm_minimum(h) {
+    if either_ineligible && is_reduced_minimum(cfg, h) {
         (FIVE_NM_M, z)
     } else {
         (h, z)
     }
 }
 
-/// The largest horizontal and vertical minima of the configuration, default volume included
-/// (the radius of the candidate scan and the vertical skip use them: they can only widen). With a
-/// 3 NM volume the horizontal one is at least 5 NM, the raised minimum of OA-CA-070.
+/// A place a minimum is looked up at: latitude and longitude, 1e-7 degree, and altitude, feet
+/// (`None` if it is unknown).
+pub type Place = (i32, i32, Option<f64>);
+
+/// The minima of a pair (OA-CA-008): horizontally the largest of [`pair_minima`] at the midpoint
+/// `mid` and at each aircraft's own place `own`, so that a pair is given a smaller minimum only
+/// where both aircraft are; vertically that of the midpoint. Work: three lookups.
+pub fn pair_minima_over(
+    cfg: &CaConfig,
+    mid: Place,
+    own: [Place; 2],
+    either_ineligible: bool,
+) -> (f64, f64) {
+    let at = |(lat_e7, lon_e7, alt_ft): Place| {
+        pair_minima(cfg, lat_e7, lon_e7, alt_ft, either_ineligible)
+    };
+    let (mut h, z) = at(mid);
+    for place in own {
+        h = oa_math::max_f64(h, at(place).0);
+    }
+    (h, z)
+}
+
+/// The largest minima the configuration can give any pair (the radius of the candidate scan and
+/// the vertical skip use them: they can only widen): [`widest_minima`] of a pair with an
+/// ineligible track.
 pub fn volume_maxima(cfg: &CaConfig) -> (f64, f64) {
+    widest_minima(cfg, true)
+}
+
+/// An upper bound on what [`pair_minima_over`] gives a pair anywhere: the largest horizontal and
+/// vertical minima of the configuration, default volume included, and with `either_ineligible`
+/// the horizontal one at least 5 NM where any minimum is below it (OA-CA-070). Conflict alert
+/// ranks the pairs under its evaluation budget by it.
+pub fn widest_minima(cfg: &CaConfig, either_ineligible: bool) -> (f64, f64) {
     let n = cfg.n_volumes.min(cfg.volumes.len());
     let mut h = cfg.default_volume.h_m;
     let mut z = cfg.default_volume.v_ft;
@@ -124,12 +162,12 @@ pub fn volume_maxima(cfg: &CaConfig) -> (f64, f64) {
         if v.h_m > h {
             h = v.h_m;
         }
-        if is_three_nm(v) {
-            h = oa_math::max_f64(h, FIVE_NM_M);
-        }
         if v.v_ft > z {
             z = v.v_ft;
         }
+    }
+    if either_ineligible && has_reduced_minimum(cfg) {
+        h = oa_math::max_f64(h, FIVE_NM_M);
     }
     (h, z)
 }

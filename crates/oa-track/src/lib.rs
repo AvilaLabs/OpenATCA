@@ -35,7 +35,7 @@ pub use crate::core::{
     assoc, coarse, code_conflict, fixed_map, fusion_params, output_hash, params, radar,
     radar_split, registration, scoring, types,
 };
-pub use crate::shell::{adsb, cat048, footprint, fusion, wam};
+pub use crate::shell::{adsb, applied, cat048, footprint, fusion, wam};
 pub use oa_track_core::source_contract;
 pub use oa_track_core::types::{
     check_config, ident_conflict_emergency, ident_conflict_higher, ident_conflict_level,

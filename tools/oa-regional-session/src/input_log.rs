@@ -11,6 +11,7 @@
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
 //! the 40 header bytes.
 
+use crate::separation_mode::{Basis, SeparationSettings};
 use std::sync::Arc;
 
 use crate::alert_control::{
@@ -201,6 +202,10 @@ pub enum LogInput {
         distance_mm: u16,
         brightness_pct: Option<u8>,
     },
+    /// The run's 3 NM separation settings (tag 54), logged once before the first cutoff: they say
+    /// which tracks are held at 5 NM, so a replay takes them from the log (OA-CA-090, OA-CA-091).
+    /// A log without the record replays with the default.
+    SeparationSettings(crate::separation_mode::SeparationSettings),
     /// One controller entry on the table of holds, audited on the entry chain.
     Hold(HoldCommand),
     /// Turns the route conformance on with the run's settings (OA-FLT-062), logged once before
@@ -398,6 +403,26 @@ fn encode_more(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
     })
 }
 
+/// Record 54: whether the basis is the track's, then the two declarations.
+fn encode_separation(enc: &mut Enc, settings: SeparationSettings) -> u8 {
+    enc.bool(settings.basis == Basis::Track);
+    enc.bool(settings.adsb_validated);
+    enc.bool(settings.feed_labels_non_direct);
+    54
+}
+
+fn decode_separation(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
+    Ok(LogInput::SeparationSettings(SeparationSettings {
+        basis: if dec.bool()? {
+            Basis::Track
+        } else {
+            Basis::Radar
+        },
+        adsb_validated: dec.bool()?,
+        feed_labels_non_direct: dec.bool()?,
+    }))
+}
+
 /// The record kinds from 18: entry audit, NAM peer session and quarantine handoff.
 fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
     Ok(match input {
@@ -436,6 +461,7 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.u8(brightness_pct.unwrap_or(0));
             25
         }
+        LogInput::SeparationSettings(settings) => encode_separation(enc, *settings),
         LogInput::Hold(command) => {
             encode_hold_command(enc, command);
             23
@@ -689,6 +715,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             }
         }
         23 => LogInput::Hold(decode_hold_command(dec)?),
+        54 => decode_separation(dec)?,
         26 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
@@ -1535,6 +1562,21 @@ pub fn apply_input(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
     apply_with(runtime, &mut InputSide::none(), input)
 }
 
+fn apply_separation(runtime: &mut RegionalRuntime, settings: SeparationSettings) -> Applied {
+    crate::runtime::regional_set_separation(runtime, settings);
+    let line = crate::separation_mode::settings_text(settings);
+    let mut said = format!(
+        "separation settings {}",
+        oa_display::core::text::text_str(&line)
+    );
+    // The live run and the replay both write it, so a replay's evidence names what it cannot do.
+    if crate::runtime::regional_reduced_minimum(runtime) {
+        said.push_str("; ");
+        said.push_str(crate::separation_mode::RADAR_NOT_IN_LOG);
+    }
+    done_evidence(Ok(said))
+}
+
 /// Applies one input. The live session and the replay both call this, so they cannot differ in
 /// how an input is applied.
 pub fn apply_with(
@@ -1618,6 +1660,7 @@ pub fn apply_with(
             )
             .map(|()| format!("position profile {pitch_um} um {distance_mm} mm")),
         ),
+        LogInput::SeparationSettings(settings) => apply_separation(runtime, *settings),
         LogInput::Hold(command) => apply_hold(runtime, command),
         LogInput::Sector(command) => apply_sector(runtime, command),
         LogInput::SignIn(command) => apply_signin(runtime, command),
@@ -2992,6 +3035,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::AcquisitionFile { .. }
             | LogInput::TerrainVolumes { .. }
             | LogInput::SetPosition { .. }
+            | LogInput::SeparationSettings(_)
             | LogInput::EnableSyntheticMsaw
             | LogInput::EnableMsaw { .. }
             | LogInput::EnableRouteConform(_)

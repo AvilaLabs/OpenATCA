@@ -499,27 +499,41 @@ pub fn distance_m(a: &Fix, b: &Fix) -> f64 {
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
 }
 
+/// The minima of a pair of recorded reports as conflict alert takes them for eligible aircraft
+/// (OA-CA-008): the largest horizontal minimum at either aircraft and at their midpoint, and the
+/// midpoint's vertical one. `None` when either altitude is unknown.
+fn pair_minima_of(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(f64, f64)> {
+    let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
+    let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
+    let lon_e7 = i32::try_from((i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2).ok()?;
+    Some(oa_ca::pair_minima_over(
+        config,
+        (lat_e7, lon_e7, Some((alt_a + alt_b) / 2.0)),
+        [
+            (a.lat_e7, a.lon_e7, Some(alt_a)),
+            (b.lat_e7, b.lon_e7, Some(alt_b)),
+        ],
+        false,
+    ))
+}
+
 /// The larger of distance / H and altitude difference / V for two recorded reports, with the
 /// altitude difference (ft) and distance (m); `None` when either altitude is unknown.
 pub fn loss_ratio(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(f64, f64, f64)> {
     let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
     let h = distance_m(a, b);
     let v = (alt_a - alt_b).abs();
-    let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
-    let lon_e7 = i32::try_from((i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2).ok()?;
-    let (h_min, v_min) = oa_ca::volume_minima(config, lat_e7, lon_e7, Some((alt_a + alt_b) / 2.0));
+    let (h_min, v_min) = pair_minima_of(config, a, b)?;
     Some(((h / h_min).max(v / v_min), v, h))
 }
 
-/// What two recorded reports say of a pair, against the minima of the volume at their midpoint.
+/// What two recorded reports say of a pair, against the minima of [`pair_minima_of`].
 /// `None` when either altitude is unknown: nothing is said.
 pub fn judge_pair(config: &CaConfig, a: &Fix, b: &Fix) -> Option<(bool, bool)> {
     let (alt_a, alt_b) = (f64::from(a.alt_ft?), f64::from(b.alt_ft?));
     let h = distance_m(a, b);
     let v = (alt_a - alt_b).abs();
-    let lat_e7 = i32::try_from((i64::from(a.lat_e7) + i64::from(b.lat_e7)) / 2).ok()?;
-    let lon_e7 = i32::try_from((i64::from(a.lon_e7) + i64::from(b.lon_e7)) / 2).ok()?;
-    let (h_min, v_min) = oa_ca::volume_minima(config, lat_e7, lon_e7, Some((alt_a + alt_b) / 2.0));
+    let (h_min, v_min) = pair_minima_of(config, a, b)?;
     let loss = h < h_min && v < v_min;
     let near = h < NEAR_FACTOR * h_min && v < NEAR_FACTOR * v_min;
     Some((loss, near))
@@ -2089,7 +2103,7 @@ impl Nuisance {
 const RULES_CA: &str = "class rules (conflict alert; first cycle in conflict to last, judged on the recorded reports):\n\
   position of an aircraft at a second: its recorded report at that second, or the linear interpolation of the two recorded reports around it if they are no more than 30 s apart; none otherwise\n\
   separation: great-circle distance on a 6,371,008.8 m sphere, and the difference of the two recorded altitudes\n\
-  minima: those of the volume at the pair midpoint and mean altitude (oa_ca::volume_minima, as the code applies them)\n\
+  minima: the largest horizontal minimum at each aircraft and at the pair midpoint and mean altitude, and the midpoint's vertical one (oa_ca::pair_minima_over, as the code applies them to eligible aircraft)\n\
   window: every second from the alert's first cycle to 120 s after the cycle it was reported cleared (cut at the end of the run)\n\
   loss: at some second of the window both reports exist, both altitudes are known, distance < H and altitude difference < V\n\
   near: not loss, and at some second distance < 1.5 H and altitude difference < 1.5 V\n\

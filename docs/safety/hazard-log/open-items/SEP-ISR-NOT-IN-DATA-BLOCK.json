@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "SEP-ISR-NOT-IN-DATA-BLOCK",
   "revisit": true,
-  "detail": "ISR is a count on the status strip, not a tag in the aircraft's data block as the sources describe, because all sixteen flag bits of a target are in use and a wider flag changes the target wire format and the frame digests (a pin decision for the owner). The 3 NM ring is the halo tool for the selected aircraft. Revisit after 0.1.0."
+  "detail": "ISR is written by the aircraft's data block (OA-DSP-181) only where it covers nothing, so in packed traffic many marked aircraft show none and are only counted on the status strip; the count does not say which. Not done: a tone or a message when ISR newly appears, the ERAM 3 NM target symbol's shape, and a request command for the 3 NM ring beyond the halo tool; no FAA display specification of the tag's text, colour or place was found. Revisit after 0.1.0."
 }

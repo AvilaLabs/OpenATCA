@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-092",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A radar that misses or delays the plots of a track still made it eligible while its feed was up and one plot was fresh, so a track with a gap in its plots kept 3 NM. The rule holds such a track at 5 NM until that radar has given two plots in a row of its own, measured from the plots per radar; a track new to the record or after a gap is held at 5 NM for its first two scans even with every setting off, which is a change of the default behaviour and only ever holds a track at 5 NM where 3 NM was used, so an alert can only come earlier."
+}

@@ -11,8 +11,12 @@ pub(super) fn assert_all_text_disjoint(runtime: &RegionalRuntime) {
             // Consecutive rows of one block are `BLOCK_PITCH` (14 px) apart, one text line (12 px,
             // the size plus 2) plus a 2 px gap; their bounds add 2 px of clearance on every side,
             // so they meet in that margin by 2 px. No glyph pixel is shared.
+            // `ISR` written after a block's tags is one of that block's stack, though it does not
+            // start where the rows above and below do; its writer keeps it clear of all others
+            // (OA-DSP-181).
             let stacked =
-                left.bounds.x0 == right.bounds.x0 && (left.bounds.y0 - right.bounds.y0).abs() == 14;
+                (left.bounds.x0 == right.bounds.x0 || left.text == "ISR" || right.text == "ISR")
+                    && (left.bounds.y0 - right.bounds.y0).abs() == 14;
             // The rows of the coast list and of the status area are 14 px apart in 16 px boxes.
             let furniture = surveillance::same_furniture_pitch(&runtime.surveillance, left, right);
             let disjoint = stacked

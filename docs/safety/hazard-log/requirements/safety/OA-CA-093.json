@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-093",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A WAM or multilateration target, or an ADS-R or TIS-B rebroadcast, taken as a basis for 3 NM separation would give 3 NM that JO 7210.3EE 3-6-2c does not allow in the en route system. Only direct ADS-B and radar plots can make a track eligible, so a track with only the others is held at 5 NM and its alert is never later than before."
+}

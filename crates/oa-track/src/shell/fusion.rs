@@ -58,6 +58,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use oa_geo::aeqd::{frame_new, project, unproject, Frame};
 
+use crate::applied::AppliedSource;
 use crate::assoc::{
     ambiguous_pairs, assigned_pairs, assoc_alternate_pair, assoc_ambiguous, assoc_component_path,
     assoc_component_size, assoc_metadata_writes, assoc_pair_of, assoc_plot_track, assoc_regret,
@@ -1229,6 +1230,9 @@ pub struct Fusion {
     /// The record of what was applied, for the ADS-B position check; `None` unless a caller turned
     /// it on ([`fusion_enable_check_events`]).
     check_events: Option<Box<check_events::CheckEvents>>,
+    /// The record of what was applied, for the 3 NM separation mode; `None` unless a caller
+    /// turned it on ([`fusion_enable_applied`]).
+    applied_log: Option<Box<applied_log::AppliedLog>>,
 }
 
 /// A fusion layer over `sites`. Refuses an invalid site or configuration (E5).
@@ -1483,6 +1487,7 @@ fn fusion_new_profile(
         done_bucket: i64::MIN,
         late: false,
         check_events: None,
+        applied_log: None,
     };
     fusion.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(&fusion);
     Ok(fusion)
@@ -1565,6 +1570,7 @@ pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
     touch_spare(&mut log.updates, &mut acc);
     touch_spare(&mut log.reason, &mut acc);
     check_events::prefault(f, &mut acc);
+    applied_log::prefault(f, &mut acc);
     acc
 }
 
@@ -5025,9 +5031,15 @@ fn apply_plot(f: &mut Fusion, dj: &Decision, radar: usize, p: &RadarPlot, out: &
     let before = tracker_stats(&f.tracker);
     let mark = tracker_report_mark(before);
     let (before, jumps) = (before.applied, before.jump_rejected);
+    let seen = applied_log::counters_before(f);
     let refused = refusals(&f.tracker);
     tracker_update(&mut f.tracker, &dj.m, out);
     note_plot_refusals(&mut f.stats, radar, refused, refusals(&f.tracker));
+    // Evidence of this track only if the plot carries its address: an association by position
+    // alone is not.
+    let source =
+        (p.addr == dj.key).then(|| AppliedSource::Radar(u16::try_from(radar).unwrap_or(u16::MAX)));
+    applied_log::note(f, seen, &dj.m, source);
     let after = tracker_stats(&f.tracker);
     let (applied, jumped) = (after.applied > before, after.jump_rejected > jumps);
     note_ending(
@@ -7190,7 +7202,10 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
             continue;
         };
         m.addr = key;
+        let seen = applied_log::counters_before(f);
         tracker_update(&mut f.tracker, &m, &mut f.scratch);
+        let source = AppliedSource::Radar(u16::try_from(radar).unwrap_or(u16::MAX));
+        applied_log::note(f, seen, &m, (c.addr == key).then_some(source));
     }
     let capacity_refused = refusals(&f.tracker).room > before;
     if !tracker_has_key(&f.tracker, key) {
@@ -13297,6 +13312,8 @@ pub use check_events::{
     fusion_check_events, fusion_check_events_bytes, fusion_check_events_lost,
     fusion_clear_check_events, fusion_enable_check_events, CheckEvent,
 };
+mod applied_log;
+pub use applied_log::{fusion_applied, fusion_clear_applied, fusion_enable_applied};
 mod addr_adopt;
 pub use addr_adopt::{
     fusion_addr_adopt_bytes, fusion_adoptions, fusion_clear_adoptions, fusion_set_addr_adopt,

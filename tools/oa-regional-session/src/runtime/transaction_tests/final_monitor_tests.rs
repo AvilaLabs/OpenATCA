@@ -1003,6 +1003,12 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded (21 Dec 2026, OA-CA-087) for the range round the tracker's rate: the output digest is now 65c74993...25ce (was
 // 1a2d5cc4...54c4); the 300th frame's hash is the same. Cut proof: with the range's bound at 5 ft/s (no range given) the
 // old digest comes back exactly (checked).
+// Re-recorded (22 Dec 2026, OA-CA-090, OA-DSP-181): the excerpt's preset is 3 NM by default, and a
+// track is now held at 5 NM there unless it is eligible. The 300th frame's hash is now
+// faf332b4...dbd3 (was 8443a47d...1dee) and the output digest 71cdb339...bccd (was 65c74993...25ce).
+// Cut proof: with the default volume left out of the mode the old frame hash comes back; the digest
+// then differs from the old one only in the conflict scan's counts of pairs (compared on frames 150
+// and 300), which reaches 5 NM wherever the preset has a shorter minimum.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1010,10 +1016,10 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "8443a47d6fa7b0cefe2669f8b3195669a03e06852dcc5b1cb34e4e931e0d1dee"
+        "faf332b4e90f511b17d290f9596426ea2b9c4a1a1abfd4ab3d388471662ddbd3"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "65c74993434c3a7431f1eb8b205c3be1e3a9c10b3578068662b559dee33225ce"
+        "71cdb33965a6cfc5563502330318446e19aa79d6eaf2e96b3d5c8bd818e5bccd"
     );
 }

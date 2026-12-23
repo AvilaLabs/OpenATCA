@@ -336,6 +336,9 @@ pub struct RegionalSessionOptions {
     /// The wake cue config (OA-DSP-155), read and checked by the caller; `None` leaves the feature
     /// off and the session as it was, byte for byte.
     pub wake: Option<crate::wake_session::WakeConfig>,
+    /// The 3 NM separation settings (OA-CA-090, OA-CA-091), read and checked by the caller;
+    /// `None` leaves the default and no status, and the session as it was, byte for byte.
+    pub separation: Option<crate::separation_mode::SeparationSettings>,
 }
 
 /// The frame size and the viewing position of a run (OA-DSP-127). Both absent is today's 1200 x 604
@@ -1412,6 +1415,7 @@ pub fn run_session_with_profile_options_and_quarantine_release(
             code_bank: None,
             sua: None,
             wake: None,
+            separation: None,
         },
         quarantine_release,
     )
@@ -1907,6 +1911,28 @@ fn admit_session_input<'a>(
     })
 }
 
+/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
+/// or the default under a minimum below 5 NM, so that every log written under such a minimum
+/// states them and a replay can tell a log from before the rule (OA-CA-070).
+pub(crate) fn set_session_separation(
+    runtime: &mut crate::runtime::RegionalRuntime,
+    log: Option<&mut FileLog>,
+    given: Option<crate::separation_mode::SeparationSettings>,
+) -> Result<(), String> {
+    let Some(settings) = given
+        .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
+    else {
+        return Ok(());
+    };
+    match log {
+        Some(log) => {
+            log.apply_strict(runtime, &LogInput::SeparationSettings(settings))?;
+        }
+        None => crate::runtime::regional_set_separation(runtime, settings),
+    }
+    Ok(())
+}
+
 fn load_session_auxiliary(
     request: &SessionRequest<'_>,
     runtime: &mut crate::runtime::RegionalRuntime,
@@ -1988,6 +2014,7 @@ fn load_session_auxiliary(
             None => crate::runtime::regional_set_position(runtime, &position)?,
         }
     }
+    set_session_separation(runtime, log.as_deref_mut(), request.options.separation)?;
     let performance_data = request
         .performance
         .map(crate::performance::load_performance)
@@ -2216,6 +2243,7 @@ fn build_session_settings(
                 .map_or_else(|| "none".to_owned(), |b| b.to_string())
         ));
     }
+    settings.push_str(&crate::separation_mode::settings_row(options.separation));
     if let Some(setup) = options.route_conform {
         settings.push_str(&format!(
             "route_conform\tlimit_mm={} raise_after={} clear_after={} gap_s={} work_cap={}\n",
@@ -2475,8 +2503,24 @@ pub(crate) fn replay_runtime_log(
     };
     let _ = std::fs::remove_dir_all(&dir);
     let closed = closed_normally(log);
-    replayed.and_then(|text| unapplied_report(text, &runtime, closed))
+    let replayed = replayed.and_then(|text| unapplied_report(text, &runtime, closed));
+    if !crate::runtime::regional_separation_unstated(&runtime) {
+        return replayed;
+    }
+    // Said first, whether or not the replay matches or was checked: the settings the log was run
+    // with are not known, so it is run under the present rule.
+    replayed
+        .map(|text| format!("{SEPARATION_RULE_CHANGED}\n{text}"))
+        .map_err(|why| format!("{SEPARATION_RULE_CHANGED}\n{why}"))
 }
+
+/// What a replay says first for a log with no settings record under a preset with a minimum below
+/// 5 NM: such a log may be from before the rule changed.
+pub(crate) const SEPARATION_RULE_CHANGED: &str =
+    "SEPARATION RULE CHANGED: the log states no separation \
+settings, so it is replayed under the present rule, which holds a track that is not eligible at 5 \
+NM under every minimum below 5 NM (OA-CA-070). What an earlier build recorded under such a preset \
+may differ.";
 
 /// Whether the session that wrote `log` closed normally. The log's durable line is written by
 /// its own close, which a killed session never makes; but a close can end incomplete after it (a
@@ -3372,6 +3416,7 @@ mod recorded_hour_tests {
                 code_bank: None,
                 sua: None,
                 wake: None,
+                separation: None,
             };
             let input_event = event(start + second, 1);
             let bytes = crate::recordings::serialize_recorded_events(&[input_event])
@@ -3947,6 +3992,7 @@ mod recorded_hour_tests {
                 code_bank: None,
                 sua: None,
                 wake: None,
+                separation: None,
             },
             manifest: String::new(),
             frame_count: window.frame_count(),
@@ -4272,6 +4318,7 @@ mod recorded_hour_tests {
                 code_bank: None,
                 sua: None,
                 wake: None,
+                separation: None,
             },
             None,
         )
@@ -4358,6 +4405,7 @@ mod recorded_hour_tests {
                     code_bank: None,
                     sua: None,
                     wake: None,
+                    separation: None,
                 },
                 quarantine_release: None,
                 radar: None,
@@ -4461,6 +4509,7 @@ mod recorded_hour_tests {
                 code_bank: None,
                 sua: None,
                 wake: None,
+                separation: None,
             },
             None,
         )
@@ -4503,6 +4552,7 @@ mod recorded_hour_tests {
             code_bank: None,
             sua: None,
             wake: None,
+            separation: None,
         }
     }
 

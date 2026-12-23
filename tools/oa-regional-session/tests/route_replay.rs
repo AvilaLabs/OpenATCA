@@ -44,6 +44,7 @@ fn options(route_conform: Option<RouteConformSetup>) -> RegionalSessionOptions {
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     }
 }
 

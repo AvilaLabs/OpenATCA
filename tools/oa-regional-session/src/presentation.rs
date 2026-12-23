@@ -2038,6 +2038,17 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
         let text = crate::display_report::required_not_presented_text(counts);
         push_status(p, dif::STATUS_REQUIRED_NOT_PRESENTED, 0, required, &text);
     }
+    if let Some(settings) = facts.separation {
+        // Which basis is in use and which declarations are on: subject 1 of the ISR kind.
+        let line = crate::separation_mode::settings_text(settings);
+        push_status(
+            p,
+            dif::STATUS_ISR,
+            1,
+            0,
+            oa_display::core::text::text_str(&line),
+        );
+    }
     if facts.isr > 0 {
         let isr = surv::isr_text(facts.isr);
         // The count of tracks not eligible for 3 NM separation is not among the statuses the

@@ -4216,6 +4216,18 @@ pub(crate) fn regional_wake_types_room(runtime: &RegionalRuntime) -> Option<(usi
 }
 
 /// The bounds of the wake cues' figures in the last frame, whole pixels, for the tests.
+/// The text of every row the last frame drew, with the box it covers.
+#[cfg(test)]
+pub(crate) fn regional_wake_text_boxes(
+    runtime: &RegionalRuntime,
+) -> Vec<(String, oa_display::core::font::TextBounds)> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.text, row.bounds))
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) fn regional_wake_figures(
     runtime: &RegionalRuntime,
@@ -7406,6 +7418,27 @@ pub fn regional_set_radar(
         markers,
         now_ns,
     );
+}
+
+/// Gives the 3 NM separation mode the facility's adaptation: radar-based or track-based display
+/// mode, whether the 3 NM areas are validated for ADS-B and whether the feed labels every report
+/// that is not direct ADS-B (OA-CA-090, OA-CA-091). The default, until it is called, is
+/// radar-based with ADS-B not a basis for 3 NM.
+pub fn regional_set_separation(
+    runtime: &mut RegionalRuntime,
+    settings: crate::separation_mode::SeparationSettings,
+) {
+    surveillance::surveillance_set_separation(&mut runtime.surveillance, settings);
+}
+
+/// [`surveillance::surveillance_separation_unstated`] of the runtime.
+pub(crate) fn regional_separation_unstated(runtime: &RegionalRuntime) -> bool {
+    surveillance::surveillance_separation_unstated(&runtime.surveillance)
+}
+
+/// [`surveillance::surveillance_reduced_minimum`] of the runtime.
+pub(crate) fn regional_reduced_minimum(runtime: &RegionalRuntime) -> bool {
+    surveillance::surveillance_reduced_minimum(&runtime.surveillance)
 }
 
 /// The rate of the radar fusion's drill, or none without a radar.
@@ -12182,10 +12215,12 @@ mod memory_guard_tests {
         // slots each (row w2-73): the conflict pairs in list order and the altitude marks. Another 16
         // for the ground state of a track (OA-CA-079): one byte for each of the 16 track slots.
         // Another 256 for the range round the tracker's rate (OA-CA-087): the conflict alert's row
-        // grew 8 bytes (48 to 56), in two buffers of 16 rows.
+        // grew 8 bytes (48 to 56), in two buffers of 16 rows. 320 bytes less for the separation mode:
+        // a preset with no minimum below 5 NM reserves none of its per-track lists, which were 16
+        // slots of 20 bytes (OA-CA-090).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_624_880, 64, 8_624_816)
+            (8_624_560, 64, 8_624_496)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -12248,8 +12283,9 @@ mod memory_guard_tests {
         // Another 7,424 for the presentation frame's two lists (row w2-73). Another 16 for the ground
         // state of a track: 16 track slots of 1 byte (OA-CA-079). Another 256 for the range round
         // the tracker's rate: the conflict alert's row 8 bytes larger, in two buffers of 16 rows
-        // (OA-CA-087).
-        assert_eq!((reserved, prefaulted), (9_075_312, 9_075_248));
+        // (OA-CA-087). 320 bytes less for the separation mode, which reserves nothing under a preset
+        // with no minimum below 5 NM (OA-CA-090).
+        assert_eq!((reserved, prefaulted), (9_074_992, 9_074_928));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

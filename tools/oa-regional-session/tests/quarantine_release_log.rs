@@ -31,6 +31,7 @@ fn options() -> RegionalSessionOptions {
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     }
 }
 

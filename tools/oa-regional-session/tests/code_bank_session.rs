@@ -33,6 +33,7 @@ fn options(code_bank: Option<CodeBankConfig>) -> RegionalSessionOptions {
         code_bank,
         sua: None,
         wake: None,
+        separation: None,
     }
 }
 

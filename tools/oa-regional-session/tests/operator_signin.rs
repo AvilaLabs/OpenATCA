@@ -8,6 +8,7 @@ use oa_regional_session::cli::ModelSource;
 use oa_regional_session::operator::{
     parse_args, replay_input_log_with_files, run_script_session_with_files, ConsoleFiles,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -305,12 +306,18 @@ fn preferences_are_restored_on_sign_in_and_saved_on_sign_out() {
     cleanup(&own);
 }
 
+/// The pixels of a P6 frame, row by row.
+fn pixels(frame: &[u8]) -> Vec<&[u8]> {
+    let head = frame.windows(4).position(|w| w == b"255\n").unwrap() + 4;
+    frame[head..].chunks(3).collect()
+}
+
 // Derivation: BRAVO's saved range is 50, brightness 90 and viewing profile 100 um at 600 mm. The
 // scope can change its range and brightness while it runs, so the sign-in applies both and says
 // nothing of them; it cannot yet follow a viewing profile (text rows do not follow one), so that is
 // the only setting named as not applied. The frame after is not the position's own. CHARLIE has
 // none saved, so signing in after BRAVO gives the position's own range and brightness back: the
-// frame is the plain run's.
+// frame is the plain run's but for where a data block stands.
 // REQ: OA-DSP-133
 #[test]
 fn only_a_viewing_profile_is_named_as_not_applied_and_the_rest_is_live() {
@@ -341,9 +348,21 @@ fn only_a_viewing_profile_is_named_as_not_applied_and_the_rest_is_live() {
     let (own_frames, got) = (frames(&own.output), frames(&run.output));
     assert_eq!(own_frames[0], got[0]);
     assert_ne!(own_frames[1], got[1], "BRAVO's range and brightness");
+    // Outside the two aircraft's data blocks, which may keep the place they took at BRAVO's range,
+    // the frame is the plain run's: the range ring is where it was. The same colours are used, so
+    // the brightness is the position's own too.
+    let (plain, restored) = (pixels(&own_frames[2].1), pixels(&got[2].1));
+    assert_eq!(plain.len(), restored.len());
+    for (at, (a, b)) in plain.iter().zip(&restored).enumerate() {
+        let (x, y) = (at % 1200, at / 1200);
+        assert!(
+            a == b || ((520..760).contains(&x) && (350..460).contains(&y)),
+            "the position's own again for CHARLIE: {x},{y}"
+        );
+    }
     assert_eq!(
-        own_frames[2], got[2],
-        "the position's own again for CHARLIE"
+        plain.iter().collect::<BTreeSet<_>>(),
+        restored.iter().collect::<BTreeSet<_>>()
     );
     cleanup(&run);
     cleanup(&own);

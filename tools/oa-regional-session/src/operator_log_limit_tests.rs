@@ -254,14 +254,59 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
         &crate::cli::MsawSource::Disabled,
         Some(&crate::input_log_file::evidence_path(&log)),
     );
+    // This preset has a 5,556 m minimum, below 5 NM, and the log states no separation settings, so
+    // every replay says first that the present rule is used: checked and matching, unchecked, and
+    // against evidence this build does not reach, as an earlier build's under this preset may be.
+    let note = crate::cli::SEPARATION_RULE_CHANGED;
     assert_eq!(
         replayed,
         Ok(format!(
-            "replay matches live evidence: {} records",
+            "{note}\nreplay matches live evidence: {} records",
             summary.records
         ))
     );
+    let unchecked = crate::cli::replay_runtime_log(
+        accepting_runtime(),
+        &log,
+        &crate::cli::MsawSource::Disabled,
+        None,
+    )
+    .unwrap();
+    assert!(unchecked.starts_with(&format!("{note}\n")), "{unchecked}");
+    let evidence = crate::input_log_file::evidence_path(&log);
+    let recorded = String::from_utf8(oa_sealed::read(&evidence).unwrap()).unwrap();
+    fs::write(&evidence, recorded.replacen('\t', "\tX", 1)).unwrap();
+    let refused = crate::cli::replay_runtime_log(
+        accepting_runtime(),
+        &log,
+        &crate::cli::MsawSource::Disabled,
+        Some(&evidence),
+    )
+    .unwrap_err();
+    assert!(refused.contains("differs"), "{refused}");
+    assert!(refused.starts_with(&format!("{note}\n")), "{refused}");
     let _ = fs::remove_dir_all(output);
+}
+
+// Derivation: the preset has a 5,556 m minimum, which only eligible tracks may have, and no log
+// holds the radar feed states that eligibility by radar needs. The settings record's evidence, the
+// same in the live run and in every replay, names that.
+// REQ: OA-CA-070
+#[test]
+fn the_settings_record_under_a_reduced_preset_says_radar_eligibility_is_not_in_the_log() {
+    let settings = crate::separation_mode::parse_settings(
+        b"OA-SEPARATION\t1\nbasis=radar\nadsb_areas_validated=no\nfeed_labels_non_direct=no\n",
+    )
+    .unwrap();
+    let applied = crate::input_log::apply_input(
+        &mut accepting_runtime(),
+        &crate::input_log::LogInput::SeparationSettings(settings),
+    );
+    let line = applied.evidence.line();
+    assert!(
+        line.contains(crate::separation_mode::RADAR_NOT_IN_LOG),
+        "{line}"
+    );
 }
 
 pub(super) fn journal_rows(runner: &SessionRunner, kind: &str) -> Vec<String> {
@@ -351,4 +396,42 @@ fn an_audited_command_is_shown_as_recording_until_its_record_is_on_disk_and_then
     let _ = runner.log.take().unwrap().finish();
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+}
+
+// Derivation: the preset's minimum is 5,556 m, below 5 NM. A log this build starts under it, by
+// the console's start or by the command line's with no option, holds a settings record, so its
+// replay has nothing to say of the rule; a log with none says it (the test above).
+// REQ: OA-CA-070
+#[test]
+fn a_log_started_under_a_reduced_minimum_states_its_settings_and_replays_without_the_note() {
+    for console in [true, false] {
+        let log = std::env::temp_dir().join(format!(
+            "oa-separation-stated-{console}-{}.oalog",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let mut runtime = accepting_runtime();
+        let model_sha = crate::runtime::regional_adaptation_sha256(&runtime);
+        let mut file = FileLog::create(&log, model_sha).unwrap();
+        if console {
+            start_entry_audit(&mut runtime, Some(&mut file), &std::env::temp_dir()).unwrap();
+        } else {
+            crate::cli::set_session_separation(&mut runtime, Some(&mut file), None).unwrap();
+        }
+        assert_eq!(file.finish().stop, None);
+        let replayed = crate::cli::replay_runtime_log(
+            accepting_runtime(),
+            &log,
+            &crate::cli::MsawSource::Disabled,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !replayed.contains("SEPARATION RULE CHANGED"),
+            "{console}: {replayed}"
+        );
+        let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
+        let _ = fs::remove_file(&log);
+    }
 }

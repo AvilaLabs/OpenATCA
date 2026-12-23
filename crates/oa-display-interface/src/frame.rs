@@ -194,6 +194,9 @@ pub const CLAIM_ADDRESS: u8 = 1;
 pub const CLAIM_CALLSIGN: u8 = 2;
 /// A callsign changed and changed back within 60 seconds.
 pub const CLAIM_CS_CHANGED: u8 = 4;
+/// A separation minimum below 5 NM can apply where the aircraft is and it is not eligible: `ISR`
+/// (bit 5; bits 3 and 4 are the position doubt and the suspended block, read from the doubt word).
+pub const CLAIM_ISR: u8 = 32;
 
 /// `ScopeTarget::held`: the flight view names a callsign.
 pub const HELD_CALLSIGN: u8 = 1;

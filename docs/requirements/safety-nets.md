@@ -202,14 +202,31 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-007** A track that had a known altitude and has none raises one `ALTITUDE_LOST` event, once per
   loss and again only after the altitude has returned and gone; the event log is bounded, counts what it
   loses and degrades the net.
-- **OA-CA-008** The minima of a pair are those of the first configured volume whose area holds the
-  midpoint of the pair and whose altitude band holds the mean altitude; a pair outside every volume uses
-  the required default volume; with an unknown altitude the larger horizontal and the larger vertical
-  minimum among the volumes whose area holds the midpoint AND the default volume apply, so an unknown
-  altitude never gets a smaller minimum than any known altitude at that place. An area is a latitude and
-  longitude box or an `oa-safety` polygon. The volume is chosen once per evaluation, from the midpoint and
-  mean altitude now, and holds for the whole look-ahead: a pair that climbs or descends out of the band
-  during the look-ahead keeps the minima it started with.
+- **OA-CA-008** The horizontal minimum of a pair is the largest of three: at each aircraft's own position and
+  altitude, and at the midpoint of the pair and their mean altitude; the vertical minimum is the midpoint's. The
+  minima at a place are those of the first configured volume whose area holds the position and whose altitude band
+  holds the altitude; a place outside every volume has those of the required default volume; with an unknown altitude
+  the larger horizontal and the larger vertical minimum among the volumes whose area holds the position AND the default
+  volume apply, so an unknown altitude never gets a smaller minimum than any known altitude at that place. An aircraft
+  whose altitude is unknown is looked up so at its own position, and the midpoint is when either is. An area is a
+  latitude and longitude box or an `oa-safety` polygon. The volumes are chosen once per evaluation, from the positions
+  and altitudes now, not from where the pair is predicted to meet, and hold for the whole look-ahead: a pair that climbs
+  or descends out of a band during the look-ahead keeps the minima it started with, and the next cycle looks again.
+  - **Source.** FAA JO 7110.65BB para 5-5-4 allows 3 miles within the facility's 3 NM separation area, so both aircraft
+    have to be in it. A pair at 10,300 and 9,500 ft over an area up to 10,000 ft has its midpoint in the area and one
+    aircraft out of it: 5 NM.
+  - **Our own choice.** The midpoint's lookup stays beside the aircraft's own, so a larger minimum between two aircraft,
+    where neither is, holds too.
+  - **Not done.** The vertical minimum is still the midpoint's alone: with 1,000 ft up to FL 410 and 2,000 ft above it, a
+    pair at 41,500 and 40,300 ft has a mean of 40,900 ft and is judged at 1,000 ft, and one of the two is above FL 410.
+  - **Tests.** In `crates/oa-ca/tests/ca.rs`:
+    `a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five`,
+    `a_pair_with_one_aircraft_under_the_floor_of_the_three_mile_area_is_judged_at_five`,
+    `a_pair_with_one_aircraft_in_a_five_mile_volume_is_judged_at_five_though_its_midpoint_is_not`,
+    `a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_area`,
+    `an_aircraft_of_unknown_altitude_has_the_largest_minimum_of_where_it_is`,
+    `the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds`; against the oracle,
+    `the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands` (`crates/oa-ca/src/cycle_equiv.rs`).
 - **OA-CA-009** The candidate grid finds every pair inside its radius (look-ahead times the closing speed
   bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and
   at least those a brute-force exact test finds; a pair with both altitudes and rates known that cannot come
@@ -477,10 +494,22 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     minima are a synthetic preset. The terrain floor covers one box of 2 by 2 degrees at a flat 500 ft, so the
     terrain figures say nothing of nationwide terrain, obstacle or minimum vectoring altitude data. The table is a
     first measurement of this code on recorded traffic.
-- **OA-CA-070** The horizontal minimum of a pair is raised to 5 NM when either track is not eligible for 3 NM separation,
-  and is never lowered: the minimum is the larger of the volume's (OA-CA-008) and 5 NM if either track is not eligible,
-  and only where the volume's minimum is 3 NM. A volume of any other minimum, above or below 5 NM, is not touched, and the
-  candidate scan radius covers the raised minimum.
+- **OA-CA-070** A pair is judged at a horizontal minimum below 5 NM only when both tracks are eligible for it. The
+  minimum of a pair is that of OA-CA-008, the largest at either track's own position and altitude and at the midpoint, raised
+  to 5 NM when it is below 5 NM and either track is not eligible; it is never lowered, and a minimum of 5 NM or more is not
+  touched. It is taken where the two tracks are at the cycle's time, by the tracker's positions and altitudes, and not where
+  they are predicted to meet: two tracks inside a 3 NM area that will meet outside it are judged at 3 NM until one of them
+  has left. This holds for every volume of a configuration from a
+  preset, the default included, whatever the value: 3 NM, 4 NM or less. The built-in development settings of a session
+  with no preset are exempt: their 1,300 m minimum is not an FAA minimum, and it is neither raised nor marked. The
+  candidate scan radius is at least 5 NM whenever this rule applies to any minimum; under the development settings it is
+  that of their own minima.
+  Every session under a preset with a minimum below 5 NM, the console's included, writes its separation settings to the input
+  log, the default when none are given (OA-CA-091). A replay of a log without that record under such a preset, which is one
+  from an earlier build, says first that the present rule is used and that what that build recorded may differ; a log with the
+  record says nothing of it. The log holds no radar feed state and, without the radar fusion, no radar plot, so a replay
+  cannot make a track eligible by radar as the run did: it holds such a pair at 5 NM. Under such a preset the settings
+  record's evidence, in the live run and in every replay, says so (`SEPARATION ELIGIBILITY BY RADAR NOT IN THIS LOG`).
   - **Source.** FAA JO 7110.65BB para 5-5-4 (read on faa.gov, HTML, December 2026): in ERAM, 5 miles below FL 600 and
     3 miles up to and including FL 230 only where all of these are met: within the facility's 3 NM separation area; within
     40 NM of the preferred radar, or 60 NM when using an MSSR, or in track-based display mode; the preferred sensor and/or
@@ -490,36 +519,263 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     more, and single sensor MSSR 3 miles under 60 miles; STARS multi-sensor mode 5 miles. JO 7210.3EE para 3-6-2: targets from WAM may not be used for
     3 mile separation in the En Route Automation System; para 3-6-7: multi-sensor mode does not support 3 NM separation.
     The text quoted in the repository is limited to short phrases; the editions were those the pages named when read.
-  - **The area.** The 3 NM separation area is any conflict-alert volume whose horizontal minimum is 3 NM (OA-CA-008), taken at
-    the track's position and altitude: one adaptation definition, so the alert and the display cannot disagree
-    (`oa_ca::in_three_nm_area`). A track outside every such volume, or with no altitude, is neither eligible nor ISR, and
-    nothing is raised for it.
-  - **Eligibility.** A track inside a 3 NM area is eligible when it is at or below FL 230, its latest radar plot is from a
-    radar whose feed is up and not degraded (the feed state of `radar_input`), that plot is no more than 2 scans of that radar old,
-    and the track is less than 40 NM from that radar (geodesic distance on the WGS-84 ellipsoid; 5-5-4 says "less than", so a
-    track at exactly 40 NM is not eligible). Otherwise it is not eligible, and the conflict alert row carries `F_SEP_INELIGIBLE`.
-    Eligibility is judged on the position alone: a track whose position is inside the area of any 3 NM volume, whatever its
-    altitude and whatever that volume's altitude band (a floor included), takes the radar check, and above FL 230 it is not
-    eligible: a pair of a track at 24,000 ft and one at 22,000 ft has a mean altitude of 23,000 ft, inside a band that ends at
-    FL 230, and its minimum is then 5 NM. A track with no radar plot (ADS-B only or WAM) is not eligible: the sources
-    say ADS-B allows an expanded use of 3 NM in approved areas but give no condition for it, so it is held at 5 NM (a hole,
-    revisit). The record of plots is by aircraft address, in a flat table sorted by address, reserved once at the session's
-    track capacity (`max_tracks` of the surveillance profile: 32 in the default profile, `MAX_OFFLINE_TRACKS` = 12,288 in the
-    offline profiles), written over at the start with the other reserved tables, and never grown. A plot of an address that does
-    not fit is counted (`unrecorded`) and the track is not eligible. The plots a frame hands the record are held in a buffer of the
-    same size (`reports_dropped` counts those that did not fit), and a plot older than two scans of its radar is not kept. Both
-    totals are written to the radar frame table as a `D` line whenever either changes. Our own choice: a plot from a radar that is up within 2 scans stands for "the track's latest report is
-    from the preferred radar", which the sources state without a time.
-  - **One definition.** The flag ISR of OA-DSP-140 is exactly "inside a 3 NM area and not eligible"; the minimum and the flag
-    are read from the same bit, which is held on the session (the record of radar plots and the verdicts) and is not part of the
+  - **The area.** A minimum below 5 NM can apply inside any listed volume below 5 NM, taken at the track's position, and,
+    when the default volume is below 5 NM, everywhere, because the default covers every place no listed volume takes
+    (`oa_ca::in_reduced_position`). The separation mode is in use when any volume, the default included, is below 5 NM
+    (`oa_ca::has_reduced_minimum`; never under the development settings). One adaptation definition serves the alert and the display.
+  - **A minimum below 5 NM is earned.** While the mode is in use every track that is not eligible carries
+    `F_SEP_INELIGIBLE`: one outside every such area or with no usable altitude too. An eligible track is so by its position
+    alone, whatever the volume's band, and one above or below the band has the minimum of its own altitude in its pairs
+    (OA-CA-008). A track where a minimum below 5 NM
+    can apply, by its position alone, is counted as ISR and, where there is room, tagged (OA-DSP-140, OA-DSP-181), one with no usable altitude
+    too. With no minimum below 5 NM nothing is marked.
+  - **Eligibility.** A track where a minimum below 5 NM can apply is eligible when it is at or below FL 230 by an altitude
+    that is fresh, its key is an aircraft address, and a radar or direct ADS-B (OA-CA-090) makes it so. The altitude is
+    fresh when a report with a barometric altitude was applied to the track's filter no longer ago than the evidence that
+    makes it eligible may be (2 scans of that radar and at most 24 s; 6 s for ADS-B); a track whose altitude is of unknown age is not
+    eligible. Without the fusion a radar plot is applied to no filter and renews no altitude. A radar does when: its feed is up (the feed state of `radar_input`); its
+    latest plot applied to the track is no more than 2 of its scans old, and no more than 24 s (OA-CA-092), by the plot's own time and not its receipt; it has a run
+    (OA-CA-092); and both that plot's measured position and the track's position are inside the radar's limit: less than 40 NM
+    (60 NM for a radar named MSSR, OA-CA-089; geodesic distance on the WGS-84 ellipsoid; 5-5-4 says "less than", so exactly
+    40 NM is not eligible). The radars are judged one by one, so a track in the overlap of an MSSR and another radar stays
+    eligible by the MSSR whichever radar's plot came last. Our own choice: the orders name "the preferred radar" and the session
+    does not know which radar is preferred, so any radar that meets every condition suffices. Eligibility is judged on the
+    position alone: a track inside the area of any volume below 5 NM, whatever that volume's altitude band, takes these tests,
+    and above FL 230 it is not eligible. No report of any other kind, WAM included (OA-CA-093), is a basis.
+  - **Evidence is what the tracker applied to the track.** The mode takes one kind of record (`oa_track::applied`): a report
+    applied to a track's filter, with its source (a radar or ADS-B), its own time, its measured position and whether it met the
+    quality bar; and the start or restart of a filter, after which what was applied before is another filter's and is dropped. A
+    restart is any path by which the filter begins again: a resync, an initialisation refused or expired, a move of the address
+    not confirmed, restarted for altitude or rolled back, a track ended and created again. A step of the tracker's clock drops
+    all the evidence. With the radar fusion the fusion keeps the record, in the order applied, and attributes a radar plot only
+    to the track of the plot's own address (a plot with no address, or held by the fusion, or refused, is evidence of nothing);
+    the record holds 32,768 changes a frame, and if one does not fit all evidence is dropped. Without the fusion the tracker takes
+    ADS-B in the session, which reads what the report did from the tracker's counters, and no tracker takes radar plots, so the
+    mode applies them: a plot goes to the track of its address when the track is, at the plot's time, within 1 NM of the plot's
+    position (`PLOT_GATE_M`, ours) and, if the plot has an altitude, within the tracker's vertical gate of it
+    (`ALT_GATE_SIGMAS` standard deviations, OA-TRK-007; a track with no altitude does not agree with a plot that has one). With the fusion a report or plot the fusion drops as late (OA-TRK-088) is applied to nothing
+    and is no evidence. The one thing read from the input side is a direct report below the bar, which ends its
+    address's ADS-B run whether or not the tracker took it; it can only take eligibility away.
+  - **The records** are by aircraft address, in flat tables sorted by address, reserved once at the session's track capacity, and not at all under a preset with no minimum below 5 NM, where nothing is taken into them,
+    (`max_tracks` of the surveillance profile: 32 in the default profile, `MAX_OFFLINE_TRACKS` = 12,288 in the offline
+    profiles), written over at the start with the other reserved tables, and never grown. A plot of an address that does not fit
+    is counted (`unrecorded`) and the track is not eligible. The plots a frame hands the mode are held in a buffer of the same
+    size (`reports_dropped` counts those that did not fit), and a plot older than two scans of its radar is not kept. Both totals
+    are written to the radar frame table as a `D` line whenever either changes. A record is dropped when the tracker no longer
+    holds a track of its address (a tentative track is held).
+  - **One definition.** The flag ISR of OA-DSP-140 is exactly "where a minimum below 5 NM can apply, and not eligible"; the minimum and the flag
+    are read from the same bit, which is held on the session (the records and the verdicts) and is not part of the
     frame or the tracker's rows, so no frame digest moves. The area, the flight-level limit and the range limit have no default
-    in `oa-ca`: without a 3 NM volume nothing is marked and every pair keeps its volume's minimum. Our own choice: the synthetic
-    terminal-box preset with 3 NM below 10,000 ft is a 3 NM area, and with this rule its pairs move to 5 NM unless both tracks are
-    eligible; in a session without radar plots that is every pair in the boxes.
-  - **Not done.** The reliability test of the preferred sensor beyond its feed state; the 60 NM limit of an MSSR (the site table
-    has no radar type, 40 NM is used for all); the track-based display mode; ADS-B and WAM as a basis for 3 NM; whether a
-    facility's directive narrows the area further; the conflict probe's own minima (it keeps the default volume); the nuisance
-    measurement of `scale_nuisance`, which counts 3 NM volumes without eligibility. Each is a hole to revisit after 0.1.0.
+    in `oa-ca`: with no minimum below 5 NM nothing is marked and every pair keeps its volume's minimum. It follows that a
+    preset with a minimum below 5 NM has its pairs judged at 5 NM unless both tracks are eligible, and in a session without
+    radar plots or declared ADS-B that is every such pair. The built-in development settings (1,300 m, not an FAA minimum)
+    are exempt.
+  - **Tests.** `the_settings_record_under_a_reduced_preset_says_radar_eligibility_is_not_in_the_log`
+    (`operator_log_limit_tests.rs`) and `the_separation_settings_are_logged_said_and_replayed_from_the_log`
+    (`tests/separation_session.rs`); the eligibility tests are listed under OA-CA-089 to OA-CA-092.
+  - **Not done.** The reliability test of the preferred sensor beyond plots and feed state (the position of a plot against
+    the track, a registration check, an equipment ISR trigger); whether a facility's directive narrows the area further; the
+    conflict probe's own minima (it keeps the default volume); the nuisance measurement of `scale_nuisance`, which counts 3 NM
+    volumes without eligibility. The 60 NM limit of an MSSR is OA-CA-089, ADS-B OA-CA-090, track-based mode OA-CA-091, the scan
+    gap OA-CA-092, WAM OA-CA-093 and the tag OA-DSP-181. Each of the others is a hole to revisit after 0.1.0.
+- **OA-CA-089** The range inside which a track may be separated by 3 NM from its radar is 60 NM for a radar that the site
+  table names MSSR and 40 NM for every other radar, including one whose kind the table does not state or does not know. The
+  limit is strict, as for 40 NM: a track at exactly 60 NM from an MSSR is not eligible. It changes the range test of OA-CA-070
+  and nothing else of it (the plot's position and the track's are both held to the limit); a track nearer than 40 NM is eligible as before, and a track between 40 and 60 NM is eligible only
+  by a radar named MSSR, so the change lowers a minimum only for such a track.
+  - **Source.** FAA JO 7110.65BB para 5-5-4a (single sensor ASR): "When less than 40 miles from the antenna - 3 miles" and, at
+    5-5-4a3, "For single sensor monopulse secondary surveillance radar (MSSR), when less than 60 miles from the antenna - 3
+    miles". ERAM, 5-5-4d3(a): "(1) Within 40 NM of the preferred radar; or (2) Within 60 NM of the preferred radar when using
+    an MSSR; or (3) When operating in track-based display mode". MEARTS mosaic, 5-5-4e3(c): "within 40 NM of the sensor or
+    within 60 NM of the sensor when using an MSSR". JO 7210.3EE para 8-2-1c3 and c4 (ERAM) give the same two limits.
+  - **The table.** A site table may have a last column `kind` (`SITES_HEADER_KIND`, eleven columns; the ten-column table is still
+    read, and every radar of it is of no stated kind). The word `mssr` in any case, with blanks around it allowed, names an MSSR;
+    every other text and an empty field name no kind. The kind reaches the mode with the table (`SiteView::range_limit_m`). The
+    digest that binds a recording to its table is the table's bytes, so a recording of the ten-column table is unchanged.
+  - **Our own choice.** Which radar is an MSSR is the table's statement, not inferred: the orders name "monopulse secondary
+    surveillance radar (MSSR)" and no document read says how the engine is to know a radar's type, or that a Mode S radar is one
+    (the orders do not use the words Mode S for this limit). The kinds `asr`, `arsr`, `psr` and any other word are not given a
+    separate limit: the orders give 40 NM for the rest and the table need not name them.
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** A radar wrongly named MSSR gives 3 NM to tracks 40 to 60 NM from it; a radar that is an MSSR and is not
+    named keeps 40 NM and holds more tracks at 5 NM, the safe side. The limit is on the distance from the radar the plot came
+    from, not from the preferred radar of the facility, which the session does not know.
+  - **Tests.** `an_mssr_radar_has_a_60_nm_limit_and_every_other_kind_keeps_40` (40 NM and 60 NM, 1 m either side, both kinds,
+    through the geodesic) in `separation_mode.rs`; `the_site_tables_kind_column_names_an_mssr_and_every_other_text_keeps_the_40_nm_limit`
+    (the words, the ten-column table, the field counts) in `radar_input_tests.rs`.
+
+- **OA-CA-090** ADS-B may make a track eligible for 3 NM only when the host has declared both that the 3 NM areas are validated
+  for ADS-B and that its feed labels every report that is not direct ADS-B. An unlabelled row is read as direct (OA-TRK-463), and
+  the second declaration is what guards against it: without it ADS-B is never a basis, whatever the first says. With both, a
+  track in a 3 NM area is eligible when at least five
+  passing direct ADS-B reports have been counted in a row, the latest report is no more than 6 s old by its own time, and no
+  report after them has failed the 14 CFR 91.227 bar of OA-TRK-020. A report counts when its time is at least 0.5 s after the
+  last one counted, so copies and a burst count once, and a report more than 3 s after the one before starts the run again. Only a
+  report the tracker applied to the track's filter counts (OA-CA-070, evidence): one it refused, held by the time gate, rejected
+  for its altitude or a jump, or that restarted or resynchronised the filter (two aircraft on one address make it do so) does not,
+  and a restart of the filter ends the address's run. A direct report below the bar ends the run even when the tracker did not
+  take it, and no report timed at or before it counts afterwards. Only reports of the direct kind count; ADS-R, TIS-B,
+  multilateration, WAM and any other kind never do (OA-CA-093). The track is also at or below FL 230 by a fresh altitude, as for a radar. Without
+  both of the host's declarations (the default is neither) ADS-B is not a basis. The rule can lower a minimum only for a track
+  that a radar would not make eligible, and only when the host made both declarations.
+  - **Source.** FAA JO 7110.65BB para 5-5-4d3(b), for ERAM: "The preferred sensor and/or ADS-B is providing reliable targets", with
+    the NOTE "ADS-B allows the expanded use of 3 NM separation in approved areas. It is not required for and does not affect the
+    use of radar for 3 NM separation." JO 7210.3EE para 8-2-1c NOTE 2: "The Surveillance Services Directorate provides maps to
+    facilities depicting the geographic areas and altitudes where ADS-B has been validated for 3 NM separation." JO 7110.65BB
+    5-5-4a NOTE 2: "ADS-B and WAM are not selectable sources when in Single Sensor Mode", and 5-5-4c: STARS multi-sensor mode, 5
+    miles. Searched in JO 7110.65BB and JO 7210.3EE (the editions in the repository's standards folder): neither names NIC, NACp,
+    NUCp or SIL, an accuracy or integrity category, or a certification of ADS-B for 3 NM; "reliable" is the one word.
+  - **Our own choice** (every value in this list is ours, none is in an order): the areas are validated when the host says so, by
+    `SeparationSettings::adsb_validated` through `regional_set_separation`, for every 3 NM area at once, and the feed labels its
+    reports when the host says so, by `SeparationSettings::feed_labels_non_direct`, which the engine cannot check (a second
+    declaration is our guard against an unlabelled rebroadcast or multilateration row being read as direct); the session holds no map of
+    validated areas and no source gives one in a form it could read; the default is off. "Reliable" is the bar the tracker
+    already applies to an ADS-B report (`M_LOW_QUALITY`: NACp at least 8, NIC at least 7, SIL at least 3, version at least 2, none
+    unknown, from an ADS-B source), whose numbers are 14 CFR 91.227's (OA-TRK-020) and not a statement of a separation order;
+    a report that fails the bar ends the run. A report is fresh for 6 s (`ADSB_FRESH_NS`), a gap is more than 3 s between reports
+    (`ADSB_GAP_NS`), five passing reports in a row (`ADSB_RUN_NEEDED`) at least 0.5 s apart (`ADSB_SPACING_NS`) are needed, the
+    same after a new address, a gap, a restart or a failing report; a record is kept while its report or the mark of its failure
+    is fresh, so an address that returns is new.
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** An area the facility never had validated, declared by a host, gives 3 NM to ADS-B tracks the Surveillance
+    Services Directorate has not validated there. A host that declares its feed labelled when it is not lets an unlabelled report
+    that is not the aircraft's own, with an accuracy group that passes the bar, count as direct. A report that passes the bar can still be a wrong position (spoofed or faulty):
+    the position check of OA-REG-105 marks `POS?` and is not read by this rule (a hole). The 91.227 bar is an equipment minimum;
+    the orders may mean more or less by "reliable".
+  - **Unlabelled rows.** The kind of a report is the tracker's: a text row with no `KIND` is direct ADS-B by the format
+    (OA-TRK-463: direct is the default and is never written), so a row with an accuracy group that passes the bar and no `KIND`
+    counts as direct. The text and the input log are not changed; the host's declaration that its feed labels every report that
+    is not direct is what guards this. A row with no accuracy group is the UNKNOWN accuracy, which fails the bar, and is never
+    a basis (`a_row_with_no_accuracy_is_never_a_basis_for_three_miles`).
+  - **Tests.** In `separation_mode.rs`: `adsb_is_a_basis_for_three_miles_only_when_the_areas_are_declared_validated`,
+    `adsb_needs_both_the_validated_areas_and_the_labelled_feed`,
+    `an_adsb_report_is_fresh_for_six_seconds_and_a_run_needs_five_reports_in_a_row`,
+    `a_gap_of_more_than_three_seconds_or_one_report_below_the_bar_starts_the_run_again`,
+    `a_report_below_the_bar_ends_the_run_though_the_tracker_never_took_it`, `a_burst_of_adsb_reports_counts_once`,
+    `the_adsb_record_never_grows_is_kept_while_fresh_and_counts_what_it_could_not_hold`. In the session
+    (`surveillance/tests/separation_tests.rs`): `with_the_areas_validated_a_good_direct_adsb_track_is_eligible_and_the_others_carry_the_isr_mark`,
+    `by_default_adsb_alone_is_not_a_basis_and_every_track_in_the_area_carries_the_mark`,
+    `either_declaration_alone_leaves_an_adsb_track_at_five_miles`,
+    `a_report_the_filter_did_not_take_whole_does_not_count_toward_the_adsb_run`,
+    `the_mark_follows_the_reports_as_they_stop_and_resume`. The thresholds of the bar, at NACp 7 and 8, NIC 6 and 7, SIL 2 and 3
+    and version 1 and 2: `live_mode_the_bar_limits_are_exact_for_nacp_and_nic` and
+    `live_mode_tracks_every_below_bar_report_flagged_with_its_own_noise` (OA-TRK-020, `crates/oa-track/tests/adsb.rs`).
+
+- **OA-CA-091** In track-based display mode the range limit of OA-CA-070 and OA-CA-089 does not apply, and a track is read over
+  its sources together: it is eligible when its radar (up, fresh, after no scan gap) or its direct ADS-B (OA-CA-090) makes it so,
+  at any distance from the radar. Every other condition stays: the 3 NM area, FL 230, the feed state, freshness and the scan gap.
+  The mode is set by the host (`SeparationSettings::basis`, `Basis::Track`, through `regional_set_separation`); the default is
+  radar-based mode.
+  - **Settings of a run.** The session takes the basis and both declarations of OA-CA-090 from a file named by
+    `--separation-config FILE` on `run`: the first line `OA-SEPARATION` and `1` separated by a tab, then `basis=radar|track`,
+    `adsb_areas_validated=yes|no` and `feed_labels_non_direct=yes|no`, each once; anything else is refused. They are written to
+    the input log as record 54 before the first cutoff, so a replay takes them from the log, and a log without the record
+    replays with the default. Under a preset with a minimum below 5 NM the default is written, and counts as given, when there
+    is no file. While they are given, the status says the basis and the declarations that are on
+    (`SEP RADAR` or `SEP TRACK`, `+ADSB AREAS`, `+FEED LABELS`): a status of the ISR kind with subject 1, drawn on the strip
+    after the ISR count, and a line of `settings.tsv`. The 3 NM areas are the preset's volumes. Without the file, under a
+    preset with no minimum below 5 NM, nothing changes.
+  - **Source.** FAA JO 7110.65BB para 5-5-4d3(a)(3), ERAM: "When operating in track-based display mode", as the third of three
+    alternatives to the radar range conditions, and (b) "The preferred sensor and/or ADS-B is providing reliable targets", which
+    holds in every mode. JO 7210.3EE para 8-2-1c5: "When the facility is operating in track-based display mode." For STARS Fusion
+    7110.65BB 5-5-4b gives "Fusion target symbol - 3 miles" and "When displaying ISR in the data block - 5 miles", with no range;
+    what in STARS sets ISR is not in the pages (OA-DSP-140), and JO 7210.3EE 3-6-7 NOTE 2 says "Multi-sensor mode does not
+    support 3 NM separation".
+  - **Our own choice.** The documents say only that the mode replaces the range conditions; what "track-based" means for the
+    engine is ours: no range limit, and the sources read together (a plot of the latest radar, a report of the latest direct
+    ADS-B) with each source's own reliability test, not the latest plot alone. The record holds each radar's own plots of an address (up to 4 radars) and the latest
+    ADS-B report of an address. Whether the facility is in track-based mode is a host
+    fact the engine cannot read from its inputs.
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** A host that sets the mode when the facility is not in it gives 3 NM at any distance from the radar to
+    tracks with a fresh plot.
+  - **Tests.** `track_based_mode_drops_the_range_limit_and_keeps_every_other_condition` and
+    `the_track_is_read_over_its_radar_and_its_adsb_together` and `a_settings_file_names_each_setting_once_and_the_status_says_them`
+    in `separation_mode.rs`; `the_separation_settings_are_logged_said_and_replayed_from_the_log` in `tests/separation_session.rs`.
+
+- **OA-CA-092** A radar whose plots for a track are missing or late stops making that track eligible, measured from the plots and
+  not only from the radar's feed state. The mode keeps, for each address and each radar that has plotted it (up to 4 radars), how
+  many scans of that radar followed its first plot or its last scan gap (`RadarRun::run`, at most 2). A run counts scans, not
+  receipts: a plot adds one only when its own time is at least half a scan after the last one counted, so copies, split reports
+  and a burst of one scan count once. A plot more than one scan and a half (3 halves of the radar's period) after that radar's
+  previous plot of the track restarts the count at 0, and so does a plot that arrives when the latest had grown older than two
+  scans: the run ended with it. A plot received more than one scan less one second (`LATE_MARGIN_NS`) after its own time ends the
+  run too and counts for nothing, also as the first of a run: it starts and restarts none, and no earlier plot of that radar for
+  the track counts after it; one received no later than that reaches a frame, at one a second, within a scan of its time, so a
+  radar's steady delay gives one minimum and not one that comes and goes. A plot older than the latest is otherwise ignored. A radar's first plot of a track
+  starts its count at 0: it never takes another radar's. A fifth radar takes a free place, else the place of the oldest radar
+  that has no run and is late or has had a gap, so that radars taking turns cannot keep a track from ever having a run, and a
+  radar with a run is kept over one without; otherwise its plot is not kept. A plot of a radar not in the site table is not kept.
+  The records of an address are dropped when the tracker no longer holds a track of it, and begin again when its filter does
+  (OA-CA-070, evidence), so a returning or different aircraft builds its own counts. The mode's clock moves back only when the
+  tracker's clock steps, and then all evidence is dropped. A track new to the record, or after a gap, is ISR for the radar's
+  first two scans even with every setting off (10 s on a 5 s radar, 24 s on a 12 s radar).
+  Whatever period the site table states, a plot more than 24 s old (`MAX_PLOT_AGE_NS`) makes no track eligible, and a radar with a
+  period of 1 s or less never does: a plot has to be received a second sooner than a scan after its time, and there is no such
+  second.
+  - **Source.** None for the numbers. JO 7110.65BB 5-5-4d3(b) says the preferred sensor "is providing reliable targets" and JO
+    7210.3EE 8-2-1a asks that "radar reliability" be considered; neither says how it is measured.
+  - **Our own choice.** The gap of 1.5 scans (`GAP_HALF_SCANS` = 3 halves), the 2 plots in a row (`RUN_NEEDED`), the 4 radars to an
+    address (`RADARS_PER_ADDRESS`), and keeping a record as long as a plot of any radar is fresh are ours. That any radar that meets
+    every condition makes the track eligible (the orders say "the preferred radar", which the session does not know) is ours: some
+    single sensor meets every condition, and it also ends the flicker between a 60 NM MSSR and a 40 NM radar in overlapping
+    coverage. Eligibility from a first plot was left out because the rule could then see no gap longer than the freshness limit, the
+    record of the track having gone by then (not measured on a recording). A run started late holds the same records as one that saw
+    every frame, and counts no higher than that one's. The 24 s are two scans of 12 s, the period of the slowest radar this
+    repository names, the long-range ARSR-4 (`EN_ROUTE_RADAR_INTERVAL_MS`, OA-REG-073): **Estimate**, recalled and not checked
+    against a published FAA figure; the next step is the one named there. It guards the table: 48 typed for 4.8 would make
+    evidence of 96 s. A period typed too long but under 12 s is not seen, and gives less than 24 s.
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** A radar that delivers on time and is wrong is not seen by this rule. A radar whose plots are all received more
+    than a scan less one second after their own time (3.7 s for a 4.7 s radar, 11 s for a 12 s one) never builds a count, which
+    holds its tracks at 5 NM steadily; one whose delay varies about that limit ends the run at each late plot. A
+    refilter of the same filter (a replay of held reports) is not a restart and keeps the counts. A track that has a gap every second
+    scan never reaches the count on that radar. Two radars that each give a plot every second scan each have a gap, so neither makes the
+    track eligible. A track that the tracker drops and takes back at once warms up again (10 s on a 5 s radar), which holds it at 5 NM
+    for those scans.
+  - **Tests.** In `separation_mode.rs`: `a_missed_scan_ends_a_tracks_eligibility_until_two_plots_follow_in_a_row` (1.5 scans exactly,
+    one nanosecond over, the count after a gap, a record that has gone),
+    `a_duplicate_plot_adds_nothing_and_a_late_one_is_ignored_and_a_radar_has_its_own_run`,
+    `a_radar_steadily_late_gives_one_minimum_and_not_one_that_comes_and_goes`, `a_late_plot_is_not_the_first_of_a_run_and_restarts_none`,
+    `the_late_plot_rule_makes_no_track_eligible_that_was_not_without_it`,
+    `a_burst_of_one_scan_counts_once`, `a_plot_is_as_old_as_its_own_time_not_as_its_receipt`,
+    `range_needs_both_the_plots_position_and_the_tracks`,
+    `without_the_fusion_a_plot_is_applied_only_to_a_track_of_its_address_within_a_mile`,
+    `a_clock_step_drops_all_evidence_and_a_radar_key_is_never_eligible`,
+    `a_pair_straddling_the_edge_of_an_area_is_held_at_five_miles`, `with_no_three_mile_volume_nothing_is_marked`,
+    in `surveillance/tests/separation_property.rs`
+    `the_engine_never_gives_less_than_five_miles_where_the_reference_model_says_five` (1,200 random sessions, with and without the fusion,
+    against a model that keeps every report in a list and asks for the minimum of each aircraft at its own place),
+    `a_radars_first_plot_never_takes_another_radars_run`,
+    `five_radars_taking_turns_do_not_keep_a_track_at_isr_for_good`,
+    `a_radar_with_a_run_is_kept_over_one_without`,
+    `an_mssr_and_a_non_mssr_radar_in_overlapping_coverage_stay_eligible_every_scan`,
+    `the_plot_clock_never_moves_back`,
+    `a_track_the_tracker_dropped_or_restarted_takes_its_radar_and_adsb_records_with_it`,
+    `the_run_is_judged_by_each_radars_own_period`, `no_period_makes_a_plot_or_an_altitude_last_longer_than_24_s`,
+    `a_site_with_a_period_of_one_second_or_less_never_makes_a_track_eligible`, and the earlier record tests of OA-CA-070. In the session
+    (`surveillance/tests/separation_tests.rs`): `a_restarted_filter_takes_the_tracks_radar_run_with_it`,
+    `a_dropped_track_that_returns_does_not_keep_its_radar_run`.
+
+- **OA-CA-093** A target derived from WAM or multilateration is never a basis for 3 NM separation, and neither is an ADS-R or TIS-B
+  rebroadcast or any report that is not the aircraft's own ADS-B transmission: only reports of the direct kind (OA-CA-090) reach
+  the ADS-B record, and nothing else makes a track eligible but a radar plot. A track with only such reports is held at 5 NM.
+  - **Source.** FAA JO 7210.3EE para 3-6-2c: "Targets derived from WAM may not be used to provide 3 mile separation in the En Route
+    Automation System (EAS)", with its NOTE "3 NM targets are not derived from WAM within the EAS". JO 7110.65BB para 5-1-2c NOTE:
+    "Targets derived from WAM cannot be used to provide 3 NM separation in the EAS." JO 7210.3EE 3-6-7 NOTE 2: "Multi-sensor
+    mode does not support 3 NM separation"; JO 7110.65BB 5-5-4c: STARS multi-sensor mode, 5 miles, which "displays target symbols
+    derived from radar, ADS-B, and WAM".
+  - **Our own choice.** The repository's multilateration kind (`ReportKind::Mlat`, the readsb source type) is not WAM, and may be
+    community multilateration; it is treated as WAM because it is the same kind of target and no source allows it. ADS-R and TIS-B
+    are left out because no source states a condition for them. The orders name no WAM certification or integrity value for 3 NM;
+    none is invented, and a WAM target in STARS Fusion is a case for the fused track and not for the source (a hole).
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** A track that only a WAM or rebroadcast source sees is held at 5 NM where the facility, in Fusion, would
+    have shown 3 NM: more alerts, never fewer.
+  - **Tests.** `rebroadcast_and_multilateration_reports_are_never_a_basis_for_three_miles` in `separation_mode.rs` (each of the four
+    other kinds, and a multilateration report after direct ones) and the ADS-R and multilateration aircraft of
+    `with_the_areas_validated_a_good_direct_adsb_track_is_eligible_and_the_others_carry_the_isr_mark` in the session.
+
 - **OA-CA-071** Every key of the conflict-alert configuration has a row in `oa_ca::keys::CA_KEYS`, and
   `ca_check` takes the range of each key from its row (OA-SAF-025). The refusal for a key, its text and the order
   of the checks are those of OA-CA-013: a value one step outside either end of a row is refused by the key's name,

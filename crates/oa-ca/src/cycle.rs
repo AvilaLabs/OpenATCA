@@ -21,7 +21,7 @@ use crate::types::{
     F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT,
     MAX_ABS_VRATE_FPM, ON_GROUND,
 };
-use crate::volume::pair_minima;
+use crate::volume::{pair_minima_over, Place};
 
 /// What one cycle did and the state it published.
 // A7.2: cold struct, size guard waived
@@ -272,9 +272,10 @@ fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
-/// The horizontal and vertical minima of a pair of tracks at `lat_e7`, `lon_e7`: the volume's at
-/// the pair's mean altitude, or the larger 5 NM when either track is not eligible for 3 NM
-/// separation (OA-CA-070).
+/// The horizontal and vertical minima of a pair of tracks whose midpoint is `lat_e7`, `lon_e7`
+/// (OA-CA-008): horizontally the largest at each track's own position and altitude and at the
+/// midpoint and mean altitude, and at least 5 NM when either track is not eligible for less
+/// (OA-CA-070); vertically that of the midpoint. An unknown altitude is looked up as unknown.
 fn pair_volume_minima(
     cfg: &CaConfig,
     a: &CaTrack,
@@ -282,10 +283,22 @@ fn pair_volume_minima(
     lat_e7: i32,
     lon_e7: i32,
 ) -> (f64, f64) {
+    let own = |o: &CaTrack| -> Place {
+        (
+            oa_ieee::round(o.lat_deg * 1.0e7) as i32,
+            oa_ieee::round(o.lon_deg * 1.0e7) as i32,
+            o.alt_ft.is_finite().then_some(f64::from(o.alt_ft)),
+        )
+    };
     let known = a.alt_ft.is_finite() && b.alt_ft.is_finite();
     let mid_alt = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
     let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
-    pair_minima(cfg, lat_e7, lon_e7, known.then_some(mid_alt), ineligible)
+    pair_minima_over(
+        cfg,
+        (lat_e7, lon_e7, known.then_some(mid_alt)),
+        [own(a), own(b)],
+        ineligible,
+    )
 }
 
 /// Midpoint of two longitudes, degrees, across the antimeridian.
@@ -1200,10 +1213,12 @@ fn ca_cycle_body(
 }
 
 /// A lower bound on the time, seconds, before a candidate pair can be inside its horizontal
-/// limit: the flat separation less the widest limit it can have (the largest of the volumes plus
+/// limit: the flat separation less the widest limit this pair can have (the largest of the
+/// volumes, at least 5 NM where either track is ineligible and a minimum below it exists, plus
 /// both 95 % radii), over the sum of the two ground speeds, the speeds an unknown speed taken as
-/// the configured maximum. Zero for a pair inside the limit now; infinite for a pair with no
-/// speed that is outside it. The flat separation is itself approximate (the exact test is the
+/// the configured maximum. The limit is an upper bound on what the pair is given, so the time
+/// stays a lower bound. Zero for a pair inside the limit now; infinite for a pair with no speed
+/// that is outside it. The flat separation is itself approximate (the exact test is the
 /// evaluation's), so this only orders the pairs: it never decides one.
 fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
     let (i, j) = (c.i as usize, c.j as usize);
@@ -1213,7 +1228,18 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
             .get(k)
             .map_or(st.cfg.r95_cap_m, |o| f64::from(o.r95_m))
     };
-    let wide = st.h_max_m + radius(i) + radius(j);
+    let ineligible = |k: usize| {
+        st.obs
+            .get(k)
+            .is_some_and(|o| o.flags & F_SEP_INELIGIBLE != 0)
+    };
+    // The widest limit of this pair: an ineligible track lifts it to 5 NM (`widest_minima`).
+    let limit = if ineligible(i) || ineligible(j) {
+        st.h_max_m
+    } else {
+        st.h_eligible_m
+    };
+    let wide = limit + radius(i) + radius(j);
     let gap = oa_ieee::sqrt(c.d2 as f64) - wide;
     let closing = speed(i) + speed(j);
     if gap <= 0.0 {
@@ -1230,7 +1256,7 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
 /// order is total, so it is the same on every run. A distant pair closing fast comes before a
 /// near pair moving apart slowly, which is what a budget that stops early must not get wrong.
 ///
-/// `time_to_reach` reads only `st.speed`, `st.obs`, `st.cfg` and `st.h_max_m`, none of which the
+/// `time_to_reach` reads only `st.speed`, `st.obs`, `st.cfg` and the two widest limits, none of which the
 /// sort changes, so it is computed once per candidate (the key table is cleared at the start of
 /// each use and left holding the sorted keys after it). The order is total (`Cand` has distinct
 /// `(i, j)` per candidate), so any correct sort gives the one result. A cycle with more
@@ -1448,6 +1474,7 @@ mod control_tests {
             default_volume: volume,
             volumes: [volume; MAX_VOLUMES],
             n_volumes: 0,
+            development_settings: false,
         }
     }
 

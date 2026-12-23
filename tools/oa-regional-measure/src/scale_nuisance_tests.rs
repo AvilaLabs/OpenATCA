@@ -123,6 +123,26 @@ fn a_degree_of_latitude_is_111_km_and_a_pair_is_judged_at_both_sides_of_each_min
     assert_eq!(judge_pair(&c, &a, &unknown), None);
 }
 
+// Derivation: as conflict alert, a pair is judged at 3 NM only where both aircraft are in the
+// 3 NM volume: 7,408 m apart near O'Hare, at 10,300 and 9,500 ft, one is above its 10,000 ft.
+// REQ: OA-REG-084, OA-CA-008
+#[test]
+fn a_recorded_pair_with_one_aircraft_out_of_the_terminal_volume_is_judged_at_five_miles() {
+    let c = config();
+    let a = |alt| fix(0, 419_800_000, -879_000_000, Some(alt));
+    let b = |alt| fix(0, 420_466_000, -879_000_000, Some(alt));
+    for (alts, loss) in [
+        ((10_300, 9_500), true),
+        ((9_500, 10_300), true),
+        ((10_000, 9_500), false),
+        ((10_300, 10_400), true),
+    ] {
+        let (a, b) = (a(alts.0), b(alts.1));
+        assert_eq!(judge_pair(&c, &a, &b).unwrap().0, loss, "{alts:?}");
+        assert_eq!(loss_ratio(&c, &a, &b).unwrap().0 < 1.0, loss, "{alts:?}");
+    }
+}
+
 // REQ: OA-REG-084
 #[test]
 fn nearest_rank_and_the_duration_buckets_are_exact_at_their_edges() {

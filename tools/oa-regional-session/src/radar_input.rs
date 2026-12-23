@@ -28,9 +28,9 @@ use std::path::Path;
 
 use oa_asterix::Block;
 use oa_track::cat048::{cat048_to_plots, RadarSiteTable, SensorPlot, SessionWindow, SiteSpec};
-use oa_track::radar::RadarSite;
+use oa_track::radar::{polar_to_geodetic, radar_geom, RadarGeom, RadarSite, FT_M, NONE_ALT};
 
-use crate::separation_mode::FRESH_SCANS;
+use crate::separation_mode::plot_age_limit_ns;
 
 /// The header of a recording with no radar.
 pub const RS1_HEADER: &str = "OA-RS\t1";
@@ -43,6 +43,10 @@ pub const ROW_TAG: &str = "RADAR";
 /// First line of the site table (the format `oa-sensorsim --grid` writes as `sites.tsv`).
 pub const SITES_HEADER: &str =
     "sac\tsic\tname\tlat_deg\tlon_deg\theight_m\tperiod_s\tcoverage_nm\tbias_range_m\tbias_az_deg";
+/// First line of a site table that also names each radar's kind: the header above and a last
+/// column `kind` (OA-CA-089). Either header is read; every row has the fields its header names.
+pub const SITES_HEADER_KIND: &str =
+    "sac\tsic\tname\tlat_deg\tlon_deg\theight_m\tperiod_s\tcoverage_nm\tbias_range_m\tbias_az_deg\tkind";
 /// First line of `radar-frames.tsv`.
 pub const FRAMES_HEADER: &str = "OA_REGIONAL_RADAR_FRAMES\t2";
 
@@ -170,6 +174,30 @@ impl fmt::Display for RadarInputError {
 
 impl std::error::Error for RadarInputError {}
 
+/// What a radar is, as far as 3 NM separation reads it (OA-CA-089). Only a monopulse secondary
+/// surveillance radar has a larger range limit; a radar whose kind is not stated, or not known,
+/// is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RadarKind {
+    /// No kind given, or one this table does not know: the 40 NM limit.
+    #[default]
+    Other,
+    /// A monopulse secondary surveillance radar (the word `mssr`, in any case): the 60 NM limit.
+    Mssr,
+}
+
+impl RadarKind {
+    /// The kind a table's `kind` field names: `mssr` in any case is [`RadarKind::Mssr`], every
+    /// other text (and none) is [`RadarKind::Other`].
+    pub fn parse(text: &str) -> Self {
+        if text.trim().eq_ignore_ascii_case("mssr") {
+            Self::Mssr
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// One site of the table, as written (`sites.tsv`). A7.2: cold struct.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SiteRow {
@@ -183,6 +211,8 @@ pub struct SiteRow {
     pub coverage_nm: f64,
     pub bias_range_m: f64,
     pub bias_az_deg: f64,
+    /// The radar's kind; [`RadarKind::Other`] for a table without the `kind` column.
+    pub kind: RadarKind,
 }
 
 /// The parsed, checked site table. A7.2: cold struct (one per session).
@@ -204,8 +234,8 @@ fn finite(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// Parses and checks a site table: the exact header, ten tab-separated fields per site, finite
-/// numbers, a period of 0.1 to 600 s, a coverage of 0 to 256 NM (the CAT048 range limit), no
+/// Parses and checks a site table: the exact header (ten columns, or eleven with `kind`), that
+/// many tab-separated fields per site, finite numbers, a period of 0.1 to 600 s, a coverage of 0 to 256 NM (the CAT048 range limit), no
 /// repeated SAC/SIC, at least one and at most [`MAX_RADAR_TABLE_SITES`] sites.
 pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
     if bytes.len() > MAX_SITE_TABLE_BYTES {
@@ -219,12 +249,16 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
         why: "not UTF-8",
     })?;
     let mut lines = text.split('\n');
-    if lines.next() != Some(SITES_HEADER) {
-        return Err(RadarInputError::BadSites {
-            line: 1,
-            why: "header is not the sites.tsv header",
-        });
-    }
+    let with_kind = match lines.next() {
+        Some(SITES_HEADER) => false,
+        Some(SITES_HEADER_KIND) => true,
+        _ => {
+            return Err(RadarInputError::BadSites {
+                line: 1,
+                why: "header is not the sites.tsv header",
+            });
+        }
+    };
     let mut rows: Vec<SiteRow> = Vec::new();
     let mut index = BTreeMap::new();
     let mut remaining = lines.peekable();
@@ -236,8 +270,12 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
         }
         let bad = |why| RadarInputError::BadSites { line: line_no, why };
         let f: Vec<&str> = line.split('\t').collect();
-        let [sac, sic, name, lat, lon, height, period, coverage, br, azimuth_bias] = f.as_slice()
-        else {
+        let (fields, kind) = match (with_kind, f.as_slice()) {
+            (false, fields @ [_, _, _, _, _, _, _, _, _, _]) => (fields, RadarKind::Other),
+            (true, [fields @ .., kind]) if fields.len() == 10 => (fields, RadarKind::parse(kind)),
+            _ => return Err(bad("not ten fields")),
+        };
+        let [sac, sic, name, lat, lon, height, period, coverage, br, azimuth_bias] = fields else {
             return Err(bad("not ten fields"));
         };
         let sac: u8 = sac.parse().map_err(|_| bad("SAC is not 0 to 255"))?;
@@ -257,6 +295,7 @@ pub fn parse_sites(bytes: &[u8]) -> Result<RadarSites, RadarInputError> {
             bias_range_m: finite(br).ok_or_else(|| bad("range bias is not a finite number"))?,
             bias_az_deg: finite(azimuth_bias)
                 .ok_or_else(|| bad("azimuth bias is not a finite number"))?,
+            kind,
         };
         if !(0.1..=600.0).contains(&row.period_s) {
             return Err(bad("period is not 0.1 to 600 s"));
@@ -656,17 +695,41 @@ pub(crate) fn north_marker_sensor(sites: &RadarSites, row: &RadarRow) -> Option<
 /// rows by [`admit_service`]). Returns true if the row was admitted: a plot or a service message.
 #[cfg(test)]
 fn admit_row(sites: &RadarSites, row: &RadarRow, counts: &mut SensorCounts) -> bool {
-    let mut address = oa_track_core::types::NO_ADDR;
-    admit_row_plot(sites, row, counts, &mut address)
+    admit_row_plot(sites, row, counts, &mut None)
 }
 
-/// [`admit_row`], also giving the aircraft address of an admitted plot in `address` (the value it
-/// holds on entry stays when the row is not a plot or the plot has none).
+/// The report of a plot with an aircraft address, at the position the radar measured (its
+/// altitude used for the slant range, the radar's own height without one). `None` for a plot with
+/// no address, one timed after its receipt, or one whose position cannot be made.
+fn report_of(g: &RadarGeom, plot: &SensorPlot, receipt_ns: i64) -> Option<RadarReport> {
+    let p = &plot.plot;
+    if p.addr == oa_track_core::types::NO_ADDR || p.time_ns > receipt_ns {
+        return None;
+    }
+    let height_m = if p.alt_ft == NONE_ALT {
+        g.height_m
+    } else {
+        f64::from(p.alt_ft) * FT_M
+    };
+    let at = polar_to_geodetic(g, p.range_m, p.az_deg, height_m).ok()?;
+    Some(RadarReport {
+        address: p.addr,
+        sensor: plot.sensor,
+        time_ns: p.time_ns,
+        lat_e7: oa_track::to_e7(at.lat_deg)?,
+        lon_e7: oa_track::to_e7(at.lon_deg)?,
+        alt_ft: p.alt_ft,
+        late: false,
+    })
+}
+
+/// [`admit_row`], also giving an admitted plot in `seen` (`None` stays when the row is not a
+/// plot).
 fn admit_row_plot(
     sites: &RadarSites,
     row: &RadarRow,
     counts: &mut SensorCounts,
-    address: &mut u32,
+    seen: &mut Option<SensorPlot>,
 ) -> bool {
     counts.rows += 1;
     let (Some(table), Some(sensor)) = (sites.table_of(row.sac), sites.sensor(row.sac, row.sic))
@@ -696,7 +759,7 @@ fn admit_row_plot(
             counts.mode_a_unusable += c.mode_a_unusable;
             counts.altitude_unusable += c.altitude_unusable;
             counts.primary_only += c.primary_only;
-            *address = plot.plot.addr;
+            *seen = Some(*plot);
             return true;
         }
         counts.source_mismatch += 1;
@@ -1080,6 +1143,8 @@ pub struct RadarFrames<'a> {
     fresh: Vec<RadarReport>,
     /// Plots with an address not kept because `fresh` was full (the session total).
     reports_dropped: u64,
+    /// Each site's geometry, for the position of its plots.
+    geoms: Vec<RadarGeom>,
     /// Feed state of each sensor at the last [`RadarFrames::update_feeds`], reserved at the
     /// number of sites.
     feeds: Vec<SensorFeed>,
@@ -1089,13 +1154,21 @@ pub struct RadarFrames<'a> {
     unrecorded: u64,
 }
 
-/// An admitted radar plot that carries an aircraft address: which radar saw it, and when. A7.2:
-/// cold struct.
+/// An admitted radar plot that carries an aircraft address: which radar saw it, when (the plot's
+/// own time, not its receipt) and where it measured the target. A7.2: cold struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RadarReport {
     pub address: u32,
     pub sensor: u16,
-    pub receipt_ns: i64,
+    pub time_ns: i64,
+    /// Degrees times 1e7.
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    /// The plot's altitude, feet, or `NONE_ALT` when it has none.
+    pub alt_ft: i32,
+    /// The plot was received too long after its time to count in a run
+    /// ([`crate::separation_mode::plot_is_late`], OA-CA-092).
+    pub late: bool,
 }
 
 impl<'a> RadarFrames<'a> {
@@ -1120,6 +1193,7 @@ impl<'a> RadarFrames<'a> {
         out.push_str("#D\tsequence\treceipt_ns\treports_dropped\tunrecorded\n");
         Self {
             side,
+            geoms: side.sites.fusion_sites().iter().map(radar_geom).collect(),
             next: 0,
             counts: vec![SensorCounts::default(); n],
             tracks: vec![SensorTrack::default(); n],
@@ -1185,25 +1259,23 @@ impl<'a> RadarFrames<'a> {
                 {
                     let markers = c.markers;
                     let is_plot_row = row.block.first() != Some(&34);
-                    let mut address = oa_track_core::types::NO_ADDR;
-                    let admitted = admit_row_plot(&self.side.sites, &row, c, &mut address);
+                    let mut seen = None;
+                    let admitted = admit_row_plot(&self.side.sites, &row, c, &mut seen);
                     // A plot older than the record keeps an address cannot make a track eligible: it
                     // is not kept, so a long backlog (a late start) cannot fill the buffer.
-                    let keep_ns = self
-                        .side
-                        .sites
-                        .period_ns(sensor)
-                        .saturating_mul(FRESH_SCANS);
-                    if admitted
-                        && address != oa_track_core::types::NO_ADDR
-                        && r.receipt_ns >= receipt_ns.saturating_sub(keep_ns)
-                    {
+                    let keep_ns = plot_age_limit_ns(self.side.sites.period_ns(sensor));
+                    let report = seen
+                        .filter(|_| r.receipt_ns >= receipt_ns.saturating_sub(keep_ns))
+                        .and_then(|plot| report_of(self.geoms.get(sensor)?, &plot, r.receipt_ns));
+                    if let Some(mut report) = report {
+                        let period_ns = self.side.sites.period_ns(sensor);
+                        report.late = crate::separation_mode::plot_is_late(
+                            report.time_ns,
+                            r.receipt_ns,
+                            period_ns,
+                        );
                         if self.fresh.len() < self.fresh.capacity() {
-                            self.fresh.push(RadarReport {
-                                address,
-                                sensor: u16::try_from(sensor).unwrap_or(u16::MAX),
-                                receipt_ns: r.receipt_ns,
-                            });
+                            self.fresh.push(report);
                         } else {
                             self.reports_dropped = self.reports_dropped.saturating_add(1);
                         }

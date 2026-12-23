@@ -1324,12 +1324,18 @@ fn a_suppression_whose_track_was_lost_is_audited_as_track_lost() {
     assert!(text.contains("\noperator_reason\tTRACK LOST\n"), "{text}");
 }
 
-/// The strip rows that say pair-end audit records are not on the chain.
+/// The strip rows that say pair-end audit records are not on the chain, each without the count of
+/// the aircraft held at 5 NM, which only ever follows the notice (OA-DSP-140): what is compared
+/// is the notice's full text at the head of its row.
 fn unaudited_rows(runtime: &RegionalRuntime) -> Vec<String> {
     surveillance::surveillance_text_rows(&runtime.surveillance)
         .expect("runtime text rows")
         .into_iter()
         .map(|row| row.text)
+        .map(|text| match text.split_once(" | ISR ") {
+            Some((notice, _)) => notice.to_owned(),
+            None => text,
+        })
         .filter(|text| text.contains("ALERT END NOT AUDITED"))
         .collect()
 }
@@ -2172,8 +2178,9 @@ fn an_aircraft_terrain_inhibit_is_what_acknowledges_its_terrain_warning() {
 
 /// The controlled aircraft of the intruder tests, which holds a flight owned by `SECTOR1`.
 const CONTROLLED: u32 = 0x00ac_0010;
-/// The aircraft with no flight, 7 km east of it: outside the conflict alert's 3 NM, inside the
-/// intruder config's 8 km.
+/// The aircraft with no flight, 10 km east of it: outside the conflict alert's 5 NM, which is what
+/// two aircraft that are not eligible for the preset's 3 NM are held to (OA-CA-070), inside the
+/// intruder config's 12 km.
 const INTRUDER: u32 = 0x00ac_0011;
 
 /// A runtime with the intruder alert on and the two aircraft reported from 1 s to `until`; the
@@ -2181,7 +2188,7 @@ const INTRUDER: u32 = 0x00ac_0011;
 fn intruder_fixture(until: i64) -> Fixture {
     let mut f = fixture();
     let config = crate::mci_session::parse_config(
-        b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 8000\nvertical_ft 1000\n",
+        b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 12000\nvertical_ft 1000\n",
     )
     .unwrap();
     crate::runtime::regional_enable_mci(&mut f.runtime, &config).unwrap();
@@ -2194,7 +2201,7 @@ fn intruder_fixture(until: i64) -> Fixture {
 fn intruder_step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
     let t = second * S;
     let mut events = Vec::new();
-    for (k, (address, lon)) in [(CONTROLLED, -870_000_000), (INTRUDER, -869_167_000)]
+    for (k, (address, lon)) in [(CONTROLLED, -870_000_000), (INTRUDER, -868_810_000)]
         .into_iter()
         .enumerate()
     {

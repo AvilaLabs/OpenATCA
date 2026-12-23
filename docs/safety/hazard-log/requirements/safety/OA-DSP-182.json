@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-182",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "The mark in the block policy, the count on the strip, the ring withheld and the 5 NM minimum are read from one list written by one pass over the frame's rows, so the tag cannot be drawn on an aircraft the alert holds at 3 NM, or left off one it holds at 5 NM, by a different rule."
+}

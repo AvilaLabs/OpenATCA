@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-089",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A radar named MSSR that is not one gives 3 NM to a track 40 to 60 NM from it that the 40 NM limit would hold at 5 NM, so the alert for a pair with it is later; a radar that is one and is not named keeps 40 NM and holds more tracks at 5 NM, the safe side. The kind is an adaptation input of the site table and an unknown kind keeps 40 NM, so the limit only grows by a statement."
+}

@@ -254,6 +254,7 @@ fn ca_config() -> CaConfig {
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     }
 }
 

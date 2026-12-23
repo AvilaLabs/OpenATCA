@@ -40,6 +40,7 @@ fn options(crda: Option<CrdaConfig>) -> RegionalSessionOptions {
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     }
 }
 

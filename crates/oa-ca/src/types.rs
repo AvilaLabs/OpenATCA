@@ -20,9 +20,9 @@ pub const F_IDENTITY_UNCONFIRMED: u8 = 8;
 /// row's 95 % radius was not usable or was above the cap and was held to it (OA-CA-004). A bit the
 /// shell sets on a row is cleared when the row is loaded.
 pub const F_R95_CLAMPED: u8 = 16;
-/// [`CaTrack::flags`]: the track is not eligible for 3 NM separation (OA-CA-070). Set by the shell
-/// from its own record of the track's radar; it only ever raises a pair's horizontal minimum, and
-/// only inside a volume whose minimum is [`THREE_NM_M`].
+/// [`CaTrack::flags`]: the track is not eligible for a minimum below 5 NM (OA-CA-070). Set by the
+/// shell from its own record of the track; it only ever raises a pair's horizontal minimum, and
+/// only one below [`FIVE_NM_M`].
 pub const F_SEP_INELIGIBLE: u8 = 32;
 /// [`CaTrack::flags`]: nothing but the track's own reports supports it: no flying flight plan holds
 /// its address and no radar plot of the address lies within 3 NM (OA-TRK-450). Set by the shell. A
@@ -33,9 +33,9 @@ pub const F_UNBACKED: u8 = 64;
 /// reach the track this cycle (its work ran out, or the track met its own limit). A bit the shell
 /// sets on a row is cleared when the row is loaded.
 pub const F_UNSCANNED: u8 = 128;
-/// 3 nautical miles, metres: a volume whose horizontal minimum is this is a 3 NM separation area.
+/// 3 nautical miles, metres.
 pub const THREE_NM_M: f64 = 5556.0;
-/// 5 nautical miles, metres: the minimum of a pair in a 3 NM area with a track not eligible.
+/// 5 nautical miles, metres: the least minimum of a pair with a track not eligible.
 pub const FIVE_NM_M: f64 = 9260.0;
 
 /// [`CaTrack::ground`]: the tracker does not say.
@@ -222,6 +222,11 @@ pub struct CaConfig {
     /// The volumes, tried in order; `n_volumes` of them are used.
     pub volumes: [Volume; MAX_VOLUMES],
     pub n_volumes: usize,
+    /// These are the built-in synthetic development settings, not an issued preset: the
+    /// eligibility rule for a minimum below 5 NM does not apply to them (OA-CA-070). Only the
+    /// host that builds those settings sets it, and applying a preset clears it; it is never
+    /// read from a minimum, and every other configuration leaves it false.
+    pub development_settings: bool,
 }
 
 /// One alert: one pair in conflict, from its first cycle to its last.

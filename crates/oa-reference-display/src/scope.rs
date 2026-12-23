@@ -686,7 +686,10 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     // After the base is taken: the present-controls pass cuts back to it and marks again.
     append_unplaced_marks(&mut scope.list, &counts)?;
     keep_marks(&mut counts, block_grid);
+    // Last on the scope, so `ISR` covers nothing and moves nothing (OA-DSP-181).
+    crate::isr::append_isr(scope)?;
     // The strip's notices, after the base is taken: the controls redraw writes them again.
+    let isr_not_shown = scope.spans.isr_not_shown();
     crate::controls::append_strip_notices(
         scope,
         scratch,
@@ -695,6 +698,7 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
         crate::controls::BlockNotices {
             not_placed: counts.not_placed,
             decluttered: counts.decluttered,
+            isr_not_shown,
         },
     )?;
     crate::stage_clock::leave(scope_tail_mark);

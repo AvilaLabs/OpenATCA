@@ -58,6 +58,7 @@ fn cfg() -> CaConfig {
         default_volume: vol(5000.0, 300.0),
         volumes: [vol(1.0, 1.0); MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     }
 }
 
@@ -623,7 +624,8 @@ fn the_volume_of_a_pair_is_the_one_holding_its_midpoint_and_altitude() {
     // An unknown altitude takes the larger minima of the volumes holding the point.
     assert_eq!(volume_minima(&c, lat, lon, None), (6000.0, 500.0));
     assert_eq!(volume_minima(&c, 300_000_000, lon, None), (5000.0, 300.0));
-    assert_eq!(volume_maxima(&c), (6000.0, 500.0));
+    // The default's 5 km is below 5 NM, so the scan reaches 5 NM (OA-CA-070).
+    assert_eq!(volume_maxima(&c), (FIVE_NM_M, 500.0));
     // Whatever the altitude, an unknown one never gets a smaller minimum than a known one.
     for alt in [
         -500.0, 0.0, 10_000.0, 18_000.0, 18_001.0, 36_000.0, 60_000.0, 70_000.0,
@@ -675,10 +677,10 @@ fn a_three_nautical_mile_aircraft_alert_volume_overrides_the_five_nautical_mile_
     c.default_volume = vol(5.0 * 1852.0, 1000.0);
     c.volumes[0] = Volume {
         area: Area::Box {
-            lat_min_e7: 415_400_000,
-            lat_max_e7: 415_600_000,
-            lon_min_e7: -880_100_000,
-            lon_max_e7: -879_900_000,
+            lat_min_e7: 415_000_000,
+            lat_max_e7: 416_000_000,
+            lon_min_e7: -882_500_000,
+            lon_max_e7: -877_500_000,
         },
         alt_lo_ft: 0,
         alt_hi_ft: 40_000,
@@ -687,8 +689,9 @@ fn a_three_nautical_mile_aircraft_alert_volume_overrides_the_five_nautical_mile_
     };
     c.n_volumes = 1;
 
-    // The pair is 7,000 m apart at closest approach, between 3 NM and 5 NM. Its midpoint
-    // is 6,000 m north of the base inside the local area; shifting east leaves that volume.
+    // The pair is 7,000 m apart at closest approach, between 3 NM and 5 NM. Both aircraft and
+    // their midpoint are in the local area, which reaches 20.8 km east and west of the base;
+    // shifting 30 km east takes one aircraft and the midpoint out of it.
     let run = |x: f64| {
         let mut r = rig_with(&c);
         let p = [
@@ -733,17 +736,28 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
     );
     // The scan radius covers the raised minimum.
     assert_eq!(volume_maxima(&c).0, FIVE_NM_M);
-    // A volume of any other minimum is untouched, above or below 5 NM, and one a metre off 3 NM
-    // is not a 3 NM volume; one within the metre is.
-    for h in [2000.0, 4000.0, 5555.0, 5557.0, 9260.0, 12_000.0] {
+    // Every minimum below 5 NM is raised, 3 NM or not; 5 NM and above are untouched.
+    for h in [2000.0, 4000.0, 5000.0, 5556.0, 9259.0] {
+        c.volumes[0].h_m = h;
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), false).0, h);
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, FIVE_NM_M);
+        assert!(has_reduced_minimum(&c) && in_reduced_position(&c, lat, lon));
+        assert_eq!(volume_maxima(&c).0, FIVE_NM_M, "{h}");
+    }
+    for h in [9260.0, 12_000.0] {
         c.volumes[0].h_m = h;
         assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, h);
-        assert!(!in_three_nm_area(&c, lat, lon, 10_000.0), "{h}");
+        assert!(!has_reduced_minimum(&c) && !in_reduced_position(&c, lat, lon));
     }
-    for h in [5555.5, 5556.0, 5556.5] {
+    // The 3 NM area of the display's ring is 3 NM within a metre and no other minimum.
+    for (h, three) in [
+        (5555.0, false),
+        (5555.5, true),
+        (5556.5, true),
+        (5557.0, false),
+    ] {
         c.volumes[0].h_m = h;
-        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, FIVE_NM_M);
-        assert!(in_three_nm_area(&c, lat, lon, 10_000.0), "{h}");
+        assert_eq!(in_three_nm_area(&c, lat, lon, 10_000.0), three, "{h}");
     }
     // The scan radius is the larger of the 5 NM and every volume's: a larger minimum stays.
     c.volumes[0] = three;
@@ -783,11 +797,11 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
         0,
         "the bit is not a doubt flag of the alert"
     );
-    // A pair at 24,000 and 22,000 ft has a mean of 23,000, the top of the band: the volume is the
-    // 3 NM one, and the upper track (above the band, flagged by the shell because its position is
-    // inside a 3 NM area whatever the band) holds the pair at 5 NM.
-    assert!(in_three_nm_position(&c, lat, lon));
-    assert!(!in_three_nm_position(&c, 300_000_000, lon));
+    // A pair at 24,000 and 22,000 ft has a mean of 23,000, the top of the band: the midpoint is in
+    // the 3 NM volume and the upper track above it, so the pair is held at 5 NM (OA-CA-008), with
+    // the shell's mark on the upper track or without it.
+    assert!(in_reduced_position(&c, lat, lon));
+    assert!(!in_reduced_position(&c, 300_000_000, lon));
     // (The vertical minimum is widened so that 2,000 ft apart counts as a loss of vertical separation.)
     let mut tall = c;
     tall.volumes[0].v_ft = 2500.0;
@@ -801,7 +815,7 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
         step(&mut r, 0, &p);
         ca_open_len(&r.st)
     };
-    assert_eq!(band_top(0), 0);
+    assert_eq!(band_top(0), 1);
     assert_eq!(band_top(F_SEP_INELIGIBLE), 1);
     // 9,500 m apart is outside 5 NM too: still clear.
     let mut r = rig_with(&c);
@@ -813,6 +827,272 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
     q[0].flags = F_SEP_INELIGIBLE;
     step(&mut r, 0, &q);
     assert_eq!(ca_open_len(&r.st), 0);
+}
+
+// Derivation: the default volume covers every place the listed ones do not take, so a default
+// below 5 NM is guarded everywhere, and a listed volume below 5 NM where it is.
+// REQ: OA-CA-070
+#[test]
+fn a_default_volume_below_five_miles_needs_both_tracks_eligible_too() {
+    for h in [1300.0, THREE_NM_M, 7000.0] {
+        let mut c = cfg();
+        c.default_volume = vol(h, 1000.0);
+        c.n_volumes = 0;
+        let (lat, lon) = (415_000_000, -880_000_000);
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), false).0, h);
+        assert_eq!(pair_minima(&c, lat, lon, Some(10_000.0), true).0, FIVE_NM_M);
+        assert_eq!(pair_minima(&c, lat, lon, None, true).0, FIVE_NM_M);
+        assert!(has_reduced_minimum(&c) && in_reduced_position(&c, 0, 0));
+        assert_eq!(volume_maxima(&c).0, FIVE_NM_M);
+        // Through a cycle: a pass 8,000 m apart alerts when either track is not eligible.
+        let run = |flags: u8| {
+            let mut r = rig_with(&c);
+            let mut p = [
+                trk(1, -20_000.0, 1000.0, 200.0, 0.0, 10_000.0),
+                trk(2, 20_000.0, 9000.0, -200.0, 0.0, 10_000.0),
+            ];
+            p[0].flags = flags;
+            step(&mut r, 0, &p);
+            ca_open_len(&r.st)
+        };
+        assert_eq!(run(0), 0, "{h}");
+        assert_eq!(run(F_SEP_INELIGIBLE), 1, "{h}");
+    }
+}
+
+// ---- the minimum of a pair is taken at each aircraft and at the midpoint ----
+
+/// Two aircraft on one meridian, level at `alts`, flying east together: aircraft 1 at the base
+/// point and aircraft 2 `apart` metres north of it, so that the separation never changes and the
+/// pair is in conflict in a cycle exactly when its minimum is over `apart`.
+fn abreast(apart: f64, alts: [f32; 2]) -> [CaTrack; 2] {
+    [
+        trk(1, 0.0, 0.0, 200.0, 0.0, alts[0]),
+        trk(2, 0.0, apart, 200.0, 0.0, alts[1]),
+    ]
+}
+
+/// Whether the pair is in conflict in its first cycle, the same with the two addresses swapped.
+fn in_conflict(c: &CaConfig, pair: [CaTrack; 2]) -> bool {
+    let run = |rows: &[CaTrack]| step(&mut rig_with(c), 0, rows).stats.in_conflict == 1;
+    let mut swapped = pair;
+    (swapped[0].addr, swapped[1].addr) = (pair[1].addr, pair[0].addr);
+    let (one, other) = (run(&pair), run(&swapped));
+    assert_eq!(one, other, "the two aircraft swapped: {pair:?}");
+    one
+}
+
+/// 3 NM in `area_box` from `alt_lo_ft` to `alt_hi_ft`, 5 NM elsewhere.
+fn three_mile_band(alt_lo_ft: i32, alt_hi_ft: i32) -> CaConfig {
+    let mut c = cfg();
+    c.default_volume = vol(FIVE_NM_M, 1000.0);
+    c.volumes[0] = Volume {
+        area: area_box(),
+        alt_lo_ft,
+        alt_hi_ft,
+        h_m: THREE_NM_M,
+        v_ft: 1000.0,
+    };
+    c.n_volumes = 1;
+    c
+}
+
+const FOUR_NM_M: f64 = 4.0 * 1852.0;
+
+// Derivation: JO 7110.65BB 5-5-4 allows 3 NM within the area, so both aircraft have to be in it.
+// At 10,300 and 9,500 ft the mean is 9,900, under the ceiling of 10,000, and one aircraft is over
+// it: 5 NM, and 4 NM apart is a conflict.
+// REQ: OA-CA-008, OA-CA-070
+#[test]
+fn a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five() {
+    let c = three_mile_band(-1000, 10_000);
+    for (alts, conflict) in [
+        ([10_300.0, 9_500.0], true),
+        ([9_500.0, 10_300.0], true),
+        ([10_001.0, 9_500.0], true),
+        // Both in the area, the ceiling itself included: 3 NM.
+        ([10_000.0, 9_500.0], false),
+        ([9_900.0, 9_500.0], false),
+        // Both over it.
+        ([10_300.0, 10_400.0], true),
+    ] {
+        assert_eq!(
+            in_conflict(&c, abreast(FOUR_NM_M, alts)),
+            conflict,
+            "{alts:?}"
+        );
+        // Over 5 NM apart no pair is in conflict, and under 3 NM every one is.
+        assert!(!in_conflict(&c, abreast(9_300.0, alts)), "{alts:?}");
+        assert!(in_conflict(&c, abreast(5_500.0, alts)), "{alts:?}");
+    }
+}
+
+// Derivation: as at the ceiling. At 4,900 and 5,400 ft the mean, 5,150, is over the floor of 5,000.
+// REQ: OA-CA-008, OA-CA-070
+#[test]
+fn a_pair_with_one_aircraft_under_the_floor_of_the_three_mile_area_is_judged_at_five() {
+    let c = three_mile_band(5_000, 10_000);
+    for (alts, conflict) in [
+        ([4_900.0, 5_400.0], true),
+        ([5_400.0, 4_900.0], true),
+        ([4_999.0, 5_400.0], true),
+        ([5_000.0, 5_400.0], false),
+    ] {
+        assert_eq!(
+            in_conflict(&c, abreast(FOUR_NM_M, alts)),
+            conflict,
+            "{alts:?}"
+        );
+    }
+}
+
+// Derivation: the default is 3 NM and the 5 NM volume ends 100 m north of aircraft 1. Aircraft 2
+// and the midpoint are north of its edge.
+// REQ: OA-CA-008, OA-CA-070
+#[test]
+fn a_pair_with_one_aircraft_in_a_five_mile_volume_is_judged_at_five_though_its_midpoint_is_not() {
+    let edge = |y: f64| (place(0.0, y).0 * 1.0e7) as i32;
+    let mut c = cfg();
+    c.default_volume = vol(THREE_NM_M, 1000.0);
+    let south_of = |y: f64| Volume {
+        area: Area::Box {
+            lat_min_e7: 410_000_000,
+            lat_max_e7: edge(y),
+            lon_min_e7: -885_000_000,
+            lon_max_e7: -875_000_000,
+        },
+        ..vol(FIVE_NM_M, 1000.0)
+    };
+    c.n_volumes = 1;
+    let level = [9_000.0, 9_000.0];
+    c.volumes[0] = south_of(100.0);
+    assert!(in_conflict(&c, abreast(FOUR_NM_M, level)));
+    // The other way about: aircraft 2 alone is in it, the area starting 100 m south of it.
+    c.volumes[0].area = Area::Box {
+        lat_min_e7: edge(FOUR_NM_M - 100.0),
+        lat_max_e7: 420_000_000,
+        lon_min_e7: -885_000_000,
+        lon_max_e7: -875_000_000,
+    };
+    assert!(in_conflict(&c, abreast(FOUR_NM_M, level)));
+    // Neither in it: 3 NM.
+    c.volumes[0] = south_of(-100.0);
+    assert!(!in_conflict(&c, abreast(FOUR_NM_M, level)));
+    // The first volume of the list that holds an aircraft is its own: 3 NM named first over the
+    // same place takes it, named second does not.
+    c.volumes[0] = south_of(100.0);
+    c.volumes[1] = Volume {
+        h_m: THREE_NM_M,
+        ..south_of(100.0)
+    };
+    c.n_volumes = 2;
+    assert!(in_conflict(&c, abreast(FOUR_NM_M, level)));
+    c.volumes.swap(0, 1);
+    assert!(!in_conflict(&c, abreast(FOUR_NM_M, level)));
+}
+
+// Derivation: aircraft 2 comes down from 10,300 to 9,700 ft at 600 ft/min, 10 ft each cycle of
+// 1 s, past the ceiling of 10,000; aircraft 1 stays at 9,500, so the pair is inside 1,000 ft all
+// through. The minimum is that of the place now: 5 NM until aircraft 2 is at the ceiling, and 3 NM
+// from there. The climb back is the reverse.
+// REQ: OA-CA-008, OA-CA-070
+#[test]
+fn a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_area() {
+    let c = three_mile_band(-1000, 10_000);
+    for rate in [-600.0f32, 600.0] {
+        let mut r = rig_with(&c);
+        let mut cycles = [0, 0];
+        for t in 0..=60 {
+            let down = 10.0 * t as f32;
+            let alt = if rate < 0.0 {
+                10_300.0 - down
+            } else {
+                9_700.0 + down
+            };
+            let mut rows = abreast(FOUR_NM_M, [9_500.0, alt]);
+            rows[1].vrate_fpm = rate;
+            let out = step(&mut r, t, &rows);
+            assert_eq!(out.stats.evaluated, 1, "{alt}");
+            assert_eq!(out.stats.in_conflict, u64::from(alt > 10_000.0), "{alt}");
+            cycles[usize::from(alt > 10_000.0)] += 1;
+        }
+        assert_eq!(cycles, [31, 30]);
+    }
+}
+
+// Derivation: aircraft 1 is where a 5 NM volume from 18,000 ft up is named, aircraft 2 and the
+// midpoint are not, and 3 NM is the default. Known at 9,000 ft aircraft 1 is under the volume;
+// unknown, it may be in it. Unknown for aircraft 2 it changes nothing.
+// REQ: OA-CA-006, OA-CA-008
+#[test]
+fn an_aircraft_of_unknown_altitude_has_the_largest_minimum_of_where_it_is() {
+    let mut c = cfg();
+    c.default_volume = vol(THREE_NM_M, 1000.0);
+    c.volumes[0] = Volume {
+        area: Area::Box {
+            lat_min_e7: 410_000_000,
+            lat_max_e7: (place(0.0, 100.0).0 * 1.0e7) as i32,
+            lon_min_e7: -885_000_000,
+            lon_max_e7: -875_000_000,
+        },
+        alt_lo_ft: 18_000,
+        alt_hi_ft: 60_000,
+        h_m: FIVE_NM_M,
+        v_ft: 1000.0,
+    };
+    c.n_volumes = 1;
+    for (alts, conflict) in [
+        ([9_000.0, 9_000.0], false),
+        ([f32::NAN, 9_000.0], true),
+        ([9_000.0, f32::NAN], false),
+        ([f32::NAN, f32::NAN], true),
+    ] {
+        assert_eq!(
+            in_conflict(&c, abreast(FOUR_NM_M, alts)),
+            conflict,
+            "{alts:?}"
+        );
+    }
+}
+
+// Derivation: aircraft 1 alone is in a volume of 12,000 m, over the default 3 NM and over the
+// 5 NM an ineligible track is given; the pair stands 11,900 m apart. The candidate scan has to
+// find it and the evaluation judge it at 12,000 m, whatever order the budget puts it in.
+// REQ: OA-CA-008, OA-CA-009, OA-CA-010
+#[test]
+fn the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds() {
+    let mut c = cfg();
+    c.default_volume = vol(THREE_NM_M, 1000.0);
+    c.volumes[0] = Volume {
+        area: Area::Box {
+            lat_min_e7: 410_000_000,
+            lat_max_e7: (place(0.0, 100.0).0 * 1.0e7) as i32,
+            lon_min_e7: -885_000_000,
+            lon_max_e7: -875_000_000,
+        },
+        ..vol(12_000.0, 1000.0)
+    };
+    c.n_volumes = 1;
+    let level = [9_000.0, 9_000.0];
+    let mut pair = abreast(11_900.0, level);
+    for t in &mut pair {
+        t.vel_east_mps = 0.0;
+    }
+    assert!(in_conflict(&c, pair));
+    let mut apart = abreast(12_100.0, level);
+    for t in &mut apart {
+        t.vel_east_mps = 0.0;
+    }
+    assert!(!in_conflict(&c, apart));
+    // With a budget of one, the pair is inside its limit now and is taken before one 30 km apart
+    // and closing.
+    c.eval_budget = 1;
+    let mut rows = pair.to_vec();
+    rows.push(trk(3, 40_000.0, -30_000.0, 0.0, 200.0, 9_000.0));
+    rows.push(trk(4, 40_000.0, 0.0, 0.0, -200.0, 9_000.0));
+    let out = step(&mut rig_with(&c), 0, &rows);
+    assert_eq!((out.stats.evaluated, out.stats.in_conflict), (1, 1));
+    assert!(out.stats.not_evaluated > 0);
 }
 
 // REQ: OA-SAF-009, OA-SAF-023, OA-CA-035
@@ -1122,6 +1402,136 @@ fn under_a_tight_budget_a_distant_pair_closing_fast_is_evaluated_before_a_near_p
     let open = ca_open(&r.st);
     assert_eq!(open.len(), 1);
     assert_eq!((open[0].addr_a, open[0].addr_b), (1, 2));
+}
+
+// An ineligible pair's limit is 5 NM where a smaller minimum exists (OA-CA-070), and it is ranked
+// by that. Derivation: the pair 4.5 NM apart is inside 5 NM now, so its time to reach is zero and
+// it takes the one evaluation ahead of the pair 45 NM apart closing at 1,000 kt (about 152 s to
+// 5 km); with both its tracks eligible its limit is 5,000 m, the 8,334 m are outside it and moving
+// apart, and the closing pair is taken as above.
+// REQ: OA-CA-010, OA-CA-070
+#[test]
+fn under_a_tight_budget_an_ineligible_pair_inside_five_miles_is_ranked_as_inside_its_limit() {
+    let mut c = cfg();
+    c.eval_budget = 1;
+    c.look_ahead_ns = 300 * S;
+    let nm = 1852.0;
+    let kt = 0.514_444_4f32;
+    for (flags, evaluated) in [(F_SEP_INELIGIBLE, (3, 4)), (0, (1, 2))] {
+        let mut r = rig_with(&c);
+        let mut rows = [
+            trk(1, 0.0, 0.0, 500.0 * kt, 0.0, 10_000.0),
+            trk(2, 45.0 * nm, 0.0, -500.0 * kt, 0.0, 10_000.0),
+            trk(3, 0.0, 250_000.0, -6.0, 0.0, 10_000.0),
+            trk(4, 4.5 * nm, 250_000.0, 6.0, 0.0, 10_000.0),
+        ];
+        rows[2].flags = flags;
+        let out = step(&mut r, 0, &rows);
+        assert_eq!((out.stats.candidates, out.stats.evaluated), (2, 1));
+        let open: Vec<_> = ca_open(&r.st)
+            .iter()
+            .map(|a| (a.addr_a, a.addr_b))
+            .collect();
+        assert_eq!(open, [evaluated], "{flags}");
+    }
+}
+
+// The limit a pair is ranked by is never below what the pair is given, whatever the volumes, the
+// place, the altitude and the eligibility; an eligible pair's is the largest configured minimum.
+// REQ: OA-CA-010, OA-CA-070
+#[test]
+fn the_widest_minima_bound_what_any_pair_is_given() {
+    let mut seed = 0x5eed_u64;
+    let mut next = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let minima = [1300.0, 4000.0, THREE_NM_M, 9259.0, FIVE_NM_M, 12_000.0];
+    let (mut raised, mut over_midpoint) = (0, 0);
+    for _ in 0..20_000 {
+        let mut c = cfg();
+        c.development_settings = next(8) == 0;
+        c.default_volume = vol(minima[next(6) as usize], 300.0);
+        c.n_volumes = next(4) as usize;
+        for v in c.volumes.iter_mut().take(3) {
+            *v = vol(minima[next(6) as usize], 100.0 * (1 + next(20)) as f64);
+            v.alt_lo_ft = 1_000 * next(20) as i32;
+            v.alt_hi_ft = v.alt_lo_ft + 1_000 * next(20) as i32;
+            if next(2) == 0 {
+                v.area = area_box();
+            }
+        }
+        let (lat, lon) = (
+            415_000_000 + 1_000_000 * (next(100) as i32 - 50),
+            -880_000_000 + 1_000_000 * (next(100) as i32 - 50),
+        );
+        let alt = (next(5) != 0).then(|| 1_000.0 * next(45) as f64);
+        for ineligible in [false, true] {
+            let given = pair_minima(&c, lat, lon, alt, ineligible);
+            let widest = widest_minima(&c, ineligible);
+            assert!(given.0 <= widest.0 && given.1 <= widest.1, "{c:?}");
+            // The pair is given no less than at any of its three places, and no more than the widest.
+            let mut place = || {
+                let lat = 405_000_000 + 4_000_000 * next(5) as i32;
+                let alt = (next(5) != 0).then(|| 1_000.0 * next(45) as f64);
+                (lat, -880_000_000, alt)
+            };
+            let own = [place(), place()];
+            let pair = pair_minima_over(&c, (lat, lon, alt), own, ineligible);
+            assert!(pair.0 <= widest.0 && pair.1 == given.1, "{c:?}");
+            assert!(pair.0 >= given.0);
+            for (lat, lon, alt) in own {
+                assert!(pair.0 >= pair_minima(&c, lat, lon, alt, ineligible).0);
+            }
+            over_midpoint += u32::from(pair.0 > given.0);
+        }
+        let n = c.n_volumes;
+        let configured = c.volumes[..n]
+            .iter()
+            .fold(c.default_volume.h_m, |h, v| h.max(v.h_m));
+        assert_eq!(widest_minima(&c, false).0, configured);
+        assert_eq!(widest_minima(&c, true), volume_maxima(&c));
+        raised += u32::from(volume_maxima(&c).0 > configured);
+    }
+    assert!(raised > 1_000, "{raised}");
+    assert!(over_midpoint > 1_000, "{over_midpoint}");
+}
+
+// With no minimum below 5 NM the eligibility flag changes nothing: under a budget that leaves
+// most pairs out, the pairs evaluated and the alerts are those of the same traffic unflagged.
+// REQ: OA-CA-010, OA-CA-070
+#[test]
+fn with_no_reduced_minimum_the_eligibility_flag_changes_no_alert() {
+    let mut c = cfg();
+    c.default_volume = vol(FIVE_NM_M, 1000.0);
+    c.eval_budget = 7;
+    let alerts = |flagged: bool| {
+        let mut r = rig_with(&c);
+        let mut rows = scatter(120, 120_000.0, 11);
+        for (k, row) in rows.iter_mut().enumerate() {
+            row.flags = if flagged && k % 3 == 0 {
+                F_SEP_INELIGIBLE
+            } else {
+                0
+            };
+        }
+        let mut seen = Vec::new();
+        for t in 0..5 {
+            let out = step(&mut r, t, &rows);
+            assert!(out.stats.not_evaluated > 0);
+            seen.extend(
+                ca_open(&r.st)
+                    .iter()
+                    .map(|a| (a.addr_a, a.addr_b, a.start_ns, a.peak_ns, a.flags)),
+            );
+        }
+        seen
+    };
+    let plain = alerts(false);
+    assert!(!plain.is_empty());
+    assert_eq!(plain, alerts(true));
 }
 
 // REQ: OA-CA-010
@@ -2582,10 +2992,11 @@ fn rows_above_85_degrees_are_counted_and_the_net_is_degraded_for_input() {
 // REQ: OA-CA-033
 #[test]
 fn pairs_straddling_the_antimeridian_are_found_inside_their_reach_and_not_beyond_it() {
-    // Two aircraft at 300 m/s: a pair radius of 120 * 600 + 5,000 m. The second track is the point
+    // Two aircraft at 300 m/s: a pair radius of 120 * 600 + 5 NM, the scan's largest minimum with
+    // a default below it (OA-CA-070). The second track is the point
     // `frac` of the radius due east (or west) of the first by the exact projection, with the first
     // placed so that the pair has the antimeridian between them; the oracle is that projection.
-    let radius = 120.0 * 600.0 + 5000.0;
+    let radius = 120.0 * 600.0 + FIVE_NM_M;
     for band_m in [10_000.0, 100_000.0, 1.0e6] {
         let mut c = cfg();
         c.grid_band_m = band_m;

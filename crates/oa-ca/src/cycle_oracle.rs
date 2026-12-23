@@ -23,7 +23,7 @@ use crate::types::{
     F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM,
     ON_GROUND,
 };
-use crate::volume::pair_minima;
+use crate::volume::volume_minima;
 
 use crate::cycle::CycleOut;
 
@@ -245,9 +245,10 @@ fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
-/// The horizontal and vertical minima of a pair of tracks at `lat_e7`, `lon_e7`: the volume's at
-/// the pair's mean altitude, or the larger 5 NM when either track is not eligible for 3 NM
-/// separation (OA-CA-070).
+/// The horizontal and vertical minima of a pair of tracks whose midpoint is `lat_e7`, `lon_e7`,
+/// written apart from the cycle's: the vertical minimum is the midpoint's; the horizontal one
+/// starts there and is raised to that of the volume each track itself is in, then to 5 NM when
+/// either track may not have less (OA-CA-008, OA-CA-070).
 fn pair_volume_minima(
     cfg: &CaConfig,
     a: &CaTrack,
@@ -255,10 +256,24 @@ fn pair_volume_minima(
     lat_e7: i32,
     lon_e7: i32,
 ) -> (f64, f64) {
-    let known = a.alt_ft.is_finite() && b.alt_ft.is_finite();
-    let mid_alt = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
-    let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
-    pair_minima(cfg, lat_e7, lon_e7, known.then_some(mid_alt), ineligible)
+    let mean = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
+    let (mut horizontal, vertical) =
+        volume_minima(cfg, lat_e7, lon_e7, Some(mean).filter(|m| m.is_finite()));
+    for o in [a, b] {
+        let lat = oa_ieee::round(o.lat_deg * 1.0e7) as i32;
+        let lon = oa_ieee::round(o.lon_deg * 1.0e7) as i32;
+        let altitude = f64::from(o.alt_ft);
+        let (there, _) = volume_minima(cfg, lat, lon, Some(altitude).filter(|z| z.is_finite()));
+        if there > horizontal {
+            horizontal = there;
+        }
+    }
+    let five = crate::types::FIVE_NM_M;
+    if (a.flags | b.flags) & F_SEP_INELIGIBLE != 0 && !cfg.development_settings && horizontal < five
+    {
+        horizontal = five;
+    }
+    (horizontal, vertical)
 }
 
 /// Midpoint of two longitudes, degrees, across the antimeridian.
@@ -930,7 +945,18 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
             .get(k)
             .map_or(st.cfg.r95_cap_m, |o| f64::from(o.r95_m))
     };
-    let wide = st.h_max_m + radius(i) + radius(j);
+    let ineligible = |k: usize| {
+        st.obs
+            .get(k)
+            .is_some_and(|o| o.flags & F_SEP_INELIGIBLE != 0)
+    };
+    // The widest limit of this pair: an ineligible track lifts it to 5 NM (`widest_minima`).
+    let limit = if ineligible(i) || ineligible(j) {
+        st.h_max_m
+    } else {
+        st.h_eligible_m
+    };
+    let wide = limit + radius(i) + radius(j);
     let gap = oa_ieee::sqrt(c.d2 as f64) - wide;
     let closing = speed(i) + speed(j);
     if gap <= 0.0 {

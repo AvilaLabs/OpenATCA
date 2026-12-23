@@ -556,6 +556,17 @@ pub fn loss_row_with_lead_lines(
 pub struct BlockNotices {
     pub not_placed: usize,
     pub decluttered: usize,
+    /// Aircraft marked `ISR` whose block has no room for the word (OA-DSP-181).
+    pub isr_not_shown: usize,
+}
+
+/// The count of aircraft held at 5 NM, with how many of them show no `ISR` on the scope.
+fn isr_count(count: Option<&str>, not_shown: usize) -> Option<String> {
+    match (count, not_shown) {
+        (count, 0) => count.map(str::to_owned),
+        (Some(count), n) => Some(format!("{count}, {n} NOT SHOWN")),
+        (None, n) => Some(format!("ISR {n} NOT SHOWN")),
+    }
 }
 
 /// The mark of a sounding event on the strip: the net's two letters and the grade (`CA3`, `MS2`,
@@ -692,10 +703,16 @@ pub fn append_strip_notices(
     };
     let alt = strip_names(frame, dif::STRIP_ALT_NAME);
     // After the stop lines and before every other notice, and never dropped or cut by the row's
-    // fit: a track held at 5 NM must stay on screen.
-    let isr = statuses_of(frame, dif::STATUS_ISR)
-        .next()
-        .map(|s| s.text.as_str());
+    // fit: a track held at 5 NM must stay on screen. The separation settings (subject 1) are an
+    // ordinary notice and may give way.
+    let held = statuses_of(frame, dif::STATUS_ISR).find(|s| s.subject == 0);
+    let isr = isr_count(held.map(|s| s.text.as_str()), blocks.isr_not_shown);
+    let isr = isr.as_deref();
+    loss.extend(
+        statuses_of(frame, dif::STATUS_ISR)
+            .filter(|s| s.subject == 1)
+            .map(|s| s.text.as_str().to_owned()),
+    );
     let crda_text = scratch.crda_notice.as_deref();
     let wake_text = scratch.wake_notice.as_deref();
     let codes_text = strip_text(frame, dif::STRIP_NO_CODE);
@@ -750,4 +767,23 @@ pub fn append_strip_notices(
         push_loss_row(scope, scratch, sizes, &text)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod isr_count_tests {
+    use super::isr_count;
+
+    // The count of tracks held at 5 NM says how many of them have no word on the scope, and
+    // stands as it is when all have.
+    // REQ: OA-DSP-140, OA-DSP-181
+    #[test]
+    fn the_isr_count_says_how_many_are_not_shown() {
+        assert_eq!(isr_count(Some("ISR 3"), 0).as_deref(), Some("ISR 3"));
+        assert_eq!(
+            isr_count(Some("ISR 3"), 2).as_deref(),
+            Some("ISR 3, 2 NOT SHOWN")
+        );
+        assert_eq!(isr_count(None, 2).as_deref(), Some("ISR 2 NOT SHOWN"));
+        assert_eq!(isr_count(None, 0), None);
+    }
 }

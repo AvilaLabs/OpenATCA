@@ -227,8 +227,8 @@ messages of the table (msg 0).
 Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavailable, 5 net also
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
-not audited, 17 point-out not recorded, 18 mode, 19 count of tracks not eligible for reduced
-separation (not required), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training. Statuses appear in rank order; a display draws them in that order and
+not audited, 17 point-out not recorded, 18 mode, 19 reduced separation, not required (subject 0 the count of tracks not eligible for it, subject 1 the basis in use and the
+declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
@@ -316,7 +316,7 @@ draws no scope target for it. The 65 bytes: `alt_ft` i32 (`i32::MIN` none), `ide
 `r95_m` f32 bits u32, `callsign` 8, `track_ddeg` u16, `gs_dkt` u16, `reacq_age_s` u16, `ident` u16,
 `flags` u16 (the scope's target flags), `vrate_fpm` i16, `ident_state` u8, `meas_age_s` u16,
 `trail_len` u8, `detail` u8 (0 full, 1 altitude only, 2 symbol only), `ground` u8 (0 not reported,
-1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed, 3 position doubt, 4 block suspended),
+1 airborne, 2 on ground, 3 unknown), `claims` u8 (bit 0 address, 1 callsign, 2 callsign changed, 3 position doubt, 4 block suspended, 5 increased separation required: inside a 3 NM area and not eligible for 3 NM, the tag `ISR`),
 `held` u8 (bit 0 callsign, 1 assigned altitude, 2 interim altitude, 3 owner, 4 plan in doubt),
 `flight_callsign` 8, `assigned_ft` i32, `interim_ft` i32, `owner` 8, `ring` u8 (bit 0: 3 NM separation applies
 to the aircraft, inside a 3 NM area and eligible, so a ring may be drawn at it). A trail longer than 16 is

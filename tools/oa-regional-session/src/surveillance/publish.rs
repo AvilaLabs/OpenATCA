@@ -246,9 +246,10 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
     }
 }
 
-/// Whether 3 NM separation applies to the aircraft as the last frame classified it.
+/// Whether 3 NM separation applies to the aircraft as the last frame classified it: eligible, and
+/// 3 NM the minimum where it is.
 pub(crate) fn ring_eligible(s: &Surveillance, address: u32) -> bool {
-    s.separation.is_eligible(address)
+    s.separation.is_ring(address)
 }
 
 /// Whether the position check holds the aircraft's reported position suspect.

@@ -44,6 +44,7 @@ fn cfg() -> CaConfig {
         default_volume: vol(5000.0, 300.0),
         volumes: [vol(1.0, 1.0); MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
         vrate_bound_fpm: oa_ca::DEFAULT_VRATE_BOUND_FPM,
     }
 }

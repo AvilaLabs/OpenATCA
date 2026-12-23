@@ -274,6 +274,7 @@ pub fn ca_preset_apply(cfg: &mut CaConfig, preset: &CaPreset) {
     cfg.default_volume = preset.default_volume;
     cfg.volumes = preset.volumes;
     cfg.n_volumes = preset.n_volumes;
+    cfg.development_settings = false;
 }
 
 #[cfg(test)]
@@ -316,6 +317,7 @@ mod tests {
             default_volume: initial,
             volumes: [initial; MAX_VOLUMES],
             n_volumes: 0,
+            development_settings: false,
         };
         ca_preset_apply(&mut cfg, &preset);
         ca_check(&cfg).expect("runtime validates the applied preset");

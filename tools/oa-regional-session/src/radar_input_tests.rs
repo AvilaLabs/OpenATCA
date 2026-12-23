@@ -223,6 +223,71 @@ fn the_site_table_is_checked_whole_and_nothing_is_repaired() {
     ));
 }
 
+// Derivation: a table with the `kind` header has eleven fields a row; the word `mssr` in any
+// case, with blanks around it, is an MSSR; every other word, an empty field and a table with the
+// ten-column header are the kind the 40 NM limit applies to. A row with the wrong number of
+// fields for its table's header is refused, and each row is refused as before.
+// REQ: OA-CA-089
+#[test]
+fn the_site_tables_kind_column_names_an_mssr_and_every_other_text_keeps_the_40_nm_limit() {
+    let kinds = |rows: &[&str]| {
+        let mut text = format!("{SITES_HEADER_KIND}\n");
+        for r in rows {
+            text.push_str(r);
+            text.push('\n');
+        }
+        parse_sites(text.as_bytes())
+    };
+    let kinded = kinds(&[
+        "1\t0\tA\t41\t-88\t30\t12\t200\t0\t0\tmssr",
+        "1\t1\tB\t41\t-88\t30\t12\t200\t0\t0\tMSSR",
+        "1\t2\tC\t41\t-88\t30\t12\t200\t0\t0\t mSsR ",
+        "1\t3\tD\t41\t-88\t30\t12\t200\t0\t0\tasr",
+        "1\t4\tE\t41\t-88\t30\t12\t200\t0\t0\t",
+        "1\t5\tF\t41\t-88\t30\t12\t200\t0\t0\tmssr2",
+        "1\t6\tG\t41\t-88\t30\t12\t200\t0\t0\tmonopulse",
+    ])
+    .unwrap();
+    let got: Vec<RadarKind> = kinded.rows().iter().map(|r| r.kind).collect();
+    use RadarKind::{Mssr, Other};
+    assert_eq!(got, [Mssr, Mssr, Mssr, Other, Other, Other, Other]);
+    // The ten-column table has no kind at all.
+    assert!(sites().rows().iter().all(|r| r.kind == Other));
+    assert_eq!(RadarKind::default(), Other);
+    // Fields must match the header: ten under the kind header, eleven under the old one.
+    let err = |r: Result<RadarSites, RadarInputError>| r.map(|_| ()).unwrap_err();
+    assert!(matches!(
+        err(kinds(&["1\t0\tA\t41\t-88\t30\t12\t200\t0\t0"])),
+        RadarInputError::BadSites { line: 2, .. }
+    ));
+    assert!(matches!(
+        err(parse_sites(
+            sites_text(&["1\t0\tA\t41\t-88\t30\t12\t200\t0\t0\tmssr"]).as_bytes()
+        )),
+        RadarInputError::BadSites { line: 2, .. }
+    ));
+    assert!(matches!(
+        err(kinds(&["1\t0\tA\t41\t-88\t30\t12\t200\t0\t0\tmssr\textra"])),
+        RadarInputError::BadSites { line: 2, .. }
+    ));
+    // The kind reaches the mode as its range limit.
+    let mut mode = crate::separation_mode::SeparationMode::new(
+        &crate::surveillance::regional_ca_config(
+            crate::surveillance::DEFAULT_SURVEILLANCE_PROFILE,
+            None,
+        ),
+        4,
+    );
+    mode.set_sites(&kinded);
+    assert!(mode.has_sites());
+    // Each radar's limit, in table order: 60 NM for the three named MSSR, 40 NM for the rest.
+    let nm = 1852.0;
+    assert_eq!(
+        mode.range_limits(),
+        [60.0, 60.0, 60.0, 40.0, 40.0, 40.0, 40.0].map(|n| n * nm)
+    );
+}
+
 // REQ: OA-REG-004
 #[test]
 fn a_table_past_the_site_limit_is_refused_with_counts() {
@@ -1263,6 +1328,23 @@ fn addressed(sac: u8, sic: u8, time_ns: i64, address: u32) -> Vec<u8> {
     encode_block(&Block::Cat048(vec![rec])).unwrap()
 }
 
+// Derivation: a radar of 4.8 s. A plot received 3.8 s after its time, a scan less a second, is in
+// time; one received a millisecond later than that is late.
+// REQ: OA-CA-092
+#[test]
+fn a_plot_is_marked_late_by_its_own_rows_receipt() {
+    let table = sites_text(&[B]);
+    let ms = |n: i64| T0 + n * 1_000_000;
+    let plot = |receipt: i64, address: u32| {
+        serialize_row(&row(ms(receipt), 1, 1, addressed(1, 1, ms(0), address)))
+    };
+    let side = frames_of(&table, &[plot(3_800, 1), plot(3_801, 2)]);
+    let mut f = RadarFrames::with_capacity(&side, 4);
+    f.admit(ms(5_000));
+    let late: Vec<(u32, bool)> = f.reports().iter().map(|r| (r.address, r.late)).collect();
+    assert_eq!(late, [(1, false), (2, true)]);
+}
+
 // REQ: OA-CA-070
 #[test]
 fn address_plots_are_held_in_the_room_given_old_ones_are_not_kept_and_the_drops_are_written() {
@@ -1287,7 +1369,7 @@ fn address_plots_are_held_in_the_room_given_old_ones_are_not_kept_and_the_drops_
     assert_eq!(kept, [1, 2][..room.min(2)].to_vec());
     // Room for `room` plots: the rest of the four fresh ones are counted, the stale one is not.
     assert_eq!(f.reports_dropped(), 4 - room as u64);
-    assert_eq!(f.reports()[0].receipt_ns, s(100));
+    assert_eq!(f.reports()[0].time_ns, s(100));
     // The buffer is emptied for the next frame and never grows.
     f.clear_reports();
     assert!(f.reports().is_empty());
@@ -1313,6 +1395,26 @@ fn address_plots_are_held_in_the_room_given_old_ones_are_not_kept_and_the_drops_
     );
 }
 
+/// Gives the mode a frame's plots and applies each to a track that is where the plot is.
+fn note_and_apply(
+    m: &mut crate::separation_mode::SeparationMode,
+    reports: &[RadarReport],
+    feeds: &[SensorFeed],
+    now_ns: i64,
+) {
+    m.note(reports, feeds, now_ns);
+    m.apply_plots(|address, time_ns| {
+        reports
+            .iter()
+            .find(|r| r.address == address && r.time_ns == time_ns)
+            .map(|r| crate::separation_mode::TrackAt {
+                lat_deg: f64::from(r.lat_e7) / 1.0e7,
+                lon_deg: f64::from(r.lon_e7) / 1.0e7,
+                alt: Some((f64::from(r.alt_ft), 625.0)),
+            })
+    });
+}
+
 // REQ: OA-CA-070
 #[test]
 fn a_run_started_late_holds_the_same_record_as_one_that_saw_every_frame() {
@@ -1334,10 +1436,12 @@ fn a_run_started_late_holds_the_same_record_as_one_that_saw_every_frame() {
         }
     }
     let side = frames_of(&table, &rows);
-    let cfg = crate::surveillance::regional_ca_config(
+    let mut cfg = crate::surveillance::regional_ca_config(
         crate::surveillance::DEFAULT_SURVEILLANCE_PROFILE,
         None,
     );
+    // With no minimum below 5 NM the mode keeps no record.
+    (cfg.development_settings, cfg.default_volume.h_m) = (false, oa_ca::THREE_NM_M);
     let mode = || {
         let mut m = crate::separation_mode::SeparationMode::new(&cfg, 8);
         m.set_sites(side.sites());
@@ -1348,14 +1452,14 @@ fn a_run_started_late_holds_the_same_record_as_one_that_saw_every_frame() {
     for n in (0..=120).step_by(2) {
         f1.admit(s(n));
         f1.update_feeds(s(n));
-        seen.note(f1.reports(), f1.feeds(), s(n));
+        note_and_apply(&mut seen, f1.reports(), f1.feeds(), s(n));
         f1.clear_reports();
     }
     // One that began at 120 s with the rows already received.
     let (mut late, mut f2) = (mode(), RadarFrames::with_capacity(&side, 8));
     f2.admit(s(120));
     f2.update_feeds(s(120));
-    late.note(f2.reports(), f2.feeds(), s(120));
+    note_and_apply(&mut late, f2.reports(), f2.feeds(), s(120));
     assert_eq!(late.snapshot(), seen.snapshot());
     assert!(!late.snapshot().is_empty());
     // The late one never held more than the room it was given.

@@ -172,6 +172,41 @@
       "test_name": "the_volume_of_a_pair_is_the_one_holding_its_midpoint_and_altitude"
     },
     {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_with_one_aircraft_under_the_floor_of_the_three_mile_area_is_judged_at_five"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_pair_with_one_aircraft_in_a_five_mile_volume_is_judged_at_five_though_its_midpoint_is_not"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_area"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "an_aircraft_of_unknown_altitude_has_the_largest_minimum_of_where_it_is"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/tests/ca.rs",
+      "test_name": "the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/src/cycle_equiv.rs",
+      "test_name": "the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands"
+    },
+    {
       "requirement_id": "OA-CA-009",
       "file": "crates/oa-ca/tests/ca.rs",
       "test_name": "the_grid_finds_every_pair_a_brute_force_test_finds_and_skips_vertical_pairs_counted"
@@ -775,6 +810,11 @@
       "requirement_id": "OA-CA-070",
       "file": "tools/oa-regional-session/src/separation_mode.rs",
       "test_name": "a_track_below_the_floor_of_the_band_inside_the_area_gets_the_radar_check"
+    },
+    {
+      "requirement_id": "OA-CA-070",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_property.rs",
+      "test_name": "the_engine_never_gives_less_than_five_miles_where_the_reference_model_says_five"
     },
     {
       "requirement_id": "OA-CA-071",

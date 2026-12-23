@@ -136,6 +136,20 @@ fn each_state_tag_of_the_table_is_drawn_from_its_condition_and_in_the_table_orde
         ("check", 0)
     );
     assert_eq!(TAG_DOCS.iter().filter(|r| r.kind == "check").count(), 1);
+    // The increased separation tag is no part of a block's tags: it is written after the blocks are
+    // placed, from the word here (OA-DSP-181).
+    let mut b = text_new();
+    claim_tags_text(&mut b, MARK_ISR);
+    assert_eq!(text_str(&b), "");
+    assert_eq!(ISR_TAG, TAG_ISR.tag);
+    assert_eq!(
+        (TAG_ISR.kind, TAG_ISR.bit, TAG_ISR.req),
+        ("separation", 0, "OA-DSP-181")
+    );
+    assert_eq!(
+        TAG_DOCS.iter().filter(|r| r.kind == "separation").count(),
+        1
+    );
     assert_eq!(POINT_OUT_TAG, TAG_POINT_OUT.tag);
     // A table of distinct words.
     let mut all_tags: Vec<&str> = TAG_DOCS.iter().map(|r| r.tag).collect();

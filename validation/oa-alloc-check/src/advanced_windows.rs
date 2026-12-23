@@ -155,6 +155,7 @@ pub fn ca_window(inject: bool) -> Result<WindowEvidence, &'static str> {
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     };
     let mut state = ca_new(&config)?;
     let mut alerts = alert_log_new(16)?;

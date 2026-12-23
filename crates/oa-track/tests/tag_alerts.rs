@@ -186,6 +186,7 @@ fn ca_state() -> (
         default_volume: volume,
         volumes: [volume; oa_ca::MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     };
     (
         oa_ca::ca_new(&cfg).unwrap(),

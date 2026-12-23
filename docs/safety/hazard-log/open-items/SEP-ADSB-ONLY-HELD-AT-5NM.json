@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "SEP-ADSB-ONLY-HELD-AT-5NM",
   "revisit": true,
-  "detail": "A track with no radar plot (ADS-B only or WAM) is held at 5 NM inside a 3 NM area and counted ISR, because the public sources give no condition for 3 NM on ADS-B. The session has no radar fusion yet, so every track is held at 5 NM there unless a radar plot with its address was admitted. Revisit after 0.1.0 when a source states the condition. Mitigates HZ-CA-001 (a later alert than 3 NM would give is not possible; extra alerts are)."
+  "detail": "A track with ADS-B reports only is eligible for 3 NM (OA-CA-090) only when the host declares both the 3 NM areas validated for ADS-B and that its feed labels every report that is not direct ADS-B (an unlabelled row is read as direct), and then only for direct reports that pass the 14 CFR 91.227 bar, are 6 s old at most and follow an unbroken run; the default holds it at 5 NM and counts it ISR, as before. The map of the areas and altitudes where ADS-B is validated for 3 NM (JO 7210.3EE 8-2-1c NOTE 2) is not held and no source gives a threshold of integrity or accuracy for it, so the values are Avila Labs' own. WAM and multilateration are never a basis (OA-CA-093). Revisit after 0.1.0 when the validated map and the facility's own criteria are available."
 }

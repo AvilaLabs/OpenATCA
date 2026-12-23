@@ -42,6 +42,7 @@ use oa_scope_replay::store::{
     callsigns_remove, callsigns_set, store_add_output, store_drop_unused, store_finish, store_reset,
 };
 use oa_track::adsb::AdsbFeeds;
+use oa_track::applied::{report_effect, AppliedReport, AppliedSource, TrackChange};
 use oa_track::params::RATE_KNOWN_MAX_STD_FPS;
 use oa_track::source_contract::{ReportKind, SourceCounts, SourceFeed, REPORT_KINDS};
 use oa_track::{
@@ -2919,6 +2920,8 @@ pub fn surveillance_attach_radar(
     // the ADS-B reports with the plots. Its areas are drawn as outlines, whose rows are reserved
     // now, once, in a profile that draws.
     radar.enable_check_events(crate::adsb_check::EVENT_ROOM);
+    // What the tracker applied, for the 3 NM mode, drained with the check's events (OA-CA-090).
+    radar.enable_applied(crate::adsb_check::EVENT_ROOM);
     s.adsb_check = Some(Box::new(crate::adsb_check::AdsbCheck::new(
         radar.check_sites(),
     )));
@@ -3011,7 +3014,14 @@ pub fn surveillance_offer_radar(s: &mut Surveillance, rows: &[crate::radar_input
                 s.separation.note_marker(sensor, row.receipt_ns);
             }
         }
-        radar.offer(rows);
+        // A plot received too late ends its radar's run for the track before the fusion applies it
+        // (OA-CA-092).
+        let separation = &mut s.separation;
+        radar.offer(rows, |address, sensor, plot_ns, receipt_ns| {
+            if separation.is_late(sensor, plot_ns, receipt_ns) {
+                separation.end_late_run(address, sensor, plot_ns);
+            }
+        });
     }
 }
 
@@ -3465,6 +3475,8 @@ pub fn regional_ca_config(profile: SurveillanceProfile, preset: Option<&CaPreset
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],
         n_volumes: 0,
+        // The synthetic settings themselves are outside the rule; a preset clears this.
+        development_settings: true,
     };
     if let Some(preset) = preset {
         ca_preset_apply(&mut config, preset);
@@ -4717,10 +4729,7 @@ pub fn surveillance_event_backed(
                 || after.resyncs > before.resyncs
                 || after.refiltered > before.refiltered
             {
-                s.baro_seen.remove(&event.identity.aircraft_address);
-                s.fast_rates.remove(&event.identity.aircraft_address);
-                track_callsign_drop(s, event.identity.aircraft_address);
-                s.alt_conform.remove(&event.identity.aircraft_address);
+                forget_restarted_track(s, event.identity.aircraft_address);
             }
             update_position_causality(
                 s,
@@ -4730,7 +4739,8 @@ pub fn surveillance_event_backed(
                     sequence: event.sequence,
                 },
             )?;
-            if note_kind_outcome(s, accuracy.kind, event, queued, (before, after)) {
+            note_separation_evidence(s, accuracy, &measurement, (before, after));
+            if note_kind_outcome(s, accuracy, event, queued, (before, after)) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
             } else if (in_fusion && !injected)
                 || after.applied > before.applied
@@ -4967,17 +4977,62 @@ fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
     advance_if_newer(s, address, order, GroundEvidence::Unknown);
 }
 
+/// Drops what was kept for the track of `address` when the tracker restarts its filter.
+fn forget_restarted_track(s: &mut Surveillance, address: u32) {
+    s.baro_seen.remove(&address);
+    s.fast_rates.remove(&address);
+    track_callsign_drop(s, address);
+    s.alt_conform.remove(&address);
+}
+
+/// Tells the 3 NM mode what this report did to its track (OA-CA-090): without the radar fusion the
+/// tracker takes it here, so its counters say; with it the fusion keeps the record. The one thing
+/// read from the input side is a direct report below the bar, which ends the address's run.
+fn note_separation_evidence(
+    s: &mut Surveillance,
+    accuracy: crate::input::PositionAccuracy,
+    measurement: &Measurement,
+    (before, after): (TrackerStats, TrackerStats),
+) {
+    if s.fusion.is_none() {
+        let effect = report_effect(&before, &after);
+        if effect.stepped {
+            s.separation.apply(TrackChange::ClockStepped);
+        }
+        if effect.began {
+            s.separation.apply(TrackChange::Began {
+                key: measurement.addr,
+                at_ns: measurement.toa_ns,
+            });
+        }
+        if effect.applied {
+            s.separation.apply(TrackChange::Applied(AppliedReport {
+                key: measurement.addr,
+                source: AppliedSource::Adsb(measurement.sensor),
+                at_ns: measurement.toa_ns,
+                lat_e7: measurement.lat_e7,
+                lon_e7: measurement.lon_e7,
+                low_quality: accuracy.low_quality,
+                has_alt: oa_track::applied::has_barometric_altitude(measurement),
+            }));
+        }
+    }
+    if accuracy.kind == ReportKind::Direct && accuracy.low_quality {
+        s.separation.fail_adsb(measurement.addr, measurement.toa_ns);
+    }
+}
+
 /// Notes the outcome of a position report under its kind of ADS-B source (OA-ADSB-183) and says
 /// whether the tracker rejected it.
 fn note_kind_outcome(
     s: &mut Surveillance,
-    kind: ReportKind,
+    accuracy: crate::input::PositionAccuracy,
     event: &NormalizedEvent,
     queued: bool,
     (before, after): (TrackerStats, TrackerStats),
 ) -> bool {
     let rejected = !queued || measurement_rejected(before, after);
-    s.adsb_kinds.note(kind, event.receipt_ns, rejected);
+    s.adsb_kinds.note(accuracy.kind, event.receipt_ns, rejected);
     rejected
 }
 
@@ -5707,6 +5762,19 @@ fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
         // the raw picture's one rule, in the next frame (OA-DSP-146).
         let step = radar.ledger_step();
         s.raw.note_fused_frame(&step);
+    }
+    if let Some(radar) = s.fusion.as_mut() {
+        // The 3 NM mode is told what the fusion applied, in order. A change that did not fit
+        // could be a restart, so then nothing it holds stands (OA-CA-090).
+        let (changes, lost) = radar.applied();
+        if lost > 0 {
+            s.separation.clear();
+        } else {
+            for change in changes {
+                s.separation.apply(*change);
+            }
+        }
+        radar.clear_applied();
     }
     if s.fusion.is_some() {
         key_rename::apply_key_renames(s, time_ns);
@@ -6631,6 +6699,17 @@ fn begin_products(
     Ok(())
 }
 
+/// The marks the session sets on an aircraft's block beside its identity claims: the suspended
+/// block and ISR (OA-DSP-182).
+fn block_marks(s: &Surveillance, address: u32) -> u8 {
+    s.control.block_mark(address)
+        | if s.separation.is_isr(address) {
+            oa_display::core::traffic::MARK_ISR
+        } else {
+            0
+        }
+}
+
 fn run_frame_products(
     s: &mut Surveillance,
     mut context: ProductCycleContext<'_, '_, '_>,
@@ -6661,7 +6740,7 @@ fn run_frame_products(
                     {
                         policy.identity_claims |= oa_display::core::traffic::MARK_POSITION_DOUBT;
                     }
-                    policy.identity_claims |= s.control.block_mark(track.address);
+                    policy.identity_claims |= block_marks(s, track.address);
                     policies.push(policy);
                 }
                 policies.sort_unstable_by_key(|policy| policy.address);
@@ -7713,6 +7792,8 @@ pub(crate) struct StripFacts {
     pub unaudited: u64,
     pub pointouts_unrecorded: u64,
     pub isr: u32,
+    /// The 3 NM settings the host gave (OA-CA-090, OA-CA-091).
+    pub separation: Option<crate::separation_mode::SeparationSettings>,
 }
 
 pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
@@ -7722,6 +7803,7 @@ pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
         unaudited: s.ended_controls.audit_unwritten(),
         pointouts_unrecorded: pointouts_unrecorded_here(s),
         isr: s.notice_isr,
+        separation: s.separation.configured(),
     }
 }
 
@@ -7837,6 +7919,7 @@ fn append_data_block_notice_over(
             frame.statuses.push(status);
         }
     }
+    let isr_not_shown = s.scope.spans.isr_not_shown();
     controls::append_strip_notices(
         &mut s.scope,
         &mut s.display_scratch,
@@ -7845,6 +7928,7 @@ fn append_data_block_notice_over(
         controls::BlockNotices {
             not_placed: s.data_blocks_not_placed,
             decluttered: s.data_blocks_decluttered,
+            isr_not_shown,
         },
     )
 }
@@ -7886,8 +7970,8 @@ pub(crate) fn log_stopped_text(unlogged: u64) -> String {
     format!("INPUT LOG STOPPED {unlogged}")
 }
 
-/// The strip line for tracks marked ISR: not eligible for 3 NM separation inside a 3 NM area
-/// (OA-DSP-140), counted to 999999.
+/// The strip line for tracks marked ISR: not eligible for a minimum below 5 NM where one can
+/// apply (OA-DSP-140), counted to 999999.
 pub(crate) fn isr_text(tracks: u32) -> oa_display::core::text::TextBuf {
     use oa_display::core::text::{text_new, text_push_char, text_push_dec, text_push_str};
     let mut b = text_new();
@@ -8632,6 +8716,17 @@ fn surveillance_finish_with_policy(
     // and counted for the strip (OA-CA-070, OA-DSP-140).
     s.work
         .admit(crate::frame_work::FrameWork::SeparationClassify);
+    s.separation.advance(time_ns);
+    // A track the tracker no longer holds takes its radar and ADS-B records with it, so an aircraft
+    // that returns builds its own runs (OA-CA-092). A tentative track is held though it has no row.
+    let tracker = match &s.fusion {
+        Some(radar) => radar.tracker(),
+        None => &s.tracker,
+    };
+    s.separation
+        .retain_tracks(|address| tracker_last_update_ns(tracker, address).is_some());
+    s.separation
+        .apply_plots(|address, at_ns| track_at(tracker, address, at_ns));
     s.separation.classify(&mut ca_rows);
     if include_surveillance {
         s.notice_isr = s.separation.isr_tracks();
@@ -9392,6 +9487,35 @@ pub(crate) fn surveillance_defer_raster_to_controls(s: &mut Surveillance, defer:
     s.defer_raster_to_controls = defer;
 }
 
+/// Where the track of `address` is at `at_ns`: the tracker's forecast, taken back along its
+/// velocity and its vertical rate for a time before its latest update.
+fn track_at(
+    tracker: &oa_track::Tracker,
+    address: u32,
+    at_ns: i64,
+) -> Option<crate::separation_mode::TrackAt> {
+    let (row, _, _) = oa_track::tracker_predict(tracker, address, at_ns)?;
+    let back_s = row.t_ns.saturating_sub(at_ns).max(0) as f64 / SECOND_NS as f64;
+    let lat = f64::from(row.lat_e7) / 1.0e7;
+    let metres_per_degree = 111_320.0;
+    let east_degree = metres_per_degree * oa_math::sin_cos(lat.to_radians()).1;
+    let rate_fpm = if row.vrate_fpm.is_finite() {
+        f64::from(row.vrate_fpm)
+    } else {
+        0.0
+    };
+    Some(crate::separation_mode::TrackAt {
+        lat_deg: lat - f64::from(row.vel_north_mps) * back_s / metres_per_degree,
+        lon_deg: f64::from(row.lon_e7) / 1.0e7 - f64::from(row.vel_east_mps) * back_s / east_degree,
+        alt: (row.flags & O_HAS_ALT != 0 && row.alt_ft.is_finite()).then(|| {
+            (
+                f64::from(row.alt_ft) - rate_fpm * back_s / 60.0,
+                f64::from(row.alt_var_ft2),
+            )
+        }),
+    })
+}
+
 /// Gives the 3 NM mode the radar plots admitted since the last call, each radar's feed state at
 /// `now_ns` and, for a run with no fusion, the receipt of its latest north marker (the lost radars'
 /// feed lines); `sites` is read once, with the first call that has any. A session with a fusion
@@ -9409,12 +9533,34 @@ pub(crate) fn surveillance_set_radar(
             s.separation.set_sites(sites);
         }
     }
-    s.separation.note(reports, feeds, now_ns);
+    // With a fusion the plots reach the tracker through it, which says what it applied; without
+    // one the mode applies them to the tracks at the frame.
+    let plots = if s.fusion.is_none() { reports } else { &[] };
+    s.separation.note(plots, feeds, now_ns);
     // With a fusion the markers come from the rows it is given, through the input log too; the
     // host's own are only for a run with no fusion, which has no other way to tell the session.
     if s.fusion.is_none() {
         s.separation.note_markers(markers);
     }
+}
+
+/// Gives the 3 NM mode the facility's adaptation: the display mode and whether the areas are
+/// validated for ADS-B and the feed labelled (OA-CA-090, OA-CA-091).
+pub(crate) fn surveillance_set_separation(
+    s: &mut Surveillance,
+    settings: crate::separation_mode::SeparationSettings,
+) {
+    s.separation.set_settings(settings);
+}
+
+/// [`crate::separation_mode::SeparationMode::rule_unstated`] of the session.
+pub(crate) fn surveillance_separation_unstated(s: &Surveillance) -> bool {
+    s.separation.rule_unstated()
+}
+
+/// [`crate::separation_mode::SeparationMode::reduced_minimum`] of the session.
+pub(crate) fn surveillance_reduced_minimum(s: &Surveillance) -> bool {
+    s.separation.reduced_minimum()
 }
 
 /// Plots of addresses the 3 NM mode's record had no room for, the session total.
@@ -9685,6 +9831,9 @@ fn surveillance_present_controls_inner(
     controls::append_ghosts(&mut s.scope, &mut s.display_scratch, frame)?;
     controls::append_coasts(&mut s.scope, frame)?;
     controls::append_wake(&mut s.scope, &mut s.display_scratch, frame)?;
+    // Last on the scope, so `ISR` covers nothing and moves nothing (OA-DSP-181).
+    oa_reference_display::isr::append_isr(&mut s.scope)?;
+    let isr_not_shown = s.scope.spans.isr_not_shown();
     controls::append_strip_notices(
         &mut s.scope,
         &mut s.display_scratch,
@@ -9693,6 +9842,7 @@ fn surveillance_present_controls_inner(
         controls::BlockNotices {
             not_placed: s.data_blocks_not_placed,
             decluttered: s.data_blocks_decluttered,
+            isr_not_shown,
         },
     )?;
     stage_clock::leave(tail_mark);
@@ -10154,12 +10304,15 @@ mod tests {
     mod frame_index_tests;
     mod furniture_tests;
     mod identity_claims_tests;
+    mod isr_block_tests;
     mod overlap_tests;
     mod pointout_tests;
     mod radar_fusion_tests;
     mod range_row_tests;
     mod raw_fallback_tests;
     mod row_track_tests;
+    mod separation_property;
+    mod separation_tests;
     mod seventh_a_tests;
     mod untracked_tests;
 
@@ -20063,6 +20216,22 @@ mod tests {
         surveillance_text_colour(s, text)
     }
 
+    /// `row` without the count of the aircraft held at 5 NM that leads it (OA-DSP-140).
+    fn without_isr(row: &str) -> &str {
+        match row.strip_prefix("ISR ") {
+            Some(rest) => rest.split_once(" | ").map_or("", |(_, others)| others),
+            None => row,
+        }
+    }
+
+    /// The colour of the strip row that says `notice`, alone but for the `ISR` count.
+    fn notice_colour(s: &Surveillance, notice: &str) -> Option<u8> {
+        let row = rendered_texts(s)
+            .into_iter()
+            .find(|row| without_isr(row) == notice)?;
+        drawn_colour(s, &row)
+    }
+
     // Derivation: the tracker table holds 2 tracks, so aircraft 0 and 1 take both slots and each
     // report of aircraft 2, 3 or 4 is refused for capacity. Zero refused: nothing is counted, no
     // notice, both nets read running. One aircraft reporting twice in the frame: 2 events but 1
@@ -20089,20 +20258,20 @@ mod tests {
             assert_eq!(frame.track_loss.basis, NotShownBasis::Distinct);
             assert_eq!(frame.tracks.len(), 2, "the two tracked aircraft stay shown");
             if distinct == 0 {
-                assert_eq!(drawn_colour(&s, &notice), None);
+                assert_eq!(notice_colour(&s, &notice), None);
                 assert!(!rendered_texts(&s)
                     .iter()
-                    .any(|text| text.starts_with("TRACKS NOT SHOWN")));
+                    .any(|text| without_isr(text).starts_with("TRACKS NOT SHOWN")));
                 for net in [NetId::ConflictAlert, NetId::Msaw] {
                     assert_eq!(net_now(&s, net, 2), NetState::Running, "{net:?} at 0");
                 }
             } else {
                 assert_eq!(
-                    drawn_colour(&s, &notice),
+                    notice_colour(&s, &notice),
                     Some(oa_display::palette::ALERT),
                     "one notice, in the alert colour"
                 );
-                assert!(frame.warnings.contains(&notice));
+                assert!(frame.warnings.iter().any(|row| without_isr(row) == notice));
                 for net in [NetId::ConflictAlert, NetId::Msaw] {
                     assert_eq!(net_now(&s, net, 2), missing_input(distinct), "{net:?}");
                 }
@@ -20110,7 +20279,7 @@ mod tests {
             let clean = loss_frame(&mut s, 3, &[(0, 1), (1, 1)]);
             assert_eq!(clean.track_loss.tracks_not_shown, 0);
             assert_eq!(
-                drawn_colour(&s, &notice),
+                notice_colour(&s, &notice),
                 None,
                 "the notice lasts one frame"
             );
@@ -20133,13 +20302,13 @@ mod tests {
             assert_eq!(frame.tracker_stats_delta.capacity_refused, 1, "frame {t_s}");
             assert_eq!(frame.track_loss.tracks_not_shown, 1, "frame {t_s}");
             assert!(
-                drawn_colour(&s, "TRACKS NOT SHOWN 1").is_some(),
+                notice_colour(&s, "TRACKS NOT SHOWN 1").is_some(),
                 "notice at frame {t_s}"
             );
         }
         let clean = loss_frame(&mut s, 5, &[(0, 1), (1, 1)]);
         assert_eq!(clean.track_loss.tracks_not_shown, 0);
-        assert_eq!(drawn_colour(&s, "TRACKS NOT SHOWN 1"), None);
+        assert_eq!(notice_colour(&s, "TRACKS NOT SHOWN 1"), None);
     }
 
     // Derivation: aircraft 0 and 1 confirm in frames 1 and 2 and have rows in frame 3. With the
@@ -20165,7 +20334,7 @@ mod tests {
             assert_eq!(frame.track_loss.tracks_not_shown, count);
             assert_eq!(frame.tracker_stats_delta.capacity_refused, 0);
             assert_eq!(frame.tracks.len(), usize::try_from(2 - count).unwrap());
-            assert!(drawn_colour(&s, &format!("TRACKS NOT SHOWN {count}")).is_some());
+            assert!(notice_colour(&s, &format!("TRACKS NOT SHOWN {count}")).is_some());
             for net in [NetId::ConflictAlert, NetId::Msaw] {
                 assert_eq!(net_now(&s, net, t_s), missing_input(count), "{net:?}");
             }
@@ -20175,7 +20344,7 @@ mod tests {
         assert_eq!(after.tracks.len(), 2);
         assert!(!rendered_texts(&s)
             .iter()
-            .any(|text| text.starts_with("TRACKS NOT SHOWN")));
+            .any(|text| without_isr(text).starts_with("TRACKS NOT SHOWN")));
         for net in [NetId::ConflictAlert, NetId::Msaw] {
             assert_eq!(net_now(&s, net, 5), NetState::Running, "{net:?}");
         }
@@ -20274,7 +20443,11 @@ mod tests {
                 usize::from(shown),
                 "{t_s} s"
             );
-            assert_eq!(texts.iter().any(|text| text == notice), shown, "{t_s} s");
+            assert_eq!(
+                texts.iter().any(|text| without_isr(text) == notice),
+                shown,
+                "{t_s} s"
+            );
             assert_eq!(
                 frame.track_loss.tracks_not_shown, 0,
                 "a drop is not a missing track"
@@ -20301,7 +20474,7 @@ mod tests {
         // The notice is drawn in the alert colour at the frame where it is shown.
         let shown = drop_scenario(false, false, 63).0;
         assert_eq!(
-            drawn_colour(&shown, notice),
+            notice_colour(&shown, notice),
             Some(oa_display::palette::ALERT)
         );
         for net in [NetId::ConflictAlert, NetId::Msaw] {
@@ -20330,11 +20503,11 @@ mod tests {
         assert!(frames[62]
             .1
             .iter()
-            .any(|text| text == "ALERT TRACK LOST UAL123"));
+            .any(|text| without_isr(text) == "ALERT TRACK LOST UAL123"));
         assert!(!frames[73]
             .1
             .iter()
-            .any(|text| text.starts_with("ALERT TRACK LOST")));
+            .any(|text| without_isr(text).starts_with("ALERT TRACK LOST")));
     }
 
     // Derivation: the same drop of aircraft 0 at 63 s, with aircraft 0 40 km from aircraft 1 and in
@@ -20352,7 +20525,7 @@ mod tests {
             assert!(frame.track_loss.alert_track_lost.is_empty());
             assert!(!texts
                 .iter()
-                .any(|text| text.starts_with("ALERT TRACK LOST")));
+                .any(|text| without_isr(text).starts_with("ALERT TRACK LOST")));
         }
         for net in [NetId::ConflictAlert, NetId::Msaw] {
             assert_eq!(
@@ -20625,7 +20798,11 @@ mod tests {
             .map(|a| crate::radar_input::RadarReport {
                 address: a,
                 sensor: 0,
-                receipt_ns: 10 * SECOND_NS,
+                time_ns: 10 * SECOND_NS,
+                lat_e7: 410_000_000,
+                lon_e7: -870_000_000,
+                alt_ft: oa_track::radar::NONE_ALT,
+                late: false,
             })
             .collect();
         surveillance_set_radar(&mut s, None, &plots, &[], &[], 10 * SECOND_NS);
@@ -20640,7 +20817,11 @@ mod tests {
         let more = [crate::radar_input::RadarReport {
             address: 2,
             sensor: 0,
-            receipt_ns: 11 * SECOND_NS,
+            time_ns: 11 * SECOND_NS,
+            lat_e7: 410_000_000,
+            lon_e7: -870_000_000,
+            alt_ft: oa_track::radar::NONE_ALT,
+            late: false,
         }];
         surveillance_set_radar(&mut s, None, &more, &[], &[], 11 * SECOND_NS);
         surveillance_set_radar(&mut copy, None, &more, &[], &[], 11 * SECOND_NS);

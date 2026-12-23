@@ -21,6 +21,7 @@
 //! caller reads with [`fusion_adoptions`].
 
 use super::*;
+use crate::applied::AppliedSource;
 
 use crate::fusion_params::{
     ADOPT_ADSB_AGE_NS, ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_CODE_AGE_NS, ADOPT_LOG_MAX, ADOPT_MAX_M,
@@ -284,7 +285,9 @@ pub(super) fn takeable(f: &Fusion, m: &Measurement) -> bool {
 /// the track the report updates.
 pub(super) fn apply_report(f: &mut Fusion, m: &Measurement, out: &mut TrackOutput) {
     adopt_on_report(f, m);
+    let seen = applied_log::counters_before(f);
     tracker_update(&mut f.tracker, m, out);
+    applied_log::note(f, seen, m, Some(AppliedSource::Adsb(m.sensor)));
 }
 
 /// Path 1: the ADS-B report `m`, about to be applied. The one radar-born track that qualifies
@@ -350,6 +353,7 @@ pub(super) fn adopt_on_report(f: &mut Fusion, m: &Measurement) {
     }
     if tracker_rekey(&mut f.tracker, key, m.addr) {
         rekey_bookkeeping(f, key, m.addr);
+        applied_log::note_began(f, m.addr, m.toa_ns);
         if let Some(a) = f.adopt.as_mut() {
             a.renames.push((key, m.addr));
             f.stats.adopt_renames_peak = f.stats.adopt_renames_peak.max(a.renames.len() as u64);

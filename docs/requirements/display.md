@@ -2009,22 +2009,74 @@ frame of their feed has been fed (as the ADS-B table is).
     `aircraft_on_parallel_lines_in_one_region_are_paired_only_inside_the_gate`,
     `a_paired_pair_leaves_the_gate_only_100_m_or_100_ft_past_it`,
     `a_pair_jittering_at_the_edge_of_the_gate_keeps_one_alert_and_one_that_left_is_new_again`).
-- **OA-DSP-140** The number of tracks not eligible for 3 NM separation inside a 3 NM area (OA-CA-070) is shown as `ISR n` on
-  the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first), and the selected aircraft has a 3 NM ring only where 3 NM separation applies to it: inside a
-  3 NM area and eligible. The ring is the controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR
-  has none, and the controller's own halo can still be requested for any aircraft. The glyph, the colour and the place are our
-  own, labelled as ours; no FAA display specification of ISR was found beyond the data block text.
+- **OA-DSP-140** The number of tracks not eligible for a minimum below 5 NM where one can apply (OA-CA-070) is shown as `ISR n` on
+  the status strip's track-loss row, after the stop lines (INPUT LOG STOPPED, ALERT END NOT AUDITED) and before every other
+  notice (route, ALT, hold, CRDA, codes), never dropped or cut (the other notices give way, last first); when marked aircraft
+  show no tag on the scope the count goes on `, m NOT SHOWN` (OA-DSP-181). `n` counts every marked aircraft the session holds, those
+  off the screen included; `m` only those the scope draws, so an aircraft off the screen is in `ISR n` and not in `NOT SHOWN`. When the host gave the separation settings, the basis
+  and the declarations that are on are a notice of their own after the capacity notices (OA-CA-091), which may give way.
+  The selected aircraft has a 3 NM ring only where conflict alert would use 3 NM for it: eligible (OA-CA-070), and 3 NM, within a
+  metre, the minimum of the first volume whose area and altitude band hold it at its position and altitude, else the default
+  volume's (`oa_ca::in_three_nm_area`). The ring speaks of the selected aircraft alone: a pair takes the largest minimum of its
+  two aircraft and the point midway (OA-CA-008), so it may be judged at 5 NM while the ring shows 3. The ring is the
+  controller's halo tool at 3.0 NM, drawn without entering a tool; an aircraft marked ISR has none, and the controller's own
+  halo can still be requested for any aircraft. The glyph, the colour and the place are our own, labelled as ours; no FAA display specification of ISR was found beyond the data block text.
   - **Source.** FAA JO 7110.65BB para 5-5-4 (STARS Fusion: fusion target symbol 3 miles; ISR displayed in the data block 5
-    miles; the note that an unexpected ISR requires the controller to move from 3 to 5 miles or other approved separation
-    as soon as feasible, and that a stabilised approach may be allowed to land) and para 5-5-7 (ISR is displayed in
+    miles, with its NOTE that an unexpected ISR may require action); the glossary entry INCREASED SEPARATION REQUIRED (ISR)
+    ("the confidence level of the track requires 5 NM separation"); para 5-4-4 b.2 (5 miles during ISR alerts under STARS
     Fusion); JO 7210.3EE para 3-6-4 (ISR is required outside the range for PAM or normal use of certified tower radar
     displays). ERAM's 3 NM target symbol is the symbol of the 3 NM condition of 5-5-4. What in STARS sets ISR is not in
     these pages; the rule here is OA-CA-070's.
-  - **Our own choice.** The sources put ISR in the data block. All sixteen bits of a target's flags are in use, so a tag on the
-    block needs a wider flag, which changes the target wire format and the frame digests: that is a pin decision for the owner. Until then the count is on the strip.
-  - **Not done.** The per-aircraft `ISR` tag in the data block; a tone or a message when ISR newly appears; the equipment's own
-    ISR trigger; the ERAM 3 NM target symbol's shape; a request command for the 3 NM ring beyond the halo tool. Each is a hole
-    to revisit.
+  - **Our own choice.** The sources put ISR in the data block, and OA-DSP-181 draws it there where it has room. All sixteen bits
+    of a target's flags are in use, so the tag is carried as a mark of the block policy (as `POS?` is), which changes neither the
+    target's wire format nor any frame without an ISR aircraft. A track new to the mode's record, or after a gap in a radar's
+    plots, is ISR for that radar's first two scans even with every setting off (OA-CA-092), so the ISR count and tags are not only
+    a marking of tracks that were already held at 5 NM.
+  - **Not done.** A tone or a message when ISR newly appears; the equipment's own ISR trigger; the ERAM 3 NM target symbol's
+    shape; a request command for the 3 NM ring beyond the halo tool. Each is a hole to revisit.
+
+- **OA-DSP-181** An aircraft marked ISR, where a minimum below 5 NM can apply and not eligible for one (OA-CA-070), has the word
+  `ISR` by its data block, in the block's own ink, never in the alert colour. The word changes no placing: the blocks are laid
+  out as if no aircraft were marked, so every block, row, leader, count and notice of placing is what it would be without the
+  mark, and the word is written last, after the block's tags or, where the block has no tag or the word does not fit there, on a
+  row under the block's last shown row (where its first row would be for a target with no block), only where it is wholly in view
+  and covers no text and no position symbol. It never costs an alert tag, a callsign, an altitude or a block. Where it has no
+  such room, or its block is left out or shortened past its tags, it is left off and counted: `ISR n, m NOT SHOWN`. A frame tests its
+  words against at most `BOX_TESTS_MAX` (100,000) boxes of text and symbols in all; a mark whose turn comes after that is not tried,
+  and is counted the same. The tag is
+  the block policy's mark `MARK_ISR` (`TrafficBlockPolicy::identity_claims`, bit 5) and the tag table's row `TAG_ISR` (kind
+  `separation`); it is not a flag of the target, and it sets no alert, position or association. An aircraft that is eligible,
+  or outside every 3 NM area, has no tag.
+  - **Source.** FAA JO 7110.65BB para 5-5-4b (STARS Fusion): "When displaying ISR in the data block - 5 miles", with its NOTE on an
+    unexpected ISR; the pilot/controller glossary: INCREASED SEPARATION REQUIRED (ISR) "Indicates the confidence level of the track
+    requires 5 NM separation. 3 NM separation, 1 1/2 NM separation, and target resolution cannot be used." No FAA display
+    specification of the tag's text, colour or place was found beyond the words "ISR" and "in the data block".
+  - **Our own choice.** The text `ISR` (the order's own word), its place and its ink (not red, because red is alert only) are
+    ours, as is that it gives way to every other thing on the scope.
+  - **Hazard.** `HZ-NET-STATE-001`: an aircraft held at 5 NM whose block does not say so.
+  - **Residual risk.** In packed traffic many marked aircraft show no `ISR`; the count on the strip says how many, not which,
+    and the ring withheld is seen only for the selected aircraft. A controller who applies 3 NM to one of them does so to an
+    aircraft the alert holds at 5 NM.
+  - **Tests.** `isr_moves_shortens_and_leaves_out_nothing`, `a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block`,
+    `a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown`
+    (`tools/oa-regional-session/src/surveillance/tests/isr_block_tests.rs`), `the_cells_give_the_answer_of_every_box`
+    (`crates/oa-reference-display/src/isr.rs`),
+    `the_isr_count_says_how_many_are_not_shown` (`crates/oa-reference-display/src/controls.rs`),
+    `each_state_tag_of_the_table_is_drawn_from_its_condition_and_in_the_table_order` (`crates/oa-display/tests/tag_table.rs`, the
+    tag's row).
+- **OA-DSP-182** The session sets the ISR mark of every track the 3 NM mode marked ISR in the frame, and carries it to the display in
+  the presentation frame: bit 5 of `ScopeTarget::claims`. The mark, the count `ISR n`, the withheld ring and the conflict alert's 5 NM
+  minimum are one verdict, read from one list written by one pass over the frame's rows (`SeparationMode::classify`); a track that is
+  eligible or outside every area is not in the list, and the list is rewritten each frame.
+  - **Source.** As OA-DSP-181 and OA-CA-070.
+  - **Our own choice.** The claims byte of the presentation frame carries the mark, so the frame's layout and its minor version do not
+    change; a frame in which no aircraft is marked is byte for byte what it was.
+  - **Hazard.** `HZ-NET-STATE-001`.
+  - **Residual risk.** A display that ignores the bit draws no tag; the count on the strip is still there.
+  - **Tests.** `with_the_areas_validated_a_good_direct_adsb_track_is_eligible_and_the_others_carry_the_isr_mark` and
+    `by_default_adsb_alone_is_not_a_basis_and_every_track_in_the_area_carries_the_mark`
+    (`surveillance/tests/separation_tests.rs`), `the_clock_only_moves_forward_and_a_checkpoint_copy_carries_the_new_tables`
+    (`separation_mode.rs`).
 
 - **OA-UI-001** Selection, intent queue, completion and presentation are pure functions over caller-supplied plain values.
 - **OA-UI-002** Bound flight identity includes all GUFI network-order bytes, aircraft address, reporting centre and plan ID, compared in full.

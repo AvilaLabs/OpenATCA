@@ -130,6 +130,7 @@ fn arguments_from(
     let mut code_bank = None;
     let mut sua = None;
     let mut wake = None;
+    let mut separation = None;
     let mut radar_fusion = false;
     let mut radar_registration = false;
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
@@ -187,6 +188,16 @@ fn arguments_from(
                         CliError::Usage
                     },
                 )?);
+            }
+            // The 3 NM separation settings (OA-CA-090, OA-CA-091). A replay reads them from the log.
+            Some("--separation-config") if execute && separation.is_none() => {
+                let path = args.next().map(PathBuf::from).ok_or(CliError::Usage)?;
+                let bytes = oa_regional_session::cli::read_guarded(&path, 4096)
+                    .map_err(CliError::Runtime)?;
+                separation = Some(
+                    oa_regional_session::separation_mode::parse_settings(&bytes)
+                        .map_err(CliError::Runtime)?,
+                );
             }
             // The converging-runway ghost config (OA-DSP-130). A replay is given the same file again:
             // the log holds only its digest, and a different file is refused by name.
@@ -500,6 +511,7 @@ fn arguments_from(
     options.code_bank = code_bank;
     options.sua = sua;
     options.wake = wake;
+    options.separation = separation;
     if radar_registration && !radar_fusion {
         eprintln!("--radar-registration needs --radar-fusion");
         return Err(CliError::Usage);
@@ -780,6 +792,7 @@ fn session_options_with_warmup_and_view(
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     })
 }
 

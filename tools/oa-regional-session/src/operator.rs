@@ -4486,9 +4486,11 @@ fn console_config() -> crate::surveillance::SurveillanceConfig {
 /// console applies later inputs with.
 fn start_entry_audit(
     runtime: &mut RegionalRuntime,
-    log: Option<&mut FileLog>,
+    mut log: Option<&mut FileLog>,
     output: &Path,
 ) -> Result<InputSide, String> {
+    // The console has no option for them: the default is stated under a reduced minimum.
+    crate::cli::set_session_separation(runtime, log.as_deref_mut(), None)?;
     let mut side = InputSide::none();
     // Resolved here, once, against the working directory the session starts in.
     let audit_path = std::path::absolute(output.join(ENTRY_AUDIT_FILE))
@@ -8176,7 +8178,7 @@ mod entry_console_tests {
         control_runner_on(name, &conflict_rows(), false)
     }
 
-    /// The control runner over `rows`, with the intruder alert on when `mci` (8 km, 1,000 ft).
+    /// The control runner over `rows`, with the intruder alert on when `mci` (14 km, 1,000 ft).
     fn control_runner_on(name: &str, rows: &str, mci: bool) -> (SessionRunner, PathBuf) {
         let (mut runner, output) = runner_with_rows(name, 5_000_000_000, rows);
         let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
@@ -8207,7 +8209,7 @@ mod entry_console_tests {
         );
         if mci {
             let config = crate::mci_session::parse_config(
-                b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 8000\nvertical_ft 1000\n",
+                b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 14000\nvertical_ft 1000\n",
             )
             .unwrap();
             crate::runtime::regional_enable_mci(&mut runner.runtime, &config).unwrap();
@@ -8422,7 +8424,8 @@ mod entry_console_tests {
     }
 
     /// Rows of the intruder tests: the aircraft `ABD201` holds a flight owned by `SECTOR1`, and
-    /// `ABD202`, 7 km east of it, has none. Reported every second from 6 s to 30 s.
+    /// `ABD202`, 12 km east of it (outside the 5 NM two aircraft not eligible for 3 NM are held to,
+    /// OA-CA-070, widened by their position radii), has none. Reported every second from 6 s to 30 s.
     fn intruder_rows() -> String {
         let mut rows = String::new();
         for (n, second) in (6..=30_u64).enumerate() {
@@ -8432,7 +8435,7 @@ mod entry_console_tests {
                 "v1\t{ns}\t{ns}\t{seq}\tSURVEILLANCE\t00000000000000000000000000000000\tABD201\tZAU1\tPOS\t405000000\t-870000000\t10000\t0\t0\t0\tCALLSIGN\tABD201\n"
             ));
             rows.push_str(&format!(
-                "v1\t{ns}\t{ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\tABD202\tZAU1\tPOS\t405000000\t-869167000\t10000\t0\t0\t0\tCALLSIGN\tABD202\n",
+                "v1\t{ns}\t{ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\tABD202\tZAU1\tPOS\t405000000\t-868574000\t10000\t0\t0\t0\tCALLSIGN\tABD202\n",
                 seq + 1
             ));
             if n == 0 {

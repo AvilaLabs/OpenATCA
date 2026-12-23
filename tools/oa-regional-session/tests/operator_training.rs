@@ -564,6 +564,7 @@ fn every_headless_reader_refuses_a_recording_with_a_simulated_line_anywhere() {
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     };
     let error = run_session_with_options_and_quarantine_release(
         &bytes,

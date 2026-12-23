@@ -1476,7 +1476,11 @@ impl DemoEngine {
                 &self.safety_states,
                 &self.safety_inhibits,
                 self.current_ns,
-                (self.counters.ca_open_alerts, self.counters.ca_cycles),
+                (
+                    self.counters.ca_open_alerts,
+                    self.counters.ca_cycles,
+                    self.config.ca_h_m,
+                ),
                 &self.sizes,
             )?;
         }
@@ -1836,6 +1840,9 @@ impl DemoEngine {
             1,
         );
         text_push_str(&mut setting, " S");
+        if self.config.ca_h_m < FIVE_NM_M {
+            text_push_str(&mut setting, " NO ELIGIBILITY CHECK");
+        }
         push_text(
             &mut self.display_list,
             ((self.frame_spec.width as i32 - 8) * 16, row_y(5)),
@@ -3652,6 +3659,7 @@ fn demo_ca_config(config: &DemoEngineConfig, cap: usize) -> oa_ca::CaConfig {
         default_volume: volume,
         volumes: [volume; oa_ca::MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     }
 }
 
@@ -3673,14 +3681,18 @@ enum CaPair {
     NoPosition,
 }
 
-/// The status rows of the ORD preview: the conflict alert status and the three notes of what the preview does not have.
+/// The radar separation that needs no eligibility, metres. The demo judges under it with no check of the reports, and
+/// says so where its conflict alert setting stands.
+const FIVE_NM_M: f64 = 5.0 * 1852.0;
+
+/// The status rows of the ORD preview: the conflict alert status and the notes of what the preview does not have.
 /// The recorded demo draws its own (`draw_recorded_status`).
 fn draw_demo_safety_status(
     list: &mut DisplayList,
     states: &StateTable,
     inhibits: &InhibitTable,
     now_ns: i64,
-    (alerts, ca_cycles): (u64, u64),
+    (alerts, ca_cycles, ca_h_m): (u64, u64, f64),
     sizes: &TextSizes,
 ) -> Result<(), DisplayError> {
     use oa_display::core::palette;
@@ -3724,7 +3736,17 @@ fn draw_demo_safety_status(
         "APPROACH-PATH MONITORING NOT IN THIS PREVIEW",
         "AREA PROXIMITY NOT IN THIS PREVIEW",
     ];
-    for (n, text) in lines.into_iter().enumerate() {
+    let mut unchecked = oa_display::core::text::text_new();
+    if ca_h_m < FIVE_NM_M {
+        oa_display::core::text::text_push_str(&mut unchecked, "CA AT ");
+        oa_display::core::text::text_push_dec(&mut unchecked, (ca_h_m / 1852.0) as u64, 1);
+        oa_display::core::text::text_push_str(&mut unchecked, " NM, NO ELIGIBILITY CHECK");
+    }
+    let unchecked = oa_display::core::text::text_str(&unchecked);
+    let notes = lines
+        .into_iter()
+        .chain((!unchecked.is_empty()).then_some(unchecked));
+    for (n, text) in notes.enumerate() {
         push_text(
             list,
             (8 * 16, (68 + n as i32 * 14) * 16),
@@ -5773,6 +5795,16 @@ mod tests {
         let mut ord = super::DemoEngine::from_reports(ord_config, reports)?;
         ord.advance_to(60_000)?;
         assert_eq!(ord.counters.ca_open_alerts, 0, "3 NM volume");
+        // The 3 NM volume is judged with no check of the reports and the scope says it; the 5 NM
+        // one needs none.
+        ord.render_frame()?;
+        recorded.render_frame()?;
+        let note = "NO ELIGIBILITY CHECK";
+        let says = |engine: &super::DemoEngine| {
+            (0..engine.display_list.texts.x.len())
+                .any(|n| super::text_at(&engine.display_list, n).contains(note))
+        };
+        assert!(says(&ord) && !says(&recorded));
         Ok(())
     }
 
@@ -6633,12 +6665,15 @@ mod tests {
     // length and the leader lines run from the symbol to them. The alert and label counts of all seven frames are
     // identical, the 60 minute frame is byte-identical, and in the other six the only pixels that differ are those
     // of block text, leader lines and the map names that yield to a block. Old digest 7be5c954...e9f0.
+    // Re-pinned (22 Dec 2026, OA-CA-090): the frames now say that the demo's 3 NM is shown with no
+    // eligibility check, in a note and on the setting's row. With neither written the old digest
+    // 5a88f5cf...78c7 comes back.
     // REQ: OA-DEMO-006
     #[test]
     fn the_ord_push_frames_keep_their_digest() -> Result<(), super::EngineError> {
         assert_eq!(
             ord_frame_fold()?,
-            "5a88f5cf645429a18775b92e9b191e4895ba6df47e6fde5394022247152078c7"
+            "1e243c3dba7b8e103321026d58d5d7bceccf5cfb0475900e490a274dae601cd5"
         );
         Ok(())
     }

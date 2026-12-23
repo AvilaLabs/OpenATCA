@@ -1,7 +1,7 @@
 {
   "id": "HZ-NET-STATE-001",
   "function": "safety_net_state_and_display",
-  "cause": "A safety net is stale, degraded, unavailable, or inhibited without the state being correctly published and shown. A failure message that does not say what failed and what to do next has the same effect. A net that reads a track held on the ground as traffic, or leaves out an airborne aircraft on a wrong ground report, is also a net whose state is not what the display says (OA-CA-079): only a current ground report leaves a track out, an unknown ground state is evaluated, and the tracks left out are counted where the net keeps a count.",
+  "cause": "A safety net is stale, degraded, unavailable, or inhibited without the state being correctly published and shown. A failure message that does not say what failed and what to do next has the same effect. A net that reads a track held on the ground as traffic, or leaves out an airborne aircraft on a wrong ground report, is also a net whose state is not what the display says (OA-CA-079): only a current ground report leaves a track out, an unknown ground state is evaluated, and the tracks left out are counted where the net keeps a count. The minimum a conflict alert applies to a pair, 3 NM or 5 NM, is a state of the net: a track judged eligible for 3 NM without a reliable source (a radar named MSSR that is not one, an area declared validated for ADS-B that is not, a report that passes the equipment bar and is wrong, a track-based mode not in force) keeps 3 NM where 5 NM was due, and a track held at 5 NM that the scope does not show so lets 3 NM be applied (OA-CA-089 to OA-CA-093, OA-DSP-181, OA-DSP-182).",
   "effect": "A controller may believe a warning function is active when it is not, or misunderstand why an alert was suppressed.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -30,7 +30,14 @@
     "OA-SAF-024",
     "OA-SAF-025",
     "OA-L23-001",
-    "OA-CA-079"
+    "OA-CA-079",
+    "OA-CA-089",
+    "OA-CA-090",
+    "OA-CA-091",
+    "OA-CA-092",
+    "OA-CA-093",
+    "OA-DSP-181",
+    "OA-DSP-182"
   ],
   "source_refs": [
     {
@@ -260,6 +267,131 @@
       "requirement_id": "OA-CA-079",
       "file": "tools/oa-regional-session/src/crda_session_tests.rs",
       "test_name": "an_aircraft_reporting_on_the_ground_gets_no_ghost_and_is_counted"
+    },
+    {
+      "requirement_id": "OA-CA-089",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "an_mssr_radar_has_a_60_nm_limit_and_every_other_kind_keeps_40"
+    },
+    {
+      "requirement_id": "OA-CA-089",
+      "file": "tools/oa-regional-session/src/radar_input_tests.rs",
+      "test_name": "the_site_tables_kind_column_names_an_mssr_and_every_other_text_keeps_the_40_nm_limit"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "adsb_is_a_basis_for_three_miles_only_when_the_areas_are_declared_validated"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "adsb_needs_both_the_validated_areas_and_the_labelled_feed"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "an_adsb_report_is_fresh_for_six_seconds_and_a_run_needs_five_reports_in_a_row"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_gap_of_more_than_three_seconds_or_one_report_below_the_bar_starts_the_run_again"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "with_the_areas_validated_a_good_direct_adsb_track_is_eligible_and_the_others_carry_the_isr_mark"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "either_declaration_alone_leaves_an_adsb_track_at_five_miles"
+    },
+    {
+      "requirement_id": "OA-CA-090",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "a_report_the_filter_did_not_take_whole_does_not_count_toward_the_adsb_run"
+    },
+    {
+      "requirement_id": "OA-CA-091",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "track_based_mode_drops_the_range_limit_and_keeps_every_other_condition"
+    },
+    {
+      "requirement_id": "OA-CA-091",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_track_is_read_over_its_radar_and_its_adsb_together"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_missed_scan_ends_a_tracks_eligibility_until_two_plots_follow_in_a_row"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_run_is_judged_by_each_radars_own_period"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_radar_with_a_run_is_kept_over_one_without"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "a_restarted_filter_takes_the_tracks_radar_run_with_it"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "a_dropped_track_that_returns_does_not_keep_its_radar_run"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "no_period_makes_a_plot_or_an_altitude_last_longer_than_24_s"
+    },
+    {
+      "requirement_id": "OA-CA-092",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "a_site_with_a_period_of_one_second_or_less_never_makes_a_track_eligible"
+    },
+    {
+      "requirement_id": "OA-CA-093",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "rebroadcast_and_multilateration_reports_are_never_a_basis_for_three_miles"
+    },
+    {
+      "requirement_id": "OA-DSP-181",
+      "file": "tools/oa-regional-session/src/surveillance/tests/isr_block_tests.rs",
+      "test_name": "isr_moves_shortens_and_leaves_out_nothing"
+    },
+    {
+      "requirement_id": "OA-DSP-181",
+      "file": "tools/oa-regional-session/src/surveillance/tests/isr_block_tests.rs",
+      "test_name": "a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown"
+    },
+    {
+      "requirement_id": "OA-DSP-181",
+      "file": "crates/oa-reference-display/src/isr.rs",
+      "test_name": "the_cells_give_the_answer_of_every_box"
+    },
+    {
+      "requirement_id": "OA-DSP-181",
+      "file": "tools/oa-regional-session/src/separation_mode.rs",
+      "test_name": "the_isr_rows_are_listed_for_the_tag_and_the_list_never_grows"
+    },
+    {
+      "requirement_id": "OA-DSP-182",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "by_default_adsb_alone_is_not_a_basis_and_every_track_in_the_area_carries_the_mark"
+    },
+    {
+      "requirement_id": "OA-DSP-182",
+      "file": "tools/oa-regional-session/src/surveillance/tests/separation_tests.rs",
+      "test_name": "the_mark_follows_the_reports_as_they_stop_and_resume"
     }
   ],
   "proof_refs": []

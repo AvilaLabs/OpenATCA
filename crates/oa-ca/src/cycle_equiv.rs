@@ -25,7 +25,7 @@ use oa_safety::net::{state_table_new, StateTable};
 use crate::state::Cand;
 use crate::types::{
     Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AIRBORNE,
-    F_COAST, F_RADAR_ONLY, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
+    F_COAST, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_VOLUMES, ON_GROUND,
 };
 use crate::{
     alert_log_clear, alert_log_new, ca_new, ca_open, ca_totals, event_log_clear, event_log_new,
@@ -83,6 +83,7 @@ pub(crate) fn config() -> CaConfig {
         default_volume: vol(5000.0, 300.0),
         volumes: [vol(1.0, 1.0); MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     }
 }
 
@@ -843,6 +844,79 @@ fn both(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
     );
     compare(&new, &old, &a, &b, "hand-made");
     (new, a)
+}
+
+/// A configuration of one to five overlapping volumes of 4,000 m, 3 NM, 5 NM or 12,000 m, whose
+/// edges and altitude bands cut through the traffic [`track`] makes within 0.2 degree of
+/// 41 N 88 W, over a default of any of them.
+fn cut_config(g: &mut Lcg) -> CaConfig {
+    let minima = [4_000.0, 5_556.0, 9_260.0, 12_000.0];
+    let mut c = config();
+    c.default_volume = vol(minima[g.below(4) as usize], 300.0);
+    c.n_volumes = 1 + g.below(5) as usize;
+    for v in c.volumes.iter_mut().take(5) {
+        let (lat, lon) = (g.range(40.8, 41.2), g.range(-88.2, -87.8));
+        let (tall, wide) = (g.range(0.02, 0.3), g.range(0.02, 0.3));
+        let floor = g.range(8_500.0, 9_800.0);
+        *v = Volume {
+            area: Area::Box {
+                lat_min_e7: ((lat - tall) * 1e7) as i32,
+                lat_max_e7: ((lat + tall) * 1e7) as i32,
+                lon_min_e7: ((lon - wide) * 1e7) as i32,
+                lon_max_e7: ((lon + wide) * 1e7) as i32,
+            },
+            alt_lo_ft: floor as i32,
+            alt_hi_ft: (floor + g.range(50.0, 1_500.0)) as i32,
+            ..vol(
+                minima[g.below(4) as usize],
+                [300.0, 600.0][g.below(2) as usize],
+            )
+        };
+    }
+    c
+}
+
+// Derivation: the oracle's minimum of a pair is written apart from the cycle's, and the limit of
+// an open alert is in what the two are compared by. The traffic holds alerts whose limit is over
+// the midpoint's, by an aircraft's own place alone.
+// REQ: OA-CA-008, OA-CA-011, OA-CA-070
+#[test]
+fn the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands() {
+    let (mut over_midpoint, mut at_midpoint) = (0, 0);
+    for seed in 0..1_500u64 {
+        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let c = cut_config(&mut g);
+        let rows: Vec<CaTrack> = (1..=24)
+            .map(|addr| {
+                let (lat, lon) = (g.range(40.8, 41.2), g.range(-88.2, -87.8));
+                let mut o = track(&mut g, lat, lon, addr, true);
+                if g.below(10) == 0 {
+                    o.flags |= F_SEP_INELIGIBLE;
+                }
+                o
+            })
+            .collect();
+        let (r, _) = both(&c, &rows);
+        for a in ca_open(&r.st) {
+            let of = |addr| r.st.obs.iter().find(|o| o.addr == addr).unwrap();
+            let (x, y) = (of(a.addr_a), of(a.addr_b));
+            if (x.flags | y.flags) & F_SEP_INELIGIBLE != 0 {
+                continue;
+            }
+            let given = f64::from(a.h_eff_m) - f64::from(x.r95_m) - f64::from(y.r95_m);
+            let alt = Some(f64::from(a.alt_ft)).filter(|z| z.is_finite());
+            let middle = crate::volume_minima(&c, a.lat_e7, a.lon_e7, alt).0;
+            if given > middle + 1.0 {
+                over_midpoint += 1;
+            } else {
+                at_midpoint += 1;
+            }
+        }
+    }
+    assert!(
+        over_midpoint > 500 && at_midpoint > 500,
+        "{over_midpoint} {at_midpoint}"
+    );
 }
 
 /// A configuration whose largest vertical minimum (5,000 ft, in a box the pairs are not in) lets a

@@ -565,6 +565,43 @@ pub struct BlockSpans {
     rows: Vec<u8>,
     /// The line row of each target's leader line, `NO_LEADER` when it has none.
     leader: Vec<u32>,
+    /// The targets marked `ISR`, in target order; empty, and never allocated, without a minimum
+    /// below 5 NM.
+    isr: Vec<IsrMark>,
+    /// The marked targets whose `ISR` the last layout had no room for.
+    isr_not_shown: usize,
+}
+
+/// What it takes to write one target's `ISR` once the blocks are placed (OA-DSP-181). The word is
+/// no part of the block, so it moves and shortens nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct IsrMark {
+    /// The target's position in the target set.
+    pub target: u32,
+    /// The row of the block's tags, counted from its first row.
+    pub tag_row: Option<u8>,
+    /// Where the block's first line would stand, for a target with no block.
+    pub anchor: (i32, i32),
+    pub align: u8,
+    /// The block's text size, pixels.
+    pub size: u8,
+    pub ink: u8,
+}
+
+impl BlockSpans {
+    /// The targets marked `ISR`, in target order.
+    pub fn isr_marks(&self) -> &[IsrMark] {
+        &self.isr
+    }
+
+    /// The marked targets whose `ISR` is not on the frame, for the status strip.
+    pub fn isr_not_shown(&self) -> usize {
+        self.isr_not_shown
+    }
+
+    pub fn set_isr_not_shown(&mut self, count: usize) {
+        self.isr_not_shown = count;
+    }
 }
 
 /// Two spans are equal when they hold the same blocks; where a leader line is does not make them
@@ -584,6 +621,8 @@ pub fn block_spans_new(capacity: usize) -> BlockSpans {
         first: Vec::with_capacity(capacity),
         rows: Vec::with_capacity(capacity),
         leader: Vec::with_capacity(capacity),
+        isr: Vec::new(),
+        isr_not_shown: 0,
     }
 }
 
@@ -601,6 +640,8 @@ pub fn block_spans_from_rows(rows: &[(usize, usize)]) -> BlockSpans {
             .map(|&(_, count)| u8::try_from(count).unwrap_or(u8::MAX))
             .collect(),
         leader: vec![NO_LEADER; rows.len()],
+        isr: Vec::new(),
+        isr_not_shown: 0,
     }
 }
 
@@ -1599,6 +1640,17 @@ pub const MARK_POSITION_DOUBT: u8 = 8;
 /// engine reads nothing from it, and the policy's detail stays what the correlation made it.
 pub const MARK_BLOCK_SUSPENDED: u8 = 16;
 
+/// A separation minimum below 5 NM can apply where the aircraft is and it is not eligible for
+/// one, so 5 NM applies to it (OA-CA-070, OA-DSP-181). Carried with the claims for the same reason
+/// as [`MARK_POSITION_DOUBT`]: the sixteen bits of [`Target::flags`] are all in use. The engine
+/// decides it and the display draws `ISR` for it once the blocks are placed; it changes no
+/// position, no association and no layout, and it is not an alert (drawn in the block's ink,
+/// never red).
+pub const MARK_ISR: u8 = 32;
+
+/// The word written for [`MARK_ISR`].
+pub const ISR_TAG: &str = "ISR";
+
 /// Both ground bits (128 and 256); a test checks it against the two flags.
 const GROUND_FLAGS: u16 = 0b1_1000_0000;
 
@@ -2491,6 +2543,13 @@ pub const TAG_POSITION_DOUBT: TagDoc = TagDoc {
     means: "Radar plots of the aircraft keep falling outside where its ADS-B reports put it; the track is kept and neither source is declared correct.",
     req: "OA-REG-106",
 };
+pub const TAG_ISR: TagDoc = TagDoc {
+    tag: "ISR",
+    kind: "separation",
+    bit: 0,
+    means: "Increased separation required: where a separation minimum below 5 NM can apply, the aircraft is not eligible for one, so 5 NM applies to it. Written after the blocks are placed, only where it covers nothing.",
+    req: "OA-DSP-181",
+};
 pub const TAG_POINT_OUT: TagDoc = TagDoc {
     tag: "PO",
     kind: "coordination",
@@ -2542,7 +2601,7 @@ pub const TAG_RTE: TagDoc = TagDoc {
 };
 /// Every tag of a data block: the state tags in the order [`tags_text`] writes them, then the
 /// identity claims, the point-out tag and the alert tags.
-pub const TAG_DOCS: [TagDoc; 28] = [
+pub const TAG_DOCS: [TagDoc; 29] = [
     TAG_CST,
     TAG_OLD,
     TAG_OLD_UNKNOWN,
@@ -2564,6 +2623,7 @@ pub const TAG_DOCS: [TagDoc; 28] = [
     TAG_CLAIM_ADDRESS,
     TAG_CLAIM_CALLSIGN,
     TAG_POSITION_DOUBT,
+    TAG_ISR,
     TAG_POINT_OUT,
     TAG_CA,
     TAG_CA_BANG,
@@ -3016,7 +3076,7 @@ fn draw_data_block(
     no_circle: bool,
     extras: BlockExtras<'_>,
     stats: &mut TrafficStats,
-) -> Result<(), DisplayError> {
+) -> Result<Option<usize>, DisplayError> {
     let mut at = extras.place.anchor;
     let align = extras.place.align;
     let bpx = extras.block_px;
@@ -3044,7 +3104,9 @@ fn draw_data_block(
         // No altitude and no flight view: only the doubt tags, when there are any.
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
         claim_tags_text(&mut text, extras.claims);
-        return block_line(list, &mut at, &text, ink, align, bpx, stats);
+        let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        return Ok(tag_row);
     }
     if detail == TrafficBlockDetail::Full {
         ident_text(
@@ -3089,6 +3151,7 @@ fn draw_data_block(
         }
         text_push_str(&mut text, POINT_OUT_TAG);
     }
+    let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
     block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     text_clear(&mut text);
     // Line 3 of a full block: the computer ID and the ground speed.
@@ -3108,7 +3171,7 @@ fn draw_data_block(
         );
         block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     }
-    Ok(())
+    Ok(tag_row)
 }
 
 /// Drops one leading zero of a field read as a number of hundreds of feet: ERAM writes an assigned altitude of 9,000
@@ -3124,6 +3187,7 @@ fn without_leading_zero(b: &mut TextBuf) {
 /// in three digits, with no trend arrow. Ours, not read from a source: the doubt tags row that follows the altitude,
 /// the `PO` tag, the Mode A line when two codes conflict, a destination that is not known leaving no fourth line,
 /// and the computer ID, which is the product's own hash of the address. The alert tag row is the product's.
+/// Returns the text row of the tags, when the block has one.
 fn draw_eram_block(
     list: &mut DisplayList,
     target: Scalars,
@@ -3132,7 +3196,7 @@ fn draw_eram_block(
     no_circle: bool,
     extras: BlockExtras<'_>,
     stats: &mut TrafficStats,
-) -> Result<(), DisplayError> {
+) -> Result<Option<usize>, DisplayError> {
     let mut at = extras.place.anchor;
     let align = extras.place.align;
     let bpx = extras.block_px;
@@ -3158,7 +3222,9 @@ fn draw_eram_block(
     if detail == TrafficBlockDetail::SymbolOnly {
         doubt_tags_text(&mut text, target.flags, target.meas_age_s, no_circle);
         claim_tags_text(&mut text, extras.claims);
-        return block_line(list, &mut at, &text, ink, align, bpx, stats);
+        let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
+        block_line(list, &mut at, &text, ink, align, bpx, stats)?;
+        return Ok(tag_row);
     }
     let limited = extras.owner == Some(Ownership::NotOwned);
     if detail == TrafficBlockDetail::Full {
@@ -3207,6 +3273,7 @@ fn draw_eram_block(
         }
         text_push_str(&mut text, POINT_OUT_TAG);
     }
+    let tag_row = (!text_is_empty(&text)).then_some(list.texts.x.len());
     block_line(list, &mut at, &text, ink, align, bpx, stats)?;
     text_clear(&mut text);
     if detail == TrafficBlockDetail::Full && !limited {
@@ -3238,7 +3305,7 @@ fn draw_eram_block(
             block_line(list, &mut at, &text, ink, align, bpx, stats)?;
         }
     }
-    Ok(())
+    Ok(tag_row)
 }
 
 fn draw_target_markers(
@@ -3689,6 +3756,42 @@ pub fn build_symbols_not_operational_for_images(
     Ok(stats)
 }
 
+/// Draws the block in the look it is asked in; returns the text row of its tags, when it has one.
+fn draw_block(
+    l: &mut DisplayList,
+    target: Scalars,
+    (detail, reacquired, no_circle): (TrafficBlockDetail, bool, bool),
+    extras: BlockExtras<'_>,
+    stats: &mut TrafficStats,
+) -> Result<Option<usize>, DisplayError> {
+    if extras.look == Look::Eram {
+        draw_eram_block(l, target, detail, reacquired, no_circle, extras, stats)
+    } else {
+        draw_data_block(l, target, detail, reacquired, no_circle, extras, stats)
+    }
+}
+
+/// Keeps what writing `ISR` for target `index` will take, when it is marked; its block's first
+/// text row is `first`.
+fn note_isr(
+    spans: Option<&mut BlockSpans>,
+    index: usize,
+    (tag_row, first): (Option<usize>, usize),
+    extras: &BlockExtras<'_>,
+) {
+    let (Some(spans), true) = (spans, extras.claims & MARK_ISR != 0) else {
+        return;
+    };
+    spans.isr.push(IsrMark {
+        target: u32::try_from(index).unwrap_or(u32::MAX),
+        tag_row: tag_row.and_then(|row| u8::try_from(row - first).ok()),
+        anchor: extras.place.anchor,
+        align: extras.place.align,
+        size: extras.block_px,
+        ink: extras.ink(),
+    });
+}
+
 fn build_traffic_inner(
     l: &mut DisplayList,
     proj: &Projection,
@@ -3707,6 +3810,8 @@ fn build_traffic_inner(
         spans.rows.resize(set.lat_e7.len(), 0);
         spans.leader.clear();
         spans.leader.resize(set.lat_e7.len(), NO_LEADER);
+        spans.isr.clear();
+        spans.isr_not_shown = 0;
     }
     let policy = marks.policy;
     let notice_px = marks.notice_px.unwrap_or(NOTICE_SIZE);
@@ -3803,11 +3908,7 @@ fn build_traffic_inner(
             t.flags |= T_DUPLICATE_CODE;
         }
         let block_first = l.texts.x.len();
-        if extras.look == Look::Eram {
-            draw_eram_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
-        } else {
-            draw_data_block(l, t, detail, reacq, no_circle, extras, &mut stats)?;
-        }
+        let tag_row = draw_block(l, t, (detail, reacq, no_circle), extras, &mut stats)?;
         // The leader joins the symbol to a block that has text.
         if let (Some((from, to)), true) = (extras.place.line, l.texts.x.len() > block_first) {
             if let Some(slot) = spans.as_deref_mut().and_then(|s| s.leader.get_mut(i)) {
@@ -3822,6 +3923,7 @@ fn build_traffic_inner(
                 *rows = u8::try_from(l.texts.x.len() - block_first).unwrap_or(u8::MAX);
             }
         }
+        note_isr(spans.as_deref_mut(), i, (tag_row, block_first), &extras);
         draw_emergency_word(l, c, &t, stated, extras.block_px)?;
         match detail {
             TrafficBlockDetail::Full => stats.full_blocks = stats.full_blocks.saturating_add(1),

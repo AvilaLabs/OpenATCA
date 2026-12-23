@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-181",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "An aircraft held at 5 NM by the alert whose data block does not say so lets the controller apply 3 NM where the alert uses 5 NM. The word ISR is written by the data block, from the same verdict the alert's minimum uses, where it covers nothing; it moves and costs nothing on the scope, and the aircraft it could not be written for are counted on the status strip."
+}

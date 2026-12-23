@@ -46,6 +46,7 @@ fn options(wake: Option<WakeConfig>) -> RegionalSessionOptions {
         code_bank: None,
         sua: None,
         wake,
+        separation: None,
     }
 }
 

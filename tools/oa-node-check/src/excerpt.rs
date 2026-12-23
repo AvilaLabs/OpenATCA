@@ -43,6 +43,7 @@ pub fn options() -> Result<RegionalSessionOptions, String> {
         code_bank: None,
         sua: None,
         wake: None,
+        separation: None,
     })
 }
 

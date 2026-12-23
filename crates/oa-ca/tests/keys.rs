@@ -45,6 +45,7 @@ fn cfg() -> CaConfig {
         default_volume: vol(5000.0, 300.0),
         volumes: [vol(1.0, 1.0); MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
         vrate_bound_fpm: DEFAULT_VRATE_BOUND_FPM,
     }
 }
@@ -176,6 +177,7 @@ fn every_key_of_the_configuration_has_a_row_and_each_row_says_what_it_does() {
         default_volume: _,
         volumes: _,
         n_volumes: _,
+        development_settings: _,
         vrate_bound_fpm: _,
     } = cfg();
     let fields = [

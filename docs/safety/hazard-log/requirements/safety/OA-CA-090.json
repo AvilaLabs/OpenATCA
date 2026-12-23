@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-090",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "An ADS-B track judged eligible for 3 NM in an area the facility never had validated, or on a report that passes the equipment bar and is wrong, keeps the volume's 3 NM minimum where 5 NM was due, and the alert for its pairs is later. The basis is off unless the host declares both the areas validated and its feed labelled (an unlabelled row is read as direct), counts only direct reports that pass the bar, are 6 s old at most and follow five reports in a row, and every value that no order gives is marked as ours. Only a report the tracker applied to the filter counts, a restart of the filter ends the run, and five passing reports in a row are needed in every case."
+}

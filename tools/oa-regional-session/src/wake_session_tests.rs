@@ -1368,6 +1368,9 @@ fn sha_hex(bytes: &[u8]) -> String {
 // is its own picture. The frames' digests are pinned (the new pins of the wake cue).
 // Re-recorded (17 Dec 2026) for the status-strip safety row 8 -> 10 px for legibility (OA-DIF-030), frame 1200 x 604; the
 // pictures move, the cue is drawn as before.
+// Re-recorded (22 Dec 2026, OA-DSP-181): the scene's preset is 3 NM by default and its ADS-B tracks
+// are held at 5 NM, so the frames of this test and of the one below carry `ISR` and its count. With
+// the default volume left out of the mode the old pins come back (checked).
 // REQ: OA-DSP-157, OA-DSP-158
 #[test]
 fn the_frame_of_each_state_is_drawn_and_pinned() {
@@ -1405,9 +1408,9 @@ fn the_frame_of_each_state_is_drawn_and_pinned() {
     // state no velocity, so the track-loss row also says `PREDICTION NO VELOCITY 1` (OA-DSP-158);
     // that row text is the only change from the earlier pins, and the cue drawing is the same.
     let want = [
-        "23826c0fb5bff6f2463729e217ddeb5b15cf7054849c93a850ec2bdc54847e5b",
-        "b2aa421e1f950bb2b3e4937c0e18785eaf01f22284c06afb1e87f15e135d984b",
-        "0358c13011a4fa3d55f675df8dfd45b3b04f168d1ec4f30392407f4ea62f0d09",
+        "32342d10aef45f9e31c17f6f68d934af9ac4e80717fd9119da24cce156876229",
+        "d37cd2b9e97aa24edfd997c5d627fce49f1a967d168c97462f25d0aefebe748e",
+        "b1b67ce38875ff81a3a3fc1acbd9dac358a8f568774b084f7824710bc344888a",
     ];
     for ((got, _), pin) in digests.iter().zip(want) {
         assert_eq!(got, pin);
@@ -1432,7 +1435,7 @@ fn a_pair_with_no_type_has_no_cue_and_the_row_says_so() {
     assert_ne!(on_pixels, off_pixels, "the row is drawn");
     assert_eq!(
         sha_hex(&on_pixels),
-        "dd088f6da15bfc8c9db355f49a91dab8a9aac8255a0e67447c885a0a84a7b3bd"
+        "51abd934918f500d5f9e88bd46f16cd705380ab2c01db4923f27d5043e4273cc"
     );
 }
 
@@ -1762,7 +1765,9 @@ fn figure_ink(
     extra_m: f64,
     crowd: u32,
 ) -> (Vec<oa_display::core::font::TextBounds>, Vec<bool>, u32) {
-    use crate::runtime::{regional_frame_spec, regional_pixels, regional_wake_figures};
+    use crate::runtime::{
+        regional_frame_spec, regional_pixels, regional_wake_figures, regional_wake_text_boxes,
+    };
     let on = scene_in(scope_runtime(), true, extra_m, true, crowd);
     let off = scene_in(scope_runtime(), false, extra_m, true, crowd);
     let spec = regional_frame_spec(&on).unwrap();
@@ -1780,6 +1785,19 @@ fn figure_ink(
         buf[at..at + bytes].to_vec()
     };
     let boxes = regional_wake_figures(&on);
+    // `ISR` is written after the figures and gives way to them (OA-DSP-181), so where it stands in
+    // the frame without them is not ink they cover.
+    let gives_way: Vec<_> = regional_wake_text_boxes(&off)
+        .into_iter()
+        .filter(|(text, _)| text == "ISR")
+        .map(|(_, bounds)| bounds)
+        .collect();
+    let isr = |x: usize, y: usize| {
+        let (x, y) = (x as i32, y as i32);
+        gives_way
+            .iter()
+            .any(|b| (b.x0..b.x1).contains(&x) && (b.y0..b.y1).contains(&y))
+    };
     // For each figure box: whether a pixel the cue changed in it was on ink of the frame without.
     let mut overlapped = Vec::new();
     let mut changed = 0u32;
@@ -1790,7 +1808,7 @@ fn figure_ink(
                 if pixel(a, x, y) != pixel(b, x, y) {
                     changed += 1;
                     let base = pixel(b, x, y);
-                    hit |= base != background && base != pixel(&map, x, y);
+                    hit |= !isr(x, y) && base != background && base != pixel(&map, x, y);
                 }
             }
         }

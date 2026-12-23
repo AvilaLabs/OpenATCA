@@ -15,7 +15,7 @@ use crate::types::{
     Alert, AlertLog, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, COAST_V_ALLOWANCE_FT,
     F_R95_CLAMPED, MAX_ABS_ALT_FT,
 };
-use crate::volume::volume_maxima;
+use crate::volume::{volume_maxima, widest_minima};
 use oa_safety::keys::KeyDoc;
 
 // Checkpoint allocation belongs to the offline caller; no live update invokes this helper.
@@ -65,6 +65,8 @@ pub struct CaState {
     pub(crate) cfg: CaConfig,
     pub(crate) look_ahead_s: f64,
     pub(crate) h_max_m: f64,
+    /// The same for a pair of eligible tracks ([`widest_minima`]), by which it is ranked.
+    pub(crate) h_eligible_m: f64,
     pub(crate) v_max_ft: f64,
     pub(crate) band_deg: f64,
     pub(crate) lon_cells: Vec<u32>,
@@ -122,6 +124,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         cfg: state.cfg,
         look_ahead_s: state.look_ahead_s,
         h_max_m: state.h_max_m,
+        h_eligible_m: state.h_eligible_m,
         v_max_ft: state.v_max_ft,
         band_deg: state.band_deg,
         lon_cells: checkpoint_vec(&state.lon_cells, state.lon_cells.len())?,
@@ -352,10 +355,12 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
     let band_deg = cfg.grid_band_m / M_PER_DEG_LOW;
     let (lon_cells, first_cell, cos_edge) = grid_tables(band_deg).ok_or("grid too fine")?;
     let (h_max_m, v_max_ft) = volume_maxima(cfg);
+    let (h_eligible_m, _) = widest_minima(cfg, false);
     Ok(CaState {
         cfg: *cfg,
         look_ahead_s: cfg.look_ahead_ns as f64 / NS_PER_S,
         h_max_m,
+        h_eligible_m,
         v_max_ft,
         band_deg,
         lon_cells,
@@ -595,6 +600,7 @@ mod checkpoint_tests {
             default_volume: volume,
             volumes: [volume; MAX_VOLUMES],
             n_volumes: 0,
+            development_settings: false,
         }
     }
 

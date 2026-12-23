@@ -8218,6 +8218,11 @@ why = "a word of a data block line"
 
 [[label]]
 source = "crates/oa-display/src/core/traffic.rs"
+text = "ISR"
+why = "the tag of an aircraft held at 5 NM"
+
+[[label]]
+source = "crates/oa-display/src/core/traffic.rs"
 text = "MODE A "
 why = "a word of a data block line"
 

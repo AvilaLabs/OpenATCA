@@ -14,8 +14,10 @@ use oa_ca::{
     Alert, AlertLog, Area, CaConfig, CaState, CaTrack, EventLog, Volume, AIRBORNE, F_COAST,
     F_UNCERTAIN, MAX_VOLUMES,
 };
-use oa_display::core::list::ALIGN_RIGHT;
+use oa_display::core::list::{push_text, ALIGN_RIGHT};
+use oa_display::core::palette::DIM_TEXT;
 use oa_display::core::safety::{build_ca_status_with, CaStatusPlace};
+use oa_display::core::scene::LAYER_TEXT;
 use oa_display::traffic::{
     flash_at, targets_columns, AlertState, BlockAlertMark, BlockMarks, TargetColumns, NO_ALT,
     NO_U16, NO_VRATE, T_COAST, T_UNCERTAIN,
@@ -30,6 +32,9 @@ const KT_MPS: f64 = 1852.0 / 3600.0;
 /// Right margin and row of the status line, pixels: in the legend strip, clear of the legend.
 const RIGHT_MARGIN_PX: i32 = 10;
 const ROW_PX: i32 = 20;
+/// The line under it: the replay judges at 3 NM with no check of the reports.
+const NOTE_ROW_PX: i32 = 34;
+const NOTE: &str = "CA AT 3 NM, NO ELIGIBILITY CHECK";
 
 /// The conflict-alert state of one run. A7.2: cold struct (one per run).
 pub struct ReplayCa {
@@ -79,6 +84,7 @@ pub fn replay_ca_new(max_targets: usize, stale_ns: i64) -> Result<ReplayCa, &'st
         default_volume: volume,
         volumes: [volume; MAX_VOLUMES],
         n_volumes: 0,
+        development_settings: false,
     };
     Ok(ReplayCa {
         state: ca_new(&cfg)?,
@@ -233,6 +239,15 @@ pub fn replay_ca_status(
         open,
         place,
         &r.sizes,
+    )?;
+    push_text(
+        &mut r.list,
+        (x, NOTE_ROW_PX * 16),
+        r.sizes.status_area,
+        ALIGN_RIGHT,
+        DIM_TEXT,
+        LAYER_TEXT,
+        NOTE,
     )?;
     Ok(())
 }

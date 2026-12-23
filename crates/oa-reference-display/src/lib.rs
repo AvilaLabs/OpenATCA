@@ -9,6 +9,7 @@ pub mod block_marks;
 pub mod controls;
 pub mod declutter;
 pub mod display;
+pub mod isr;
 #[cfg(test)]
 mod place_switch_tests;
 pub mod report;

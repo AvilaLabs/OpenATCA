@@ -892,12 +892,14 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     // part of.
     // With late reports used (OA-TRK-088) it is 1,098,920 bytes more: mostly the table that knows an
     // exact copy of a plot, then the per-source counters of what was lost.
-    assert_eq!(off, 68_435_357);
+    // Each is 8 bytes more for the pointer of the fusion's record of what the tracker applied, which
+    // the 3 NM mode reads (OA-CA-090).
+    assert_eq!(off, 68_435_365);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 433_135_877);
+    assert_eq!(on, 433_135_885);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);

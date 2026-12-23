@@ -280,6 +280,15 @@ fn a_converging_pair_draws_the_conflict_alert() {
     );
     assert_eq!((open, in_state), (1, 1));
     assert_eq!(line, "CA ACTIVE, 1 ALERT");
+    // And under it, that this 3 NM is judged with no check of the reports.
+    let store = scene_store(
+        ac(0.0, 0.0, 200.0, 0.0, 10_000.0),
+        ac(10_000.0, 0.0, -200.0, 0.0, 10_000.0),
+    );
+    let (mut r, mut ca) = (replay(), replay_ca_new(8, 600 * S).unwrap());
+    tagged_frame(&mut r, &mut ca, &store, T0 + 10 * S);
+    let note = "CA AT 3 NM, NO ELIGIBILITY CHECK";
+    assert_eq!(texts(&r).iter().filter(|t| *t == note).count(), 1);
     // At the right of the legend strip: 10 px from the right edge, 20 px down.
     assert_eq!(
         place,

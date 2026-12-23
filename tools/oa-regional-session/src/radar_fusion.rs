@@ -28,14 +28,16 @@
 
 use oa_display::core::safety::FeedStatus;
 use oa_scope_replay::adapt::registration_notice;
+use oa_track::applied::TrackChange;
 use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
 use oa_track::fusion::{
-    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_check_events,
-    fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_check_events, fusion_config,
-    fusion_enable_check_events, fusion_network_owned_bytes, fusion_new_network,
-    fusion_plots_for_sensor, fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt,
-    fusion_set_apply_drill, fusion_stats, fusion_tracker, fusion_tracker_config,
-    fusion_tracker_log_clear, AdoptRecord, CheckEvent, Fusion, FusionConfig,
+    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_applied,
+    fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_applied,
+    fusion_clear_check_events, fusion_config, fusion_enable_applied, fusion_enable_check_events,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
+    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
+    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
+    CheckEvent, Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -283,7 +285,9 @@ impl SessionRadar {
 
     /// Decodes `rows` and gives their plots to the fusion. A CAT034 row is not a plot; a row the
     /// decoder or the window refuses is counted and gives nothing (R3 counts it per sensor).
-    pub fn offer(&mut self, rows: &[RadarRow]) {
+    /// `timed` is told each plot that names an aircraft address before the fusion takes it: the
+    /// address, the sensor, the plot's time and its row's receipt.
+    pub fn offer(&mut self, rows: &[RadarRow], mut timed: impl FnMut(u32, u16, i64, i64)) {
         for row in rows {
             if row.block.first() == Some(&34) {
                 self.counts.not_plots += 1;
@@ -304,6 +308,10 @@ impl SessionRadar {
             let c = cat048_to_plots(&row.block, table, &window, &mut out);
             match (c.plots, c.records, out.first()) {
                 (1, 1, Some(plot)) if plot.plot.time_ns <= row.receipt_ns => {
+                    let p = &plot.plot;
+                    if p.addr != oa_track_core::types::NO_ADDR {
+                        timed(p.addr, plot.sensor, p.time_ns, row.receipt_ns);
+                    }
                     if fusion_plots_for_sensor(&mut self.fusion, plot.sensor, &[plot.plot]) {
                         self.counts.plots += 1;
                     } else {
@@ -471,6 +479,21 @@ impl SessionRadar {
     /// Empties the record of what the fusion applied.
     pub fn clear_check_events(&mut self) {
         fusion_clear_check_events(&mut self.fusion);
+    }
+
+    /// Turns on the record of what the tracker applied, for the 3 NM mode (OA-CA-090).
+    pub fn enable_applied(&mut self, capacity: usize) {
+        fusion_enable_applied(&mut self.fusion, capacity);
+    }
+
+    /// The changes of the tracks since the record was last cleared, and how many did not fit.
+    pub fn applied(&self) -> (&[TrackChange], u64) {
+        fusion_applied(&self.fusion)
+    }
+
+    /// Empties the record of applied reports.
+    pub fn clear_applied(&mut self) {
+        fusion_clear_applied(&mut self.fusion);
     }
 
     /// Radar `radar`'s registration as the ADS-B position check uses it: `Some` only when the run

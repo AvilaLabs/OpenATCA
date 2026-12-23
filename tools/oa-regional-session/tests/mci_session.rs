@@ -47,6 +47,7 @@ fn options(mci: Option<MciConfig>) -> RegionalSessionOptions {
         mci,
         sua: None,
         wake: None,
+        separation: None,
         code_bank: None,
     }
 }

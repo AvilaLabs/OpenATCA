@@ -1,0 +1,6 @@
+{
+  "id": "OA-CA-091",
+  "function": "safety_net_state_and_display",
+  "hazard_id": "HZ-NET-STATE-001",
+  "rationale": "A host that sets track-based mode when the facility is not in it gives 3 NM at any distance from the radar to a track with a fresh plot or a reliable ADS-B report, and the alert for its pairs is later. The mode is off by default, drops only the range limit, and keeps the flight level, the feed state, the freshness and the scan gap."
+}
