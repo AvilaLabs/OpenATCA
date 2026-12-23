@@ -1,0 +1,112 @@
+0	done	audit chain Entry started
+1	done	entry request 1 kind 1
+2	take	None
+3	take	false
+4	done	rows counted
+5	frame	1	c0fb8d4fe309afa5e95aff062125e90f56bd32f8ee27af463c8abbd9c16a4699	c0fb8d4fe309afa5e95aff062125e90f56bd32f8ee27af463c8abbd9c16a4699	e36dc0ecdd233bc05a79def4a2b198664ca3ad649cbe655f1bcc5dfcb70d0452	4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945	0000000000000000000000000000000000000000000000000000000000000000
+6	control	c0fb8d4fe309afa5e95aff062125e90f56bd32f8ee27af463c8abbd9c16a4699
+7	control	ade4ac906744dfeb9e938e2d3a69196fdf7c4229b285b7f1bd3db1b074350f83
+8	done	display report on time not presented [0, 0, 0, 0]
+9	done	entry request 2 kind 1
+10	take	None
+11	take	false
+12	done	rows counted
+13	frame	2	b683bd0f33c21a4063916efe07a246f587179d341bf8bd10ab657caccfab0462	b683bd0f33c21a4063916efe07a246f587179d341bf8bd10ab657caccfab0462	03817f9b377b99b65d07462db9ca6ee0001d40a96f729f44fce81b1af873de5c	a45423b56b1d50cec2aa4df42f90a9d3abbac800e4360681a00be608363fb81c	0000000000000000000000000000000000000000000000000000000000000000
+14	control	b683bd0f33c21a4063916efe07a246f587179d341bf8bd10ab657caccfab0462
+15	control	b683bd0f33c21a4063916efe07a246f587179d341bf8bd10ab657caccfab0462
+16	done	display report on time not presented [0, 0, 0, 0]
+17	done	entry request 3 kind 2
+18	take	None
+19	control	310741b723e41e51e17e7652583c3236a9315392ad4b59117b9ccb09723891c7
+20	control	62296a4c80255eef1af366850eb45c0657f53fecb09bfc990bff7166f6fb3be2
+21	done	entry request 4 kind 3
+22	take	None
+23	control	3a48ec877c6fffb72743b1b650245c8c67880adaeeee1908f59fa21833d3164a
+24	done	entries deferred
+25	done	entry request 5 kind 8
+26	take	None
+27	control	9fab30014e57adab34f68eff89c78aec5f7c59e48a0dc2f2b8ebf901cfead654
+28	done	entry request 6 kind 1
+29	take	None
+30	take	false
+31	done	rows counted
+32	frame	3	9024eb23e8d4665a1c5439990594a06200aa8c4fd33a7eb3bf7b068d1148d950	9024eb23e8d4665a1c5439990594a06200aa8c4fd33a7eb3bf7b068d1148d950	5278040d0d81448adab1693e278387eb3678ca827b664bf91a21e7c574048bc5	7a492845e71587ceb174ce4daea37d5729cecb973f031fd90e0edaad429b5522	0000000000000000000000000000000000000000000000000000000000000000
+33	control	6e101b0199ff575a1364e492a38738cb8a6f3cfeaebfa81b20f412ea4f8b6351
+34	control	758229457112d10ab4f071428f7cb91618b88902a0f088247698376af918cb0c
+35	done	chain flushed 1, refused 0, at 1 846465fc806cc70e45e82b732798896721d8d87e75146cc7beca7ed931b8d5f5
+36	done	display report on time not presented [0, 0, 0, 0]
+37	done	entry 1 ACCEPTED
+38	control	d241161be3509be8a70622c8712ac2672f474cf11c065ef1e731d26fa17389d2
+39	done	entry request 7 kind 2
+40	take	None
+41	control	7282a663174b7ed708863905c357dfe6f8c851239fd63bd4d5b744da6fed1757
+42	control	4ccaea978af1a166464ddab6b726d9c5c7c41f45ee1566667eeac087b8f21c44
+43	done	entry request 8 kind 3
+44	take	None
+45	control	3380a7211f58478fbcad3a0cdebdec3151e6219551398d0703dc738b8f260c51
+46	done	entry request 9 kind 10
+47	take	None
+48	take	armed
+49	control	50548747c0e2a4c4b291ceb98d463cc4e5071b50bcbc8c7c81f999b28b6b95e8
+50	done	entry request 10 kind 21
+51	take	Expired(PendingTake { identity: FlightIdentity { gufi: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], aircraft_address: 11256065, centre: [90, 65, 85, 49], plan_id: [80, 76, 65, 78, 48, 48, 48, 48, 48, 48, 48, 49] }, generation: 1, unit: 2, since_micros: 10000000 })
+52	refused	entry audit append: Io(Custom { kind: Other, error: "an inline append on a deferred entry chain; REPORT TO TECHNICIAN" })
+53	control	9e55407bb41c07d8e673472e12339191950b175c3242ba25c85db85b3e78dce8
+54	done	entry request 11 kind 1
+55	take	None
+56	take	false
+57	done	rows counted
+58	frame	4	fe97fe2d757717ceb121bbfd2d4749bdf547bea5b993d8a84b69251ace0501e9	fe97fe2d757717ceb121bbfd2d4749bdf547bea5b993d8a84b69251ace0501e9	c07089365a31e0c29b2d255751db46d4e7305d45f0e6a86d966d7c7e5611ae35	a50754c6dddbe24253180350d1934f50a5d8b6ee95e2f913c750d613d33c27dd	846465fc806cc70e45e82b732798896721d8d87e75146cc7beca7ed931b8d5f5
+59	control	0b074f86b30f816965e2db36ffeda3b6c1bb339df556bd0dddcf5e23fd803689
+60	control	19eb5aff732371d0a9040fd6bd1f13414f8fa21486b18cea9b36713011233796
+61	done	display report on time not presented [0, 0, 0, 0]
+62	done	entry request 12 kind 2
+63	take	None
+64	control	a0e4e487c543bdbadd22d2a74dc259788a467c9c6ce7e476d45c5abdb227e51f
+65	control	3ae26ec51d5b5b64a7271439f715fa80549bd05f38f76efc1556d2ca0eb09943
+66	done	entry request 13 kind 3
+67	take	None
+68	control	cbcd481c54566ac699622bb286cf6b7b6b701d31b1f70155a56ce3c17f7a6ff3
+69	done	entry request 14 kind 12
+70	take	None
+71	control	a222cb9518d09e5f73dc72ce93b6e016e519b752589559ebe8407038ce481ba5
+72	done	entry request 15 kind 1
+73	take	None
+74	take	false
+75	done	rows counted
+76	frame	5	6f7f29534263c7676f44ba8fc84072c6e0061ca6ce1a21b3c7788ec1d6e17090	6f7f29534263c7676f44ba8fc84072c6e0061ca6ce1a21b3c7788ec1d6e17090	f89c311dec86fbd60c24e1445a9c7aa2cc3823134ee4cd74e99324b46b85199c	960bf965d84ba0ca7dcb9514632067a7d5d7dab60601fdd08aa2ad6af2feee6d	846465fc806cc70e45e82b732798896721d8d87e75146cc7beca7ed931b8d5f5
+77	control	fd4046fd17ae6c7acd3d01d2f26ce9bc9577b3cb7e3f6d94a1512c92fde73e2c
+78	done	chain flushed 1, refused 0, at 2 7ba7ec2474b2793c790956f723411499fcd0d3ed049cf4b62e64ac4c44f32947
+79	control	96e1b3c9f44978058045efe6c1ab815a2f00a75112ca936b4d6c4fee3fbbe0ea
+80	done	entry 2 ACCEPTED
+81	done	display report on time not presented [0, 0, 0, 0]
+82	control	fc128e8e7354fa9ab504e7717538a14730f88a5937d7d6c74181b303f514a747
+83	done	entry request 16 kind 2
+84	take	None
+85	control	7c742ff2fe2c1fb8d1076f5cf03b7d13efa00af8b10672589396419850f607f9
+86	control	0a7d2844158b90ff62c9ade9e04ab39e69454ef3d26c68b14ec86e7821996624
+87	done	entry request 17 kind 3
+88	take	None
+89	control	672586a7913c4a8b5c0da7a3dc2aa37b11b2431a9935ebca420d827f333c30c9
+90	done	entry request 18 kind 15
+91	take	None
+92	control	b9111d26d2dc2bca1a6c69103dde68c10ebbe9eafef31cb4a5500604a343c88b
+93	done	entry request 19 kind 1
+94	take	None
+95	take	false
+96	done	rows counted
+97	frame	6	21bb21f68aeffc16e64667f4e6f61dc27770b733af5446f00af8430f2f124953	21bb21f68aeffc16e64667f4e6f61dc27770b733af5446f00af8430f2f124953	97fc2818992838b75cdb126e6563d0a96332a91aa25ddaab47ad78af731ddc0d	ac37d348b0add162ab0d8a497ff1c48a728eba7ae711f003dc317439583d01a8	7ba7ec2474b2793c790956f723411499fcd0d3ed049cf4b62e64ac4c44f32947
+98	control	5dc629d341120523148196b111a237292098cd3fca2f3d4fd8328232c2998b0a
+99	done	chain flushed 1, refused 0, at 3 561e2aeb00903df5a11eb15a7f94eb5dabf60ad3a435a44961020a7b721409cf
+100	control	1fa072f218fa11f69cf65fa5d0baa575e11dd70784e8c24750e513254aed6266
+101	done	entry 3 ACCEPTED
+102	done	display report on time not presented [0, 0, 0, 0]
+103	control	4f0fa6327adf9c929752512d50291dfe1d502aa8286c9215574604eaae0b6c5c
+104	done	entry request 20 kind 1
+105	take	None
+106	take	false
+107	done	rows counted
+108	frame	7	a7ff68abc8785e4ab1777621e565efbcab7e6100a235f3b40eeae524113e2ccb	a7ff68abc8785e4ab1777621e565efbcab7e6100a235f3b40eeae524113e2ccb	b3f8f38aa4382b39ff218c3dbb1db04f25631e1f3101a31132cd2ef882888641	d917f7c4ab085f1fdbba4259d5f5844ea4febd4a4f347866af2b282d22688853	561e2aeb00903df5a11eb15a7f94eb5dabf60ad3a435a44961020a7b721409cf
+109	control	a7ff68abc8785e4ab1777621e565efbcab7e6100a235f3b40eeae524113e2ccb
+110	control	2d56cc1613eaad21c0508bfde11b21dd4e974c98baf54e064a70d184655614ee
+111	done	display report on time not presented [0, 0, 0, 0]

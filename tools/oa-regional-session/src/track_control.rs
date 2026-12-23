@@ -1701,14 +1701,12 @@ pub(crate) fn run(
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     command: &TrackCommand,
+    lost: &mut u64,
 ) -> Result<TrackReceipt, TrackRefusal> {
-    match run_with(
-        outcome,
-        clock_ns,
-        audit,
-        command,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(outcome, clock_ns, audit, command, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(receipt)) => Ok(receipt),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),

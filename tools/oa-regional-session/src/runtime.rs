@@ -631,6 +631,15 @@ pub struct RegionalRuntime {
     /// Inputs applied without a record since the input log stopped; the strip says so from the
     /// next frame. `None` while the log works or there is none, and then the frame is unchanged.
     log_stopped: Option<u64>,
+    /// Entry records the chain would not take in a session that records them in the step, since
+    /// the session began; drawn on the strip as `ENTRY NOT AUDITED n` (OA-AUDIT-018). A session
+    /// that defers its records counts them in `pending_entries`.
+    entries_unrecorded: u64,
+    /// Test fixtures only: take controller entries with no chain. No program sets it.
+    unaudited_entries_ok: bool,
+    /// The rule the entry records follow: today's, or the old one in the replay of a log that does
+    /// not name a rule (OA-REG-077).
+    entry_rule: crate::input_log_audit::EntryRule,
     /// The session's time of the last second a stopped log has on disk.
     log_on_disk: Option<i64>,
     /// Seconds the input log is behind the step, while it is raised (OA-REG-078).
@@ -1003,6 +1012,9 @@ impl RegionalRuntime {
             sua_sha256: self.sua_sha256,
             terrain_volumes_sha256: self.terrain_volumes_sha256,
             log_stopped: self.log_stopped,
+            entries_unrecorded: self.entries_unrecorded,
+            unaudited_entries_ok: self.unaudited_entries_ok,
+            entry_rule: self.entry_rule,
             log_on_disk: self.log_on_disk,
             log_behind: self.log_behind,
             host_faults: self.host_faults,
@@ -2659,6 +2671,10 @@ pub fn regional_new_from_issued_package_with_audit_checkpoint(
     audit_checkpoint: oa_audit_core::Checkpoint,
 ) -> Result<RegionalRuntime, String> {
     let identity = package.identity();
+    // Same refusal as `verify_local_startup`, for a caller that holds a package from elsewhere.
+    if identity.issue.is_none() {
+        return Err(oa_adapt::manifest::VerifyError::NotIssued.to_string());
+    }
     let ca_preset = issued_ca_preset(&identity.facility, package.ca_preset_bytes())?;
     let final_monitor = issued_final_monitor(&identity.facility, package.final_monitor_bytes())?;
     regional_new_with_source_identity_and_checkpoint(
@@ -3044,7 +3060,12 @@ pub fn regional_alert_control(
         });
     }
     set_mark_view(runtime, command);
-    surveillance::surveillance_alert_control(&mut runtime.surveillance, audit, command)
+    surveillance::surveillance_alert_control(
+        &mut runtime.surveillance,
+        audit,
+        command,
+        &mut runtime.entries_unrecorded,
+    )
 }
 
 /// Takes one conflict-alert control command on the session's own entry chain: the controller
@@ -3558,6 +3579,27 @@ pub(crate) struct Words<'a, F> {
     pub held: &'a dyn Fn(&F) -> Option<u32>,
 }
 
+/// Records the refusal of a command that is refused before its family's own check sees it: queued
+/// like any other refusal, or counted when the outbox has no room (OA-AUDIT-018). A log of a
+/// session from before this has no such row, and its replay makes none.
+fn refuse_unseen(runtime: &mut RegionalRuntime, command: &commands::HeldCommand, reason: &str) {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        return;
+    };
+    if pending.follows_old_rule() {
+        return;
+    }
+    let held = commands::Held {
+        command: command.clone(),
+        plan: None,
+    };
+    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
+    crate::entry_held::refuse_held(audit, pending, &held, Some(marks), reason);
+}
+
 /// Admits `command` of a family into a session that defers its entry records (OA-REG-116). With
 /// `at_once` (a command that brings a warning back, or takes authority away) it takes effect now
 /// whatever the disk does, and its record is queued with no ticket; `at_once` is what the
@@ -3608,6 +3650,7 @@ pub(crate) fn admit_deferred<R, F>(
         };
     }
     if pending.is_full() {
+        refuse_unseen(runtime, command, crate::entry_pending::TOO_MANY_RECORDING);
         return refused(crate::entry_pending::TOO_MANY_RECORDING);
     }
     let table = command.table();
@@ -3615,6 +3658,7 @@ pub(crate) fn admit_deferred<R, F>(
         // Behind a command that waits: held as entered, checked when the one ahead is done. Its
         // time is checked now, against the clock it was entered at.
         if command.dated_before(surveillance::surveillance_clock_ns(&runtime.surveillance)) {
+            refuse_unseen(runtime, command, crate::alert_control::BEFORE_CLOCK);
             return refused(crate::alert_control::BEFORE_CLOCK);
         }
         let ticket = pending.take_ticket();
@@ -3631,6 +3675,7 @@ pub(crate) fn admit_deferred<R, F>(
     }
     // The command's record and the refusal that may follow it both need a row.
     if !pending.has_room(2) {
+        refuse_unseen(runtime, command, crate::entry_pending::OUTBOX_FULL);
         return refused(crate::entry_pending::OUTBOX_FULL);
     }
     let ticket = pending.next_ticket();
@@ -3970,7 +4015,14 @@ pub fn regional_hold(
     };
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
     let lookup = hold_flight_lookup(&runtime.flights);
-    let result = crate::holds::run(&mut runtime.holds, clock, &lookup, &mut audit, command);
+    let result = crate::holds::run(
+        &mut runtime.holds,
+        clock,
+        &lookup,
+        &mut audit,
+        command,
+        &mut runtime.entries_unrecorded,
+    );
     runtime.entry_audit = Some(audit);
     result
 }
@@ -4121,6 +4173,7 @@ pub fn regional_signin(
         clock,
         &mut audit,
         command,
+        &mut runtime.entries_unrecorded,
     );
     runtime.entry_audit = Some(audit);
     apply_signin_taken(runtime, result?, now, &current)
@@ -4159,7 +4212,13 @@ pub fn regional_view(
     };
     let outcome = surveillance::surveillance_resolve_view(&runtime.surveillance, &command.request);
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let result = crate::liveview::run(outcome, clock, &mut audit, command);
+    let result = crate::liveview::run(
+        outcome,
+        clock,
+        &mut audit,
+        command,
+        &mut runtime.entries_unrecorded,
+    );
     runtime.entry_audit = Some(audit);
     let receipt = result?;
     // The record is on the chain; the view follows it. `surveillance_resolve_view` made the same
@@ -4791,7 +4850,13 @@ pub fn regional_track_entry(
     };
     let prepared = track_prepare(runtime, command);
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let result = crate::track_control::run(prepared.outcome, clock, &mut audit, &prepared.command);
+    let result = crate::track_control::run(
+        prepared.outcome,
+        clock,
+        &mut audit,
+        &prepared.command,
+        &mut runtime.entries_unrecorded,
+    );
     runtime.entry_audit = Some(audit);
     track_finish(runtime, &prepared, result)
 }
@@ -5145,16 +5210,16 @@ fn coast_route(
 /// gives and an INACTIVE past its time expires, each expiry on the entry chain, then the probe
 /// follows. The lines the console says of the expiries, for the frame to carry. It runs in the
 /// step, so a replay of the same inputs reaches the same chain.
-fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Result<Vec<String>, String> {
+fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Vec<String> {
     let Some(set) = surveillance::surveillance_sua_mut(&mut runtime.surveillance) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let expired = set.advance(time_ns);
     apply_sua_statuses(runtime);
     let mut lines = Vec::new();
     for expiry in &expired {
         if let Some(audit) = runtime.entry_audit.as_mut() {
-            match runtime.pending_entries.as_mut() {
+            let mut sink = match runtime.pending_entries.as_mut() {
                 // The expiry has happened: its record is queued like an end record, and told if
                 // it is lost, and the step waits for no disk.
                 Some(pending) => {
@@ -5163,20 +5228,18 @@ fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Result<Vec<String
                         crate::sua::id_text(&expiry.id),
                         crate::entry_held::NOT_RECORDED_TAKEN
                     );
-                    let mut sink = crate::entry_held::Sink::new(
-                        pending,
-                        crate::entry_held::Mode::Taken { notice },
-                    );
-                    crate::sua::record_expiry_with(audit, expiry, &mut sink)?;
+                    crate::entry_held::Sink::new(pending, crate::entry_held::Mode::Taken { notice })
                 }
-                None => {
-                    crate::sua::record_expiry(audit, expiry)?;
-                }
-            }
+                None => crate::entry_held::Sink::direct(),
+            };
+            // The area has changed whatever the chain does: a record it did not take is counted
+            // on the strip and never fails the step (OA-AUDIT-018).
+            crate::sua::record_expiry(audit, expiry, &mut sink);
+            runtime.entries_unrecorded = runtime.entries_unrecorded.saturating_add(sink.lost());
         }
         lines.push(crate::sua::expiry_line(expiry));
     }
-    Ok(lines)
+    lines
 }
 
 /// The volumes the last probe cycle probed as active or skipped as inactive, by designation, with
@@ -5364,7 +5427,13 @@ pub fn regional_sua(
             }),
     };
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let result = crate::sua::run(outcome, clock, &mut audit, command);
+    let result = crate::sua::run(
+        outcome,
+        clock,
+        &mut audit,
+        command,
+        &mut runtime.entries_unrecorded,
+    );
     runtime.entry_audit = Some(audit);
     let mut receipt = result?;
     // The record is on the chain; the status follows it. The area was found above, so it is
@@ -5496,7 +5565,14 @@ pub fn regional_sector(
     };
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
     let facts = flight::flight_sector_facts(&runtime.flights);
-    let result = crate::sectors::run(&mut runtime.sectors, clock, &facts, &mut audit, command);
+    let result = crate::sectors::run(
+        &mut runtime.sectors,
+        clock,
+        &facts,
+        &mut audit,
+        command,
+        &mut runtime.entries_unrecorded,
+    );
     runtime.entry_audit = Some(audit);
     result
 }
@@ -5968,6 +6044,9 @@ fn regional_new_with_source_identity_and_checkpoint(
         sua_sha256: None,
         terrain_volumes_sha256: None,
         log_stopped: None,
+        entries_unrecorded: 0,
+        unaudited_entries_ok: false,
+        entry_rule: crate::input_log_audit::EntryRule::Now,
         log_on_disk: None,
         log_behind: None,
         host_faults: crate::host_faults::HostFaults::default(),
@@ -6323,10 +6402,15 @@ fn execute(
                         view_sequence: u32::try_from(runtime.frame_sequence)
                             .map_err(|_| "view sequence exhausted")?,
                         stamp: runtime.entry_stamp,
+                        unaudited_ok: runtime.unaudited_entries_ok
+                            || runtime.entry_rule == crate::input_log_audit::EntryRule::Before,
                     },
                     event,
                     request,
                 );
+                runtime.entries_unrecorded = runtime
+                    .entries_unrecorded
+                    .saturating_add(u64::from(dispatch.unrecorded));
                 if let Some(to) = commands::stale_offer(&runtime.interaction, request) {
                     runtime.stale_offer = Some(StaleOffer {
                         gufi: event.identity.flight_gufi,
@@ -6524,6 +6608,8 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
+    let unrecorded = regional_entries_unrecorded(runtime);
+    surveillance::set_entry_unrecorded_notice(&mut runtime.surveillance, unrecorded);
     surveillance::set_log_on_disk_notice(&mut runtime.surveillance, runtime.log_on_disk);
     surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
     // The holds notice is read once per cutoff, at the session clock of the cutoff.
@@ -7222,7 +7308,7 @@ fn execute(
         surveillance::surveillance_ground(&runtime.surveillance),
     );
     work_admit(runtime, crate::frame_work::FrameWork::SuaStatus);
-    let sua_expired = advance_sua(runtime, surveillance.time_ns)?;
+    let sua_expired = advance_sua(runtime, surveillance.time_ns);
     work_admit(runtime, crate::frame_work::FrameWork::Crda);
     if let Some(crda) = runtime.crda.as_deref_mut() {
         crda.evaluate(
@@ -7958,13 +8044,40 @@ pub fn regional_frame_spec(
     surveillance::surveillance_frame_spec(&runtime.surveillance)
 }
 
-/// Records every controller entry on `audit` before it takes effect (LS-603). Without it entries
-/// are applied with the console journal as their only record.
+/// Records every controller entry on `audit` before it takes effect (LS-603). Without it the
+/// session refuses each entry by name (OA-AUDIT-017).
 pub fn regional_set_entry_audit(
     runtime: &mut RegionalRuntime,
     audit: crate::alert_control::AlertControlAudit,
 ) {
     runtime.entry_audit = Some(audit);
+}
+
+/// Lets a test fixture take controller entries with no entry chain. No program calls it: a session
+/// without a chain refuses an entry by name (OA-AUDIT-017).
+pub fn regional_allow_unaudited_entries_for_test(runtime: &mut RegionalRuntime) {
+    runtime.unaudited_entries_ok = true;
+}
+
+/// The entry records no one waited for that the chain did not take since the session began: what
+/// the strip counts as `ENTRY NOT AUDITED n` (OA-AUDIT-018). None in the replay of a log that ran
+/// before they were counted.
+pub fn regional_entries_unrecorded(runtime: &RegionalRuntime) -> u64 {
+    if runtime.entry_rule == crate::input_log_audit::EntryRule::Before {
+        return 0;
+    }
+    runtime.entries_unrecorded.saturating_add(
+        runtime
+            .pending_entries
+            .as_ref()
+            .map_or(0, commands::PendingEntries::unrecorded),
+    )
+}
+
+/// Tests: the entry records the strip says are missing.
+#[cfg(test)]
+pub(crate) fn regional_set_entries_unrecorded(runtime: &mut RegionalRuntime, missing: u64) {
+    runtime.entries_unrecorded = missing;
 }
 
 /// From now on every record of the entry chain goes through the outbox (OA-REG-116): a controller
@@ -7986,8 +8099,26 @@ pub fn regional_defer_entries(runtime: &mut RegionalRuntime) -> Result<(), Strin
     if !crate::entry_audit::defer_chain(&audit.audit_log) {
         return Err("the entry chain cannot be deferred; REPORT TO TECHNICIAN".into());
     }
-    runtime.pending_entries = Some(commands::PendingEntries::new());
+    let mut pending = commands::PendingEntries::new();
+    pending.set_rule(runtime.entry_rule);
+    runtime.pending_entries = Some(pending);
     Ok(())
+}
+
+/// The rule the entry records follow from here on (see [`crate::input_log_audit::EntryRule`]).
+pub fn regional_set_entry_rule(
+    runtime: &mut RegionalRuntime,
+    rule: crate::input_log_audit::EntryRule,
+) {
+    runtime.entry_rule = rule;
+    if let Some(pending) = runtime.pending_entries.as_mut() {
+        pending.set_rule(rule);
+    }
+}
+
+/// The rule the entry records follow now.
+pub fn regional_entry_rule(runtime: &RegionalRuntime) -> crate::input_log_audit::EntryRule {
+    runtime.entry_rule
 }
 
 /// What the log a runtime was replayed from leaves open where it ends (see
@@ -8613,15 +8744,40 @@ pub(crate) fn regional_key_rename_log(
 }
 
 /// Appends one entry that never reached the bridge (an expired take) to the entry chain. Returns
-/// the record's sequence, or `None` when the session keeps no entry chain.
+/// the record's sequence, or `None` when the session keeps no entry chain. A record the chain does
+/// not take is counted for the strip. A session that defers its records queues it instead
+/// ([`regional_queue_entry`]): its chain takes no inline append, and this is refused.
 pub fn regional_record_entry(
     runtime: &mut RegionalRuntime,
     record: &crate::entry_audit::EntryRecord<'_>,
 ) -> Result<Option<u64>, String> {
-    match runtime.entry_audit.as_mut() {
-        Some(audit) => crate::entry_audit::append_entry(audit, record).map(Some),
-        None => Ok(None),
-    }
+    let Some(audit) = runtime.entry_audit.as_mut() else {
+        return Ok(None);
+    };
+    let mut unrecorded = 0;
+    let recorded = commands::record_unwaited(audit, None, record, &mut unrecorded);
+    runtime.entries_unrecorded = runtime
+        .entries_unrecorded
+        .saturating_add(u64::from(unrecorded));
+    recorded.map(Some)
+}
+
+/// Queues the record of one entry that never reached the bridge (an expired take) in a session that
+/// defers its records; no one waits for it. One the outbox does not take, or the flush loses, is
+/// counted for the strip.
+pub fn regional_queue_entry(
+    runtime: &mut RegionalRuntime,
+    record: &crate::entry_audit::EntryRecord<'_>,
+) -> Result<(), String> {
+    let (Some(audit), Some(pending)) = (
+        runtime.entry_audit.as_mut(),
+        runtime.pending_entries.as_mut(),
+    ) else {
+        runtime.entries_unrecorded = runtime.entries_unrecorded.saturating_add(1);
+        return Err("the run does not defer entries".into());
+    };
+    // The table of a session that defers counts for itself.
+    commands::record_unwaited(audit, Some(pending), record, &mut 0).map(|_| ())
 }
 
 /// What the entry would do to the flight at `address`, from the authoritative view at `cutoff_ms`.
@@ -9176,6 +9332,7 @@ mod transaction_tests {
     mod alert_control_tests;
     mod beacon_join_tests;
     mod block_overflow_tests;
+    mod entry_unrecorded_tests;
     mod final_monitor_tests;
     mod flight_doubt_tests;
     mod frame_buffer_runtime_tests;

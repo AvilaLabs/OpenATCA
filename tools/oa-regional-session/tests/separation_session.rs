@@ -54,6 +54,7 @@ fn run(dir: &std::path::Path, separation: Option<SeparationSettings>) -> Result<
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),

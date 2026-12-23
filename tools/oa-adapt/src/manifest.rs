@@ -87,6 +87,15 @@ pub enum VerifyError {
     },
     PackageChanged(&'static str),
     Output(String),
+    /// The manifest of an issue was made, and then its write, its sync or the read-back failed. The
+    /// directory is as that left it, and may hold a package that verifies under this digest.
+    NotCompleted {
+        manifest_sha256: Digest,
+        reason: String,
+    },
+    /// The manifest verifies but carries no issue record, so no issuer or approver stands behind
+    /// it. Offline tools may read such a package; a startup refuses it.
+    NotIssued,
 }
 
 /// A CA preset the core refused: a byte that is not text names its line, any other fault the
@@ -158,6 +167,13 @@ impl fmt::Display for VerifyError {
             ),
             Self::PackageChanged(what) => write!(f, "package changed during verification: {what}"),
             Self::Output(e) => write!(f, "package output refused: {e}"),
+            Self::NotCompleted { reason, .. } => write!(
+                f,
+                "the issued package was not completed; its directory is retained: {reason}"
+            ),
+            Self::NotIssued => {
+                f.write_str("package has no issue record; startup needs an issued package")
+            }
         }
     }
 }
@@ -1365,12 +1381,7 @@ pub fn issue_new_package(
     oa_sealed::refuse(root).map_err(VerifyError::Path)?;
     fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
     write_new_file(&root.join(SNAPSHOT_FILE), snapshot_bytes)?;
-    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
-    verify_current(root, manifest_digest).map_err(|e| {
-        VerifyError::Output(format!(
-            "issued package read-back verification failed; directory retained: {e}"
-        ))
-    })?;
+    land_manifest(root, &manifest_bytes, manifest_digest)?;
     Ok((adaptation_version, manifest_digest))
 }
 
@@ -1459,12 +1470,7 @@ pub fn issue_new_package_with_ca_preset(
     fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
     write_new_file(&root.join(SNAPSHOT_FILE), snapshot_bytes)?;
     write_new_file(&root.join(CA_PRESET_FILE), ca_preset)?;
-    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
-    verify_current(root, digest).map_err(|e| {
-        VerifyError::Output(format!(
-            "issued v3 package read-back verification failed; directory retained: {e}"
-        ))
-    })?;
+    land_manifest(root, &manifest_bytes, digest)?;
     Ok((adaptation_version, digest))
 }
 
@@ -1559,12 +1565,7 @@ pub fn issue_new_package_with_pver_catalog(
         write_new_file(&root.join(CA_PRESET_FILE), bytes)?;
     }
     write_new_file(&root.join(PVER_CATALOG_FILE), pver_catalog)?;
-    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
-    verify_current(root, digest).map_err(|e| {
-        VerifyError::Output(format!(
-            "issued v4 package read-back verification failed; directory retained: {e}"
-        ))
-    })?;
+    land_manifest(root, &manifest_bytes, digest)?;
     Ok((adaptation_version, digest))
 }
 
@@ -1706,25 +1707,49 @@ pub fn issue_new_package_with_final_monitor(
         write_new_file(&root.join(PVER_CATALOG_FILE), bytes)?;
     }
     write_new_file(&root.join(FINAL_MONITOR_FILE), components.final_monitor)?;
-    write_new_file(&root.join(MANIFEST_FILE), &manifest_bytes)?;
-    verify_current(root, digest).map_err(|e| {
-        VerifyError::Output(format!(
-            "issued v5 package read-back verification failed; directory retained: {e}"
-        ))
-    })?;
+    land_manifest(root, &manifest_bytes, digest)?;
     Ok((adaptation_version, digest))
 }
 
+/// Writes the manifest of an issue, the last file of its package, and reads the package back. An
+/// error before the manifest is made leaves no package; one after it is
+/// [`VerifyError::NotCompleted`], since the bytes may all be there.
+fn land_manifest(root: &Path, bytes: &[u8], digest: Digest) -> Result<(), VerifyError> {
+    let path = root.join(MANIFEST_FILE);
+    let file = create_new_file(&path)?;
+    let landed = fill_new_file(file, &path, bytes).and_then(|()| {
+        #[cfg(test)]
+        tests::fail_now(tests::Fault::ReadBack, root)?;
+        verify_current(root, digest)
+            .map(|_| ())
+            .map_err(|e| VerifyError::Output(format!("package read-back verification failed: {e}")))
+    });
+    landed.map_err(|e| VerifyError::NotCompleted {
+        manifest_sha256: digest,
+        reason: e.to_string(),
+    })
+}
+
 fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), VerifyError> {
+    let file = create_new_file(path)?;
+    fill_new_file(file, path, bytes)
+}
+
+fn create_new_file(path: &Path) -> Result<fs::File, VerifyError> {
     oa_sealed::refuse(path).map_err(VerifyError::Path)?;
     // seal-allow: create-new output follows shared path refusal and reads no input.
-    let mut file = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| VerifyError::Output(format!("{}: {e}", path.display())))?;
+        .map_err(|e| VerifyError::Output(format!("{}: {e}", path.display())))
+}
+
+fn fill_new_file(mut file: fs::File, path: &Path, bytes: &[u8]) -> Result<(), VerifyError> {
     file.write_all(bytes)
         .map_err(|e| VerifyError::Output(format!("{}: {e}", path.display())))?;
+    #[cfg(test)]
+    tests::fail_now(tests::Fault::Sync, path)?;
     file.sync_all()
         .map_err(|e| VerifyError::Output(format!("{}: {e}", path.display())))
 }
@@ -1735,7 +1760,7 @@ pub fn supported_snapshot_formats() -> (u32, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(
         clippy::unwrap_used,
         clippy::expect_used,
@@ -1747,6 +1772,39 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Where a test makes the write of a package fail, on its own thread.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        /// The sync of the manifest, whose bytes are written.
+        Sync,
+        /// The read-back: the snapshot is gone when the package is read again.
+        ReadBack,
+    }
+
+    thread_local! {
+        static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Makes the next package written on this thread fail at `fault`.
+    pub(crate) fn fail_next(fault: Fault) {
+        FAULT.with(|next| next.set(Some(fault)));
+    }
+
+    /// The point `here` is reached for `path`: the package directory at the read-back, a file of it
+    /// at its sync, where only the manifest's fails.
+    pub(super) fn fail_now(here: Fault, path: &Path) -> Result<(), VerifyError> {
+        let manifest = here == Fault::ReadBack || path.ends_with(MANIFEST_FILE);
+        if !manifest || FAULT.with(std::cell::Cell::get) != Some(here) {
+            return Ok(());
+        }
+        FAULT.with(|next| next.set(None));
+        match here {
+            Fault::Sync => Err(VerifyError::Output("the sync failed".into())),
+            Fault::ReadBack => fs::remove_file(path.join(SNAPSHOT_FILE))
+                .map_err(|e| VerifyError::Output(e.to_string())),
+        }
+    }
 
     // Mutation killed: move any companion's size bound at issue by one, or accept an empty one.
     // REQ: OA-ADAPT-004

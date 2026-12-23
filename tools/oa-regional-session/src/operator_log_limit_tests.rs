@@ -201,8 +201,9 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     assert_eq!(summary.unlogged, 0);
     // 54 before the request record: the 14 more are the request of each of the 9 control lines and of
     // the 5 NEXT that advance the session first; the 4 more are the display's report of each frame
-    // those that took a step put on the screen.
-    assert_eq!(summary.records, 72);
+    // those that took a step put on the screen; the last is the rule its entry records follow, which
+    // every live log names at its start.
+    assert_eq!(summary.records, 73);
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,

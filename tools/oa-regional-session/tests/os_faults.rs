@@ -779,6 +779,8 @@ fn a_start_that_cannot_reserve_its_tables_is_refused_with_its_reason_not_aborted
             .arg(&input)
             .args(["--synthetic-model", "--out"])
             .arg(dir.join(out))
+            .arg("--entry-audit")
+            .arg(dir.join(format!("{out}.audit")))
             .env_remove("OA_ULIMIT_F")
             .env_remove("OA_ULIMIT_V");
         if let Some(kb) = limit_kb {

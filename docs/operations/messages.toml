@@ -10466,6 +10466,35 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-827"
+text = " - REPORT TO TECHNICIAN"
+template = "ENTRY NOT AUDITED {count} - REPORT TO TECHNICIAN"
+condition = "entry records no one waited for are not on the audit chain: a refusal, the refusal of an entry recorded as accepted, an expired take, the expiry of an area; the count is since the session began and the strip drops the next step when its row is full"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_held.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the entries stand as they were answered and the session goes on; what is wrong is the disk or the chain file, and no facility procedure for it is known to us"
+
+[[message]]
+id = "MSG-828"
+text = "the adaptation package has no issue record; no model activated; REPORT TO TECHNICIAN"
+condition = "the package given at the start verifies and was never issued: its manifest names no issuer and no approver"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the technician issues the package with oa-adapt issue, or starts the console on an issued one"
+
+[[message]]
 id = "MSG-759"
 text = "TRAINING REFUSES LIVE INPUT: "
 template = "TRAINING REFUSES LIVE INPUT: {name}"

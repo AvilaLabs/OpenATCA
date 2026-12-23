@@ -20,8 +20,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "commands.rs",
         "append_entry",
         4,
-        "point-out and handoff records of a session whose chain is not deferred, and the end of a \
-         point-out with no outbox; a deferred chain refuses an inline append at the file \
+        "point-out and handoff records, refusals and expired takes of a session whose chain is not \
+         deferred, and the end of a point-out with no outbox; a deferred chain refuses an inline append at the file \
          (INLINE_WHILE_DEFERRED), which tests/entry_commit.rs shows",
     ),
     (
@@ -43,13 +43,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "the release of a quarantined flight, which stays direct by decision: the display learns \
          the final state at the next frame",
-    ),
-    (
-        "runtime.rs",
-        "append_entry",
-        1,
-        "an expired take that never reached the bridge, recorded by the engine's own caller after \
-         the step; refused while the chain is deferred",
     ),
     (
         "refusal_writer.rs",

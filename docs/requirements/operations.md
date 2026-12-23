@@ -123,7 +123,13 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 - **OA-AUDIT-005** Adaptation issue, certification, quarantine release, migration flip and
   migration rollback append a bounded record before committing their action. If a later action
   fails, its already-written intent remains visible for reconciliation; no failed action is
-  reported as committed solely because an audit record exists.
+  reported as committed solely because an audit record exists. An adaptation issue that fails
+  afterwards is followed by a second record, and the refusal gives the chain's new count and tail. When no
+  manifest was made there is no package, and the record is `NOT ISSUED` with the number of the first and the
+  reason. When the manifest was made and its write, its sync or the read-back failed, the package may be whole:
+  the record is `NOT COMPLETED, DIRECTORY RETAINED` with the number, the manifest's SHA-256 and the reason, and
+  the refusal says not to put that manifest in force. If the second record cannot be written either, the refusal
+  says that the first stands uncorrected.
 - **OA-AUDIT-006** Every audit-log read, append destination, and parent directory synchronization
   path is checked by the production `oa-sealed` guard before filesystem access; read and append
   descriptors are verified after opening, and no append bytes are written until the destination
@@ -194,6 +200,56 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   `TooManyPrincipals`, before it moves any entry, whether the id of that row sorts before, between or
   after the ids already held, in both the V1 and the V2 format. A table of exactly 128 rows in any
   order is accepted; the refusal never depends on where the extra id sorts.
+- **OA-AUDIT-015** Every action a person or maintenance takes that changes what the system does, and what its
+  audit record is, is listed in `docs/safety/audit-coverage.json`, and `tools/check_audit_coverage.py` keeps
+  the list true in CI.
+  - **A row** names the action, its class, where it is in the code, where its record goes, whether the record
+    comes before the effect, who the record names (a person, a position or nobody), what happens when the
+    record cannot be written, and a test. An action with no record, or with less than it needs, is a row with
+    the reason: a gap is never left out.
+  - **The check fails** on a console word, a display request kind, a start option or an audit action that no row
+    names; on a row whose file, function, word or test is gone; on an audit write whose failure the code drops,
+    or tests and then does nothing about, and that is not listed with its reason; and on a program that turns
+    the refusal of OA-AUDIT-017 off.
+  - **What it sees.** It reads the source text: words, phrases, kinds and options in the arms of a match; options
+    compared with a literal, looked for at the start of an argument or held in a constant; the variants of the
+    logged inputs and of the audit actions; and the calls of the functions that write a record, by name, with the
+    `run` of each family of commands. A new `append_*` or `record_*` function that writes records, in any file,
+    must be made known to it.
+  - **What it cannot see.** An action taken by a signal, by a key with no word, by an environment variable or by a
+    file the program watches; a word or an option that a helper of a family's parser reads, unless the check names
+    that helper; a phrase that differs from a known one only in how many values follow its words; an option whose
+    text is put together or comes from a constant of another file; a result bound to a name and then not used, one
+    that is the value of a block or match whose own result is dropped, or one that a closure or another function
+    drops; a writer called through a pointer or under another name; a new function that writes records under a
+    name of neither form. That a row's words about a record are true rests on the tests the row names and on
+    review.
+- **OA-AUDIT-016** Startup refuses an adaptation package whose manifest has no issue record (OA-ADAPT-003): no
+  issuer or approver stands behind it. The run and the console write the startup refusal report, which says that
+  the issue record is missing, tell the operator the same, and start nothing. Offline verification still reads such a package.
+- **OA-AUDIT-017** A session with no entry chain refuses every controller entry by name (`NO AUDIT CHAIN FOR THIS
+  SESSION`), before the flight changes. `oa-regional-session run` does not start on an input that holds
+  controller entries without `--entry-audit FILE`, and says so by name; a chain that cannot start (the file
+  already holds records, or cannot be read) stops the start of the run and of the console. A recorded-hour input
+  is not read ahead, so an entry in one is refused by the engine when it is met. Only test fixtures may take an
+  entry with no chain, and the replay of a log from before this requirement, which says so by naming no rule
+  (OA-REG-077).
+- **OA-AUDIT-018** An entry record no one waits for that the chain does not take is counted, and the status strip
+  shows `ENTRY NOT AUDITED n - REPORT TO TECHNICIAN` (status kind 30) from the next frame to the end of the
+  session. It is the refusal of an entry or of a command, at once or after it waited, the refusal that follows a
+  record already on the chain, a command that took effect at once, an expired take, or the expiry of an area
+  set INACTIVE by hand (OA-DSP-136). It is counted once, whether it could not be made, found no room in the
+  outbox or was lost at the flush, by the one function that writes it, so a caller cannot give it back as a
+  success. A row with no room for every notice draws the line without its next step. It is not tried again, since
+  on the chain it would stand after records that came later. It never ends the session. A frame of a session that
+  lost none is the bytes it always was.
+  - **Not the count of the chain's gap marker (OA-AUDIT-004).** The two answer different questions and can
+    differ either way. The marker counts every write the chain did not take since it last took one. So it also
+    counts the record of an entry that was refused for want of it, which the controller was told, and each try at
+    the record of the end of an alert or of a point-out, which has a line of its own. The strip counts from the start
+    of the session to its end, over as many gaps as there were, and also a record that could not be made, which the
+    chain never saw. The marker is written when the chain takes a record again, or at the close: until then the
+    strip alone says that records are missing.
 
 ## Release build (A1)
 

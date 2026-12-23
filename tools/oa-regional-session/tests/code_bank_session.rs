@@ -63,6 +63,7 @@ fn run(dir: &Path, code_bank: Option<CodeBankConfig>) -> PathBuf {
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -135,8 +136,9 @@ fn a_run_with_the_bank_is_the_run_without_it_plus_its_digest_record() {
     };
     assert_eq!(masked(&live_on)[1..], masked(&live_off)[..]);
     let (with, without) = (body(&live_on), body(&live_off));
-    assert_eq!(with[1..4], without[..3]);
-    assert_ne!(with[4], without[3]);
+    // The rule of the entry records, then three cutoffs that are the same.
+    assert_eq!(with[1..5], without[..4]);
+    assert_ne!(with[5], without[4]);
     let settings =
         String::from_utf8(oa_sealed::read(on_dir.join("out").join("settings.tsv")).unwrap())
             .unwrap();

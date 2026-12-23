@@ -282,3 +282,17 @@ fn no_report_of_the_recording_is_later_than_the_late_allowance() {
     assert!(largest * 64 < oa_node_check::MAX_EVENTS_PER_WINDOW as u64);
     assert_eq!(late, 0);
 }
+
+// Derivation: the rule of the entry records says how a log is read. The node runs under today's, so
+// it is not among the inputs the node records, and the checkpoints of a recording do not move with
+// it. A log written before the rule (one main wrote, among the session's fixtures) ran under
+// another, which the node does not have, so it is refused by name.
+// REQ: OA-REG-077, OA-NOD-015
+#[test]
+fn a_node_takes_no_rule_as_an_input_and_refuses_a_log_that_names_none() {
+    assert!(!inputs().iter().any(|i| matches!(i, LogInput::Audit(_))));
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oa-regional-session/tests/fixtures/main-entry-rule/run.oalog");
+    let refused = oa_node_check::read_inputs(&old, &common::runtime()).unwrap_err();
+    assert!(refused.contains("names no rule"), "{refused}");
+}

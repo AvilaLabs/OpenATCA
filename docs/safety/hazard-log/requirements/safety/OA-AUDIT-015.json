@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-015",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "An action that changes what the controllers are shown and leaves no record cannot be found again when an occurrence is looked into, and a list of such actions that has gone stale hides it. The list is checked against the code in CI, and each action with no record is a named gap."
+}

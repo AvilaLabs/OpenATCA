@@ -85,6 +85,7 @@ fn run(dir: &Path, weather: Option<&Path>, tag: &str) -> PathBuf {
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: weather.map(|d| (d, WeatherSetup::new(DEFAULT_MODE))),
         },
         &dir.join(tag),

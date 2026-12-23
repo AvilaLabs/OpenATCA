@@ -1,0 +1,1557 @@
+{
+  "schema": 1,
+  "about": "Every action of a person or of maintenance that changes what the system does or shows to a controller, and its audit record (OA-AUDIT-015). tools/check_audit_coverage.py checks it against the code.",
+  "classes": {
+    "RECORDED": "The record is on the audit chain before the action takes effect, and an action whose record cannot be written does not take effect.",
+    "RECORDED AFTER": "The action does not wait for its record, or the record tells of something that has already happened. A record that is lost is counted or told, never dropped in silence.",
+    "GAP": "The action has no audit record, or none that says who took it, or is not built. The reason says which.",
+    "NOT NEEDED": "The action changes no flight, alert, protection or authority, or is not taken by a person here."
+  },
+  "fields": {
+    "record": "where the record goes",
+    "when": "before or after the effect, or none",
+    "named": "who the record names: a person, a position (the unit, not who sat at it) or nobody",
+    "on_failure": "what happens when the record cannot be written",
+    "test": "a test that shows it",
+    "words": "console entries, by the source file of their grammar",
+    "kinds": "display request kinds",
+    "inputs": "records of the session's input log",
+    "options": "start options, by program",
+    "actions": "values of oa_audit_core::Action"
+  },
+  "rows": [
+    {
+      "name": "flight_data_entry",
+      "class": "RECORDED",
+      "what": "An altitude, a handoff or an undo on a flight, typed, clicked or in a COMMAND row of run.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "apply",
+      "words": {
+        "console.rs": [
+          "ASSIGNED",
+          "UNASSIGNED",
+          "INTERIM",
+          "CLEAR_INTERIM",
+          "HO_OFFER",
+          "HO_ACCEPT",
+          "HO_TAKE",
+          "HO_CANCEL",
+          "UNDO",
+          "ENTER"
+        ]
+      },
+      "kinds": [
+        "SET_ASSIGNED",
+        "CLEAR_ASSIGNED",
+        "SET_INTERIM",
+        "CLEAR_INTERIM",
+        "OFFER_HANDOFF",
+        "ACCEPT_HANDOFF",
+        "TAKE_HANDOFF",
+        "CANCEL_HANDOFF",
+        "UNDO_LAST",
+        "UNDO",
+        "ENTER"
+      ],
+      "inputs": [
+        "Step",
+        "StepPerformance",
+        "TakeConfirm",
+        "EntryApply"
+      ],
+      "actions": [
+        "ControllerEntry"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The entry is refused (entry audit append: ...) and the flight is unchanged. In a console session the entry waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/tests/commands.rs::every_entry_outcome_is_on_the_chain_and_an_append_failure_refuses_the_entry",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "point_out_entry",
+      "class": "RECORDED",
+      "what": "A point-out requested, approved, refused or cancelled.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "plan_pointout",
+      "words": {
+        "console.rs": [
+          "PO_REQUEST",
+          "PO_APPROVE",
+          "PO_REFUSE",
+          "PO_CANCEL"
+        ]
+      },
+      "kinds": [
+        "REQUEST_POINT_OUT",
+        "APPROVE_POINT_OUT",
+        "REFUSE_POINT_OUT",
+        "CANCEL_POINT_OUT"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The entry is refused (entry audit append: ...) and no point-out changes.",
+      "test": "tools/oa-regional-session/tests/point_out.rs::a_chain_that_cannot_be_appended_to_opens_no_point_out",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "point_out_end",
+      "class": "RECORDED AFTER",
+      "what": "A point-out ends because its flight changed under it or its time ran out.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "end_recorded",
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "The end stays open and is recorded again at a later frame; the strip shows PO END NOT RECORDED n.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs::the_sweep_goes_on_past_a_failed_record_and_the_party_reads_the_count_on_the_strip",
+      "reason": "No one makes this change: it follows from the flight. The record names the unit that asked."
+    },
+    {
+      "name": "entry_refusal",
+      "class": "RECORDED AFTER",
+      "what": "A flight data entry the session refuses.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "finish_dispatch",
+      "inputs": [
+        "EntryRefuse"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "The refusal stands. The missing record is counted on the strip (ENTRY NOT AUDITED n) and the session goes on (OA-AUDIT-018).",
+      "test": "tools/oa-regional-session/tests/commands.rs::an_entry_record_that_cannot_be_written_is_counted_and_the_session_goes_on",
+      "reason": "A refusal changes no flight, so there is no effect for the record to come before."
+    },
+    {
+      "name": "entry_refused_after_its_record",
+      "class": "RECORDED AFTER",
+      "what": "An entry already on the chain as accepted that the flight data, or the session as it is by then, refuses.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "apply_tail",
+      "inputs": [
+        "ChainFlush"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "Counted on the strip (ENTRY NOT AUDITED n); the session goes on. The chain then says ACCEPTED of an entry that was refused, and its gap marker says a record is missing.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/entry_unrecorded_tests.rs::a_late_refusal_lost_at_the_flush_is_counted_on_the_strip_and_the_session_goes_on",
+      "reason": "The refusal is known only after the first record. It is not written again later, where it would stand after records made since."
+    },
+    {
+      "name": "take_expired",
+      "class": "RECORDED AFTER",
+      "what": "A take that was not confirmed in five seconds, found at the next entry.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "take_expired",
+      "inputs": [
+        "RecordEntry",
+        "QueueEntry",
+        "TakeExpire"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "The strip counts it (ENTRY NOT AUDITED n), whether it could not be queued or was lost once queued. The journal says NOT RECORDED of one that could not be written or queued; of one that was queued it says queued, and not what became of it.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/entry_unrecorded_tests.rs::an_expired_take_of_a_deferred_session_reaches_the_chain_or_is_counted_on_the_strip",
+      "reason": "An expired take changes no flight. A session that defers its records logs QueueEntry and its chain has the record at a later flush; one that does not logs RecordEntry."
+    },
+    {
+      "name": "take_cancelled",
+      "class": "GAP",
+      "what": "A take is armed and then dropped by another entry or by selecting another flight.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "enter",
+      "inputs": [
+        "TakeArm",
+        "TakeCancel"
+      ],
+      "record": "the input log and the operator journal; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "No flight changes and nothing is asked of the other position, so the chain does not hold it; a reader of the chain alone does not see the first of the two entries."
+    },
+    {
+      "name": "entry_refused_at_a_limit",
+      "class": "RECORDED AFTER",
+      "what": "An entry the console cannot take because its journal or its redraw limit is reached, with a position set.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "record_limit_refusal",
+      "record": "refusal-audit.log, a chain of its own",
+      "when": "after",
+      "named": "person or position",
+      "on_failure": "The console line says REFUSAL NOT RECORDED; REPORT TO TECHNICIAN with the count at each doubling, and the manifest holds the count.",
+      "test": "tools/oa-regional-session/src/operator.rs::an_entry_refused_at_a_limit_is_recorded_on_the_refusal_record_and_not_the_entry_chain",
+      "reason": "The only entry record that names the signed-in controller itself. It is not in the input log, so a replay has neither the refusal nor its record."
+    },
+    {
+      "name": "limit_refusal_with_no_position",
+      "class": "GAP",
+      "what": "The same refusal when no ACTOR is set.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "record_limit_refusal",
+      "record": "the count of the console row and the LIMIT_REFUSALS row of the journal",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "There is no unit to attribute the entry to and the record format needs one."
+    },
+    {
+      "name": "entry_refused_before_the_engine",
+      "class": "GAP",
+      "what": "An entry the console refuses before the session takes it: no flight selected, no ACTOR, a claim that is not the signed-in controller, an unknown word.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "refusal",
+      "inputs": [
+        "EntryRequest"
+      ],
+      "record": "the input log (the request) and the REFUSAL row of the operator journal; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "Nothing changes, but an entry made under another controller's name is refused with no record on the chain. The request in the input log carries the name claimed."
+    },
+    {
+      "name": "alert_suppression",
+      "class": "RECORDED",
+      "what": "A conflict pair suppressed or a group suppressed, an area inhibited, a terrain warning inhibited, an emergency acknowledged.",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "run",
+      "words": {
+        "console.rs": [
+          "CA_SUPPRESS"
+        ],
+        "ca_console.rs": [
+          "CA_GROUP",
+          "CA_INHIBIT",
+          "TERRAIN_INHIBIT",
+          "TERRAIN_INHIBIT_AIRCRAFT",
+          "TERRAIN_INHIBIT_ALL",
+          "EMERGENCY_ACK"
+        ]
+      },
+      "kinds": [
+        "CA_SUPPRESS",
+        "CA_GROUP",
+        "CA_AREA",
+        "TERRAIN_VOLUME",
+        "TERRAIN_AIRCRAFT",
+        "TERRAIN_ALL",
+        "EMERGENCY_ACK"
+      ],
+      "inputs": [
+        "AlertControl"
+      ],
+      "actions": [
+        "AlertAcknowledge"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position, or the principal typed",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs::a_command_whose_audit_record_cannot_be_written_does_not_take_effect",
+      "reason": "CA_SUPPRESS is recorded under the ACTOR unit. The other words carry a principal typed in the command; it must be in the registry with the role claimed, but it is not checked against the ACTOR or the signed-in controller, so it is a claim. The console's registry has two operate units, so TERRAIN_INHIBIT_ALL, which needs the configure role, is always refused there."
+    },
+    {
+      "name": "alert_restore",
+      "class": "RECORDED AFTER",
+      "what": "A suppression, an inhibit or an acknowledgment removed, so the alert shows again.",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "function": "regional_ca_control_deferred",
+      "words": {
+        "console.rs": [
+          "CA_RESTORE"
+        ],
+        "ca_console.rs": [
+          "CA_REMOVE"
+        ]
+      },
+      "kinds": [
+        "CA_RESTORE",
+        "CA_REMOVE"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position, or the principal typed",
+      "on_failure": "The alert is back on. With no room for the record the command's own line says ACCEPTED, NOT RECORDED; REPORT TO TECHNICIAN. A record lost later is told on a line of its own, CA-REMOVE ... TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN. The strip counts it, ENTRY NOT AUDITED n. In a session that does not defer its records the record comes first and a failure refuses the command.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs::a_removal_takes_effect_at_its_own_input_whatever_the_disk_and_a_lost_record_is_told",
+      "reason": "By design (OA-REG-116): a command that brings a warning back never waits for a disk."
+    },
+    {
+      "name": "emergency_mark_at_once",
+      "class": "RECORDED AFTER",
+      "what": "An aircraft or a flight marked as an emergency, a detail of it stated, a change of it read as checked, or a mark that is on no track put on one.",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "at_once",
+      "words": {
+        "emergency_console.rs": [
+          "EMERGENCY",
+          "EMERGENCY_FLIGHT",
+          "EMERGENCY_NATURE",
+          "EMERGENCY_WISHES",
+          "EMERGENCY_FUEL",
+          "EMERGENCY_PERSONS",
+          "EMERGENCY_TYPE",
+          "EMERGENCY_CHECKED",
+          "EMERGENCY_MOVE"
+        ]
+      },
+      "kinds": [
+        "EMERGENCY_MARK",
+        "EMERGENCY_FLIGHT",
+        "EMERGENCY_NATURE",
+        "EMERGENCY_WISHES",
+        "EMERGENCY_FUEL",
+        "EMERGENCY_PERSONS",
+        "EMERGENCY_TYPE",
+        "EMERGENCY_CHECKED",
+        "EMERGENCY_MOVE"
+      ],
+      "inputs": [
+        "AlertControl"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "The entry stands. With no room for the record the command's own line says NOT RECORDED; REPORT TO TECHNICIAN. A record lost later is told on a line of its own, the mark and ENTRY TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN. The strip counts it, ENTRY NOT AUDITED n. In a session that does not defer its records the record comes first and a failure refuses the command.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs::a_mark_whose_record_is_lost_stands_and_is_told_and_counted",
+      "reason": "By design (OA-REG-116, OA-CA-095): an entry that adds a warning or keeps one never waits for a disk. The record names the unit; when the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held it."
+    },
+    {
+      "name": "emergency_mark_that_waits",
+      "class": "RECORDED",
+      "what": "A marked emergency ended, a detail of it cleared, entered as passed by voice, or moved off the aircraft it is on.",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "at_once",
+      "words": {
+        "emergency_console.rs": [
+          "EMERGENCY_END",
+          "EMERGENCY_CLEAR",
+          "EMERGENCY_PASSED",
+          "EMERGENCY_MOVE"
+        ]
+      },
+      "kinds": [
+        "EMERGENCY_END",
+        "EMERGENCY_CLEAR",
+        "EMERGENCY_PASSED",
+        "EMERGENCY_MOVE"
+      ],
+      "inputs": [
+        "AlertControl"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/emergency_deferred_tests.rs::what_adds_to_a_mark_takes_effect_at_once_and_what_takes_away_waits",
+      "reason": "The record names the unit; when the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held it."
+    },
+    {
+      "name": "alert_control_end",
+      "class": "RECORDED AFTER",
+      "what": "A suppression, inhibit or acknowledgment ends by its time, its alert or its track.",
+      "file": "tools/oa-regional-session/src/alert_control.rs",
+      "function": "audit_ended",
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "the principal who entered it",
+      "on_failure": "The record is written again at a later frame and the strip shows ALERT END NOT AUDITED n. The alert is not kept hidden.",
+      "test": "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs::an_end_record_that_cannot_be_written_does_not_fail_the_step_or_keep_the_alert_hidden",
+      "reason": "No one makes this change. The records still waiting are held in memory, so a session that stops first loses them; the count was shown."
+    },
+    {
+      "name": "hold_entry",
+      "class": "RECORDED",
+      "what": "A hold entered, amended or cancelled, or its EFC time given or withdrawn.",
+      "file": "tools/oa-regional-session/src/holds.rs",
+      "function": "run_with",
+      "words": {
+        "hold_console.rs": [
+          "HOLD",
+          "HOLD AMEND",
+          "HOLD EFC",
+          "HOLD NOEFC",
+          "HOLD CANCEL"
+        ]
+      },
+      "kinds": [
+        "HOLD_ENTER",
+        "HOLD_AMEND",
+        "HOLD_EFC",
+        "HOLD_NO_EFC",
+        "HOLD_CANCEL"
+      ],
+      "inputs": [
+        "Hold"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_command_of_any_family_whose_record_cannot_be_appended_does_not_take_effect",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "sector_move",
+      "class": "RECORDED",
+      "what": "Sectors moved to a position, or the last move undone.",
+      "file": "tools/oa-regional-session/src/sectors.rs",
+      "function": "run_with",
+      "words": {
+        "sector_console.rs": [
+          "SECTORS MOVE",
+          "SECTORS UNDO"
+        ]
+      },
+      "kinds": [
+        "SECTORS_MOVE",
+        "SECTORS_UNDO"
+      ],
+      "inputs": [
+        "Sector"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/tests/sector_failures.rs::a_failing_audit_write_refuses_the_move_and_changes_nothing",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "sign_in_and_relief",
+      "class": "RECORDED",
+      "what": "A controller signs in, or a relief is offered, accepted or cancelled.",
+      "file": "tools/oa-regional-session/src/signin.rs",
+      "function": "run_with",
+      "words": {
+        "signin.rs": [
+          "SIGNIN",
+          "RELIEF",
+          "ACCEPT RELIEF",
+          "CANCEL RELIEF"
+        ]
+      },
+      "kinds": [
+        "SIGN_IN",
+        "RELIEF",
+        "RELIEF_ACCEPT",
+        "RELIEF_CANCEL"
+      ],
+      "inputs": [
+        "SignIn"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "person",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_command_of_any_family_whose_record_cannot_be_appended_does_not_take_effect",
+      "reason": "The name typed must be in the controller file; nothing proves who typed it (no password or card)."
+    },
+    {
+      "name": "sign_out",
+      "class": "RECORDED AFTER",
+      "what": "A controller signs out of a position.",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "function": "regional_signin_deferred",
+      "words": {
+        "signin.rs": [
+          "SIGNOUT"
+        ]
+      },
+      "kinds": [
+        "SIGN_OUT"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "person",
+      "on_failure": "The controller is signed out. With no room for the record the command's own line says NOT RECORDED; REPORT TO TECHNICIAN. A record lost later is told on a line of its own, SIGNOUT UNIT n TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN. The strip counts it, ENTRY NOT AUDITED n. In a session that does not defer its records the record comes first and a failure refuses the command.",
+      "test": "tools/oa-regional-session/tests/operator_signin.rs::a_controller_signs_in_and_out_and_the_actor_follows_the_position",
+      "reason": "By design (OA-REG-116): what takes authority away never waits for a disk. The words for a lost record are tested on the alert controls, which share the path, and not for a sign-out."
+    },
+    {
+      "name": "view_change",
+      "class": "RECORDED",
+      "what": "The range, the centre or the viewing profile of the scope.",
+      "file": "tools/oa-regional-session/src/liveview.rs",
+      "function": "run_with",
+      "words": {
+        "liveview.rs": [
+          "RANGE",
+          "RANGE IN",
+          "RANGE OUT",
+          "CENTRE",
+          "CENTRE FIX",
+          "CENTRE BY",
+          "PROFILE"
+        ]
+      },
+      "kinds": [
+        "VIEW_RANGE",
+        "VIEW_RANGE_STEP",
+        "VIEW_CENTRE",
+        "VIEW_CENTRE_FIX",
+        "VIEW_CENTRE_BY",
+        "VIEW_PROFILE"
+      ],
+      "inputs": [
+        "View"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_command_of_any_family_whose_record_cannot_be_appended_does_not_take_effect",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "special_use_area_set_active",
+      "class": "RECORDED AFTER",
+      "what": "A special use area set ACTIVE, which draws it and tests aircraft against it.",
+      "file": "tools/oa-regional-session/src/sua.rs",
+      "function": "run_with",
+      "words": {
+        "sua.rs": [
+          "SUA ACTIVE"
+        ]
+      },
+      "kinds": [
+        "SUA_SET"
+      ],
+      "inputs": [
+        "Sua"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "In a session that defers its records the area is active at once. The controller is told TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN and the strip counts it (ENTRY NOT AUDITED n). In one that does not, the command is refused and counted.",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_record_of_any_family_a_full_outbox_does_not_take_is_counted_once",
+      "reason": "By design (OA-REG-116): an area made ACTIVE adds a warning, so it is not held back by the disk. The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "special_use_area_set_inactive",
+      "class": "RECORDED",
+      "what": "A special use area set INACTIVE, which takes its warnings away until it is set again or the setting runs out.",
+      "file": "tools/oa-regional-session/src/sua.rs",
+      "function": "run_with",
+      "words": {
+        "sua.rs": [
+          "SUA INACTIVE"
+        ]
+      },
+      "kinds": [
+        "SUA_SET"
+      ],
+      "inputs": [
+        "Sua"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused and the area stays as it was. The refusal is recorded or counted on the strip (ENTRY NOT AUDITED n).",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_command_of_any_family_whose_record_cannot_be_appended_does_not_take_effect",
+      "reason": "It takes a warning away, so it waits for its record in every session. The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "special_use_area_expiry",
+      "class": "RECORDED AFTER",
+      "what": "An INACTIVE set by hand runs out and the area goes back to its schedule.",
+      "file": "tools/oa-regional-session/src/sua.rs",
+      "function": "record_expiry",
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "the position that set it",
+      "on_failure": "The area has already changed and the session goes on. The strip counts a record that could not be made, queued or written (ENTRY NOT AUDITED n).",
+      "test": "tools/oa-regional-session/tests/conflict_probe.rs::an_expiry_of_a_deferred_session_is_counted_when_the_outbox_or_the_flush_loses_it",
+      "reason": "No one makes this change at the moment it happens; the record names the unit that made the setting. The console line says which area and is not a record."
+    },
+    {
+      "name": "track_command_that_waits",
+      "class": "RECORDED",
+      "what": "A track dropped, suspended, freed, coasted or tagged, a departure released or timed, an acquisition area turned off.",
+      "file": "tools/oa-regional-session/src/track_control.rs",
+      "function": "run_with",
+      "words": {
+        "track_control.rs": [
+          "TRACK DROP",
+          "TRACK SUSPEND",
+          "TRACK FREE",
+          "TRACK COAST",
+          "TRACK TAG",
+          "TRACK TAG AT",
+          "DEPARTURE RELEASE",
+          "DEPARTURE TIME",
+          "ACQ OFF"
+        ]
+      },
+      "kinds": [
+        "TRACK_DROP",
+        "TRACK_SUSPEND",
+        "TRACK_COAST",
+        "TRACK_FREE",
+        "DEPARTURE_RELEASE",
+        "DEPARTURE_TIME",
+        "TRACK_TAG",
+        "TRACK_TAG_AT",
+        "ACQ_AREA"
+      ],
+      "inputs": [
+        "Track"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The command is refused with the reason and REPORT TO TECHNICIAN; nothing changes. In a console session that defers its records the command waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/src/entry_family_failure_tests.rs::a_command_of_any_family_whose_record_cannot_be_appended_does_not_take_effect",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "track_command_at_once",
+      "class": "RECORDED AFTER",
+      "what": "A track started, a release withdrawn, held or voided, an acquisition area turned on.",
+      "file": "tools/oa-regional-session/src/track_control.rs",
+      "function": "takes_effect_at_once",
+      "words": {
+        "track_control.rs": [
+          "TRACK START",
+          "TRACK START AT",
+          "DEPARTURE WITHDRAW",
+          "DEPARTURE HOLD",
+          "DEPARTURE VOID",
+          "ACQ ON"
+        ]
+      },
+      "kinds": [
+        "TRACK_START",
+        "TRACK_START_AT",
+        "DEPARTURE_WITHDRAW",
+        "DEPARTURE_HOLD",
+        "DEPARTURE_VOID"
+      ],
+      "record": "the entry chain, entry-audit.log of the console or the --entry-audit file of run",
+      "when": "after",
+      "named": "position",
+      "on_failure": "The command has taken effect. With no room for the record the command's own line says NOT RECORDED; REPORT TO TECHNICIAN. A record lost later is told on a line of its own, the command and TAKEN EFFECT, NOT RECORDED; REPORT TO TECHNICIAN. The strip counts it, ENTRY NOT AUDITED n. In a session that does not defer its records the record comes first and a failure refuses the command.",
+      "test": "tools/oa-regional-session/tests/operator_track_control.rs::another_positions_aircraft_is_refused_and_the_owner_is_taken_and_audited",
+      "reason": "By design (OA-REG-116): what restores a display or takes authority away never waits for a disk. The words for a lost record are tested on the alert controls, which share the path. The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
+    },
+    {
+      "name": "command_refused_with_no_record",
+      "class": "GAP",
+      "what": "A command of the families above that is refused because its principal is not allowed, its time is in a sealed window, or the session keeps no chain.",
+      "file": "tools/oa-regional-session/src/holds.rs",
+      "function": "run_with",
+      "record": "the REFUSAL row of the operator journal; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/src/holds_tests.rs::the_unaudited_refusals_name_their_reason_and_write_no_record",
+      "reason": "There is no role to record it under, or no chain. A denied attempt is therefore not on the chain."
+    },
+    {
+      "name": "entry_with_no_chain",
+      "class": "NOT NEEDED",
+      "what": "A flight data entry in a session that keeps no entry chain.",
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "function": "dispatch_audited",
+      "options": {
+        "run": [
+          "--entry-audit"
+        ]
+      },
+      "record": "none: the entry is refused",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "The entry is refused, no audit chain for this session, and the flight is unchanged (OA-AUDIT-017). run does not start on an input with entries unless --entry-audit is given; the console always starts its chain.",
+      "test": "tools/oa-regional-session/tests/commands.rs::a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name",
+      "reason": "Nothing takes effect without a record. Only the test fixtures listed in unaudited_callers may take an entry with no chain."
+    },
+    {
+      "name": "position_selected",
+      "class": "GAP",
+      "what": "ACTOR sets the unit the console's next entries are made and recorded under.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "signin_blocks_actor",
+      "words": {
+        "console.rs": [
+          "ACTOR"
+        ]
+      },
+      "kinds": [
+        "ACTOR"
+      ],
+      "record": "the ACTOR row of the operator journal and the input log; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_signin.rs::a_controller_signs_in_and_out_and_the_actor_follows_the_position",
+      "reason": "With --controllers the unit must have a signed-in controller. Without it anyone at the console may enter as either unit, and only the journal says when the unit changed."
+    },
+    {
+      "name": "display_only_words",
+      "class": "NOT NEEDED",
+      "what": "Select a flight, preview an entry, list holds, sectors or marked emergencies, plan a move, read a briefing, step the console, draw range lines, halos and look aids.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "ctl",
+      "words": {
+        "console.rs": [
+          "NEXT",
+          "SELECT",
+          "RBL",
+          "HALO",
+          "SEP",
+          "TRAIL",
+          "LOOK",
+          "CLEAR",
+          "CLEAR RBL",
+          "CLEAR HALO",
+          "CLEAR SEP",
+          "CLEAR LOOK",
+          "CLEAR ALL"
+        ],
+        "hold_console.rs": [
+          "HOLDS"
+        ],
+        "sector_console.rs": [
+          "SECTORS",
+          "SECTORS PLAN MOVE"
+        ],
+        "signin.rs": [
+          "BRIEF"
+        ],
+        "operator.rs": [
+          "PREVIEW"
+        ],
+        "emergency_console.rs": [
+          "EMERGENCY_LIST"
+        ]
+      },
+      "kinds": [
+        "NEXT",
+        "SELECT",
+        "CTL_LINE",
+        "CTL_HALO",
+        "CTL_SEP",
+        "CTL_TRAIL",
+        "CTL_LOOK",
+        "CTL_CLEAR",
+        "SECTORS_LIST",
+        "SECTORS_PLAN",
+        "HOLD_LIST",
+        "HOLD_STACK",
+        "RELIEF_BRIEF",
+        "EMERGENCY_LIST"
+      ],
+      "inputs": [
+        "Select",
+        "Deselect",
+        "ClearSelection",
+        "Console",
+        "CtlApply"
+      ],
+      "record": "the operator journal, and the input log for a selection or an aid",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "They change what this position reads and no flight, alert, table or authority. A quick look (LOOK) shows another position's data on this scope only."
+    },
+    {
+      "name": "console_quit",
+      "class": "GAP",
+      "what": "QUIT, or the Esc key, ends the session: the picture, the alerts and the entries of this console stop.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "ctl",
+      "words": {
+        "console.rs": [
+          "QUIT"
+        ]
+      },
+      "kinds": [
+        "QUIT"
+      ],
+      "record": "the operator journal (a QUIT line, the same for the word and the key), the end of the input log, and the COMPLETE file, which a session that was ended writes with the hash of its manifest; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The chain has no action for it and its record format needs a flight and a unit, which a QUIT does not have, so it is not a small change: it takes a new audit action with its role, a logged input, and a close that waits for the record. Until then the chain alone does not say whether a session was ended or stopped. The files beside it do: an ended one has the journal's QUIT line, a manifest and a COMPLETE file, and one that failed, was cut off or could not finish its close has no COMPLETE file. None of them says who ended it."
+    },
+    {
+      "name": "console_leaves_its_terminal",
+      "class": "GAP",
+      "what": "The console's virtual terminal is left (a terminal switch): the picture goes off the screen, and the commands queued, the line being typed, the selected flight and the ACTOR are cleared.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "run_device_session_with_files",
+      "record": "the operator journal, VT_RELEASE and VT_REACQUIRE, and the input log for the selection; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The record could name the position: the ACTOR, and with --controllers the controller signed in there, are known when the terminal is left. Who made the switch is not: it is made at the keyboard of the machine, outside the console's own grammar. The journal lines give the time and what was cleared, not the ACTOR. While the terminal is away the console takes no entry, steps no frame and settles no entry that waits for its record, and the idle limit runs on, so a console left longer than that ends. A record needs a new audit action, as for console_quit."
+    },
+    {
+      "name": "host_and_feed_facts",
+      "class": "NOT NEEDED",
+      "what": "What the engine finds out by itself: rows set aside, the log behind, a restart, power lost, a report of a display, radar rows, a weather file taken or one that cannot be read.",
+      "file": "tools/oa-regional-session/src/input_log.rs",
+      "function": "apply",
+      "inputs": [
+        "RefuseRow",
+        "RefuseUnlisted",
+        "LogBehind",
+        "HostNotice",
+        "Power",
+        "Radar",
+        "DisplayReport",
+        "WeatherFile",
+        "WeatherTrouble"
+      ],
+      "record": "the input log",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "No person takes them. Each is shown on the strip where it matters, and logged so that a replay shows the same."
+    },
+    {
+      "name": "neighbour_messages",
+      "class": "NOT NEEDED",
+      "what": "A message of a neighbouring facility, handoffs included.",
+      "file": "tools/oa-regional-session/src/input_log_more.rs",
+      "function": "apply_nam_handoff",
+      "inputs": [
+        "NamPeer",
+        "NamLocal",
+        "NamReceive",
+        "NamHandoff"
+      ],
+      "record": "the input log",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The person is at the other facility and its system records them. No program of this repository opens such a link today; the adapters and the replay use it. A program that does needs its own row."
+    },
+    {
+      "name": "chain_setup",
+      "class": "NOT NEEDED",
+      "what": "The session starts its chain, says that entries wait for their records, and says which rule its log follows for entry records and which rules it judges conflicts by.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "start_entry_audit_at",
+      "inputs": [
+        "SetAudit",
+        "DeferEntries",
+        "EntryRule",
+        "SessionRules"
+      ],
+      "actions": [
+        "ChainGap"
+      ],
+      "record": "the input log",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "A chain that cannot start stops the start of the console and of run.",
+      "test": "tools/oa-regional-session/tests/input_log_session.rs::an_input_with_controller_entries_needs_an_entry_audit_chain_to_start",
+      "reason": "It is the start of the record itself."
+    },
+    {
+      "name": "training_mode",
+      "class": "GAP",
+      "what": "A console started with --training: simulated traffic, TRAINING on every frame.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "admit_training_start",
+      "inputs": [
+        "Training"
+      ],
+      "options": {
+        "console": [
+          "--training"
+        ]
+      },
+      "record": "settings.tsv (mode TRAINING) and the first record of the input log; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_training.rs::a_training_run_is_recorded_apart_from_a_live_one",
+      "reason": "Who started it is written nowhere. A training session keeps the entry chain as a live one does, and refuses a live recording."
+    },
+    {
+      "name": "training_pilot_words",
+      "class": "GAP",
+      "what": "HEADING, SPEED and RESUME, said to the simulated pilot of a training session.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "pilot_told",
+      "words": {
+        "training.rs": [
+          "HEADING",
+          "SPEED",
+          "RESUME"
+        ]
+      },
+      "record": "the ACTION row of the operator journal; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_training.rs::a_live_session_refuses_the_words_of_a_pilot_and_counts_them",
+      "reason": "They move simulated aircraft only, and a live session refuses them. The simulated neighbour's answers are on the chain under the other unit."
+    },
+    {
+      "name": "issued_package_activated",
+      "class": "GAP",
+      "what": "A console or run started on an issued adaptation package.",
+      "file": "tools/oa-adapt/src/local_inventory.rs",
+      "function": "verify_local_startup",
+      "options": {
+        "console": [
+          "--issued-package",
+          "--issued-manifest-sha256",
+          "--processor-id"
+        ],
+        "run": [
+          "--issued-package",
+          "--issued-manifest-sha256",
+          "--processor-id"
+        ]
+      },
+      "record": "settings.tsv at the start says the package was verified by its pin; processor-report.tsv has the pin, the version and the digests when the session closes; not an audit chain",
+      "when": "after",
+      "named": "nobody",
+      "on_failure": "The session does not start if settings.tsv cannot be written. One that ends before its close leaves no pin.",
+      "test": "tools/oa-adapt/src/local_inventory.rs::startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it",
+      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not), but who put it in force on this machine is written nowhere."
+    },
+    {
+      "name": "unissued_model",
+      "class": "GAP",
+      "what": "A console or run started on a bare snapshot file or the synthetic model, with no package.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "load_model",
+      "options": {
+        "console": [
+          "--snapshot",
+          "--synthetic-model"
+        ],
+        "run": [
+          "--snapshot",
+          "--synthetic-model"
+        ]
+      },
+      "record": "settings.tsv says a supplied snapshot or the synthetic model, and the processor report says unissued; not an audit chain",
+      "when": "before",
+      "named": "nobody",
+      "on_failure": "The session does not start if the settings cannot be written.",
+      "reason": "This is a way round the issue record: --snapshot takes any map file, with no pin, issuer or approver, and the frames do not say so (the bytes' digest is in the input log). OA-AUDIT-016 covers packages only."
+    },
+    {
+      "name": "console_without_sign_in",
+      "class": "GAP",
+      "what": "A console started without --controllers, so nobody signs in and every entry names a unit only.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "parse_args",
+      "options": {
+        "console": [
+          "--controllers",
+          "--preferences"
+        ]
+      },
+      "record": "the registry's digest in the input log when it is given; nothing when it is not",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_signin.rs::without_a_registry_sign_in_is_refused_and_nothing_else_moves",
+      "reason": "No start option makes sign-in required, and neither the frames nor the settings say it is off."
+    },
+    {
+      "name": "terrain_warning_source",
+      "class": "GAP",
+      "what": "run started with terrain warning on supplied data, on synthetic data, or off when neither option is given.",
+      "file": "tools/oa-regional-session/src/cli.rs",
+      "function": "run_session_with_radar",
+      "inputs": [
+        "EnableMsaw",
+        "EnableSyntheticMsaw"
+      ],
+      "options": {
+        "run": [
+          "--msaw-inputs",
+          "--synthetic-msaw"
+        ]
+      },
+      "record": "the settings of the run and the input log; not an audit chain",
+      "when": "before",
+      "named": "nobody",
+      "on_failure": "The run does not start if the settings cannot be written.",
+      "test": "tools/oa-regional-session/tests/cli.rs::explicit_synthetic_msaw_evaluates_warning_and_closes_evidence",
+      "reason": "Leaving the option out switches a safety net off. The settings say UNAVAILABLE_NOT_CONFIGURED. Nobody is named and nothing is on an audit chain."
+    },
+    {
+      "name": "site_files_and_limits",
+      "class": "GAP",
+      "what": "The files and limits a session is started with: areas, terrain volumes, codes, sectors, wake, dependent approaches, MCI, radar, route conformance, viewing position, the 3 NM separation settings.",
+      "file": "tools/oa-regional-session/src/cli.rs",
+      "function": "load_session_auxiliary",
+      "inputs": [
+        "SetPosition",
+        "SeparationSettings",
+        "EnableRouteConform",
+        "CrdaConfig",
+        "WakeConfig",
+        "CodeBank",
+        "SuaFile",
+        "AcquisitionFile",
+        "TerrainVolumes",
+        "RadarSetup"
+      ],
+      "options": {
+        "console": [
+          "--sector-config",
+          "--code-bank",
+          "--sua-file",
+          "--acquisition-file",
+          "--terrain-volumes"
+        ],
+        "run": [
+          "--code-bank",
+          "--sua-file",
+          "--wake-config",
+          "--crda-config",
+          "--mci-config",
+          "--position-profile",
+          "--separation-config",
+          "--radar-fusion",
+          "--radar-registration",
+          "--route-limit-m",
+          "--route-raise-after",
+          "--route-clear-after",
+          "--route-max-gap-s",
+          "--route-work-cap"
+        ]
+      },
+      "record": "a digest or the values in the input log, before the first cutoff; not an audit chain",
+      "when": "before",
+      "named": "nobody",
+      "on_failure": "The session does not start if a file cannot be read.",
+      "test": "tools/oa-regional-session/tests/operator_sectors.rs::a_replay_given_another_sector_config_is_refused_by_name",
+      "reason": "Each can turn a warning or a check on or off by being given or left out. Nobody is named and nothing is on an audit chain. A replay given another file is refused by name."
+    },
+    {
+      "name": "weather_layer",
+      "class": "GAP",
+      "what": "A console or run started with --weather, which draws the weather of a directory's files, or without it, which draws none; --weather-mode says which layer.",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "function": "regional_enable_weather",
+      "inputs": [
+        "WeatherSetup"
+      ],
+      "options": {
+        "console": [
+          "--weather",
+          "--weather-mode"
+        ],
+        "run": [
+          "--weather",
+          "--weather-mode"
+        ]
+      },
+      "record": "the settings in the input log, before the first cutoff; not an audit chain",
+      "when": "before",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The controller sees weather or none by how the session was started. Nobody is named and nothing is on an audit chain."
+    },
+    {
+      "name": "hold_limits",
+      "class": "GAP",
+      "what": "The hold limits a console is started with.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "hold_limits",
+      "options": {
+        "console": [
+          "--hold-efc-warn-s",
+          "--hold-max-efc-ahead-s"
+        ]
+      },
+      "record": "none: neither the settings nor the input log has them",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_holds.rs::without_limits_every_hold_command_is_refused_and_the_scope_says_nothing_of_holds",
+      "reason": "Without them every hold command is refused. A replay must be given the same limits by hand, since nothing in the run says what they were."
+    },
+    {
+      "name": "power_status_source",
+      "class": "GAP",
+      "what": "A console started with or without the directory that tells it the machine is on battery.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "parse_args",
+      "options": {
+        "console": [
+          "--power-status"
+        ]
+      },
+      "record": "each change of power is in the input log; that the option was left out is not",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/operator_power.rs::the_console_takes_the_power_status_directory_as_an_option",
+      "reason": "Without it the session never knows it is on battery and never sheds work."
+    },
+    {
+      "name": "session_recording",
+      "class": "GAP",
+      "what": "The input log of a session: on when --input-log is given, off when it is not, and ended with the session.",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "init_runner_with_holds",
+      "options": {
+        "console": [
+          "--input-log"
+        ],
+        "run": [
+          "--input-log"
+        ]
+      },
+      "record": "the log itself; that there is none is written nowhere",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "A log that stops is shown on the strip, INPUT LOG STOPPED n, and in the manifest; the session goes on.",
+      "test": "tools/oa-regional-session/tests/sector_failures.rs::a_failing_log_write_stops_the_log_and_not_the_session",
+      "reason": "A console on a display does not start without a log (its entries wait for their records); a scripted console and run may. Nobody is named and nothing is on an audit chain."
+    },
+    {
+      "name": "paths_devices_and_replay",
+      "class": "NOT NEEDED",
+      "what": "Where input and output are, the screen and keyboard, the size drawn, and the options of a replay or a measured window.",
+      "file": "tools/oa-regional-session/src/main.rs",
+      "function": "arguments_from",
+      "options": {
+        "console": [
+          "--input",
+          "--out",
+          "--script",
+          "--replay-log",
+          "--check-evidence",
+          "--drm",
+          "--tty",
+          "--connector",
+          "--input-device",
+          "--scalar-sha256",
+          "--scope-size"
+        ],
+        "run": [
+          "--input",
+          "--out",
+          "--check-evidence",
+          "--frame-size",
+          "--performance",
+          "--profile",
+          "--replay-start-ns",
+          "--replay-end-ns",
+          "--replay-warmup-start-ns",
+          "--review-view"
+        ]
+      },
+      "record": "the settings of the run",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "They change no flight, alert or protection. A replay writes no chain of its own entries: it repeats the logged ones."
+    },
+    {
+      "name": "idle_limit",
+      "class": "GAP",
+      "what": "--idle, or the default when it is left out, ends a console on a display that has had no input for that long (1 to 300 seconds).",
+      "file": "tools/oa-regional-session/src/operator.rs",
+      "function": "parse_idle",
+      "options": {
+        "console": [
+          "--idle"
+        ]
+      },
+      "record": "the error the console ends with; not the entry chain",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "It takes the picture away with no one acting, and who chose the limit is written nowhere. The console ends with native console idle limit reached; start the console again."
+    },
+    {
+      "name": "quarantine_release",
+      "class": "RECORDED",
+      "what": "A named maintainer releases a set-aside item after handling it by hand.",
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "function": "regional_acknowledge_quarantine_before_commit",
+      "inputs": [
+        "QuarantineAck"
+      ],
+      "options": {
+        "run": [
+          "--quarantine-release-source",
+          "--quarantine-release-instance",
+          "--quarantine-release-item",
+          "--manual-handoff-ref",
+          "--audit-registry",
+          "--audit-registry-sha256",
+          "--audit-log",
+          "--audit-count",
+          "--audit-tail",
+          "--audit-principal",
+          "--audit-role",
+          "--audit-time-ns"
+        ]
+      },
+      "actions": [
+        "QuarantineRelease"
+      ],
+      "record": "the chain given with --audit-log",
+      "when": "before",
+      "named": "person",
+      "on_failure": "The release is refused and the item stays set aside.",
+      "test": "tools/oa-regional-session/src/runtime.rs::quarantine_maintainer_appends_before_ack_and_refuses_audit_failure",
+      "reason": "The principal must be in the pinned registry and its role is the registry's."
+    },
+    {
+      "name": "adaptation_issue",
+      "class": "RECORDED",
+      "what": "oa-adapt issue writes an issued package.",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_issue",
+      "actions": [
+        "AdaptationIssue"
+      ],
+      "record": "the chain given with --audit-log",
+      "when": "before",
+      "named": "person",
+      "on_failure": "The first record cannot be written: no package is written. The package cannot be made after it: a second record, NOT ISSUED. The manifest was made and its write, its sync or the read-back failed: a second record, NOT COMPLETED, DIRECTORY RETAINED, with the manifest's SHA-256, since the package may be whole; the directory stays. The second record cannot be written: the operator is told that the first stands uncorrected.",
+      "test": "tools/oa-adapt/src/cli.rs::an_issue_that_fails_after_its_manifest_is_made_is_not_recorded_as_no_package",
+      "reason": "The principal is checked against a pinned registry. The issuer and approver written in the package are typed text and are not checked against it. The record comes first, so a stop of the program or of the machine between the record and the package leaves a record of an issue that did not happen, with no second record after it."
+    },
+    {
+      "name": "adaptation_cycle_check_loosened",
+      "class": "GAP",
+      "what": "oa-adapt build --allow-cycle-mismatch takes source files of different cycles.",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_build",
+      "options": {
+        "other": [
+          "--allow-cycle-mismatch"
+        ]
+      },
+      "record": "the output of the command",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "It loosens a check while a map is built. The map is in force only once a package of it is issued, and that record does not say the check was off."
+    },
+    {
+      "name": "adaptation_package_made",
+      "class": "NOT NEEDED",
+      "what": "oa-adapt package writes a package with no issue record.",
+      "file": "tools/oa-adapt/src/cli.rs",
+      "function": "run_package",
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "test": "tools/oa-regional-session/tests/processor_inventory.rs::unissued_package_refuses_cli_startup_and_writes_fault_report",
+      "reason": "Nothing starts from it (OA-AUDIT-016); it is the base an issue is made from."
+    },
+    {
+      "name": "certification",
+      "class": "RECORDED",
+      "what": "oa-certification records a certification.",
+      "file": "tools/oa-certification/src/lib.rs",
+      "function": "record_certification",
+      "actions": [
+        "Certification"
+      ],
+      "record": "the certification log",
+      "when": "before",
+      "named": "person",
+      "on_failure": "The command fails and no certification is reported.",
+      "test": "tools/oa-certification/src/lib.rs::audit_append_failure_returns_no_success_checkpoint",
+      "reason": "The principal needs the configure role in the pinned registry."
+    },
+    {
+      "name": "audit_log_verified",
+      "class": "NOT NEEDED",
+      "what": "oa-audit-verify reads a chain.",
+      "file": "crates/oa-audit-log/src/bin/oa-audit-verify.rs",
+      "function": "main",
+      "actions": [
+        "Verify"
+      ],
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "It reads and changes nothing."
+    },
+    {
+      "name": "support_bundle_accepted",
+      "class": "GAP",
+      "what": "regional-bundle takes in a session bundle; --allow-build accepts one of another build.",
+      "file": "tools/oa-regional-session/src/bundle.rs",
+      "function": "checked_lines",
+      "options": {
+        "other": [
+          "--allow-build"
+        ]
+      },
+      "record": "the report beside the bundle says what was checked and that the build was allowed",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "It loosens a check on evidence that is read offline, and names nobody. No session starts from it."
+    },
+    {
+      "name": "feed_recording",
+      "class": "GAP",
+      "what": "oa-feed started with or without --record, and its retention limits.",
+      "file": "crates/oa-feed/src/main.rs",
+      "function": "live",
+      "options": {
+        "feed": [
+          "--record",
+          "--record-raw",
+          "--sync-closed-segments",
+          "--stop-on-recording-failure",
+          "--max-bytes",
+          "--rotate-bytes",
+          "--retain-days",
+          "--peak-bytes-per-hour",
+          "--peak-rate-source"
+        ]
+      },
+      "record": "the program's own lines and the recording",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "A recording that fails is told on standard error, and stops the feed only with --stop-on-recording-failure.",
+      "reason": "Whether the feed is recorded, and for how long it is kept, is one person's choice at the start with no audit record."
+    },
+    {
+      "name": "migration_switch",
+      "class": "GAP",
+      "what": "The new automation is put in charge.",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "function": "select_candidate",
+      "actions": [
+        "MigrationFlip"
+      ],
+      "record": "none today: the library asks for a chain receipt of the configure role, and no program writes one",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "The library refuses the switch without a matching receipt.",
+      "test": "crates/oa-migration-switch/src/lib.rs::h1_h5_make_before_break_and_rollback",
+      "reason": "NOT BUILT: no program calls it. The library checks the role the receipt claims and does not look the principal up in a registry."
+    },
+    {
+      "name": "migration_rollback",
+      "class": "GAP",
+      "what": "The old automation is put back in charge.",
+      "file": "crates/oa-migration-switch/src/lib.rs",
+      "function": "rollback",
+      "actions": [
+        "MigrationRollback"
+      ],
+      "record": "none today, as for migration_switch",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "The library refuses the rollback without a matching receipt.",
+      "test": "crates/oa-migration-switch/src/lib.rs::h1_h5_make_before_break_and_rollback",
+      "reason": "NOT BUILT: no program calls it."
+    },
+    {
+      "name": "vulnerability_intake",
+      "class": "GAP",
+      "what": "A report of a vulnerability is taken in.",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "actions": [
+        "VulnerabilityIntake"
+      ],
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "NOT BUILT: the action and its roles are defined and no program takes a report."
+    },
+    {
+      "name": "vulnerability_disposition",
+      "class": "GAP",
+      "what": "What is done about a reported vulnerability is decided.",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "actions": [
+        "VulnerabilityDisposition"
+      ],
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "NOT BUILT: the action and its role are defined and no program records a decision."
+    },
+    {
+      "name": "runway_assignment",
+      "class": "GAP",
+      "what": "A runway is assigned to a flight.",
+      "file": "crates/oa-audit-core/src/lib.rs",
+      "function": "authorize",
+      "actions": [
+        "RunwayAssignment"
+      ],
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "NOT BUILT: the action and its roles are defined and no entry or program assigns a runway."
+    },
+    {
+      "name": "recording_made_into_session_input",
+      "class": "GAP",
+      "what": "regional-recording-import turns recordings into the input file of a session; --no-adsb leaves out every surveillance row that is not of the radar files.",
+      "file": "tools/oa-regional-session/src/bin/regional-recording-import.rs",
+      "function": "build_radar_bundle",
+      "options": {
+        "other": [
+          "--no-adsb"
+        ]
+      },
+      "record": "the reports and the manifest beside the file it writes",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "A session is started on the file, so what is left out here is not on the scope. The input log has the digest of the file, and neither the session nor its chain says how it was made or by whom."
+    },
+    {
+      "name": "archive_cut_into_a_clip",
+      "class": "GAP",
+      "what": "oa-adsb-clip keeps the reports of an archive inside a box and a time window; --allow-truncated ends as a success on an archive that breaks off.",
+      "file": "crates/oa-adsb/src/cli.rs",
+      "function": "parse_args",
+      "options": {
+        "other": [
+          "--allow-truncated"
+        ]
+      },
+      "record": "the lines the program prints",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The clip is written the same with the option and without it: only the exit status changes. The importer takes such a clip and a session is started on what it makes, and nothing in the clip says that the archive was cut short."
+    },
+    {
+      "name": "bundle_keys_and_signature",
+      "class": "GAP",
+      "what": "oa-bundle-sign makes a key pair and signs a session bundle, which regional-bundle import then takes.",
+      "file": "tools/oa-bundle-sign/src/main.rs",
+      "function": "run",
+      "record": "MANIFEST.sig in the bundle",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The signature names a key and not who used it. The bundle is evidence that is read offline and no session starts from it, but the trust in it rests on this act."
+    },
+    {
+      "name": "backup_picture_served",
+      "class": "GAP",
+      "what": "oa-dis-adapter serves displays the picture of the dissimilar backup in place of the engine's.",
+      "file": "tools/oa-dis-adapter/src/main.rs",
+      "function": "run",
+      "record": "standard error, for a block it drops",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "It changes what a controller sees. No program of this repository starts it; a person or a drill does, and nothing says who or when. The frames say that they are the backup's (status kind 23)."
+    },
+    {
+      "name": "offline_tools_loosened",
+      "class": "NOT NEEDED",
+      "what": "oa-scope-replay --allow-loss exits as a success though frames lost work, regional-nuisance --no-feed-interval leaves a bound out of a figure, and dis-compare --no-open-alerts leaves the open alerts out of its comparison of the engine and the backup.",
+      "file": "crates/oa-scope-replay/src/shell/cli.rs",
+      "function": "parse_args",
+      "options": {
+        "other": [
+          "--allow-loss",
+          "--no-feed-interval",
+          "--no-open-alerts"
+        ]
+      },
+      "record": "the output of the program: oa-scope-replay writes the loss and that it was allowed; the other two do not say that the option was given",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "They read recordings and write reports. No session and no display is behind them."
+    },
+    {
+      "name": "display_demo_entries",
+      "class": "NOT NEEDED",
+      "what": "Entries a display sends to oa-display-demo, which runs the engine on made-up traffic with no chain.",
+      "file": "tools/oa-display-demo/src/engine.rs",
+      "function": "pump",
+      "record": "none",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "The demo reads and counts them and none reaches the engine. The display kit's recorder makes no entries."
+    },
+    {
+      "name": "web_demo_entries",
+      "class": "NOT NEEDED",
+      "what": "Entries a visitor makes in the public web demo.",
+      "file": "crates/oa-demo-engine/src/core/desk.rs",
+      "function": "enter",
+      "record": "none; the visitor may save a log of the entries",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "A public demo with no controller. Its page says that it is a prototype that runs in the browser and sends nothing anywhere."
+    }
+  ],
+  "dropped_writes": [
+    {
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "contains": "let _ = record_entry(",
+      "reason": "end_recorded reads back whether the end is on the chain; if it is not the point-out stays open, is tried again and is shown, PO END NOT RECORDED n."
+    },
+    {
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "contains": "let _ = record_unwaited(",
+      "reason": "A late refusal: record_unwaited has counted a record that was not taken, and the strip shows it."
+    },
+    {
+      "file": "tools/oa-regional-session/src/commands.rs",
+      "contains": "let _ = record_unwaited(",
+      "reason": "The same for an entry that waited for its record."
+    },
+    {
+      "file": "tools/oa-regional-session/src/entry_held.rs",
+      "contains": "let _ = self.append(",
+      "reason": "put: a record no one waits for (a refusal, an alert control given at once, the expiry of an area). The append counts one that is not taken, and the strip shows it."
+    },
+    {
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "contains": "surveillance::surveillance_audit_ended(",
+      "reason": "The end of an alert control: the record stays pending, is tried again each frame and is shown, ALERT END NOT AUDITED n."
+    },
+    {
+      "file": "tools/oa-regional-session/src/runtime.rs",
+      "contains": "surveillance::surveillance_audit_ended(",
+      "reason": "The same in a session that does not defer its records."
+    },
+    {
+      "file": "tools/oa-regional-session/src/entry_audit.rs",
+      "contains": "append_gap_marker(",
+      "reason": "The last marker as the chain closes: with no marker written the gap stays open and the manifest says what was lost."
+    },
+    {
+      "file": "tools/oa-regional-session/src/entry_pending.rs",
+      "contains": "crate::entry_audit::append_queued(",
+      "reason": "The flush: a row with no sequence is reported as lost, and its command is refused or the loss is counted."
+    }
+  ],
+  "unaudited_callers": [
+    {
+      "file": "tools/oa-regional-measure/src/bin/regional-recovery-worker.rs",
+      "reason": "The recovery test's own worker: it steps the public synthetic fixture and is killed and restarted by the test. There is no controller."
+    }
+  ]
+}

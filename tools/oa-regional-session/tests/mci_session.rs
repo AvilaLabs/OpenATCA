@@ -93,6 +93,7 @@ fn run(dir: &Path, mci: Option<MciConfig>) -> PathBuf {
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),

@@ -48,6 +48,8 @@ fn runtime() -> RegionalRuntime {
 
 fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let mut engine = runtime();
+    // Most tests here are about a point-out's effects, not its records; `audited` adds a chain.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut engine);
     let mut events = vec![position(SECOND, 1)];
     let mut seq = 1;
     for body in [

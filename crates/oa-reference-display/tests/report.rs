@@ -209,6 +209,35 @@ fn a_status_is_presented_by_the_row_that_drew_it_and_only_required_items_are_lis
     assert_eq!(report.items[6].class, 77);
 }
 
+// Derivation: the missing entry records are a line of the strip's row, so the status is presented
+// when the row holds it whole and off the area when the row was cut short of it.
+// REQ: OA-AUDIT-018, OA-DIF-015
+#[test]
+fn the_missing_entry_records_are_presented_when_the_row_holds_their_line() {
+    let mut f = frame();
+    f.statuses.push(status(
+        dif::STATUS_ENTRY_NOT_AUDITED,
+        "ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN",
+    ));
+    let mut scratch = DisplayScratch::new(0, false);
+    scratch
+        .loss_row
+        .push_str("INPUT LOG STOPPED 3 | ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN");
+    assert_eq!(outcomes(&report_of(&f, &scratch, &[], &[])), vec![YES]);
+    // Drawn without its next step, for want of room, it is still the line.
+    scratch.loss_row.clear();
+    scratch
+        .loss_row
+        .push_str("INPUT LOG STOPPED 3 | ENTRY NOT AUDITED 2 | 12 TRACKS NOT SHOWN");
+    assert_eq!(outcomes(&report_of(&f, &scratch, &[], &[])), vec![YES]);
+    scratch.loss_row.clear();
+    scratch.loss_row.push_str("INPUT LOG STOPPED 3 | ENTRY");
+    assert_eq!(
+        outcomes(&report_of(&f, &scratch, &[], &[])),
+        vec![not(dif::REASON_OFF_AREA)]
+    );
+}
+
 // REQ: OA-DIF-015
 #[test]
 fn the_banner_has_room_for_its_lines_and_a_display_with_no_scope_draws_no_alert() {

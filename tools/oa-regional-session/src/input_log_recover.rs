@@ -67,8 +67,12 @@ pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery,
         match reader.next_record() {
             Ok(Some(_)) => records += 1,
             Ok(None) => break None,
-            // A training record out of place is not a torn end to cut off: the log is refused.
-            Err(fault) if fault.reason == crate::input_log::TRAINING_NOT_FIRST => {
+            // Neither a training record out of place nor a whole record of a later program is a torn
+            // end to cut off: the log is refused.
+            Err(fault)
+                if fault.reason == crate::input_log::TRAINING_NOT_FIRST
+                    || fault.reason.starts_with(crate::input_log::RECORD_NOT_KNOWN) =>
+            {
                 return Err(fault)
             }
             Err(fault) => break Some(format!("record {}: {}", fault.record, fault.reason)),
@@ -147,6 +151,8 @@ pub fn resume(
     let mut last_state = None;
     let mut cutoffs = 0u64;
     let mut records = 0u64;
+    // The old run's inputs follow the rule its log names, or the old one if it names none.
+    crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
     while let Some((_, input)) = reader
@@ -170,6 +176,13 @@ pub fn resume(
             last_state = Some(*state);
         }
         records += 1;
+    }
+    // The run goes on under the rule of today, and its log says from where.
+    if crate::runtime::regional_entry_rule(runtime) == crate::input_log_audit::EntryRule::Before {
+        log.apply_strict(
+            runtime,
+            &LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule),
+        )?;
     }
     // The records were judged again as they were written to the new log, under the present rules
     // whatever the old log named.

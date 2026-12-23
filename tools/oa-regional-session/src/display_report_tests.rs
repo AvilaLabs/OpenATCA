@@ -78,6 +78,8 @@ fn status_of(frame: &dif::PresentationFrame, kind: u8) -> Option<&dif::StatusRec
 /// `docs/operations/messages.toml`.
 const MSG_NOT_PRESENTING: u16 = 564;
 const MSG_REQUIRED_NOT_PRESENTED: u16 = 565;
+/// The number of ENTRY NOT AUDITED in the same list.
+const MSG_ENTRY_NOT_AUDITED: u16 = 827;
 
 // REQ: OA-DIF-017
 #[test]
@@ -182,6 +184,61 @@ fn report_list_full(
     dif::encode_report(&report, &mut told).expect("encodes");
     let taken = rig.accept(&told).expect("taken");
     (taken, rig.runtime.display_report_counts())
+}
+
+/// The report of the frame just sent, with its item of status kind `class` said to be not presented
+/// for `reason`, and every other item presented.
+fn report_status_missing(rig: &mut Rig, class: u8, reason: u8) {
+    let bytes = rig.report(10_000_000);
+    let mut report = dif::decode_report(&bytes).expect("a report");
+    let mut marked = 0;
+    for item in &mut report.items {
+        (item.outcome, item.reason) = (dif::OUTCOME_PRESENTED, 0);
+        if item.section == dif::ITEM_STATUS && item.class == class {
+            (item.outcome, item.reason) = (dif::OUTCOME_NOT_PRESENTED, reason);
+            marked += 1;
+        }
+    }
+    assert_eq!(marked, 1);
+    let mut told = Vec::new();
+    dif::encode_report(&report, &mut told).expect("encodes");
+    rig.accept(&told).expect("taken");
+}
+
+// Derivation: a display made before status kind 30 reports it not drawn in every frame, and the
+// status stands to the end of the session. Three frames of that raise nothing, and each is counted
+// under the kind. A display that knows the line and had no room for it raises the status, and so
+// does any other status an old display does not draw.
+// REQ: OA-DIF-018, OA-AUDIT-018
+#[test]
+fn an_older_display_that_does_not_draw_the_missing_records_raises_no_status_for_ever() {
+    let mut rig = Rig::new(60);
+    crate::runtime::regional_set_entries_unrecorded(&mut rig.runtime, 1);
+    let kind = usize::from(dif::STATUS_ENTRY_NOT_AUDITED);
+    for n in 1..=3 {
+        let frame = rig.step();
+        let line = status_of(&frame, dif::STATUS_ENTRY_NOT_AUDITED).expect("the line stands");
+        assert_eq!(line.flags, dif::FLAG_REQUIRED);
+        assert_eq!(line.next_step, dif::STEP_REPORT_TO_TECHNICIAN);
+        assert_eq!(line.msg, MSG_ENTRY_NOT_AUDITED);
+        assert!(status_of(&frame, dif::STATUS_REQUIRED_NOT_PRESENTED).is_none());
+        report_status_missing(
+            &mut rig,
+            dif::STATUS_ENTRY_NOT_AUDITED,
+            dif::REASON_NOT_DRAWN,
+        );
+        let counts = rig.runtime.display_report_counts();
+        assert_eq!(counts.statuses_by_kind[kind], n);
+    }
+    let frame = rig.step();
+    assert!(status_of(&frame, dif::STATUS_REQUIRED_NOT_PRESENTED).is_none());
+    report_status_missing(
+        &mut rig,
+        dif::STATUS_ENTRY_NOT_AUDITED,
+        dif::REASON_OFF_AREA,
+    );
+    let frame = rig.step();
+    assert!(status_of(&frame, dif::STATUS_REQUIRED_NOT_PRESENTED).is_some());
 }
 
 // REQ: OA-DIF-018

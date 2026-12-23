@@ -746,6 +746,8 @@ pub struct Surveillance {
     notice_refused_inputs: Option<String>,
     /// Inputs not logged since the input log stopped; drawn on the track-loss row.
     notice_log_stopped: Option<u64>,
+    /// Entry records not on the chain, since the session began; drawn on the track-loss row.
+    notice_entry_unrecorded: u64,
     /// The session's time of the last second the stopped log has on disk, when it is known.
     notice_log_on_disk: Option<i64>,
     /// Seconds the input log is behind the step, while raised.
@@ -1337,9 +1339,6 @@ fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::Eve
     let mut events = source.events.clone();
     events.items =
         crate::checkpoint::clone_vec(&source.events.items, source.events.items.capacity())?;
-    if source.fusion.is_some() {
-        return Err("a session with radar fusion has no transaction checkpoint".into());
-    }
     Ok((alerts, events))
 }
 
@@ -1489,6 +1488,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_lost_tracks: source.notice_lost_tracks.clone(),
         notice_refused_inputs: source.notice_refused_inputs.clone(),
         notice_log_stopped: source.notice_log_stopped,
+        notice_entry_unrecorded: source.notice_entry_unrecorded,
         notice_log_on_disk: source.notice_log_on_disk,
         notice_log_behind: source.notice_log_behind,
         links_lost: source.links_lost.clone(),
@@ -3208,13 +3208,12 @@ pub fn surveillance_new_with_profile_and_ca(
 ) -> Result<Surveillance, String> {
     validate_surveillance_profile(profile)?;
     let tracker_config = tracker_config_for_profile(profile);
-    let tracker = tracker_new(&tracker_config).map_err(err)?;
     let scope = new_regional_scope(model, cfg, profile)?;
     let ca_config = regional_ca_config(profile, preset.map(|(p, _)| p));
     let ca_run = ca_run_settings(&ca_config, preset.map(|(_, sha)| sha));
     let ca = ca_new(&ca_config).map_err(err)?;
     Ok(Surveillance {
-        tracker,
+        tracker: tracker_new(&tracker_config).map_err(err)?,
         fusion: None,
         key_renames: key_rename::KeyRenames::default(),
         adsb_check: None,
@@ -3301,6 +3300,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_lost_tracks: Vec::new(),
         notice_refused_inputs: None,
         notice_log_stopped: None,
+        notice_entry_unrecorded: 0,
         notice_log_on_disk: None,
         notice_log_behind: None,
         links_lost: Vec::new(),
@@ -3740,15 +3740,18 @@ pub(crate) fn surveillance_mci_suppressed(s: &Surveillance, a: u32, b: u32, now_
 }
 
 /// Takes one operator alert-control command (pair or group suppression, area inhibit, or the
-/// removal of one) on this session's table, audited before it takes effect. See
-/// [`crate::alert_control`].
+/// removal of one) on this session's table, audited before it takes effect; a record the chain does
+/// not take is added to `lost`. See [`crate::alert_control`].
 pub fn surveillance_alert_control(
     s: &mut Surveillance,
     audit: &mut crate::alert_control::AlertControlAudit,
     command: &crate::alert_control::AlertControlCommand,
+    lost: &mut u64,
 ) -> Result<crate::alert_control::AlertControlReceipt, crate::alert_control::AlertControlRefusal> {
-    match surveillance_alert_control_with(s, audit, command, &mut crate::entry_held::Sink::direct())
-    {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = surveillance_alert_control_with(s, audit, command, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(crate::alert_control::Ran::Done(receipt)) => Ok(receipt),
         Ok(crate::alert_control::Ran::Queued) => Err(crate::alert_control::AlertControlRefusal {
             reason: "command queued with no outbox; REPORT TO TECHNICIAN".into(),
@@ -4579,6 +4582,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_lost_tracks.clear();
     s.notice_refused_inputs = None;
     s.notice_log_stopped = None;
+    s.notice_entry_unrecorded = 0;
     s.notice_log_on_disk = None;
     s.notice_log_behind = None;
     s.notice_route = None;
@@ -8389,8 +8393,8 @@ pub(crate) fn surveillance_lost_links(s: &Surveillance) -> &[[u8; 4]] {
 }
 
 /// What the strip says that is not an alert, as the facts the session holds: the log stopped, the
-/// log behind, the alert ends not audited, the point-out ends not recorded and the tracks marked
-/// ISR.
+/// log behind, the alert ends not audited, the point-out ends not recorded, the entry records not
+/// on the chain and the tracks marked ISR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StripFacts {
     pub log_stopped: Option<u64>,
@@ -8398,6 +8402,7 @@ pub(crate) struct StripFacts {
     pub log_behind: Option<u32>,
     pub unaudited: u64,
     pub pointouts_unrecorded: u64,
+    pub entries_unrecorded: u64,
     pub isr: u32,
     /// The 3 NM settings the host gave (OA-CA-090, OA-CA-091).
     pub separation: Option<crate::separation_mode::SeparationSettings>,
@@ -8410,6 +8415,7 @@ pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
         log_behind: s.notice_log_behind,
         unaudited: s.ended_controls.audit_unwritten(),
         pointouts_unrecorded: pointouts_unrecorded_here(s),
+        entries_unrecorded: s.notice_entry_unrecorded,
         isr: s.notice_isr,
         separation: s.separation.configured(),
     }
@@ -8566,6 +8572,11 @@ pub(crate) fn set_log_behind_notice(s: &mut Surveillance, seconds: Option<u32>) 
     s.notice_log_behind = seconds;
 }
 
+/// Sets the count of entry records that are not on the chain (drawn on the status strip).
+pub(crate) fn set_entry_unrecorded_notice(s: &mut Surveillance, unrecorded: u64) {
+    s.notice_entry_unrecorded = unrecorded;
+}
+
 /// Tests: the seconds the strip is given for the "log behind" line.
 #[cfg(test)]
 pub(crate) fn log_behind_notice(s: &Surveillance) -> Option<u32> {
@@ -8646,6 +8657,16 @@ pub(crate) fn pointout_not_recorded_text(count: u64) -> String {
     format!("PO END NOT RECORDED {count}")
 }
 
+/// The strip line for entry records no one waited for that are not on the chain: a refusal, the
+/// late refusal of an entry recorded as accepted, or an expired take. A row with no room for the
+/// next step draws the line without it.
+pub(crate) fn entry_not_audited_text(unrecorded: u64) -> String {
+    format!(
+        "ENTRY NOT AUDITED {unrecorded}{}",
+        crate::entry_held::ENTRY_NOT_AUDITED_END
+    )
+}
+
 /// How many of the point-outs left open are between this scope's position and another: the sectors
 /// the console holds when it holds any, else the profile's scope unit; with neither, none.
 fn pointouts_unrecorded_here(s: &Surveillance) -> u64 {
@@ -8662,7 +8683,8 @@ fn pointouts_unrecorded_here(s: &Surveillance) -> u64 {
 }
 
 /// The lines that lead the track-loss row, each only when it applies: the stopped input log, the
-/// alert ends not on the chain, and the point-out ends not on the chain.
+/// alert ends not on the chain, the point-out ends not on the chain, and the entry records not on
+/// the chain.
 #[cfg(test)]
 fn lead_lines(s: &Surveillance, unlogged: Option<u64>, unaudited: u64) -> Vec<String> {
     let mut lead: Vec<String> = unlogged.map(log_stopped_text).into_iter().collect();
@@ -8673,6 +8695,9 @@ fn lead_lines(s: &Surveillance, unlogged: Option<u64>, unaudited: u64) -> Vec<St
     let po = pointouts_unrecorded_here(s);
     if po > 0 {
         lead.push(pointout_not_recorded_text(po));
+    }
+    if s.notice_entry_unrecorded > 0 {
+        lead.push(entry_not_audited_text(s.notice_entry_unrecorded));
     }
     lead
 }

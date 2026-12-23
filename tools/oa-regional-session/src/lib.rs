@@ -41,6 +41,8 @@ pub mod emergency_console;
 pub mod emergency_marks;
 pub mod entry_audit;
 pub(crate) mod entry_chain_writer;
+#[cfg(test)]
+mod entry_family_failure_tests;
 mod entry_held;
 #[cfg(test)]
 mod entry_inline_tests;
@@ -67,6 +69,7 @@ pub mod identity_book;
 pub mod identity_claims;
 pub mod identity_measure;
 pub mod input_log;
+pub mod input_log_audit;
 mod input_log_codec;
 mod input_log_codec_ext;
 #[cfg(test)]
@@ -197,6 +200,8 @@ use oa_regional_input::checkpoint;
 mod nas_route_stage_tests;
 #[cfg(test)]
 mod recordings_runtime_tests;
+#[cfg(test)]
+mod run_log_options_tests;
 #[cfg(test)]
 mod test_texts;
 

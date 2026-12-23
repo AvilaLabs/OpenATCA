@@ -230,7 +230,7 @@ Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavail
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
 stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 reduced separation, not required (subject 0 the count of tracks not eligible for it, subject 1 the basis in use and the
-declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training, 27 emergency not passed, 28 emergency check aircraft, 29 link to a neighbouring facility lost. Statuses appear in rank order; a display draws them in that order and
+declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training, 27 emergency not passed, 28 emergency check aircraft, 29 link to a neighbouring facility lost, 30 entry records not audited. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only
 while they stand, so a frame with neither is the bytes it always was (`PRESENTATION_REPORT.md`, section 6): kind
 20 says a display that reported has stopped reporting what it presents, kind 21 that the newest report on time
@@ -253,6 +253,8 @@ Kind 27 is written from the offer of a flight with a marked emergency (3.14) to 
 Kind 26 is written by the engine in every frame of a training session and in no other (`docs/design/TRAINING.md`): subject 0, the text `TRAINING` (message 763), required, no next step. It is the first status of the frame, so a display that draws the statuses in order draws it first; no alert, track or other status of the frame changes with it, and a frame of a live session is the bytes it always was.
 
 Kind 29 is one status for each neighbouring facility whose link is lost (OA-DSP-197): the text `LINK <name> LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN` (message 765), required, `subject` counting the lost links from 0. It is not a banner line; the reference display says the lost links as the last part of the track-loss row, by name or by count (OA-DSP-198).
+
+Kind 30 is written by the engine only while entry records are missing from the audit chain (OA-AUDIT-018): subject 0, the text `ENTRY NOT AUDITED n - REPORT TO TECHNICIAN` (message 827) with the count since the session began, required, next step 1. A display with no room for every line of its row may draw it without the next step. The records are the refusal of an entry or of a command, the refusal that follows a record already on the chain, a command that took effect at once, an expired take, and the expiry of an area set by hand; the count does not go down. No alert, track or other status of the frame changes with it, and a frame of a session that lost none is the bytes it always was.
 
 ### 3.5 List row (section 5), 32 bytes plus text
 

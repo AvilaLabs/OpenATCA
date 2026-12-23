@@ -50,6 +50,7 @@ fn run_logged_with(
             bytes,
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -176,6 +177,7 @@ fn the_committed_real_excerpt_through_the_cli_replays_from_its_file() {
             bytes: converted.normalized_tsv.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -264,6 +266,7 @@ fn the_whole_five_minute_excerpt_through_the_cli_replays_from_its_file() {
             bytes: converted.normalized_tsv.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -358,6 +361,7 @@ fn run_free(bytes: &[u8], dir: &std::path::Path) {
             bytes,
             radar: None,
             input_log: None,
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -377,8 +381,8 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     let free = temp("fills-free");
     run_free(rows.as_bytes(), &free);
     let dir = temp("fills");
-    // Four records fit; the session has more inputs than that.
-    oa_regional_session::input_log_file::set_thread_limits(Some((4, u64::MAX)));
+    // Five records fit, the rule of the entry records and four cutoffs; the session has more.
+    oa_regional_session::input_log_file::set_thread_limits(Some((5, u64::MAX)));
     let log = run_logged(rows.as_bytes(), &dir, RegionalCliProfile::Default);
     oa_regional_session::input_log_file::set_thread_limits(None);
     // Every frame was published, as with no log.
@@ -394,7 +398,7 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("input_log_stopped\t"))
         .map(str::to_owned)
         .expect("the manifest names the stop");
-    assert!(stop.starts_with("input_log_stopped\t4\t"), "{stop}");
+    assert!(stop.starts_with("input_log_stopped\t5\t"), "{stop}");
     assert!(stop.contains("input log full"), "{stop}");
     // A run whose log is a part of it is not marked complete: its marker says what it is.
     assert!(free.join("out/COMPLETE").exists());
@@ -409,13 +413,13 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("stopped\t"))
         .expect("a stop line");
     assert!(
-        stopped.starts_with("stopped\t4\tinput log full"),
+        stopped.starts_with("stopped\t5\tinput log full"),
         "{stopped}"
     );
     let unlogged = lines.last().unwrap();
     assert!(unlogged.starts_with("unlogged\t"), "{unlogged}");
     assert!(unlogged["unlogged\t".len()..].parse::<u64>().unwrap() > 0);
-    // The four records it holds replay to the live evidence of those records.
+    // The five records it holds replay to the live evidence of those records.
     let report = replay_input_log(
         &log,
         &ModelSource::Synthetic,
@@ -425,7 +429,7 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     )
     .expect("the valid prefix matches the live evidence");
     assert!(
-        report.contains("replay matches live evidence: 4 records"),
+        report.contains("replay matches live evidence: 5 records"),
         "{report}"
     );
     assert!(report.contains("INPUT LOG STOPPED AT "), "{report}");
@@ -476,6 +480,7 @@ fn run_with(options: RegionalSessionOptions, dir: &std::path::Path) -> PathBuf {
             bytes: synthetic_rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),
@@ -524,4 +529,72 @@ fn the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_abse
     assert!(with.len() > without.len());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&plain_dir);
+}
+
+/// A session input that holds one controller entry. The entry is refused (its flight is not
+/// there), which is enough: what the test is about is whether a chain stands behind it.
+fn input_with_a_controller_entry() -> String {
+    let mut text = synthetic_rows();
+    text.push_str("v1\t8000000000\t8000000000\t100\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000\n");
+    text
+}
+
+fn run_entries(entry_audit: Option<&std::path::Path>, dir: &std::path::Path) -> Result<(), String> {
+    run_session_with_radar(
+        SessionInput {
+            bytes: input_with_a_controller_entry().as_bytes(),
+            radar: None,
+            input_log: None,
+            entry_audit,
+            weather: None,
+        },
+        &dir.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+}
+
+// Derivation: the input holds one COMMAND row. With no --entry-audit the program refuses to start
+// and names the option; no output directory is made. With a new chain file the session runs and
+// the refused entry is on the chain (the file exists only once a record is written).
+// REQ: OA-AUDIT-017, OA-REG-077
+#[test]
+fn an_input_with_controller_entries_needs_an_entry_audit_chain_to_start() {
+    let dir = temp("entry-audit-required");
+    let error = run_entries(None, &dir).expect_err("no chain, no start");
+    assert!(error.contains("--entry-audit FILE"), "{error}");
+    assert!(!dir.join("out").exists(), "nothing was started");
+
+    let chain = dir.join("entry.audit");
+    run_entries(Some(&chain), &dir).expect("a chain is configured");
+    assert!(
+        std::fs::metadata(&chain).is_ok_and(|m| m.len() > 0),
+        "the entry is on the chain"
+    );
+    // A chain that already holds records cannot be started again, and the run says so instead of
+    // going on without one.
+    let again = temp("entry-audit-left-behind");
+    let error = run_entries(Some(&chain), &again).expect_err("a chain left behind");
+    assert!(!error.contains("--entry-audit FILE"), "{error}");
+    // An input with no entries starts without one.
+    let quiet = temp("entry-audit-not-needed");
+    run_session_with_radar(
+        SessionInput {
+            bytes: synthetic_rows().as_bytes(),
+            radar: None,
+            input_log: None,
+            entry_audit: None,
+            weather: None,
+        },
+        &quiet.join("out"),
+        &ModelSource::Synthetic,
+        &MsawSource::Disabled,
+        None,
+        options(RegionalCliProfile::Default),
+        None,
+    )
+    .expect("no entries, no chain needed");
 }

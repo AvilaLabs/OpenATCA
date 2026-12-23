@@ -356,7 +356,14 @@ impl ReportMonitor {
                     item.class,
                     dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED
                 );
+            // A display made before this status draws no line for it and says so of every frame, and
+            // the count it carries never goes down: REQUIRED NOT PRESENTED would stand to the end of
+            // the session and hide the next item that is not shown. Counted under its kind.
+            let unknown_there = item.section == dif::ITEM_STATUS
+                && item.class == dif::STATUS_ENTRY_NOT_AUDITED
+                && item.reason == dif::REASON_NOT_DRAWN;
             let excused = own_status
+                || unknown_there
                 || (item.reason == dif::REASON_LIST_FULL
                     && grade.is_some_and(|g| g != 0 && g < dif::GRADE_WARNING));
             if !excused {

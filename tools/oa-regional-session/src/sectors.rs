@@ -841,15 +841,12 @@ pub(crate) fn run(
     facts: &[FlightFact],
     audit: &mut AlertControlAudit,
     cmd: &SectorCommand,
+    lost: &mut u64,
 ) -> Result<SectorReceipt, SectorRefusal> {
-    match run_with(
-        session,
-        clock_ns,
-        facts,
-        audit,
-        cmd,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(session, clock_ns, facts, audit, cmd, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(receipt)) => Ok(receipt),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),

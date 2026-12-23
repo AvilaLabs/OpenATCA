@@ -2228,6 +2228,37 @@ fn shed_statuses(p: &mut Presentation, rt: &RegionalRuntime) {
     push_status(p, dif::STATUS_SHED, subject, dif::FLAG_REQUIRED, &text);
 }
 
+/// The records the audit chain did not take: an alert's end, a point-out's end, an entry's record.
+fn unaudited_statuses(p: &mut Presentation, facts: &surv::StripFacts) {
+    if facts.unaudited > 0 {
+        push_status(
+            p,
+            dif::STATUS_ALERT_END_NOT_AUDITED,
+            0,
+            dif::FLAG_REQUIRED,
+            &surv::alert_end_not_audited_text(facts.unaudited),
+        );
+    }
+    if facts.pointouts_unrecorded > 0 {
+        push_status(
+            p,
+            dif::STATUS_POINTOUT_NOT_RECORDED,
+            0,
+            dif::FLAG_REQUIRED,
+            &surv::pointout_not_recorded_text(facts.pointouts_unrecorded),
+        );
+    }
+    if facts.entries_unrecorded > 0 {
+        push_status(
+            p,
+            dif::STATUS_ENTRY_NOT_AUDITED,
+            0,
+            dif::FLAG_REQUIRED,
+            &surv::entry_not_audited_text(facts.entries_unrecorded),
+        );
+    }
+}
+
 /// The words of a stopped log, with the last second on disk when one is.
 fn log_stopped_status(unlogged: u64, on_disk: Option<i64>) -> String {
     on_disk.map_or_else(
@@ -2336,24 +2367,7 @@ fn statuses(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>, mode: &
             &surv::log_behind_text(seconds),
         );
     }
-    if facts.unaudited > 0 {
-        push_status(
-            p,
-            dif::STATUS_ALERT_END_NOT_AUDITED,
-            0,
-            required,
-            &surv::alert_end_not_audited_text(facts.unaudited),
-        );
-    }
-    if facts.pointouts_unrecorded > 0 {
-        push_status(
-            p,
-            dif::STATUS_POINTOUT_NOT_RECORDED,
-            0,
-            required,
-            &surv::pointout_not_recorded_text(facts.pointouts_unrecorded),
-        );
-    }
+    unaudited_statuses(p, &facts);
     // The notices the engine itself raises. How many data blocks this display could not place, or
     // shortened, is the display's own count and is not published.
     if surv::surveillance_has_strip_notices(s) {

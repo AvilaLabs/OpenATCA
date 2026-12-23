@@ -4,8 +4,8 @@
 
 use crate::alert_control::AlertControlAudit;
 use crate::holds::{
-    next_time_of_day, refusal_text, run, HoldCommand, HoldFields, HoldRequest, HoldSession,
-    NOT_CONFIGURED,
+    next_time_of_day, refusal_text, HoldCommand, HoldFields, HoldReceipt, HoldRefusal, HoldRequest,
+    HoldSession, NOT_CONFIGURED,
 };
 use crate::input_log::{encode_input, LogInput};
 use oa_flight::{key_gufi, FlightKey};
@@ -14,6 +14,17 @@ use std::cell::RefCell;
 
 const S: i64 = 1_000_000_000;
 const REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\tmonitor\n";
+
+/// The family's run on the chain itself; what the chain did not take is another file's concern.
+fn run(
+    session: &mut Option<Box<HoldSession>>,
+    clock_ns: Option<i64>,
+    lookup: crate::holds::FlightLookup<'_>,
+    audit: &mut AlertControlAudit,
+    cmd: &HoldCommand,
+) -> Result<HoldReceipt, HoldRefusal> {
+    crate::holds::run(session, clock_ns, lookup, audit, cmd, &mut 0)
+}
 
 fn config() -> Config {
     Config {

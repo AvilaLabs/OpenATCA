@@ -9,6 +9,7 @@
 //! Class: shell. Nothing here names the engine: the frame is data and the placements are the
 //! display's own.
 
+use crate::controls::LEAD_NEXT_STEP;
 use crate::declutter::{CaPairState, CA_LIST_ROWS, MSAW_LIST_ROWS};
 use crate::scope::DisplayScratch;
 use oa_display::core::alert_markers::NO_POSITION_E7;
@@ -226,7 +227,7 @@ fn alert_outcome(
 
 /// True for a status kind this display does not know: one past the newest it was written for.
 pub(crate) const fn unknown_kind(kind: u8) -> bool {
-    kind > dif::STATUS_LINK_LOST
+    kind > dif::STATUS_ENTRY_NOT_AUDITED
 }
 
 /// How a status was shown: a banner kind (the two statuses of a display that does not present
@@ -288,9 +289,13 @@ fn status_outcome(
         | dif::STATUS_LOG_BEHIND
         | dif::STATUS_ALERT_END_NOT_AUDITED
         | dif::STATUS_POINTOUT_NOT_RECORDED
+        | dif::STATUS_ENTRY_NOT_AUDITED
         | dif::STATUS_CAPACITY
         | dif::STATUS_ISR => {
-            if scratch.loss_row.contains(status.text.as_str()) {
+            // A row with no room for every notice draws a line without its next step.
+            let text = status.text.as_str();
+            let words = text.strip_suffix(LEAD_NEXT_STEP).unwrap_or(text);
+            if scratch.loss_row.contains(words) {
                 Ok(())
             } else if scratch.loss_row.is_empty() {
                 Err(dif::REASON_NOT_DRAWN)

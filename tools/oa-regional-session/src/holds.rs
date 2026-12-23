@@ -505,15 +505,12 @@ pub(crate) fn run(
     lookup: FlightLookup<'_>,
     audit: &mut AlertControlAudit,
     cmd: &HoldCommand,
+    lost: &mut u64,
 ) -> Result<HoldReceipt, HoldRefusal> {
-    match run_with(
-        session,
-        clock_ns,
-        lookup,
-        audit,
-        cmd,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(session, clock_ns, lookup, audit, cmd, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(receipt)) => Ok(receipt),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),

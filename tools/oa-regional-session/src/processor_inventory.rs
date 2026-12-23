@@ -57,6 +57,10 @@ pub fn unpinned_source_report() -> String {
     report
 }
 
+/// The line that ends the report of a startup refused because the package was never issued.
+pub const NOT_ISSUED_LINE: &str =
+    "issue_record\tMISSING\tthe manifest names no issuer and no approver\n";
+
 /// Bounded report emitted when startup cannot verify the independent issue pin.
 pub fn startup_refusal_report(
     processor_id: u32,

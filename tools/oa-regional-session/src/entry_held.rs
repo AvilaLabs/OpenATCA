@@ -34,12 +34,19 @@
 //!
 //! A command that brings a warning back never waits and is never refused because of the disk: it
 //! takes effect at its own logged input and its record goes to the outbox with no ticket. If that
-//! record is lost, the gap marker counts it and the controller is told the warning is back on and
-//! was not recorded.
+//! record is lost, the gap marker counts it, the strip counts it, and the controller is told the
+//! warning is back on and was not recorded.
+//!
+//! A record that is lost is counted here and nowhere else in a family ([`Sink::append`],
+//! [`Sink::put`]): what a family returns of it is for the console row, and is never the count.
 
 use crate::alert_control::AlertControlAudit;
 use crate::entry_pending::{PendingEntries, Queued};
 use oa_audit_core::Event;
+
+/// The end of the strip's line of entry records that are not on the chain: the message number and
+/// the next step of the status follow it.
+pub(crate) const ENTRY_NOT_AUDITED_END: &str = " - REPORT TO TECHNICIAN";
 
 /// What an append came to.
 // A7.2: cold enum, size guard waived; one per record.
@@ -111,6 +118,8 @@ pub(crate) struct Sink<'a> {
     pending: Option<&'a mut PendingEntries>,
     mode: Mode,
     queued: Option<Queued>,
+    /// The records a sink with no outbox could not append (see [`Sink::lost`]).
+    lost: u64,
 }
 
 impl<'a> Sink<'a> {
@@ -119,6 +128,7 @@ impl<'a> Sink<'a> {
             pending: None,
             mode: Mode::Direct,
             queued: None,
+            lost: 0,
         }
     }
 
@@ -127,6 +137,7 @@ impl<'a> Sink<'a> {
             pending: Some(pending),
             mode,
             queued: None,
+            lost: 0,
         }
     }
 
@@ -167,10 +178,55 @@ impl<'a> Sink<'a> {
         self.queued.take()
     }
 
+    /// The records the chain itself did not take, for a session that does not defer: the caller
+    /// adds them to its count. With an outbox they are counted in its table, and this is 0.
+    pub(crate) fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// Counts one record that was not made or not taken, for the strip (OA-AUDIT-018).
+    pub(crate) fn count_lost(&mut self) {
+        match self.pending.as_deref_mut() {
+            Some(pending) => pending.note_unrecorded(),
+            None => self.lost = self.lost.saturating_add(1),
+        }
+    }
+
+    /// Appends a record no one waits for (`None` when it could not be made): it is on the chain,
+    /// queued, or counted. There is nothing for the caller to do about it, so nothing is returned.
+    pub(crate) fn put(
+        &mut self,
+        audit: &mut AlertControlAudit,
+        event: Option<Event>,
+        record: Record,
+    ) {
+        let Some(event) = event else {
+            return self.count_lost();
+        };
+        // One that fails is counted by the append.
+        let _ = self.append(audit, event, record);
+    }
+
     /// Makes the append of `event`. On a chain not deferred it is appended and the chain position
     /// of `audit` moves; with the chain deferred it is queued, or compared with the record
-    /// admitted.
+    /// admitted. A record that fails is counted here, once, whatever the family makes of it: all
+    /// but an alert end, which its caller keeps and tries again, and a second pass whose record is
+    /// on the chain already.
     pub(crate) fn append(
+        &mut self,
+        audit: &mut AlertControlAudit,
+        event: Event,
+        record: Record,
+    ) -> Append {
+        let kept = record == Record::End || (record == Record::Command && self.is_second());
+        let appended = self.append_uncounted(audit, event, record);
+        if !kept && matches!(appended, Append::Failed(_)) {
+            self.count_lost();
+        }
+        appended
+    }
+
+    fn append_uncounted(
         &mut self,
         audit: &mut AlertControlAudit,
         event: Event,
@@ -297,12 +353,16 @@ impl Sink<'_> {
             // refusal is queued behind it.
             Append::Failed(reason) if self.is_second() => {
                 let reason = reason.0;
-                let audited = refusal(&reason).is_some_and(|event| {
-                    matches!(
+                let audited = match refusal(&reason) {
+                    Some(event) => matches!(
                         self.append(audit, event, Record::Refusal),
                         Append::Recorded { .. } | Append::Queued
-                    )
-                });
+                    ),
+                    None => {
+                        self.count_lost();
+                        false
+                    }
+                };
                 Landing::Refused { reason, audited }
             }
             Append::Failed(error) => Landing::Failed(error),
@@ -339,10 +399,7 @@ pub(crate) fn queue_refusal_event(
     event: Option<Event>,
     reason: &str,
 ) -> String {
-    if let Some(event) = event {
-        let mut sink = Sink::new(pending, Mode::End);
-        let _ = sink.append(audit, event, Record::Refusal);
-    }
+    Sink::new(pending, Mode::End).put(audit, event, Record::Refusal);
     format!("REFUSED: {}", reason.to_ascii_uppercase())
 }
 

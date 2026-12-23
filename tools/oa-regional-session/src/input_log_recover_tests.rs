@@ -130,6 +130,51 @@ fn recovery_stops_at_the_first_record_that_does_not_verify() {
     assert!(clean.records > 2);
 }
 
+// Derivation: a record of kind 200 with the sequence, the link and the hash of the chain is whole: a
+// later program wrote it. Cutting it, and every record after it, as a torn end would lose what that
+// program ran without a word, so the log is refused, by the record and its kind, and nothing is
+// written beside it. The same record short of its last byte is a torn end, and is cut.
+// REQ: OA-REG-078
+#[test]
+fn a_whole_record_of_a_kind_not_known_refuses_the_log_and_is_not_cut() {
+    let dir = scratch("later-kind");
+    let (path, _) = finished(&dir, 2);
+    let mut bytes = read(&path);
+    let clean = recover_prefix(&bytes[..], bytes.len() as u64).unwrap();
+    let start = bytes.len();
+    bytes.extend_from_slice(&clean.records.to_le_bytes());
+    bytes.push(200);
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&[1, 2, 3]);
+    bytes.extend_from_slice(&clean.tail);
+    let digest = oa_sha256::sha256(&bytes[start..]);
+    bytes.extend_from_slice(&digest);
+
+    let fault = recover_prefix(&bytes[..], bytes.len() as u64).expect_err("refused, not cut");
+    assert_eq!(fault.record, clean.records);
+    assert!(
+        fault.reason.starts_with(crate::input_log::RECORD_NOT_KNOWN)
+            && fault.reason.contains("kind 200"),
+        "{}",
+        fault.reason
+    );
+    let later = dir.join("later.oalog");
+    std::fs::write(&later, &bytes).unwrap();
+    let mut runtime = runtime();
+    let adaptation = regional_adaptation_sha256(&runtime);
+    let new = FileLog::create(&dir.join("new.oalog"), adaptation).unwrap();
+    let refused = crate::input_log_recover::resume(&later, new, &mut runtime)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(refused.contains("kind 200"), "{refused}");
+    assert!(!dir.join("later.oalog.recovered").exists());
+
+    let torn = recover_prefix(&bytes[..bytes.len() - 1], bytes.len() as u64 - 1).unwrap();
+    assert_eq!(torn.records, clean.records);
+    assert_eq!(torn.whole_bytes, start as u64);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // Derivation: a clean stop drains the writer before the run reports done, so the durable file
 // beside the evidence holds the line for all 5 cutoffs: 5 records on disk, 5 cutoffs durable of 5 handed over,
 // and no wait for room (five cutoffs are far under the ten the channel holds). Whether "log

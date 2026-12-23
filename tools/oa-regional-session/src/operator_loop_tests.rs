@@ -295,6 +295,95 @@ fn entries_made_on_the_console_are_accepted_by_the_loop_and_the_log_replays() {
     let _ = fs::remove_dir_all(output);
 }
 
+/// The expired takes of a log, in order: `queued` through the outbox, or `appended` beside it.
+fn logged_expired_takes(inputs: &[LogInput]) -> Vec<&'static str> {
+    use crate::input_log_audit::AuditInput;
+    let expired = |entry: &EntryLog| entry.result == EntryLogResult::Expired;
+    inputs
+        .iter()
+        .filter_map(|input| match input {
+            LogInput::Audit(AuditInput::QueueEntry(entry)) if expired(entry) => Some("queued"),
+            LogInput::RecordEntry(entry) if expired(entry) => Some("appended"),
+            _ => None,
+        })
+        .collect()
+}
+
+// Derivation: a take waits 5 s for its ENTER, so one at 5 s finds it expired. The console
+// waits for no record there, so with the entries deferred the record goes through the outbox, as an
+// input of its own; appended beside the outbox it would be refused and the take not recorded. The
+// offer, the expired take and the request after it are three records of the chain, in that order.
+// REQ: OA-REG-116, OA-AUDIT-018
+#[test]
+fn a_take_left_to_expire_with_deferral_on_is_queued_recorded_and_replayed() {
+    let log = std::env::temp_dir().join(format!("oa-loop-expired-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("expired", &log, 20, true);
+    let mut at = |second: u64, line: &str| {
+        let stamp = ClockStamp {
+            wall_ms: 1_000,
+            monotonic_ns: second * 1_000_000_000,
+        };
+        let action = parse_action(line).unwrap();
+        assert!(!runner.action(action, stamp).unwrap(), "{line}");
+        let began = Instant::now();
+        while !nothing_waits(&runner) {
+            assert!(began.elapsed() < Duration::from_secs(20), "{line} waited");
+            runner.wait_pass().unwrap();
+        }
+    };
+    for (second, line) in [
+        (0, "HO_OFFER 2"),
+        (0, "NEXT"),
+        (0, "SELECT ABC101"),
+        (0, "ACTOR 2"),
+        (10, "HO_TAKE 2"),
+        (15, "ENTER"),
+        (15, "NEXT"),
+        (16, "SELECT ABC101"),
+        (16, "ACTOR 1"),
+        (16, "PO_REQUEST 2"),
+        (16, "NEXT"),
+    ] {
+        at(second, line);
+    }
+    let expired = journal_rows(&runner, "TAKE_EXPIRED");
+    assert_eq!(expired, ["queued"], "the console says its record waits");
+    let chain = output.join(ENTRY_AUDIT_FILE);
+    let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+    let mut results = Vec::new();
+    oa_audit_log::shell::read_records(&chain, checkpoint, &mut |record| {
+        let details = &record.event.details[..usize::from(record.event.details_len)];
+        results.push(String::from_utf8_lossy(details).contains("EXPIRED"));
+    })
+    .unwrap();
+    assert_eq!(
+        results,
+        [false, true, false],
+        "offer, expired take, request"
+    );
+    runner.finish_log().unwrap();
+    assert_eq!(
+        logged_expired_takes(&logged_inputs(&runner, &log)),
+        ["queued"]
+    );
+    let evidence = crate::input_log_file::evidence_path(&log);
+    let replayed = replay_input_log_with_files(
+        &log,
+        &crate::cli::ModelSource::Synthetic,
+        Some(&evidence),
+        None,
+        &ConsoleFiles::default(),
+    )
+    .unwrap();
+    assert!(
+        replayed.starts_with("replay matches live evidence"),
+        "{replayed}"
+    );
+    let _ = fs::remove_file(&log);
+    let _ = fs::remove_file(&evidence);
+    let _ = fs::remove_dir_all(output);
+}
+
 // Every ring is lost: the loop still gets there, by the bound its wait always has (the idle pass,
 // or the entry's deadline when that is nearer), and the entries are accepted.
 // REQ: OA-REG-116

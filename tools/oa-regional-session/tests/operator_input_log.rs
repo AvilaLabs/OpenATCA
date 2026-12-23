@@ -90,12 +90,15 @@ fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
             .any(|line| line.contains("audited=") && line.contains("chain=")),
         "evidence lacks the alert control:\n{lines}"
     );
-    // The console's entry chain is the first record, so the replay rebuilds it too.
-    assert!(lines
-        .lines()
-        .next()
-        .unwrap()
-        .contains("audit chain Entry started"));
+    // The rule of the entry records and then the console's entry chain are the first records, so the
+    // replay rebuilds the chain under the rule it was written under.
+    let first: Vec<&str> = lines.lines().take(2).collect();
+    assert!(first[0].contains("entry record rule 1"), "{}", first[0]);
+    assert!(
+        first[1].contains("audit chain Entry started"),
+        "{}",
+        first[1]
+    );
 
     let replay = run(
         &executable,
@@ -164,8 +167,9 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     fs::write(&script, text).unwrap();
     let free = console_run(&input, &script, None);
     let log = temp_path("fill-log");
-    // Room for a handful of records: the chain start, a step or two, then the bound.
-    oa_regional_session::input_log_file::set_thread_limits(Some((6, u64::MAX)));
+    // Room for a handful of records: the rule of the entry records, the chain start, a step or two,
+    // then the bound.
+    oa_regional_session::input_log_file::set_thread_limits(Some((7, u64::MAX)));
     let logged = console_run(&input, &script, Some(&log));
     oa_regional_session::input_log_file::set_thread_limits(None);
     let evidence = PathBuf::from(format!("{}.evidence", log.display()));
@@ -175,7 +179,7 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("stopped\t"))
         .expect("the evidence file says where the log stopped");
     assert!(
-        stopped.starts_with("stopped\t6\tinput log full"),
+        stopped.starts_with("stopped\t7\tinput log full"),
         "{stopped}"
     );
     assert!(lines.lines().last().unwrap().starts_with("unlogged\t"));
@@ -204,7 +208,7 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     )
     .expect("the valid prefix matches the live evidence");
     assert!(
-        report.contains("replay matches live evidence: 6 records"),
+        report.contains("replay matches live evidence: 7 records"),
         "{report}"
     );
     assert!(report.ends_with("AND FOR NOTHING AFTER IT"), "{report}");

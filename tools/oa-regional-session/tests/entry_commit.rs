@@ -563,3 +563,29 @@ fn a_point_out_stays_open_until_its_end_is_on_the_chain() {
     assert!(texts[1].contains("result\tEXPIRED\n"), "{}", texts[1]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Derivation: the end of a point-out whose record is lost at the flush is tried again and has its
+// own line on the strip, so it is not one of the records counted as never on the chain.
+// REQ: OA-AUDIT-018, OA-REG-116
+#[test]
+fn a_point_out_end_lost_at_the_flush_is_tried_again_and_not_counted_as_an_entry_record() {
+    let limit = oa_flight::PO_TIMEOUT_MS / 1_000;
+    let (mut engine, frame, dir) = audited("end-lost");
+    enter(&mut engine, &frame, OPEN_AT, 1, "PO_REQUEST", Some("2"));
+    regional_defer_entries(&mut engine).expect("defer");
+    tick(&mut engine, OPEN_AT + 1, OPEN_AT + limit + 1);
+    assert_eq!(regional_pending_entries(&engine).unwrap().outbox_len(), 1);
+    regional_flush_chain(&mut engine, 1, 1).expect("the end is lost");
+    assert_eq!(
+        oa_regional_session::runtime::regional_entries_unrecorded(&engine),
+        0
+    );
+    tick(&mut engine, OPEN_AT + limit + 1, OPEN_AT + limit + 2);
+    assert_eq!(pointouts(&engine), 1, "still open");
+    assert_eq!(
+        regional_pending_entries(&engine).unwrap().outbox_len(),
+        1,
+        "queued again"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1213,3 +1213,104 @@ fn an_inactive_expires_on_the_frame_at_its_time_and_is_recorded_on_the_chain() {
     assert_eq!(chain.matches("result\texpired").count(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Derivation: as above, but the chain's directory goes after the command is recorded, so the
+// expiry at 160 s cannot be. The area is unknown again and the console line comes on that frame
+// all the same, the record is counted as missing, and every step to 170 s is taken.
+// REQ: OA-AUDIT-018, OA-DSP-136
+#[test]
+fn an_expiry_that_cannot_be_recorded_is_counted_and_the_session_goes_on() {
+    use oa_regional_session::runtime::{regional_entries_unrecorded, regional_sua};
+    use oa_regional_session::sua::SuaStatus;
+    let flight = east_flight(1, 41.0, -87.0);
+    let (mut engine, dir) = sua_engine(
+        [PART_TIME; 2],
+        [false, true],
+        b"ALL\nEXPIRE 1\n",
+        "expire-lost",
+    );
+    let mut feed = Feed::new(&[flight]);
+    for second in 1..=5 {
+        regional_step(&mut engine, &feed.batch(second)).unwrap();
+    }
+    regional_sua(&mut engine, &sua_command(SuaStatus::Inactive)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut expired_at = Vec::new();
+    for second in 6..=170 {
+        let frame = regional_step(&mut engine, &feed.batch(second)).unwrap();
+        if !frame.sua_expired.is_empty() {
+            expired_at.push(second);
+        }
+    }
+    assert_eq!(expired_at, [160]);
+    assert_eq!(regional_entries_unrecorded(&engine), 1);
+}
+
+// Derivation: the expiry is the engine's own change, so its record is given back as a success even
+// when it is not queued: only the count tells. With no room in the outbox the frame of the expiry
+// counts one, after the one the full outbox refused; with room it is queued at 160 s, nothing is
+// missing, and the flush that loses it counts one and a flush that writes it none. The area is
+// unknown again each time and no step fails.
+// REQ: OA-AUDIT-018, OA-DSP-136, OA-REG-116
+#[test]
+fn an_expiry_of_a_deferred_session_is_counted_when_the_outbox_or_the_flush_loses_it() {
+    use oa_display::interaction::{FlightIdentity, Intent};
+    use oa_regional_session::entry_audit::{EntryRecord, EntryResult};
+    use oa_regional_session::runtime::{
+        regional_defer_entries, regional_entries_unrecorded, regional_flush_chain,
+        regional_queue_entry, regional_sua,
+    };
+    use oa_regional_session::sua::SuaStatus;
+    let filler = EntryRecord {
+        actor_unit: 1,
+        identity: FlightIdentity {
+            gufi: [0; 16],
+            aircraft_address: 1,
+            centre: *b"ZAU\0",
+            plan_id: *b"PLAN00000001",
+        },
+        intent: Intent::TakeHandoff(1),
+        prior: None,
+        new_value: None,
+        result: EntryResult::Expired,
+        time_ns: 6_000_000_000,
+        wall_ms: 1,
+        monotonic_ns: 2,
+    };
+    for (name, full, lost) in [("full", true, 0), ("flush", false, 1), ("kept", false, 0)] {
+        let flight = east_flight(1, 41.0, -87.0);
+        let (mut engine, dir) = sua_engine(
+            [PART_TIME; 2],
+            [false, true],
+            b"ALL\nEXPIRE 1\n",
+            &format!("expire-deferred-{name}"),
+        );
+        let mut feed = Feed::new(&[flight]);
+        for second in 1..=5 {
+            regional_step(&mut engine, &feed.batch(second)).unwrap();
+        }
+        regional_sua(&mut engine, &sua_command(SuaStatus::Inactive)).unwrap();
+        regional_defer_entries(&mut engine).unwrap();
+        while full && regional_queue_entry(&mut engine, &filler).is_ok() {}
+        let before = regional_entries_unrecorded(&engine);
+        assert_eq!(before, u64::from(full), "{name}: the filler's own");
+        let mut expired_at = Vec::new();
+        for second in 6..=170 {
+            let frame = regional_step(&mut engine, &feed.batch(second)).unwrap();
+            if !frame.sua_expired.is_empty() {
+                expired_at.push(second);
+            }
+        }
+        assert_eq!(expired_at, [160], "{name}");
+        assert_eq!(
+            regional_entries_unrecorded(&engine),
+            before + u64::from(full),
+            "{name}"
+        );
+        if !full {
+            regional_flush_chain(&mut engine, 1, lost).unwrap();
+            assert_eq!(regional_entries_unrecorded(&engine), lost, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

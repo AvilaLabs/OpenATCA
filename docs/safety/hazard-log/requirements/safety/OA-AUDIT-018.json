@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-018",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A chain that says an entry was accepted when the flight data then refused it, because the second record was lost, misleads whoever reads it. The loss is shown to the controller and the technician, and the session goes on."
+}

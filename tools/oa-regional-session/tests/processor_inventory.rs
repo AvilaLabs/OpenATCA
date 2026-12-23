@@ -7,7 +7,8 @@
 
 use oa_adapt::local_inventory::{verify_local_startup, LocalInventoryStatus};
 use oa_adapt::manifest::{
-    issue_new_package_with_ca_preset, verify_current, write_new_package, ChangeClass,
+    issue_new_package, issue_new_package_with_ca_preset, verify_current, write_new_package,
+    ChangeClass,
 };
 use oa_airspace::model::{empty_model, Meta};
 use oa_airspace::snapshot::encode;
@@ -153,15 +154,30 @@ fn actual_cli_startup_and_runtime_emit_timestamped_processor_report() {
 #[test]
 fn issued_package_without_a_ca_preset_refuses_startup_and_writes_no_complete_run() {
     let package_root = fresh("no-preset-package");
+    let legacy_root = fresh("no-preset-legacy");
     let output = fresh("no-preset-output");
-    let pin = write_new_package(
+    let legacy_pin = write_new_package(
+        &legacy_root,
+        &snapshot(92_600),
+        "legacy",
+        "ZAU",
+        "I1I2-CLI-NOPRESET",
+    )
+    .expect("create legacy base");
+    let (_, pin) = issue_new_package(
         &package_root,
         &snapshot(92_600),
         "issued-1",
         "ZAU",
         "I1I2-CLI-NOPRESET",
+        &legacy_root,
+        legacy_pin,
+        ChangeClass::Initial,
+        "issuer-1",
+        "approver-2",
+        "synthetic initial issue",
     )
-    .expect("create package without a CA preset");
+    .expect("issue package without a CA preset");
 
     let error = run_issued(&package_root, pin, 20, &output)
         .expect_err("a package without a CA preset must not start a session");
@@ -171,6 +187,57 @@ fn issued_package_without_a_ca_preset_refuses_startup_and_writes_no_complete_run
     );
     assert!(!output.join("COMPLETE").exists());
 
+    let _ = fs::remove_dir_all(package_root);
+    let _ = fs::remove_dir_all(legacy_root);
+    let _ = fs::remove_dir_all(output);
+}
+
+// REQ: OA-AUDIT-016, OA-ADAPT-003
+// Derivation: a package made by `oa-adapt package` verifies against its own pin but has no issue
+// record; the session must refuse to start from it and write the startup refusal report.
+#[test]
+fn unissued_package_refuses_cli_startup_and_writes_fault_report() {
+    let package_root = fresh("unissued-package");
+    let output = fresh("unissued-output");
+    let pin = write_new_package(
+        &package_root,
+        &snapshot(92_600),
+        "legacy",
+        "ZAU",
+        "UNISSUED-1",
+    )
+    .expect("create unissued package");
+    let verified = verify_current(&package_root, pin).expect("offline verify reads it");
+    let refused = regional_new_from_issued_package(
+        verified,
+        *b"ZAU1",
+        config(),
+        DEFAULT_REGIONAL_RUN_PROFILE,
+    )
+    .err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("package has no issue record; startup needs an issued package")
+    );
+
+    let error = run_issued(&package_root, pin, 21, &output)
+        .expect_err("a package with no issue record must not start a session");
+    assert_eq!(
+        error,
+        "the adaptation package has no issue record; no model activated"
+    );
+    let report = fs::read_to_string(output.join("processor-report.tsv")).expect("fault report");
+    assert!(report.contains("status\tFAULT\tSTARTUP_VERIFICATION_REFUSED"));
+    assert!(report.ends_with(oa_regional_session::processor_inventory::NOT_ISSUED_LINE));
+    assert!(!output.join("COMPLETE").exists());
+    // A package refused for another reason does not say so.
+    let other = fresh("unissued-other-pin");
+    let error = run_issued(&package_root, [7; 32], 21, &other).expect_err("another pin");
+    assert!(!error.contains("issue record"), "{error}");
+    let report = fs::read_to_string(other.join("processor-report.tsv")).expect("fault report");
+    assert!(!report.contains("issue_record"));
+
+    let _ = fs::remove_dir_all(other);
     let _ = fs::remove_dir_all(package_root);
     let _ = fs::remove_dir_all(output);
 }

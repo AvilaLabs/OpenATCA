@@ -1211,6 +1211,27 @@ fn statuses(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+fn missing_entry_records(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "missing_entry_records",
+        "entry records that are not on the audit chain (kind 30): one missing, then two, beside a notice of tracks not shown",
+    );
+    for (n, words) in [
+        "ENTRY NOT AUDITED 1 - REPORT TO TECHNICIAN",
+        "ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut frame = b.base(n)?;
+        status(&mut frame, dif::STATUS_ENTRY_NOT_AUDITED, 0, words);
+        status(&mut frame, dif::STATUS_CAPACITY, 2, "12 TRACKS NOT SHOWN");
+        let bytes = w.publish(&frame)?;
+        w.frame(&bytes, "");
+    }
+    Ok(w.finish())
+}
+
 fn entry_round_trip(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "entry_round_trip",
@@ -1666,6 +1687,7 @@ pub fn record() -> Result<Files, String> {
         emergency_mark_end_squawking,
         emergency_details_handoff,
         emergency_mark_track_lost,
+        missing_entry_records,
     ] {
         files.extend(make(&mut builder)?);
     }

@@ -403,6 +403,8 @@ pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
         dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
             PictureLineKind::NotPresenting
         }
+        // The track-loss row leads with it, as it does with the other records not on the chain.
+        dif::STATUS_ENTRY_NOT_AUDITED => return None,
         // The engine's text of a kind this display does not know is drawn, not dropped.
         k if crate::report::unknown_kind(k) => PictureLineKind::Feed,
         _ => return None,
@@ -1422,7 +1424,7 @@ mod tests {
     fn the_text_of_a_status_kind_the_display_does_not_know_is_a_banner_line() {
         let mut frame = dif::PresentationFrame::default();
         for (kind, text) in [
-            (dif::STATUS_LINK_LOST + 1, "ONE KIND NEWER"),
+            (dif::STATUS_ENTRY_NOT_AUDITED + 1, "ONE KIND NEWER"),
             (dif::STATUS_MODE, "MODE"),
             (u8::MAX, "SOMETHING NEW"),
         ] {

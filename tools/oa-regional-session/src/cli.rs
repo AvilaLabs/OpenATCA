@@ -1476,7 +1476,24 @@ impl SessionBatchSource<'_> {
     }
 }
 
+/// Why a run whose input holds controller entries does not start without a chain.
+const NO_ENTRY_AUDIT_OPTION: &str = "the input holds controller entries but no audit chain is configured; give --entry-audit FILE (a new file) so that each entry is recorded before it takes effect";
+
 impl SessionBatchSource<'_> {
+    /// Whether a batch holds a controller entry. The recorded-hour stream is not read ahead: with
+    /// no chain the engine refuses an entry in it by name.
+    fn holds_controller_entries(&self) -> bool {
+        match self {
+            Self::Legacy(batches) => batches.as_slice().iter().any(|batch| {
+                batch
+                    .events
+                    .iter()
+                    .any(|event| matches!(event.kind, crate::input::EventKind::Operator(_)))
+            }),
+            Self::RecordedHour(_) => false,
+        }
+    }
+
     fn first_actual_or_declared_receipt_ns(
         &self,
         runtime: &crate::runtime::RegionalRuntime,
@@ -1609,6 +1626,32 @@ fn session_profile_and_config(
     (cfg, profile)
 }
 
+/// Writes the processor report of a package that is refused at startup, and gives the refusal. A
+/// package with no issue record is named as such in both (OA-AUDIT-016).
+fn refuse_startup(
+    output: &Path,
+    processor_id: u32,
+    expected_manifest_sha256: [u8; 32],
+    refused: &oa_adapt::manifest::VerifyError,
+) -> Result<String, String> {
+    let unissued = matches!(refused, oa_adapt::manifest::VerifyError::NotIssued);
+    fs::create_dir(output).map_err(|error| format!("create startup refusal output: {error}"))?;
+    let mut report = crate::processor_inventory::startup_refusal_report(
+        processor_id,
+        expected_manifest_sha256,
+        crate::processor_inventory::observed_unix_time_ns(),
+    );
+    if unissued {
+        report.push_str(crate::processor_inventory::NOT_ISSUED_LINE);
+    }
+    write_new(&output.join("processor-report.tsv"), report.as_bytes())?;
+    Ok(if unissued {
+        "the adaptation package has no issue record; no model activated".into()
+    } else {
+        "issued adaptation startup verification refused; no model activated".into()
+    })
+}
+
 fn construct_session_runtime(
     request: &SessionRequest<'_>,
     mut cfg: SurveillanceConfig,
@@ -1688,21 +1731,13 @@ fn construct_session_runtime(
                 *processor_id,
             ) {
                 Ok(verified) => verified,
-                Err(_) => {
-                    fs::create_dir(request.output)
-                        .map_err(|error| format!("create startup refusal output: {error}"))?;
-                    let report = crate::processor_inventory::startup_refusal_report(
+                Err(refused) => {
+                    return Err(refuse_startup(
+                        request.output,
                         *processor_id,
                         *expected_manifest_sha256,
-                        crate::processor_inventory::observed_unix_time_ns(),
-                    );
-                    write_new(
-                        &request.output.join("processor-report.tsv"),
-                        report.as_bytes(),
-                    )?;
-                    return Err(
-                        "issued adaptation startup verification refused; no model activated".into(),
-                    );
+                        &refused,
+                    )?);
                 }
             };
             if let Some(view) = request.options.review_view {
@@ -3390,6 +3425,7 @@ pub fn run_session_with_options_and_quarantine_release(
             bytes,
             radar: None,
             input_log: None,
+            entry_audit: None,
             weather: None,
         },
         output,
@@ -3412,6 +3448,9 @@ pub struct SessionInput<'a> {
     pub radar: Option<&'a crate::radar_input::RadarSide>,
     /// Write every input to this new hash-chained log, and the per-record evidence beside it.
     pub input_log: Option<&'a Path>,
+    /// A new file for the entry audit chain (`--entry-audit`). A session whose input holds
+    /// controller entries does not start without it (OA-AUDIT-017).
+    pub entry_audit: Option<&'a Path>,
     /// The directory of weather files and the settings of the layer (OA-WX-021); `None` draws no
     /// weather and leaves the session as it was, byte for byte.
     pub weather: Option<(&'a Path, crate::weather::WeatherSetup)>,
@@ -3448,13 +3487,24 @@ pub fn run_session_with_radar(
     let first_render_receipt_ns = admission
         .batches
         .first_actual_or_declared_receipt_ns(&setup.runtime, admission.first_receipt_ns)?;
+    if input.entry_audit.is_none() && admission.batches.holds_controller_entries() {
+        return Err(NO_ENTRY_AUDIT_OPTION.into());
+    }
     let mut log = open_input_log(&request, &setup)?;
+    if let Some(path) = input.entry_audit {
+        oa_sealed::refuse(path)?;
+        crate::operator::start_entry_audit_at(&mut setup.runtime, log.as_mut(), path)?;
+    }
     let auxiliary = load_session_auxiliary(
         &request,
         &mut setup.runtime,
         first_render_receipt_ns,
         log.as_mut(),
     )?;
+    // After the digests of the files the run was given, which are the first records of its log.
+    if let Some(log) = log.as_mut() {
+        crate::input_log_audit::start(log, &mut setup.runtime)?;
+    }
     let output = initialize_session_output(&request, &setup, &admission, &auxiliary, budget)?;
     let rendered = render_session_frames(
         &mut setup,
@@ -3473,6 +3523,14 @@ pub fn run_session_with_radar(
         eprintln!("{}", summary.line());
         summary
     });
+    if let Some((path, _)) = crate::runtime::regional_entry_chain(&setup.runtime) {
+        let (_, lost) = crate::entry_audit::chain_gap(&path);
+        if lost > 0 {
+            eprintln!(
+                "entry audit chain: {lost} record(s) could not be written; REPORT TO TECHNICIAN"
+            );
+        }
+    }
     let closed = request.input_log.zip(summary);
     finished.and_then(|manifest| publish_session_output(request.output, manifest, closed))
 }

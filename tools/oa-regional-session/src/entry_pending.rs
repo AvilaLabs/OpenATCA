@@ -436,6 +436,8 @@ pub struct Flushed {
     pub ticket: Option<u64>,
     /// The chain sequence of the record, or `None` when it was not written.
     pub sequence: Option<u64>,
+    /// The row is the end of a point-out, which is tried again if it was not written.
+    pub end: bool,
 }
 
 /// The entries admitted and not yet applied, the outbox, and the ticket counter.
@@ -459,6 +461,12 @@ pub struct PendingEntries {
     /// Alert end records that were queued and lost at the flush, not yet told to the strip: state
     /// and in the digest while not zero (see [`PendingEntries::take_ends_lost`]).
     ends_lost: u32,
+    /// The records no one waited for that the chain did not take, since the session began: a
+    /// refusal, the late refusal of an entry recorded as accepted, an expired take. Drawn on the
+    /// strip as `ENTRY NOT AUDITED n` (OA-AUDIT-018); state, and in the digest while not zero.
+    unrecorded: u64,
+    /// The rule the records follow: under the old one the count above is not state and is not shown.
+    rule: crate::input_log_audit::EntryRule,
     /// What each entry and notice came to, for the loop that shows the controller: the ticket and
     /// the text. Display only: no input reads it, it is not in the digest, and a live session
     /// takes it while a replay does not, so two tables are equal whatever it holds.
@@ -539,6 +547,8 @@ impl Clone for PendingEntries {
                 notices
             },
             ends_lost: self.ends_lost,
+            unrecorded: self.unrecorded,
+            rule: self.rule,
             display: {
                 let mut kept = Vec::with_capacity(MAX_DISPLAY);
                 kept.extend(self.display.0.iter().cloned());
@@ -573,6 +583,8 @@ impl PendingEntries {
             receipts: None,
             notices: Vec::with_capacity(MAX_PENDING_ENTRIES),
             ends_lost: 0,
+            unrecorded: 0,
+            rule: crate::input_log_audit::EntryRule::Now,
             display: Display(Vec::with_capacity(MAX_DISPLAY)),
             done: Done(Vec::with_capacity(MAX_DISPLAY)),
             unapplied: crate::entry_outcome::UnappliedList::new(),
@@ -660,6 +672,10 @@ impl PendingEntries {
         if self.ends_lost != 0 {
             put(b"ends_lost");
             put(&self.ends_lost.to_le_bytes());
+        }
+        if self.unrecorded != 0 && !self.follows_old_rule() {
+            put(b"unrecorded");
+            put(&self.unrecorded.to_le_bytes());
         }
     }
 
@@ -952,6 +968,26 @@ impl PendingEntries {
         std::mem::take(&mut self.ends_lost)
     }
 
+    /// The rule the records follow from here on.
+    pub(crate) fn set_rule(&mut self, rule: crate::input_log_audit::EntryRule) {
+        self.rule = rule;
+    }
+
+    /// Whether this is the replay of a log that ran under the old rule (OA-REG-077).
+    pub(crate) fn follows_old_rule(&self) -> bool {
+        self.rule == crate::input_log_audit::EntryRule::Before
+    }
+
+    /// Counts one record no one waited for that the chain did not take.
+    pub(crate) fn note_unrecorded(&mut self) {
+        self.unrecorded = self.unrecorded.saturating_add(1);
+    }
+
+    /// The records no one waited for that the chain did not take, since the session began.
+    pub(crate) fn unrecorded(&self) -> u64 {
+        self.unrecorded
+    }
+
     /// Notes what the entry or notice `ticket` came to, for the loop that shows the controller.
     pub(crate) fn note_display(&mut self, ticket: u64, text: String) {
         if self.display.0.len() >= MAX_DISPLAY {
@@ -1078,6 +1114,7 @@ impl PendingEntries {
             out.push(Flushed {
                 ticket: row.ticket,
                 sequence,
+                end: row.end.is_some(),
             });
         }
         self.flushed = self.flushed.saturating_add(n as u64);

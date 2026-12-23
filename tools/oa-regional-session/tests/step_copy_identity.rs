@@ -204,6 +204,8 @@ fn run_fixture(
     text: &str,
     msaw: bool,
 ) -> (String, String) {
+    // The fixture's frames are pinned with its entries taken and no chain kept.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut runtime);
     if msaw {
         oa_regional_session::runtime::regional_enable_synthetic_msaw(&mut runtime)
             .expect("synthetic MSAW attaches");
@@ -310,10 +312,24 @@ fn small_edge_profile_fixture_outputs_equal_the_copying_step() {
     assert_eq!(pixels, MSAW_PIXELS);
 }
 
+/// The digests were recorded when `run` kept no entry chain, so a dispatch said it had no record.
+/// A run with controller entries needs a chain now (OA-AUDIT-017): each record's sequence is taken
+/// out into `recorded` and the text reads as it did, so the recorded digests stand.
+fn unrecord_dispatches(report: &mut String, recorded: &mut Vec<u64>) {
+    let key = "audit_sequence: Some(";
+    while let Some(start) = report.find(key) {
+        let value = start + key.len();
+        let end = value + report[value..].find(')').expect("the end of the sequence");
+        let sequence = report[value..end].trim().trim_end_matches(',');
+        recorded.push(sequence.parse().expect("a sequence"));
+        report.replace_range(start..=end, "audit_sequence: None");
+    }
+}
+
 /// Runs the CLI on one fixture and returns the digest of the manifest's per-frame lines (frame
 /// number, receipt, evidence digest and image digest). The executable and report digests differ
 /// between builds and are not part of the comparison.
-fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> String {
+fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str], records: &[u64]) -> String {
     let _serial = CLI_PROCESS_LOCK.lock().expect("CLI fixture process lock");
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -337,6 +353,8 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
         .arg(&input)
         .arg("--out")
         .arg(&output)
+        .arg("--entry-audit")
+        .arg(output.with_extension("entry-audit"))
         .output_retrying()
         .expect("CLI");
     assert!(
@@ -347,6 +365,7 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
     let manifest = fs::read_to_string(output.join("manifest.tsv")).expect("manifest");
     // The frame report prints the terrain inhibits in force, a new frame field (OA-CA-062) and
     // empty here. Each report is hashed again without its line, so the recorded digests stand.
+    let mut recorded = Vec::new();
     let lines: String = manifest
         .lines()
         .filter(|line| line.starts_with("frame\t"))
@@ -363,6 +382,7 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
             let i = report.find(key).expect("the report prints the field");
             let indent = report[..i].len() - report[..i].trim_end_matches(' ').len();
             report.replace_range(i..i + key.len() + indent, "");
+            unrecord_dispatches(&mut report, &mut recorded);
             *fields.get_mut(4).expect("the report's digest") =
                 oa_sha256::to_hex(&oa_sha256::sha256(report.as_bytes()));
             format!("{}\n", fields.join("\t"))
@@ -372,6 +392,10 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
         lines.lines().count() > 1,
         "the manifest lists several frames"
     );
+    assert_eq!(
+        recorded, records,
+        "the records of the entries that took effect"
+    );
     fs::remove_dir_all(root).expect("cleanup");
     oa_sha256::to_hex(&oa_sha256::sha256(lines.as_bytes()))
 }
@@ -379,8 +403,9 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str]) -> Strin
 // REQ: OA-REG-018
 #[test]
 fn cli_session_frame_digests_equal_the_copying_step() {
+    // Record 4 is the refusal of SECTOR1's altitude after its handoff; a refused entry prints none.
     assert_eq!(
-        cli_frame_lines_digest("session", SESSION, &[]),
+        cli_frame_lines_digest("session", SESSION, &[], &[1, 2, 3, 5]),
         CLI_SESSION_FRAME_LINES
     );
 }
@@ -389,7 +414,7 @@ fn cli_session_frame_digests_equal_the_copying_step() {
 #[test]
 fn cli_synthetic_msaw_frame_digests_equal_the_copying_step() {
     assert_eq!(
-        cli_frame_lines_digest("msaw", MSAW_SESSION, &["--synthetic-msaw"]),
+        cli_frame_lines_digest("msaw", MSAW_SESSION, &["--synthetic-msaw"], &[]),
         CLI_MSAW_FRAME_LINES
     );
 }

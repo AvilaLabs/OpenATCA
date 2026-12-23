@@ -5,12 +5,12 @@
 
 use super::*;
 
-const TRACK_ADDRESS: u32 = 0x000abc;
+pub(super) const TRACK_ADDRESS: u32 = 0x000abc;
 const ONE: [u8; 8] = *b"SECTOR1\0";
 const TWO: [u8; 8] = *b"SECTOR2\0";
 const THREE: [u8; 8] = *b"SECTOR3\0";
 
-fn scan(second: i64) -> ReceiptBatch {
+pub(super) fn scan(second: i64) -> ReceiptBatch {
     let receipt_ns = second * surveillance::SECOND_NS;
     ReceiptBatch { route_text: Default::default(),
         receipt_ns,
@@ -23,7 +23,12 @@ fn scan(second: i64) -> ReceiptBatch {
 }
 
 /// The rows of flight `gufi` at `second`: its plan, a claim on `address`, its owner and callsign.
-fn flight_rows(second: i64, gufi: u128, address: u32, owner: &str) -> Vec<NormalizedEvent> {
+pub(super) fn flight_rows(
+    second: i64,
+    gufi: u128,
+    address: u32,
+    owner: &str,
+) -> Vec<NormalizedEvent> {
     let receipt_ns = second * surveillance::SECOND_NS;
     [
         format!("FLIGHT\tPLAN\tPLAN{gufi:08}\t2"),
@@ -42,7 +47,7 @@ fn flight_rows(second: i64, gufi: u128, address: u32, owner: &str) -> Vec<Normal
     .collect()
 }
 
-fn with_flights(second: i64, rows: Vec<NormalizedEvent>) -> ReceiptBatch {
+pub(super) fn with_flights(second: i64, rows: Vec<NormalizedEvent>) -> ReceiptBatch {
     let mut batch = scan(second);
     batch.events.extend(rows);
     batch
@@ -56,7 +61,7 @@ fn runtime_for(unit: Option<[u8; 8]>, max_flights: usize) -> RegionalRuntime {
 }
 
 /// A runtime with flight 1 (owner SECTOR1, plan `PLAN00000001`) on the track, after two scans.
-fn runtime_with_flight(unit: Option<[u8; 8]>) -> RegionalRuntime {
+pub(super) fn runtime_with_flight(unit: Option<[u8; 8]>) -> RegionalRuntime {
     let mut runtime = runtime_for(unit, 8192);
     regional_step(
         &mut runtime,

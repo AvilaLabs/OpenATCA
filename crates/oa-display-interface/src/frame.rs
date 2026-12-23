@@ -495,6 +495,12 @@ pub const STATUS_EMERGENCY_CHECK: u8 = 28;
 /// be affected (OA-DSP-197, JO 7110.65BB 13-1-15). One status for each lost link; `subject` counts
 /// them from 0.
 pub const STATUS_LINK_LOST: u8 = 29;
+/// Entry records the audit chain did not take and no one waited for: a refusal, the late refusal of
+/// an entry recorded as accepted, a command taken at once, or an expired take (OA-AUDIT-018).
+/// `subject` 0, the text gives the next step and
+/// the count since the session began. Written only while the count is not zero, so a frame from a
+/// session that lost none is the bytes it always was.
+pub const STATUS_ENTRY_NOT_AUDITED: u8 = 30;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

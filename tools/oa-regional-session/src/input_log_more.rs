@@ -615,15 +615,15 @@ pub(crate) fn digest_text(value: &dyn core::fmt::Debug) -> String {
     oa_sha256::to_hex(&oa_sha256::sha256(format!("{value:?}").as_bytes()))
 }
 
-/// Appends the entry to the entry chain; the evidence is the chain sequence it took.
-pub fn apply_entry(runtime: &mut RegionalRuntime, entry: &EntryLog) -> Applied {
+/// The record the entry chain keeps of a logged entry.
+pub(crate) fn record_of(entry: &EntryLog) -> crate::entry_audit::EntryRecord<'_> {
     let result = match &entry.result {
         EntryLogResult::Accepted => crate::entry_audit::EntryResult::Accepted,
         EntryLogResult::Refused(why) => crate::entry_audit::EntryResult::Refused(why),
         EntryLogResult::Expired => crate::entry_audit::EntryResult::Expired,
         EntryLogResult::Undone => crate::entry_audit::EntryResult::Undone,
     };
-    let record = crate::entry_audit::EntryRecord {
+    crate::entry_audit::EntryRecord {
         actor_unit: entry.actor_unit,
         identity: entry.identity,
         intent: entry.intent,
@@ -633,8 +633,12 @@ pub fn apply_entry(runtime: &mut RegionalRuntime, entry: &EntryLog) -> Applied {
         time_ns: entry.time_ns,
         wall_ms: entry.wall_ms,
         monotonic_ns: entry.monotonic_ns,
-    };
-    match regional_record_entry(runtime, &record) {
+    }
+}
+
+/// Appends the entry to the entry chain; the evidence is the chain sequence it took.
+pub fn apply_entry(runtime: &mut RegionalRuntime, entry: &EntryLog) -> Applied {
+    match regional_record_entry(runtime, &record_of(entry)) {
         Ok(sequence) => done(sequence.map_or_else(|| "-".to_owned(), |s| s.to_string())),
         Err(reason) => refused(reason),
     }

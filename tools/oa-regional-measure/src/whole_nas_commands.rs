@@ -314,6 +314,7 @@ impl Commands {
             },
         )?;
         drive_log(&mut log, config.group_commit);
+        oa_regional_session::input_log_audit::start(&mut log, runtime)?;
         log.side_mut().entry_audit_path = Some(config.dir.join(crate::scale_response::AUDIT_FILE));
         log.apply_strict(
             runtime,

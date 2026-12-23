@@ -662,13 +662,15 @@ fn statuses_of(
 }
 
 /// The lines that lead the track-loss row, each only when it applies: the stopped input log, the
-/// log behind, the alert ends not on the chain and the point-out ends not on the chain.
+/// log behind, the alert ends not on the chain, the point-out ends not on the chain and the entry
+/// records not on the chain.
 fn lead_lines(frame: &dif::PresentationFrame) -> Vec<String> {
     [
         dif::STATUS_LOG_STOPPED,
         dif::STATUS_LOG_BEHIND,
         dif::STATUS_ALERT_END_NOT_AUDITED,
         dif::STATUS_POINTOUT_NOT_RECORDED,
+        dif::STATUS_ENTRY_NOT_AUDITED,
     ]
     .iter()
     .flat_map(|&kind| statuses_of(frame, kind))
@@ -676,10 +678,15 @@ fn lead_lines(frame: &dif::PresentationFrame) -> Vec<String> {
     .collect()
 }
 
+/// The end of a leading line that states its next step; a row with no room for all its notices is
+/// drawn without it.
+pub(crate) const LEAD_NEXT_STEP: &str = " - REPORT TO TECHNICIAN";
+
 /// The track-loss row's text with the log-stopped line and the alert-end line in it, each only
 /// when it applies. The alert-track-lost line and these lines are never dropped; when the row is
 /// full the other notices give way, last first. If it is still too long, the alert-track-lost line
-/// goes first and the cut falls on the log lines, never on a lost alert before them.
+/// goes first and the cut falls on the log lines, never on a lost alert before them. Before any
+/// notice gives way, a leading line that ends with its next step is drawn without it.
 pub fn loss_row_with_lead_lines(
     lead: &[String],
     isr: Option<&str>,
@@ -689,13 +696,19 @@ pub fn loss_row_with_lead_lines(
 ) -> String {
     let keep_first = |text: &str| lost == Some(text);
     let mut parts: Vec<&str> = loss.iter().map(String::as_str).collect();
-    let joined = |parts: &[&str]| {
-        let mut all: Vec<&str> = lead.iter().map(String::as_str).collect();
+    let mut lead: Vec<&str> = lead.iter().map(String::as_str).collect();
+    let joined = |lead: &[&str], parts: &[&str]| {
+        let mut all: Vec<&str> = lead.to_vec();
         all.extend(isr);
         all.extend_from_slice(parts);
         all.join(" | ")
     };
-    while joined(&parts).len() > max {
+    if joined(&lead, &parts).len() > max {
+        for line in &mut lead {
+            *line = line.strip_suffix(LEAD_NEXT_STEP).unwrap_or(line);
+        }
+    }
+    while joined(&lead, &parts).len() > max {
         match parts.iter().rposition(|part| !keep_first(part)) {
             Some(index) => {
                 parts.remove(index);
@@ -703,10 +716,10 @@ pub fn loss_row_with_lead_lines(
             None => break,
         }
     }
-    let mut text = joined(&parts);
+    let mut text = joined(&lead, &parts);
     if text.len() > max {
         parts.extend(isr);
-        parts.extend(lead.iter().map(String::as_str));
+        parts.extend(lead);
         text = parts.join(" | ");
         text.truncate(max);
     }
@@ -1028,6 +1041,63 @@ fn push_notices(
         push_loss_row(scope, scratch, sizes, &text)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Derivation: a frame's statuses are in the engine's ranking and the row leads with the log's
+    // and the audit chain's lines in its own order, whatever order they come in; a status of
+    // another kind is not one of them.
+    // REQ: OA-AUDIT-018
+    #[test]
+    fn the_missing_entry_records_lead_the_loss_row_after_the_point_out_ends() {
+        let status = |kind: u8, text: &str| {
+            let mut record = dif::StatusRecord {
+                kind,
+                ..dif::StatusRecord::default()
+            };
+            record.text.set(text);
+            record
+        };
+        let frame = dif::PresentationFrame {
+            statuses: vec![
+                status(
+                    dif::STATUS_ENTRY_NOT_AUDITED,
+                    "ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN",
+                ),
+                status(dif::STATUS_FROZEN, "PICTURE FROZEN"),
+                status(dif::STATUS_POINTOUT_NOT_RECORDED, "PO END NOT RECORDED 1"),
+            ],
+            ..dif::PresentationFrame::default()
+        };
+        assert_eq!(
+            lead_lines(&frame),
+            [
+                "PO END NOT RECORDED 1",
+                "ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN"
+            ]
+        );
+    }
+
+    // Derivation: 42 and 19 characters and the bar between are 64. At 64 the row holds both whole;
+    // at 63 the next step goes and the notice stays; at 40 the notice has no room either (19 + 3 +
+    // 19 = 41) and gives way, not the line.
+    // REQ: OA-AUDIT-018, OA-DSP-136
+    #[test]
+    fn a_full_row_drops_the_next_step_of_a_leading_line_before_a_notice() {
+        let lead = ["ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN".to_owned()];
+        let loss = ["12 TRACKS NOT SHOWN".to_owned()];
+        let row = |max| loss_row_with_lead_lines(&lead, None, None, &loss, max);
+        let whole = "ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN | 12 TRACKS NOT SHOWN";
+        assert_eq!(row(whole.len()), whole);
+        assert_eq!(
+            row(whole.len() - 1),
+            "ENTRY NOT AUDITED 2 | 12 TRACKS NOT SHOWN"
+        );
+        assert_eq!(row(40), "ENTRY NOT AUDITED 2");
+    }
 }
 
 #[cfg(test)]

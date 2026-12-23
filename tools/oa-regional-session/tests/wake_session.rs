@@ -112,6 +112,7 @@ fn run_rows(dir: &Path, wake: Option<WakeConfig>, text: &str) -> PathBuf {
             bytes: text.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            entry_audit: None,
             weather: None,
         },
         &dir.join("out"),

@@ -144,7 +144,10 @@ The standing status REQUIRED NOT PRESENTED (section 6) follows severity: it is n
 conflict alert below the highest grade (warning) that was not presented because the list was full.
 The conflict list is in order of grade, so a full list drops only the least urgent pairs, and its
 heading says how many are not listed (`CA n (+k NOT LISTED)`), so the omission is shown. A warning
-pair not presented, a pair of any other net, and any status not presented raise it.
+pair not presented, a pair of any other net, and any status not presented raise it, but for one: kind 30
+(entry records missing from the audit chain) reported not drawn (reason 4), as a display made before the
+kind reports it. It stands to the end of the session and would hold REQUIRED NOT PRESENTED up as long. It
+is counted under its kind; with any other reason it raises the status.
 
 A display does not decide what is required. It reports every item the frame marks. A report that
 does not list exactly those items is refused by the engine (section 5).
@@ -214,7 +217,7 @@ status stands in the frame five seconds after the last good report, the same fiv
 picture-frozen limit, so a display that has stopped is named no later than an engine that has.
 
 While the latest accepted report on time holds required items not presented that raise it (section
-3: not a conflict pair below warning that found the list full), a second standing status (kind 21,
+3: not a conflict pair below warning that found the list full, nor kind 30 not drawn), a second standing status (kind 21,
 REQUIRED NOT PRESENTED) carries the counts of those items by reason. It clears
 with the first report on time that holds none.
 

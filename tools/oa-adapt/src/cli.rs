@@ -614,35 +614,50 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     oa_sealed::Sealed::production()
         .check(&log_path)
         .map_err(|refusal| failed("adaptation audit path", refusal))?;
-    let (next_audit, (version, digest)) =
-        match oa_audit_log::shell::append_before_commit(&log_path, expected, event, || {
-            if let Some(adaptation) = &final_monitor {
-                crate::manifest::issue_new_package_with_final_monitor(
-                    &output_root,
-                    &crate::manifest::IssueComponents {
-                        snapshot: &snapshot_bytes,
-                        final_monitor: adaptation,
-                        ca_preset: ca_preset.as_deref(),
-                        pver_catalog: pver_catalog.as_deref(),
-                    },
-                    &crate::manifest::IssueRequest {
-                        release,
-                        facility,
-                        change_ref,
-                        previous_root: &previous_root,
-                        previous_manifest_sha256: previous_pin,
-                        change_class,
-                        issuer_principal_id: issuer,
-                        approver_principal_id: approver,
-                        reason,
-                    },
-                )
-            } else if let Some(catalog) = &pver_catalog {
-                crate::manifest::issue_new_package_with_pver_catalog(
+    let issue = || {
+        if let Some(adaptation) = &final_monitor {
+            crate::manifest::issue_new_package_with_final_monitor(
+                &output_root,
+                &crate::manifest::IssueComponents {
+                    snapshot: &snapshot_bytes,
+                    final_monitor: adaptation,
+                    ca_preset: ca_preset.as_deref(),
+                    pver_catalog: pver_catalog.as_deref(),
+                },
+                &crate::manifest::IssueRequest {
+                    release,
+                    facility,
+                    change_ref,
+                    previous_root: &previous_root,
+                    previous_manifest_sha256: previous_pin,
+                    change_class,
+                    issuer_principal_id: issuer,
+                    approver_principal_id: approver,
+                    reason,
+                },
+            )
+        } else if let Some(catalog) = &pver_catalog {
+            crate::manifest::issue_new_package_with_pver_catalog(
+                &output_root,
+                &snapshot_bytes,
+                catalog,
+                ca_preset.as_deref(),
+                release,
+                facility,
+                change_ref,
+                &previous_root,
+                previous_pin,
+                change_class,
+                issuer,
+                approver,
+                reason,
+            )
+        } else if ca_preset.is_some() {
+            if let Some(preset) = &ca_preset {
+                crate::manifest::issue_new_package_with_ca_preset(
                     &output_root,
                     &snapshot_bytes,
-                    catalog,
-                    ca_preset.as_deref(),
+                    preset,
                     release,
                     facility,
                     change_ref,
@@ -653,49 +668,32 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
                     approver,
                     reason,
                 )
-            } else if ca_preset.is_some() {
-                if let Some(preset) = &ca_preset {
-                    crate::manifest::issue_new_package_with_ca_preset(
-                        &output_root,
-                        &snapshot_bytes,
-                        preset,
-                        release,
-                        facility,
-                        change_ref,
-                        &previous_root,
-                        previous_pin,
-                        change_class,
-                        issuer,
-                        approver,
-                        reason,
-                    )
-                } else {
-                    unreachable!("checked option presence")
-                }
             } else {
-                crate::manifest::issue_new_package(
-                    &output_root,
-                    &snapshot_bytes,
-                    release,
-                    facility,
-                    change_ref,
-                    &previous_root,
-                    previous_pin,
-                    change_class,
-                    issuer,
-                    approver,
-                    reason,
-                )
+                unreachable!("checked option presence")
             }
-        }) {
-            Ok(result) => result,
-            Err(oa_audit_log::shell::CommitError::Audit(error)) => {
-                return Err(failed("adaptation audit append", format!("{error:?}")));
-            }
-            Err(oa_audit_log::shell::CommitError::Action(error)) => {
-                return Err(failed("adaptation issue", error));
-            }
-        };
+        } else {
+            crate::manifest::issue_new_package(
+                &output_root,
+                &snapshot_bytes,
+                release,
+                facility,
+                change_ref,
+                &previous_root,
+                previous_pin,
+                change_class,
+                issuer,
+                approver,
+                reason,
+            )
+        }
+    };
+    // The record of the issue is on the chain before the package is written.
+    let next_audit = oa_audit_log::shell::append(&log_path, expected, event)
+        .map_err(|error| failed("adaptation audit append", format!("{error:?}")))?;
+    let (version, digest) = match issue() {
+        Ok(issued) => issued,
+        Err(error) => return Err(issue_not_made(&log_path, next_audit, event, &error)),
+    };
     writeln!(
         out,
         "adaptation_issue_status\tissued_unverified_for_activation"
@@ -712,6 +710,92 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     )
     .map_err(|e| failed("write output", e))?;
     Ok(())
+}
+
+/// The first field of the record that follows an issue when no package was made.
+const NOT_ISSUED: &str = "NOT ISSUED";
+/// The first field when the package was written and a later step failed: it may be whole.
+const NOT_COMPLETED: &str = "NOT COMPLETED, DIRECTORY RETAINED";
+/// The bytes of the reason that the record keeps; the operator is told all of it.
+const NOT_ISSUED_REASON_MAX: usize = 160;
+
+/// Appends the record that answers the issue record at `after`.
+fn record_not_issued(
+    log_path: &Path,
+    after: oa_audit_core::Checkpoint,
+    issue: oa_audit_core::Event,
+    fields: &[&str],
+) -> Result<oa_audit_core::Checkpoint, CliError> {
+    let bytes = encode_issue_audit_details(fields)?;
+    let (details, details_len) = oa_audit_core::details(&bytes)
+        .map_err(|e| failed("adaptation issue audit details", format!("{e:?}")))?;
+    let mut event = issue;
+    event.details = details;
+    event.details_len = details_len;
+    oa_audit_log::shell::append(log_path, after, event)
+        .map_err(|e| failed("adaptation audit append", format!("{e:?}")))
+}
+
+/// The refusal of an issue whose record is on the chain and that then failed. A second record says
+/// what is on the disk. No package at all: `NOT ISSUED`, the number of the record it answers, and
+/// why. A manifest that was made before the failure: `NOT COMPLETED, DIRECTORY RETAINED`, the
+/// number, the manifest's SHA-256, and why, since that package may be whole. `after` is where the
+/// first record left the chain.
+fn issue_not_made(
+    log_path: &Path,
+    after: oa_audit_core::Checkpoint,
+    issue: oa_audit_core::Event,
+    error: &crate::manifest::VerifyError,
+) -> CliError {
+    let reason = error.to_string();
+    let mut end = reason.len().min(NOT_ISSUED_REASON_MAX);
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = reason.get(..end).unwrap_or_default();
+    let number = after.count.to_string();
+    let retained = match error {
+        crate::manifest::VerifyError::NotCompleted {
+            manifest_sha256, ..
+        } => Some(to_hex(manifest_sha256)),
+        _ => None,
+    };
+    let (recorded, said) = match &retained {
+        Some(manifest) => (
+            record_not_issued(
+                log_path,
+                after,
+                issue,
+                &[NOT_COMPLETED, &number, manifest, kept],
+            ),
+            format!("do not put manifest {manifest} in force"),
+        ),
+        None => (
+            record_not_issued(log_path, after, issue, &[NOT_ISSUED, &number, kept]),
+            "no package was issued".to_owned(),
+        ),
+    };
+    match recorded {
+        Ok(next) => failed(
+            "adaptation issue",
+            format!(
+                "{reason}; {said}, and audit record {} says so of record {}; audit_count {}, audit_tail {}",
+                next.count,
+                after.count,
+                next.count,
+                to_hex(&next.tail)
+            ),
+        ),
+        Err(lost) => failed(
+            "adaptation issue",
+            format!(
+                "{reason}; {said}, but audit record {} says that it was issued, and the record that corrects it could not be written ({lost}); audit_count {}, audit_tail {}",
+                after.count,
+                after.count,
+                to_hex(&after.tail)
+            ),
+        ),
+    }
 }
 
 fn encode_issue_audit_details(fields: &[&str]) -> Result<Vec<u8>, CliError> {
@@ -767,8 +851,9 @@ mod tests {
     )]
 
     use super::*;
+    use crate::manifest::tests::{fail_next, Fault};
     use crate::manifest::{
-        issue_new_package, parse_pin, verify_current, write_new_package, ChangeClass,
+        issue_new_package, parse_pin, verify_current, write_new_package, ChangeClass, VerifyError,
     };
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
@@ -776,9 +861,16 @@ mod tests {
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    // REQ: OA-AUDIT-002, OA-AUDIT-003, OA-AUDIT-005
-    #[test]
-    fn issue_command_computes_next_version_and_records_field_change() {
+    /// What an issue of version 2 of a package needs, in the directory `root`, and the arguments of
+    /// the command: 103 may issue and 105 may not, the package goes to `candidate`, and the chain is
+    /// `audit.log`.
+    struct IssueFixture {
+        root: PathBuf,
+        first_pin: oa_sha256::Digest,
+        args: Vec<String>,
+    }
+
+    fn issue_fixture() -> IssueFixture {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
             "oa-adapt-cli-issue-{}-{serial}",
@@ -870,6 +962,45 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+        IssueFixture {
+            root,
+            first_pin,
+            args,
+        }
+    }
+
+    fn set(args: &mut [String], flag: &str, value: &Path) {
+        let at = args.iter().position(|arg| arg == flag).expect("flag");
+        *args.get_mut(at + 1).expect("value") = value.to_str().expect("path is utf8").to_owned();
+    }
+
+    /// The details of the two records of the chain at `log`, which the count and tail at the end of
+    /// `refused` verify.
+    fn two_records(log: &Path, refused: &str) -> Vec<String> {
+        let tail = refused.rsplit("audit_tail ").next().expect("a tail");
+        let after = oa_audit_core::Checkpoint {
+            count: 2,
+            tail: parse_pin(tail).expect("the tail of the chain"),
+        };
+        let mut details = Vec::new();
+        oa_audit_log::shell::read_records(log, after, &mut |record| {
+            assert_eq!(record.event.principal, 103);
+            let len = usize::from(record.event.details_len);
+            details.push(String::from_utf8_lossy(&record.event.details[..len]).into_owned());
+        })
+        .expect("both records verify under the count and tail given");
+        details
+    }
+
+    // REQ: OA-AUDIT-002, OA-AUDIT-003, OA-AUDIT-005
+    #[test]
+    fn issue_command_computes_next_version_and_records_field_change() {
+        let IssueFixture {
+            root,
+            first_pin,
+            args,
+        } = issue_fixture();
+        let candidate_root = root.join("candidate");
         let mut output = Vec::new();
         run(&args, &mut output).expect("issue CLI command succeeds without a version argument");
         let text = String::from_utf8(output).expect("CLI output is UTF-8");
@@ -954,6 +1085,92 @@ mod tests {
         assert!(run(&denied_args, &mut Vec::new()).is_err());
         assert!(!denied_output.exists());
         assert!(!denied_log.exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Derivation: the previous manifest is read as the package is written, after the record of the
+    // issue. With another pin the package cannot be made, so a second record says that nothing was
+    // issued, and the refusal gives the count and tail the chain now has. When the chain moves on
+    // before the second record can be written, the operator is told that the first one stands.
+    // REQ: OA-AUDIT-005
+    #[test]
+    fn an_issue_that_makes_no_package_is_followed_by_a_record_that_says_so() {
+        let IssueFixture { root, args, .. } = issue_fixture();
+        let (output, log) = (root.join("unmade"), root.join("unmade.audit"));
+        let mut unmade = args;
+        set(&mut unmade, "--out-root", &output);
+        set(&mut unmade, "--audit-log", &log);
+        let wrong_pin = "77".repeat(32);
+        set(
+            &mut unmade,
+            "--previous-manifest-sha256",
+            Path::new(&wrong_pin),
+        );
+        let refused = run(&unmade, &mut Vec::new())
+            .expect_err("no package")
+            .to_string();
+        assert!(!output.exists());
+        let details = two_records(&log, &refused);
+        assert!(details[0].contains("sector field correction"));
+        assert!(!details[0].contains(NOT_ISSUED));
+        assert!(details[1].contains(NOT_ISSUED), "{}", details[1]);
+        assert!(
+            refused.contains("record 2 says so of record 1"),
+            "{refused}"
+        );
+
+        let event = oa_audit_core::Event {
+            principal: 103,
+            role: oa_audit_core::Role::Configure,
+            action: oa_audit_core::Action::AdaptationIssue,
+            target: oa_audit_core::target(b"ZAU").expect("target").0,
+            target_len: 3,
+            time_ns: 100,
+            details: oa_audit_core::details(b"x").expect("details").0,
+            details_len: 1,
+        };
+        let stale = oa_audit_core::Checkpoint {
+            count: 1,
+            tail: [9; 32],
+        };
+        let error = VerifyError::Output("no room".into());
+        let lost = issue_not_made(&log, stale, event, &error).to_string();
+        assert!(lost.contains("no room"), "{lost}");
+        assert!(lost.contains("could not be written"), "{lost}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Derivation: the manifest is the last file, so when its sync fails, or the package cannot be
+    // read back, its bytes are there. After the failed sync the directory verifies as a package, so
+    // the chain must not say that nothing was issued: it says the package was not completed, and
+    // which one.
+    // REQ: OA-AUDIT-005
+    #[test]
+    fn an_issue_that_fails_after_its_manifest_is_made_is_not_recorded_as_no_package() {
+        let IssueFixture { root, args, .. } = issue_fixture();
+        for (fault, name, stands) in [
+            (Fault::Sync, "unsynced", true),
+            (Fault::ReadBack, "unread", false),
+        ] {
+            let (output, log) = (root.join(name), root.join(format!("{name}.audit")));
+            let mut args = args.clone();
+            set(&mut args, "--out-root", &output);
+            set(&mut args, "--audit-log", &log);
+            fail_next(fault);
+            let refused = run(&args, &mut Vec::new()).expect_err(name).to_string();
+            let manifest = refused
+                .split("do not put manifest ")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .expect("the refusal names the manifest");
+            let pin = parse_pin(manifest).expect("a digest");
+            assert_eq!(verify_current(&output, pin).is_ok(), stands, "{refused}");
+            let details = two_records(&log, &refused);
+            assert!(details[1].contains(NOT_COMPLETED), "{}", details[1]);
+            assert!(details[1].contains(manifest), "{}", details[1]);
+            assert!(!details[1].contains(NOT_ISSUED), "{}", details[1]);
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

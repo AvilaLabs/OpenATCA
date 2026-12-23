@@ -341,15 +341,12 @@ pub(crate) fn run(
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &SignInCommand,
+    lost: &mut u64,
 ) -> Result<Taken, SignInRefusal> {
-    match run_with(
-        session,
-        scope,
-        clock_ns,
-        audit,
-        cmd,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(session, scope, clock_ns, audit, cmd, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(taken)) => Ok(taken),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),

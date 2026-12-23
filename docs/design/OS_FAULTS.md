@@ -199,6 +199,8 @@ investigator needs later, and the log's own failure is told on the scope, which 
   (`a_failed_write_is_a_persistent_failed_state_with_a_count`) covers ENOSPC.
 - **The audit log.** Its failure refuses the command (`a_failing_audit_write_refuses_the_move_and_changes_nothing`,
   `sector_failures.rs`) and an alert end says `ALERT END NOT AUDITED` (kind 16). Unchanged.
+  A record of something that has already happened (a refusal, an expired take, an area that expired) refuses
+  nothing when it is lost: it is counted on the strip, `ENTRY NOT AUDITED n - REPORT TO TECHNICIAN`, and the session goes on (OA-AUDIT-018).
 - **Missing.** The engine is not told when the recorder fails (a separate process): `oa-feed` exits non-zero
   and its summary says so, and a supervisor must read that. A true full file system is only seam-tested.
 

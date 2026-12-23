@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-017",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "An entry that changes ownership or an altitude with no record of who made it cannot be told from a fault afterwards. A session with no chain refuses it before the flight changes, and the program says at its start that it needs the chain."
+}

@@ -41,6 +41,11 @@ pub struct Dispatch {
     /// effect nor been refused, and its result is given by the commit or the refusal that follows
     /// (OA-REG-116).
     pub pending_ticket: Option<u64>,
+    /// The records this entry needed and the chain did not take, where none is waited for: a
+    /// refusal, or the late refusal of an entry recorded as accepted. The runtime counts them for
+    /// the strip (`ENTRY NOT AUDITED n`, OA-AUDIT-018). Not in the text below: the count is on the
+    /// frame. A session that defers its records counts them in its table instead.
+    pub unrecorded: u32,
 }
 
 /// The text of a frame is digested by tests and tools: a dispatch reads as it always did, and
@@ -325,6 +330,9 @@ pub struct ControllerFrame<'a> {
     pub view_sequence: u32,
     /// The clock readings the entry's audit record carries, read by the caller.
     pub stamp: Stamp,
+    /// Test fixtures only: take an entry with no chain. Otherwise a session with no chain refuses
+    /// the entry (OA-AUDIT-017).
+    pub unaudited_ok: bool,
 }
 
 /// What one dispatch learned, kept for the entry's result and its audit record.
@@ -336,6 +344,7 @@ struct Trace {
     audit_sequence: Option<u64>,
     stamp: Stamp,
     pending_ticket: Option<u64>,
+    unrecorded: u32,
 }
 
 /// Whole milliseconds in a nanosecond receipt time: the cutoff the flight views are read at.
@@ -1020,6 +1029,29 @@ struct EntryChain<'a> {
     pending: Option<&'a mut PendingEntries>,
 }
 
+/// Why a session with no entry chain refuses a controller entry: nothing can be recorded, so
+/// nothing is applied. The other command families refuse in the same words.
+pub const NO_ENTRY_CHAIN: &str = "no audit chain for this session";
+
+/// Records what no one waits for: the refusal of an entry, the late refusal of one recorded as
+/// accepted, an expired take. A record that cannot be made or queued is counted for the strip, in
+/// the table of a session that defers its records and in `unrecorded` otherwise. It is not tried
+/// again: put on the chain later it would stand after records that came after it.
+pub(crate) fn record_unwaited(
+    audit: &mut AlertControlAudit,
+    pending: Option<&mut PendingEntries>,
+    record: &EntryRecord<'_>,
+    unrecorded: &mut u32,
+) -> Result<u64, String> {
+    match pending {
+        Some(pending) => record_entry(audit, Some(&mut *pending), record, None, None, false)
+            .inspect_err(|_| pending.note_unrecorded()),
+        None => append_entry(audit, record).inspect_err(|_| {
+            *unrecorded = unrecorded.saturating_add(1);
+        }),
+    }
+}
+
 fn apply(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
@@ -1037,6 +1069,7 @@ fn apply(
         views,
         observed,
         view_sequence,
+        unaudited_ok,
         ..
     } = frame;
     if ui::next_intent(interaction).is_some() {
@@ -1250,6 +1283,8 @@ fn apply(
             Ok(sequence) => trace.audit_sequence = Some(sequence),
             Err(reason) => return queued_refusal(interaction, reason, false),
         }
+    } else if !unaudited_ok {
+        return queued_refusal(interaction, NO_ENTRY_CHAIN.into(), false);
     }
     let result = match planned {
         Planned::Flight(operation) => {
@@ -1274,7 +1309,9 @@ fn apply(
         if let Some(audit) = audit {
             // The flight data refused after the record said accepted: say so on the chain too.
             let late = EntryResult::Refused("FLIGHT DATA REFUSED AFTER RECORD");
-            let _ = append_entry(audit, &entry_record(event, request, trace, late));
+            let record = entry_record(event, request, trace, late);
+            // Counted for the strip if it is lost; the entry is refused either way.
+            let _ = record_unwaited(audit, None, &record, &mut trace.unrecorded);
         }
     }
     finish_queued(
@@ -1350,6 +1387,7 @@ pub fn dispatch_audited(
         audit_sequence: None,
         terminal_failure: false,
         pending_ticket: None,
+        unrecorded: 0,
     };
     // The view and observed rows are per track, not per flight plan: bounded by the display's
     // own view limit, which the largest track capacity of any profile must not exceed.
@@ -1399,14 +1437,10 @@ pub fn dispatch_audited(
                 (record.terminal_failure, trace.audit_sequence, audit)
             {
                 let result = EntryResult::Refused(&record.refusal);
-                if let Err(reason) = record_entry(
-                    audit,
-                    pending,
-                    &entry_record(event, request, &trace, result),
-                    None,
-                    None,
-                    false,
-                ) {
+                let refused = entry_record(event, request, &trace, result);
+                if let Err(reason) =
+                    record_unwaited(audit, pending, &refused, &mut trace.unrecorded)
+                {
                     record.refusal = format!(
                         "{}; the refusal could not be audited: {reason}",
                         record.refusal
@@ -1417,6 +1451,7 @@ pub fn dispatch_audited(
     }
     record.preview = trace.preview;
     record.audit_sequence = trace.audit_sequence;
+    record.unrecorded = trace.unrecorded;
     record
 }
 
@@ -1566,7 +1601,14 @@ pub(crate) fn flush_records(
     let mut done = Vec::new();
     let mut held_refused = Vec::new();
     for row in flushed {
-        let Some(ticket) = row.ticket else { continue };
+        let Some(ticket) = row.ticket else {
+            // No one waits for the row. The end of a point-out is tried again and has its own
+            // line; any other that was lost is counted for the strip.
+            if row.sequence.is_none() && !row.end {
+                pending.note_unrecorded();
+            }
+            continue;
+        };
         pending.unapplied_flushed(ticket, row.sequence);
         // A record of a command that took effect at once: the controller is told only if it was
         // lost.
@@ -1575,6 +1617,9 @@ pub(crate) fn flush_records(
                 if notice.end {
                     pending.note_end_lost();
                 } else {
+                    // The command stands and its record is not on the chain: the controller is told,
+                    // and it is counted like any other.
+                    pending.note_unrecorded();
                     pending.note_display(ticket, notice.text);
                 }
             }
@@ -1643,6 +1688,7 @@ pub(crate) fn refuse_entry(
         audit_sequence: None,
         stamp: entry.stamp,
         pending_ticket: None,
+        unrecorded: 0,
     };
     let _ = ui::complete_detached(interaction, entry.head, ui::CommandOutcome::Refused);
     finish_dispatch(
@@ -1706,6 +1752,7 @@ pub(crate) fn apply_entry(
         audit_sequence: sequence,
         stamp: entry.stamp,
         pending_ticket: None,
+        unrecorded: 0,
     };
     let outcome = apply_tail(driver, interaction, audit, pending, &entry, &mut trace);
     finish_dispatch(Some(audit), Some(pending), &entry, trace, outcome)
@@ -1753,16 +1800,11 @@ fn apply_tail(
         }
         _ => Err(refusal("the flight changed while the entry was recording")),
     };
-    let late = |trace: &Trace, audit: &mut AlertControlAudit, pending: &mut PendingEntries| {
+    let late = |trace: &mut Trace, audit: &mut AlertControlAudit, pending: &mut PendingEntries| {
         let late = EntryResult::Refused("FLIGHT DATA REFUSED AFTER RECORD");
-        let _ = record_entry(
-            audit,
-            Some(pending),
-            &entry_record(event, request, trace, late),
-            None,
-            None,
-            false,
-        );
+        let record = entry_record(event, request, trace, late);
+        // Counted for the strip if it cannot be queued; the entry is refused either way.
+        let _ = record_unwaited(audit, Some(pending), &record, &mut trace.unrecorded);
     };
     let result = match planned {
         Ok(Planned::Flight(operation)) => {
@@ -1815,7 +1857,7 @@ fn finish_dispatch(
     audit: Option<&mut AlertControlAudit>,
     pending: Option<&mut PendingEntries>,
     entry: &DispatchEntry,
-    trace: Trace,
+    mut trace: Trace,
     outcome: Result<FlightApplyOutcome, DispatchError>,
 ) -> Dispatch {
     let (event, request) = (&entry.event, entry.request);
@@ -1829,6 +1871,7 @@ fn finish_dispatch(
         audit_sequence: None,
         terminal_failure: false,
         pending_ticket: None,
+        unrecorded: 0,
     };
     match outcome {
         Ok(outcome) => {
@@ -1849,14 +1892,10 @@ fn finish_dispatch(
             let recorded = matches!(entry.state, EntryState::Recorded { .. });
             if let (false, false, Some(audit)) = (record.terminal_failure, recorded, audit) {
                 let result = EntryResult::Refused(&record.refusal);
-                if let Err(reason) = record_entry(
-                    audit,
-                    pending,
-                    &entry_record(event, request, &trace, result),
-                    None,
-                    None,
-                    false,
-                ) {
+                let refused = entry_record(event, request, &trace, result);
+                if let Err(reason) =
+                    record_unwaited(audit, pending, &refused, &mut trace.unrecorded)
+                {
                     record.refusal = format!(
                         "{}; the refusal could not be audited: {reason}",
                         record.refusal
@@ -1867,6 +1906,7 @@ fn finish_dispatch(
     }
     record.preview = trace.preview;
     record.audit_sequence = trace.audit_sequence;
+    record.unrecorded = trace.unrecorded;
     record
 }
 

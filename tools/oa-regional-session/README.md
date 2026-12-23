@@ -7,7 +7,7 @@ observed-traffic conflict detector. Inputs are explicitly normalized; raw FAA ad
 windowed controller workstation are separate integration work.
 
 ```text
-oa-regional-session run --input examples/synthetic-session.tsv --synthetic-model --out NEW_DIR
+oa-regional-session run --input examples/synthetic-session.tsv --synthetic-model --entry-audit NEW_FILE --out NEW_DIR
 oa-regional-session run --input FILE --snapshot ADAPTATION --out NEW_DIR
 oa-regional-session run --input FILE --snapshot ADAPTATION --profile recorded-peak-rendered --out NEW_DIR
 oa-regional-session run --input examples/synthetic-msaw.tsv --synthetic-model --synthetic-msaw --out NEW_DIR
@@ -19,6 +19,9 @@ regional-bundle verify BUNDLE [--manifest-sha256 HEX] [--allow-build]
 regional-bundle replay BUNDLE [--manifest-sha256 HEX] [--allow-build]
 regional-bundle import BUNDLE --signer PROGRAM --trust KEYFILE [--manifest-sha256 HEX] [--allow-build]
 ```
+
+A session whose input holds controller entries (`COMMAND` rows) does not start without `--entry-audit`: each entry is recorded
+on that audit chain before it takes effect (OA-AUDIT-017). A file that already holds records is refused.
 
 `regional-bundle` packs a recorded session (adaptation, input log, evidence, settings, build id and a `MANIFEST`) so
 that it can be verified and replayed cold on another machine (OA-REG-091 to OA-REG-095, `docs/design/PORTABILITY.md`).

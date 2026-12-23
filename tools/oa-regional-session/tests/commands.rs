@@ -47,6 +47,14 @@ fn runtime() -> RegionalRuntime {
 
 fn ready(with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let mut engine = runtime();
+    // These tests are about the entries' effects, not their records; `audited` adds a chain.
+    oa_regional_session::runtime::regional_allow_unaudited_entries_for_test(&mut engine);
+    seeded(engine, with_owner)
+}
+
+/// The fixture flight on `engine`, which has no chain and takes no unaudited entries unless the
+/// caller allowed them.
+fn seeded(mut engine: RegionalRuntime, with_owner: bool) -> (RegionalRuntime, RegionalFrame) {
     let mut events = vec![position(SECOND, 1)];
     let mut seq = 1;
     for body in [
@@ -758,4 +766,74 @@ fn a_pending_take_is_returned_when_it_expires_and_cancel_says_whether_one_was_wa
     assert!(regional_take_cancel(&mut engine));
     assert!(!regional_take_cancel(&mut engine));
     assert_eq!(regional_take_expire(&mut engine, 1_000 + window), None);
+}
+
+// Derivation: a runtime that keeps no entry chain has nowhere to record an entry, so it refuses
+// the entry by name before the flight changes (assigned altitude stays 12000), not after.
+// REQ: OA-AUDIT-017, OA-UI-026
+#[test]
+fn a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name() {
+    let (mut engine, frame) = ready(true);
+    // `ready` lets fixtures take unaudited entries; a product runtime does not.
+    let (mut product, confirmed) = seeded(runtime(), true);
+    let refused = enter(&mut product, &confirmed, 3, 1, "ASSIGNED", Some("31000"));
+    assert_eq!(
+        view_of(&refused).assigned.a_ft,
+        12_000,
+        "no chain, no entry"
+    );
+    assert_eq!(refused.controller_outcome, CommandOutcome::Refused);
+    let dispatch = refused.controller_dispatches.last().unwrap();
+    assert_eq!(
+        dispatch.refusal,
+        oa_regional_session::commands::NO_ENTRY_CHAIN
+    );
+    assert_eq!(dispatch.result, "REFUSED: NO AUDIT CHAIN FOR THIS SESSION");
+    assert_eq!(dispatch.audit_sequence, None);
+    // The fixture runtime, which allows unaudited entries, still takes it.
+    let taken = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
+    assert_eq!(view_of(&taken).assigned.a_ft, 31_000);
+}
+
+// Derivation: a log that names no rule for its entry records was written by a program that took an
+// entry with no chain, so its replay takes it. The rule in a log ends that: the same entry in the
+// same runtime is refused from the record on.
+// REQ: OA-REG-077, OA-AUDIT-017
+#[test]
+fn an_entry_with_no_chain_is_taken_only_under_the_rule_of_a_log_that_names_none() {
+    use oa_regional_session::input_log::{apply_input, LogInput};
+    use oa_regional_session::input_log_audit::{AuditInput, EntryRule};
+    use oa_regional_session::runtime::regional_set_entry_rule;
+    for named in [false, true] {
+        let (mut old, confirmed) = seeded(runtime(), true);
+        regional_set_entry_rule(&mut old, EntryRule::Before);
+        if named {
+            apply_input(&mut old, &LogInput::Audit(AuditInput::EntryRule));
+        }
+        let frame = enter(&mut old, &confirmed, 3, 1, "ASSIGNED", Some("31000"));
+        let feet = if named { 12_000 } else { 31_000 };
+        assert_eq!(view_of(&frame).assigned.a_ft, feet, "named {named}");
+    }
+}
+
+// Derivation: the chain cannot be appended to, so the entry is refused with no record (as before)
+// and its refusal cannot be recorded either: one record lost, counted once, and the
+// session takes the next frame.
+// REQ: OA-AUDIT-018, OA-UI-026
+#[test]
+fn an_entry_record_that_cannot_be_written_is_counted_and_the_session_goes_on() {
+    let (mut engine, frame) = ready(true);
+    let (mut audit, dir) = audit_for("counted");
+    audit.audit_log = dir.join("missing-directory").join("entry-audit.log");
+    regional_set_entry_audit(&mut engine, audit);
+    let frame = enter(&mut engine, &frame, 3, 1, "ASSIGNED", Some("31000"));
+    let dispatch = frame.controller_dispatches.last().unwrap();
+    assert_eq!(
+        oa_regional_session::runtime::regional_entries_unrecorded(&engine),
+        1
+    );
+    assert!(dispatch.refusal.contains("could not be audited"));
+    let next = tick(&mut engine, 4, 5);
+    assert_eq!(next.surveillance.tracks.len(), 1, "the picture goes on");
+    let _ = std::fs::remove_dir_all(dir);
 }

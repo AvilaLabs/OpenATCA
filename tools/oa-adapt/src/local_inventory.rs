@@ -65,6 +65,11 @@ pub fn verify_local_startup(
     processor_id: u32,
 ) -> Result<(VerifiedPackage, LocalActivation), VerifyError> {
     let package = verify_current(package_root, expected_manifest_sha256)?;
+    // A package made by `oa-adapt package` has no issue record: nobody issued or approved it.
+    // Offline tools may still read it; a startup may not (OA-AUDIT-016).
+    if package.identity().issue.is_none() {
+        return Err(VerifyError::NotIssued);
+    }
     let activation = LocalActivation {
         processor_id,
         package_root: package_root.to_path_buf(),
@@ -290,13 +295,40 @@ mod tests {
         .expect("synthetic adaptation snapshot")
     }
 
+    /// An issued version-one package at `root`, made by the issue path over a legacy base that is
+    /// removed again; startup refuses a package without an issue record.
+    fn issued_package(
+        root: &std::path::Path,
+        snapshot: &[u8],
+        change_ref: &str,
+    ) -> oa_sha256::Digest {
+        let base = fresh_root("issued-base");
+        let base_pin = write_new_package(&base, snapshot, "legacy", "ZAU", change_ref)
+            .expect("synthetic legacy base");
+        let (_, pin) = issue_new_package(
+            root,
+            snapshot,
+            "issued-1",
+            "ZAU",
+            change_ref,
+            &base,
+            base_pin,
+            ChangeClass::Initial,
+            "issuer-1",
+            "approver-2",
+            "synthetic initial issue",
+        )
+        .expect("synthetic issued package");
+        let _ = fs::remove_dir_all(base);
+        pin
+    }
+
     // REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002
     #[test]
     fn startup_verifies_pin_and_on_demand_reports_local_loaded_and_disk_digests() {
         let root = fresh_root("match");
         let snapshot = sample(92_600);
-        let pin = write_new_package(&root, &snapshot, "issued-1", "ZAU", "G2-LOCAL-1")
-            .expect("synthetic issued package");
+        let pin = issued_package(&root, &snapshot, "G2-LOCAL-1");
         let (verified, activation) =
             verify_local_startup(&root, pin, 17).expect("startup pin accepted");
         assert_eq!(verified.identity().manifest_sha256, pin);
@@ -320,8 +352,7 @@ mod tests {
     fn on_demand_uses_runtime_fingerprint_and_preserves_timestamp_and_unavailable_fields() {
         let root = fresh_root("runtime-fingerprint");
         let snapshot = sample(92_600);
-        let pin = write_new_package(&root, &snapshot, "issued-1", "ZAU", "G2-RUNTIME-1")
-            .expect("synthetic issued package");
+        let pin = issued_package(&root, &snapshot, "G2-RUNTIME-1");
         let (verified, activation) =
             verify_local_startup(&root, pin, 44).expect("startup pin accepted");
         let expected = verified.identity().snapshot_sha256;
@@ -414,13 +445,35 @@ mod tests {
         let _ = fs::remove_dir_all(replacement);
     }
 
+    // Derivation: `write_new_package` (the `oa-adapt package` path) writes a manifest with no issue
+    // record, so its pin verifies offline; a startup must refuse that same pin and say why, and
+    // accept the issued package of the same snapshot.
+    // REQ: OA-AUDIT-016, OA-ADAPT-003
+    #[test]
+    fn startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it() {
+        let root = fresh_root("unissued");
+        let snapshot = sample(92_600);
+        let pin = write_new_package(&root, &snapshot, "legacy", "ZAU", "G2-UNISSUED")
+            .expect("synthetic unissued package");
+        assert!(crate::manifest::verify_current(&root, pin).is_ok());
+        let refused = verify_local_startup(&root, pin, 5).err();
+        assert_eq!(
+            refused.map(|error| error.to_string()).as_deref(),
+            Some("package has no issue record; startup needs an issued package")
+        );
+        let issued = fresh_root("issued-ok");
+        let issued_pin = issued_package(&issued, &snapshot, "G2-UNISSUED-2");
+        assert!(verify_local_startup(&issued, issued_pin, 5).is_ok());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(issued);
+    }
+
     // REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002
     #[test]
     fn startup_refuses_wrong_manifest_pin_before_returning_an_activation() {
         let root = fresh_root("wrong-pin");
         let snapshot = sample(92_600);
-        let pin = write_new_package(&root, &snapshot, "issued-1", "ZAU", "G2-LOCAL-4")
-            .expect("synthetic issued package");
+        let pin = issued_package(&root, &snapshot, "G2-LOCAL-4");
         assert!(verify_local_startup(&root, [0x55; 32], 31).is_err());
         assert!(verify_local_startup(&root, pin, 31).is_ok());
         let _ = fs::remove_dir_all(root);

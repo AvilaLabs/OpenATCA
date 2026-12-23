@@ -4507,7 +4507,7 @@ impl SessionRunner {
         let time_ns = self.current_frame.as_ref().map_or(0, |frame| {
             u64::try_from(frame.surveillance.time_ns).unwrap_or(0)
         });
-        let record = LogInput::RecordEntry(EntryLog {
+        let entry = EntryLog {
             actor_unit: take.unit,
             identity: take.identity,
             intent: Intent::TakeHandoff(take.unit),
@@ -4517,7 +4517,12 @@ impl SessionRunner {
             time_ns,
             wall_ms: stamp.wall_ms,
             monotonic_ns: stamp.monotonic_ns,
-        });
+        };
+        let record = if crate::runtime::regional_pending_entries(&self.runtime).is_some() {
+            LogInput::Audit(crate::input_log_audit::AuditInput::QueueEntry(entry))
+        } else {
+            LogInput::RecordEntry(entry)
+        };
         let recorded = match self.input(&record)?.evidence {
             Evidence::Done(sequence) => sequence,
             Evidence::Refused(reason) => {
@@ -4917,8 +4922,7 @@ fn console_config() -> crate::surveillance::SurveillanceConfig {
     }
 }
 
-/// Starts the entry chain, through the log when there is one, and returns the side paths the
-/// console applies later inputs with.
+/// Starts the entry chain of a console session, in its output directory.
 fn start_entry_audit(
     runtime: &mut RegionalRuntime,
     mut log: Option<&mut FileLog>,
@@ -4926,10 +4930,20 @@ fn start_entry_audit(
 ) -> Result<InputSide, String> {
     // The console has no option for them: the default is stated under a reduced minimum.
     crate::cli::set_session_separation(runtime, log.as_deref_mut(), None)?;
+    start_entry_audit_at(runtime, log, &output.join(ENTRY_AUDIT_FILE))
+}
+
+/// Starts the entry chain in `file`, through the log when there is one, and returns the side paths
+/// the session applies later inputs with. A chain that cannot start is an error, never a session
+/// that goes on without one.
+pub(crate) fn start_entry_audit_at(
+    runtime: &mut RegionalRuntime,
+    log: Option<&mut FileLog>,
+    file: &Path,
+) -> Result<InputSide, String> {
     let mut side = InputSide::none();
     // Resolved here, once, against the working directory the session starts in.
-    let audit_path = std::path::absolute(output.join(ENTRY_AUDIT_FILE))
-        .map_err(|e| format!("audit file path: {e}"))?;
+    let audit_path = std::path::absolute(file).map_err(|e| format!("audit file path: {e}"))?;
     side.entry_audit_path = Some(audit_path);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
     let audit = LogInput::SetAudit {
@@ -4941,7 +4955,9 @@ fn start_entry_audit(
             log.apply_strict(runtime, &audit)?;
         }
         None => {
-            apply_with(runtime, &mut side, &audit);
+            if let Evidence::Refused(reason) = apply_with(runtime, &mut side, &audit).evidence {
+                return Err(reason);
+            }
         }
     }
     Ok(side)
@@ -5062,17 +5078,24 @@ fn start_runtime(
                 *processor_id,
             ) {
                 Ok(verified) => verified,
-                Err(_) => {
+                Err(error) => {
+                    let unissued = matches!(error, oa_adapt::manifest::VerifyError::NotIssued);
                     fs::create_dir(output).map_err(|e| e.to_string())?;
-                    let refusal = crate::processor_inventory::startup_refusal_report(
+                    let mut refusal = crate::processor_inventory::startup_refusal_report(
                         *processor_id,
                         *expected_manifest_sha256,
                         crate::processor_inventory::observed_unix_time_ns(),
                     );
+                    if unissued {
+                        refusal.push_str(crate::processor_inventory::NOT_ISSUED_LINE);
+                    }
                     write_processor_report(
                         &output.join("processor-report.tsv"),
                         refusal.as_bytes(),
                     )?;
+                    if unissued {
+                        return Err("the adaptation package has no issue record; no model activated; REPORT TO TECHNICIAN".into());
+                    }
                     return Err(
                         "issued adaptation startup verification refused; no model activated; REPORT TO TECHNICIAN".into(),
                     );
@@ -5192,6 +5215,9 @@ fn init_runner_with_holds(
                 crate::training::SessionMode::Training,
             )?,
         }
+    }
+    if let Some(log) = log.as_mut() {
+        crate::input_log_audit::start(log, &mut runtime)?;
     }
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
     if loaded.defer_entries {
@@ -7390,6 +7416,10 @@ mod archive_tests;
 #[cfg(test)]
 #[path = "operator_hung_tests.rs"]
 mod hung_tests;
+
+#[cfg(test)]
+#[path = "operator_start_records_tests.rs"]
+mod start_records_tests;
 
 #[cfg(test)]
 #[path = "operator_log_stopped_tests.rs"]

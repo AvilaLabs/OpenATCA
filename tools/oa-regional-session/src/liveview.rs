@@ -19,7 +19,7 @@
 //! * The next frame is drawn whole at the new view. The lists (alerts, coast, status) keep their
 //!   screen places, and an alert stays in them whether or not its aircraft is still on the map.
 
-use crate::alert_control::{AlertControlAudit, AUDIT_QUEUED};
+use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
 use crate::sectors::{name_text, parse_name};
@@ -298,14 +298,12 @@ pub(crate) fn run(
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &ViewCommand,
+    lost: &mut u64,
 ) -> Result<ViewReceipt, ViewRefusal> {
-    match run_with(
-        outcome,
-        clock_ns,
-        audit,
-        cmd,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(outcome, clock_ns, audit, cmd, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(receipt)) => Ok(receipt),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),
@@ -363,8 +361,9 @@ pub(crate) fn run_with(
     let audit_sequence = match landing {
         Landing::Recorded(sequence) => sequence,
         Landing::Waiting => return Ok(Pass::Queued),
-        // Only a refusal is queued or lost here: a view change waits for its record.
-        Landing::Queued | Landing::Lost => AUDIT_QUEUED,
+        // Only a refusal is queued here: a view change waits for its record.
+        Landing::Queued => AUDIT_QUEUED,
+        Landing::Lost => AUDIT_NOT_RECORDED,
         Landing::Refused { reason, audited } => return Err(ViewRefusal { reason, audited }),
         Landing::Failed(error) => {
             return Err(match outcome {

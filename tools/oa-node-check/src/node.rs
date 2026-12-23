@@ -8,6 +8,7 @@ use oa_record::{
 use oa_regional_session::input_log::{
     apply_with, record_kind_and_body, Evidence, InputSide, LogInput, StreamReader,
 };
+use oa_regional_session::input_log_audit::AuditInput;
 use oa_regional_session::runtime::{
     regional_adaptation_sha256, regional_checkpoint_clone, RegionalRuntime,
 };
@@ -333,17 +334,22 @@ pub fn compare_histories(a: &[CheckpointBody], b: &[CheckpointBody]) -> Vec<Wind
 }
 
 /// Reads every input of a log file, with the sealed-path and chain checks the session's own
-/// replay makes, for an engine built the way the log's run built it.
+/// replay makes, for an engine built the way the log's run built it. The rule a log names for its
+/// entry records says how the log is read and is not an input of the node, which runs under that
+/// rule: it is left out, and a log that names none, from before the rule, is refused.
 pub fn read_inputs(log: &Path, runtime: &RegionalRuntime) -> Result<Vec<LogInput>, String> {
     let source = oa_regional_session::input_log_file::open_log(log)?;
     let adaptation = regional_adaptation_sha256(runtime);
     let mut reader = StreamReader::new(source, &adaptation)
         .map_err(|fault| oa_regional_session::input_log_file::fault_text(&fault))?;
     let mut inputs = Vec::new();
+    let mut named = false;
     loop {
         match reader.next_record() {
+            Ok(Some((_, LogInput::Audit(AuditInput::EntryRule)))) => named = true,
             Ok(Some((_, input))) => inputs.push(input),
-            Ok(None) => return Ok(inputs),
+            Ok(None) if named => return Ok(inputs),
+            Ok(None) => return Err("the log names no rule for its entry records; replay it".into()),
             Err(fault) => return Err(oa_regional_session::input_log_file::fault_text(&fault)),
         }
     }

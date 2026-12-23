@@ -121,7 +121,7 @@ fn only_an_accepted_entry_takes_a_flight_number_and_a_row() {
         .unwrap(),
     );
     let mut go = |c: HoldCommand, session: &mut Option<Box<HoldSession>>| {
-        run(session, None, &lookup, &mut a, &c)
+        run(session, None, &lookup, &mut a, &c, &mut 0)
     };
     let state = |session: &Option<Box<HoldSession>>| {
         let s = &session.as_ref().unwrap().state;

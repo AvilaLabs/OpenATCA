@@ -1965,12 +1965,17 @@ pub(crate) fn run(
                 // refusal is queued behind it.
                 Append::Failed(reason) if sink.is_second() => {
                     let reason = reason.0;
-                    let refused = audit_event(cmd.principal, role, &planned, cmd, Err(&reason))
-                        .map_err(refuse)?;
-                    let audited = matches!(
-                        sink.append(audit, refused, Record::Refusal),
-                        Append::Recorded { .. } | Append::Queued
-                    );
+                    let audited =
+                        match audit_event(cmd.principal, role, &planned, cmd, Err(&reason)) {
+                            Ok(refused) => matches!(
+                                sink.append(audit, refused, Record::Refusal),
+                                Append::Recorded { .. } | Append::Queued
+                            ),
+                            Err(_) => {
+                                sink.count_lost();
+                                false
+                            }
+                        };
                     return Err(AlertControlRefusal { reason, audited });
                 }
                 Append::Failed(error) => {

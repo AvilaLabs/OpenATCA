@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-779 texts, 705 of them failures or refusals: 234 already named a next action, 412 changed to name one (254 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+781 texts, 707 of them failures or refusals: 234 already named a next action, 414 changed to name one (256 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -755,6 +755,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-816 | `EMERGENCY refused: E{id} has that name; SELECT the other and enter EMERGENCY, or add E{id}'s plan number first` | a name that several flights have is marked again without the plan number that says which | the text says how to mark another aircraft of the name | `tools/oa-regional-session/src/emergency_marks.rs` |
 | MSG-817 | `EMERGENCY refused: E{id} has that name and no flight plan; for another aircraft SELECT it and enter EMERGENCY` | a name that no flight has is marked again | the text says how to mark another aircraft of the name | `tools/oa-regional-session/src/emergency_marks.rs` |
 | MSG-818 | `the callsign of E{id} changed from {was} to {now} while the command was recording; enter it again` | the label of a marked aircraft, or the flight said to be passed, changed while an entry on it waited for its record; the entry is refused and changes nothing | the text says to enter it again | `tools/oa-regional-session/src/emergency_marks.rs` |
+| MSG-827 | `ENTRY NOT AUDITED {count} - REPORT TO TECHNICIAN` | entry records no one waited for are not on the audit chain: a refusal, the refusal of an entry recorded as accepted, an expired take, the expiry of an area; the count is since the session began and the strip drops the next step when its row is full | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_held.rs` |
+| MSG-828 | `the adaptation package has no issue record; no model activated; REPORT TO TECHNICIAN` | the package given at the start verifies and was never issued: its manifest names no issuer and no approver | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-759 | `TRAINING REFUSES LIVE INPUT: {name}` | a training session was started with a live input source (an --input recording, or a --weather directory, whose real weather over simulated traffic would be read as real); the start is refused, the refusal is counted and nothing starts | correct the options and start again: a training session takes its scenario only | `tools/oa-regional-session/src/training.rs` |
 | MSG-753 | `WX ENROUTE MRMS {age} MIN OLD` | the en route weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn | none | `crates/oa-wx/src/notice.rs` |
 | MSG-754 | `WX TERMINAL MRMS {age} MIN OLD` | the terminal weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn | none | `crates/oa-wx/src/notice.rs` |

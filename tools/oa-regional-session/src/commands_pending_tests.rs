@@ -56,3 +56,40 @@ fn the_deferral_a_commit_and_a_refusal_are_records_of_their_own_and_read_back() 
     bad.push(0xff);
     assert!(decode_input(47, &bad).is_err());
 }
+
+// Derivation: the kinds 55 and 56 are the next free ones; a queued entry has the body of the entry
+// record of kind 18, and the rule is one byte, 1. A rule this program does not know, or a byte more
+// or less, is refused: the log was written by another program.
+// REQ: OA-REG-077, OA-REG-116
+#[test]
+fn the_entry_rule_and_a_queued_record_are_records_of_their_own_and_read_back() {
+    use crate::input_log_audit::AuditInput;
+    use crate::input_log_more::{EntryLog, EntryLogResult};
+    let rule = LogInput::Audit(AuditInput::EntryRule);
+    assert_eq!(encode_input(&rule).unwrap(), (56, vec![1]));
+    assert_eq!(decode_input(56, &[1]).unwrap(), rule);
+    for bad in [&[][..], &[0], &[2], &[1, 0]] {
+        assert!(decode_input(56, bad).is_err(), "{bad:?}");
+    }
+    let entry = EntryLog {
+        actor_unit: 2,
+        identity: oa_display::interaction::FlightIdentity {
+            gufi: [7; 16],
+            aircraft_address: 0xAB_C101,
+            centre: *b"ZAU\0",
+            plan_id: *b"PLAN00000001",
+        },
+        intent: oa_display::interaction::Intent::TakeHandoff(2),
+        prior: None,
+        new_value: None,
+        result: EntryLogResult::Expired,
+        time_ns: 21,
+        wall_ms: 22,
+        monotonic_ns: 23,
+    };
+    let (_, body) = encode_input(&LogInput::RecordEntry(entry.clone())).unwrap();
+    let queued = LogInput::Audit(AuditInput::QueueEntry(entry));
+    assert_eq!(encode_input(&queued).unwrap(), (55, body.clone()));
+    assert_eq!(decode_input(55, &body).unwrap(), queued);
+    assert!(decode_input(55, &body[..body.len() - 1]).is_err());
+}

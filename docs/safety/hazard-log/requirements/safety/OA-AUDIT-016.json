@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-016",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A package no one issued or approved could be put on the scope: maps, limits and alert settings that nobody stands behind. Startup refuses it by name and activates nothing."
+}

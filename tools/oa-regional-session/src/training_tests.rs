@@ -880,6 +880,7 @@ fn only_the_entries_a_frame_accepted_are_paired_with_their_commands() {
             audit_sequence: None,
             terminal_failure: false,
             pending_ticket: ticket.then_some(1),
+            unrecorded: 0,
         };
     let dispatches = [
         dispatch(&queued[0], "", false, true),

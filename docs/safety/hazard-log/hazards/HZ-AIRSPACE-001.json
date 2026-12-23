@@ -100,7 +100,8 @@
     "OA-ASP-081",
     "OA-ASP-082",
     "OA-ASP-083",
-    "OA-NASR-007"
+    "OA-NASR-007",
+    "OA-AUDIT-016"
   ],
   "source_refs": [
     {
@@ -110,6 +111,10 @@
     {
       "document": "docs/requirements/general-and-airspace.md",
       "locator": "OA-ADAPT-004"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-AUDIT-016"
     }
   ],
   "verification_refs": [
@@ -682,6 +687,16 @@
       "requirement_id": "OA-NASR-007",
       "file": "crates/oa-nasr/tests/parsers.rs",
       "test_name": "a_structure_file_of_many_columns_for_one_file_is_checked_in_one_pass"
+    },
+    {
+      "requirement_id": "OA-AUDIT-016",
+      "file": "tools/oa-adapt/src/local_inventory.rs",
+      "test_name": "startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it"
+    },
+    {
+      "requirement_id": "OA-AUDIT-016",
+      "file": "tools/oa-regional-session/tests/processor_inventory.rs",
+      "test_name": "unissued_package_refuses_cli_startup_and_writes_fault_report"
     }
   ],
   "proof_refs": []

@@ -810,30 +810,29 @@ pub fn expiry_line(expiry: &SuaExpiry) -> String {
     )
 }
 
-/// Puts an expiry on the entry chain as a `SUA-V1` record of the unit that set the INACTIVE; the
-/// chain's sequence number. An expiry is not a command and has no refusal.
+/// Puts an expiry on the entry chain as a `SUA-V1` record of the unit that set the INACTIVE, where
+/// `sink` says. An expiry is not a command and has no refusal: it has happened and cannot be undone,
+/// so a session that defers its records queues it like an end record, and one that is lost is
+/// counted by the sink.
 pub(crate) fn record_expiry(
     audit: &mut AlertControlAudit,
     expiry: &SuaExpiry,
-) -> Result<u64, String> {
-    record_expiry_with(audit, expiry, &mut Sink::direct())
+    sink: &mut Sink<'_>,
+) {
+    let event = expiry_event(audit, expiry);
+    sink.put(audit, event, Record::Command);
 }
 
-/// [`record_expiry`] with the record going where `sink` says. An expiry has already happened, so a
-/// session that defers its records queues it like an end record and the sequence is not known.
-pub(crate) fn record_expiry_with(
-    audit: &mut AlertControlAudit,
-    expiry: &SuaExpiry,
-    sink: &mut Sink<'_>,
-) -> Result<u64, String> {
+/// The record of an expiry, or `None` when it cannot be made: the unit has no role in the registry
+/// or the time is out of range.
+fn expiry_event(audit: &AlertControlAudit, expiry: &SuaExpiry) -> Option<Event> {
     let role = oa_audit_core::authorize_principal(
         &audit.registry,
         expiry.principal,
         Action::ControllerEntry,
     )
-    .map_err(|error| format!("SUA principal refused: {error:?}; REPORT TO TECHNICIAN"))?;
-    let time_ns = u64::try_from(expiry.time_ns)
-        .map_err(|_| "expiry time overflows; REPORT TO TECHNICIAN".to_owned())?;
+    .ok()?;
+    let time_ns = u64::try_from(expiry.time_ns).ok()?;
     let id = id_text(&expiry.id);
     let details = format!(
         "SUA-V1\nunit\t{}\narea\t{id}\nrequest\tEXPIRE\nresult\texpired\nafter\t{}\n",
@@ -841,10 +840,8 @@ pub(crate) fn record_expiry_with(
         expiry.after.word()
     );
     let target_text = format!("SUA unit={} {id}", expiry.principal);
-    let (target, target_len) = oa_audit_core::target(target_text.as_bytes())
-        .map_err(|error| format!("SUA audit target: {error:?}"))?;
-    let (details, details_len) = oa_audit_core::details(details.as_bytes())
-        .map_err(|error| format!("SUA audit details: {error:?}"))?;
+    let (target, target_len) = oa_audit_core::target(target_text.as_bytes()).ok()?;
+    let (details, details_len) = oa_audit_core::details(details.as_bytes()).ok()?;
     let event = Event {
         principal: expiry.principal,
         role,
@@ -855,14 +852,8 @@ pub(crate) fn record_expiry_with(
         details,
         details_len,
     };
-    oa_audit_core::validate_event(&event).map_err(|error| format!("SUA audit event: {error:?}"))?;
-    match sink.append(audit, event, Record::Command) {
-        Append::Recorded { sequence } => Ok(sequence),
-        Append::Queued => Ok(AUDIT_QUEUED),
-        // The expiry has happened and cannot be undone: the loss is counted, and told.
-        Append::Failed(_) if sink.never_refused() => Ok(AUDIT_NOT_RECORDED),
-        Append::Failed(error) => Err(format!("SUA audit append: {error:?}; REPORT TO TECHNICIAN")),
-    }
+    oa_audit_core::validate_event(&event).ok()?;
+    Some(event)
 }
 
 /// Takes one command on the entry chain. `outcome` is the area's status now, or the reason the
@@ -876,14 +867,12 @@ pub(crate) fn run(
     clock_ns: Option<i64>,
     audit: &mut AlertControlAudit,
     cmd: &SuaCommand,
+    lost: &mut u64,
 ) -> Result<SuaReceipt, SuaRefusal> {
-    match run_with(
-        outcome,
-        clock_ns,
-        audit,
-        cmd,
-        &mut crate::entry_held::Sink::direct(),
-    ) {
+    let mut sink = crate::entry_held::Sink::direct();
+    let ran = run_with(outcome, clock_ns, audit, cmd, &mut sink);
+    *lost = lost.saturating_add(sink.lost());
+    match ran {
         Ok(Pass::Done(receipt)) => Ok(receipt),
         Ok(Pass::Queued) => Err(refuse(crate::entry_held::DIRECT_QUEUED)),
         Err(refusal) => Err(refusal),

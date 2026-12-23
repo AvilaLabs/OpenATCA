@@ -131,6 +131,10 @@ fn every_part_of_the_table_that_decides_what_later_inputs_do_is_in_its_digest() 
     let mut no_notice = row_queued.clone();
     no_notice.queue_fact(row(3), None);
     assert_ne!(state_of(&notice), state_of(&no_notice), "a notice");
+    let mut unrecorded = base.clone();
+    unrecorded.note_unrecorded();
+    assert_eq!(unrecorded.clone().unrecorded(), 1);
+    assert_ne!(state_of(&unrecorded), first, "a record the chain never got");
     let mut ends = base.clone();
     ends.note_end_lost();
     assert_ne!(state_of(&ends), first, "an end record lost at a flush");

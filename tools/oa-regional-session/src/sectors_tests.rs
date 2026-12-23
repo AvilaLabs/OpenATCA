@@ -5,8 +5,8 @@
 use crate::alert_control::AlertControlAudit;
 use crate::input_log::{encode_input, LogInput};
 use crate::sectors::{
-    idents_text, parse_config, parse_name, run, FlightFact, HandoffFact, OwnerFact, SectorCommand,
-    SectorRequest, SectorSession, MAX_CONFIG_BYTES, NOT_CONFIGURED,
+    idents_text, parse_config, parse_name, FlightFact, HandoffFact, OwnerFact, SectorCommand,
+    SectorReceipt, SectorRefusal, SectorRequest, SectorSession, MAX_CONFIG_BYTES, NOT_CONFIGURED,
 };
 use oa_flight::key_gufi;
 use oa_sector_plan::{PositionId, SectorId, MAX_FLIGHTS};
@@ -16,6 +16,17 @@ const REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\tmonitor\n";
 const CONFIG: &str = "# three sectors, three positions\nsector ZAU25\nsector ZAU26\nsector ZAU27\n\
     position POS1\nposition POS2\nposition POS3\n\n\
     assign ZAU25 POS1\nassign ZAU26 POS1\nassign ZAU27 POS2\n";
+
+/// The family's run on the chain itself; what the chain did not take is another file's concern.
+fn run(
+    session: &mut Option<Box<SectorSession>>,
+    clock_ns: Option<i64>,
+    facts: &[FlightFact],
+    audit: &mut AlertControlAudit,
+    cmd: &SectorCommand,
+) -> Result<SectorReceipt, SectorRefusal> {
+    crate::sectors::run(session, clock_ns, facts, audit, cmd, &mut 0)
+}
 
 fn name(text: &str) -> [u8; 8] {
     parse_name(text).unwrap()

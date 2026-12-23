@@ -434,7 +434,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   record boundary, or a forger who recomputes the digests; the log is not signed.
 - **OA-REG-077** A session rebuilt from its input log alone gives the live session's evidence lines, frame
   state, pixels and alerts, and the audit records where an audit is configured. The state digest covers every
-  listed field, and the pixel digest is the one of the drawn frame.
+  listed field, and the pixel digest is the one of the drawn frame. A log is replayed under the rule for entry
+  records that its session ran under. The log names the rule (input kind 56, one byte, 1 for the rule of
+  OA-AUDIT-017 and 018), and one that names none is from before it: an entry with no chain is taken, a lost
+  record is neither counted nor drawn, and a command refused before its family saw it leaves no record. An
+  expired take of a session that defers its records is an input of its own (kind 55), since the entry record of
+  kind 18 queues nothing there. A rule a program does not know is refused by name. The log of `run` and of the
+  console replays with any of their options on together: the records a program writes before its first step (the
+  start of the entry chain, the digests of the files, the features turned on) are taken in the order it writes them.
 - **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
   records written so far stay a valid prefix, later inputs are applied and counted as not logged, and the
   controller's strip says so from the next frame. What a stopped log leaves on disk is in "A stopped log" below. What is durable when (the group commit): each record and
@@ -469,7 +476,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   writer and syncs before the run reports done; a sync that failed is read at the next input and closes the log
   where it stands, as any failed write does. `input_log_recover` recovers a log after a crash without applying
   it: the records up to the last whole, hash-linked one, the bytes cut after them and the chain digest it ends
-  at (the durable watermark it recovered to) are written beside the log and the original is not changed; a
+  at (the durable watermark it recovered to) are written beside the log and the original is not changed. A
+  record that is whole, with its hash right and its place in the chain, and that the program cannot read was
+  written by a later program and is no torn end: the log is refused, with the record's number and kind, and nothing
+  is cut or written. A
   chain of entry audit records torn in its last record is cut back to the last whole record by
   `oa_audit_log::shell::cut_torn_tail`, and a record that is whole and does not verify is never cut. If no
   thread can be made for the writer, the sync runs beside the step as before (the step then waits for it).
@@ -495,7 +505,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     says what is there: one record and one refusal, `recorded as n and refused as m`, with the reason; one record
     and no refusal, `recorded as n, no refusal on the chain; whether it took effect is not known`, with why it is
     not (the log had stopped, the session was killed, records were lost); no record; or, where more than one
-    command, record or refusal has them, `the chain cannot tell which`, with the numbers. A command entered in the
+    command, record or refusal has them, `the chain cannot tell which`, with the numbers. An expired take waits for
+    nothing: its record says `EXPIRED`, is of no command that waits, and has no line, whether it is on the chain or
+    still queued when the log stops
+    (`an_expired_take_whose_record_waits_at_the_stop_is_not_a_command_with_no_outcome`). A command entered in the
     last second the log holds may have had another like it after the log's end, and the line says so. The report
     names the files it looked for beside the log and did not find: the manifest, the journal, the chain and the stop
     file, also of a log given from elsewhere; for a chunk of a rolling log the stop file is the folder's

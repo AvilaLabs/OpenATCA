@@ -303,6 +303,7 @@ fn identity() -> oa_display::interaction::FlightIdentity {
 /// A take armed and left past its window, then the expiry recorded on the entry chain.
 fn expired_take() -> Vec<LogInput> {
     vec![
+        LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule),
         LogInput::TakeArm {
             identity: identity(),
             generation: 3,

@@ -413,6 +413,55 @@ fn an_entry_recorded_in_the_log_and_applied_after_the_stop_has_an_outcome_that_w
     }
 }
 
+// Derivation: a take whose time ran out has its record queued with no one waiting for it, and the
+// log stops before the record is on the chain. It has its outcome already and is of no command that
+// waits, so the replay has no line for it. The same take entered again and sent does wait: its line
+// is of its own record, and the record of the expired one, of the same position and flight, is not
+// taken for a second record of it nor for its refusal.
+// REQ: OA-REG-116, OA-AUDIT-018
+#[test]
+fn an_expired_take_whose_record_waits_at_the_stop_is_not_a_command_with_no_outcome() {
+    let mut session = session("expired-take");
+    run_line(&mut session.runner, "SELECT ABC101");
+    run_line(&mut session.runner, "HO_OFFER 2");
+    session.next(1);
+    session.pass_until("the offer", |s| nothing_waits(&s.runner));
+    run_line(&mut session.runner, "SELECT ABC101");
+    run_line(&mut session.runner, "ACTOR 2");
+    let mut at = |millis: u64, line: &str| {
+        let stamp = ClockStamp {
+            wall_ms: 1_000,
+            monotonic_ns: millis * 1_000_000,
+        };
+        let action = parse_action(line).unwrap();
+        assert!(!session.runner.action(action, stamp).unwrap());
+    };
+    at(0, "HO_TAKE 2");
+    let held = arm_held_after(&session.output, "audit-write", 0);
+    at(6_000, "ENTER");
+    at(6_100, "HO_TAKE 2");
+    at(6_200, "ENTER");
+    at(7_000, "NEXT");
+    session.pass_until("the expired take's write", |_| held.held());
+    session.stop();
+    held.release();
+    session.pass_until("the second take", |s| nothing_waits(&s.runner));
+    assert!(session.chain_says("result\tEXPIRED"));
+    let (left, result) = session.quit();
+    assert_eq!(result, Ok(()));
+    for text in left.replays(BEFORE + 2) {
+        // The offer is record 1, the expired take 2 and the take that was sent 3.
+        let line = line_of(&text, "");
+        assert!(line.starts_with("outcome_not_logged\t3\t"), "{line}");
+        assert!(line.contains("TakeHandoff"), "{line}");
+        assert!(
+            line.contains("\trecorded as 3, no refusal on the chain; "),
+            "{line}"
+        );
+        assert!(text.contains("\nentry_chain_after_log\t2\t"), "{text}");
+    }
+}
+
 // Derivation: the entry's record was not on disk in its time, so the entry was refused, after the
 // log had stopped. The record and, behind it, its refusal are on the chain: the replay says that it
 // was refused and why.

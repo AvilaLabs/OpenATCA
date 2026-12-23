@@ -189,7 +189,9 @@ pub enum LogInput {
     EnableMsaw {
         cutoff_ms: i64,
     },
-    /// One controller-entry audit record appended to the entry chain (an expired take).
+    /// One controller-entry audit record appended to the entry chain (an expired take). A session
+    /// that defers its records logs [`crate::input_log_audit::AuditInput::QueueEntry`] instead: there
+    /// this one is refused, as it was before that input existed.
     RecordEntry(EntryLog),
     /// Configures the NAM peer session: setup, logged once before the first NAM input.
     NamPeer(oa_nam::session::Config),
@@ -317,6 +319,9 @@ pub enum LogInput {
     EntryApply {
         ticket: u64,
     },
+    /// The rule the entry records follow, or a record queued with no one waiting for it (kinds 55
+    /// and 56, see [`crate::input_log_audit`]).
+    Audit(crate::input_log_audit::AuditInput),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -645,6 +650,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             53
         }
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
+        LogInput::Audit(input) => crate::input_log_audit::encode(enc, input)?,
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -855,7 +861,10 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
                 .map_err(|_| CodecError::BadValue("entry refusal reason"))?;
             LogInput::EntryRefuse { ticket, reason }
         }
-        _ => return Err(CodecError::UnknownTag("input", kind)),
+        _ => match crate::input_log_audit::decode(dec, kind)? {
+            Some(input) => LogInput::Audit(input),
+            None => return Err(CodecError::UnknownTag("input", kind)),
+        },
     })
 }
 
@@ -1176,6 +1185,11 @@ pub struct StreamReader<R: std::io::Read> {
 pub const TRAINING_NOT_FIRST: &str =
     "a training record is not the first record of the log; the log is refused";
 
+/// How the reason of a record starts that is whole, with its hash right and its place in the chain,
+/// and that this program cannot read: a later program wrote it. It is never a torn end.
+pub const RECORD_NOT_KNOWN: &str =
+    "a whole record this program does not know; use the program that wrote the log, or a later one";
+
 /// A reader over bytes already in memory.
 pub type LogReader<'a> = StreamReader<&'a [u8]>;
 
@@ -1294,8 +1308,10 @@ impl<R: std::io::Read> StreamReader<R> {
             return Err(fault(at, "previous-record digest does not match the chain"));
         }
         let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
-        let input = decode_input(kind, body)
-            .map_err(|error| fault(at, format!("record body: {}", error.text())))?;
+        let input = decode_input(kind, body).map_err(|error| {
+            let why = error.text();
+            fault(at, format!("{RECORD_NOT_KNOWN} (kind {kind}: {why})"))
+        })?;
         // The mode of a training session is the first record of its log or it is nowhere
         // (OA-TRN-001): every reader of a log comes through here, so none takes one later.
         if at != 0 && matches!(input, LogInput::Training) {
@@ -1890,6 +1906,7 @@ fn apply_weather(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
 
 fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
     match input {
+        LogInput::Audit(input) => crate::input_log_audit::apply(runtime, input),
         LogInput::SessionRules { number } => crate::session_rules::apply(runtime, *number),
         LogInput::Select {
             address,
@@ -3261,6 +3278,8 @@ pub fn replay_stream<R: std::io::Read>(
     source: R,
     mut visit: impl FnMut(u64, Evidence),
 ) -> Option<LogFault> {
+    // The log says which rule its entry records follow; one that does not ran under the old one.
+    crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
     let adaptation = regional_adaptation_sha256(runtime);
     let mut reader = match StreamReader::new(source, &adaptation) {
         Ok(reader) => reader,
@@ -3293,12 +3312,13 @@ pub fn replay_stream<R: std::io::Read>(
     }
 }
 
-/// Whether a record is one a run writes before its first step: the digests of its config files
-/// and the enabling of its features.
+/// Whether a record is one a run writes before its first step: the digests of its config files, the
+/// enabling of its features, and the start of its entry chain.
 fn is_setup_record(input: &LogInput) -> bool {
     matches!(
         input,
-        LogInput::CrdaConfig { .. }
+        LogInput::SetAudit { .. }
+            | LogInput::CrdaConfig { .. }
             | LogInput::CodeBank { .. }
             | LogInput::RadarSetup { .. }
             | LogInput::SuaFile { .. }
@@ -3312,6 +3332,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::EnableMsaw { .. }
             | LogInput::EnableRouteConform(_)
             | LogInput::Training
+            | LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule)
     )
 }
 

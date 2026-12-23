@@ -48,12 +48,19 @@
     "OA-DIF-008",
     "OA-DIF-009",
     "OA-DIF-010",
-    "OA-DIF-011"
+    "OA-DIF-011",
+    "OA-AUDIT-015",
+    "OA-AUDIT-017",
+    "OA-AUDIT-018"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-UI-005 through OA-UI-018, OA-UI-021 through OA-UI-026, OA-UI-029 through OA-UI-038"
+    },
+    {
+      "document": "docs/requirements/operations.md",
+      "locator": "OA-AUDIT-015, OA-AUDIT-017 and OA-AUDIT-018"
     }
   ],
   "verification_refs": [
@@ -856,6 +863,56 @@
       "requirement_id": "OA-DIF-010",
       "file": "tools/oa-regional-session/tests/old_log_replay.rs",
       "test_name": "a_console_log_main_wrote_replays_here_to_the_evidence_main_recorded"
+    },
+    {
+      "requirement_id": "OA-AUDIT-015",
+      "file": "tools/test_check_audit_coverage.py",
+      "test_name": "test_an_action_of_any_kind_that_no_row_names_is_refused"
+    },
+    {
+      "requirement_id": "OA-AUDIT-015",
+      "file": "tools/test_check_audit_coverage.py",
+      "test_name": "test_a_dropped_audit_write_is_refused_in_each_form_and_a_kept_one_is_not"
+    },
+    {
+      "requirement_id": "OA-AUDIT-015",
+      "file": "tools/test_check_audit_coverage.py",
+      "test_name": "test_the_list_of_this_repository_is_true"
+    },
+    {
+      "requirement_id": "OA-AUDIT-017",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "a_runtime_with_no_entry_chain_refuses_a_flight_data_entry_by_name"
+    },
+    {
+      "requirement_id": "OA-AUDIT-017",
+      "file": "tools/oa-regional-session/tests/input_log_session.rs",
+      "test_name": "an_input_with_controller_entries_needs_an_entry_audit_chain_to_start"
+    },
+    {
+      "requirement_id": "OA-AUDIT-018",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/entry_unrecorded_tests.rs",
+      "test_name": "a_late_refusal_lost_at_the_flush_is_counted_on_the_strip_and_the_session_goes_on"
+    },
+    {
+      "requirement_id": "OA-AUDIT-018",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/entry_unrecorded_tests.rs",
+      "test_name": "a_late_refusal_the_step_cannot_append_is_counted_on_the_strip_and_the_session_goes_on"
+    },
+    {
+      "requirement_id": "OA-AUDIT-018",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/entry_unrecorded_tests.rs",
+      "test_name": "an_expired_take_of_a_deferred_session_reaches_the_chain_or_is_counted_on_the_strip"
+    },
+    {
+      "requirement_id": "OA-AUDIT-018",
+      "file": "tools/oa-regional-session/tests/commands.rs",
+      "test_name": "an_entry_record_that_cannot_be_written_is_counted_and_the_session_goes_on"
+    },
+    {
+      "requirement_id": "OA-AUDIT-018",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "an_expiry_that_cannot_be_recorded_is_counted_and_the_session_goes_on"
     }
   ],
   "proof_refs": []

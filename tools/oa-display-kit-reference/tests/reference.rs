@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 28] = [
+const SCENARIOS: [&str; 29] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -56,6 +56,7 @@ const SCENARIOS: [&str; 28] = [
     "emergency_mark_then_7700",
     "emergency_mark_track_lost",
     "entry_round_trip",
+    "missing_entry_records",
     "mode_c_intruder",
     "os_faults",
     "power_shed",
@@ -326,6 +327,35 @@ fn the_power_shed_scenario_stands_each_state_of_the_shed_with_its_words_and_mess
     }
     assert_eq!(words(7), Some((1, "SHED: PROBE".to_owned(), 745)));
     assert_eq!(words(8), None);
+}
+
+// Derivation: the two frames of the scenario state one missing record and then two, each required,
+// with the next step in the text and the message number of docs/operations/messages.toml.
+// REQ: OA-AUDIT-018, OA-DIF-021
+#[test]
+fn the_missing_entry_records_are_a_required_status_with_its_next_step() {
+    let scenarios = load_dir(&committed()).unwrap();
+    let said: Vec<(String, u16, u8, u8)> = scenarios
+        .iter()
+        .filter(|s| s.name == "missing_entry_records")
+        .flat_map(|s| s.steps.iter())
+        .filter_map(|step| match step {
+            Step::Frame { bytes, .. } => dif::decode(bytes).ok().map(|(f, _)| f),
+            Step::Enter(_) | Step::Wait(_) => None,
+        })
+        .flat_map(|f| f.statuses.clone())
+        .filter(|s| s.kind == dif::STATUS_ENTRY_NOT_AUDITED)
+        .map(|s| (s.text.as_str().to_owned(), s.msg, s.flags, s.next_step))
+        .collect();
+    let line = |n: u8| {
+        (
+            format!("ENTRY NOT AUDITED {n} - REPORT TO TECHNICIAN"),
+            827,
+            dif::FLAG_REQUIRED,
+            dif::STEP_REPORT_TO_TECHNICIAN,
+        )
+    };
+    assert_eq!(said, [line(1), line(2)]);
 }
 
 /// The events of each frame of the scenario `name`, as (kind, phase, stop reason).

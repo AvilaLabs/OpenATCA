@@ -278,6 +278,7 @@ impl Live {
         let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
         let mut log = FileLog::create(&dir.join("run.log"), adaptation).unwrap();
         log.side_mut().entry_audit_path = Some(dir.join("entry-audit.log"));
+        crate::input_log_audit::start(&mut log, &mut rt).unwrap();
         log.apply_strict(
             &mut rt,
             &LogInput::SetAudit {
@@ -3570,6 +3571,49 @@ fn a_sign_out_refuses_the_sign_in_held_unchecked_for_its_position() {
     assert_eq!(live.holder(1), None, "the stale sign-in was refused");
     assert_eq!(live.holder(2).as_deref(), Some("BRAVO"));
     assert_replays_exactly(live, "signin-stale-again");
+}
+
+// Derivation: a log that names no rule is resumed under the old one, and the run goes on under
+// today's, so the new log names it after the last record of the old one; a log that names it is
+// not told twice. The replay of the new log alone reaches the same rule.
+// REQ: OA-REG-077
+#[test]
+fn a_resumed_log_names_the_rule_the_run_goes_on_under() {
+    for named in [false, true] {
+        let dir = scratch(&format!("resume-rule-{named}"));
+        let mut rt = runtime();
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let mut log = FileLog::create(&dir.join("run.log"), adaptation).unwrap();
+        log.side_mut().entry_audit_path = Some(dir.join("old-audit.log"));
+        if named {
+            crate::input_log_audit::start(&mut log, &mut rt).unwrap();
+        }
+        let registry = REGISTRY.to_vec();
+        log.apply_strict(&mut rt, &LogInput::SetAudit { registry })
+            .unwrap();
+        let _ = log.finish();
+        let mut rt = runtime();
+        let mut fresh = FileLog::create(&dir.join("new.log"), adaptation).unwrap();
+        fresh.side_mut().entry_audit_path = Some(dir.join("new-audit.log"));
+        let old = dir.join("run.log");
+        let (log, _) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+        let now = crate::input_log_audit::EntryRule::Now;
+        assert_eq!(crate::runtime::regional_entry_rule(&rt), now);
+        let _ = log.finish();
+        let mut side = InputSide::in_dir(&dir);
+        side.entry_audit_path = Some(dir.join("replay-audit.log"));
+        let mut rt = runtime();
+        let bytes = bytes_of(&dir.join("new.log"));
+        let evidence = replay_log_with(&mut rt, &mut side, &bytes).unwrap();
+        let mark = crate::input_log::Evidence::Done("entry record rule 1".into());
+        let at: Vec<usize> = (0..evidence.len())
+            .filter(|at| evidence[*at] == mark)
+            .collect();
+        assert_eq!(evidence.len(), 2, "named {named}");
+        assert_eq!(at, [usize::from(!named)], "named {named}");
+        assert_eq!(crate::runtime::regional_entry_rule(&rt), now);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 // ---- marked emergencies ----

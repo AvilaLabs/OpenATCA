@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: missing_entry_records
+exercises: entry records that are not on the audit chain (kind 30): one missing, then two, beside a notice of tracks not shown
+frame: missing_entry_records_1.hex
+frame: missing_entry_records_2.hex
