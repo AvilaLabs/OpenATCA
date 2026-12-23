@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-011",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "When the frame cannot hold every rectangle the highest levels are kept and the count left out is stated, so part of the weather missing is said and the heaviest weather is the last to go."
+}

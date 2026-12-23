@@ -68,6 +68,8 @@ oa-awc = { path = "../../crates/oa-awc" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.
 oa-dof = { path = "../../crates/oa-dof" }
 oa-math = { path = "../../crates/oa-math" }
+# The weather layer the scope draws from logged NOAA files; import site: weather.rs.
+oa-wx = { path = "../../crates/oa-wx" }
 # The ADS-B position check against radar plots (OA-TRK-425 to 428), run with radar fusion.
 oa-adsb-check = { path = "../../crates/oa-adsb-check" }
 # Airport and approach records of the CIFP, for the terrain-warning areas and corridors.
@@ -141,6 +143,8 @@ path = "src/bin/regional-console.rs"
 # The hooks between a record's write and its sync and in its rollback, for the tests of a disk that
 # does not answer or whose sync fails (OA-REG-116); no product build enables them.
 oa-audit-log = { path = "../../crates/oa-audit-log", features = ["test-hooks"] }
+# The weather product's test encoder, for a file with holes at chosen places (OA-WX-018).
+oa-wx = { path = "../../crates/oa-wx", features = ["testenc"] }
 # The drawing's test helpers the session's own tests read.
 oa-reference-display = { path = "../../crates/oa-reference-display", features = ["test-support"] }
 # The recording fixtures the runtime tests here share with the input crate's own tests.

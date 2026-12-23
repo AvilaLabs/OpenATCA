@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-004",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A packing, PNG chunk, checksum or image size that is not the profile is refused, so a corrupted or altered file never yields reflectivity values."
+}

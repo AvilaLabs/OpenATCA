@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-009",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Each block takes the highest level among its points, so the level a controller must see is never smoothed away."
+}

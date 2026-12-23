@@ -4348,6 +4348,120 @@ pub fn regional_enable_sua(
     Ok(())
 }
 
+/// The texts on the scope as it was last drawn.
+#[cfg(test)]
+pub(crate) fn regional_scope_texts(runtime: &RegionalRuntime) -> Vec<String> {
+    let list = surveillance::surveillance_scope_list(&runtime.surveillance);
+    (0..list.texts.x.len())
+        .filter_map(|i| {
+            let start = usize::try_from(*list.texts.start.get(i)?).ok()?;
+            let len = usize::try_from(*list.texts.len.get(i)?).ok()?;
+            list.text.get(start..start + len).map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The scope's list as it was last drawn.
+#[cfg(test)]
+pub(crate) fn regional_scope_list(
+    runtime: &RegionalRuntime,
+) -> &oa_display::core::list::DisplayList {
+    surveillance::surveillance_scope_list(&runtime.surveillance)
+}
+
+/// Leaves the scope's list room for `rects` rectangles.
+#[cfg(test)]
+pub(crate) fn regional_bound_rects(runtime: &mut RegionalRuntime, rects: usize) {
+    surveillance::surveillance_bound_rects(&mut runtime.surveillance, rects);
+}
+
+/// Draws the weather's row and legend with room for `texts` more texts.
+#[cfg(test)]
+pub(crate) fn regional_notice_in_room(
+    runtime: &mut RegionalRuntime,
+    head: oa_reference_display::scope::WxHead,
+    texts: usize,
+) {
+    surveillance::surveillance_notice_in_room(&mut runtime.surveillance, head, texts);
+}
+
+/// Turns the weather layer on (OA-WX-021): its room in the frame and in the display's list is
+/// reserved now. Called once, before the first frame; without it nothing is reserved and no frame
+/// byte changes. A training session refuses it, from its log too (OA-TRN-005): the weather is real
+/// and its traffic is not.
+pub fn regional_enable_weather(
+    runtime: &mut RegionalRuntime,
+    setup: crate::weather::WeatherSetup,
+) -> Result<(), String> {
+    crate::training::LinkGuard::new(runtime.session.mode())
+        .admit(&crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name: crate::operator::TRAINING_WEATHER,
+        })
+        .map_err(|refused| refused.text)?;
+    surveillance::surveillance_enable_weather(&mut runtime.surveillance, setup)
+}
+
+/// Whether the run draws weather.
+pub(crate) fn regional_weather_on(runtime: &RegionalRuntime) -> bool {
+    surveillance::surveillance_overlay_room(&runtime.surveillance) > 0
+}
+
+/// Takes one weather file's record (OA-WX-021). A file the decoder refuses is not an error of
+/// the session: the layer states it on the scope.
+pub fn regional_offer_weather(
+    runtime: &mut RegionalRuntime,
+    file: &crate::weather::WeatherFile,
+) -> Result<(), String> {
+    surveillance::surveillance_offer_weather(&mut runtime.surveillance, file)
+}
+
+/// Starts or ends what is stated wrong with the weather input (OA-WX-021).
+pub fn regional_weather_trouble(
+    runtime: &mut RegionalRuntime,
+    trouble: oa_wx::Trouble,
+    on: bool,
+) -> Result<(), String> {
+    surveillance::surveillance_weather_trouble(&mut runtime.surveillance, trouble, on)
+}
+
+/// The scope's projection and the window the weather is cut to.
+#[cfg(test)]
+pub(crate) fn regional_weather_view(
+    runtime: &RegionalRuntime,
+) -> Option<(oa_display::core::project::Projection, oa_wx::Window)> {
+    surveillance::surveillance_weather_view(&runtime.surveillance)
+}
+
+/// Gives the engine the decoded grid of the file whose record comes next.
+pub(crate) fn regional_stage_weather(
+    runtime: &mut RegionalRuntime,
+    sha256: [u8; 32],
+    decoded: crate::weather_watch::Decoded,
+) {
+    surveillance::surveillance_weather_input(&mut runtime.surveillance).staged =
+        Some((sha256, decoded));
+}
+
+/// Whether a replay's picture is not the session's for want of a weather file, as it changes.
+pub(crate) fn regional_weather_lost(
+    runtime: &mut RegionalRuntime,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let input = surveillance::surveillance_weather_input(&mut runtime.surveillance);
+    input
+        .replay
+        .as_ref()
+        .map_or_else(Default::default, |replay| replay.lost.clone())
+}
+
+/// Gives a replay the store its log's weather files are read from.
+pub(crate) fn regional_replay_weather(
+    runtime: &mut RegionalRuntime,
+    replay: crate::weather::WeatherReplay,
+) {
+    surveillance::surveillance_weather_input(&mut runtime.surveillance).replay = Some(replay);
+}
+
 /// Gives the session the auto-acquisition areas the file carries (OA-TRK-459). Called once, before
 /// the first frame; without it every aircraft the joins can tag is tagged, as it always was, and
 /// `ACQ` is refused. The areas decide only the automatic flight association: an aircraft outside

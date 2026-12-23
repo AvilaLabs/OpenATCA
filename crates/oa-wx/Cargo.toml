@@ -1,0 +1,26 @@
+[package]
+name = "oa-wx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "NOAA MRMS composite reflectivity decoder and the scope's weather layer"
+
+[lints]
+workspace = true
+
+[features]
+# Exposes the test-only encoder to the tests of other crates.
+testenc = []
+
+[dependencies]
+# Workspace crates only (RULESET F1): inflate, gzip and CRC-32 for the PNG packing of the product,
+# the calendar for its valid time, and the presentation frame the layer is published in.
+oa-zip = { path = "../oa-zip" }
+oa-math = { path = "../oa-math" }
+oa-display-interface = { path = "../oa-display-interface" }
+
+[package.metadata.openatca]
+class = "shell"
+role = "product"

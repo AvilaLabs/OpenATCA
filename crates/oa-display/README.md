@@ -28,6 +28,7 @@ class.
 | `scene`   | core  | airspace model to display list (boundaries, airways, fixes, rings)  |
 | `traffic` | core  | live targets to display list: symbols, leader, trail, data block    |
 | `coast_list` | core | the coast list: tracks that lost surveillance, by callsign and age |
+| `weather` | core | the weather layer: one filled rectangle a cell on layer 0, the legend of the levels and the age row or the stale notice (OA-DSP-187 to OA-DSP-191) |
 | `safety`  | core  | net-state banner, inhibition areas, feed states, picture frozen     |
 | `text`    | core  | fixed-size stack text buffer: the data block text, no allocation    |
 | `interaction` | core | operator target selection, bounded typed-intent queue and status text |
@@ -286,6 +287,8 @@ dot).
 | 11    | neighbour LOW  | `#895170` | dim neighbour boundary      |
 | 12    | target     | `#7FE0B0` | live targets: symbol, leader, data block |
 | 15    | active special use airspace | `#665DC6` | outline of an area a controller set active (OA-DSP-136); the colour is ours, the standard reserves none |
+| 16 to 21 | weather levels 1 to 6 | `#16202A` to `#255753` | one dim blue-grey to teal ramp, each step lighter, under every data colour; filled rectangles on layer 0 (OA-DSP-187, OA-DSP-188); the colours are ours |
+| 22         | weather, no coverage | `#4A4466` | outline only, a cell the weather product has no value for (OA-DSP-187) |
 
 The legend carries a colour key on its third row (FAA-HF-STD-010A 5.3), each entry in its own colour:
 `WHITE OWNED TRACK`, `GREEN OTHER TRACK`, `RED ALERT ONLY` and `DASHED LOW BOUNDARY`. The red entry

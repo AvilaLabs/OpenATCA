@@ -280,6 +280,7 @@ impl Presentation {
         max_tracks: usize,
         max_flights: usize,
         overlay_points: usize,
+        weather_overlays: usize,
         adaptation: [u8; 32],
     ) -> Self {
         let capacity = Capacity {
@@ -295,7 +296,7 @@ impl Presentation {
             // The history dots of each track, and the areas of the inhibitions in force.
             trail_points: max_tracks.saturating_mul(oa_display::core::traffic::MAX_TRAIL),
             inhibits: dif::INHIBIT_AREAS_MAX,
-            overlays: OVERLAY_ROOM,
+            overlays: OVERLAY_ROOM + weather_overlays,
             overlay_points,
             aural: AURAL_ROOM,
         };
@@ -450,8 +451,12 @@ impl RegionalRuntime {
             self.adaptation_sha256,
         );
         let points = surv::surveillance_overlay_point_room(&self.surveillance);
-        self.presentation
-            .get_or_insert_with(|| Box::new(Presentation::new(tracks, flights, points, adaptation)))
+        let weather = surv::surveillance_overlay_room(&self.surveillance);
+        self.presentation.get_or_insert_with(|| {
+            Box::new(Presentation::new(
+                tracks, flights, points, weather, adaptation,
+            ))
+        })
     }
 
     /// Makes the presentation frame of `frame`, the update just made. An error means the frame
@@ -829,6 +834,7 @@ impl StandalonePresentation {
                 max_tracks,
                 0,
                 surv::surveillance_overlay_point_room(s),
+                surv::surveillance_overlay_room(s),
                 [0; 32],
             ),
             sequence: 0,

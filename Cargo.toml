@@ -51,6 +51,7 @@ members = [
     "crates/oa-tiff",
     "crates/oa-dof",
     "crates/oa-grib2",
+    "crates/oa-wx",
     "crates/oa-j2k",
     "crates/oa-mva",
     "crates/oa-awc",

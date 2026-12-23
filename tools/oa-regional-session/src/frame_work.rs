@@ -105,6 +105,12 @@ pub enum FrameWork {
     QuarantineRecords,
     /// The conflict probe: a planning tool, not a net (rank 3).
     ConflictProbe,
+    // Safety, put after the list so no piece's bit moves. A controller sees them, so they are
+    // never shed; they run after the frame's tracking and alerts.
+    /// The making of the weather layer (OA-WX-021).
+    WeatherLayer,
+    /// The drawing of it with the frame.
+    WeatherDraw,
 }
 
 /// Every piece, in the order of the list.
@@ -143,10 +149,12 @@ pub const ALL: [FrameWork; WORK_COUNT] = [
     FrameWork::AdsbCheck,
     FrameWork::QuarantineRecords,
     FrameWork::ConflictProbe,
+    FrameWork::WeatherLayer,
+    FrameWork::WeatherDraw,
 ];
 
 /// The number of pieces.
-pub const WORK_COUNT: usize = 34;
+pub const WORK_COUNT: usize = 36;
 
 impl FrameWork {
     /// Whether the piece may be shed. The one place a class is decided.
@@ -186,7 +194,9 @@ impl FrameWork {
             | Self::FrameAssembly
             | Self::InputLog
             | Self::FrameArchive
-            | Self::LiveView => WorkClass::Safety,
+            | Self::LiveView
+            | Self::WeatherLayer
+            | Self::WeatherDraw => WorkClass::Safety,
         }
     }
 

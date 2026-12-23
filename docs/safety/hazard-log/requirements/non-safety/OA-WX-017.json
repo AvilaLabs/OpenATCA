@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-017",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "The real NOAA sample decodes to counts and points read by an independent decoder.",
+  "rationale": "A non-safety assessment: A real-file test of the decoder."
+}

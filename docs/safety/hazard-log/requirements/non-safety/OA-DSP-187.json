@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-187",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "The display draws one filled rectangle per cell on the lowest layer, counting cells it cannot place.",
+  "rationale": "A non-safety assessment: How a cell becomes a rectangle; the level it carries is held by the safety assessments of the layer."
+}

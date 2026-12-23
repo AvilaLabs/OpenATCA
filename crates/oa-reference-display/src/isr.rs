@@ -1,11 +1,12 @@
 //! The `ISR` word of the aircraft held at 5 NM, written once every block has its place
-//! (OA-DSP-181): after the block's tags, or on a row of its own, only where it covers no text and
-//! no position symbol. It keeps the 2 px clearance of every other text, and shares it only with the
-//! rows of its own block, as those rows share it with each other. It is no part of a block, so it moves, shortens and leaves out nothing; where
-//! it has no room it is not written and is counted for the status strip. Without an aircraft so
-//! marked nothing here reads or writes the frame. Display only. Class: shell.
+//! (OA-DSP-181): after the block's tags, or on a row of its own, only where it covers no text, no
+//! position symbol and no swatch of the weather legend. It keeps the 2 px clearance of every other
+//! text, and shares it only with the rows of its own block, as those rows share it with each other.
+//! It is no part of a block, so it moves, shortens and leaves out nothing; where it has no room it
+//! is not written and is counted for the status strip. Without an aircraft so marked nothing here
+//! reads or writes the frame. Display only. Class: shell.
 
-use crate::declutter::{block_bounds_in_view, symbol_bounds, text_row_bounds};
+use crate::declutter::{block_bounds_in_view, rect_row_bounds, symbol_bounds, text_row_bounds};
 use oa_display::core::font::{text_block_bounds_px, TextBounds};
 use oa_display::core::list::{push_text, DisplayList, ALIGN_LEFT};
 use oa_display::core::project::{project, Projection};
@@ -14,6 +15,7 @@ use oa_display::core::traffic::{
     LAYER_BLOCK,
 };
 use oa_scope_core::frame::Replay;
+use std::ops::Range;
 
 /// Text rows of the list left to what is drawn after: the strip's notices.
 const ROWS_LEFT: usize = 64;
@@ -25,14 +27,16 @@ const BYTES_LEFT: usize = 4_096;
 pub const BOX_TESTS_MAX: usize = 100_000;
 
 /// Writes the `ISR` of every marked target that has room for it and records how many have none.
-/// Called after the last thing drawn on the scope, so that nothing is drawn over the word.
-pub fn append_isr(scope: &mut Replay) -> Result<(), String> {
+/// Called after the last thing drawn on the scope, so that nothing is drawn over the word. `swatches`
+/// are the rectangle rows of the weather legend, which the word keeps clear of as the blocks do.
+pub fn append_isr(scope: &mut Replay, swatches: Range<usize>) -> Result<(), String> {
     let targets = targets_columns(&scope.set);
     append_isr_to(
         &mut scope.list,
         &mut scope.spans,
         &targets,
         &scope.view.proj,
+        swatches,
     )
 }
 
@@ -42,8 +46,9 @@ pub fn append_isr_to(
     spans: &mut BlockSpans,
     targets: &TargetColumns<'_>,
     projection: &Projection,
+    swatches: Range<usize>,
 ) -> Result<(), String> {
-    append_isr_within(list, spans, targets, projection, BOX_TESTS_MAX)
+    append_isr_within(list, spans, targets, projection, swatches, BOX_TESTS_MAX)
 }
 
 /// [`append_isr_to`] with `tests` box tests to spend.
@@ -52,13 +57,14 @@ pub fn append_isr_within(
     spans: &mut BlockSpans,
     targets: &TargetColumns<'_>,
     projection: &Projection,
+    swatches: Range<usize>,
     mut tests: usize,
 ) -> Result<(), String> {
     if spans.isr_marks().is_empty() {
         spans.set_isr_not_shown(0);
         return Ok(());
     }
-    let mut taken = Taken::of(list, targets, projection)?;
+    let mut taken = Taken::of(list, targets, projection, swatches)?;
     let mut not_shown = 0;
     for &mark in spans.isr_marks() {
         if tests == 0 {
@@ -163,8 +169,8 @@ const CELL_PX: i32 = 32;
 /// The end of a cell's chain.
 const NIL: u32 = u32::MAX;
 
-/// The box of every text row the frame shows, with its row, of every position symbol, and of every
-/// word written, by the cells of the screen each covers.
+/// The box of every text row the frame shows, with its row, of every position symbol, of every swatch
+/// of the weather legend, and of every word written, by the cells of the screen each covers.
 struct Taken {
     boxes: Vec<(TextBounds, Option<usize>)>,
     /// Cells across and down.
@@ -192,6 +198,7 @@ impl Taken {
         list: &DisplayList,
         targets: &TargetColumns<'_>,
         projection: &Projection,
+        swatches: Range<usize>,
     ) -> Result<Self, String> {
         let mut taken = Self::new(projection.width, projection.height);
         taken.boxes.reserve(list.texts.x.len() + targets.addr.len());
@@ -204,6 +211,9 @@ impl Taken {
             if let Some(center) = project(projection, lat, lon) {
                 taken.push(symbol_bounds(center), None);
             }
+        }
+        for bounds in swatches.filter_map(|row| rect_row_bounds(list, row)) {
+            taken.push(bounds, None);
         }
         Ok(taken)
     }

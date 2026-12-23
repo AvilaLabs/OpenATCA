@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-013",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A valid time ahead of the clock and an unbounded configuration are refused, so a clock fault or a configuration cannot make the weather look newer or the limit disappear."
+}

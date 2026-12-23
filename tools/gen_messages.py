@@ -61,6 +61,8 @@ SOURCES = {
     D + "ctl_tools.rs": ("err",),
     D + "safety.rs": ("push", "arm", "const"),
     D + "status_strip.rs": ("arm", "counted"),
+    D + "weather.rs": ("counted",),
+    "crates/oa-wx/src/notice.rs": ("const",),
     "crates/oa-ca/src/grade.rs": ("grade_word",),
     D + "status_area.rs": ("arm",),
     D + "ownership.rs": ("push",),

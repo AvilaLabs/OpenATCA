@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-018",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A point with no value or no echo is never drawn as a level and no cell is a statement of clear air, and what a view shows without data is marked, so missing data does not look like clear air."
+}

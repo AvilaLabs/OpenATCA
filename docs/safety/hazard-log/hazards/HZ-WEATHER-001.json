@@ -23,7 +23,27 @@
     "OA-IWXXM-004",
     "OA-IWXXM-007",
     "OA-IWXXM-005",
-    "OA-IWXXM-006"
+    "OA-IWXXM-006",
+    "OA-WX-002",
+    "OA-WX-003",
+    "OA-WX-004",
+    "OA-WX-005",
+    "OA-WX-006",
+    "OA-WX-007",
+    "OA-WX-009",
+    "OA-WX-010",
+    "OA-WX-011",
+    "OA-WX-012",
+    "OA-WX-013",
+    "OA-WX-014",
+    "OA-WX-015",
+    "OA-WX-016",
+    "OA-WX-018",
+    "OA-WX-021",
+    "OA-DSP-188",
+    "OA-DSP-189",
+    "OA-DSP-190",
+    "OA-DSP-191"
   ],
   "source_refs": [
     {
@@ -37,6 +57,10 @@
     {
       "document": "docs/requirements/inputs.md",
       "locator": "OA-IWXXM-006"
+    },
+    {
+      "document": "docs/requirements/weather.md",
+      "locator": "OA-WX-002 to OA-WX-021, and OA-DSP-188 to OA-DSP-191 in docs/requirements/display.md"
     }
   ],
   "verification_refs": [
@@ -169,6 +193,161 @@
       "requirement_id": "OA-IWXXM-007",
       "file": "crates/oa-iwxxm/src/tests.rs",
       "test_name": "the_encoder_applies_the_same_plausibility_bounds"
+    },
+    {
+      "requirement_id": "OA-WX-002",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_indicator_edition_length_and_end_are_checked"
+    },
+    {
+      "requirement_id": "OA-WX-002",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "sections_must_come_in_order_and_once"
+    },
+    {
+      "requirement_id": "OA-WX-003",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_grid_size_is_bounded_at_exactly_its_limits"
+    },
+    {
+      "requirement_id": "OA-WX-003",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_last_point_must_agree_with_the_increments_to_the_tolerance"
+    },
+    {
+      "requirement_id": "OA-WX-004",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_message_with_a_bitmap_is_refused"
+    },
+    {
+      "requirement_id": "OA-WX-004",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_png_chunk_structure_is_checked"
+    },
+    {
+      "requirement_id": "OA-WX-004",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_zlib_stream_is_checked_in_its_header_size_and_adler32"
+    },
+    {
+      "requirement_id": "OA-WX-005",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "terminal_levels_change_at_exactly_the_faa_boundaries_and_ours"
+    },
+    {
+      "requirement_id": "OA-WX-005",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_real_file_has_the_level_counts_its_points_have_at_both_scopes"
+    },
+    {
+      "requirement_id": "OA-WX-006",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_en_route_scope_shows_moderate_heavy_and_extreme_and_never_light"
+    },
+    {
+      "requirement_id": "OA-WX-007",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_small_message_decodes_to_every_point_the_grid_and_the_valid_time"
+    },
+    {
+      "requirement_id": "OA-WX-007",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_two_no_value_codes_are_kept_apart_and_counted"
+    },
+    {
+      "requirement_id": "OA-WX-009",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_block_takes_the_highest_level_among_its_points"
+    },
+    {
+      "requirement_id": "OA-WX-011",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "past_64_points_the_blocks_go_on_doubling_and_no_level_is_left_out"
+    },
+    {
+      "requirement_id": "OA-WX-012",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_layer_is_current_up_to_its_limit_and_stale_one_second_after"
+    },
+    {
+      "requirement_id": "OA-WX-013",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_configuration_is_bounded_at_exactly_its_limits"
+    },
+    {
+      "requirement_id": "OA-WX-013",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_valid_time_ahead_of_the_clock_is_current_to_the_tolerance_and_refused_past_it"
+    },
+    {
+      "requirement_id": "OA-WX-014",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_age_is_shown_in_whole_minutes_rounded_down_in_the_words_of_the_message_table"
+    },
+    {
+      "requirement_id": "OA-WX-014",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_layer_with_nothing_received_says_so_and_draws_nothing"
+    },
+    {
+      "requirement_id": "OA-WX-015",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "a_refused_file_is_reported_with_the_reason_in_the_refusals_own_words"
+    },
+    {
+      "requirement_id": "OA-WX-016",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "the_records_survive_the_wire_and_the_decoder_refuses_malformed_ones"
+    },
+    {
+      "requirement_id": "OA-WX-018",
+      "file": "crates/oa-wx/src/tests.rs",
+      "test_name": "points_with_no_value_and_points_with_no_echo_are_never_drawn"
+    },
+    {
+      "requirement_id": "OA-WX-018",
+      "file": "crates/oa-wx/src/hole_tests.rs",
+      "test_name": "a_hole_past_the_stated_size_is_seen_at_every_place_and_every_block_size"
+    },
+    {
+      "requirement_id": "OA-WX-018",
+      "file": "tools/oa-regional-session/src/weather_tests.rs",
+      "test_name": "every_hole_wider_than_the_stated_size_has_a_mark_on_the_scope"
+    },
+    {
+      "requirement_id": "OA-DSP-188",
+      "file": "crates/oa-display/src/core/palette.rs",
+      "test_name": "the_weather_ramp_is_dim_ordered_by_luminance_and_quieter_than_every_data_colour"
+    },
+    {
+      "requirement_id": "OA-DSP-190",
+      "file": "crates/oa-display/src/core/weather.rs",
+      "test_name": "weather_is_under_every_other_primitive_of_the_picture"
+    },
+    {
+      "requirement_id": "OA-DSP-190",
+      "file": "crates/oa-display/src/core/weather.rs",
+      "test_name": "a_target_a_data_block_and_an_alert_keep_their_pixels_over_the_weather"
+    },
+    {
+      "requirement_id": "OA-DSP-191",
+      "file": "crates/oa-display/src/core/weather.rs",
+      "test_name": "cells_past_the_room_are_counted_and_stated"
+    },
+    {
+      "requirement_id": "OA-WX-010",
+      "file": "tools/oa-display-kit-reference/tests/weather.rs",
+      "test_name": "the_box_of_each_rectangle_holds_its_cell_and_departs_within_the_stated_figures"
+    },
+    {
+      "requirement_id": "OA-WX-021",
+      "file": "tools/oa-regional-session/src/weather_tests.rs",
+      "test_name": "the_session_shows_the_sample_ages_it_keeps_it_past_a_refusal_and_drops_it_when_stale"
+    },
+    {
+      "requirement_id": "OA-DSP-189",
+      "file": "tools/oa-display-kit-reference/tests/weather.rs",
+      "test_name": "a_display_draws_no_rectangle_a_header_does_not_allow"
     }
   ],
   "proof_refs": []

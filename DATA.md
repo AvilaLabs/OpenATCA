@@ -49,6 +49,13 @@ hour used by the whole-NAS check and the web demo (`validation/real-hour/`) and 
 `testdata/adsblol/LICENSE`. adsb.lol agreed on 30 Nov 2026 that the excerpt may be kept in this
 repository.
 
+## NOAA MRMS precipitation (weather on the scope)
+
+`testdata/noaa-mrms/` holds one NOAA MRMS merged reflectivity composite (valid 2026-12-20 23:58:42Z, 2 MB), fetched
+unchanged from NOAA's public open data bucket on 21 December 2026 (URL, SHA-256 and what it holds in
+`testdata/noaa-mrms/README.md`). `crates/oa-wx` tests decode it. It is NOAA data, not FAA data and not SWIM; the
+live feed itself (a file every two minutes) is read by the caller of the crate and is never put in this repository.
+
 ## Generated radar site grid (no external data)
 
 The multi-site simulation (`oa-sensorsim --grid <spacing_nm>`, `crates/oa-sensorsim/src/grid.rs`)

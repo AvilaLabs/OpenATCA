@@ -89,6 +89,46 @@ pub struct DisplayScratch {
     /// The places (in the frame's aural section) of the sounding events whose marker the last draw
     /// put on the screen.
     pub aural_shown: Vec<u16>,
+    /// The weather rectangles of the frame being drawn, those of them that have a place, and the
+    /// room the display was given to draw (0: it draws no weather, OA-DSP-192).
+    pub wx_cells: Vec<oa_display::core::weather::WxCell>,
+    pub wx_boxes: Vec<oa_display::core::weather::WxBox>,
+    pub wx_room: usize,
+    /// The no-coverage pattern outside the area the cells speak for, as pixel boxes, what it was laid
+    /// for (the view and that area) and the stretches it had no room for: laid again when the view
+    /// or the area moves, not at every draw.
+    pub wx_pattern: Vec<(i32, i32, i32, i32)>,
+    pub wx_pattern_of: Option<(
+        oa_display::core::project::Projection,
+        Option<oa_display::core::weather::WxExtent>,
+    )>,
+    pub wx_pattern_lost: u32,
+    pub wx_pattern_room: usize,
+    /// The rectangle rows of the legend swatches of the last draw, which the data blocks of a
+    /// later pass keep clear of (OA-DSP-189); empty without a legend.
+    pub wx_legend: std::ops::Range<usize>,
+    /// What the last draw made of the weather layer: rectangles drawn and rectangles not drawn for
+    /// want of room or a place (OA-DSP-191).
+    pub wx_drawn: u32,
+    pub wx_not_drawn: u32,
+    /// The header of the weather layer of the frame being drawn, for the notice drawn after the
+    /// rectangles (`None`: no weather to say anything of).
+    pub wx_head: Option<WxHead>,
+}
+
+/// What the notice of the weather layer needs of its header.
+// A7.2: cold struct, one per session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WxHead {
+    pub mode: oa_display::core::weather::WxMode,
+    pub state: oa_display::core::weather::WxState,
+    pub refused: bool,
+    pub outside: bool,
+    pub not_sent: u32,
+    pub text: String,
+    pub not_drawn: u32,
+    /// The display's own list had no room for the layer: the words are the display's.
+    pub failed: bool,
 }
 
 impl DisplayScratch {
@@ -117,7 +157,30 @@ impl DisplayScratch {
             cues_drawn: 0,
             loss_row: String::with_capacity(if scope { 512 } else { 0 }),
             aural_shown: Vec::with_capacity(if scope { 64 } else { 0 }),
+            wx_cells: Vec::new(),
+            wx_boxes: Vec::new(),
+            wx_room: 0,
+            wx_pattern: Vec::new(),
+            wx_pattern_of: None,
+            wx_pattern_lost: 0,
+            wx_pattern_room: 0,
+            wx_legend: 0..0,
+            wx_drawn: 0,
+            wx_not_drawn: 0,
+            wx_head: None,
         }
+    }
+
+    /// The same scratch with room for `cells` weather rectangles and the no-coverage pattern on a
+    /// screen of `width` by `height` pixels, which the scope's list must have been given as well
+    /// ([`crate::setup::ScopeProfile::weather_cells`]).
+    pub fn with_weather(mut self, cells: usize, (width, height): (u32, u32)) -> Self {
+        self.wx_cells = Vec::with_capacity(dif::WX_CELLS_MAX);
+        self.wx_boxes = Vec::with_capacity(cells);
+        self.wx_room = cells;
+        self.wx_pattern_room = oa_display::core::weather::pattern_room(width, height);
+        self.wx_pattern = Vec::with_capacity(self.wx_pattern_room);
+        self
     }
 
     /// Empty tables with the room of `self`'s, for a checkpoint.
@@ -141,6 +204,17 @@ impl DisplayScratch {
             cues_drawn: 0,
             loss_row: String::with_capacity(self.loss_row.capacity()),
             aural_shown: Vec::with_capacity(self.aural_shown.capacity()),
+            wx_cells: Vec::with_capacity(self.wx_cells.capacity()),
+            wx_boxes: Vec::with_capacity(self.wx_boxes.capacity()),
+            wx_room: self.wx_room,
+            wx_pattern: Vec::with_capacity(self.wx_pattern_room),
+            wx_pattern_of: None,
+            wx_pattern_lost: 0,
+            wx_pattern_room: self.wx_pattern_room,
+            wx_legend: 0..0,
+            wx_drawn: 0,
+            wx_not_drawn: 0,
+            wx_head: None,
         }
     }
 }
@@ -517,6 +591,7 @@ fn declutter_pass(
     symbol_only: &[u32],
     (blocks, counts, grid): (&mut Vec<BlockGroup>, &mut BlockCounts, &mut BlockGrid),
     obstacle_start: Option<usize>,
+    obstacle_rects: std::ops::Range<usize>,
 ) -> Result<usize, String> {
     let mark = crate::stage_clock::enter(crate::stage_clock::Stage::Declutter);
     let yielded = declutter_blocks(
@@ -527,6 +602,7 @@ fn declutter_pass(
             symbol_only,
             spans: &scope.spans,
             obstacle_start,
+            obstacle_rects,
             keep_out: scope.furniture_rows,
         },
         blocks,
@@ -535,6 +611,22 @@ fn declutter_pass(
     );
     crate::stage_clock::leave(mark);
     yielded
+}
+
+/// Notes in `scratch` the sectors this position holds, as `frame` states them.
+fn note_held_sectors(scratch: &mut DisplayScratch, frame: &dif::PresentationFrame) {
+    scratch.held.clear();
+    scratch.held_known = frame
+        .overlays
+        .iter()
+        .any(|o| o.kind == dif::OVERLAY_SECTORS_KNOWN);
+    scratch.held.extend(
+        frame
+            .overlays
+            .iter()
+            .filter(|o| o.kind == dif::OVERLAY_HELD_SECTOR)
+            .map(|o| o.id),
+    );
 }
 
 /// Draws the base of the scope from `frame`: the map, the targets and their blocks, the alert marks,
@@ -565,8 +657,6 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
 
     let (policies_given, convert) = place_targets(scope, scratch, frame);
 
-    // The sectors this position holds, as the frame states them, and the status line of the
-    // ownership the picture is finished with.
     scratch.crda_notice = None;
     scratch.wake_notice = None;
     // What the report says of this draw is what this draw placed.
@@ -578,18 +668,9 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     scratch.cues_drawn = 0;
     scratch.loss_row.clear();
     scratch.aural_shown.clear();
-    scratch.held.clear();
-    scratch.held_known = frame
-        .overlays
-        .iter()
-        .any(|o| o.kind == dif::OVERLAY_SECTORS_KNOWN);
-    scratch.held.extend(
-        frame
-            .overlays
-            .iter()
-            .filter(|o| o.kind == dif::OVERLAY_HELD_SECTOR)
-            .map(|o| o.id),
-    );
+    // The sectors this position holds, and the status line of the ownership the picture is finished
+    // with.
+    note_held_sectors(scratch, frame);
     let ownership = crate::controls::base_ownership(frame);
 
     // The marks the blocks carry.
@@ -608,6 +689,9 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     };
     let info = replay_build_published(scope, &convert, time_ns, STAMP, &inputs, marks.as_ref())
         .map_err(err)?;
+    // The weather under everything (OA-DSP-190); nothing when the display was given no room. Its
+    // words come with the other priority text, below.
+    crate::controls::append_weather(scope, scratch, frame);
     // Tracking has failed (OA-DSP-146): the targets are the raw reports, bare, and the notice and
     // the age of the newest report, which the engine states, stand at the top of the map.
     let raw_picture = facts.flags & dif::FACT_RAW_PICTURE != 0;
@@ -623,13 +707,13 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     ));
     traffic_blocks.clear();
     let mut counts = BlockCounts::default();
-    let first_yield = declutter_pass(
+    let mut map_labels_yielded_now = declutter_pass(
         scope,
         symbol_only_targets,
         (traffic_blocks, &mut counts, block_grid),
         None,
-    );
-    let mut map_labels_yielded_now = first_yield?;
+        0..0,
+    )?;
 
     let overlays_mark = crate::stage_clock::enter(crate::stage_clock::Stage::ScopeOverlays);
     let appended_text_start = scope.list.texts.x.len();
@@ -645,6 +729,9 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
         sizes,
     )
     .map_err(err)?;
+    // The weather's legend and age row: priority text, so a data block keeps clear of it and it
+    // does not yield as a map label does (OA-DSP-189).
+    crate::controls::append_weather_notice(scope, scratch);
     // The bounded post-placement window covers CA labels, status lines, and alert markers.
     *priority_text_start = Some(appended_text_start);
     push_status_band_into(&mut scope.list, &scope.view.proj, sizes)?;
@@ -664,6 +751,7 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
         symbol_only_targets,
         (traffic_blocks, &mut counts, block_grid),
         Some(appended_text_start),
+        scratch.wx_legend.clone(),
     );
     let scope_tail_mark = crate::stage_clock::enter(crate::stage_clock::Stage::ScopeTail);
     map_labels_yielded_now = map_labels_yielded_now
@@ -687,7 +775,7 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     append_unplaced_marks(&mut scope.list, &counts)?;
     keep_marks(&mut counts, block_grid);
     // Last on the scope, so `ISR` covers nothing and moves nothing (OA-DSP-181).
-    crate::isr::append_isr(scope)?;
+    crate::isr::append_isr(scope, scratch.wx_legend.clone())?;
     // The strip's notices, after the base is taken: the controls redraw writes them again.
     let isr_not_shown = scope.spans.isr_not_shown();
     crate::controls::append_strip_notices(

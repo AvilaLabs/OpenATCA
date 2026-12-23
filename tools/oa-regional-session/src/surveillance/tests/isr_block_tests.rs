@@ -5,7 +5,8 @@
 
 use oa_display::core::eram::Look;
 use oa_display::core::font::TextBounds;
-use oa_display::core::list::{list_new, DisplayList};
+use oa_display::core::list::{list_new, push_rect, DisplayList};
+use oa_display::core::palette::WX_1;
 use oa_display::core::project::{project, projection_new};
 use oa_display::core::traffic::{block_spans_new, BlockMarks};
 use oa_display::core::traffic::{
@@ -13,6 +14,7 @@ use oa_display::core::traffic::{
     BlockAlertMark, Flash, Target, TrafficBlockDetail, TrafficBlockPolicy, TrafficGround,
     DEFAULT_STYLE, IDENT_UNKNOWN, MARK_ISR, NO_ALT, NO_IDENT, NO_REACQ, NO_U16,
 };
+use oa_display::core::weather::WX_TEXT_LAYER;
 use oa_display_interface::CLAIM_ADDRESS;
 use oa_reference_display::block_grid::{BlockGrid, BLOCK_GRID_TEXT_ENTRIES};
 use oa_reference_display::declutter::{
@@ -39,6 +41,8 @@ struct Scene {
     every: u32,
     /// The box tests writing the words may spend.
     tests: usize,
+    /// The pixels of a swatch of the weather legend: left, top, right, bottom.
+    swatch: Option<[i32; 4]>,
 }
 
 /// A frame: the list, the boxes of the position symbols, and the count of marked aircraft whose
@@ -57,6 +61,16 @@ impl Scene {
     fn marked(&self, i: u32) -> bool {
         i % self.every == 0
     }
+}
+
+/// Draws the swatch of a scene, when it has one: its rectangle rows.
+fn push_swatch(list: &mut DisplayList, swatch: Option<[i32; 4]>) -> std::ops::Range<usize> {
+    let first = list.rects.x0.len();
+    if let Some([x0, y0, x1, y1]) = swatch {
+        let (from, to) = ((x0 * 16, y0 * 16), (x1 * 16, y1 * 16));
+        push_rect(list, from, to, WX_1, WX_TEXT_LAYER).unwrap();
+    }
+    first..list.rects.x0.len()
 }
 
 fn frame(scene: Scene, with_isr: bool) -> Frame {
@@ -157,6 +171,7 @@ fn frame(scene: Scene, with_isr: bool) -> Frame {
         },
     )
     .unwrap();
+    let swatches = push_swatch(&mut list, scene.swatch);
     let mut grid = BlockGrid::new(
         n,
         projection.width,
@@ -173,6 +188,7 @@ fn frame(scene: Scene, with_isr: bool) -> Frame {
             symbol_only: &symbol_only,
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: swatches.clone(),
             keep_out: (0, 0),
         },
         &mut groups,
@@ -182,7 +198,15 @@ fn frame(scene: Scene, with_isr: bool) -> Frame {
     .unwrap();
     append_unplaced_marks(&mut list, &counts).unwrap();
     let placed = Instant::now();
-    append_isr_within(&mut list, &mut spans, &columns, &projection, scene.tests).unwrap();
+    append_isr_within(
+        &mut list,
+        &mut spans,
+        &columns,
+        &projection,
+        swatches,
+        scene.tests,
+    )
+    .unwrap();
     let isr = placed.elapsed();
     let symbols = columns
         .lat_e7
@@ -298,6 +322,7 @@ fn isr_moves_shortens_and_leaves_out_nothing() {
                         claims,
                         every: 2,
                         tests: BOX_TESTS_MAX,
+                        swatch: None,
                     });
                     words += w;
                     counted += c;
@@ -331,6 +356,7 @@ fn a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block() {
             claims,
             every: 2,
             tests: BOX_TESTS_MAX,
+            swatch: None,
         };
         // Aircraft 0 is marked, and alerts, so its first row is its alert tag.
         assert_eq!(compare(scene), (1, 0), "{detail:?}");
@@ -345,6 +371,39 @@ fn a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block() {
             assert_eq!((word.0, word.1), (above.0, above.1 + 14 * 16), "{detail:?}");
         }
     }
+}
+
+// Derivation: the word covers nothing, and a swatch of the weather legend says which colour is which
+// level. With no tag the word's one place is under the block. A swatch inside the word's ink there,
+// 4 px from its box, meets no part of the block, so the block stands as it did and the word is
+// counted as not shown.
+// Break: leave the swatches out of what the word keeps clear of.
+// REQ: OA-DSP-181
+#[test]
+fn a_swatch_of_the_weather_legend_is_not_covered() {
+    let scene = Scene {
+        n: 1,
+        detail: Some(TrafficBlockDetail::Full),
+        look: Look::Product,
+        flash: Flash::Static,
+        view: (800, 600),
+        side: 1,
+        tall: 1,
+        claims: 0,
+        every: 2,
+        tests: BOX_TESTS_MAX,
+        swatch: None,
+    };
+    let free = frame(scene, true).list;
+    let at = free.texts.x.len() - 1;
+    assert_eq!(text_at(&free, at), "ISR");
+    let b = text_row_bounds(&free, at).unwrap();
+    let covered = Scene {
+        swatch: Some([b.x0 + 4, b.y0 + 4, b.x1 - 4, b.y1 - 4]),
+        ..scene
+    };
+    assert_eq!(compare(covered), (0, 1));
+    assert_eq!(rows(&frame(covered, true).list)[..], rows(&free)[..at]);
 }
 
 // Derivation: with fewer box tests than the traffic needs, the marks whose turn has come are
@@ -364,6 +423,7 @@ fn a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown() {
         claims: 0,
         every: 2,
         tests,
+        swatch: None,
     };
     let whole = rows(&frame(scene(usize::MAX), true).list);
     let (all, left) = compare(scene(usize::MAX));
@@ -397,6 +457,7 @@ fn crowds() -> [(&'static str, Scene); 7] {
         claims: 0,
         every: 1,
         tests: BOX_TESTS_MAX,
+        swatch: None,
     };
     let bare = |side, tall| Scene {
         detail: Some(TrafficBlockDetail::SymbolOnly),

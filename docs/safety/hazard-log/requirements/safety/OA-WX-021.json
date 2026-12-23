@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-021",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A session takes weather as a logged input, shows it only through the aged layer and follows the display's window, so what was drawn can be replayed and old or absent files are stated."
+}

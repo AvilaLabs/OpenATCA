@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-014",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The layer states its age in whole minutes on the scope and states when it is stale or not received, so a controller always knows how old the weather is."
+}

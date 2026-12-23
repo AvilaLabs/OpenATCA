@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-019",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "Terminal and en route layers are drawn from the same mosaic at their own levels.",
+  "rationale": "A non-safety assessment: Both scopes come from one mosaic."
+}

@@ -184,6 +184,12 @@ const ALLOW: &[Allow] = &[
         reason: "raster samples: a non-finite sample is turned into NaN nodata and counted right after decoding",
     },
     Allow {
+        file: "crates/oa-wx/src/mrms.rs",
+        needle: "let r = f32::from_bits(s.u32(12)?);",
+        reason: "the reference value of the packing: the next line refuses a value that is not finite, \
+                 not whole or beyond a million",
+    },
+    Allow {
         file: "crates/oa-runway/src/adaptation.rs",
         needle: "text.parse::<f64>()",
         reason: "finite() immediately rejects parse errors and non-finite final-monitor adaptation numbers",

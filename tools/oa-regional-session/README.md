@@ -357,6 +357,18 @@ queued-record draining and a fresh key-state snapshot succeed. VT release clears
 selection, and queued commands. All input is suppressed while KMS is inactive; reacquire drains the
 device queue and records held keys as state only, never as commands.
 
+`--weather DIR` (with `--weather-mode en-route` or `terminal`) draws NOAA MRMS precipitation from the files in `DIR` under the
+map (`docs/requirements/weather.md`, OA-WX-021). Nothing in this repository fetches those files; without something that puts new
+ones in `DIR` the scope says that none was received, or that the last is stale. It is safest to write a file under another name
+and rename it to `NAME.grib2.gz` when it is whole; one written in place is taken when it decodes, and refused only when it has
+stopped growing. A fixed name such as `latest.grib2.gz` is read again when it changes. The files shown are kept in `LOG.weather`
+beside the input log for a replay, up to 2 GiB, which is some 34 hours of a file every two minutes; then the oldest are removed.
+Copy that directory with the log after an incident, or the pictures of its first hours can no longer be replayed. Lines in the
+`NO COV` colour mean no weather data, never clear air. Blank map is air the radar saw, except that a strip without data up to
+2.4 NM wide, or a round gap up to 3.6 NM across (32 points of the product), can be blank too. A gap that holds 5 by 5 points is
+always marked. A training session
+refuses the option, because real weather over simulated traffic would be read as real.
+
 A session can be a training session (`docs/design/TRAINING.md`). `--training SCENARIO` in place of
 `--input` starts one: the traffic is simulated from the scenario file (`examples/training-scenario.tsv`),
 every frame says TRAINING on the scope, and `HEADING n`, `SPEED n` and `RESUME` are told to the simulated

@@ -2040,10 +2040,11 @@ frame of their feed has been fed (as the ADS-B table is).
   out as if no aircraft were marked, so every block, row, leader, count and notice of placing is what it would be without the
   mark, and the word is written last, after the block's tags or, where the block has no tag or the word does not fit there, on a
   row under the block's last shown row (where its first row would be for a target with no block), only where it is wholly in view
-  and covers no text and no position symbol. It never costs an alert tag, a callsign, an altitude or a block. Where it has no
+  and covers no text, no position symbol and no swatch of the weather legend (OA-DSP-189). It never costs an alert tag, a
+  callsign, an altitude or a block. Where it has no
   such room, or its block is left out or shortened past its tags, it is left off and counted: `ISR n, m NOT SHOWN`. A frame tests its
-  words against at most `BOX_TESTS_MAX` (100,000) boxes of text and symbols in all; a mark whose turn comes after that is not tried,
-  and is counted the same. The tag is
+  words against at most `BOX_TESTS_MAX` (100,000) boxes of text, symbols and swatches in all; a mark whose turn comes after that is
+  not tried, and is counted the same. The tag is
   the block policy's mark `MARK_ISR` (`TrafficBlockPolicy::identity_claims`, bit 5) and the tag table's row `TAG_ISR` (kind
   `separation`); it is not a flag of the target, and it sets no alert, position or association. An aircraft that is eligible,
   or outside every 3 NM area, has no tag.
@@ -2058,7 +2059,8 @@ frame of their feed has been fed (as the ADS-B table is).
     and the ring withheld is seen only for the selected aircraft. A controller who applies 3 NM to one of them does so to an
     aircraft the alert holds at 5 NM.
   - **Tests.** `isr_moves_shortens_and_leaves_out_nothing`, `a_lone_aircraft_has_the_word_after_its_tags_or_under_its_block`,
-    `a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown`
+    `a_mark_the_work_bound_leaves_untried_is_counted_as_not_shown` and
+    `a_swatch_of_the_weather_legend_is_not_covered`
     (`tools/oa-regional-session/src/surveillance/tests/isr_block_tests.rs`), `the_cells_give_the_answer_of_every_box`
     (`crates/oa-reference-display/src/isr.rs`),
     `the_isr_count_says_how_many_are_not_shown` (`crates/oa-reference-display/src/controls.rs`),
@@ -2496,6 +2498,91 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`crates/oa-reference-display/tests/report.rs`);
     `an_emergency_stated_beyond_the_own_code_draws_its_word_and_leaves_the_mode_a_line`
     (`crates/oa-display/tests/traffic.rs`).
+- **OA-DSP-187** The display draws the weather layer of a frame (`docs/requirements/weather.md`, OA-WX-016) as one filled
+  rectangle for each cell, in the colour of its level, on the lowest layer of the map (layer 0, with the range rings), and
+  nothing else of the layer on any other layer than the legend and the age row (OA-DSP-189). The projection places a
+  rectangle as the bounds of its four projected corners; a cell any corner of which the projection cannot place, or whose
+  level is not 1 to 6 or 7 for no coverage, is not drawn and is counted (OA-DSP-191), and a cell wholly outside the picture
+  is neither drawn nor counted. A cell of no coverage (level 7) is its four edges, a pixel thick, in palette entry 22, a dim
+  violet-grey that no level uses, and is never filled, so it is not read as a level. The rectangles keep clear of the legend strip at the top.
+  Blank map is air the product saw, but for a strip without data up to 4 points of the product wide (2.4 NM) or a round gap
+  of up to 32 points, 6 across (3.6 NM), which the engine does not mark (OA-WX-018): whatever else has no weather data has the no-coverage pattern, lines a pixel thick in the
+  colour of entry 22 at every 48 pixels each way of the map. It is inside a no-coverage cell wider and taller than 48 pixels, whose edges
+  may be out of sight; over what the map shows past the area the frame says its cells speak for (record kind 15; the whole
+  map when a current layer gives none); and over the whole map while the layer is stale, none has been received, the window is
+  outside the grid or the drawing failed for a cause that leaves room for it. A cell of no coverage the display has no room
+  for or cannot place is such a failure: the others are not drawn without it (OA-DSP-191).
+  - **Tests.** `crates/oa-display/src/core/weather.rs` (`a_cell_is_one_rectangle_of_its_level_on_the_lowest_layer`,
+    `a_cell_that_cannot_be_placed_is_counted_and_one_outside_the_picture_is_not`,
+    `a_cell_of_no_coverage_is_its_four_edges_and_is_not_filled`,
+    `a_cell_of_no_coverage_wider_than_the_picture_still_marks_it`,
+    `the_pattern_covers_what_the_map_shows_outside_the_area_and_nothing_inside`,
+    `each_cell_is_projected_once_however_it_ends`),
+    `what_has_no_data_is_marked_at_every_range_and_what_has_data_is_not`
+    (`tools/oa-regional-session/src/weather_tests.rs`).
+- **OA-DSP-188** The six weather levels are palette entries 16 to 21, one ramp from blue-grey to teal, each step lighter
+  than the one before in relative luminance, and all of them under 70% of the luminance of every data colour and of the text (the range ring, which is decoration, is
+  the one entry the upper levels may exceed), each step
+  at least 1.3 times as luminous as the one before, so that a
+  level is told from the next by lightness and the layer stays under what is drawn on it. The ERAM palette carries the same
+  six. They are not a colour the standard reserves for an alert, caution or data.
+  - **Source.** FAA-HF-STD-010A 5.2, as the palette's own checks hold it (`crates/oa-display/src/core/palette.rs`):
+    orange and amber are for alerts and yellow for cautions, so no map role is red, orange or yellow; the ramp is held
+    off those hues.
+  - **Our own choice.** The six values (`0x16202A`, `0x192831`, `0x1D3138`, `0x203C40`, `0x234849`, `0x255753`), each step
+    about 1.40 in luminance, the factor 1.3, the no-coverage outline (`0x4A4466`, entry 22), and that no hue other than
+    blue-green is used for a level; ERAM's own weather colours are not public.
+  - **Residual risk.** Levels are told apart by lightness only; six steps of one hue are hard to tell on a dim display, so
+    the legend gives each level's number (OA-DSP-189).
+  - **Tests.** `crates/oa-display/src/core/palette.rs` and `crates/oa-display/src/core/weather.rs`
+    (`the_weather_ramp_is_dim_ordered_by_luminance_and_quieter_than_every_data_colour`).
+- **OA-DSP-189** While the layer is current the display draws a legend of the levels the mode shows (terminal 1 to 6, en
+  route 2, 4 and 6: a swatch of the level's colour and its number, right to left, and an outlined swatch labelled `NO COV`) and the layer's own words (the age row, the
+  header's text, messages 753 and 754) above the bottom edge, at the right, on layer 7 (not the map's text layer, whose labels
+  give way to a data block) as priority text that a data block keeps clear of, as it keeps clear of the legend's swatches, in the text colour. When
+  the layer is stale, none has been received, the window is outside the product's grid or the last file was refused, the
+  words (messages 755, 756, 758 and 779 to 782) are in the alert colour, and in the first three no legend and no rectangle
+  of a level are drawn. The display does not rest on the engine: a cell after such a header, and in an en route layer a cell of level
+  1, 3 or 5, is not drawn (the odd ones are counted).
+  - **Tests.** `crates/oa-display/src/core/weather.rs` (`a_current_layer_draws_the_legend_of_its_mode_and_its_age_row`,
+    `a_stale_or_absent_layer_draws_its_notice_in_the_alert_colour_and_no_legend`),
+    `a_display_draws_no_rectangle_a_header_does_not_allow` (`tools/oa-display-kit-reference/tests/weather.rs`),
+    `a_data_block_keeps_clear_of_a_legend_swatch` (`tools/oa-regional-session/src/surveillance.rs`).
+- **OA-DSP-190** The weather never hides a target, a data block, a map line, a label or an alert. Every rectangle is on layer
+  0 and the rasterizer draws a layer's rectangles before everything else of the layer and the layers in ascending order, so
+  the weather is under every other primitive of every layer; the legend and the age row are on layer 7, under the leaders,
+  symbols and data blocks of layers 8 to 10 (they may cover a trail dot of the same layer). A pixel a target, data block, line or alert touches is theirs whatever the weather under it.
+  - **Hazard.** `HZ-DISPLAY-006`. **Residual risk.** A target drawn in a colour near the weather's would be hard to see; the
+    palette check (OA-DSP-188) holds the weather below every other colour of the scope.
+  - **Tests.** `crates/oa-display/src/core/weather.rs` (`weather_is_under_every_other_primitive_of_the_picture`,
+    `a_target_a_data_block_and_an_alert_keep_their_pixels_over_the_weather`).
+- **OA-DSP-191** A cell the display has no room for or cannot place is not drawn and is counted, and with the engine's own
+  count of cells it left out (`not_sent`) the display says `WX {count} CELLS NOT DRAWN` (message 757) in the alert colour
+  above the legend, so a picture with part of the weather missing says so. When the room runs out the cells off the picture
+  take none and the highest levels are kept. A cell of no coverage is never left out of a picture that shows the rest: when
+  one has no room or no place, no rectangle is drawn, the whole map has the no-coverage pattern and the row says that the
+  drawing failed. A failure to draw the weather is said in the
+  weather's row (`WX DRAWING FAILED; REPORT TO TECHNICIAN`) and the rest of the picture is drawn: what the weather had put in
+  the list is taken back, so the list is not one the rasterizer refuses. When only the legend or the row does not fit, the
+  rectangles already drawn stay under the words that say the drawing failed. The room is reserved with the list's capacities
+  (`weather_caps`) and a draw never reallocates.
+  - **Hazard.** `HZ-DISPLAY-006`.
+  - **Tests.** `crates/oa-display/src/core/weather.rs` (`cells_past_the_room_are_counted_and_stated`,
+    `the_not_drawn_words_carry_the_count`),
+    `room_runs_out_from_the_lowest_level_and_never_hides_a_place_without_data`
+    (`tools/oa-display-kit-reference/tests/weather.rs`), `a_weather_draw_that_fails_leaves_the_list_as_it_was`
+    (`crates/oa-display/src/core/weather.rs`), `weather_that_cannot_be_drawn_says_so_and_the_rest_of_the_picture_is_drawn` and
+    `a_legend_that_fails_half_way_is_taken_back_and_the_short_row_drawn` (`tools/oa-regional-session/src/weather_tests.rs`).
+    The list is given the room of the worst case, so the last three take it away to make the drawing fail.
+- **OA-DSP-192** The reference display draws weather only when its profile reserves room for it (`weather_cells` above 0): a
+  profile with 0, which is every profile of the regional session unless the run is given weather (OA-WX-021), reserves no row, reads no weather record and draws no
+  weather, so the picture and the frame of a session are the bytes they were. A frame with weather records and a display
+  with no room draws the picture it would without them.
+  - **Tests.** `tools/oa-display-kit-reference/tests/weather.rs`
+    (`a_display_with_no_room_for_weather_draws_none_and_the_picture_is_unchanged`,
+    `a_display_with_room_draws_the_rectangles_the_legend_and_the_age_and_nothing_else_changes`,
+    `the_real_file_is_drawn_by_the_reference_display_at_the_place_it_has_heavy_weather`).
+
 ## Display interface (oa-display-interface)
 
 - **OA-DIF-001** The engine publishes one presentation frame for each update, in the format of

@@ -435,6 +435,8 @@ impl SurveillanceProfile {
             furniture: self.furniture,
             pitch_um: self.pitch_um,
             distance_mm: self.distance_mm,
+            // The session carries no weather feed: it reserves no room for weather and draws none.
+            weather_cells: 0,
         }
     }
 }
@@ -679,6 +681,9 @@ pub struct Surveillance {
     wake: Option<Box<WakeDraw>>,
     /// The special use areas the run carries and their status (OA-DSP-136); `None` without a file.
     sua: Option<Box<crate::sua::SuaSet>>,
+    /// The weather layer (OA-WX-021); `None` unless the run is given weather.
+    weather: Option<Box<crate::weather::WeatherState>>,
+    weather_input: crate::weather::WeatherInput,
     /// The controller's track entries and the auto-acquisition areas (OA-TRK-455 to 459); empty
     /// until an entry or an area file, and then every report passes it before the tracker.
     control: crate::track_control::TrackControl,
@@ -783,6 +788,30 @@ const fn address_entry_bytes<V>() -> usize {
     core::mem::size_of::<u32>() + core::mem::size_of::<V>()
 }
 
+/// What the weather layer holds beside its rows in the display's list; no row without weather.
+fn weather_memory_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
+    use crate::scale_memory::RUNTIME;
+    let Some(weather) = s.weather.as_deref() else {
+        return;
+    };
+    let held = u64::try_from(weather.feed.owned_bytes()).unwrap_or(u64::MAX);
+    rows.counted(
+        RUNTIME,
+        "weather file held (WeatherFeed: its blocks and its cut)",
+        crate::scale_memory::Bytes {
+            reserved: held,
+            used: held,
+        },
+    );
+    if let Some(layer) = &weather.layer {
+        rows.vec(RUNTIME, "weather layer of the frame", &layer.cells);
+    }
+    let d = &s.display_scratch;
+    rows.vec(RUNTIME, "display: weather rectangles", &d.wx_cells);
+    rows.vec(RUNTIME, "display: weather rectangles placed", &d.wx_boxes);
+    rows.vec(RUNTIME, "display: no-coverage pattern", &d.wx_pattern);
+}
+
 /// The rows of the callsign table and the per-frame scratch of the scope build.
 fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
     use crate::scale_memory::RUNTIME;
@@ -847,6 +876,7 @@ fn frame_scratch_rows(s: &Surveillance, rows: &mut crate::scale_memory::Rows) {
         rows.vec(RUNTIME, "display: final monitor markers", &d.final_markers);
         rows.vec(RUNTIME, "display: held sectors", &d.held);
     }
+    weather_memory_rows(s, rows);
     rows.vec(RUNTIME, "frame ground states (ground_col)", &s.ground.col);
     rows.vec(
         RUNTIME,
@@ -1278,7 +1308,11 @@ fn list_rows(l: &oa_display::core::list::DisplayList, rows: &mut crate::scale_me
 }
 
 /// The alert and event logs of a checkpoint, their lists copied to the capacity of the source's.
+/// A session with radar fusion has none.
 fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::EventLog), String> {
+    if source.fusion.is_some() {
+        return Err("a session with radar fusion has no transaction checkpoint".into());
+    }
     let mut alerts = source.alerts.clone();
     alerts.items =
         crate::checkpoint::clone_vec(&source.alerts.items, source.alerts.items.capacity())?;
@@ -1290,9 +1324,6 @@ fn checkpoint_logs(source: &Surveillance) -> Result<(oa_ca::AlertLog, oa_ca::Eve
 
 pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {
     let (alerts, events) = checkpoint_logs(source)?;
-    if source.fusion.is_some() {
-        return Err("a session with radar fusion has no transaction checkpoint".into());
-    }
     Ok(Surveillance {
         fusion: None,
         key_renames: key_rename::KeyRenames::default(),
@@ -1396,6 +1427,8 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         crda: source.crda.clone(),
         wake: source.wake.clone(),
         sua: source.sua.clone(),
+        weather: source.weather.clone(),
+        weather_input: source.weather_input.clone(),
         control: source.control.clone(),
         scope_sectors: source.scope_sectors.clone(),
         pointout_pending: source.pointout_pending.clone(),
@@ -3185,6 +3218,8 @@ pub fn surveillance_new_with_profile_and_ca(
         crda: None,
         wake: None,
         sua: None,
+        weather: None,
+        weather_input: crate::weather::WeatherInput::default(),
         control: crate::track_control::TrackControl::default(),
         scope_sectors: None,
         pointout_pending: Vec::new(),
@@ -7519,6 +7554,7 @@ fn render_scope_frame(
     context: ScopeRenderContext<'_>,
 ) -> Result<ScopeRenderOutput, String> {
     prepare_published(s, &context)?;
+    update_weather(s, context.time_ns);
     if s.defer_published_draw {
         return Ok(ScopeRenderOutput::undrawn());
     }
@@ -7562,6 +7598,9 @@ fn surveillance_draw_published(
     s: &mut Surveillance,
     frame: &oa_display_interface::PresentationFrame,
 ) -> Result<ScopeRenderOutput, String> {
+    if s.weather.is_some() {
+        s.work.admit(crate::frame_work::FrameWork::WeatherDraw);
+    }
     let build_mark = stage_clock::enter(Stage::ScopeBuild);
     // The engine's published policy table is not read again until the next update rebuilds it, and
     // the display refills its own from the frame, so the display draws in the same buffer (the
@@ -8306,6 +8345,173 @@ pub(crate) fn surveillance_enable_sua(
     }
     s.sua = Some(Box::new(set));
     Ok(())
+}
+
+/// Turns the weather layer on: the display's list gets the rows of the most rectangles the layer
+/// sends, as an area file's outlines do, and the display its table of them. Once, before the first
+/// frame; without it nothing is reserved. An analysis-only profile draws nothing and keeps the
+/// feed alone.
+pub(crate) fn surveillance_enable_weather(
+    s: &mut Surveillance,
+    setup: crate::weather::WeatherSetup,
+) -> Result<(), String> {
+    if s.weather.is_some() {
+        return Err("weather is already on".into());
+    }
+    if s.frames != 0 {
+        return Err("weather must be turned on before the first frame".into());
+    }
+    let cfg = setup.config(weather_window(s), weather_centre(s))?;
+    if s.profile.render_scope {
+        let cells = cfg.max_cells;
+        let size = (s.profile.frame_width, s.profile.frame_height);
+        let caps = oa_display::traffic::caps_add(
+            &s.scope.list.caps,
+            &oa_display::core::weather::weather_caps(cells, size.0, size.1),
+        )
+        .map_err(err)?;
+        s.scope.list = oa_display::list::list_new(caps).map_err(err)?;
+        oa_scope_replay::frame::replay_fit_raster_scratch(&mut s.scope).map_err(err)?;
+        s.display_scratch = std::mem::take(&mut s.display_scratch).with_weather(cells, size);
+    }
+    s.weather = Some(Box::new(crate::weather::WeatherState {
+        feed: oa_wx::WeatherFeed::new(cfg),
+        layer: None,
+    }));
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn surveillance_weather_view(
+    s: &Surveillance,
+) -> Option<(oa_display::core::project::Projection, oa_wx::Window)> {
+    let weather = s.weather.as_deref()?;
+    Some((s.scope.view.proj, weather.feed.config().window))
+}
+
+fn weather_centre(s: &Surveillance) -> (i32, i32) {
+    let proj = &s.scope.view.proj;
+    (proj.centre_lat_e7, proj.centre_lon_e7)
+}
+
+fn weather_window(s: &Surveillance) -> oa_wx::Window {
+    crate::weather::window_of(&s.scope.view.proj)
+}
+
+pub(crate) fn surveillance_weather_input(
+    s: &mut Surveillance,
+) -> &mut crate::weather::WeatherInput {
+    &mut s.weather_input
+}
+
+fn weather_of(s: &mut Surveillance) -> Result<&mut crate::weather::WeatherState, String> {
+    s.weather
+        .as_deref_mut()
+        .ok_or_else(|| "weather record given to a session without weather".into())
+}
+
+/// Offers one file to the weather feed: the grid staged for it, or in a replay the store's.
+pub(crate) fn surveillance_offer_weather(
+    s: &mut Surveillance,
+    file: &crate::weather::WeatherFile,
+) -> Result<(), String> {
+    let staged = s.weather_input.staged.take();
+    let long = u64::try_from(crate::weather::MAX_FILE_BYTES).map_err(err)? < file.size;
+    let decoded = if long {
+        None
+    } else {
+        staged
+            .filter(|(sha256, _)| *sha256 == file.sha256)
+            .map(|(_, decoded)| decoded)
+            .or_else(|| s.weather_input.replay.as_ref()?.decoded(&file.sha256))
+    };
+    let weather = weather_of(s)?;
+    if file.stored {
+        weather.feed.clear_trouble(oa_wx::Trouble::NotRecorded);
+    } else {
+        weather.feed.set_trouble(oa_wx::Trouble::NotRecorded);
+    }
+    // What the feed refuses it states on the scope; the session goes on.
+    match decoded {
+        _ if long => drop(weather.feed.offer_too_long(file.size)),
+        Some(Ok(mosaic)) => weather.feed.offer_mosaic(mosaic),
+        Some(Err(reason)) => weather.feed.refuse_words(&reason),
+        None => {
+            weather.feed.lose();
+            if let Some(replay) = &s.weather_input.replay {
+                replay.set_lost(true);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn surveillance_weather_trouble(
+    s: &mut Surveillance,
+    trouble: oa_wx::Trouble,
+    on: bool,
+) -> Result<(), String> {
+    let feed = &mut weather_of(s)?.feed;
+    if on {
+        feed.set_trouble(trouble);
+    } else {
+        feed.clear_trouble(trouble);
+    }
+    Ok(())
+}
+
+/// Makes the weather layer of the frame at `time_ns`, over the view as it now is.
+fn update_weather(s: &mut Surveillance, time_ns: i64) {
+    if s.weather.is_none() {
+        return;
+    }
+    s.work.admit(crate::frame_work::FrameWork::WeatherLayer);
+    let (window, centre) = (weather_window(s), weather_centre(s));
+    if let Some(weather) = s.weather.as_deref_mut() {
+        weather.feed.set_view(window, Some(centre));
+        weather.layer = Some(weather.feed.layer(time_ns.div_euclid(1_000_000_000)));
+        if let Some(replay) = &s.weather_input.replay {
+            replay.set_lost(weather.feed.lost());
+        }
+    }
+}
+
+/// The rectangles the weather layer sends at most, 0 without weather: the room of a frame's
+/// overlays, with two for the layer's header and the area it speaks for.
+pub(crate) fn surveillance_overlay_room(s: &Surveillance) -> usize {
+    s.weather
+        .as_deref()
+        .map_or(0, |w| w.feed.config().max_cells + 2)
+}
+
+/// The weather layer of the last frame, `None` without weather.
+pub(crate) fn surveillance_weather_layer(s: &Surveillance) -> Option<&oa_wx::Layer> {
+    s.weather.as_deref().and_then(|w| w.layer.as_ref())
+}
+
+/// The scope's display list, for a test to read what was drawn.
+#[cfg(test)]
+pub(crate) fn surveillance_scope_list(s: &Surveillance) -> &oa_display::list::DisplayList {
+    &s.scope.list
+}
+
+/// Leaves the scope's list room for `rects` rectangles, for a test of what does not fit.
+#[cfg(test)]
+pub(crate) fn surveillance_bound_rects(s: &mut Surveillance, rects: usize) {
+    s.scope.list.caps.rects = rects;
+}
+
+/// Draws the row and the legend of `head` over the last frame's list with room for `texts` more
+/// texts, as the display does, for a test of one that does not fit.
+#[cfg(test)]
+pub(crate) fn surveillance_notice_in_room(
+    s: &mut Surveillance,
+    head: oa_reference_display::scope::WxHead,
+    texts: usize,
+) {
+    s.scope.list.caps.texts = s.scope.list.texts.x.len() + texts;
+    s.display_scratch.wx_head = Some(head);
+    oa_reference_display::controls::append_weather_notice(&mut s.scope, &mut s.display_scratch);
 }
 
 /// The special use areas of the run, `None` without an area file.
@@ -9319,6 +9525,7 @@ fn declutter_scope_blocks_keeping_out(
             symbol_only,
             spans: &spans,
             obstacle_start,
+            obstacle_rects: 0..0,
             keep_out,
         },
         cached_groups,
@@ -9877,6 +10084,7 @@ fn surveillance_present_controls_inner(
             symbol_only: &s.symbol_only_targets,
             spans: &s.scope.spans,
             obstacle_start: Some(priority_text_start),
+            obstacle_rects: s.display_scratch.wx_legend.clone(),
             keep_out: s.scope.furniture_rows,
         },
         &mut s.traffic_blocks,
@@ -9907,7 +10115,7 @@ fn surveillance_present_controls_inner(
     controls::append_coasts(&mut s.scope, frame)?;
     controls::append_wake(&mut s.scope, &mut s.display_scratch, frame)?;
     // Last on the scope, so `ISR` covers nothing and moves nothing (OA-DSP-181).
-    oa_reference_display::isr::append_isr(&mut s.scope)?;
+    oa_reference_display::isr::append_isr(&mut s.scope, s.display_scratch.wx_legend.clone())?;
     let isr_not_shown = s.scope.spans.isr_not_shown();
     controls::append_strip_notices(
         &mut s.scope,
@@ -16094,6 +16302,7 @@ mod tests {
             symbol_only: &symbol_only,
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         let (start, rows) = block_span(&spans, 0).expect("the tag row");
@@ -16393,6 +16602,7 @@ mod tests {
                     symbol_only: &[],
                     spans: &spans,
                     obstacle_start: Some(cover),
+                    obstacle_rects: 0..0,
                     keep_out: (0, 0),
                 },
                 &mut groups,
@@ -16411,6 +16621,57 @@ mod tests {
             );
             assert!((0..cover).all(|row| text_at(&list, row).is_empty()));
         }
+    }
+
+    // A data block keeps clear of the weather legend's swatches as of its words.
+    // REQ: OA-DSP-189
+    #[test]
+    fn a_data_block_keeps_clear_of_a_legend_swatch() {
+        // Derivation: a rectangle where the block would stand. Given as an obstacle row the block
+        // is placed elsewhere; not given, it stays.
+        // Break: leave the obstacle rows out of the priority bounds.
+        let projection = block_projection();
+        let place = |obstacle: bool| {
+            let (mut list, set, spans) = alerted_block_scene(false);
+            let columns = targets_columns(&set);
+            let groups =
+                collect_block_groups(&list, &projection, &columns, &[], &spans).expect("groups");
+            let (first, at) = (groups[0].start, groups[0].original);
+            let row = list.rects.x0.len();
+            oa_display::core::list::push_rect(
+                &mut list,
+                (at.x0 * 16, at.y0 * 16),
+                (at.x1 * 16, at.y1 * 16),
+                oa_display::core::palette::WX_1,
+                oa_display::core::weather::WX_TEXT_LAYER,
+            )
+            .expect("swatch");
+            let mut grid = BlockGrid::new(
+                1,
+                projection.width,
+                projection.height,
+                BLOCK_GRID_TEXT_ENTRIES,
+            )
+            .expect("grid");
+            declutter_blocks(
+                &mut list,
+                &BlockPass {
+                    projection: &projection,
+                    targets: &columns,
+                    symbol_only: &[],
+                    spans: &spans,
+                    obstacle_start: None,
+                    obstacle_rects: if obstacle { row..row + 1 } else { 0..0 },
+                    keep_out: (0, 0),
+                },
+                &mut Vec::new(),
+                &mut BlockCounts::default(),
+                &mut grid,
+            )
+            .expect("pass");
+            (list.texts.x[first as usize], list.texts.y[first as usize])
+        };
+        assert_ne!(place(true), place(false));
     }
 
     // The leader line of a block the declutter hid is taken off the frame, so no line leads to
@@ -16451,6 +16712,7 @@ mod tests {
             symbol_only: &[],
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         // The recorded leader rows: the first block's line is row 1, the second's is row 0.
@@ -16551,6 +16813,7 @@ mod tests {
             symbol_only: &[],
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         let groups =
@@ -16651,6 +16914,7 @@ mod tests {
             symbol_only: &[],
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         let centre = (500 * 16, 500 * 16);
@@ -16720,6 +16984,7 @@ mod tests {
             symbol_only: &[],
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         let group = leader_group((500 * 16, 500 * 16));
@@ -16778,6 +17043,7 @@ mod tests {
             symbol_only: &[],
             spans: &spans,
             obstacle_start: None,
+            obstacle_rects: 0..0,
             keep_out: (0, 0),
         };
         for row in 0..2 {
@@ -16959,6 +17225,7 @@ mod tests {
                 symbol_only: &[],
                 spans: &spans,
                 obstacle_start: None,
+                obstacle_rects: 0..0,
                 keep_out: (0, 0),
             },
             &mut groups,
@@ -21289,6 +21556,7 @@ mod tests {
                     symbol_only: &blockless,
                     spans: &spans,
                     obstacle_start: None,
+                    obstacle_rects: 0..0,
                     keep_out: (0, 0),
                 },
                 &mut kept,
@@ -22507,6 +22775,7 @@ mod tests {
                     symbol_only: &[],
                     spans: &spans,
                     obstacle_start,
+                    obstacle_rects: 0..0,
                     keep_out: (0, 0),
                 },
                 &mut groups,
@@ -23429,6 +23698,7 @@ mod tests {
                     symbol_only: &[],
                     spans: &spans,
                     obstacle_start: None,
+                    obstacle_rects: 0..0,
                     keep_out: (0, 0),
                 },
                 &mut groups,

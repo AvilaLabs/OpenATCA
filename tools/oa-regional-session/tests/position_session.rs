@@ -60,6 +60,7 @@ fn run(dir: &std::path::Path, display: DisplayOptions) -> Result<PathBuf, String
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            weather: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,

@@ -34,7 +34,7 @@ const RING_TENTHS_NM: u16 = 30;
 fn overlays_of(
     frame: &dif::PresentationFrame,
     kind: u8,
-) -> impl Iterator<Item = &dif::Overlay> + '_ {
+) -> impl Iterator<Item = &dif::Overlay> + Clone + '_ {
     frame.overlays.iter().filter(move |o| o.kind == kind)
 }
 
@@ -101,6 +101,170 @@ pub fn append_outlines(
         .map_err(err)?;
     }
     Ok(())
+}
+
+/// The weather layer of the frame (OA-DSP-187 to OA-DSP-192): its rectangles under everything and
+/// its legend and age row. Nothing is drawn, reserved or counted when the display was given no room
+/// for weather, and nothing when the frame has no weather header.
+///
+/// The display does not rest on the engine alone (OA-DSP-189): a rectangle after a header that is
+/// not current, or after one that says the window is outside the grid, is not drawn, and nor is an
+/// odd level in an en route layer; each is counted among the cells not drawn. When the frame has
+/// more rectangles than the display has room for, the highest levels are kept and the cells of no
+/// coverage last (OA-DSP-191). What the map shows outside the area the rectangles speak for has the
+/// no-coverage pattern, and so has the whole map when the layer shows no weather or gives no area:
+/// it is not left looking like clear air (OA-DSP-187). A failure to draw is not returned: it is said
+/// in the weather's own row and the rest of the picture is drawn (OA-DSP-191).
+pub fn append_weather(
+    scope: &mut Replay,
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+) {
+    use oa_display::core::weather as wx;
+    scratch.wx_boxes.clear();
+    scratch.wx_drawn = 0;
+    scratch.wx_not_drawn = 0;
+    scratch.wx_head = None;
+    if scratch.wx_room == 0 {
+        return;
+    }
+    let Some(head) = overlays_of(frame, dif::OVERLAY_WX_LAYER).next() else {
+        return;
+    };
+    let en_route = head.state >> 4 != dif::WX_MODE_TERMINAL;
+    // A header that says current past its own limit, or with no age, is stale.
+    let fresh = match head.state & 3 {
+        dif::WX_CURRENT if !(0..=head.b).contains(&head.a) => dif::WX_STALE,
+        fresh => fresh,
+    };
+    let outside = head.state & dif::WX_OUTSIDE != 0;
+    let draws = fresh == dif::WX_CURRENT && !outside;
+    let allowed = |o: &&dif::Overlay| {
+        let odd = en_route && o.state != dif::WX_LEVEL_NO_COVERAGE && o.state % 2 == 1;
+        draws && !odd && o.state != 0 && o.state <= dif::WX_LEVEL_NO_COVERAGE
+    };
+    let cells = overlays_of(frame, dif::OVERLAY_WX_CELL);
+    let refused_cells = u32::try_from(cells.filter(|o| !allowed(o)).count()).unwrap_or(u32::MAX);
+    // The room is the most a frame may carry, so nothing that decodes is left behind here.
+    let cells = overlays_of(frame, dif::OVERLAY_WX_CELL)
+        .filter(allowed)
+        .take(scratch.wx_cells.capacity())
+        .map(|o| wx::WxCell {
+            south_e7: o.a,
+            west_e7: o.b,
+            north_e7: o.c,
+            east_e7: o.d,
+            level: o.state,
+        });
+    scratch.wx_cells.clear();
+    scratch.wx_cells.extend(cells);
+    let mut failure = false;
+    let stats = match wx::append_weather(
+        &mut scope.list,
+        &scope.view.proj,
+        &scratch.wx_cells,
+        scratch.wx_room,
+        &mut scratch.wx_boxes,
+    ) {
+        Ok(stats) => stats,
+        Err(_) => {
+            failure = true;
+            wx::WxStats::default()
+        }
+    };
+    let extent = overlays_of(frame, dif::OVERLAY_WX_EXTENT)
+        .next()
+        .filter(|_| draws && !failure)
+        .map(|o| wx::WxExtent {
+            south_e7: o.a,
+            west_e7: o.b,
+            north_e7: o.c,
+            east_e7: o.d,
+        });
+    let laid_for = Some((scope.view.proj, extent));
+    if scratch.wx_pattern_of != laid_for {
+        scratch.wx_pattern_lost = wx::lay_pattern(
+            &scope.view.proj,
+            extent.as_ref(),
+            scratch.wx_pattern_room,
+            &mut scratch.wx_pattern,
+        );
+        scratch.wx_pattern_of = laid_for;
+    }
+    let pattern_lost = match wx::append_pattern(&mut scope.list, &scratch.wx_pattern) {
+        Ok(lost) => lost.saturating_add(scratch.wx_pattern_lost),
+        Err(_) => {
+            failure = true;
+            0
+        }
+    };
+    let not_drawn = refused_cells
+        .saturating_add(pattern_lost)
+        .saturating_add(stats.no_room)
+        .saturating_add(stats.unplaced);
+    scratch.wx_drawn = stats.drawn;
+    scratch.wx_not_drawn = not_drawn;
+    scratch.wx_head = Some(crate::scope::WxHead {
+        mode: if head.state >> 4 == dif::WX_MODE_TERMINAL {
+            wx::WxMode::Terminal
+        } else {
+            wx::WxMode::EnRoute
+        },
+        state: match fresh {
+            dif::WX_CURRENT => wx::WxState::Current,
+            dif::WX_STALE => wx::WxState::Stale,
+            _ => wx::WxState::None,
+        },
+        refused: head.state & dif::WX_REFUSED != 0,
+        outside,
+        not_sent: u32::try_from(head.c).unwrap_or(0),
+        text: if failure {
+            crate::setup::WX_DRAW_FAILED.to_owned()
+        } else {
+            head.text.as_str().to_owned()
+        },
+        not_drawn,
+        failed: failure,
+    });
+}
+
+/// The legend and the age row of the weather layer, the words the layer states (OA-DSP-189), after
+/// its rectangles; nothing when `append_weather` found no layer to draw. A failure is not
+/// returned: the row then says that the drawing failed and the picture goes on (OA-DSP-191). The
+/// rectangle rows of the legend swatches are left in `scratch.wx_legend`, which the data blocks
+/// keep clear of (OA-DSP-189).
+pub fn append_weather_notice(scope: &mut Replay, scratch: &mut DisplayScratch) {
+    use oa_display::core::weather as wx;
+    let first = scope.list.rects.x0.len();
+    scratch.wx_legend = 0..0;
+    let Some(head) = scratch.wx_head.take() else {
+        return;
+    };
+    let header = wx::WxHeader {
+        mode: head.mode,
+        // A layer that could not be drawn says so as one that is not current, without a legend.
+        state: if head.failed {
+            wx::WxState::None
+        } else {
+            head.state
+        },
+        refused: head.refused,
+        outside: head.outside,
+        not_sent: head.not_sent,
+        text: &head.text,
+    };
+    let (list, proj) = (&mut scope.list, &scope.view.proj);
+    if wx::append_weather_notice(list, proj, &header, head.not_drawn).is_err() {
+        // The legend or the row did not fit: the shorter row, which needs neither.
+        let failed = wx::WxHeader {
+            state: wx::WxState::None,
+            not_sent: 0,
+            text: crate::setup::WX_DRAW_FAILED,
+            ..header
+        };
+        let _ = wx::append_weather_notice(list, proj, &failed, 0);
+    }
+    scratch.wx_legend = first..scope.list.rects.x0.len();
 }
 
 /// The converging runway ghosts, labelled from the target each aircraft draws, and the row's text

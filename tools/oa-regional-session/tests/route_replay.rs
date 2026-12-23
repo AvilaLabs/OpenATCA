@@ -97,6 +97,7 @@ fn run(dir: &Path, route_conform: Option<RouteConformSetup>) -> PathBuf {
             bytes: rows().as_bytes(),
             radar: None,
             input_log: Some(&log),
+            weather: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,

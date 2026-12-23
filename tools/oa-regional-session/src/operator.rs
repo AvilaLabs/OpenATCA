@@ -202,6 +202,9 @@ pub struct ConsoleOptions {
     pub code_bank: Option<PathBuf>,
     /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
     pub sua_file: Option<PathBuf>,
+    /// The watched directory of weather files and the layer's settings (`--weather DIR`,
+    /// `--weather-mode`, OA-WX-021); none draws no weather.
+    pub weather: Option<(PathBuf, crate::weather::WeatherSetup)>,
     /// The auto-acquisition area file (OA-TRK-459); without it every report that begins a track is
     /// taken and `ACQ` is refused.
     pub acquisition_file: Option<PathBuf>,
@@ -232,6 +235,9 @@ pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
     pub sua_file: Option<&'a Path>,
+    /// The watched directory of weather files and the layer's settings (OA-WX-021). A replay
+    /// takes both from the log.
+    pub weather: Option<(&'a Path, crate::weather::WeatherSetup)>,
     pub acquisition_file: Option<&'a Path>,
     pub terrain_volumes: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
@@ -258,10 +264,19 @@ pub struct NativeConsoleConfig<'a> {
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
+/// How the weather directory is named when training refuses it, with why.
+pub(crate) const TRAINING_WEATHER: &str =
+    "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)";
+
 /// A training session takes simulated input only and writes nothing a live session reads: any
-/// `--input` is a live source and `--preferences` a file the live sessions share, each refused by
-/// the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
-fn admit_training_start(input: Option<&Path>, preferences: Option<&Path>) -> Result<(), String> {
+/// `--input` is a live source, so is `--weather`, whose files are real weather that would make the
+/// simulated traffic under it read as real, and `--preferences` is a file the live sessions share,
+/// each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
+fn admit_training_start(
+    input: Option<&Path>,
+    weather: bool,
+    preferences: Option<&Path>,
+) -> Result<(), String> {
     let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
     let input_name = input.map(|p| format!("--input {}", p.display()));
     let mut links = vec![crate::training::Link::Input {
@@ -272,6 +287,12 @@ fn admit_training_start(input: Option<&Path>, preferences: Option<&Path>) -> Res
         links.push(crate::training::Link::Input {
             source: crate::training::InputSource::Live,
             name,
+        });
+    }
+    if weather {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name: TRAINING_WEATHER,
         });
     }
     if let Some(name) = &preferences_name {
@@ -299,6 +320,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
+    let (mut weather_dir, mut weather_mode) = (None, None);
     let mut acquisition_file = None;
     let (mut controllers, mut preferences) = (None, None);
     let mut power_status = None;
@@ -340,15 +362,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 )
             }
             "--script" if script.is_none() => script = Some(PathBuf::from(value(&mut index)?)),
-            "--input-log" if input_log.is_none() => {
-                input_log = Some(PathBuf::from(value(&mut index)?))
-            }
-            "--replay-log" if replay_log.is_none() => {
-                replay_log = Some(PathBuf::from(value(&mut index)?))
-            }
-            "--check-evidence" if check_evidence.is_none() => {
-                check_evidence = Some(PathBuf::from(value(&mut index)?))
-            }
+            "--input-log" if input_log.is_none() => input_log = Some(path(&mut index)?),
+            "--replay-log" if replay_log.is_none() => replay_log = Some(path(&mut index)?),
+            "--check-evidence" if check_evidence.is_none() => check_evidence = Some(path(&mut index)?),
             "--drm" if drm.is_none() => drm = Some(value(&mut index)?.to_owned()),
             "--tty" if tty.is_none() => tty = Some(value(&mut index)?.to_owned()),
             "--connector" if connector.is_none() => {
@@ -366,6 +382,10 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
+            "--weather" if weather_dir.is_none() => weather_dir = Some(path(&mut index)?),
+            "--weather-mode" if weather_mode.is_none() => {
+                weather_mode = Some(weather_word(value(&mut index)?)?)
+            }
             "--acquisition-file" if acquisition_file.is_none() => {
                 acquisition_file = Some(path(&mut index)?)
             }
@@ -402,7 +422,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     }
     let (input, output) = session_paths(
         (input, output),
-        preferences.as_deref(),
+        (weather_dir.is_some(), preferences.as_deref()),
         training.is_some(),
         replaying,
         check_evidence.is_some(),
@@ -426,6 +446,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         sector_config,
         code_bank,
         sua_file,
+        weather: crate::weather::chosen(weather_dir, weather_mode)?,
         acquisition_file,
         terrain_volumes,
         controllers,
@@ -437,17 +458,23 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     })
 }
 
+/// The `--weather-mode` word of the console.
+fn weather_word(word: &str) -> Result<oa_wx::Mode, String> {
+    let mode = crate::weather::parse_mode(word).ok_or("--weather-mode is en-route or terminal")?;
+    Ok(mode)
+}
+
 /// The recording and the output directory the options name. A replay has neither; a training
 /// session has no recording, and is first checked against everything it must not be given.
 fn session_paths(
     (input, output): (Option<PathBuf>, Option<PathBuf>),
-    preferences: Option<&Path>,
+    (weather, preferences): (bool, Option<&Path>),
     training: bool,
     replaying: bool,
     check_evidence: bool,
 ) -> Result<(PathBuf, PathBuf), String> {
     if training {
-        admit_training_start(input.as_deref(), preferences)?;
+        admit_training_start(input.as_deref(), weather, preferences)?;
     }
     if check_evidence && !replaying {
         return Err("--check-evidence needs --replay-log".into());
@@ -1358,6 +1385,8 @@ struct SessionRunner {
     /// The watch on the host's power, when the session reads it (OA-REG-121): a change is written
     /// to the input log before the cutoff whose frame shows it.
     power: Option<crate::power_status::PowerWatch>,
+    /// The watched directory of weather files (OA-WX-021).
+    weather: Option<crate::weather::WeatherWatch>,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
     refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
@@ -2571,6 +2600,7 @@ impl SessionRunner {
                 runtime_left_s: power.runtime_left_s,
             })?;
         }
+        self.feed_weather(batch.receipt_ns)?;
         for notice in self.host.before_cutoff(stamp).into_iter().flatten() {
             self.strict(&LogInput::HostNotice {
                 class: notice.class,
@@ -2658,6 +2688,18 @@ impl SessionRunner {
         self.file_frame(&frame)?;
         self.console_redraws.advance_to(frame.sequence);
         self.current_frame = Some(frame);
+        Ok(())
+    }
+
+    /// Gives the engine what the weather directory has at `receipt_ns`, through the log
+    /// (OA-WX-021).
+    fn feed_weather(&mut self, receipt_ns: i64) -> Result<(), String> {
+        let weather = self.weather.as_mut();
+        let found = weather.map(|watch| watch.before_cutoff(receipt_ns));
+        for event in found.into_iter().flatten() {
+            let input = crate::weather::take(&mut self.runtime, event);
+            self.strict(&input)?;
+        }
         Ok(())
     }
 
@@ -3663,6 +3705,26 @@ impl SessionRunner {
             return Ok(());
         };
         self.strict(&LogInput::SuaFile { sha256 }).map(|_| ())
+    }
+
+    /// Turns weather on before the first cutoff and watches its directory (OA-WX-021). Nothing
+    /// without the option: no byte.
+    fn start_weather(
+        &mut self,
+        weather: Option<(&Path, crate::weather::WeatherSetup)>,
+        wait: bool,
+    ) -> Result<(), String> {
+        let Some((dir, setup)) = weather else {
+            return Ok(());
+        };
+        self.strict(&LogInput::WeatherSetup(setup))?;
+        let store = self.log_path.as_deref().map(crate::weather::store_of);
+        self.weather = Some(crate::weather::WeatherWatch::new(
+            dir.to_path_buf(),
+            store,
+            wait,
+        ));
+        Ok(())
     }
 
     /// Logs the digest of the auto-acquisition area file once at the start, so a replay given
@@ -4787,6 +4849,7 @@ fn init_runner_with_holds(
         wall_start: start,
         host: crate::host_faults::HostWatch::new(),
         power: None,
+        weather: None,
         input_loss_unresolved: false,
         refusal_writer: None,
         refusal_next_told: 1,
@@ -5500,9 +5563,10 @@ struct StartInput {
 fn start_input(input: &Path, files: &ConsoleFiles<'_>) -> Result<StartInput, String> {
     if let Some(scenario) = files.training {
         // A recording given with a scenario is a live input in training: refused, never read. So
-        // is a preferences file, which training would write and a live session then take.
+        // are a weather directory, and a preferences file, which training would write and a live
+        // session then take.
         let given = Some(input).filter(|p| !p.as_os_str().is_empty());
-        admit_training_start(given, files.preferences)?;
+        admit_training_start(given, files.weather.is_some(), files.preferences)?;
         let bytes = crate::cli::read_guarded(scenario, crate::training::MAX_SCENARIO_BYTES)
             .map_err(|e| format!("{}: {e}", scenario.display()))?;
         let parsed = crate::training::parse_scenario(&bytes)
@@ -5730,6 +5794,7 @@ pub fn run_script_session_with_files(
     )?;
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
+    runner.start_weather(files.weather, true)?;
     runner.power = files
         .power_status
         .map(|dir| crate::power_status::PowerWatch::new(dir.to_path_buf()));
@@ -6123,6 +6188,8 @@ pub fn run_device_session_with_files(
     };
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
+    // A live console never waits for the reading thread.
+    runner.start_weather(files.weather, false)?;
     runner.power = Some(crate::power_status::PowerWatch::new(
         files.power_status.map_or_else(
             || PathBuf::from(crate::power_status::DEFAULT_DIR),
@@ -7180,6 +7247,26 @@ mod entry_console_tests {
         assert!(
             refused.contains(
                 "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: --preferences p.tsv; 1 REFUSED"
+            ),
+            "{refused}"
+        );
+        // Weather is real and the traffic is not: refused, with why.
+        let refused = parse(&[
+            "--training",
+            "t.tsv",
+            "--weather",
+            "w",
+            "--out",
+            "o",
+            "--synthetic-model",
+            "--script",
+            "s",
+        ])
+        .err()
+        .expect("live weather in training is refused");
+        assert!(
+            refused.contains(
+                "TRAINING REFUSES LIVE INPUT: --weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL); 1 REFUSED"
             ),
             "{refused}"
         );

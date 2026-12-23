@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-189",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The age, the levels and the stale or missing notice are shown with the weather, and the display draws no cell a header does not allow, so old weather is not read as current."
+}

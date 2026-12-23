@@ -170,6 +170,17 @@ pub enum LogInput {
         on_mains: bool,
         runtime_left_s: u32,
     },
+    /// Turns the weather layer on with the run's settings (OA-WX-021), logged before the first
+    /// step: a replay draws from the log alone.
+    WeatherSetup(crate::weather::WeatherSetup),
+    /// The length and digest of one weather file as the watched directory gave it, logged before
+    /// the step that first shows it; its bytes are in the store beside the log.
+    WeatherFile(crate::weather::WeatherFile),
+    /// Something wrong with the weather input began (`on`) or ended.
+    WeatherTrouble {
+        trouble: oa_wx::Trouble,
+        on: bool,
+    },
     /// The session is a training session (tag 50): the first record of its log. The runtime takes
     /// the mode once, before its first cutoff, and every frame says TRAINING from then on
     /// (OA-TRN-001, OA-REG-125). A live session writes none.
@@ -607,6 +618,26 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             enc.u32(*runtime_left_s);
             49
         }
+        LogInput::WeatherSetup(setup) => {
+            enc.u8(match setup.mode {
+                oa_wx::Mode::EnRoute => 1,
+                oa_wx::Mode::Terminal => 2,
+            });
+            enc.u32(setup.stale_s);
+            enc.u32(setup.max_cells);
+            51
+        }
+        LogInput::WeatherFile(file) => {
+            enc.u64(file.size);
+            enc.raw(&file.sha256);
+            enc.u8(u8::from(file.stored));
+            52
+        }
+        LogInput::WeatherTrouble { trouble, on } => {
+            enc.u8(*trouble as u8);
+            enc.u8(u8::from(*on));
+            53
+        }
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
         _ => return Err(CodecError::BadValue("input kind")),
     })
@@ -799,6 +830,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             },
             runtime_left_s: dec.u32()?,
         },
+        51..=53 => decode_weather(dec, kind)?,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,
         46 => LogInput::ChainFlush {
@@ -818,6 +850,50 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         }
         _ => return Err(CodecError::UnknownTag("input", kind)),
     })
+}
+
+/// The weather records (OA-WX-021): kind 51 the settings, kind 52 one file, kind 53 a trouble.
+fn decode_weather(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
+    if kind == 51 {
+        return Ok(LogInput::WeatherSetup(crate::weather::WeatherSetup {
+            mode: match dec.u8()? {
+                1 => oa_wx::Mode::EnRoute,
+                2 => oa_wx::Mode::Terminal,
+                _ => return Err(CodecError::BadValue("weather mode")),
+            },
+            stale_s: dec.u32()?,
+            max_cells: dec.u32()?,
+        }));
+    }
+    if kind == 53 {
+        let trouble = dec.u8()?;
+        let trouble = oa_wx::Trouble::ALL
+            .into_iter()
+            .find(|t| *t as u8 == trouble)
+            .ok_or(CodecError::BadValue("weather trouble"))?;
+        let on = flag(dec)?;
+        return Ok(LogInput::WeatherTrouble { trouble, on });
+    }
+    let size = dec.u64()?;
+    let sha256 = dec
+        .rest(32)?
+        .try_into()
+        .map_err(|_| CodecError::BadValue("weather digest"))?;
+    let stored = flag(dec)?;
+    Ok(LogInput::WeatherFile(crate::weather::WeatherFile {
+        size,
+        sha256,
+        stored,
+    }))
+}
+
+/// A byte that is 0 or 1.
+fn flag(dec: &mut Dec<'_>) -> Result<bool, CodecError> {
+    match dec.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(CodecError::BadValue("weather flag")),
+    }
 }
 
 fn decode_set_audit(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
@@ -1405,9 +1481,51 @@ pub(crate) fn pixel_digest(runtime: &RegionalRuntime, frame: &RegionalFrame) -> 
     }
 }
 
+/// The fields of a frame that say what its picture is or what drawing it found.
+// A7.2: cold struct, size guard waived; transient.
+struct Picture {
+    frame_sha256: [u8; 32],
+    ca_overlay: Option<crate::surveillance::CaOverlayStats>,
+    msaw_markers: Option<oa_display::core::alert_markers::MarkerStats>,
+    traffic_stats: Option<oa_display::core::traffic::TrafficStats>,
+    safety_stats: Option<oa_display::core::safety::SafetyStats>,
+    warnings: Vec<String>,
+}
+
+impl Picture {
+    fn take(frame: &mut crate::surveillance::SurveillanceFrame) -> Self {
+        Self {
+            frame_sha256: std::mem::take(&mut frame.frame_sha256),
+            ca_overlay: frame.ca_overlay.take(),
+            msaw_markers: frame.msaw_markers.take(),
+            traffic_stats: frame.traffic_stats.take(),
+            safety_stats: frame.safety_stats.take(),
+            warnings: std::mem::take(&mut frame.warnings),
+        }
+    }
+
+    fn restore(self, frame: &mut crate::surveillance::SurveillanceFrame) {
+        frame.frame_sha256 = self.frame_sha256;
+        frame.ca_overlay = self.ca_overlay;
+        frame.msaw_markers = self.msaw_markers;
+        frame.traffic_stats = self.traffic_stats;
+        frame.safety_stats = self.safety_stats;
+        frame.warnings = self.warnings;
+    }
+}
+
 pub(crate) fn frame_evidence(runtime: &RegionalRuntime, frame: &mut RegionalFrame) -> Evidence {
     let pixels = pixel_digest(runtime, frame);
-    let mut state = state_digest(frame);
+    // With weather on, what the draw measured of the picture is left out of the state digest, as
+    // the picture has its own two: a replay that cannot have a file then still matches it.
+    let mut state = if crate::runtime::regional_weather_on(runtime) {
+        let picture = Picture::take(&mut frame.surveillance);
+        let state = state_digest(frame);
+        picture.restore(&mut frame.surveillance);
+        state
+    } else {
+        state_digest(frame)
+    };
     // The entries that wait for their record and the outbox behind them are state (OA-REG-116), in
     // a session that defers its entries and in no other.
     if let Some(pending) = crate::runtime::regional_pending_entries(runtime) {
@@ -1670,6 +1788,9 @@ pub fn apply_with(
                 .map(|()| format!("sua file {}", oa_sha256::to_hex(sha256))),
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
+        LogInput::WeatherSetup(_) | LogInput::WeatherFile(_) | LogInput::WeatherTrouble { .. } => {
+            apply_weather(runtime, input)
+        }
         LogInput::Track(command) => apply_track(runtime, command),
         LogInput::AcquisitionFile { sha256 } => done_evidence(
             crate::runtime::regional_check_acquisition_file(runtime, sha256)
@@ -1731,6 +1852,33 @@ pub fn apply_with(
         ),
         other => apply_controller(runtime, other),
     }
+}
+
+/// A weather record applied by a session that keeps no log.
+pub(crate) fn apply_weather_unlogged(
+    runtime: &mut RegionalRuntime,
+    input: &LogInput,
+) -> Result<(), String> {
+    match apply_weather(runtime, input).evidence {
+        Evidence::Refused(why) => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// The weather records applied. What is said of a file is its record's alone, so that a replay
+/// that cannot have the file says the same.
+fn apply_weather(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
+    done_evidence(match input {
+        LogInput::WeatherSetup(setup) => crate::runtime::regional_enable_weather(runtime, *setup)
+            .map(|()| "weather layer on".to_owned()),
+        LogInput::WeatherFile(file) => crate::runtime::regional_offer_weather(runtime, file)
+            .map(|()| format!("weather file {}", oa_sha256::to_hex(&file.sha256))),
+        LogInput::WeatherTrouble { trouble, on } => {
+            crate::runtime::regional_weather_trouble(runtime, *trouble, *on)
+                .map(|()| format!("weather trouble {} {}", *trouble as u8, u8::from(*on)))
+        }
+        _ => Err("not a weather record".into()),
+    })
 }
 
 fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
@@ -3034,6 +3182,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::SuaFile { .. }
             | LogInput::AcquisitionFile { .. }
             | LogInput::TerrainVolumes { .. }
+            | LogInput::WeatherSetup(_)
             | LogInput::SetPosition { .. }
             | LogInput::SeparationSettings(_)
             | LogInput::EnableSyntheticMsaw

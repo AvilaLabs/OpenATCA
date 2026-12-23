@@ -6,9 +6,11 @@ use crate::frame::{
     AlertRecord, AuralEvent, EntryResult, FlightRecord, InhibitArea, ListRow, Overlay,
     PictureFacts, PresentationFrame, RoutePoint, RouteRecord, ScopeTarget, StatusRecord,
     TrackRecord, TrailPoint, ALT_REPORTED, AURAL_RAISED, AURAL_STOP, AURAL_STOP_DIVERGING,
-    INTERFACE_MAJOR, KEY_RADAR_HANDLE, SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES,
-    SECTION_FACTS, SECTION_FLIGHTS, SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS,
-    SECTION_ROUTES, SECTION_STATUS, SECTION_TRACKS,
+    INTERFACE_MAJOR, KEY_RADAR_HANDLE, OVERLAY_WX_CELL, OVERLAY_WX_EXTENT, OVERLAY_WX_LAYER,
+    SECTION_ALERTS, SECTION_AURAL, SECTION_ENTRIES, SECTION_FACTS, SECTION_FLIGHTS,
+    SECTION_INHIBITS, SECTION_LISTS, SECTION_OVERLAYS, SECTION_ROUTES, SECTION_STATUS,
+    SECTION_TRACKS, WX_CELLS_MAX, WX_CURRENT, WX_LEVEL_NO_COVERAGE, WX_MODE_EN_ROUTE,
+    WX_MODE_TERMINAL, WX_OUTSIDE, WX_STALE,
 };
 use crate::text::Text;
 use crate::wire::{
@@ -493,6 +495,7 @@ fn overlays(
     if count > body.left() / RECORD_PREFIX_LEN {
         return Err(DecodeError::CountExceedsBody { tag });
     }
+    let mut weather = WxSeen::default();
     for _ in 0..count {
         let len = body.u16().ok_or(DecodeError::RecordOverrun { tag })?;
         let rec = body
@@ -533,10 +536,116 @@ fn overlays(
             });
         }
         o.text = r.text().map_err(|f| text_error(tag, f))?;
+        check_weather(tag, &o, &mut weather)?;
         frame.overlays.push(o);
+    }
+    // A layer that shows weather says where: without it an area with no data is not told apart.
+    if weather.shows() && !weather.extent {
+        return Err(DecodeError::ValueOutOfRange {
+            tag,
+            field: "wx_extent",
+        });
     }
     if body.left() > 0 {
         return Err(DecodeError::SectionTrailingBytes { tag });
+    }
+    Ok(())
+}
+
+/// What the weather records so far were: the headers and rectangles, and the header's state.
+#[derive(Default)]
+struct WxSeen {
+    headers: usize,
+    cells: usize,
+    /// The `state` of the header, once there is one.
+    head: Option<u8>,
+    /// The header's age is within its own limit: one that says current past it is stale.
+    young: bool,
+    /// The area the rectangles speak for was given.
+    extent: bool,
+}
+
+impl WxSeen {
+    /// Whether the header is one that rectangles may follow: current by its state and its age, and
+    /// not outside the product's grid.
+    fn shows(&self) -> bool {
+        self.young
+            && self
+                .head
+                .is_some_and(|h| h & 3 == WX_CURRENT && h & WX_OUTSIDE == 0)
+    }
+}
+
+/// Whether a weather record's corners are in order and on the earth.
+fn wx_corners(o: &Overlay) -> bool {
+    let lat = -900_000_000..=900_000_000;
+    let lon = -1_800_000_000..=1_800_000_000;
+    o.a < o.c
+        && o.b < o.d
+        && lat.contains(&o.a)
+        && lat.contains(&o.c)
+        && lon.contains(&o.b)
+        && lon.contains(&o.d)
+}
+
+/// The weather records of OA-WX-016: a header whose mode and state are known, at most one; after a
+/// current one (its age from 0 to its limit) the area its rectangles speak for, once; then
+/// rectangles, each of a level 1 to 6 or no coverage (an en route header: 2, 4, 6 or no coverage), at
+/// most [`WX_CELLS_MAX`]; corners in order and on the earth, and no vertices. `seen` is what came before.
+fn check_weather(tag: u16, o: &Overlay, seen: &mut WxSeen) -> Result<(), DecodeError> {
+    let bad = |field| DecodeError::ValueOutOfRange { tag, field };
+    match o.kind {
+        OVERLAY_WX_LAYER => {
+            seen.headers += 1;
+            let (mode, fresh) = (o.state >> 4, o.state & 3);
+            if seen.headers > 1 || o.point_count != 0 {
+                return Err(bad("wx_layer"));
+            }
+            if mode != WX_MODE_EN_ROUTE && mode != WX_MODE_TERMINAL || fresh > WX_STALE {
+                return Err(bad("wx_state"));
+            }
+            if (o.a < 0 && o.a != i32::MIN) || o.b < 1 || o.c < 0 || o.d < 0 {
+                return Err(bad("wx_layer"));
+            }
+            seen.head = Some(o.state);
+            seen.young = (0..=o.b).contains(&o.a);
+        }
+        OVERLAY_WX_EXTENT => {
+            if !seen.shows() || seen.extent || seen.cells > 0 || o.state != 0 || o.point_count != 0
+            {
+                return Err(bad("wx_extent"));
+            }
+            if !wx_corners(o) {
+                return Err(bad("wx_corners"));
+            }
+            seen.extent = true;
+        }
+        OVERLAY_WX_CELL => {
+            seen.cells += 1;
+            if seen.cells > WX_CELLS_MAX || o.point_count != 0 {
+                return Err(bad("wx_cells"));
+            }
+            // Rectangles belong to a current layer: a stale or empty layer says it has none, and a
+            // rectangle with no header has no layer.
+            let Some(head) = seen.head else {
+                return Err(bad("wx_cells"));
+            };
+            let mode = head >> 4;
+            if !seen.shows() || !seen.extent {
+                return Err(bad("wx_cells"));
+            }
+            let coverage = o.state == WX_LEVEL_NO_COVERAGE;
+            if !(1..=6).contains(&o.state) && !coverage {
+                return Err(bad("wx_level"));
+            }
+            if mode == WX_MODE_EN_ROUTE && !coverage && o.state % 2 == 1 {
+                return Err(bad("wx_level"));
+            }
+            if !wx_corners(o) {
+                return Err(bad("wx_corners"));
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

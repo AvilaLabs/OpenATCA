@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-005",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The level boundaries are the FAA's stated bands and three marked as ours; a point at a boundary takes the band the FAA's text gives it, so a controller does not read a heavier or lighter level than the data say."
+}

@@ -3,7 +3,7 @@
 //! documented in the crate README section (`lib.rs`).
 
 /// Number of palette entries. Index 0 is the background.
-pub const PALETTE_LEN: usize = 16;
+pub const PALETTE_LEN: usize = 23;
 
 pub const BACKGROUND: u8 = 0;
 pub const TEXT: u8 = 1;
@@ -33,6 +33,19 @@ pub const HANDOFF_ACCEPTED: u8 = 14;
 /// names special use airspace as something colour may segment but reserves no colour for it, so
 /// this one is ours, apart from every data colour and from the alert and caution hues.
 pub const SUA: u8 = 15;
+/// The six levels of the weather layer (OA-DSP-188), one ramp from blue-grey to teal, each step
+/// lighter than the one before, all of them quiet beside the map's lines so that nothing drawn
+/// over weather is lost in it. Not alert, caution or data colours: they are the ground of the
+/// picture, and a level is also a number in the legend.
+pub const WX_1: u8 = 16;
+pub const WX_2: u8 = 17;
+pub const WX_3: u8 = 18;
+pub const WX_4: u8 = 19;
+pub const WX_5: u8 = 20;
+pub const WX_6: u8 = 21;
+/// The outline of a weather cell the product has no value for (OA-DSP-188): no coverage is not clear
+/// sky, and it is drawn as a quiet violet-grey outline, never filled, so it cannot be read as a level.
+pub const WX_NOCOV: u8 = 22;
 
 /// Map colours avoid the alert and caution hues: FAA-HF-STD-010A 5.2 reserves orange/amber for
 /// alerts (5.2c) and yellow for cautions (5.2d), so no map role is red, orange or yellow.
@@ -55,6 +68,13 @@ pub const PALETTE: [u32; PALETTE_LEN] = [
     0x00AA_77DD, // handoff offered (lavender)
     0x00D8_22FF, // handoff accepted (FAA-HF-STD-010A Magenta)
     0x0066_5DC6, // active special use airspace (dim indigo; not a colour the standard reserves)
+    0x0016_202A, // weather level 1
+    0x0019_2831, // weather level 2
+    0x001D_3138, // weather level 3
+    0x0020_3C40, // weather level 4
+    0x0023_4849, // weather level 5
+    0x0025_5753, // weather level 6
+    0x004A_4466, // weather: no coverage (outline)
 ];
 
 /// How a data colour is drawn. Colour is never the only code (FAA-HF-STD-010A 5.2): data items of
@@ -278,6 +298,62 @@ mod tests {
         // The two boundary colours, which share a line style, differ in more than hue: they must
         // differ clearly in plain RGB distance too.
         assert!(dist(rgb(ARTCC_HIGH), rgb(ARTCC_LOW)) > 120.0);
+    }
+
+    // REQ: OA-DSP-188
+    #[test]
+    fn the_weather_ramp_is_dim_ordered_by_luminance_and_quieter_than_every_data_colour() {
+        // Derivation: six steps of blue-grey to teal, each lighter than the one before by a
+        // luminance ratio of at least 1.3 (OA-DSP-188: a controller reads a level by its step, and
+        // 1.3 is a step the eye tells in a dim picture; the ramp as built has 1.40), the first
+        // visibly off the background, all under 70% of the dimmest data colour (the dim neighbour
+        // boundary, 0.12) so that a line or a label drawn over weather is never lost in it, and
+        // 0.04 (u'v') or more from every alert colour. The range ring, which is decoration, is the
+        // one entry the upper levels may exceed.
+        // Break: set WX_6 to 0x00E0_FFF0, or WX_4 to the colour of WX_3.
+        let ramp = [WX_1, WX_2, WX_3, WX_4, WX_5, WX_6];
+        assert_eq!(ramp, [16, 17, 18, 19, 20, 21]);
+        assert!(contrast(BACKGROUND, WX_1) >= 1.1);
+        for w in ramp.windows(2) {
+            let ratio = luminance(w[1]) / luminance(w[0]);
+            assert!(ratio >= 1.3, "step {} to {} is {ratio:.3}", w[0], w[1]);
+        }
+        for data in [
+            TEXT,
+            ARTCC_HIGH,
+            ARTCC_LOW,
+            AIRWAY,
+            FIX,
+            AIRPORT,
+            DIM_TEXT,
+            ALERT,
+            NEIGHBOUR_HIGH,
+            NEIGHBOUR_LOW,
+            TARGET,
+            HANDOFF_OFFERED,
+            HANDOFF_ACCEPTED,
+            SUA,
+        ] {
+            assert!(
+                luminance(WX_6) < luminance(data) * 0.7,
+                "weather level 6 is as light as entry {data}"
+            );
+        }
+        // Not a hue the standard reserves for an alert or caution (FAA-HF-STD-010A 5.2): the
+        // check of `no_map_colour_resembles_an_alert_or_caution`, applied to the ramp and to the
+        // no-coverage outline, which is as quiet as the upper levels.
+        let uv_dist =
+            |a: [f64; 2], b: [f64; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        for w in ramp.into_iter().chain([WX_NOCOV]) {
+            for r in [[0.44, 0.518], [0.294, 0.541], [0.193, 0.55], uv(ALERT)] {
+                assert!(uv_dist(uv(w), r) >= 0.04, "entry {w}");
+            }
+        }
+        assert!(luminance(WX_NOCOV) < luminance(NEIGHBOUR_LOW) * 0.7);
+        assert!(contrast(BACKGROUND, WX_NOCOV) >= 1.5);
+        assert_ne!(PALETTE[usize::from(WX_NOCOV)], PALETTE[usize::from(RING)]);
+        assert_eq!(form_of(WX_3), None);
+        assert_eq!(form_of(WX_NOCOV), None);
     }
 
     /// CIE 1976 u'v' chromaticity of palette entry `i` (sRGB, D65).

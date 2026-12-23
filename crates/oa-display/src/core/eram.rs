@@ -65,6 +65,14 @@ pub const ERAM_PALETTE: [u32; PALETTE_LEN] = [
     0x00E0_F080, // handoff offered: a full block, so as bright as an owned one
     0x00E0_F080, // handoff accepted: the same
     0x00B0_6A30, // special use airspace: the photographs' orange outline
+    // The weather levels: the product's ramp, ours (the photographs show no weather).
+    0x0016_202A,
+    0x0019_2831,
+    0x001D_3138,
+    0x0020_3C40,
+    0x0023_4849,
+    0x0025_5753,
+    0x004A_4466,
 ];
 
 /// The palette table of a look.

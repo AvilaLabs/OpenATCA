@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-188",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The weather ramp is dimmer than every data colour and no alert hue, so weather under a target, a block or an alert does not compete with them."
+}

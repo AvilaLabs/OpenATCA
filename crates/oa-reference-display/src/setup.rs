@@ -17,6 +17,9 @@ use oa_scope_core::rows::DEFAULT_CONVERT;
 
 /// Characters reserved on the strip for the controls notice (the text is at most 40).
 pub const NOTICE_MAX_CHARS: usize = 40;
+/// The words of a weather layer the display could not draw (a failure of its own list): the rest of
+/// the picture is drawn, and this is said in the weather's own row (OA-DSP-191).
+pub const WX_DRAW_FAILED: &str = "WX DRAWING FAILED; REPORT TO TECHNICIAN";
 
 /// What the scope is built from, as plain values: the frame, the layers, the position and the
 /// viewing profile. The session's own profile has more in it (the tracker's, the conflict alert's);
@@ -35,6 +38,9 @@ pub struct ScopeProfile {
     pub furniture: bool,
     pub pitch_um: Option<u16>,
     pub distance_mm: Option<u16>,
+    /// Weather rectangles the scope's list has room for; 0 draws no weather and reserves nothing
+    /// (OA-DSP-192).
+    pub weather_cells: usize,
 }
 
 /// Where the scope looks.
@@ -358,7 +364,19 @@ pub fn new_regional_scope(
             + profile.max_open_alerts * CA_LABEL_BYTES
             + RAW_FAILURE_TEXT_BYTES,
     };
-    let caps = oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
+    let mut caps =
+        oa_display::traffic::caps_add(&scope.list.caps, &interaction_caps).map_err(err)?;
+    if profile.weather_cells > 0 {
+        caps = oa_display::traffic::caps_add(
+            &caps,
+            &oa_display::core::weather::weather_caps(
+                profile.weather_cells,
+                profile.frame_width,
+                profile.frame_height,
+            ),
+        )
+        .map_err(err)?;
+    }
     scope.list = oa_display::list::list_new(caps).map_err(err)?;
     oa_scope_core::frame::replay_fit_raster_scratch(&mut scope).map_err(err)?;
     Ok(scope)
@@ -376,5 +394,11 @@ pub const RAW_FAILURE_BANNER: &str = "TRACKING FAILED - RAW POSITIONS ONLY";
 pub fn published_policy_scratch(profile: ScopeProfile) -> DisplayScratch {
     let mut scratch = DisplayScratch::new(profile.max_tracks, profile.render_scope);
     scratch.policies = Vec::new();
+    if profile.render_scope && profile.weather_cells > 0 {
+        scratch = scratch.with_weather(
+            profile.weather_cells,
+            (profile.frame_width, profile.frame_height),
+        );
+    }
     scratch
 }

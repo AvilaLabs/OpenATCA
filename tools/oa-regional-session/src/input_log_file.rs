@@ -1477,6 +1477,22 @@ impl<E: BufRead> EvidenceCompare<E> {
         };
     }
 
+    /// As [`Self::push`] for a replay that could not have a weather file: the two digests that
+    /// hold the picture are not compared.
+    pub fn push_without_pictures(&mut self, replayed: &str) {
+        let index = self.index;
+        self.index += 1;
+        if self.first_difference.is_some() {
+            return;
+        }
+        self.first_difference = match self.live.next() {
+            Some(Ok(expected)) if unpictured(&expected) == unpictured(replayed) => None,
+            Some(Ok(expected)) => Some(differs(index, &expected, replayed)),
+            Some(Err(error)) => Some(format!("evidence read failed: {error}")),
+            None => Some(format!("record {index}: live evidence ends before it")),
+        };
+    }
+
     /// Records compared; the first difference, or a live line left after the last record, is the
     /// error. A replay that ended in a fault leaves live lines unread because of it, so they are
     /// not an error of their own and the fault is the one reported.
@@ -1521,8 +1537,15 @@ pub fn replay_check<R: Read, E: BufRead>(
     live: E,
 ) -> Result<usize, String> {
     let mut compare = EvidenceCompare::new(live);
+    // From a weather file that could not be had until a later one is shown.
+    let lost = crate::runtime::regional_weather_lost(runtime);
     let fault = replay_stream(runtime, side, source, |record, item| {
-        compare.push(&format!("{record}\t{}", item.line()));
+        let line = format!("{record}\t{}", item.line());
+        if lost.load(std::sync::atomic::Ordering::Relaxed) {
+            compare.push_without_pictures(&line);
+        } else {
+            compare.push(&line);
+        }
     });
     let compared = compare.index;
     let matched = compare.finish_after(fault.is_some());
@@ -1534,6 +1557,21 @@ pub fn replay_check<R: Read, E: BufRead>(
         )),
         (None, Ok(records)) => Ok(records),
     }
+}
+
+/// An evidence line without the digests that hold the picture: a frame's bytes and its pixels,
+/// and a redrawn control layer. Tracks, alerts, state and the entry chain stay.
+pub(crate) fn unpictured(line: &str) -> String {
+    let fields: Vec<&str> = line.split('\t').collect();
+    let kept: &[usize] = match fields.get(1) {
+        Some(&"frame") => &[0, 1, 2, 5, 6, 7],
+        Some(&"control") => &[0, 1],
+        _ => return line.to_owned(),
+    };
+    kept.iter()
+        .filter_map(|&at| fields.get(at).copied())
+        .collect::<Vec<_>>()
+        .join("\t")
 }
 
 fn differs(record: usize, live: &str, replayed: &str) -> String {

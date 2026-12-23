@@ -9886,7 +9886,7 @@ technician = false
 id = "MSG-759"
 text = "TRAINING REFUSES LIVE INPUT: "
 template = "TRAINING REFUSES LIVE INPUT: {name}"
-condition = "a training session was started with a live input source (an --input recording); the start is refused, the refusal is counted and nothing starts"
+condition = "a training session was started with a live input source (an --input recording, or a --weather directory, whose real weather over simulated traffic would be read as real); the start is refused, the refusal is counted and nothing starts"
 next_action = "correct the options and start again: a training session takes its scenario only"
 source = "tools/oa-regional-session/src/training.rs"
 failure = true
@@ -9984,3 +9984,197 @@ why = "the name of the entry chain file in the close's list of steps, said when 
 source = "tools/oa-regional-session/src/operator.rs"
 text = "refusal record"
 why = "the name of the refusal record in the close's list of steps, said when it did not answer"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator.rs"
+text = "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)"
+why = "the name of the refused source in the row TRAINING REFUSES LIVE INPUT, with why it is refused"
+
+[[message]]
+id = "MSG-753"
+text = "WX ENROUTE MRMS {age} MIN OLD"
+condition = "the en route weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn"
+next_action = "none"
+source = "crates/oa-wx/src/notice.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-754"
+text = "WX TERMINAL MRMS {age} MIN OLD"
+condition = "the terminal weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn"
+next_action = "none"
+source = "crates/oa-wx/src/notice.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-755"
+text = "WX STALE {age} MIN OLD, NOT DRAWN; REPORT TO TECHNICIAN"
+condition = "the newest weather file is older than the stale limit (6 minutes unless configured), so the layer carries no precipitation and says its age; it stands until a newer file arrives"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed or configuration fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-756"
+text = "WX NOT RECEIVED, NOT DRAWN; REPORT TO TECHNICIAN"
+condition = "no weather file has been received since the weather layer was started, so the layer carries no precipitation; it stands until the first file arrives"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed or configuration fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-757"
+text = "WX {count} CELLS NOT DRAWN"
+condition = "the frame carried more weather rectangles than the display has room for, or some the display could not place; the text gives how many and the rest of the weather is drawn; rectangles of no coverage are never among them, as the drawing then fails"
+next_action = "none; the notice is the answer, the weather shown is the highest levels and not all of it"
+source = "crates/oa-display/src/core/weather.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-758"
+text = "WX FILE REFUSED: {reason}; LAST GOOD {age} MIN OLD; REPORT TO TECHNICIAN"
+condition = "a weather file was refused by the decoder (not a GRIB2 message of the product, a size or value out of bounds, a failed checksum, an impossible time or a file marked as a test); the layer keeps the last good file until it is stale"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed or configuration fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-779"
+text = "WX FILE REFUSED: {reason}; NO WEATHER HELD; REPORT TO TECHNICIAN"
+condition = "a weather file was refused and no earlier good file is held, so the layer carries no precipitation"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed or configuration fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-780"
+text = "BLOCK {factor}"
+condition = "added to the age row when one block of the weather layer is more than 4 source points on a side, because the picture at the finer size did not fit the frame; it stands as long as that picture is drawn"
+next_action = "none: not a failure"
+source = "crates/oa-wx/src/notice.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-781"
+text = "WX NO COVERAGE"
+condition = "the window of the weather layer lies wholly outside the grid of the product, so there is no precipitation to draw and none is known to be absent; the map has the no-coverage pattern"
+next_action = "none; the notice is the answer, no weather is known for the area shown"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-782"
+text = "WX DRAWING FAILED; REPORT TO TECHNICIAN"
+condition = "the display could not draw the weather layer; the rest of the picture is drawn"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-reference-display/src/setup.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed or configuration fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-783"
+text = "--weather-mode is en-route or terminal"
+condition = "--weather-mode is given a word that is neither en-route nor terminal"
+next_action = "the text names the two words"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-784"
+text = "WX NOT SHOWN AT THIS VIEW, {age} MIN OLD"
+condition = "a weather file is held and the window of this view holds no point of it or needs more rectangles than there is room for, so no precipitation is drawn and the map has the no-coverage pattern; it stands until the view changes, and the file is not refused"
+next_action = "none; the notice is the answer, another range or centre shows the weather"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-785"
+text = "WX {reason}; LAST GOOD {age} MIN OLD; REPORT TO TECHNICIAN"
+condition = "the weather input has a fault that is not one file's refusal (the decoder has stopped, the watched directory or a file of it is not read, or the file shown is not recorded) and a good file is held; it stands as long as the fault does"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed, disk or program fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-786"
+text = "WX {reason}; NO WEATHER HELD; REPORT TO TECHNICIAN"
+condition = "the weather input has a fault that is not one file's refusal and no good file is held, so the layer carries no precipitation"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-wx/src/notice.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is a feed, disk or program fault, and no facility procedure for it is known to us, so the text sends the user to the technician"

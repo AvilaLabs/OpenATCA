@@ -274,12 +274,14 @@ dependencies = [
 name = "oa-display-kit-reference"
 version = "0.0.1"
 dependencies = [
+ "oa-display",
  "oa-display-interface",
  "oa-display-kit",
  "oa-reference-adapter",
  "oa-reference-display",
  "oa-regional-session",
  "oa-sha256",
+ "oa-wx",
 ]
 
 [[package]]
@@ -637,6 +639,7 @@ dependencies = [
  "oa-track",
  "oa-track-core",
  "oa-truth",
+ "oa-wx",
  "oa-xml",
  "oa-zip",
 ]
@@ -902,6 +905,15 @@ name = "oa-workstation"
 version = "0.0.1"
 dependencies = [
  "oa-flight",
+]
+
+[[package]]
+name = "oa-wx"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+ "oa-math",
+ "oa-zip",
 ]
 
 [[package]]

@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-002",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A message whose indicator, edition, length, end marker or section order is wrong is refused whole, so a file that is not the one product message is never decoded into a weather picture."
+}

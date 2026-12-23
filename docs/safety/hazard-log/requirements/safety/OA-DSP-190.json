@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-190",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "Weather is drawn on the lowest layer and every other primitive is drawn over it, so weather never hides a target, a data block, a line or an alert."
+}

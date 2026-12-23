@@ -639,6 +639,47 @@ pub const OVERLAY_BASE_OWNERSHIP: u8 = 11;
 /// the distance the speed gives (the point is the route's last), the text its basis. The position is
 /// an estimate; it is not a track and no safety net reads it.
 pub const OVERLAY_COAST_TRACK: u8 = 12;
+/// The header of the weather layer, none or one (OA-WX-016): `state` the mode in its high four bits
+/// (`WX_MODE_*`), in its low two bits whether the layer holds weather (`WX_NONE`, `WX_CURRENT`,
+/// `WX_STALE`) and in its next two the flags `WX_REFUSED` and `WX_OUTSIDE`; `a` the age of the
+/// data in whole seconds (`i32::MIN` with none received); `b` the age past which it is stale,
+/// seconds; `c` the rectangles the engine left out for want of room (this one leaves none out); `d`
+/// the source points along one side of a block (0 with no rectangles); `e` the valid time of the data, seconds since the
+/// epoch (0 with none received); `id` the product, `other` the source; the text its age line or
+/// its notice, which a display draws as it is. No vertices.
+pub const OVERLAY_WX_LAYER: u8 = 13;
+/// One rectangle of weather (OA-WX-016): `state` its level, 1 to 6, or `WX_LEVEL_NO_COVERAGE`; `a`,
+/// `b` the latitude and longitude of its south-west corner and `c`, `d` those of its north-east
+/// corner. It follows the header of a current layer; an en route layer has levels 2, 4, 6 and
+/// no coverage only. No vertices, no text.
+pub const OVERLAY_WX_CELL: u8 = 14;
+/// The area the weather rectangles speak for (OA-WX-018): `a`, `b` the latitude and longitude of
+/// its south-west corner and `c`, `d` those of its north-east corner. One, after the header and
+/// before any rectangle, of a layer that is current and not outside the grid; none otherwise. What a
+/// view shows past it has no coverage, and a display marks it so. Within it, blank is air the product
+/// saw but for the small gaps of OA-WX-018. No vertices, no text.
+pub const OVERLAY_WX_EXTENT: u8 = 15;
+/// `OVERLAY_WX_LAYER` low two bits of `state`: none to show. None has been received, or, when the
+/// header has an age, the file held cannot be drawn at this view; no rectangles follow.
+pub const WX_NONE: u8 = 0;
+/// The newest weather is within its limit: the rectangles follow.
+pub const WX_CURRENT: u8 = 1;
+/// The newest weather is past its limit: no rectangles follow, and the text says so.
+pub const WX_STALE: u8 = 2;
+/// `OVERLAY_WX_LAYER` `state` flag: the last file offered was refused; the layer is the last good
+/// file's, if one is held, and the text says what was refused.
+pub const WX_REFUSED: u8 = 4;
+/// `OVERLAY_WX_LAYER` `state` flag: the window lies wholly outside the grid of the product; no
+/// rectangles follow.
+pub const WX_OUTSIDE: u8 = 8;
+/// `OVERLAY_WX_CELL` level of a cell the product has no value for (not clear sky).
+pub const WX_LEVEL_NO_COVERAGE: u8 = 7;
+/// `OVERLAY_WX_LAYER` high four bits of `state`: an en route layer (levels 2, 4 and 6).
+pub const WX_MODE_EN_ROUTE: u8 = 1;
+/// A terminal layer (levels 1 to 6).
+pub const WX_MODE_TERMINAL: u8 = 2;
+/// Most weather rectangles a frame holds. A decoder refuses a frame with more.
+pub const WX_CELLS_MAX: usize = 8192;
 
 /// `OVERLAY_STRIP` pieces. One record each, except the names, which are one record a name, in the
 /// order the engine ranks them.

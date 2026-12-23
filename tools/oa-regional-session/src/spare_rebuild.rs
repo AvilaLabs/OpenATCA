@@ -70,6 +70,9 @@ pub struct Rebuilt {
     pub last_frame: Option<FrameDigests>,
     /// The terrain volume file digest the log's session was given, if it was given one.
     pub terrain_volumes: Option<[u8; 32]>,
+    /// One line for each weather file the log names that could not be had, which the spare does not
+    /// draw; the pictures from each to the next file shown were not compared.
+    pub weather_missing: Vec<String>,
 }
 
 impl Rebuilt {
@@ -109,6 +112,9 @@ impl Rebuilt {
                 |d| to_hex(&d)
             )
         ));
+        for line in &self.weather_missing {
+            out.push_str(&format!("\nweather_missing\t{line}"));
+        }
         out
     }
 }
@@ -143,6 +149,9 @@ struct Compare<E: BufRead> {
     chain: [u8; 32],
     last_frame: Option<FrameDigests>,
     difference: Option<String>,
+    /// A weather file could not be had and none after it is shown yet, so the pictures' digests are
+    /// not compared.
+    unpictured: bool,
 }
 
 impl<E: BufRead> Compare<E> {
@@ -157,6 +166,7 @@ impl<E: BufRead> Compare<E> {
             chain: [0; 32],
             last_frame: None,
             difference: None,
+            unpictured: false,
         }
     }
 
@@ -195,7 +205,11 @@ impl<E: BufRead> Compare<E> {
             Ok(false) => Err(format!("record {record}: live evidence ends before it")),
             Ok(true) => {
                 let live = std::mem::take(&mut self.line);
-                if live == replayed {
+                if live == replayed
+                    || self.unpictured
+                        && crate::input_log_file::unpictured(&live)
+                            == crate::input_log_file::unpictured(&replayed)
+                {
                     Ok(())
                 } else {
                     Err(difference(record, &live, &replayed))
@@ -384,7 +398,10 @@ pub fn rebuild(
     };
     let mut compare = Compare::new(live, mode);
     let mut written = Ok(());
+    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
+    crate::runtime::regional_replay_weather(&mut runtime, weather.clone());
     let fault = replay_stream(&mut runtime, &mut side, source, |record, item| {
+        compare.unpictured = weather.lost.load(std::sync::atomic::Ordering::Relaxed);
         if let (Some(sink), Ok(())) = (out.as_mut(), &written) {
             written = writeln!(sink, "{record}\t{}", item.line());
         }
@@ -417,6 +434,7 @@ pub fn rebuild(
         evidence_sha256: compare.chain,
         last_frame: compare.last_frame,
         terrain_volumes: regional_terrain_volumes_sha256(&runtime),
+        weather_missing: weather.missing_lines(),
     })
 }
 

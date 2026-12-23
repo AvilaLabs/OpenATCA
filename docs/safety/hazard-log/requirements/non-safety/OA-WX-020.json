@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-020",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "The same inputs give the same layer and frame bytes; no I/O and no outside dependency.",
+  "rationale": "A non-safety assessment: A determinism property of the crate."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-192",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "The reference display draws weather only when its profile reserves room for it.",
+  "rationale": "A non-safety assessment: Whether a profile draws weather is a configuration of the reference display; a profile with none is the bytes it was."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-010",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A rectangle stays on the weather it stands for within a stated distance and is never drawn short of it beyond a stated bow, so weather is not shown clear where it is."
+}

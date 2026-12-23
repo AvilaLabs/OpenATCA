@@ -34,6 +34,7 @@ pub mod text;
 pub mod toolbar;
 pub mod traffic;
 pub mod wake_cue;
+pub mod weather;
 #[cfg(feature = "workstation-demo")]
 pub mod workstation;
 

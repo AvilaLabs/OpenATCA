@@ -734,7 +734,7 @@ fn emergency_frame(
 #[test]
 fn an_emergency_alert_is_one_aircrafts_with_its_codes_words_and_a_start_that_holds() {
     use Emergency::{General, Hijack, None as Ordinary, RadioFailure, UasLostLink};
-    let mut p = Presentation::new(8, 8, 64, [0; 32]);
+    let mut p = Presentation::new(8, 8, 64, 0, [0; 32]);
     let t0 = 1_800_000_000_000_000_000_i64;
     let a = emergency_frame(
         &mut p,

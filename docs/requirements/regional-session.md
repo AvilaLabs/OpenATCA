@@ -2107,7 +2107,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   events, feed and notice statuses, tracking, the separation verdicts, the conflict alert, MSAW, the area proximity net
   (not provided), the approach path monitor, CRDA, the wake cue, the mode C intruder alert, altitude and route marks,
   emergency codes, aural events, the flight rows, controller views and flight data, the special use area clock, the
-  view commands (a controller changes range and centre on battery), the scope build, the frame assembly, the input log and the frame archive. Non-safety, in the order they are shed: the
+  view commands (a controller changes range and centre on battery), the scope build, the weather layer's making and drawing
+  (OA-WX-021), the frame assembly, the input log and the frame archive. Non-safety, in the order they are shed: the
   measurement and statistics (rate histograms, tracker counters, the conflict alert onset ledger, the scale and identity
   measurements), the description of the ADS-B check, the description of the inputs set aside, and
   the conflict probe. A piece in neither list is safety. Each piece begins by asking the list (`admit`), which gives

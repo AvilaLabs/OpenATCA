@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-016",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The frame carries the weather as validated records, and a display refuses a malformed one, so a corrupt record is never drawn."
+}

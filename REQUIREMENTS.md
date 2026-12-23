@@ -26,3 +26,4 @@ IDs are never reused. A retired ID is listed in `docs/requirements/RETIRED.txt` 
 | Migration | [docs/requirements/migration.md](docs/requirements/migration.md) |
 | Dissimilar thread | [docs/requirements/dissimilar.md](docs/requirements/dissimilar.md) |
 | Node network | [docs/requirements/node-network.md](docs/requirements/node-network.md) |
+| Weather | [docs/requirements/weather.md](docs/requirements/weather.md) |

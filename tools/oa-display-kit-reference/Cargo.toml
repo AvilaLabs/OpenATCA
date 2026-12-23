@@ -28,6 +28,12 @@ oa-regional-session = { path = "../oa-regional-session" }
 # The build id the recorded frames carry.
 oa-sha256 = { path = "../../crates/oa-sha256" }
 
+[dev-dependencies]
+# The weather layer and its test encoder: the end-to-end test builds a layer and has the reference display draw it.
+oa-wx = { path = "../../crates/oa-wx", features = ["testenc"] }
+# The raster of the display's list, to read pixels.
+oa-display = { path = "../../crates/oa-display" }
+
 [[bin]]
 name = "oa-display-kit-reference"
 path = "src/bin/oa-display-kit-reference.rs"

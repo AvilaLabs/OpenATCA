@@ -1438,6 +1438,7 @@ struct SessionRequest<'a> {
     radar: Option<&'a crate::radar_input::RadarSide>,
     /// Where to write the hash-chained input log (and `<path>.evidence`), if asked for.
     input_log: Option<&'a Path>,
+    weather: Option<(&'a Path, crate::weather::WeatherSetup)>,
 }
 
 struct RuntimeConstruction {
@@ -1508,6 +1509,8 @@ struct SessionAuxiliary {
     performance_data: Option<crate::performance::PerformanceInputs>,
     safety_data: Option<String>,
     safety_manifest_sha: Option<[u8; 32]>,
+    /// The watched directory of weather files and the store beside the log, when there is one.
+    weather: Option<(PathBuf, Option<PathBuf>)>,
 }
 
 struct SessionOutput {
@@ -1534,6 +1537,8 @@ struct SessionFrameContext<'runtime, 'input, 'data> {
     radar_markers: Vec<Option<i64>>,
     /// The radar of the recording and the index of its next row, when the run fuses it.
     fusion_feed: Option<crate::radar_input::RadarFeed<'input>>,
+    /// The watched directory of weather files (OA-WX-021), when the run draws weather.
+    weather: Option<crate::weather::WeatherWatch>,
     /// The input log; every input below is written to it before it is applied.
     log: Option<&'runtime mut FileLog>,
 }
@@ -1998,6 +2003,15 @@ fn load_session_auxiliary(
             },
         )?;
     }
+    // Weather (OA-WX-021): the settings are the log's, so a replay needs no directory.
+    if let Some((_, setup)) = request.weather {
+        match log.as_deref_mut() {
+            Some(log) => {
+                log.apply_strict(runtime, &LogInput::WeatherSetup(setup))?;
+            }
+            None => crate::runtime::regional_enable_weather(runtime, setup)?,
+        }
+    }
     // The viewing position is set before the first cutoff, through the log when there is one.
     if let Some(position) = request.options.display.position {
         match log.as_deref_mut() {
@@ -2074,6 +2088,10 @@ fn load_session_auxiliary(
         performance_data,
         safety_data,
         safety_manifest_sha,
+        weather: request.weather.map(|(dir, _)| {
+            let store = request.input_log.map(crate::weather::store_of);
+            (dir.to_path_buf(), store)
+        }),
     })
 }
 
@@ -2384,6 +2402,11 @@ fn render_session_frames<'runtime, 'input, 'data>(
             .radar
             .filter(|side| side.fusion().is_some())
             .map(crate::radar_input::RadarFeed::new),
+        // A recorded session is driven as fast as it goes and waits for the reading thread.
+        weather: auxiliary
+            .weather
+            .clone()
+            .map(|(dir, store)| crate::weather::WeatherWatch::new(dir, store, true)),
         log,
     };
     if options.recorded_hour.is_some() {
@@ -2441,6 +2464,7 @@ pub fn replay_input_log(
         quarantine_release: None,
         radar: None,
         input_log: None,
+        weather: None,
     };
     let runtime = replay_runtime_for(&request)?;
     replay_runtime_log(runtime, log, safety, check)
@@ -2465,6 +2489,7 @@ pub fn replay_runtime(
         quarantine_release: None,
         radar: None,
         input_log: None,
+        weather: None,
     })
 }
 
@@ -2491,6 +2516,8 @@ pub(crate) fn replay_runtime_log(
     if let MsawSource::Manifest(path) = safety {
         side.msaw_manifest = Some(path.clone());
     }
+    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
+    crate::runtime::regional_replay_weather(&mut runtime, weather.clone());
     let replayed = match check {
         Some(path) => crate::input_log_file::open_evidence(path).and_then(|live| {
             crate::input_log_file::replay_check(&mut runtime, &mut side, source, live)
@@ -2503,6 +2530,15 @@ pub(crate) fn replay_runtime_log(
     };
     let _ = std::fs::remove_dir_all(&dir);
     let closed = closed_normally(log);
+    let replayed = replayed.map(|mut text| {
+        // Every track, alert and state digest was still compared; the picture's were not from each
+        // of these to the next file shown.
+        for line in weather.missing_lines() {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        text
+    });
     let replayed = replayed.and_then(|text| unapplied_report(text, &runtime, closed));
     if !crate::runtime::regional_separation_unstated(&runtime) {
         return replayed;
@@ -2657,6 +2693,7 @@ fn step_cutoff(
     batch: &ReceiptBatch,
 ) -> Result<Option<crate::runtime::RegionalFrame>, String> {
     feed_radar(context, batch.receipt_ns)?;
+    feed_weather(context, batch.receipt_ns)?;
     if let Some(log) = context.log.as_deref_mut() {
         let input = match context.performance_data {
             Some(data) => LogInput::StepPerformance {
@@ -2708,6 +2745,27 @@ fn feed_radar(
             }
         };
         feed.recycle(rows);
+    }
+    Ok(())
+}
+
+/// Gives the engine what the weather directory has at `receipt_ns`, through the input log when
+/// there is one, before the cutoff whose frame shows it (OA-WX-021).
+fn feed_weather(
+    context: &mut SessionFrameContext<'_, '_, '_>,
+    receipt_ns: i64,
+) -> Result<(), String> {
+    let Some(watch) = context.weather.as_mut() else {
+        return Ok(());
+    };
+    for event in watch.before_cutoff(receipt_ns) {
+        let input = crate::weather::take(context.runtime, event);
+        match context.log.as_deref_mut() {
+            Some(log) => {
+                log.apply_strict(context.runtime, &input)?;
+            }
+            None => crate::input_log::apply_weather_unlogged(context.runtime, &input)?,
+        }
     }
     Ok(())
 }
@@ -3174,6 +3232,7 @@ pub fn run_session_with_options_and_quarantine_release(
             bytes,
             radar: None,
             input_log: None,
+            weather: None,
         },
         output,
         source,
@@ -3195,6 +3254,9 @@ pub struct SessionInput<'a> {
     pub radar: Option<&'a crate::radar_input::RadarSide>,
     /// Write every input to this new hash-chained log, and the per-record evidence beside it.
     pub input_log: Option<&'a Path>,
+    /// The directory of weather files and the settings of the layer (OA-WX-021); `None` draws no
+    /// weather and leaves the session as it was, byte for byte.
+    pub weather: Option<(&'a Path, crate::weather::WeatherSetup)>,
 }
 
 /// As [`run_session_with_options_and_quarantine_release`], with the input's radar split.
@@ -3219,6 +3281,7 @@ pub fn run_session_with_radar(
         quarantine_release,
         radar: input.radar,
         input_log: input.input_log,
+        weather: input.weather,
     };
     validate_session_request(&request)?;
     let mut setup = prepare_session_runtime(&request)?;
@@ -3438,6 +3501,7 @@ mod recorded_hour_tests {
                 quarantine_release: None,
                 radar: None,
                 input_log: None,
+                weather: None,
             };
 
             validate_session_request(&request).expect("valid session request");
@@ -3449,6 +3513,7 @@ mod recorded_hour_tests {
                 performance_data: None,
                 safety_data: None,
                 safety_manifest_sha: None,
+                weather: None,
             };
             initialize_session_output(&request, &setup, &admission, &auxiliary, budget)
                 .expect("published session settings");
@@ -4004,6 +4069,7 @@ mod recorded_hour_tests {
             radar: None,
             radar_markers: Vec::new(),
             fusion_feed: None,
+            weather: None,
             log: None,
         };
         let frame = run_session_cutoff(&mut context, &batch)?
@@ -4034,10 +4100,7 @@ mod recorded_hour_tests {
             context.hour_summary.cutoff_measurement_events_peak,
             expected_measurement_events
         );
-        assert_eq!(
-            context.hour_summary.cutoff_clear_events_peak,
-            u64::default()
-        );
+        assert_eq!(context.hour_summary.cutoff_clear_events_peak, 0);
         assert_eq!(
             context
                 .hour_summary
@@ -4410,6 +4473,7 @@ mod recorded_hour_tests {
                 quarantine_release: None,
                 radar: None,
                 input_log: None,
+                weather: None,
             };
             let (_, selected) = session_profile_and_config(&request);
             selected.surveillance

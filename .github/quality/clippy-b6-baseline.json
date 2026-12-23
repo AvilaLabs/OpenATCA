@@ -94,6 +94,7 @@
     "oa-truth": {"too_many_lines":0,"too_many_arguments":1},
     "oa-web-demo": {"too_many_lines":0,"too_many_arguments":0},
     "oa-workstation": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-wx": {"too_many_lines":0,"too_many_arguments":0},
     "oa-xml": {"too_many_lines":2,"too_many_arguments":0},
     "oa-zip": {"too_many_lines":1,"too_many_arguments":0},
     "openatca-core": {"too_many_lines":0,"too_many_arguments":0},

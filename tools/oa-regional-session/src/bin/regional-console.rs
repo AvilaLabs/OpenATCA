@@ -23,6 +23,10 @@ fn main() {
             sector_config: options.sector_config.as_deref(),
             code_bank: options.code_bank.as_deref(),
             sua_file: options.sua_file.as_deref(),
+            weather: options
+                .weather
+                .as_ref()
+                .map(|(dir, setup)| (dir.as_path(), *setup)),
             acquisition_file: options.acquisition_file.as_deref(),
             terrain_volumes: options.terrain_volumes.as_deref(),
             controllers: options.controllers.as_deref(),

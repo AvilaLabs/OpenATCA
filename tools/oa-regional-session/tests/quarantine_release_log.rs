@@ -76,6 +76,7 @@ fn run(dir: &std::path::Path, item: u64, log: Option<&std::path::Path>) -> Resul
             bytes: rows().as_bytes(),
             radar: None,
             input_log: log,
+            weather: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,

@@ -61,6 +61,7 @@ enum CliError {
 // A7.2: cold command-line configuration, size guard waived.
 struct Arguments {
     radar_fusion: Option<oa_regional_session::radar_fusion::RadarFusionOptions>,
+    weather: Option<(PathBuf, oa_regional_session::weather::WeatherSetup)>,
     input: PathBuf,
     output: PathBuf,
     model: Option<oa_regional_session::cli::ModelSource>,
@@ -130,6 +131,8 @@ fn arguments_from(
     let mut code_bank = None;
     let mut sua = None;
     let mut wake = None;
+    let mut weather_dir: Option<PathBuf> = None;
+    let mut weather_mode = None;
     let mut separation = None;
     let mut radar_fusion = false;
     let mut radar_registration = false;
@@ -271,6 +274,17 @@ fn arguments_from(
             }
             // Fuse the radar rows of a version-2 recording with its ADS-B (OA-REG-098). Without it
             // the radar is counted and not tracked, and the session is what it was.
+            // Weather (OA-WX-021): a directory of MRMS files; the log holds what was read.
+            Some("--weather") if execute && weather_dir.is_none() => {
+                weather_dir = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
+            }
+            Some("--weather-mode") if execute && weather_mode.is_none() => {
+                weather_mode = Some(
+                    args.next()
+                        .and_then(|v| oa_regional_session::weather::parse_mode(v.to_str()?))
+                        .ok_or(CliError::Usage)?,
+                );
+            }
             Some("--radar-fusion") if execute && !radar_fusion => radar_fusion = true,
             // Estimate and apply radar registration, and draw its notices. Off unless given.
             Some("--radar-registration") if execute && !radar_registration => {
@@ -516,12 +530,21 @@ fn arguments_from(
         eprintln!("--radar-registration needs --radar-fusion");
         return Err(CliError::Usage);
     }
+    if weather_dir.is_none() && weather_mode.is_some() {
+        eprintln!("--weather-mode needs --weather");
+        return Err(CliError::Usage);
+    }
+    let weather = weather_dir.map(|dir| {
+        let mode = weather_mode.unwrap_or(oa_regional_session::weather::DEFAULT_MODE);
+        (dir, oa_regional_session::weather::WeatherSetup::new(mode))
+    });
     let radar_fusion =
         radar_fusion.then_some(oa_regional_session::radar_fusion::RadarFusionOptions {
             registration: radar_registration,
         });
     Ok(Arguments {
         radar_fusion,
+        weather,
         input,
         output,
         model,
@@ -1234,6 +1257,7 @@ fn replay_input_log(
 fn run() -> Result<(), CliError> {
     let Arguments {
         radar_fusion,
+        weather,
         input,
         output,
         model,
@@ -1289,6 +1313,7 @@ fn run() -> Result<(), CliError> {
                 bytes: &bytes,
                 radar: radar.as_ref(),
                 input_log: input_log.as_deref(),
+                weather: weather.as_ref().map(|(dir, setup)| (dir.as_path(), *setup)),
             },
             &output,
             &source,
@@ -1298,6 +1323,7 @@ fn run() -> Result<(), CliError> {
             quarantine_release.as_ref(),
         )
         .map_err(CliError::Runtime),
+        None if weather.is_some() => Err(CliError::Usage),
         None => {
             let max_events = match options.profile {
                 oa_regional_session::cli::RegionalCliProfile::Default => MAX_SESSION_EVENTS,
@@ -2158,6 +2184,45 @@ mod tests {
 #[cfg(test)]
 #[path = "main_seventh_tests.rs"]
 mod seventh_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod weather_flag_tests {
+    use super::*;
+
+    // `--weather` names a directory once and `--weather-mode` its mode, on a command that runs a
+    // session: a mode alone, a second directory, an unknown mode and `stage` are refused, and a
+    // run without it draws none.
+    // REQ: OA-WX-021
+    #[test]
+    fn the_weather_flags_are_taken_once_and_only_by_a_command_that_runs() {
+        let parse = |command: &str, extra: &[&str]| {
+            let mut all = vec![
+                command,
+                "--input",
+                "in",
+                "--out",
+                "out",
+                "--synthetic-model",
+            ];
+            all.extend_from_slice(extra);
+            arguments_from(all.iter().map(std::ffi::OsString::from)).map(|a| a.weather)
+        };
+        let (dir, setup) = parse("run", &["--weather", "w", "--weather-mode", "terminal"])
+            .ok()
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir, PathBuf::from("w"));
+        assert_eq!(setup.mode, oa_wx::Mode::Terminal);
+        let (_, setup) = parse("run", &["--weather", "w"]).ok().unwrap().unwrap();
+        assert_eq!(setup.mode, oa_regional_session::weather::DEFAULT_MODE);
+        assert!(parse("run", &[]).ok().unwrap().is_none());
+        assert!(parse("run", &["--weather-mode", "terminal"]).is_err());
+        assert!(parse("run", &["--weather", "w", "--weather", "w"]).is_err());
+        assert!(parse("run", &["--weather", "w", "--weather-mode", "tower"]).is_err());
+        assert!(parse("stage", &["--weather", "w"]).is_err());
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

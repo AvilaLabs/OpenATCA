@@ -90,14 +90,17 @@ the log is at its 32 and HZ-DISPLAY-004 names the status of each state the engin
 
 - **OA-TRN-005** A training session refuses any live input source. `--input` with `--training` is a live source: the start
   is refused with `TRAINING REFUSES LIVE INPUT: --input FILE` (message 759), the refusal is counted, and the session
-  does not start. The simulator is the only input a training session takes.
+  does not start. The simulator is the only input a training session takes. `--weather` is a live source too, refused the same way
+  with why: `--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)`; the runtime refuses its record in a training log.
   - **Source.** Ours.
   - **Residual risk.** The check knows what is declared to it: a new input source added to the console without a
     declaration to the check would not be refused. Each new source is added with its declaration and its test
     (OA-TRN-009 names the list).
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `src/training_tests.rs` (`training_refuses_a_live_input_with_its_reason_and_counts_it`),
-    `tests/operator_training.rs` (`a_training_session_refuses_a_live_input_and_starts_nothing`).
+    `tests/operator_training.rs` (`a_training_session_refuses_a_live_input_and_starts_nothing`),
+    `src/weather_tests.rs` (`a_training_session_takes_no_weather_from_its_log_either`),
+    `tests/weather_session.rs` (`a_training_session_given_weather_refuses_it_with_why_and_starts_nothing`).
 
 - **OA-TRN-006** A training session refuses any output to a live consumer. Its own scope, files and log are its own
   output; the export of its run directory as a bundle for a consumer that takes it as live, and the preferences file

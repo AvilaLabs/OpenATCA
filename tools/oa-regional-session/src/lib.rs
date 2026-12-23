@@ -179,6 +179,8 @@ mod wake_session_tests;
 pub mod wam_input;
 #[cfg(test)]
 mod wam_input_tests;
+pub mod weather;
+pub mod weather_watch;
 
 pub use oa_regional_input::{
     feed_gap, input, recordings, recordings_cli, recordings_reader, recordings_stream, session,

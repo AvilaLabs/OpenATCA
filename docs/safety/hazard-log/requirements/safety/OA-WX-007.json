@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-007",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The valid time is exact and the no-coverage and no-echo codes are kept apart from reflectivity, so a code is never read as a level and the age is of the right time."
+}

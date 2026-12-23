@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-003",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A grid that is out of bounds, scanned another way or positioned inconsistently is refused, so weather is never drawn at positions the file does not state."
+}

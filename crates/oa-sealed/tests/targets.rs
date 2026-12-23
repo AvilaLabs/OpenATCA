@@ -356,7 +356,10 @@ const ALLOW: &str = "seal-allow:";
 // the sealed open.
 // Training mode (w6-09): a test's walk over this crate's own sources, +2; a test's append to the log it
 // wrote, +1.
-const ALLOW_COUNT: usize = 183;
+// Weather on the scope (w4-03): the committed sample compiled into two test files, +2; the listings of
+// the watched directory and of the store beside the log, +2; two tests' looks into their store, +2.
+// Weather review (weather-4): a test that sets a file's time, +1.
+const ALLOW_COUNT: usize = 190;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

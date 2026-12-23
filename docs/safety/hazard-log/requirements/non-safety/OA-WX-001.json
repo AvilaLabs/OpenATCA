@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-001",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "Only the NOAA MRMS merged reflectivity QC composite is read; the ASR-9/11 weather channel and ITWS are holes because their feeds are not public.",
+  "rationale": "A non-safety assessment: The product and the holes: one NOAA product is read; the ASR-9/11 weather channel and ITWS are not."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-008",
+  "function": "weather_and_pressure_altitude_inputs",
+  "register_clause": "The .grib2.gz is one gzip member, whole, with its CRC-32 and length right, inflated to at most 32 MiB; anything else is refused.",
+  "rationale": "A non-safety assessment: The gzip layer is bounded and whole."
+}

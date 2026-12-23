@@ -124,6 +124,9 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
     if !s.profile.render_scope {
         return;
     }
+    if let Some(layer) = crate::surveillance::surveillance_weather_layer(s) {
+        layer.append_overlays(out.overlays);
+    }
     if let Some(set) = s.sua.as_deref() {
         for (at, ring) in set.active_rings().enumerate() {
             out.push(Piece {

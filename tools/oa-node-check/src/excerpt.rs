@@ -119,6 +119,7 @@ pub fn write_log(recording: &Path, dir: &Path) -> Result<PathBuf, String> {
             bytes: converted.normalized_tsv.as_bytes(),
             radar: None,
             input_log: Some(&log),
+            weather: None,
         },
         &dir.join("out"),
         &ModelSource::Synthetic,

@@ -61,6 +61,7 @@ fn frames(crowd: Crowd, count: usize, size: (u32, u32), moving: bool) -> (Vec<u1
                     symbol_only: &[],
                     spans: &drawn.spans,
                     obstacle_start,
+                    obstacle_rects: 0..0,
                     keep_out: (0, 0),
                 },
                 &mut groups,

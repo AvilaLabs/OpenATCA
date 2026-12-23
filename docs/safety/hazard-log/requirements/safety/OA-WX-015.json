@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-015",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "A refused weather file is reported with its reason, so a feed that has gone bad is not silent while the last picture ages out."
+}

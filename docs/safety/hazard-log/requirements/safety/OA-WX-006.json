@@ -1,0 +1,6 @@
+{
+  "id": "OA-WX-006",
+  "function": "weather_and_pressure_altitude_inputs",
+  "hazard_id": "HZ-WEATHER-001",
+  "rationale": "The en route layer never draws light precipitation and draws the three descriptors the sources name, so it does not show what ERAM is said not to show."
+}

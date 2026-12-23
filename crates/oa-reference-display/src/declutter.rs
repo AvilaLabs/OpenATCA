@@ -1673,6 +1673,23 @@ pub fn text_row_bounds(list: &DisplayList, row: usize) -> Result<TextBounds, Str
     text_row_bounds_for(list, row, text_at(list, row))
 }
 
+/// The pixel bounds of the rectangle `row`, with the clearance a text has: `None` for a row the list
+/// does not hold.
+pub fn rect_row_bounds(list: &DisplayList, row: usize) -> Option<TextBounds> {
+    let at = |v: &[i32]| v.get(row).copied();
+    let (x0, x1) = (at(&list.rects.x0)?, at(&list.rects.x1)?);
+    let (y0, y1) = (at(&list.rects.y0)?, at(&list.rects.y1)?);
+    // Sixteenths to whole pixels, outward, and the two pixels of clearance of a text's bounds.
+    let lo = |a: i32, b: i32| (a.min(b) >> 4).saturating_sub(2);
+    let hi = |a: i32, b: i32| ((a.max(b) + 15) >> 4).saturating_add(2);
+    Some(TextBounds {
+        x0: lo(x0, x1),
+        y0: lo(y0, y1),
+        x1: hi(x0, x1),
+        y1: hi(y0, y1),
+    })
+}
+
 /// The bounds `row` would have if it showed `text` (a shortened form of its own).
 pub fn text_row_bounds_for(
     list: &DisplayList,
@@ -2137,6 +2154,9 @@ pub struct BlockPass<'a> {
     /// Where the traffic build put each target's block rows.
     pub spans: &'a BlockSpans,
     pub obstacle_start: Option<usize>,
+    /// The rectangle rows `[first, end)` of the weather's legend swatches: a block keeps clear of
+    /// them like the legend's text (OA-DSP-189).
+    pub obstacle_rects: std::ops::Range<usize>,
     /// The text rows `[first, end)` of the coast list and the status area: fixed furniture that a
     /// block keeps clear of, though they share the block layer.
     pub keep_out: (usize, usize),
@@ -2482,6 +2502,11 @@ pub fn list_block_obstacles(
     let start = pass.obstacle_start.unwrap_or(0);
     let mut priority = collect_priority_text_bounds(list, start, pass.keep_out)?;
     priority.extend(footer_stamp_bounds(list, projection, start)?);
+    for row in pass.obstacle_rects.clone() {
+        if let Some(bounds) = rect_row_bounds(list, row) {
+            priority.push(bounds);
+        }
+    }
     let map_rows = take_map_rows(list, grid)?;
     let mut symbol_boxes = std::mem::take(&mut grid.spare_symbols);
     symbol_boxes.clear();
