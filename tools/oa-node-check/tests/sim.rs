@@ -162,7 +162,8 @@ fn the_landing_gate_seeds_pass_every_check() {
     // check (m) before 9edbb84 landed.
     // 30501884 and 31306605 check (l) counting a read from its last block and not from its first.
     // 31351111 two healthy nodes that did not search for a difference while each audited other peers.
-    // 31358051 check (m) counting a value from a summary that every node refuses (a fault of the check).
+    // 31358051 check (m) counting a value from a summary that every node refuses, and 21903495 check
+    // (i) the same (faults of the checks).
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
@@ -172,7 +173,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
         27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
-        31_358_051,
+        31_358_051, 21_903_495,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -874,6 +875,70 @@ fn check_i_gives_the_nodes_the_time_of_a_value_of_an_old_window_a_liar_gave_near
     let broken = run_plan(&dead_plan_healed(), Bugs::none().with(Bug::NeverRevise)).unwrap();
     assert!(!failed_with(&broken.failures, 'i', "hold different member sets").is_empty());
     assert_eq!(broken.stats.settle_later, 0);
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_i_counts_a_value_of_an_old_window_from_when_a_node_may_take_it() {
+    // Derivation: in seed 21903495 without the faults that are not needed node 1 floods. Of the third
+    // window the healthy nodes 2 and 3 take one summary of it at 12 s, and four more of 5,000 reports
+    // come from 11 s to 15 s, where a window of the toy holds 64: every node refuses them. The header of
+    // one of these, in the answer to an audit, is the first thing of a second value a node may take: node 3
+    // is handed it at 223.03 s and node 2 the proof 60 ms after, 200 s after the window left their
+    // memory. Both have a session of the log open or read, and replay 43 windows at 2 a tick, node 2
+    // from 223 s to 243 s and node 3 from 232 s, past the end of the run at 250 s. The check asks after
+    // the bound of the value (223 s and 80 + 46 + 3 ticks, 10 s and 1 s: 363 s) in the run gone on
+    // with, where they hold one record. Counted from the refused summaries no value came late, and
+    // the run failed at its end.
+    let plan = Plan::generate(21_903_495).without(&[0, 2, 3, 6, 7, 9, 10]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let stats = &outcome.stats;
+    assert_eq!(stats.settled_later, (1, 0));
+    assert!(
+        (363_000..364_000).contains(&stats.settle_later),
+        "{} ms",
+        stats.settle_later
+    );
+    assert!(
+        (250_000..260_000).contains(&stats.healed_ms),
+        "{} ms",
+        stats.healed_ms
+    );
+    let scenario = ToyScenario {
+        seed: plan.seed,
+        crowd: 0,
+    };
+    let window = scenario.first_window() + 2;
+    // A record in which no node was ever handed the value in such a form has no value on its way: the
+    // sets are asked for at the end of the run.
+    let mut never = outcome.record.clone();
+    let mut refused = 0;
+    for ((_, w, _, _, _), taken) in &mut never.over_cap {
+        if *w == window {
+            *taken = None;
+            refused += 1;
+        }
+    }
+    assert!(refused >= 8, "{refused} refused");
+    let (failures, stats) = check(&scenario, &plan, &never);
+    assert!(!failed_with(&failures, 'i', "hold different member sets").is_empty());
+    assert_eq!(stats.settle_later, 0);
+    // A node that never takes the value in is apart at the bound, and is found.
+    let mut longer = plan.clone();
+    longer.faults.push(Fault::Memory {
+        keep: plan.keep_windows(scenario.keep_windows()),
+        run_ms: SETTLE_END_MS,
+    });
+    let mut record = run_plan(&longer, Bugs::none()).unwrap().record;
+    let until = outcome.stats.settle_later;
+    assert_eq!(
+        check_i_later(&scenario, &longer, &record, until),
+        (true, None)
+    );
+    record.held_sets.get_mut(&(3, window)).unwrap().pop();
+    let (_, failure) = check_i_later(&scenario, &longer, &record, until);
+    assert_eq!(failure.map(|f| f.check), Some('i'));
 }
 
 /// A cut-off longer than the memory with no liar, healed well before the end of the run.

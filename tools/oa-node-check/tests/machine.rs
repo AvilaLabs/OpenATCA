@@ -5901,6 +5901,11 @@ fn two_claims_of_a_member_given_across_a_cut_off_longer_than_the_memory_are_said
 /// heard peer 1 for 40 s: at its next message from the peer the windows it adopted since the one it
 /// heard it at are blind. Returns the node, its disk, the next cutoff and the claim of member 2.
 fn lone_after_silence(claim_at: u64) -> (M, Disk, u64, Message<ToyItem>) {
+    lone_after_silence_with(claim_at, &[])
+}
+
+/// The same, with one report of member 2 in each of the windows at `reports` from the first.
+fn lone_after_silence_with(claim_at: u64, reports: &[u64]) -> (M, Disk, u64, Message<ToyItem>) {
     let first = SCENARIO.first_window();
     let mut m = machine_in(0, 3, 2, Bugs::none());
     let mut disk = Disk::default();
@@ -5914,12 +5919,18 @@ fn lone_after_silence(claim_at: u64) -> (M, Disk, u64, Message<ToyItem>) {
         settle(&mut m, &mut disk, actions);
         for w in m.next_window()..=m.next_window() + 4 {
             if !m.holds_summary(2, w) {
-                deliver(
-                    &mut m,
-                    &mut disk,
-                    2,
-                    signed_summary(2, summary_of(w, Vec::new())),
-                );
+                let items: Vec<ToyItem> = reports
+                    .iter()
+                    .filter(|at| first + **at == w)
+                    .filter_map(|_| SCENARIO.fabricated(w, 5, false))
+                    .collect();
+                let leaves = items.iter().map(<ToyEngine as Engine>::leaf).collect();
+                let summary = signed_summary(2, summary_of(w, leaves));
+                deliver(&mut m, &mut disk, 2, summary);
+                if !items.is_empty() {
+                    let report = Message::Report { window: w, items };
+                    deliver(&mut m, &mut disk, 2, report);
+                }
             }
         }
         tick(&mut m, &mut disk);
@@ -6527,11 +6538,20 @@ struct SlowAudit {
     answers: bool,
     /// The ticks a session of the log was ready at.
     deep: Vec<u64>,
+    /// The ticks a slice of a replay was made at.
+    replayed: Vec<u64>,
+    /// The revisions: the tick each ended at and the windows it adopted again.
+    revised: Vec<(u64, u64)>,
 }
 
 impl SlowAudit {
     fn new(answers: bool) -> Self {
-        let (m, disk, _, _) = lone_after_silence(10);
+        Self::with_reports(answers, &[])
+    }
+
+    /// The same, with one report of member 2 in each of the windows at `reports` from the first.
+    fn with_reports(answers: bool, reports: &[u64]) -> Self {
+        let (m, disk, _, _) = lone_after_silence_with(10, reports);
         Self {
             m,
             disk,
@@ -6539,6 +6559,8 @@ impl SlowAudit {
             waiting: None,
             answers,
             deep: Vec::new(),
+            replayed: Vec::new(),
+            revised: Vec::new(),
         }
     }
 
@@ -6554,6 +6576,10 @@ impl SlowAudit {
     }
 
     fn note(&mut self, actions: &[Act]) {
+        self.replayed
+            .extend(replays(actions).iter().map(|_| self.t));
+        let ended = revisions(actions).into_iter().map(|k| (self.t, k));
+        self.revised.extend(ended);
         for action in actions {
             match action {
                 Action::Send { to: 1, message } if is_question(message) => {
@@ -6650,6 +6676,44 @@ fn a_replay_begins_before_the_session_that_holds_its_window_ends() {
     let ticks = a.until_void(first + 3);
     assert!(ticks <= 4, "{ticks} ticks");
     assert_eq!(a.deep.len(), 1, "{:?}", a.deep);
+}
+
+// REQ: OA-NOD-043, OA-NOD-023
+#[test]
+fn a_replay_that_begins_again_does_not_wait_for_an_audit_that_began_meanwhile() {
+    // Derivation: member 2 gave a report in the first two windows, which are one block. A proof for
+    // the second has the node read the block and replay every window from the start of the lane, 2 a
+    // tick. Peer 1 is then heard and audited, and in the first `REPLAY_AGAIN_TICKS` (2) ticks of the
+    // replay a proof comes for the first window, which it has passed. The replay begins again and
+    // is not held for the audit: one revision of k windows takes both proofs in, k over 2 ticks after
+    // the first beginning, with the 2 ticks dropped and one for the tick order. Held, it ended the 10
+    // ticks of `AUDIT_HOLD_TICKS` later.
+    let first = SCENARIO.first_window();
+    let mut a = SlowAudit::with_reports(true, &[0, 1]);
+    a.give(2, proof_against_2(first + 1));
+    while a.replayed.is_empty() && a.t < 40 {
+        a.tick();
+    }
+    let begun = a.replayed[0];
+    a.hear();
+    a.tick();
+    assert_eq!(a.m.auditing(), Some(1));
+    assert!(a.revised.is_empty(), "{:?}", a.revised);
+    a.give(2, proof_against_2(first));
+    assert!(a.t - begun <= REPLAY_AGAIN_TICKS);
+    a.until_void(first);
+    let [(ended, windows)] = a.revised[..] else {
+        panic!("{:?}", a.revised);
+    };
+    assert!(void_in_record(&a.m, first + 1));
+    assert!(windows >= 30, "{windows} windows");
+    let slices = a.replayed.len() as u64;
+    assert!(slices > windows.div_ceil(2), "it began again: {slices}");
+    let ticks = ended - begun;
+    assert!(
+        ticks <= windows.div_ceil(2) + REPLAY_AGAIN_TICKS + 1,
+        "{ticks} ticks for {windows} windows"
+    );
 }
 
 // REQ: OA-NOD-043

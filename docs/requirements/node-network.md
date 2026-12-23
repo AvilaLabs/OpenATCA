@@ -180,7 +180,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   less than 40 s left after a node's first useful read of its log, the one before it made in a disturbance and empty,
   is counted and not failed). A liar may give a value of a window that has left memory near the end of the run (seed
   24,110,362: the other of its two summaries, 30 s before it). Such a window is in the logs only, and the nodes have
-  `late_value_ms` from its first arrival at any of them: a session that has just begun and the wait after it (80
+  `late_value_ms` from its first arrival at any of them, in a form a node may take, as in (m) (seed 21,903,495, where
+  every node had refused four summaries of 5,000 reports 200 s before the header of one came): a session that has just begun and the wait after it (80
   ticks), the 10 s they wait for the reports, two replays of all the windows there are, three ticks and 1 s for the
   clocks (140 s at 220 s in the toy). When every window apart at the end is one of those and that time is not over,
   the check asks at the end of it, in the run gone on with, for the same sets in every window and one checkpoint of a

@@ -1654,18 +1654,28 @@ fn check_naming(n: &Naming, f: &Facts, record: &Record, out: &mut Vec<Failure>) 
     }
 }
 
+/// When the node of an arrival was first handed the value in a form it may take: at `time`, when it
+/// came, or, for a summary of more reports than a window holds, which every node refuses, with its
+/// first header or proof, if one came.
+fn takeable_at(
+    record: &Record,
+    arrival: &(usize, u64, [u8; 32], u32, usize),
+    time: u64,
+) -> Option<u64> {
+    record.over_cap.get(arrival).copied().unwrap_or(Some(time))
+}
+
 /// The time the last value of `member` for `window` first reached one of the `healthy` nodes: for
 /// each value (a summary, or a header or summary in a proof) the first time any of them was
-/// handed it in a form it may take, and of those the latest. Zero when none did. A summary of more
-/// reports than a window holds is refused by every node and is no such form: the value counts from
-/// its first header or proof, if one comes (seed 31358051, 175 s later).
+/// handed it in a form it may take (`takeable_at`: in seed 31358051 a header 175 s after a summary that
+/// every node refused), and of those the latest. Zero when none did.
 pub fn last_new_value(record: &Record, member: usize, window: u64, healthy: &[usize]) -> u64 {
     let mut firsts: BTreeMap<([u8; 32], u32), u64> = BTreeMap::new();
     let low = (member, window, [0u8; 32], 0u32, 0usize);
     let high = (member, window, [0xffu8; 32], u32::MAX, usize::MAX);
     for (key, time) in record.arrivals.range(low..=high) {
         let (_, _, inputs, count, receiver) = key;
-        let taken = record.over_cap.get(key).copied().unwrap_or(Some(*time));
+        let taken = takeable_at(record, key, *time);
         if let (true, Some(time)) = (healthy.contains(receiver), taken) {
             let first = firsts.entry((*inputs, *count)).or_insert(time);
             *first = (*first).min(time);
@@ -2543,8 +2553,9 @@ pub fn late_value_ms(t: u64, replay: u64) -> u64 {
 
 /// The time by which the healthy nodes hold one record, when every window they hold apart at `t` had
 /// a value of a liar come to one of them late, after it had left that node's memory, and the time a node
-/// has for the last such value (`late_value_ms`) is not over at `t`. None when they hold a window
-/// apart for which that is not so.
+/// has for the last such value (`late_value_ms`) is not over at `t`. A value comes when it is in a
+/// form a node may take (`takeable_at`), as in check (m). None when they hold a window apart for
+/// which that is not so.
 fn late_until(
     first: u64,
     (keep, replay): (u64, u64),
@@ -2555,14 +2566,19 @@ fn late_until(
     let healthy = &f.healthy;
     let mut until = None;
     for w in (first..first + REQUIRED_WINDOWS).filter(|w| apart_at(record, healthy, *w, t)) {
-        // The first time each value of a liar for the window reached a healthy node, and the node.
+        // The first time each value of a liar for the window reached a healthy node in a form it may
+        // take, and the node.
         let mut firsts: BTreeMap<(usize, [u8; 32], u32), (u64, usize)> = BTreeMap::new();
-        for ((member, window, inputs, count, node), at) in &record.arrivals {
-            if *window == w && f.liars.contains(member) && healthy.contains(node) {
+        for (key, at) in &record.arrivals {
+            let (member, window, inputs, count, node) = key;
+            if *window != w || !f.liars.contains(member) || !healthy.contains(node) {
+                continue;
+            }
+            if let Some(at) = takeable_at(record, key, *at) {
                 let seen = firsts
                     .entry((*member, *inputs, *count))
-                    .or_insert((*at, *node));
-                *seen = (*seen).min((*at, *node));
+                    .or_insert((at, *node));
+                *seen = (*seen).min((at, *node));
             }
         }
         let late = firsts
