@@ -200,9 +200,15 @@ pub const fn summary_bytes_of(items: usize) -> usize {
 /// and the refill (one for each window period) fills the second. However such a member orders
 /// its summaries, or hoards them, each node keeps every one on arrival, so nodes do not hold
 /// different sets of the windows they keep. The argument does not cover a node that opens
-/// windows faster than its feed gives them, or a deep session, which takes summaries of the
-/// windows older than memory (the budget then holds, as the backstop, the bytes written to the
-/// log), and a restart refills the buckets: see OA-NOD-028.
+/// windows faster than its feed gives them, and a restart refills the buckets: see OA-NOD-028.
+///
+/// The summaries of windows older than memory, which a node takes while it holds blocks of its log, are
+/// charged to a second bucket of the same size and refill (`Bucket::Old`). They are none of the
+/// windows counted above: charged to the first, a node back from a cut-off emptied it with them,
+/// and refused the member's summaries of the windows in its memory, which its peers held, for as
+/// long as the member signed full windows (seed 28611365). The log keeps every summary charged, so
+/// a window is charged once to one of the two: together they let in one summary for each window
+/// the network has had, and in a day at most twice what one bucket lets in.
 pub const fn summary_budget(max_items: usize, keep_windows: u64) -> (usize, usize) {
     let one = summary_bytes_of(max_items);
     (
@@ -210,6 +216,15 @@ pub const fn summary_budget(max_items: usize, keep_windows: u64) -> (usize, usiz
         one.div_ceil(WINDOW_TICKS as usize),
     )
 }
+/// Which of a member's buckets a thing is charged to: summaries of the windows in memory and ahead,
+/// summaries of older windows, or proofs against the member.
+#[derive(Clone, Copy)]
+enum Bucket {
+    Summaries,
+    Old,
+    Proofs,
+}
+
 /// The most members a network has: a set of members is a `u64`.
 pub const MAX_MEMBERS: usize = 64;
 /// Messages of one kind a node sends in a tick to ask for what it lacks.
@@ -281,6 +296,8 @@ pub enum Bug {
     NoAudit,
     /// A member that ran out of its byte budget is given no more: what it sends is refused for good.
     BudgetStaysEmpty,
+    /// Summaries of windows older than memory are charged to the bucket of those in memory.
+    OneSummaryBucket,
 }
 
 /// A set of planted bugs.
@@ -738,9 +755,10 @@ pub struct Machine<E: Engine> {
     /// Larger checkpoints of a member that were held in memory and not logged (nor passed on)
     /// because its bucket was empty.
     throttled: u64,
-    /// Bytes of summaries, and of proofs against it, each member may still make the node keep:
-    /// buckets that [`summary_budget`] sizes and fills each tick.
+    /// Bytes of summaries, of summaries of windows older than memory, and of proofs against it, each
+    /// member may still make the node keep: buckets that [`summary_budget`] sizes and fills each tick.
     summary_budget: Vec<usize>,
+    old_budget: Vec<usize>,
     proof_budget: Vec<usize>,
     /// The members whose budget has run out, each with the tick of the last thing refused: an
     /// episode lasts while something is refused within the time a bucket takes to fill, and is
@@ -900,6 +918,7 @@ impl<E: Engine> Machine<E> {
             claim_budget: vec![CLAIM_BUCKET_BYTES; members],
             throttled: 0,
             summary_budget: vec![burst; members],
+            old_budget: vec![burst; members],
             proof_budget: vec![burst; members],
             budget_out: BTreeMap::new(),
             throttled_summaries: 0,
@@ -1005,11 +1024,13 @@ impl<E: Engine> Machine<E> {
             .unwrap_or_default()
     }
 
-    /// What is left of `member`'s buckets: the one for summaries, and the one for proofs.
-    pub fn budget_left(&self, member: usize) -> (usize, usize) {
+    /// What is left of `member`'s buckets: the one for summaries, the one for proofs, and the one
+    /// for summaries of windows older than memory.
+    pub fn budget_left(&self, member: usize) -> (usize, usize, usize) {
         (
             self.summary_budget.get(member).copied().unwrap_or(0),
             self.proof_budget.get(member).copied().unwrap_or(0),
+            self.old_budget.get(member).copied().unwrap_or(0),
         )
     }
 
@@ -2344,7 +2365,7 @@ impl<E: Engine> Machine<E> {
         let mut w = Writer::default();
         w.u8(TAG_VOID);
         put_proof::<E>(&mut w, member, window, &proof);
-        if !self.charge(member, w.0.len() + store::FRAME_OVERHEAD, true) {
+        if !self.charge(member, w.0.len() + store::FRAME_OVERHEAD, Bucket::Proofs) {
             return;
         }
         self.write(File::Log, &w.0);
@@ -2365,13 +2386,13 @@ impl<E: Engine> Machine<E> {
         self.dirty.insert((LaneKind::Compare, window));
     }
 
-    /// Takes `cost` bytes from a member's bucket (of summaries, or of proofs against it). If it is
-    /// not there, the member is named once, and the thing is not kept now: it is asked for again.
-    fn charge(&mut self, member: usize, cost: usize, proof: bool) -> bool {
-        let bucket = if proof {
-            &mut self.proof_budget
-        } else {
-            &mut self.summary_budget
+    /// Takes `cost` bytes from a member's bucket. If they are not there, the member is named once,
+    /// and the thing is not kept now: it is asked for again.
+    fn charge(&mut self, member: usize, cost: usize, bucket: Bucket) -> bool {
+        let bucket = match bucket {
+            Bucket::Summaries => &mut self.summary_budget,
+            Bucket::Old => &mut self.old_budget,
+            Bucket::Proofs => &mut self.proof_budget,
         };
         match bucket.get_mut(member) {
             Some(left) if *left >= cost => {
@@ -2459,7 +2480,13 @@ impl<E: Engine> Machine<E> {
             w.u8(TAG_PEER_SUMMARY)
                 .u8(u8::try_from(member).unwrap_or(u8::MAX));
             put_signed(&mut w, &signed);
-            if self.charge(member, w.0.len() + store::FRAME_OVERHEAD, false) {
+            let old = window < self.normal_horizon();
+            let bucket = if old && !self.cfg.bugs.has(Bug::OneSummaryBucket) {
+                Bucket::Old
+            } else {
+                Bucket::Summaries
+            };
+            if self.charge(member, w.0.len() + store::FRAME_OVERHEAD, bucket) {
                 self.write(File::Log, &w.0);
                 self.unsynced.push(Pending::Kept);
                 self.summaries.insert((window, member), signed);
@@ -2581,7 +2608,11 @@ impl<E: Engine> Machine<E> {
         }
         let (burst, refill) = summary_budget(E::MAX_ITEMS, self.cfg.keep_windows);
         let shut = self.cfg.bugs.has(Bug::BudgetStaysEmpty);
-        for buckets in [&mut self.summary_budget, &mut self.proof_budget] {
+        for buckets in [
+            &mut self.summary_budget,
+            &mut self.old_budget,
+            &mut self.proof_budget,
+        ] {
             for (member, bucket) in buckets.iter_mut().enumerate() {
                 if !(shut && self.budget_out.contains_key(&member)) {
                     *bucket = (*bucket + refill).min(burst);

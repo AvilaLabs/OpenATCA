@@ -241,9 +241,10 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   has list reports it does not serve, the whole `ABSENT_NS`, which the node waits with or without a replay: seed
   26,009,631 adopted 6 s after readiness in windows before any replay as in those during one; for a member that ran
   out of its byte budget at the node, the time the node first holds its summary, since those that come before the
-  bucket has filled are refused: seed 23,109,341; that is so only near a `Budget` notice of the member, not for the
+  bucket has filled are refused: seed 23,109,341 with the planted bug `one-summary-bucket`; that is so only near a `Budget` notice of the member, not for the
   rest of the run, unless the node goes on refusing it: a member refused for good is not found here but by (m), whose
-  healthy nodes then hold different members, as the planted bug `budget-stays-empty` shows); a revision of no more
+  healthy nodes then hold different members, as the planted bug `budget-stays-empty` shows beside the other on
+  that seed); a revision of no more
   windows than the replay rate is made at once in the first lane and is no replay going on (seeds 18,500,066,
   18,500,122 and 18,500,157 with the regional engine counted each as one, and a window late for a flood as late for
   it); a window in a disturbance,
@@ -272,7 +273,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
   node is still named within the stated bound. Checkpoints of different member sets are never compared as one.
   Tests: `tests/sim.rs`.
-- **OA-NOD-021** Each of twenty-three planted bugs in the machine, behind a switch used only by tests (publishing before the
+- **OA-NOD-021** Each of twenty-four planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
@@ -282,14 +283,17 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   records older than memory, deciding a naming on half of the list, trusting a restarted node at its eleventh match,
   counting its twelve matches without the row, a replay that makes the first lane wait, a read of the whole log
   for a session, not auditing a peer heard again after a silence longer than the memory, never filling the byte budget
-  of a member again once it ran out), is found by the checker
+  of a member again once it ran out, charging the summaries of windows older than memory to the bucket of those in
+  memory), is found by the checker
   within a stated number of seeds (4, 33, 115, 1, 16, 87, 1, 2, 64, 80 and 2 for the eleven before the last two, from the
   plans of those seeds; the seed of `no-replay-budget` was 80 before the replay went on in slices; `no-audit` is
   found by check (q) at seed 7,000,302 of the sweep from 7,000,000 and by none of seeds 0 to 6,399, whose plans
   do not cut two healthy nodes off from each other for longer than the memory with a member that equivocates;
-  `budget-stays-empty` by check (m) at seed 23,109,341 and by none of seeds 0 to 399),
+  `one-summary-bucket` by check (m) at seed 28,611,365; `budget-stays-empty` by a test of the machine and by no seed,
+  since with a bucket for old windows no member runs out of one in the 1,595 plans with a flood and a cut-off of
+  seeds 31,000,000 to 31,089,999, and by check (m) at seed 23,109,341 with `one-summary-bucket` beside it),
   and the same seeds pass without it.
-  Tests: `tests/sim.rs`.
+  Tests: `tests/sim.rs`, `tests/machine.rs`.
 - **OA-NOD-022** One member that is dead or cut off does not stop comparison. A node waits `ABSENT_NS` (10 s) past the
   readiness of a window for each member's summary, then adopts the window with the summaries it holds and says which
   members it compares without; its checkpoint carries a cover: for each window since the first, which members'
@@ -445,15 +449,21 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (L4) make a node go back and adopt windows again, at most twice for each window of its own (its summary, then its
   void), each revision paid for by the wait of OA-NOD-023: a node replays at most `REPLAY_WINDOWS_PER_TICK` windows a
   tick on average, and one revision more than that in any minute;
-  (L5) make a node write to its log, in a day at most: 18,193,202,064 bytes of summaries of it (a bucket of 69
-  summaries of 1,048,656 bytes, 72,357,264, and a refill of 209,732 a tick for 86,400 ticks), and one bucket more
-  (72,357,264) for each restart of the node, whose buckets start full; 18,193,202,064 bytes of proofs against it if
+  (L5) make a node write to its log, in a day at most: 18,193,202,064 bytes of summaries of it for the windows in
+  memory and ahead (a bucket of 69 summaries of 1,048,656 bytes, 72,357,264, and a refill of 209,732 a tick for 86,400
+  ticks), and as much again for windows older than memory (a second bucket of the same size), 36,386,404,128 bytes
+  in all, and a full bucket more of each (144,714,528) for each restart of the node, whose buckets start full. The second
+  half is no more in the long run, only sooner: a window is charged once, so what a member makes a node write is at
+  most one summary for each window the network has had, 1,048,656 bytes each, 18,120,775,680 for the windows of a day, and
+  a member spends the second bucket only on windows it kept back before; 18,193,202,064 bytes of proofs against it if
   each is a summary and a report of another window, which is one a window at most because it is void for the window
   after, or 2,488,320 bytes if each is two headers (17,280 of at most 144 bytes); and 177 million bytes of
   checkpoints (a bucket of 128 KB and a refill of 2 KB a tick);
   (L6) make a node hold in memory of it at once at most 76,551,888 bytes of summaries (one for each of the 69
   windows from the oldest kept to 4 ahead of the one adopted, and of the 4 older that are kept while one of them
-  waits for a late member, OA-NOD-023) and as much of proofs, which is what check (j) holds
+  waits for a late member, OA-NOD-023) and as much of proofs, and, of older windows, the summaries in the blocks of
+  the log a session and a replay hold (6 blocks of 64 windows, OA-NOD-037: 402,683,904 bytes), which are the same
+  whichever bucket let them in; the first two are what check (j) holds
   the toy to (69 times 2,128 bytes, twice, for the 64 windows the hoard plans keep, 45 for 40 and 11 for 6);
   (L7) make a node read blocks of its log, once at the first claim or question of its that wants a window older than
   memory, and again only after 140 ticks, 220, 380, 700 and so on, doubling up to an hour: 29 reads in a day, each at
@@ -501,10 +511,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   of a window older than its memory except in the session in which it reads its log, so the 236 windows older than
   the 64 newest are given to no one and are held by no one, the 64 newest are taken as in the case of 69, no
   notice of a budget is said, the sets are the same at once, and the compute fault begun at 1,515 s is named at
-  1,542 s (42 s after the burst, the same 30 s and the revision). Not covered: a bucket that runs out inside a
-  session (a member silent for N windows, N above 69, giving the windows older than memory to a node that is
-  reading its log, which the bucket of 69 would stop and refill one for each 5 ticks, about (N - 69) * 5 ticks of
-  sets apart): the 300 windows above did not reach it;
+  1,542 s (42 s after the burst, the same 30 s and the revision). What it held back of
+  windows older than memory comes in while a node reads its log, from the bucket of those windows: 69 at once and one
+  more for each 5 ticks, so a member silent for N windows, N above 133, keeps the oldest of them apart between two
+  nodes for about (N - 133) * 5 ticks after it gives them. The windows in memory do not wait for that. With one bucket for both
+  they did: a node back from a cut-off took 11 windows of its memory and 7 of its log from a member that
+  flooded, was left with a bucket that filled for one window a period while the member signed one a period, and
+  refused its summary of one window for 36 s, which its peers held (seed 28,611,365);
   (L10) choose when it releases a summary: a window it has not finished lying about can be revised for as long as
   the window is in memory, once for each value it releases, each time within `flood_lag_ms` of the release (check
   (m) counts from the last value of the liar for the window or any before it to first reach a healthy node, and
@@ -578,7 +591,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (`CLAIM_BUCKET_BYTES`, `CLAIM_REFILL_BYTES`); beyond it a larger checkpoint is compared from memory and not logged
   or passed on.
 
-  Summaries of a member, and proofs against it, are charged to two buckets of its own. Each fills by one summary of
+  Summaries of a member for the windows in memory and ahead, its summaries for windows older than memory, and proofs
+  against it, are charged to three buckets of its own. Each fills by one summary of
   `Engine::MAX_ITEMS` reports (32 bytes a report and 80 more) each window period (5 ticks), so the refill is always
   what a member can validly sign for a new window, and holds one for each window a node takes a summary of at once (`summary_budget(max_items, keep_windows)`: the
   memory kept, `SUMMARY_AHEAD_WINDOWS` ahead and one more, 69 for 64 windows), which limits bursts only. The
@@ -589,12 +603,22 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   windows at once, and one more for each window period after, which is the refill. A member that held back the
   whole memory therefore gets all of it in at once, in any order, at every node. It does not hold when a node opens
   windows faster than its member signs them (a node that catches up on a backlog, 6 windows in 10 ticks in the
-  test), when a deep session takes the summaries of windows older than memory (one for each window of each
-  session), and a node that restarts has its buckets full again; summaries restored from its log are not charged. A summary or proof that does not fit is not kept now and is asked for
-  again (the pulls ask every tick), so an honest member that catches up is delayed and never refused. The node
+  test), and a node that restarts has its buckets full again; summaries restored from its log are not charged. A summary or proof that does not fit is not kept now and is asked for
+  again (the pulls ask every tick), so an honest member that catches up is delayed and never refused.
+
+  The summaries of windows older than memory, which a node takes only while a session or a replay holds the block of
+  its log, are none of the windows the argument counts, so they have the bucket of their own. Charged with the others they took what the
+  argument leaves for the windows in memory (seed 28,611,365, L9). The log keeps each summary that was charged, and a
+  block read again brings it back, so a window is charged once and to one of the two buckets
+  (`summaries_of_windows_older_than_memory_take_nothing_from_the_bucket_of_those_in_memory`). What the two let one member cost a
+  node is then bounded twice: over any stretch, by one summary for each window the network has had by then, as with
+  one bucket; and in a day, by two buckets and two refills (L5).
+
+  The node
   publishes a notice naming the member once for each stretch of refusals (`Notice::Budget`, within
   `budget_episode_ticks` (the windows kept and ahead, 5 ticks each) of the last), and counts them. Only a node
-  catching up faster than its member signs, and a deep session, reach it with what is valid (the machine test
+  catching up faster than its member signs, and one given more than 69 windows older than memory in one session, reach
+  it with what is valid (the machine test
   `the_bucket_of_a_member_holds_every_window_a_node_takes_a_summary_of_at_once_and_runs_out_only_when_windows_open_faster_than_the_feed`
   reaches it directly: 17 summaries sent, 20 ticks, 2 refused, one notice, all kept 30 ticks after); no run of
   the 6,400 seeds reached it. Everything else that is invalid (too large, unsigned, far windows, a second
@@ -605,8 +629,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
 
   For the lane at its cap of 32,768 reports a window (`MAX_EVENTS_PER_WINDOW`, `1 << 15`): a summary of at most
   1,048,656 bytes, a refill of 209,732 bytes a tick, a bucket of 72,357,264 bytes (69 summaries). The most a liar can make a node
-  write in a day (86,400 ticks) is the bucket and a refill for each tick: 72,357,264 + 209,732 * 86,400 =
-  18,193,202,064 bytes of its summaries, and as much of proofs against it if each is a summary and a report (two
+  write in a day (86,400 ticks) from one bucket is the bucket and a refill for each tick: 72,357,264 + 209,732 * 86,400 =
+  18,193,202,064 bytes, so 36,386,404,128 of its summaries, from two, and 18,193,202,064 of proofs against it if each is a summary and a report (two
   headers are 17,280 proofs of at most 144 bytes, 2,488,320 bytes). The committed ZAU excerpt has 60 windows of
   27,255 reports, the largest 497 reports (a test in `tests/lanes.rs`), so the cap is 66 times the largest window
   of the excerpt; the hour measured by `oa-lateness` for the whole of the US has 4,425,128 reports, 6,146 a window
@@ -621,8 +645,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (`a_window_larger_than_the_cap_at_honest_nodes_names_voids_and_stops_nobody`).
 
   A network of more than 64 members is refused (`Machine::new`). Check (j) holds the log of a healthy node under a
-  fixed ceiling in every run, and the bytes it holds of one member under what that member's two buckets let in over
-  the run. Check (m) holds the healthy nodes to one member set and one checkpoint for each window ready while a
+  fixed ceiling in every run, and the bytes it holds of one member under what a bucket of summaries and
+  one of proofs let in over the run, which holds whichever bucket a summary came from, a window being charged once. Check (m) holds the healthy nodes to one member set and one checkpoint for each window ready while a
   member floods with valid summaries within `flood_lag_ms` of the last value of it that reached them.
   Tests: `tests/machine.rs`, `tests/sim.rs`, `tests/lanes.rs`.
 - **OA-NOD-029** A node lacking a report that a summary lists asks, in turn, the members that listed it and every

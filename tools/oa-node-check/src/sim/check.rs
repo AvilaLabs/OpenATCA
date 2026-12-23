@@ -2036,9 +2036,11 @@ fn check_j<E: Engine>(
     stats: &mut Stats,
 ) {
     let (burst, refill) = summary_budget(E::MAX_ITEMS, keep);
-    // A bucket lets in no more than its burst and a refill for each tick of the run, and there are
-    // two: the summaries kept of the member and the proofs against it. The run a tenth longer for
-    // the clocks' drift.
+    // A node keeps one summary of the member for a window and one proof against it, and the windows
+    // it takes them for are those it holds at its start and ahead, which are a burst, and one more each
+    // window period, which is the refill: so a burst and a refill for each tick of the run, once for
+    // the summaries, whichever of their two buckets each is charged to, and once for the proofs. The
+    // run a tenth longer for the clocks' drift.
     let ticks = usize::try_from(plan.end_ms().0 / 1_000).unwrap_or(usize::MAX) / 10 * 11;
     let ceiling = 2 * (burst + refill * ticks);
     // The log grows with the run, and the ceiling with it: the scenario's is for a run of `END_MS`.

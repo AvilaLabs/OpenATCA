@@ -153,9 +153,13 @@ fn the_landing_gate_seeds_pass_every_check() {
     // for good; 26304473 the same, seen on main as two honest nodes that blamed each other. 26702339
     // an audit that waited for headers in a log its peer had shut, as 20802067: two healthy nodes were
     // apart for longer than check (m) gives; 26709258 check (i) asking at the end of the run, as 24110362.
-    // 27400564 check (b) asking for a split that no healthy node could see (a fault of the check).
+    // 27400564 check (b) asking for a split that no healthy node could see (a fault of the check);
+    // 26807362 check (b) as 23112566: a node named rightly on three of four claims, that stopped for
+    // good 12 ms later.
     // 29307895 a replay that stood for good at a window whose reports a flipped bit had spoiled, so that
-    // two healthy nodes held different members for good.
+    // two healthy nodes held different members for good; 28611365 a member's bucket emptied by its
+    // summaries of old windows, so that those of windows in memory were refused. 28907698 failed
+    // check (m) before 9edbb84 landed.
     // The faults are fixed, so all pass.
     let mut seeds: Vec<u64> = (0..150).collect();
     seeds.extend([
@@ -163,8 +167,8 @@ fn the_landing_gate_seeds_pass_every_check() {
         1526, 1541, 1957, 2119, 2544, 2785, 3126, 3791, 4710, 19_104_341, 19_301_570, 28_042_496,
         28_046_513, 28_048_391, 19_404_106, 19_806_642, 20_802_067, 21_006_502, 21_211_889,
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
-        25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 27_400_564,
-        29_307_895,
+        25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
+        27_400_564, 28_611_365, 28_907_698, 29_307_895,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -244,7 +248,7 @@ const FOUND: [(&str, u64, char, u64); 23] = [
     ("first-lane-waits", 80, 'o', 400),
     ("whole-log-read", 2, 'p', 20),
     ("no-audit", 7_000_302, 'q', 7_000_303),
-    ("budget-stays-empty", 23_109_341, 'm', 23_109_342),
+    ("one-summary-bucket", 28_611_365, 'm', 28_611_366),
 ];
 
 // REQ: OA-NOD-021
@@ -265,7 +269,14 @@ fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_
     // memory leaves two nodes that held two summaries of a window on the two sides of a cut-off
     // with equal covers and records that differ for good (n)). The seed below is the first one the check names, and every
     // seed from 0 up to it (up to the stated limit) is run without the bug and passes.
-    assert_eq!(FOUND.len(), BUGS.len());
+    // The one bug that no seed finds by itself has the test after this one.
+    let without: Vec<&str> = BUGS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| FOUND.iter().all(|(found, ..)| found != name))
+        .collect();
+    assert_eq!(without, ["budget-stays-empty"]);
+    assert_eq!(FOUND.len() + 1, BUGS.len());
     for (name, seed, check, limit) in FOUND {
         let bug = bug_named(name).unwrap();
         let bugs = Bugs::none().with(bug);
@@ -281,6 +292,22 @@ fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_
             "{name} seed {seed} without"
         );
     }
+}
+
+// REQ: OA-NOD-020
+// REQ: OA-NOD-021
+#[test]
+fn check_m_finds_a_member_that_is_refused_for_good_once_it_ran_out_of_its_budget() {
+    // Derivation: in seed 23109341 node 4 runs out of its budget at node 1 when all its summaries are
+    // charged to one bucket (the planted bug `one-summary-bucket`), and is refused till the bucket has
+    // filled for it: the run passes. With `budget-stays-empty` too it never fills, node 1 holds
+    // another set than its peers for good, and check (m) says so. With two buckets no seed runs
+    // out (1,595 plans with a flood and a cut-off, seeds 31,000,000 to 31,089,999), so the bug by
+    // itself is found by `a_member_that_ran_out_of_its_budget_is_taken_again_once_the_bucket_fills`.
+    let one = Bugs::none().with(Bug::OneSummaryBucket);
+    assert_eq!(failed_checks(23_109_341, one), Vec::<char>::new());
+    let shut = one.with(Bug::BudgetStaysEmpty);
+    assert!(failed_checks(23_109_341, shut).contains(&'m'));
 }
 
 // REQ: OA-NOD-021
@@ -570,14 +597,15 @@ fn check_o_counts_a_summary_from_when_the_node_holds_it_and_not_from_when_it_was
     // second, and is refused each time until the bucket has filled for it, at 89.0 s. So node 1
     // holds nothing of node 4 for nine seconds, and adopts the window at 90.0 s, `ABSENT_NS` after it
     // was ready, as it does without a replay. The check took the first arrival for the summary
-    // being in.
+    // being in. The summaries of a session have a bucket of their own now, so the run is one with the
+    // planted bug that charges them to the same as before.
     let plan = Plan::generate(23_109_341).without(&[1, 2, 3]);
     let first = ToyScenario {
         seed: 23_109_341,
         crowd: 0,
     }
     .first_window();
-    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let outcome = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     let arrived = last_new_value(&outcome.record, 4, first + 14, &[1]);
     let kept = outcome.record.kept.get(&(1, 4, first + 14)).copied();
@@ -891,7 +919,7 @@ fn check_b_still_fails_a_naming_without_a_majority_by_a_node_that_stops_later_or
 // REQ: OA-NOD-020
 #[test]
 fn check_o_still_fails_a_late_adoption_and_takes_a_refusal_only_from_a_budget_notice_near_it() {
-    // Derivation: seed 23109341 as above: node 1 is said to have run out of budget for node 4, refuses
+    // Derivation: seed 23109341 as above, with one bucket: node 1 is said to have run out of budget for node 4, refuses
     // its summary of the 15th window and adopts the window 1 s after it holds it, in a replay. (1) An
     // adoption more than `PROMPT_MS` later is one the replay held up, and fails. (2) Without the
     // notice, or (3) with it 200 s before, when a bucket fills in 55 s and nothing was refused
@@ -903,7 +931,7 @@ fn check_o_still_fails_a_late_adoption_and_takes_a_refusal_only_from_a_budget_no
         crowd: 0,
     };
     let window = scenario.first_window() + 14;
-    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let outcome = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
     let of = format!("n1 adopted window {window} ");
     let fails = |record: &Record| {
         let (failures, _) = check(&scenario, &plan, record);
@@ -1054,6 +1082,25 @@ fn a_replay_that_reaches_a_report_a_flipped_bit_spoiled_reads_it_from_the_log_an
         assert_eq!(last.unwrap().0.present, 0b110, "n{node}");
         assert!(*at <= 80_469, "n{node} at {at} ms");
     }
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn a_node_back_from_a_cut_off_keeps_the_summaries_in_its_memory_of_a_member_that_floods() {
+    // Derivation: seed 28611365 less the faults it does not need. Node 1 is cut off from 22.8 s to
+    // 97.5 s and node 3 floods. Back, node 1 takes 11 windows of its memory and 7 of its log from node 3.
+    // Charged to one bucket these emptied it, and each refill, one window a period, went to one of the
+    // windows node 3 signed since: node 1 refused the summary of window 27, which its peers handed it
+    // every second, from 145 s to 181 s, and held another set than they did (check (m)).
+    let plan = Plan::generate(28_611_365).without(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let kept = outcome.record.kept[&(1, 3, 358_938_027)];
+    let adopted = outcome.record.adopts[&(1, 358_938_027)];
+    assert!(
+        kept <= adopted,
+        "kept at {kept} ms, adopted at {adopted} ms"
+    );
 }
 
 // REQ: OA-NOD-020

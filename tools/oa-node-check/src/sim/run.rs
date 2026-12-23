@@ -21,7 +21,7 @@ pub struct Outcome {
 }
 
 /// The planted bugs, by the name the command line gives them.
-pub const BUGS: [(&str, Bug); 23] = [
+pub const BUGS: [(&str, Bug); 24] = [
     ("publish-before-sync", Bug::PublishBeforeSync),
     ("trust-after-one-match", Bug::TrustAfterOneMatch),
     ("skip-fetched-hash-check", Bug::SkipFetchedHashCheck),
@@ -45,6 +45,7 @@ pub const BUGS: [(&str, Bug); 23] = [
     ("whole-log-read", Bug::WholeLogRead),
     ("no-audit", Bug::NoAudit),
     ("budget-stays-empty", Bug::BudgetStaysEmpty),
+    ("one-summary-bucket", Bug::OneSummaryBucket),
 ];
 
 pub fn bug_named(name: &str) -> Option<Bug> {

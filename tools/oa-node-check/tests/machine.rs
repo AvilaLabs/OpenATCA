@@ -1315,7 +1315,11 @@ const SMALL_KEEP: u64 = 6;
 /// of (from the oldest it keeps to four ahead of the one it is on) that has not been sent, of
 /// `leaves` reports, and returns what the node answered. `until` says when to stop.
 fn backlog_node() -> (M, Disk) {
-    let mut m = machine_of(0, SMALL_KEEP, Bugs::none());
+    backlog_node_with(Bugs::none())
+}
+
+fn backlog_node_with(bugs: Bugs) -> (M, Disk) {
+    let mut m = machine_of(0, SMALL_KEEP, bugs);
     let mut disk = Disk::default();
     start(&mut m, true, &[], &[]);
     for cutoff in 0..120 {
@@ -1434,6 +1438,35 @@ fn run_out_of_budget(m: &mut M, disk: &mut Disk, member: usize) -> u64 {
         assert!(ticks < 60, "the bucket does not run out");
     }
     SCENARIO.first_window() + sent - 1
+}
+
+// REQ: OA-NOD-021
+// REQ: OA-NOD-028
+#[test]
+fn a_member_that_ran_out_of_its_budget_is_taken_again_once_the_bucket_fills() {
+    // Derivation: member 1 runs out of its budget at node 0 and gives the summary that was refused again each
+    // tick, as peers do. The bucket fills by a fifth of a full summary a tick, so it is kept at the fifth
+    // tick at the latest, while its window is in memory. With the planted bug `budget-stays-empty` the bucket
+    // does not fill while the member is refused: it is refused at each of ten ticks, twice as long.
+    for (bugs, taken) in [
+        (Bugs::none(), true),
+        (Bugs::none().with(Bug::BudgetStaysEmpty), false),
+    ] {
+        let (mut m, mut disk) = backlog_node_with(bugs);
+        let refused = run_out_of_budget(&mut m, &mut disk, 1);
+        assert!(!m.holds_summary(1, refused));
+        let mut at = None;
+        for t in 1..=10 {
+            tick(&mut m, &mut disk);
+            deliver(&mut m, &mut disk, 1, summary_of_size(1, refused, 64, 0));
+            if at.is_none() && m.holds_summary(1, refused) {
+                at = Some(t);
+            }
+        }
+        assert!(refused >= m.next_window() - SMALL_KEEP);
+        assert_eq!(at.is_some_and(|t| t <= 5), taken, "kept at tick {at:?}");
+        assert_eq!(at.is_some(), taken);
+    }
 }
 
 // REQ: OA-NOD-028
@@ -2174,6 +2207,111 @@ fn a_report_of_the_nodes_own_that_a_flipped_bit_spoiled_is_read_from_its_log_whe
     }
     assert!(has(&m), "the replay did not end");
     assert_eq!(reads, 1);
+}
+
+// REQ: OA-NOD-029
+#[test]
+fn a_block_whose_reports_are_spoiled_again_is_not_read_again_for_twenty_ticks() {
+    // Derivation: as above, and once the block was read, a bit flips in reports of a later window of
+    // the same block, about ten windows ahead of the replay, which comes to it five ticks or so after. It
+    // waits there: the block is read again `DEEP_COOLDOWN` ticks after the first read, not sooner, and
+    // the replay ends. A node that read whenever it lacked something would read its log each tick
+    // for as long as its memory is bad; one that never read again would stand there for good.
+    let (mut m, mut disk, _) = search_node(40);
+    let second = SCENARIO.first_window() + 1;
+    give_a_report(&mut m, &mut disk, 1, second);
+    tick_read(&mut m, &mut disk);
+    assert!(m.corrupt_cache(150));
+    let mut reads: Vec<u64> = Vec::new();
+    for t in 0..50 {
+        if reads_log(&tick_read(&mut m, &mut disk)) {
+            reads.push(t);
+            if reads.len() == 1 {
+                assert!(m.corrupt_cache(270));
+            }
+        }
+    }
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert_eq!(reads[1] - reads[0], DEEP_COOLDOWN, "{reads:?}");
+    let present = m.cover().get(1).unwrap().present;
+    assert!(present >> 1 & 1 == 1, "the replay did not end");
+}
+
+// REQ: OA-NOD-028
+#[test]
+fn summaries_of_windows_older_than_memory_take_nothing_from_the_bucket_of_those_in_memory() {
+    // Derivation: node 0 adopted more than 40 windows alone, with a memory of 6. A claim of
+    // member 1 has it read its log, four blocks of 6 windows. Member 1
+    // gives a summary of 64 reports for each old window the node holds then, until one is refused: the
+    // bucket of old windows holds 11. Its summaries of the windows in memory and ahead, 11 more, are all
+    // kept in the same tick. With one bucket for both the first of them is refused already, though
+    // the member signed one summary a window (seed 28611365). Five ticks after, the bucket of old
+    // windows has filled for one more, and takes one. When the node reads its log again, the bucket
+    // is full, and the 12 given again take nothing from it: the log has them, so each window is charged
+    // once.
+    let mut m = machine_of(0, SMALL_KEEP, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..260 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+    }
+    let first = SCENARIO.first_window();
+    let claim = claim_of_all_its_own(&m);
+    deliver(&mut m, &mut disk, 1, claim);
+    tick_read(&mut m, &mut disk);
+    let mut said = 0;
+    for w in first..m.next_window() - SMALL_KEEP {
+        let actions = deliver_read(&mut m, &mut disk, 1, summary_of_size(1, w, 64, 0));
+        said += budget_notices(&actions);
+    }
+    let old = (first..m.next_window() - SMALL_KEEP)
+        .filter(|w| m.holds_summary(1, *w))
+        .count();
+    assert_eq!((old, said), (11, 1));
+    assert_eq!(
+        m.budget_left(1).0,
+        summary_budget(64, SMALL_KEEP).0,
+        "the bucket of the windows in memory was touched"
+    );
+    let near = m.next_window() - SMALL_KEEP..=m.next_window() + 4;
+    for w in near.clone() {
+        deliver(&mut m, &mut disk, 1, summary_of_size(1, w, 64, 0));
+    }
+    assert!(near.clone().all(|w| m.holds_summary(1, w)));
+    let olds = |m: &M| -> Vec<u64> {
+        (first..first + 24)
+            .filter(|w| m.holds_summary(1, *w))
+            .collect()
+    };
+    for _ in 0..5 {
+        tick_read(&mut m, &mut disk);
+    }
+    for w in first..first + 24 {
+        deliver_read(&mut m, &mut disk, 1, summary_of_size(1, w, 64, 0));
+    }
+    let given = olds(&m);
+    assert_eq!(given, (first..first + 12).collect::<Vec<u64>>());
+    let mut again = false;
+    for t in 0..400 {
+        if t % 10 == 0 {
+            let claim = claim_of_all_its_own(&m);
+            deliver(&mut m, &mut disk, 1, claim);
+        }
+        again = sessions(&tick_read(&mut m, &mut disk)) > 0;
+        if again {
+            break;
+        }
+    }
+    assert!(again, "no second read of the log");
+    let full = summary_budget(64, SMALL_KEEP).0;
+    assert_eq!(m.budget_left(1).2, full);
+    for w in given {
+        deliver_read(&mut m, &mut disk, 1, summary_of_size(1, w, 64, 0));
+        assert!(m.holds_summary(1, w), "window {}", w - first);
+    }
+    assert_eq!(m.budget_left(1).2, full);
 }
 
 /// The members whose summary of `window` the actions give peer 1, whole or as a header.
