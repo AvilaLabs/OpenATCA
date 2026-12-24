@@ -991,8 +991,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   as long as it has the log (`log_lock::hold`). The system frees the lock when the process is gone, however it ended, and keeps it while the process only
   hangs. A log whose lock is held is begun by no other program.
   - **The standby** (OA-REG-137) tries the lock whenever it is at the end of the live log. A free lock and a log its session did not close mean the engine is gone.
-    A standby that is in step to the end makes `<log>.successor`, which names its own log. The name is made once: a second standby is refused, at the same time
-    or later, and so is a new log under the old one's name. A standby that is not in step leaves the name to one that is.
+    A standby that is in step to the end and has a feed of its own (OA-REG-139) makes `<log>.successor`, which names its own log. The name is made once: a second standby is refused, at the same time
+    or later, and so is a new log under the old one's name. A standby that is not in step leaves the name to one that is, and one
+    with no feed says that the engine is gone and that it has none to go on with, and leaves it too.
   - **Limits.** The lock holds between programs on one machine. A log with no lock file is not followed. A log that rolls into chunks has no lock, since no standby
     reads one. After an abort, a panic among them, the system writes its core dump first, and the lock is held until it has: 0.9 s and
     1.2 s on the two machines measured, for a process of 93 MB. The core file is kept at that price.

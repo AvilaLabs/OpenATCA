@@ -250,8 +250,8 @@ fn a_standby_of_a_log_that_stopped_says_it_is_out_of_step() {
 
 // Derivation: the engine makes 4 cutoffs, 6 records with the two at its start, and dies: it closes
 // nothing, and the last write of its log is part of a record. Both standbys wait while its lock is held.
-// Once it is free one of them goes on from the sixth record and is named beside the log. The other is
-// refused, and so is one that comes later. No other engine can begin the log, before the death or after.
+// Once it is free one of them goes on from the sixth record, with a feed that has ended, and is named beside
+// the log. The other is refused, and so is one that comes later. No other engine can begin the log, before the death or after.
 // REQ: OA-REG-137, OA-REG-138
 #[test]
 fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
@@ -267,7 +267,7 @@ fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
         refused.ends_with("another engine has this log"),
         "{refused}"
     );
-    let standbys = [&dir, &other].map(|at| started(at, &live.path));
+    let standbys = [&dir, &other].map(|at| standing_by(at, &live.path, false).1);
     (1..=4).for_each(|second| live.step(second));
     let whole = bytes_of(&live.path).unwrap();
     let sixth = end_of(&live.path, 5);
@@ -288,13 +288,14 @@ fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
     assert!(standbys.iter().all(|standby| !standby.is_finished()));
 
     drop(live.log);
-    let ends = standbys.map(|standby| standby.join().unwrap());
+    let ends = standbys.map(|standby| standby.join().unwrap().0);
     let first = usize::from(ends[0].is_err());
     let followed = ends[first].as_ref().unwrap();
     assert_eq!((followed.records, followed.cutoffs), (6, 4));
     assert!(followed.engine_gone && followed.in_step());
     let own = [&dir, &other][first].join("standby").join(LOG_FILE);
-    assert_eq!(bytes_of(&own).unwrap(), whole);
+    assert_eq!(followed.took_over, Some(0));
+    assert!(bytes_of(&own).unwrap().starts_with(&whole));
     let named = String::from_utf8(bytes_of(successor_path(&live.path)).unwrap()).unwrap();
     assert_eq!(named, format!("successor\t{}\n", own.display()));
 

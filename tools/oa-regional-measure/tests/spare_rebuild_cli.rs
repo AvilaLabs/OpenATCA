@@ -204,21 +204,20 @@ fn a_log_being_written_by_another_process_rebuilds_to_its_last_whole_record() {
 }
 
 // Derivation: a finished log of 5 records is followed to its end and the standby's own log is the same
-// bytes, exit 0. The log of an engine that is gone (no closing line, a free lock) is followed too, and
-// the standby says so and is its successor. A second one is refused with exit 1 and the reason.
+// bytes, exit 0. The log of an engine that is gone (no closing line, a free lock) is followed too. A
+// standby with no feed says so and leaves the session: one with a feed, all of it in the past, is the
+// successor after it, and a second with a feed is refused with exit 1 and the reason.
 // REQ: OA-REG-137, OA-REG-138
 #[test]
 fn a_standby_process_follows_a_log_to_its_end_and_a_second_successor_is_refused() {
     let (dir, log) = written("standby", &[]);
-    let follow = |own: &str| {
+    let follow = |own: &str, feed: &[&str]| {
         let own = dir.join(own);
-        run(&[
-            "--standby",
-            log.to_str().expect("path"),
-            own.to_str().expect("path"),
-        ])
+        let (log, own) = (log.to_str().expect("path"), own.to_str().expect("path"));
+        run(&[&["--standby", log, own][..], feed].concat())
     };
-    let finished = follow("own");
+    let past = ["--feed-from", "1"];
+    let finished = follow("own", &[]);
     let stdout = String::from_utf8_lossy(&finished.stdout);
     assert_eq!(finished.status.code(), Some(0), "{stdout}");
     assert!(
@@ -229,11 +228,16 @@ fn a_standby_process_follows_a_log_to_its_end_and_a_second_successor_is_refused(
     assert_eq!(own, std::fs::read(&log).expect("log"));
 
     std::fs::remove_file(log.with_file_name("session.oalog.durable")).expect("the closing line");
-    let gone = follow("successor");
+    let gone = follow("no-feed", &[]);
     let stdout = String::from_utf8_lossy(&gone.stdout);
     assert_eq!(gone.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("the live engine is gone"), "{stdout}");
-    let second = follow("second");
+    let said = "the live engine is gone, and this standby has no feed to go on with";
+    assert!(stdout.contains(said), "{stdout}");
+    let next = follow("successor", &past);
+    let stdout = String::from_utf8_lossy(&next.stdout);
+    assert_eq!(next.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("took over\tcutoffs 0"), "{stdout}");
+    let second = follow("second", &past);
     let stderr = String::from_utf8_lossy(&second.stderr);
     assert_eq!(second.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("another standby went on from"), "{stderr}");

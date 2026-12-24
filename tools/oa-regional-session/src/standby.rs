@@ -219,9 +219,11 @@ pub struct Followed {
     pub last_state: Option<[u8; 32]>,
     /// Where the live log stopped, if it did: the standby is out of step from there.
     pub stopped: Option<StopNote>,
-    /// The live engine died and closed nothing. A standby in step is then marked as the one that goes
-    /// on from its log.
+    /// The live engine died and closed nothing.
     pub engine_gone: bool,
+    /// Whether the standby had a feed of its own: without one it goes on with no session, and leaves
+    /// that to a standby that has.
+    pub has_feed: bool,
     /// Whether an operator had ordered the switch.
     pub ordered: bool,
     /// The cutoffs it made itself after it took over, if it did.
@@ -261,6 +263,9 @@ impl Followed {
         }
         if self.engine_gone {
             out.push_str("\nthe live engine is gone");
+            if !self.has_feed {
+                out.push_str(", and this standby has no feed to go on with");
+            }
         }
         if let Some(cutoffs) = self.took_over {
             out.push_str(&format!("\ntook over\tcutoffs {cutoffs}"));
@@ -360,10 +365,11 @@ pub fn stand_by(
     let mut feed_lost = false;
     let mut chain = crate::entry_chain_start::Carried::default();
     if goes_on(end, in_step, ordered) {
-        succeed(log, &own_dir.join(LOG_FILE))?;
         if let (Some(held), Some((_, closed, (taken, shown), old_chain, cover))) =
             (held.as_mut(), serving)
         {
+            // Only here: one with no feed that took the name would keep it from one that has a feed.
+            succeed(log, &own_dir.join(LOG_FILE))?;
             taken();
             copy.begin_rebuild();
             begin_own_run(&mut copy, &mut runtime, &carried)?;
@@ -388,6 +394,7 @@ pub fn stand_by(
         last_state: carried.last_state,
         stopped: (end == Some(End::Stopped)).then(|| known(log).unwrap_or_default()),
         engine_gone: end == Some(End::EngineGone),
+        has_feed: held.is_some(),
         ordered,
         took_over,
         feed_lost,
