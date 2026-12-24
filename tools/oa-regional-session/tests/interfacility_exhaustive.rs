@@ -8,7 +8,7 @@
 //! came later. It is not the bridge's rule read back. Two third facilities are taken for one. If
 //! they differ, each controller must have been told that they do, by a notice of the check
 //! (`CHECK`) since either belief last changed, and each table must have the handoff marked in doubt.
-//! No doubt or notice from before is an excuse. If they do not differ, no mark may be left, but
+//! No doubt or notice from before is an excuse, and one that comes later than [`TOLD_BY_S`] is none. If they do not differ, no mark may be left, but
 //! for one a side restarted with, which only a controller or a source can end. A side
 //! whose record has ended must only not be thought to have the flight. A handoff with a third unit
 //! is none of the exchange's and must not be in doubt.
@@ -46,11 +46,13 @@
 //!   sector; the feed writing any facility, one unknown to both among them, to either table at any
 //!   point of a handoff.
 //! * `unowned`: no owner in either table till the feed writes one; either record ending.
+//! * `crowd`: more flights than a neighbour's share of the notices, with the neighbours of a side
+//!   made up to the most there can be, and the feed writing the owner of all of them at once.
 //! * `points` (starting with our request): point-outs asked of one sector and another, approved,
 //!   refused and cancelled, with loss. Judged while none has timed out: the two books hold the same
 //!   point-outs open, or both controllers have been told.
 //!
-//! `OA_IFC_DEPTH` sets the depth of every set (`owner` and `unowned`, the largest, are run to one less). Beyond it, orders of [`LENGTH`] actions drawn from
+//! `OA_IFC_DEPTH` sets the depth of every set (`owner` and `unowned`, the largest, are run to one less, `crowd` to two). Beyond it, orders of [`LENGTH`] actions drawn from
 //! all of them are run from [`SEEDS`] seeds, and from [`LONG_SEEDS`] when asked for by name.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 // The flight's number names its key, its GUFI and its callsign alike.
@@ -73,7 +75,7 @@ use oa_regional_session::flight::{
     flight_apply_event, flight_driver_new, flight_pointouts, flight_view_for_gufi, FlightDriver,
     FlightDriverConfig, SharedFlightView,
 };
-use oa_regional_session::interfacility::{unit8, Interfacility};
+use oa_regional_session::interfacility::{unit8, Interfacility, MAX_NEIGHBOURS};
 use oa_regional_session::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, SourceKind,
 };
@@ -87,6 +89,10 @@ const LONG_SEEDS: u64 = 4_000_000;
 /// After the wire is healed a run goes on past the second telling of the standing check
 /// (38 s, then every 60 s) at half speed for the time a clock stepped back.
 const HEALED_S: usize = 150;
+/// The time in which both controllers must have been told of a difference, from when it arose or the
+/// wire was healed: the 60 s after a telling just before, the link coming up, and two ticks for more
+/// flights than have room in one. Twice that after a clock stepped back.
+const TOLD_BY_S: usize = 75;
 /// The start of a notice of the standing check.
 const TOLD: &str = "CHECK";
 
@@ -96,7 +102,17 @@ const OTHER: [u8; 4] = *b"CZWG";
 /// A unit that is no neighbour of anyone here.
 const THIRD: [u8; 4] = *b"CZUL";
 const NS: i64 = 1_000_000;
-const CALLSIGNS: [&[u8; 8]; 2] = [b"DLH499\0\0", b"DLH500\0\0"];
+/// The most flights of a world: more than a neighbour's share of the notices among the most
+/// neighbours, which is four.
+const FLIGHTS: usize = 6;
+const CALLSIGNS: [&[u8; 8]; FLIGHTS] = [
+    b"DLH499\0\0",
+    b"DLH500\0\0",
+    b"DLH501\0\0",
+    b"DLH502\0\0",
+    b"DLH503\0\0",
+    b"DLH504\0\0",
+];
 
 /// The feed's codes for the facilities of [`UNITS`], and for one that nobody here has configured.
 const FEED: [[u8; 4]; 4] = [*b"ZMP\0", *b"ZDC\0", *b"ZWG\0", *b"ZNY\0"];
@@ -110,6 +126,16 @@ fn bridge(local: [u8; 4], start: u32) -> Interfacility {
 
 fn add_neighbour(ifc: &mut Interfacility, peer: [u8; 4]) {
     ifc.add_neighbour(facility(peer)).expect("a neighbour");
+}
+
+/// With many flights, the other places among the neighbours are taken by facilities that are never
+/// heard, so that the room for the notices of the one that is there is the least it can be.
+fn fill(ifc: &mut Interfacility, flights: usize) {
+    if flights == FLIGHTS {
+        for place in (b'A'..).take(MAX_NEIGHBOURS - ifc.neighbour_count()) {
+            add_neighbour(ifc, [b'C', b'Z', b'Q', place]);
+        }
+    }
 }
 
 /// The facility of a unit as a table has it, by its designator where it is one of ours.
@@ -186,7 +212,7 @@ fn write(
 /// A table whose flights have `owner`.
 fn table(local: [u8; 4], owner: Owner, flights: usize) -> FlightDriver {
     let mut driver = flight_driver_new(FlightDriverConfig {
-        flight_capacity: 4,
+        flight_capacity: flights.max(4),
         refusal_log_capacity: 4,
         conflict_log_capacity: 4,
     })
@@ -278,6 +304,8 @@ enum Action {
     CancelPointOut,
     /// The feed writes the owner of the side's flight: the facility of [`FEED`] at that place.
     Feed(usize, usize, usize),
+    /// The same of every flight of the side.
+    FeedAll(usize, usize),
 }
 
 /// How often an action may be in one sequence.
@@ -379,7 +407,16 @@ fn point_outs() -> Vec<Action> {
 
 /// The sets in which the feed writes the owners.
 fn feed_set(name: &'static str) -> Set {
-    let (owner, start, actions) = if name == "feed" {
+    let mut flights = 1;
+    let (owner, start, actions) = if name == "crowd" {
+        flights = FLIGHTS;
+        let mut all = vec![Action::Talk, Action::Long];
+        for d in 0..2 {
+            all.push(Action::LoseExchanges(d));
+            all.extend([US_SIDE, THEM_SIDE, UNKNOWN].map(|who| Action::FeedAll(d, who)));
+        }
+        (Owner::Feed, vec![Action::Talk], all)
+    } else if name == "feed" {
         let mut all = handoffs(1, &[US_SIDE]);
         for d in 0..2 {
             all.extend([
@@ -401,7 +438,7 @@ fn feed_set(name: &'static str) -> Set {
     };
     Set {
         name,
-        flights: 1,
+        flights,
         owner,
         neighbours: 1,
         points: false,
@@ -524,7 +561,7 @@ fn set(name: &'static str) -> Set {
             all.push(Action::LoseExchanges(3));
             all
         }
-        "feed" | "unowned" => return feed_set(name),
+        "feed" | "unowned" | "crowd" => return feed_set(name),
         "points" => {
             points = true;
             first = Action::PointOut;
@@ -589,24 +626,24 @@ fn apart(a: Belief, a_unit: [u8; 4], b: Belief, b_unit: [u8; 4]) -> bool {
 struct Side {
     ifc: Interfacility,
     flights: FlightDriver,
-    /// Whether this side's controller has been told of each flight with each neighbour since
-    /// either side's belief of it last changed. A neighbour has only the first.
-    told: [[bool; 2]; 2],
+    /// When this side's controller was first told of each flight with each neighbour since either
+    /// side's belief of it last changed. A neighbour has only the first.
+    told: [[Option<usize>; FLIGHTS]; 2],
     /// The same of its point-outs.
     po_told: bool,
-    ended: [bool; 2],
+    ended: [bool; FLIGHTS],
     /// Its flights are not bound again yet, but for one bound by an amendment.
     unbound: bool,
-    bound: [bool; 2],
+    bound: [bool; FLIGHTS],
     /// The flights its table had in doubt when it last restarted, till the mark is off. The new
     /// start does not know who set the mark, which may be a source of its own, and leaves it.
-    marked_before: [bool; 2],
+    marked_before: [bool; FLIGHTS],
     starts: u32,
     sequence: u64,
     /// What happened to each flight's record, as far as who has it goes.
-    past: [Past; 2],
+    past: [Past; FLIGHTS],
     /// Whether each neighbour was heard to say that somebody had the flight, since it was bound.
-    heard: [[bool; 2]; 2],
+    heard: [[bool; FLIGHTS]; 2],
 }
 
 /// Who has a flight by the events of its record.
@@ -648,7 +685,15 @@ struct World {
     flights: usize,
     now_ms: i64,
     /// Ours and the neighbour's belief of each flight, for each pair, as last seen.
-    beliefs: [[Option<[Belief; 2]>; 2]; 2],
+    beliefs: [[Option<[Belief; 2]>; FLIGHTS]; 2],
+    /// The seconds gone by, whatever the clock did, and at which each of the beliefs last changed and
+    /// the wire was healed.
+    gone_s: usize,
+    changed_s: [[usize; FLIGHTS]; 2],
+    healed_s: usize,
+    stepped_back: bool,
+    /// The longest the judge found a controller to have waited to be told.
+    longest_s: usize,
 }
 
 const UNITS: [[u8; 4]; 3] = [US, THEM, OTHER];
@@ -686,16 +731,16 @@ impl World {
         let side = |local: [u8; 4]| Side {
             ifc: bridge(local, 1),
             flights: table(local, owner, flights),
-            told: [[false; 2]; 2],
+            told: [[None; FLIGHTS]; 2],
             po_told: false,
-            ended: [false; 2],
+            ended: [false; FLIGHTS],
             unbound: false,
-            bound: [false; 2],
-            marked_before: [false; 2],
+            bound: [false; FLIGHTS],
+            marked_before: [false; FLIGHTS],
             starts: 1,
             sequence: 100,
-            past: [Past::default(); 2],
-            heard: [[false; 2]; 2],
+            past: [Past::default(); FLIGHTS],
+            heard: [[false; FLIGHTS]; 2],
         };
         let mut sides = vec![side(US), side(THEM)];
         if neighbours == 2 {
@@ -708,7 +753,12 @@ impl World {
             lose_exchanges: [false; 4],
             flights,
             now_ms: 100_000,
-            beliefs: [[None; 2]; 2],
+            beliefs: [[None; FLIGHTS]; 2],
+            gone_s: 0,
+            changed_s: [[0; FLIGHTS]; 2],
+            healed_s: 0,
+            stepped_back: false,
+            longest_s: 0,
         };
         for i in 0..world.sides.len() {
             let side = &mut world.sides[i];
@@ -720,13 +770,14 @@ impl World {
             for &peer in peers {
                 add_neighbour(&mut side.ifc, peer);
             }
+            fill(&mut side.ifc, flights);
             for f in 0..flights {
                 bind(side, UNITS[i], f);
             }
         }
         for i in 0..world.sides.len() {
             let now = world.now_ms * NS;
-            for n in 0..world.sides[i].ifc.neighbour_count() {
+            for n in 0..if i == US_SIDE { neighbours } else { 1 } {
                 world.sides[i].ifc.open(n, now).expect("open");
             }
         }
@@ -793,8 +844,9 @@ impl World {
                 let pair = self.pair(p, f);
                 if self.beliefs[p - 1][f] != Some(pair) {
                     self.beliefs[p - 1][f] = Some(pair);
-                    self.sides[US_SIDE].told[p - 1][f] = false;
-                    self.sides[p].told[0][f] = false;
+                    self.changed_s[p - 1][f] = self.gone_s;
+                    self.sides[US_SIDE].told[p - 1][f] = None;
+                    self.sides[p].told[0][f] = None;
                 }
             }
         }
@@ -811,7 +863,9 @@ impl World {
                 side.po_told |= notice.text.starts_with("POINT OUT ");
                 for f in 0..self.flights {
                     let name = std::str::from_utf8(&CALLSIGNS[f][..6]).expect("ascii");
-                    side.told[n][f] |= notice.text.starts_with(&format!("{TOLD} {name}"));
+                    if notice.text.starts_with(&format!("{TOLD} {name}")) {
+                        side.told[n][f].get_or_insert(self.gone_s);
+                    }
                 }
             }
         }
@@ -881,6 +935,7 @@ impl World {
     fn pass(&mut self, seconds: usize) {
         for _ in 0..seconds {
             self.now_ms += 1_000;
+            self.gone_s += 1;
             let now = self.now_ms * NS;
             for side in &mut self.sides {
                 side.ifc.tick(now, &mut side.flights);
@@ -916,10 +971,11 @@ impl World {
         side.ifc = bridge(UNITS[i], side.starts);
         // A neighbour restarts only in the sets of two facilities.
         add_neighbour(&mut side.ifc, UNITS[1 - i]);
+        fill(&mut side.ifc, self.flights);
         side.ifc.open(0, now).expect("open");
         side.ifc.tick(now, &mut side.flights);
         side.unbound = true;
-        side.bound = [false; 2];
+        side.bound = [false; FLIGHTS];
     }
 
     /// The side's own sources write a handoff of the flight.
@@ -1066,6 +1122,7 @@ impl World {
             }
             Action::ClockBack => {
                 self.now_ms -= 30_000;
+                self.stepped_back = true;
                 true
             }
             Action::Cancel(i, f) => {
@@ -1073,6 +1130,11 @@ impl World {
                 state != HO_NONE && self.write_handoff(i, f, HandoffOperation::Fail, (from, [0; 8]))
             }
             Action::Feed(i, f, who) => self.record(i, f, fed(who)),
+            // One message a millisecond, as the sources of the table send them.
+            Action::FeedAll(i, who) => (0..self.flights).fold(true, |done, f| {
+                self.now_ms += 1;
+                self.record(i, f, fed(who)) && done
+            }),
             Action::Third(i) => {
                 let units = (unit8(US, *b"07"), unit8(THIRD, *b"11"));
                 self.view(i, 0).0 .0 == HO_NONE
@@ -1180,6 +1242,7 @@ impl World {
         }
         self.cut = [false; 4];
         self.lose_exchanges = [false; 4];
+        self.healed_s = self.gone_s;
         for _ in 0..healed {
             self.deliver_all();
             self.pass(1);
@@ -1205,7 +1268,12 @@ impl World {
                 differ |= [a, b]
                     .iter()
                     .all(|x| x.holder.is_none_or(|unit| units.contains(&unit)));
-                let told = [self.sides[US_SIDE].told[p - 1][f], self.sides[p].told[0][f]];
+                let limit = TOLD_BY_S * (1 + usize::from(self.stepped_back));
+                let from = self.changed_s[p - 1][f].max(self.healed_s);
+                let told = [self.sides[US_SIDE].told[p - 1][f], self.sides[p].told[0][f]]
+                    .map(|at| at.map(|at| at.saturating_sub(from)));
+                self.longest_s = told.iter().flatten().fold(self.longest_s, |a, &b| a.max(b));
+                let told = told.map(|waited| waited.is_some_and(|s| s <= limit));
                 let marked = [US_SIDE, p].map(|i| self.marked(i, f));
                 if told != [true; 2] || marked != [true; 2] {
                     let show = |x: Belief| {
@@ -1310,6 +1378,8 @@ struct Tally {
     differ: usize,
     /// Runs with nothing lost that ended with the tables differing.
     quiet_differ: usize,
+    /// The longest a controller waited to be told.
+    longest_s: usize,
     /// The first of those found, the shortest kept.
     quiet_shortest: Option<Vec<Action>>,
     /// For each way it was broken, the count and the shortest sequence.
@@ -1322,6 +1392,7 @@ impl Tally {
         self.broken += other.broken;
         self.differ += other.differ;
         self.quiet_differ += other.quiet_differ;
+        self.longest_s = self.longest_s.max(other.longest_s);
         if let Some(sequence) = other.quiet_shortest {
             if self
                 .quiet_shortest
@@ -1360,6 +1431,7 @@ fn run(set: &Set, prefix: &[Action], tally: &mut Tally) -> bool {
         world.judge()
     };
     tally.differ += usize::from(differ);
+    tally.longest_s = tally.longest_s.max(world.longest_s);
     // Nothing lost: the tables must agree. With each side its own owner neither can offer.
     let quiet = set.owner != Owner::Split
         && prefix.iter().all(|a| {
@@ -1452,7 +1524,11 @@ fn report(name: &'static str) -> (usize, usize) {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEPTH);
-    let depth = depth - usize::from(matches!(name, "owner" | "unowned"));
+    let depth = match name {
+        "owner" | "unowned" => depth - 1,
+        "crowd" => depth - 2,
+        _ => depth,
+    };
     report_to(name, depth)
 }
 
@@ -1461,12 +1537,13 @@ fn report_to(name: &'static str, depth: usize) -> (usize, usize) {
     let started = std::time::Instant::now();
     let tally = explore_all(&set, depth);
     println!(
-        "{}, depth {depth}: {} runs, {} broken, {} differ, {} quiet differ, {:.1} s",
+        "{}, depth {depth}: {} runs, {} broken, {} differ, {} quiet differ, told in {} s, {:.1} s",
         set.name,
         tally.runs,
         tally.broken,
         tally.differ,
         tally.quiet_differ,
+        tally.longest_s,
         started.elapsed().as_secs_f64()
     );
     for (way, (count, sequence)) in &tally.ways {
@@ -1495,17 +1572,18 @@ fn at_rest_the_two_facilities_agree_or_both_controllers_have_been_told() {
         "neighbours",
         "feed",
         "unowned",
+        "crowd",
         "points",
     ]
     .map(report);
     assert_eq!(
         found.map(|f| f.0),
-        [0; 14],
+        [0; 15],
         "runs that left a controller untold"
     );
     assert_eq!(
         found.map(|f| f.1),
-        [0; 14],
+        [0; 15],
         "runs with nothing lost that left the tables differing"
     );
 }
@@ -1557,8 +1635,9 @@ fn any_action(flights: usize, neighbours: usize) -> Vec<Action> {
     all
 }
 
-/// One random order: what was done of it, and what is wrong at rest.
-fn random_order(seed: u64) -> (Vec<Action>, Option<String>) {
+/// One random order: what was done of it, what is wrong at rest, and the longest wait to be told,
+/// the second of the two where the clock stepped back.
+fn random_order(seed: u64) -> (Vec<Action>, Option<String>, [usize; 2]) {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut below = |n: usize| {
         state ^= state << 13;
@@ -1566,8 +1645,13 @@ fn random_order(seed: u64) -> (Vec<Action>, Option<String>) {
         state ^= state << 17;
         (state >> 33) as usize % n
     };
-    let (flights, neighbours) = [(1, 1), (2, 1), (1, 2)][below(3)];
-    let actions = any_action(flights, neighbours);
+    let (flights, neighbours) = [(1, 1), (2, 1), (1, 2), (FLIGHTS, 1)][below(4)];
+    let mut actions = any_action(flights, neighbours);
+    if flights == FLIGHTS {
+        // As often as what is done to one flight.
+        let all = (0..2).flat_map(|d| (0..FEED.len()).map(move |who| Action::FeedAll(d, who)));
+        actions.extend(all.cycle().take(4 * FLIGHTS * FEED.len()));
+    }
     let owner = match below(8) {
         0 => Owner::Split,
         1..=3 => Owner::Feed,
@@ -1597,12 +1681,16 @@ fn random_order(seed: u64) -> (Vec<Action>, Option<String>) {
         }
     }
     world.settle(30, HEALED_S);
-    (done, world.judge().0)
+    let wrong = world.judge().0;
+    let mut longest = [0; 2];
+    longest[usize::from(world.stepped_back)] = world.longest_s;
+    (done, wrong, longest)
 }
 
 fn random_orders(seeds: u64) {
     let started = std::time::Instant::now();
     let next = AtomicUsize::new(0);
+    let longest = [0; 2].map(AtomicUsize::new);
     let found: Mutex<Vec<(u64, String, Vec<Action>)>> = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
     std::thread::scope(|scope| {
@@ -1612,7 +1700,10 @@ fn random_orders(seeds: u64) {
                 if seed >= seeds {
                     return;
                 }
-                let (done, wrong) = random_order(seed);
+                let (done, wrong, waited) = random_order(seed);
+                for (all, one) in longest.iter().zip(waited) {
+                    all.fetch_max(one, Ordering::Relaxed);
+                }
                 if let Some(wrong) = wrong {
                     let mut found = found.lock().expect("no thread failed");
                     found.push((seed, wrong, done));
@@ -1623,7 +1714,7 @@ fn random_orders(seeds: u64) {
     let mut found = found.into_inner().expect("no thread failed");
     found.sort_by_key(|(seed, _, done)| (done.len(), *seed));
     println!(
-        "{seeds} seeds of {LENGTH} actions: {} broken, {:.1} s",
+        "{seeds} seeds of {LENGTH} actions: {} broken, told in {longest:?} s, {:.1} s",
         found.len(),
         started.elapsed().as_secs_f64()
     );
@@ -1656,10 +1747,11 @@ fn at_rest_one_action_deeper_no_difference_is_left_untold() {
         ("neighbours", 7),
         ("feed", 7),
         ("unowned", 6),
+        ("crowd", 5),
         ("points", 7),
     ]
     .map(|(name, depth)| report_to(name, depth));
-    assert_eq!(found, [(0, 0); 13]);
+    assert_eq!(found, [(0, 0); 14]);
 }
 
 // REQ: OA-IFC-026, OA-IFC-032

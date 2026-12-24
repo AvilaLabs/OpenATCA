@@ -519,6 +519,7 @@ standing check, OA-IFC-032.
   point-out has one decision at a time; and one a book holds open with a neighbour that no exchange knows of, after a restart,
   is ended there and told. The most notices kept is 32 (`MAX_NOTICES`), shared equally between the neighbours; past a
   neighbour's share its oldest is dropped, the next taking begins with the count of those dropped, and the doubt marks stay.
+  A telling of the standing check never pushes out a notice, and one that is pushed out is not lost: it is made again (OA-IFC-032).
   - **Source.** Ours.
   - **Residual risk.** A notice is returned to the shell and is not a status of the frame (OA-IFC-021). While a stepped-back
     clock is being caught up a time-out takes up to twice its time: after a step of 30 seconds, for the next 60. A handoff
@@ -543,7 +544,9 @@ standing check, OA-IFC-032.
     `a_second_decision_of_a_point_out_is_refused_while_the_first_waits`,
     `a_point_out_found_after_a_restart_is_ended_and_told`,
     `one_neighbours_notices_do_not_push_out_anothers`,
-    `notices_past_the_room_for_them_are_counted_to_the_controller_and_the_doubt_stays`).
+    `notices_past_the_room_for_them_are_counted_to_the_controller_and_the_doubt_stays`;
+    `tools/oa-regional-session/tests/interfacility_findings/notices.rs`
+    (`a_telling_pushed_out_before_it_was_taken_is_made_again`).
 
 - **OA-IFC-032** Each side states to each neighbour what its own table holds of every flight it has bound (`HLD`): the flight
   by its GUFI and its identity; the holder, which is the facility that accepted the handoff until the owner is written after
@@ -560,7 +563,9 @@ standing check, OA-IFC-032.
   (`TELL_AFTER_MS`) without a statement that agrees is told to the controller, in words that say which facility each side
   believes has it, and is marked in doubt: `CHECK <flight>: <peer> SAYS <who>; HERE <who> - COORDINATE BY VOICE`, or
   `NO WORD FROM <peer>` when none came on this connection, or that the two show two different offers (message rows 823,
-  824 and 778). It is told again every 60 seconds (`TELL_AGAIN_MS`) until one agrees, which takes the mark off. A controller who
+  824 and 778). It is told again every 60 seconds (`TELL_AGAIN_MS`) until one agrees, which takes the mark off. When more
+  flights are due than the neighbour's share of the notices has room for, all are marked at once and those due longest are told
+  first, the rest as room comes. A flight counts as told only by a notice that was kept until it was taken. A controller who
   settles it takes the mark off too, with or without a handoff to show, and is told again after 60 seconds if the two still
   differ. A flight the neighbour states and we have not bound is found by its GUFI, else by the whole of its identity,
   answered from our table and told by the same rule, and is
@@ -575,8 +580,12 @@ standing check, OA-IFC-032.
     interface must be found (NAS-IC-82422100 3.2.2.2).
   - **Our own choice.** The interval and the 60 seconds. With 64 flights bound a link carries 6.4 statements a second each
     way, about 170 bytes each and one kilobyte a second; with 8 neighbours a facility sends 51 a second, about 9 kilobytes.
+    With 8 neighbours a share is 4 notices, so with the notices taken every second all 64 flights of a neighbour that come to
+    differ at once are named within 16 seconds of being due, 54 after they differ; with one neighbour, within 2 of being due.
   - **Residual risk.** Two facilities can differ for 38 seconds, and for 60 more after another difference has just been told
-    or settled, before a controller is told; for up to twice that while a stepped-back clock is caught up (OA-IFC-031). A
+    or settled, before a controller is told; for up to twice that while a stepped-back clock is caught up (OA-IFC-031). The
+    naming of many flights takes longer when the notices are taken less often than every second, when the neighbour states as many
+    again that are not bound here, or while other notices of that neighbour fill its share. A
     flight neither side has bound is not checked. A flight one of us has given to a third facility reads as a difference
     until the neighbour's own sources say so. A flight with no owner known on one side agrees with the other holding it. A
     neighbour that does not make these statements, as a real one would not, is told of for every flight. A flight held under
@@ -585,8 +594,7 @@ standing check, OA-IFC-032.
     Two sides that both say another may mean two different facilities, which is not found. That a flight was let go of is
     known only to a side that saw or heard of its holder since it was bound there: after a restart it is learned again only
     from the other side.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). When more flights differ at once than a neighbour's share of the notices, the
-    same ones are dropped each minute and never named. A flight that ends on one side is not stated as ended. A clock that
+  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). A flight that ends on one side is not stated as ended. A clock that
     steps forward, or a stall of 38 seconds, tells of every flight. The 38 seconds start again when a flight is bound. The work of one step is not bounded.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
@@ -605,6 +613,10 @@ standing check, OA-IFC-032.
     `a_doubt_about_a_flight_not_bound_here_ends_when_the_two_agree`,
     `a_flight_stated_with_no_gufi_is_found_only_by_the_whole_of_its_identity`,
     `each_bound_flight_is_stated_once_in_the_interval_and_no_oftener`);
+    `tools/oa-regional-session/tests/interfacility_findings/notices.rs`
+    (`every_flight_that_differs_is_named_the_longest_untold_first`,
+    `a_telling_pushed_out_before_it_was_taken_is_made_again`,
+    `a_neighbour_silent_on_a_new_connection_has_its_time_before_it_is_told_of_again`);
     `tools/oa-regional-session/tests/interfacility_findings/codes.rs`
     (`an_owner_written_after_an_accept_is_the_one_that_has_the_flight`,
     `no_owner_on_either_side_is_told_only_when_somebody_had_the_flight`,

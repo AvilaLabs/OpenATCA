@@ -10,6 +10,8 @@ mod facility;
 use facility::facility;
 #[path = "interfacility_findings/codes.rs"]
 mod codes;
+#[path = "interfacility_findings/notices.rs"]
+mod notices;
 
 use std::collections::VecDeque;
 
@@ -1231,7 +1233,8 @@ fn a_third_neighbour_has_no_say_in_a_flight_another_holds() {
     assert_eq!(po_len(flight_pointouts(&world.sides[US].flights)), 0);
 }
 
-// Each neighbour has its share of the notices: one with many does not push out another's.
+// Each neighbour has its share of the notices: one with more than its share does not push out
+// another's, and its own wait their turn.
 // REQ: OA-IFC-031
 #[test]
 fn one_neighbours_notices_do_not_push_out_anothers() {
@@ -1259,9 +1262,8 @@ fn one_neighbours_notices_do_not_push_out_anothers() {
         "{:?}",
         world.sides[US].told
     );
-    assert!(world.sides[US].ifc.counters.notices_dropped > 0);
-    // One notice of the quiet neighbour, the noisy one's share, and the count of those dropped.
-    assert_eq!(world.sides[US].told.len(), 1 + MAX_NOTICES / 2 + 1);
+    assert_eq!(world.sides[US].ifc.counters.notices_dropped, 0);
+    assert_eq!(world.sides[US].told.len(), flights);
 }
 
 // A lost link stays lost when it is asked to open again, until the neighbour is heard.

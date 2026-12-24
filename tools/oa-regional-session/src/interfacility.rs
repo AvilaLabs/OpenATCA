@@ -44,9 +44,11 @@
 //! `docs/requirements/interfacility.md` as what is missing.
 
 mod check;
+mod notices;
 mod units;
 
 use self::check::Check;
+pub use self::notices::{ControllerNotice, MAX_NOTICES};
 pub use self::units::{unit8, ConfigError, Facility, FeedCode};
 use crate::flight::{
     flight_apply_event, flight_last_receipt_ns, flight_pointouts, flight_pointouts_set,
@@ -58,9 +60,9 @@ use oa_flight::{
     FlightKey, Outcome as TableOutcome, PoSubject, HO_ACCEPTED, HO_NONE, HO_OFFERED,
 };
 use oa_ifc::notice::{
-    exchange_notice, notice_of, Outcome, CHANGED_HERE, FAILED_BY_NEIGHBOUR, FLIGHT_ENDED,
-    NOTICES_LOST, NOT_COMPLETED_LINK_LOST, NOT_COMPLETED_NO_ANSWER, NOT_ENTERED, NOT_KNOWN,
-    NO_ROOM, PICTURE_DIFFERS, PLAN_NOT_TAKEN, RETRACTED_BY_NEIGHBOUR, TIMED_OUT,
+    exchange_notice, Outcome, CHANGED_HERE, FAILED_BY_NEIGHBOUR, FLIGHT_ENDED,
+    NOT_COMPLETED_LINK_LOST, NOT_COMPLETED_NO_ANSWER, NOT_ENTERED, NOT_KNOWN, NO_ROOM,
+    PICTURE_DIFFERS, PLAN_NOT_TAKEN, RETRACTED_BY_NEIGHBOUR, TIMED_OUT,
 };
 use oa_ifc::{
     AckState, Answer, Body, Event, FailCause, FlightId, HandoffId, Kind, Link, LinkConfig,
@@ -77,18 +79,6 @@ pub const MAX_BOUND: usize = 64;
 /// The most open handoffs and point-outs kept per neighbour (our own limit, the exchange table of
 /// the link).
 pub const MAX_OPEN: usize = oa_ifc::PENDING_CAP;
-/// The most notices kept for the controller, shared equally between the neighbours, so one
-/// cannot push out another's; a neighbour's oldest is dropped and counted.
-pub const MAX_NOTICES: usize = 32;
-
-/// What the controller is told, and when.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ControllerNotice {
-    pub at_ns: i64,
-    pub peer: Unit,
-    pub text: String,
-}
-
 /// Why a call of the bridge did nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IfcError {
@@ -404,53 +394,6 @@ impl Interfacility {
     /// What the links want sent, and to whom. Taking it empties it.
     pub fn take_outbound(&mut self) -> Vec<(usize, Vec<u8>)> {
         std::mem::take(&mut self.outbound)
-    }
-
-    /// What the controller is to be told. Taking it empties it. When notices have been dropped
-    /// since the last taking, the first says how many.
-    pub fn take_notices(&mut self) -> Vec<ControllerNotice> {
-        let mut taken = std::mem::take(&mut self.notices);
-        let lost = self.counters.notices_dropped.saturating_sub(self.lost_told);
-        if lost > 0 {
-            self.lost_told = self.counters.notices_dropped;
-            let text = format!("{lost}{NOTICES_LOST}");
-            let notice = ControllerNotice {
-                at_ns: self.now_ns,
-                peer: self.local,
-                text,
-            };
-            taken.insert(0, notice);
-        }
-        taken
-    }
-
-    pub fn pending_notices(&self) -> &[ControllerNotice] {
-        &self.notices
-    }
-
-    fn push_notice(&mut self, peer: Unit, text: &str) {
-        let share = MAX_NOTICES / self.neighbours.len().max(1);
-        let of_peer = self.notices.iter().filter(|n| n.peer == peer).count();
-        if of_peer >= share || self.notices.len() >= MAX_NOTICES {
-            let oldest = self.notices.iter().position(|n| n.peer == peer);
-            self.notices.remove(oldest.unwrap_or(0));
-            self.counters.notices_dropped = self.counters.notices_dropped.saturating_add(1);
-        }
-        self.notices.push(ControllerNotice {
-            at_ns: self.now_ns,
-            peer,
-            text: text.to_owned(),
-        });
-    }
-
-    /// `what` is the kind of the exchange and whether the neighbour started it.
-    fn tell(&mut self, peer: Unit, what: (Kind, bool), flight: &FlightId, ending: &str) {
-        let notice = notice_of(what.0, flight, &peer, what.1, ending);
-        self.push_notice(peer, notice.as_str());
-    }
-
-    fn tell_open(&mut self, peer: Unit, open: &Open, ending: &str) {
-        self.tell(peer, (open.kind(), !open.ours), &open.id, ending);
     }
 
     fn peer(&self, neighbour: usize) -> Unit {

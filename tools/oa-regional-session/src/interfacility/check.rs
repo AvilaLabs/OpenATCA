@@ -11,6 +11,7 @@
 //! agrees with nothing. While such a flight is in doubt we state it too, so that the doubt ends
 //! though the neighbour has it bound no longer.
 
+use super::notices::Telling;
 use super::{flight_id_of, picture, Interfacility};
 use crate::flight::{flight_live_records, flight_record, FlightDriver};
 use crate::FlightOperation;
@@ -19,7 +20,7 @@ use oa_flight::{
 };
 use oa_ifc::notice::differs_notice;
 use oa_ifc::{
-    agree, Body, FlightId, Held, Holder, LinkState, Message, Offer, Outbox, STATE_EVERY_MS,
+    agree, Body, FlightId, Held, Holder, LinkState, Message, Offer, Outbox, Unit, STATE_EVERY_MS,
     TELL_AFTER_MS, TELL_AGAIN_MS,
 };
 
@@ -331,9 +332,10 @@ impl Interfacility {
         self.flush(neighbour, &out, None);
     }
 
-    /// The time has come: states what is due or has changed, and tells of each flight that has
-    /// gone too long without a statement that agrees. Nothing is stated or told on a link that is
-    /// not up: that is told as a lost link.
+    /// The time has come: states what is due or has changed, marks each flight that has gone too
+    /// long without a statement that agrees, and tells of those that have waited longest for a
+    /// telling, as many as there is room for; the others wait for the next tick. Nothing is stated
+    /// or told on a link that is not up: that is told as a lost link.
     pub(super) fn run_checks(&mut self, neighbour: usize, flights: &mut FlightDriver) {
         let now = self.now_ms();
         let Some(n) = self.neighbours.get_mut(neighbour) else {
@@ -347,6 +349,7 @@ impl Interfacility {
         // one in doubt.
         n.checks
             .retain(|c| c.bound || c.doubt || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS);
+        let mut waiting = Vec::new();
         let mut at = 0;
         while let Some(mut check) = self.check(neighbour, at) {
             if check.bound || check.doubt {
@@ -366,29 +369,57 @@ impl Interfacility {
             } else {
                 agreed.max(up_ms)
             };
-            let tell = now.saturating_sub(since) >= TELL_AFTER_MS
-                && check
-                    .told_ms
-                    .is_none_or(|told| now.saturating_sub(told) >= TELL_AGAIN_MS);
-            if tell {
-                check.told_ms = Some(now);
-                check.doubt = true;
-            }
+            let again = check
+                .told_ms
+                .map_or(i64::MIN, |told| told.saturating_add(TELL_AGAIN_MS));
+            let due = since.saturating_add(TELL_AFTER_MS).max(again);
+            let marked = check.doubt;
+            check.doubt |= now >= due;
             self.set_check(neighbour, at, check);
-            if tell {
-                self.tell_apart(neighbour, &check);
-                self.mark(flights, check.key);
+            if now >= due {
+                waiting.push((due, at));
+                if !marked {
+                    self.mark(flights, check.key);
+                }
             }
             at += 1;
         }
+        waiting.sort_unstable();
+        waiting.truncate(self.notice_room(self.peer(neighbour)));
+        for (_, at) in waiting {
+            self.tell_apart(neighbour, at, now);
+        }
     }
 
-    fn tell_apart(&mut self, neighbour: usize, check: &Check) {
+    fn tell_apart(&mut self, neighbour: usize, at: usize, now: i64) {
+        let Some(mut check) = self.check(neighbour, at) else {
+            return;
+        };
+        check.told_ms = Some(now);
+        self.set_check(neighbour, at, check);
         let peer = self.peer(neighbour);
         let ours = check.ours.unwrap_or(NOT_HELD);
         let theirs = check.theirs.map(|t| t.1);
         let notice = differs_notice(&check.named.1, &self.local, &ours, &peer, theirs.as_ref());
-        self.push_notice(peer, notice.as_str());
+        let telling = Telling {
+            key: check.key,
+            named: check.named,
+            told_ms: now,
+        };
+        self.push_telling(peer, notice.as_str(), telling);
+    }
+
+    /// The telling was pushed out before it was taken: the flight is told of again, before any that
+    /// has waited less.
+    pub(super) fn untell(&mut self, peer: Unit, telling: &Telling) {
+        let checks = self.neighbours.iter_mut().filter(|n| n.name == peer);
+        for check in checks.flat_map(|n| &mut n.checks) {
+            let same =
+                check.named == telling.named || check.key.is_some() && check.key == telling.key;
+            if same && check.told_ms == Some(telling.told_ms) {
+                check.told_ms = None;
+            }
+        }
     }
 
     // ---- the mark on the flight ----
