@@ -154,16 +154,6 @@ pub const SPLIT_PRIOR: SplitPrior = SplitPrior {
     az_deg: 0.06,
     time_s: 1.5,
 };
-/// What a rejected plot's radar may differ from the radar feeding its track by before their
-/// calibration is in use (1 sigma): the registration prior whole (OA-TRK-445) and the same time
-/// figure. Wider than [`SPLIT_PRIOR`] because a rejected plot is one plot against the track's
-/// prediction, with no fit of its own; OA-TRK-480 gives what the narrower one raised on the
-/// recordings.
-pub const SPLIT_REJECT_PRIOR: SplitPrior = SplitPrior {
-    range_m: 75.0,
-    az_deg: 0.12,
-    time_s: 1.5,
-};
 /// What a calibration may drift by between two samples (1 sigma), so that it follows a slow
 /// change and never closes: ours.
 pub const SPLIT_DRIFT: SplitPrior = SplitPrior {
@@ -1130,14 +1120,10 @@ const FREE_CAL: PairCal = PairCal {
 };
 
 impl PairCal {
+    /// A calibration that knows nothing but the prior ([`SPLIT_PRIOR`]).
     fn new(lo: u16, hi: u16) -> Self {
-        Self::with_prior(lo, hi, &SPLIT_PRIOR)
-    }
-
-    /// A calibration that knows nothing but `prior`.
-    fn with_prior(lo: u16, hi: u16, prior: &SplitPrior) -> Self {
         let mut c = PairCal { lo, hi, ..FREE_CAL };
-        for ((row, i), v) in c.p.iter_mut().zip(0..).zip(prior_var(prior)) {
+        for ((row, i), v) in c.p.iter_mut().zip(0..).zip(prior_var(&SPLIT_PRIOR)) {
             if let Some(d) = row.get_mut(i) {
                 *d = v;
             }
@@ -1396,15 +1382,16 @@ impl SplitCals {
 
     /// What a plot of the radar `x` is expected to lie from the path of the radar `y` by, with
     /// the covariance `[ee, en, nn]` of that expectation: the calibration of the pair when it is
-    /// in use, else nothing expected and the covariance of [`SPLIT_REJECT_PRIOR`]. The beams and
-    /// `vel` are as for [`design`], `x`'s first.
+    /// in use, else nothing expected and the covariance of the prior ([`SPLIT_PRIOR`]: a wider one
+    /// for these plots hid an aircraft that only the other radar sees). The beams and `vel` are as
+    /// for [`design`], `x`'s first.
     fn expect_between(
         &self,
         (x, bx): (u16, (f64, [f64; 2])),
         (y, by): (u16, (f64, [f64; 2])),
         vel: [f64; 2],
     ) -> ([f64; 2], [f64; 3]) {
-        let prior = PairCal::with_prior(x.min(y), x.max(y), &SPLIT_REJECT_PRIOR);
+        let prior = PairCal::new(x.min(y), x.max(y));
         let cal = self.pair(x, y).filter(|c| c.in_use()).unwrap_or(&prior);
         if x <= y {
             return cal.expect(&design(bx, by, vel));
@@ -4018,16 +4005,16 @@ mod tests {
     fn a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder() {
         let north = (50_000.0, [0.0, 1.0]);
         let mut cals = SplitCals::new();
-        // Not in use: nothing expected, and the covariance of the prior for rejected plots,
-        // 75 m and 0.12 degrees a radar.
+        // Not in use: nothing expected, and the covariance of the prior, 37.5 m and 0.06 degrees
+        // a radar.
         let (mean, cov) = cals.expect_between((2, north), (1, north), [0.0, 0.0]);
         assert_eq!(mean, [0.0, 0.0]);
         let k = 50_000.0f64.to_radians();
-        close(cov[0], 2.0 * k * k * 0.0144);
-        close(cov[2], 2.0 * 5625.0);
+        close(cov[0], 2.0 * k * k * 0.0036);
+        close(cov[2], 2.0 * 1406.25);
         // With a velocity the 1.5 s between the two radars adds its square times the speed's.
         let (_, cov) = cals.expect_between((2, north), (1, north), [10.0, 0.0]);
-        close(cov[0], 2.0 * k * k * 0.0144 + 100.0 * 2.25);
+        close(cov[0], 2.0 * k * k * 0.0036 + 100.0 * 2.25);
         let mut cal = PairCal::new(1, 2);
         cal.theta = [100.0, 0.0, 0.0, 0.0, 2.0];
         cal.tracks = 8;

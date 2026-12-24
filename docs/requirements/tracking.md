@@ -1434,7 +1434,7 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   - **Limits.** Two aircraft too close for the radars' plot noise and what the calibration leaves are not seen
     (seen from radars 226 NM away, nothing under about 1 NM, and nothing at 1.5 NM either until the pair's
     calibration is in use); OA-TRK-481 gives the rates on the recordings and the reports in
-    `crates/oa-track/tests/radar_split.rs` those on synthetic aircraft, where no pair's calibration is in use
+    `crates/oa-track/tests/radar_split.rs` those on synthetic aircraft, with and without a calibration in use
     ("Since the calibration" below). The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
   - **Evidence (5 Dec 2026).** Measured with the detector told of every plot offered to the track, applied or
     not (before), and again with applied plots only (after), by the same `radar_split_report` on GitHub (2 seed
@@ -1585,14 +1585,14 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     works as built; the flag lasts from three scans after the run to the scan the other aircraft's track is
     made. Counting a candidate's agreeing hits as explaining the run would remove these, and is not done.
   - **Since the calibration (23 Dec 2026, measured 24 Dec).** The dated bullets above are the engine of 5 and 6
-    Dec. The calibration (OA-TRK-476 to 480) changed the pair cells, and the report has a property it does not
-    print: a run has one track or two and a calibration is used from 8 tracks (OA-TRK-477), so no pair of radars
-    in `radar_split_report` has one in use and every cell is judged on the prior. Flagging only, seed set 0 [set
+    Dec. The calibration (OA-TRK-476 to 480) changed the pair cells, and the report had a property it did not
+    print: a run has one track or two and a calibration is used from 8 tracks (OA-TRK-477), so a run teaches no
+    pair of radars and every cell of `radar_split_report` was judged on the prior. Flagging only, seed set 0 [set
     1]. "Before" is the parent of the calibration's commit (3421af8, run 51612723415); "prior" is that commit
     (42f8016, run 51612704862; `origin/main` c951ae1, run 51587285957, has 3 [2] fewer flagged runs at near 926 m
     and the same flagged runs elsewhere); "taught" is `origin/main`'s rule with the pair's calibration learned
-    first from 24 lone aircraft that both radars see, of which 21 (near) and 22 (far) gave a sample (a temporary
-    change of the report, run 51620585816):
+    first from 24 lone aircraft that both radars see, of which 21 (near) and 22 (far) gave a sample (run
+    51620585816, then a temporary change of the report):
 
     | Cell | Flag up, runs of 200, before | Prior | Taught | Hidden at the end and never flagged, before | Prior | Taught | Flag in runs never hidden, before | Prior | Taught |
     |---|---|---|---|---|---|---|---|---|---|
@@ -1614,6 +1614,14 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     and near 556 m are the prior on two radars' applied plots (OA-TRK-477) and neither change moves their hidden
     runs by more than 5 [3] (far 2778 m with nothing added). In every engine measured the hidden runs found at
     near 926 m and the flags on its runs never hidden rise and fall together: they are the same rejected plots.
+    Since 24 Dec a rejected plot of an untaught pair is judged on the half prior (OA-TRK-480) and the report
+    flies each pair cell taught as well. On that build (run 51626865077) near 926 m untaught has the flag up in
+    111 [89] of 200 runs, 0 of 39 [0 of 33] hidden runs never flagged and the flag in 48 of 137 [32 of 143] runs
+    never hidden; taught, 112 [89], 0 [0] and 49 [32]. Every other untaught pair cell is as in the "prior"
+    column and every taught one as in the "taught" column; pair runs flagged, of 5,600: 574 untaught and 927
+    taught; lone aircraft 22 of 12,000. `an_aircraft_hidden_926_m_from_a_track_is_flagged` holds the cell on the
+    first seed set, untaught and taught: it fails when more than a quarter of the runs that end with an aircraft
+    hidden are never flagged, or when fewer than 10 runs hide one.
   - **The cap.** `reject_explain_cap_hit` counts each applied plot that found more than 4 other tracks holding
     a fresh run of its radar. It is 0 in every cell of `radar_split_report` (2 seed sets of 200 runs each), in the
     300-target mixed world (run 47598185132) and in the planted pairs (local run of the same commit, 3 modes).
@@ -2135,23 +2143,31 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
 - **OA-TRK-480** A rejected plot's offset from the track's prediction (OA-TRK-431, rejected plots) has taken from it
   what the calibration expects between the plot's radar and the radar feeding the track (the radar with the most
   applied plots held on it, 4 or more; the first of them on a tie), with the calibration's covariance added. When
-  that calibration is not in use nothing is taken, and the covariance added is that of the registration prior
-  whole (75 m and 0.12 degrees for each radar, OA-TRK-445) and 1.5 s between them. With no such feeding radar
-  nothing is taken and nothing added.
+  that calibration is not in use nothing is taken, and the covariance added is that of the pair's prior (37.5 m
+  and 0.06 degrees for each radar and 1.5 s between them, OA-TRK-477). With no such feeding radar nothing is taken
+  and nothing added.
   - **Source.** As OA-TRK-477: a long-range radar's plot of an aircraft that a terminal radar feeds lies a second
     of flight behind the track, was refused by the gate and counted as a second object.
-  - **Our own choice.** The choice of the feeding radar, and the wider prior for these plots than for two radars'
-    applied plots (OA-TRK-477): a rejected plot is one plot against the track's prediction, with no fit of its
-    own. With the half prior on these plots too, the first Potomac file as recorded has 10 tracks flagged where
-    the whole prior leaves 8 (OA-TRK-481). What the whole prior costs until the pair's calibration is in use, on
-    synthetic aircraft 926 m apart each seen by one of two near radars: 31 of 39 runs with an aircraft hidden are
-    never flagged where the half prior leaves none, and 8 of 137 runs with none hidden are flagged where the half
-    prior flags 48 (OA-TRK-431, "Since the calibration").
+  - **Our own choice.** The choice of the feeding radar, and the same prior for these plots as for two radars'
+    applied plots (OA-TRK-477). On 23 Dec 2026 they had the registration prior whole (75 m and 0.12 degrees,
+    OA-TRK-445), because a rejected plot is one plot against the track's prediction with no fit of its own, and
+    because the first Potomac file as recorded then had 8 tracks flagged on it and 10 on the half. Its price was
+    found on 24 Dec. On synthetic aircraft 926 m apart, each seen by one of two near radars with no calibration in
+    use, 31 of 39 runs with an aircraft hidden were never flagged where the half prior leaves none, and 8 of 137
+    runs with none hidden were flagged where the half prior flags 48 (OA-TRK-431, "Since the calibration"). On the
+    four recordings of OA-TRK-481 the half prior changes no figure of the score, as recorded or with pairs planted
+    500 m beside (tracks flagged as recorded 0, 21, 3 and 2 on both; of the detector's own counts only the raises
+    with pairs planted in the second Potomac file differ, 26 against 24). A pair with no calibration in use is a
+    session's first minutes and a pair of radars that seldom share a track. Of the track-seconds with two radars in
+    the four recordings, a pair on the prior judges 12, 10, 24 and 24 % in the first 10 minutes and 4, 3, 14 and 13
+    % in the first 30; the three pairs of Sarasota and of Knoxville are in use after about a minute, and of the 81
+    and 82 pairs of the two Potomac files 32 and 37 are never in use in 45 minutes.
   - **Residual risk.** The prediction's own error is not the feeding radar's alone when three radars feed a track.
   - **Hazard.** HZ-SURV-IDENT-001.
   - **Tests.** `a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder`
     (`core/radar_split.rs`); `a_rejected_plot_is_judged_with_the_tracks_velocity` and the rejected-plot tests of
-    OA-TRK-431 (`fusion/split_tests.rs`).
+    OA-TRK-431 (`fusion/split_tests.rs`); `an_aircraft_hidden_926_m_from_a_track_is_flagged`
+    (`tests/radar_split.rs`).
 - **OA-TRK-481** `ppb-run split` scores the two-aircraft flag of OA-TRK-431 on a STARS playback file with the ADS-B
   reports withheld from the tracker and used as the truth, and prints counts and seconds only, never an aircraft.
   It runs the session's fusion on the radar plots alone and reports four things. **Flags.** Every stretch of rows

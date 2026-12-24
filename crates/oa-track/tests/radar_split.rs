@@ -2,7 +2,8 @@
 //! track, on synthetic aircraft seen by two radars: one aircraft with radar bias, a turn or a climb;
 //! two real aircraft that cross; and two close aircraft each seen by only one radar (the stated
 //! limit of OA-TRK-323). Synthetic only. The detector reads no Mode 3/A code, so no case here sets
-//! one. The report is `#[ignore]`d for its size: run it in release mode with
+//! one. A run alone teaches no pair of radars its calibration (OA-TRK-477), so a cell is flown
+//! untaught, judged on the prior, and taught ([`taught_cals`]). The report is `#[ignore]`d for its size: run it in release mode with
 //! `cargo test --release -p oa-track --test radar_split -- --ignored --nocapture`.
 #![allow(
     clippy::unwrap_used,
@@ -18,11 +19,14 @@ use oa_geo::aeqd::{project, unproject};
 use oa_sensorsim::prng::Rng;
 use oa_track::fusion::{
     fusion_advance, fusion_assign_log, fusion_plots_for_sensor, fusion_set_radar_split,
-    fusion_split_stat, fusion_split_stats, fusion_tracker, Fusion, SplitStats,
+    fusion_set_split_cals, fusion_split_cal, fusion_split_cals, fusion_split_stat,
+    fusion_split_stats, fusion_tracker, Fusion, SplitStats,
 };
 use oa_track::radar::RadarPlot;
+use oa_track::radar_split::SplitCals;
 use oa_track::{output_clear, tracker_live, tracker_predict, O_RADARS_SPLIT};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// How the aircraft fly.
 #[derive(Clone, Copy, PartialEq)]
@@ -486,11 +490,68 @@ fn note_hidden(o: &mut Outcome, hidden: bool, sec: i64) {
 
 /// One 300 s run of the cell with this seed.
 fn run(c: Cell, seed: u64, mode: Mode) -> Outcome {
-    run_with(c, seed, mode, false)
+    run_with(c, seed, mode, false, false)
 }
 
-/// [`run`], optionally keeping a per-second trace of a Converge run.
-fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
+/// The calibrations a fusion learns from 24 lone aircraft, 5 km apart to the north of the cells'
+/// line, that both radars of `pair` see without bias for 48 scans: what a taught cell is judged
+/// on. Made once for each pair of radars.
+fn taught_cals(w: &World, pair: (usize, usize)) -> SplitCals {
+    static HELD: Mutex<Vec<((usize, usize), SplitCals)>> = Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap();
+    if let Some((_, cals)) = held.iter().find(|(p, _)| *p == pair) {
+        return cals.clone();
+    }
+    let mut rng = Rng::from_seed(7_000_000 + pair.0 as u64);
+    let x0 = (w.xy[pair.0].0 + w.xy[pair.1].0) / 2.0;
+    let y0 = w.xy[pair.0].1 + 40_000.0;
+    let mut plots: Vec<Vec<RadarPlot>> = vec![Vec::new(); w.sites.len()];
+    for (&site, off) in [pair.0, pair.1].iter().zip([0i64, NS / 10]) {
+        for j in 0..24u32 {
+            for k in 0..48i64 {
+                let t_ns = (10 + 12 * k) * NS + off + i64::from(j) * 10_000_000;
+                let x = x0 + 120.0 * t_ns as f64 / 1e9;
+                let at = (x, y0 + 5_000.0 * f64::from(j + 1), 20_000);
+                plots[site].push(plot_of(w, site, (t_ns, j), at, (0.0, 0.0), &mut rng));
+            }
+        }
+        plots[site].sort_by_key(|p| p.time_ns);
+    }
+    let mut f = network_fusion(&w.sites, false, 4096);
+    fusion_set_radar_split(&mut f, true, false);
+    let mut out = big_output();
+    let mut next = vec![0usize; plots.len()];
+    for sec in 1..=600i64 {
+        let until = sec * NS;
+        for (si, list) in plots.iter().enumerate() {
+            let mut to = next[si];
+            while to < list.len() && list[to].time_ns < until {
+                to += 1;
+            }
+            if to > next[si] {
+                assert!(fusion_plots_for_sensor(
+                    &mut f,
+                    w.sites[si].sensor,
+                    &list[next[si]..to]
+                ));
+            }
+            next[si] = to;
+        }
+        fusion_advance(&mut f, until, &mut out);
+        output_clear(&mut out);
+    }
+    assert!(
+        fusion_split_cal(&f, pair.0, pair.1).is_some_and(|c| c.in_use()),
+        "the pair {pair:?} has no calibration in use"
+    );
+    let cals = fusion_split_cals(&f).clone();
+    held.push((pair, cals.clone()));
+    cals
+}
+
+/// [`run`], optionally keeping a per-second trace of a Converge run, and optionally with the
+/// cell's pair of radars taught first ([`taught_cals`]; for a cell without bias).
+fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool, taught: bool) -> Outcome {
     let w = world(16, 8);
     let mut rng = Rng::from_seed(seed);
     let radars = [c.pair.0, c.pair.1];
@@ -537,6 +598,10 @@ fn run_with(c: Cell, seed: u64, mode: Mode, trace: bool) -> Outcome {
         Mode::Off => fusion_set_radar_split(&mut f, false, false),
         Mode::Flag => fusion_set_radar_split(&mut f, true, false),
         Mode::Free => fusion_set_radar_split(&mut f, true, true),
+    }
+    if taught {
+        // After the mode is set, which starts the calibrations again.
+        fusion_set_split_cals(&mut f, &taught_cals(&w, c.pair));
     }
     let mut out = big_output();
     let mut next = vec![0usize; plots.len()];
@@ -710,8 +775,10 @@ fn mean_opt(v: &[Option<i64>]) -> String {
     )
 }
 
-fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
-    let outs: Vec<Outcome> = seeds(set).map(|s| run(c, s, mode)).collect();
+fn line(name: &str, c: Cell, mode: Mode, set: u64, taught: bool) -> String {
+    let outs: Vec<Outcome> = seeds(set)
+        .map(|s| run_with(c, s, mode, false, taught))
+        .collect();
     let n = outs.len();
     let hidden = outs.iter().filter(|o| o.live < o.aircraft).count();
     let extra: usize = outs.iter().map(|o| o.live.saturating_sub(o.aircraft)).sum();
@@ -841,7 +908,8 @@ fn line(name: &str, c: Cell, mode: Mode, set: u64) -> String {
 }
 
 /// Every cell: the pairs, the single aircraft with bias, the turn, the climb and the crossing, with
-/// the detector flagging only and with it freeing. Report only.
+/// the detector flagging only and with it freeing; each pair cell untaught and then taught. Report
+/// only.
 // REQ: OA-TRK-323, OA-TRK-431
 #[test]
 #[ignore = "report: 200 seeds per cell, always fails to print"]
@@ -884,8 +952,18 @@ fn radar_split_report() {
     for set in [0u64, 1] {
         for (name, c) in &cells {
             for (m, mname) in [(Mode::Flag, "flag"), (Mode::Free, "free")] {
-                all += &line(&format!("[{mname} set{set}] {name}"), *c, m, set);
+                all += &line(&format!("[{mname} set{set}] {name}"), *c, m, set, false);
                 all += "\n";
+                if c.kind == Kind::Pair {
+                    all += &line(
+                        &format!("[{mname} set{set}] taught {name}"),
+                        *c,
+                        m,
+                        set,
+                        true,
+                    );
+                    all += "\n";
+                }
             }
         }
     }
@@ -946,6 +1024,39 @@ fn a_second_aircraft_the_gate_leaves_out_reaches_the_evidence_only_with_the_dete
     let off = run(c, 3, Mode::Off);
     assert_eq!(off.rows, on.rows);
     assert_eq!(off.stats, SplitStats::default());
+}
+
+/// The report's worst cell, held: two aircraft 926 m apart, each seen by one of the two near
+/// radars, over the report's first seed set, with the pair of radars untaught and taught. In the
+/// runs that end with an aircraft hidden (39 of the 200) the flag is all that says a second
+/// aircraft is there, and it has gone up in every one. The bound is a quarter of them never
+/// flagged, far from that and far from the 31 of 39 that a wider prior for the rejected plots of an
+/// untaught pair once left; and the cell must still hide an aircraft in 10 runs, or this measures
+/// nothing and is to be aimed again.
+// REQ: OA-TRK-431, OA-TRK-480
+#[test]
+fn an_aircraft_hidden_926_m_from_a_track_is_flagged() {
+    let c = Cell {
+        kind: Kind::Pair,
+        pair: near(),
+        sep_m: 0.5 * NM,
+        bias: 0.0,
+    };
+    for taught in [false, true] {
+        let outs: Vec<Outcome> = seeds(0)
+            .map(|s| run_with(c, s, Mode::Flag, false, taught))
+            .collect();
+        let hidden = outs.iter().filter(|o| o.hidden_since.is_some()).count();
+        let missed = outs
+            .iter()
+            .filter(|o| o.hidden_since.is_some() && o.flag_sec.is_none())
+            .count();
+        assert!(hidden >= 10, "taught {taught}: hidden in {hidden} runs");
+        assert!(
+            4 * missed <= hidden,
+            "taught {taught}: {missed} of {hidden} hidden runs never flagged"
+        );
+    }
 }
 
 #[allow(dead_code)]
@@ -1019,7 +1130,7 @@ fn converge_trace() {
     } else {
         Mode::Off
     };
-    let o = run_with(c, seed, mode, true);
+    let o = run_with(c, seed, mode, true, false);
     panic!("{}", o.trace);
 }
 
@@ -1062,7 +1173,7 @@ fn freed_plots_counts_the_plots_freeing_leaves_out_and_is_zero_otherwise() {
     let freed: Vec<u64> = (1..=3)
         .map(|seed| run(c, seed, Mode::Free).freed_plots)
         .collect();
-    assert_eq!(freed, [1, 3, 3]);
+    assert_eq!(freed, [4, 3, 3]);
     for seed in 1..=3 {
         assert_eq!(run(c, seed, Mode::Off).freed_plots, 0, "off, seed {seed}");
         assert_eq!(
@@ -1088,7 +1199,7 @@ fn radar_split_own_track_diag() {
     let mut text = String::new();
     let mut shown = 0;
     for seed in seeds(0) {
-        let o = run_with(c, seed, Mode::Flag, true);
+        let o = run_with(c, seed, Mode::Flag, true, false);
         if o.hidden_since.is_some() || o.flag_class != FlagClass::OwnTracks {
             continue;
         }
