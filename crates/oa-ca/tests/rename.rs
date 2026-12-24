@@ -62,11 +62,7 @@ fn trk(addr: u32, x: f64, y: f64, ve: f32, alt: f32, flags: u8) -> CaTrack {
         vrate_fpm: if alt.is_nan() { f32::NAN } else { 0.0 },
         flags,
         ground: AIRBORNE,
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: oa_ca::NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 

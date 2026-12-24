@@ -242,11 +242,7 @@ pub(crate) fn track(g: &mut Lcg, lat: f64, lon: f64, addr: u32, fast: bool) -> C
         } else {
             AIRBORNE
         },
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: crate::types::NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: crate::types::NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 
@@ -447,7 +443,7 @@ fn alert_bits(a: &Alert) -> [u64; 22] {
 }
 
 /// Every field of a row; a new one does not compile until it is here.
-fn row_bits(o: &CaTrack) -> [u64; 15] {
+fn row_bits(o: &CaTrack) -> [u64; 16] {
     let CaTrack {
         lat_deg,
         lon_deg,
@@ -464,6 +460,7 @@ fn row_bits(o: &CaTrack) -> [u64; 15] {
         report_rate_q4,
         tracker_rate_q4,
         tracker_half_q4,
+        range_ends_ds,
     } = *o;
     [
         lat_deg.to_bits(),
@@ -481,6 +478,7 @@ fn row_bits(o: &CaTrack) -> [u64; 15] {
         report_rate_q4 as u64,
         tracker_rate_q4 as u64,
         u64::from(tracker_half_q4),
+        u64::from(range_ends_ds),
     ]
 }
 

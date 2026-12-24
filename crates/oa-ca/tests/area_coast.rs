@@ -61,11 +61,7 @@ fn track(addr: u32, east_m: f64, alt_ft: f32, vrate_fpm: f32, flags: u8) -> CaTr
         vrate_fpm,
         flags,
         ground: AIRBORNE,
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 

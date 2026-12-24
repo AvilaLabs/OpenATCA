@@ -14,7 +14,7 @@ use oa_safety::net::{state_table_new, NetReport};
 
 use crate::cycle_equiv::config;
 use crate::grid::TRACK_WORK_CAP;
-use crate::types::{CaTrack, AIRBORNE, F_UNBACKED, NO_REPORT_RATE, NO_TRACKER_RANGE};
+use crate::types::{CaTrack, AIRBORNE, F_UNBACKED};
 use crate::{
     alert_log_clear, alert_log_new, ca_cycle, ca_new, event_log_clear, event_log_new, CaState,
 };
@@ -35,11 +35,7 @@ fn still(addr: u32, n: u32, unbacked: bool) -> CaTrack {
         vrate_fpm: 0.0,
         flags: if unbacked { F_UNBACKED } else { 0 },
         ground: AIRBORNE,
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 

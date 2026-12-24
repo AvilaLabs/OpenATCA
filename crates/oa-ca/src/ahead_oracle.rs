@@ -71,7 +71,8 @@ pub(crate) fn checked_loss(
 ) -> Option<Loss> {
     let [a, b] = pair.tracks;
     let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
-    let widest = widest_minima(&pair.st.cfg, ineligible);
+    let leaves = [a, b].iter().any(|o| o.range_ends_ds > 0);
+    let widest = widest_minima(&pair.st.cfg, ineligible || leaves);
     // The bound the live cycle gives it; the walk goes by the one that holds everywhere.
     let bound = widest_in_reach(pair.st, (a, b), present.1, tall_band(&pair.st.cfg), widest);
     let loss = pair.loss(present, bound, &mut CycleStats::default());
@@ -161,7 +162,7 @@ fn altitude_at(o: &CaTrack, rate_fpm: f64, t: f64) -> f64 {
 }
 
 /// The largest minima at the two aircraft and their midpoint `t` seconds on, at these altitudes, and
-/// not under `present`.
+/// not under `present`, nor under 5 NM when either is out of range by then.
 fn minima_at(
     pair: &Pair<'_>,
     present: (f64, f64),
@@ -178,6 +179,12 @@ fn minima_at(
         altitudes[k].map(|z| if z < 0.0 { z.max(now.min(0.0)) } else { z })
     };
     let (za, zb) = (held(0), held(1));
+    let out = |o: &&CaTrack| o.range_ends_ds > 0 && t >= f64::from(o.range_ends_ds) / 10.0;
+    let present = if pair.tracks.iter().any(out) {
+        (present.0.max(FIVE_NM_M), present.1)
+    } else {
+        present
+    };
     let middle = za.zip(zb).map(|(p, q)| (p + q) / 2.0);
     [
         (a.0, a.1, za),
@@ -412,6 +419,10 @@ fn traffic(g: &mut Lcg, c: &CaConfig, (lat, lon): (f64, f64)) -> Vec<CaTrack> {
             }
             if g.below(8) == 0 {
                 o.flags |= F_SEP_INELIGIBLE;
+            }
+            if addr % 5 == 0 {
+                // Out of range after 35, 70 or 105 s.
+                o.range_ends_ds = 70 * addr as u16;
             }
             if g.below(6) == 0 {
                 o.vrate_fpm = f32::NAN;
@@ -763,4 +774,35 @@ fn the_time_of_a_pair_with_the_most_places_to_look_at() {
             (us - without) * 1.0e3 / work as f64,
         );
     }
+}
+
+// Derivation: 3 NM everywhere, and level aircraft 7 km apart abreast, both at 20 m/s: over 3 NM apart and
+// under 5. When one will be out of range 40 s from now the pair is lost by 5 NM then, and by the first
+// of the two when both will be; when neither will be, and when the end is past the look-ahead, never.
+// REQ: OA-CA-089, OA-CA-070
+#[test]
+fn a_pair_is_lost_by_five_miles_when_the_first_of_it_is_out_of_range() {
+    let mut c = config();
+    (c.default_volume, c.n_volumes) = (vol(5_556.0, 1_000.0), 0);
+    let lost = |ends: [u16; 2]| {
+        let mut pair = [1, 2].map(|addr| {
+            let north = f64::from(addr - 1) * 7_000.0;
+            at(addr, (north, 0.0), (0.0, 20.0), 5_000.0)
+        });
+        (pair[0].range_ends_ds, pair[1].range_ends_ds) = (ends[0], ends[1]);
+        let (run, _) = both(&c, &pair);
+        let alerts = crate::ca_open(&run.st).iter();
+        alerts
+            .map(|a| (f64::from(a.ttl_first_s), f64::from(a.h_eff_m)))
+            .collect::<Vec<_>>()
+    };
+    for (ends, at_s) in [([400, 0], 40.0), ([0, 400], 40.0), ([400, 300], 30.0)] {
+        let alerts = lost(ends);
+        assert_eq!(alerts.len(), 1, "{ends:?}");
+        assert!(at_edge(alerts[0].0, at_s), "{ends:?} {alerts:?}");
+        assert_eq!(alerts[0].1, FIVE_NM_M);
+    }
+    assert_eq!(lost([0, 0]), []);
+    let look_ahead_ds = (c.look_ahead_ns / 100_000_000) as u16;
+    assert_eq!(lost([look_ahead_ds + 1, 0]), []);
 }

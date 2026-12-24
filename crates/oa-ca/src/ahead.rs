@@ -17,7 +17,10 @@ use crate::solve::{
 };
 use crate::state::CaState;
 use crate::stretch::{between, largest_minima, stretch_of, Knot, Stretch};
-use crate::types::{CaConfig, CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNCERTAIN};
+use crate::types::{
+    CaConfig, CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, FIVE_NM_M, F_COAST, F_UNCERTAIN,
+    NO_RANGE_END,
+};
 use crate::volume::{largest_minima_at, lookup_work, VolumeSet, ALL_VOLUMES};
 
 /// A part of the look-ahead this long is not halved again, seconds: it has a loss when there is one at
@@ -66,6 +69,14 @@ pub(crate) fn allowance_of(tracks: [&CaTrack; 2]) -> (f64, f64) {
         let added_ft = if coasts { COAST_V_ALLOWANCE_FT } else { 0.0 };
         (h_m + f64::from(o.r95_m), v_ft + added_ft)
     })
+}
+
+/// When the first of two tracks is out of the range in which it may have less than 5 NM, seconds from now;
+/// `None` when neither will be.
+fn range_ends_s(tracks: [&CaTrack; 2]) -> Option<f64> {
+    let ends = tracks.iter().map(|o| o.range_ends_ds);
+    let first = ends.filter(|ds| *ds != NO_RANGE_END).min()?;
+    Some(f64::from(first) / 10.0)
 }
 
 /// The loss a pair is alerted for.
@@ -270,20 +281,20 @@ impl Pair<'_> {
         present: (f64, f64),
         widest: (f64, f64),
     ) -> Option<(f64, f64)> {
-        let minima = self.minima_at(t, among, present, widest.1)?;
+        let minima = self.minima_at(t, among, present, widest)?;
         let span = (minima != present).then(|| self.span(minima)).flatten()?;
         (span.lo <= t && t < span.hi).then_some(minima)
     }
 
     /// The minima `t` seconds on, each by itself and none under `present`: those a cycle will look up when
-    /// the pair is there (OA-CA-008), over every altitude an unknown rate can have brought it to. `None`
-    /// where the chart does not reach.
+    /// the pair is there (OA-CA-008), over every altitude an unknown rate can have brought it to, and 5 NM
+    /// horizontally once a track is out of range for less. `None` where the chart does not reach.
     fn minima_at(
         &self,
         t: f64,
         among: VolumeSet,
         present: (f64, f64),
-        widest_ft: f64,
+        widest: (f64, f64),
     ) -> Option<(f64, f64)> {
         let m = self.motion;
         let ((vix, viy), (vjx, vjy)) = m.velocities;
@@ -292,10 +303,11 @@ impl Pair<'_> {
         let b = unproject(&m.frame, x + vjx * t, y + vjy * t)?;
         let middle = ((a.0 + b.0) / 2.0, mid_lon(a.1, b.1));
         let e7 = |deg: f64| oa_ieee::round(deg * 1.0e7) as i32;
-        let limit_ft = widest_ft + self.allowance.1;
+        let limit_ft = widest.1 + self.allowance.1;
         let bands = altitudes(self.st, self.tracks, (t, t), limit_ft);
         let places = [a, b, middle].into_iter().zip(bands);
-        let largest = places.fold(present, |(h, z), ((lat, lon), band)| {
+        let least = self.raised(present, widest, t);
+        let largest = places.fold(least, |(h, z), ((lat, lon), band)| {
             let known = Some(band).filter(|band| *band != ANY_ALTITUDE);
             let there = largest_minima_at(&self.st.cfg, among, (e7(lat), e7(lon)), known);
             (oa_math::max_f64(h, there.0), oa_math::max_f64(z, there.1))
@@ -339,8 +351,23 @@ impl Pair<'_> {
         })
     }
 
+    /// `present`, its horizontal part at least 5 NM when a track is out of range for less by `until_s`
+    /// ([`range_ends_s`]).
+    fn raised(&self, present: (f64, f64), widest: (f64, f64), until_s: f64) -> (f64, f64) {
+        // `widest` is under 5 NM only with the development settings, which no range raises.
+        let out_of_range = range_ends_s(self.tracks).is_some_and(|end_s| until_s >= end_s);
+        let least = if out_of_range {
+            oa_math::min_f64(FIVE_NM_M, widest.0)
+        } else {
+            0.0
+        };
+        (oa_math::max_f64(present.0, least), present.1)
+    }
+
     /// The largest minima, each by itself and none under `present`, of any place either aircraft or
-    /// their midpoint is at from `from_s` to `to_s`, all of them in `among` or in no volume; `widest` where the chart does not reach.
+    /// their midpoint is at from `from_s` to `to_s`, all of them in `among` or in no volume; `widest`
+    /// where the chart does not reach. The horizontal one is at least 5 NM once a track is out of range
+    /// for less ([`range_ends_s`]).
     fn minima_in(
         &self,
         (from_s, to_s): (f64, f64),
@@ -351,7 +378,8 @@ impl Pair<'_> {
         let Some((stretches, edge_e7)) = self.stretches(from_s, to_s, widest.1) else {
             return widest;
         };
-        stretches.iter().fold(present, |(h, z), stretch| {
+        let least = self.raised(present, widest, to_s);
+        stretches.iter().fold(least, |(h, z), stretch| {
             let (there, _) = largest_minima(&self.st.cfg, among, stretch, edge_e7);
             (oa_math::max_f64(h, there.0), oa_math::max_f64(z, there.1))
         })

@@ -340,10 +340,7 @@ pub(super) fn ca_track(r: &OutRow, alt_age_ds: u16) -> CaTrack {
         flags,
         ground: GROUND_UNKNOWN,
         alt_age_ds,
-        bound_fpm: 0,
-        report_rate_q4: oa_ca::NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 
@@ -360,11 +357,7 @@ fn true_track(frame: &Frame, tj: &Traj, t_s: f64) -> Option<CaTrack> {
         vrate_fpm: tr.vr_fpm as f32,
         flags: 0,
         ground: GROUND_UNKNOWN,
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: oa_ca::NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     })
 }
 

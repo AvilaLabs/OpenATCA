@@ -217,6 +217,7 @@ fn track_of(out: &TrackOutput, i: usize, alt_age_ds: u16) -> Option<CaTrack> {
         report_rate_q4: oa_ca::NO_REPORT_RATE,
         tracker_rate_q4,
         tracker_half_q4,
+        ..CaTrack::BARE
     })
 }
 

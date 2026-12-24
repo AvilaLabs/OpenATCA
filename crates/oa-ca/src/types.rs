@@ -142,16 +142,45 @@ pub struct CaTrack {
     /// The half-width of the range round [`CaTrack::tracker_rate_q4`], in the same steps:
     /// [`NO_TRACKER_RANGE`] when the shell gives none.
     pub tracker_half_q4: u16,
+    /// When the track, flown straight, will be out of the range in which it may have a horizontal minimum
+    /// below 5 NM, tenths of a second from now (OA-CA-089); [`NO_RANGE_END`] when it will not be in the
+    /// look-ahead, or has no such minimum now ([`F_SEP_INELIGIBLE`]).
+    pub range_ends_ds: u16,
+}
+
+impl CaTrack {
+    /// A track of which nothing is known but what the caller sets: at 0 N 0 E, still, with no altitude and
+    /// no rate or range of one.
+    pub const BARE: Self = Self {
+        lat_deg: 0.0,
+        lon_deg: 0.0,
+        addr: 0,
+        vel_east_mps: 0.0,
+        vel_north_mps: 0.0,
+        r95_m: 0.0,
+        alt_ft: f32::NAN,
+        vrate_fpm: f32::NAN,
+        flags: 0,
+        ground: GROUND_UNKNOWN,
+        alt_age_ds: 0,
+        bound_fpm: 0,
+        report_rate_q4: NO_REPORT_RATE,
+        tracker_rate_q4: 0,
+        tracker_half_q4: NO_TRACKER_RANGE,
+        range_ends_ds: NO_RANGE_END,
+    };
 }
 
 /// [`CaTrack::report_rate_q4`] of a track with no fresh reported rate.
 pub const NO_REPORT_RATE: i16 = i16::MIN;
 /// [`CaTrack::tracker_half_q4`] of a track with no range round the tracker's rate.
 pub const NO_TRACKER_RANGE: u16 = 0;
+/// [`CaTrack::range_ends_ds`] of a track that stays in range.
+pub const NO_RANGE_END: u16 = 0;
 /// The step of [`CaTrack::tracker_rate_q4`] and [`CaTrack::tracker_half_q4`], feet per minute.
 pub const TRACKER_RANGE_STEP_FPM: f64 = 4.0;
 // Budget: one per live track per cycle, copied and sorted every cycle. 56 bytes since OA-CA-087
-// added the tracker's range (4 bytes and 4 of padding; it was 48).
+// added the tracker's range (4 bytes and 4 of padding; it was 48); `range_ends_ds` is 2 of the padding.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 56);
 
 /// Where a volume is.
