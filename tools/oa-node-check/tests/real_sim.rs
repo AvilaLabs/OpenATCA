@@ -18,11 +18,11 @@ mod common;
 
 use oa_node_check::excerpt;
 use oa_node_check::machine::{summary_budget, Bug, Bugs, Engine, Notice, ABSENT_NS};
-use oa_node_check::sim::check::{CUT_OFF_LAG_MS, REQUIRED_WINDOWS};
+use oa_node_check::sim::check::{check, CUT_OFF_LAG_MS, PROMPT_MS, REQUIRED_WINDOWS};
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::real::{RealEngine, RealScenario};
 use oa_node_check::sim::run::{run_real, Outcome};
-use oa_node_check::sim::world::Scenario;
+use oa_node_check::sim::world::{Record, Scenario};
 use std::sync::{Mutex, OnceLock};
 
 fn fresh() -> &'static RealScenario {
@@ -274,6 +274,42 @@ fn a_bit_flipped_in_one_node_s_engine_is_named_by_the_three_others_after_it_happ
             said(&outcome)
         );
     }
+}
+
+// REQ: OA-NOD-034, OA-NOD-020
+#[test]
+#[ignore = "slow: a real-engine plan the after-land workflow runs"]
+fn check_o_gives_a_flooder_s_window_the_ticks_its_reports_take_to_fetch() {
+    // Derivation: node 1 floods and drips its summaries, and its summary of the 19th window lists
+    // 2,038 reports no other node has. Each other node asks for them from 105.0 s, when it adopts the
+    // window before, 256 a tick: 8 ticks, to 113 s. The wait for an absent member ends before, and
+    // they adopt the window at 110.0 s without node 1, while a replay of theirs goes on. (1) Nothing
+    // held them up, and the run passes. (2) Were no report lacked, 110.0 s would be too late. (3) An
+    // adoption `PROMPT_MS` after the 7 full asks passes, and one a millisecond later fails.
+    let plan = Plan::generate(32_500_174).without(&[0, 1, 2, 3]);
+    let outcome = run(&plan, Bugs::none());
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let window = scenario().first_window() + 18;
+    let of = |record: &Record| {
+        let (failures, _) = check(scenario(), &plan, record);
+        let of_window = format!("n0 adopted window {window} ");
+        let found = failures.iter().find(|f| f.text.starts_with(&of_window));
+        found.map(|f| f.check)
+    };
+    let lacked = outcome.record.lacked.get(&(0, 1, window)).copied();
+    assert_eq!(lacked, Some(2_038));
+    // The reports of a member that floods nobody are in when the node comes to the window.
+    assert_eq!(outcome.record.lacked.get(&(0, 2, window)), None);
+    assert_eq!(of(&outcome.record), None);
+    let mut one_ask = outcome.record.clone();
+    one_ask.lacked.remove(&(0, 1, window));
+    assert_eq!(of(&one_ask), Some('o'));
+    let mut late = outcome.record;
+    let by = late.adopts[&(0, window - 1)] + 7_000 + PROMPT_MS;
+    late.adopts.insert((0, window), by);
+    assert_eq!(of(&late), None);
+    late.adopts.insert((0, window), by + 1);
+    assert_eq!(of(&late), Some('o'));
 }
 
 fn dead_plan() -> Plan {

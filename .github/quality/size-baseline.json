@@ -49,9 +49,9 @@
     "tools/oa-certification/src/lib.rs": 4355,
     "tools/oa-fresh-day/src/shadow.rs": 2485,
     "tools/oa-node-check/src/machine/mod.rs": 3226,
-    "tools/oa-node-check/src/sim/check.rs": 2860,
+    "tools/oa-node-check/src/sim/check.rs": 2687,
     "tools/oa-node-check/tests/machine.rs": 6850,
-    "tools/oa-node-check/tests/sim.rs": 4512,
+    "tools/oa-node-check/tests/sim.rs": 4449,
     "tools/oa-ppb/src/split_score.rs": 3047,
     "tools/oa-regional-input/src/input.rs": 2166,
     "tools/oa-regional-input/src/recordings.rs": 6585,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 972939
+  "rust_lines": 973070
 }

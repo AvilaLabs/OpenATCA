@@ -250,7 +250,11 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   bucket has filled are refused: seed 23,109,341 with the planted bug `one-summary-bucket`; that is so only near a `Budget` notice of the member, not for the
   rest of the run, unless the node goes on refusing it: a member refused for good is not found here but by (m), whose
   healthy nodes then hold different members, as the planted bug `budget-stays-empty` shows beside the other on
-  that seed); a revision of no more
+  that seed; for a member that lists reports the node lacks, a tick for each full 256 of them (`REQUEST_LEAVES`) from
+  the adoption of the window before, as a node asks for the reports of the window it adopts next only and for 256 of a
+  member in a tick. So a member that lists reports the others lack delays that window at them by a tick for each 256,
+  and by 10 s at most, as one that says nothing);
+  a revision of no more
   windows than the replay rate is made at once in the first lane and is no replay going on (seeds 18,500,066,
   18,500,122 and 18,500,157 with the regional engine counted each as one, and a window late for a flood as late for
   it); a window in a disturbance,

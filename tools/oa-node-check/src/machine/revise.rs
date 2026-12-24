@@ -99,6 +99,17 @@ pub(super) struct Replaying<E: Engine> {
 }
 
 impl<E: Engine> Machine<E> {
+    /// The reports the summary of `member` for `window` lists that the node does not hold, which it
+    /// asks for [`REQUEST_LEAVES`] at a time.
+    pub fn reports_lacked(&self, member: usize, window: u64) -> usize {
+        self.summaries.get(&(window, member)).map_or(0, |signed| {
+            let leaves = signed.summary.leaves.iter();
+            leaves
+                .filter(|leaf| !self.items.contains_key(&(window, **leaf)))
+                .count()
+        })
+    }
+
     /// Adds the summaries that came late to the windows already adopted. False if nothing was
     /// done: nothing is late, the reports are not all in yet, or the node already went back once
     /// this tick. A revision that replays more windows than the lane adopts in a tick goes on over

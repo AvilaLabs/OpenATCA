@@ -165,6 +165,9 @@ pub struct Record {
     /// The time each node first held a summary of a member for a window, or a proof against it, after
     /// it was handed one: (node, member, window). One a node refuses is an arrival and not here.
     pub kept: BTreeMap<(usize, usize, u64), u64>,
+    /// The reports a member lists for the window a node adopts next that the node lacks, when it first
+    /// holds the summary and has come to the window: (node, member, window). None lacked is not here.
+    pub lacked: BTreeMap<(usize, usize, u64), usize>,
     pub messages: u64,
     pub events: u64,
     /// A hash of the whole run: every event and what the nodes did with it.
@@ -356,6 +359,8 @@ pub struct World<'a, S: Scenario> {
     record: Record,
     revoked: Vec<(usize, u64)>,
     delivered_summary: BTreeMap<usize, u64>,
+    /// The (node, member, window) that [`Record::lacked`] was counted for.
+    lacks_known: BTreeSet<(usize, usize, u64)>,
     hash: Fnv,
     /// The member the plan makes lie, and whether the world is sending what it made up.
     liar: Option<usize>,
@@ -441,6 +446,7 @@ impl<'a, S: Scenario> World<'a, S> {
             },
             revoked: Vec::new(),
             delivered_summary: BTreeMap::new(),
+            lacks_known: BTreeSet::new(),
             hash: Fnv(0xcbf2_9ce4_8422_2325),
             liar: plan.liars().first().copied(),
             in_lie: false,
@@ -966,6 +972,16 @@ impl<'a, S: Scenario> World<'a, S> {
                     if !held.contains(body) {
                         held.push(body.clone());
                     }
+                }
+            }
+        }
+        for member in (0..self.plan.members).filter(|m| *m != node) {
+            let key = (node, member, next);
+            if !self.lacks_known.contains(&key) && machine.holds_summary(member, next) {
+                self.lacks_known.insert(key);
+                let lacked = machine.reports_lacked(member, next);
+                if lacked > 0 {
+                    self.record.lacked.insert(key, lacked);
                 }
             }
         }

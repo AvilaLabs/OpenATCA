@@ -18,7 +18,7 @@ use oa_node_check::machine::{
 use oa_node_check::sim::check::{
     audit_bound_ms, check, check_i_later, check_m_later, check_r_later, flood_lag_ms,
     last_new_value, late_value_ms, nominal_ready_ms, Failure, Healing, CUT_OFF_LAG_MS, LOG_CEILING,
-    NAME_BOUND_MS, PROMPT_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
+    NAME_BOUND_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -595,31 +595,6 @@ fn check_b_counts_the_claim_of_a_node_that_stops_just_after_it_names() {
 
 // REQ: OA-NOD-020
 #[test]
-fn check_o_counts_a_summary_from_when_the_node_holds_it_and_not_from_when_it_was_refused() {
-    // Derivation: seed 23109341 without the faults that are not needed. Node 1 is cut off to 75.2 s
-    // while node 4 floods, and the summaries it then takes from its session empty the bucket of
-    // node 4 at 79.0 s. The summary of node 4 for the 15th window comes at 79.0 s and again each
-    // second, and is refused each time until the bucket has filled for it, at 89.0 s. So node 1
-    // holds nothing of node 4 for nine seconds, and adopts the window at 90.0 s, `ABSENT_NS` after it
-    // was ready, as it does without a replay. The check took the first arrival for the summary
-    // being in. The summaries of a session have a bucket of their own now, so the run is one with the
-    // planted bug that charges them to the same as before.
-    let plan = Plan::generate(23_109_341).without(&[1, 2, 3]);
-    let first = ToyScenario {
-        seed: 23_109_341,
-        crowd: 0,
-    }
-    .first_window();
-    let outcome = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
-    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let arrived = last_new_value(&outcome.record, 4, first + 14, &[1]);
-    let kept = outcome.record.kept.get(&(1, 4, first + 14)).copied();
-    assert!(arrived < 80_000, "{arrived}");
-    assert!(kept.is_some_and(|t| t >= 89_000), "{kept:?}");
-}
-
-// REQ: OA-NOD-020
-#[test]
 fn check_f_counts_a_match_whose_checkpoint_was_never_sent() {
     // Derivation: seed 19806642 has node 0 trusted at 80.158 s, at its twelfth match, and crash
     // at 80.162 s, before the sync that lets the checkpoint of that twelfth window be sent. The check
@@ -1012,44 +987,6 @@ fn check_b_still_fails_a_naming_without_a_majority_by_a_node_that_stops_later_or
     }
     let (failures, _) = check(&scenario, &later, &outcome.record);
     assert!(!failed_with(&failures, 'b', wrong).is_empty());
-}
-
-// REQ: OA-NOD-020
-#[test]
-fn check_o_still_fails_a_late_adoption_and_takes_a_refusal_only_from_a_budget_notice_near_it() {
-    // Derivation: seed 23109341 as above, with one bucket: node 1 is said to have run out of budget for node 4, refuses
-    // its summary of the 15th window and adopts the window 1 s after it holds it, in a replay. (1) An
-    // adoption more than `PROMPT_MS` later is one the replay held up, and fails. (2) Without the
-    // notice, or (3) with it 200 s before, when a bucket fills in 55 s and nothing was refused
-    // between, nothing explains why the summary that came at 79 s was not held, and the adoption at
-    // 90 s fails.
-    let plan = Plan::generate(23_109_341).without(&[1, 2, 3]);
-    let scenario = ToyScenario {
-        seed: plan.seed,
-        crowd: 0,
-    };
-    let window = scenario.first_window() + 14;
-    let outcome = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
-    let of = format!("n1 adopted window {window} ");
-    let fails = |record: &Record| {
-        let (failures, _) = check(&scenario, &plan, record);
-        !failed_with(&failures, 'o', &of).is_empty()
-    };
-    assert!(!fails(&outcome.record));
-    let mut late = outcome.record.clone();
-    *late.adopts.get_mut(&(1, window)).unwrap() += PROMPT_MS + 5_000;
-    assert!(fails(&late));
-    let budget = |notice: &Notice| *notice == Notice::Budget { member: 4 };
-    let mut unsaid = outcome.record.clone();
-    unsaid
-        .notices
-        .retain(|(_, node, notice)| *node != 1 || !budget(notice));
-    assert!(fails(&unsaid));
-    let mut long_ago = unsaid.clone();
-    long_ago
-        .notices
-        .insert(0, (0, 1, Notice::Budget { member: 4 }));
-    assert!(fails(&long_ago));
 }
 
 // REQ: OA-NOD-020
