@@ -237,6 +237,7 @@ impl Told {
         });
         let heard = Arc::clone(&told);
         std::thread::spawn(move || {
+            // seal-allow: the words of whoever started this program, on its own input; no file
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 match line.trim() {
                     "close" => heard.close.store(true, Ordering::Release),

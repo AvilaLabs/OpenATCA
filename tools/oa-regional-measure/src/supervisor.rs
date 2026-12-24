@@ -159,6 +159,7 @@ impl Supervised<'_> {
         let (send, events) = channel();
         let orders = send.clone();
         std::thread::spawn(move || {
+            // seal-allow: the words of whoever started this program, on its own input; no file
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 if line.trim() == "switch" && orders.send(Event::Order).is_err() {
                     return;

@@ -365,7 +365,8 @@ const ALLOW: &str = "seal-allow:";
 // Supervisor (w5-04): it starts its own program again as an engine, +1.
 // Node program (w5-07): a node opens its own files to read and write, refused by name before and checked
 // after as what was opened, +1.
-const ALLOW_COUNT: usize = 194;
+// Supervised engines (w5-04): an engine and its supervisor each hear the words on their own input, +2.
+const ALLOW_COUNT: usize = 196;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.
