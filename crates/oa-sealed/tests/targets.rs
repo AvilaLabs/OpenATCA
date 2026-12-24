@@ -362,7 +362,8 @@ const ALLOW: &str = "seal-allow:";
 // The lock beside an input log (w5-04): the file is made and locked, and nothing is read or written, +1; a
 // test's append to the log it wrote, +1.
 // The path of the engine's display socket (w5-04): what is there is looked up, not opened, +1.
-const ALLOW_COUNT: usize = 192;
+// Supervisor (w5-04): it starts its own program again as an engine, +1.
+const ALLOW_COUNT: usize = 193;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

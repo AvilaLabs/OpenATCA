@@ -8414,6 +8414,47 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-850"
+text = "NO SUPERVISOR - ENGINE HANG NOT COVERED - REPORT TO TECHNICIAN"
+condition = "the program that keeps the engine and its standby is gone: an engine that hangs is not ended and no new standby is started, while the standby that is there still takes over from an engine that is gone; it stands until there is a supervisor again"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-851"
+text = "NO STANDBY - ENGINE LOSS ENDS THE PICTURE - REPORT TO TECHNICIAN"
+condition = "a supervised engine has had no standby in step for 60 s, or took over with no supervisor to start one; it stands until a standby is in step"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-852"
+text = "SESSION STARTED WITHOUT A STANDBY"
+condition = "the session was started without a supervisor and a standby, on purpose; it is said once at the start, for 60 s of engine time, and is no fault"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "create"

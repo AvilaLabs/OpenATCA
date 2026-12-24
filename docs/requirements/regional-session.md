@@ -1019,11 +1019,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Entries.** One that took effect stands. One that waited for its record when the engine went is refused once, `the session restarted before the entry was recorded`,
     as after a restart (OA-REG-116). The standby writes the entry chain of the session again beside its own log, and takes over the records the old chain holds and the old log does not
     (`Own::old_chain`), so a record is on both chains or on neither.
-  - **Limits.** A live engine that hangs keeps its lock, and nothing here ends it. Power and weather watches and the console are not carried by this
+  - **What the standby says.** The last cutoff it has from the live log: when it has a new one, and at each cutoff its own feed gives, so its silence means that it hangs itself, whatever the live engine does.
+  - **Limits.** A live engine that hangs keeps its lock, and only a supervisor ends it (OA-REG-140). Power and weather watches and the console are not carried by this
     program, which steps the synthetic feed alone. A display is not moved to the standby. The time from the last frame to the first new one is held under 5 s by the test, for a
     small session on one machine.
   - **Source.** Ours.
   - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
+- **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
+  stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`.
+  - **An engine that is gone** needs nothing from it: the standby goes on by the lock (OA-REG-138).
+  - **An engine that hangs** keeps its log, so the supervisor ends its process once it has said no frame for 2.5 s (`SILENT`), and the standby goes on. It does so only when the standby is
+    in step: the standby has said in the last second that it holds the last cutoff the engine showed. With none in step the engine is left as it is, the supervisor says
+    `IS SILENT AND NO STANDBY IS IN STEP - END IT OR WAIT`, and the operator decides.
+  - **An ordered switch** (`switch` on its input) is given to the standby first and closes the session only when the standby has said that it has the order. It is refused after 3 s
+    when none is in step.
+  - **Its own end** ends no engine: the one that serves goes on, and the standby still takes over from one that is gone. An engine writes its lines on a thread of their own, so a supervisor
+    that is gone or does not read stops no engine and makes no frame late.
+  - **What the display is told** (OA-DIF-042), by a `HostNotice` in the log before the cutoff it holds for, so that a replay shows it at the same frame. Class 6: the supervisor is gone,
+    `NO SUPERVISOR - ENGINE HANG NOT COVERED - REPORT TO TECHNICIAN`, until there is one. Class 7: no standby has been in step for 60 s (`UNCOVERED`), or an engine took over with no
+    supervisor to start one, `NO STANDBY - ENGINE LOSS ENDS THE PICTURE - REPORT TO TECHNICIAN`, until one is. A session started by hand (`--serve` with no supervisor) has none on purpose: it says
+    `SESSION STARTED WITHOUT A STANDBY` once, for 60 s, as the first record before its first cutoff, and never as a fault. A standby started by hand that goes on says both of the others. A takeover clears what the old engine said, as a restart does.
+  - **Limits.** Without a supervisor an engine that hangs is not ended and no new standby is started. The supervisor is not started again by anything here. A session with no standby in step when
+    its engine is lost is over, and is restarted from its log (OA-REG-109).
+  - **Source.** Ours. The 2.5 s is what the 5 s of a switch leave for a hang.
+  - **Tests.** `src/host_faults_tests.rs`, `tools/oa-regional-measure/src/supervisor.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

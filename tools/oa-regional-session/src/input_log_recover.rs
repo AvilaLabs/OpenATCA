@@ -110,16 +110,22 @@ pub(crate) struct Carried {
     /// Whether the old engine last said that its picture was late, and that its host ran on battery.
     late: bool,
     on_battery: bool,
+    /// Whether it last said that it had no supervisor, and no standby.
+    no_supervisor: bool,
+    no_standby: bool,
 }
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
-/// Returns the fault that ended the old log, if one did; an error is a session that cannot go on.
+/// `each` is told how far it is after every record. Returns the fault that ended the old log, if one
+/// did; an error is a session that cannot go on.
 pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
     reader: &mut StreamReader<R>,
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
     carried: &mut Carried,
+    each: &mut dyn FnMut(&Carried),
 ) -> Result<Option<LogFault>, String> {
+    use crate::host_faults::{CLASS_STANDBY, CLASS_SUPERVISOR};
     use crate::input_log::{Evidence, LogInput};
     // The old run's inputs follow the rule its log names, or the old one if it names none.
     crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
@@ -151,12 +157,19 @@ pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
             LogInput::HostNotice { class, value } if class == crate::host_faults::CLASS_LATE => {
                 carried.late = crate::frame_work::late_standing(value);
             }
+            LogInput::HostNotice { class, value } if class == CLASS_SUPERVISOR => {
+                carried.no_supervisor = value != 0;
+            }
+            LogInput::HostNotice { class, value } if class == CLASS_STANDBY => {
+                carried.no_standby = value == 1;
+            }
             LogInput::Power { on_mains, .. } => carried.on_battery = !on_mains,
             _ => {}
         }
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
         }
+        each(carried);
     }
 }
 
@@ -167,20 +180,17 @@ pub(crate) fn begin_own_run(
     runtime: &mut crate::runtime::RegionalRuntime,
     carried: &Carried,
 ) -> Result<(), String> {
-    use crate::host_faults::CLASS_LATE;
+    use crate::host_faults::{CLASS_LATE, CLASS_STANDBY, CLASS_SUPERVISOR};
     use crate::input_log::LogInput;
-    // What the old engine last said of itself and of its host's power is not said of this one, whose
-    // own watches begin with nothing raised and would never clear it.
+    let over = |class| LogInput::HostNotice { class, value: 0 };
+    // What the old engine last said of itself, of its cover and of its host's power is not said of this
+    // one, whose own watches begin with nothing raised and would never clear it.
     let behind = crate::runtime::regional_log_behind(runtime).is_some();
     let cleared = [
         (behind, LogInput::LogBehind { lag: 0 }),
-        (
-            carried.late,
-            LogInput::HostNotice {
-                class: CLASS_LATE,
-                value: 0,
-            },
-        ),
+        (carried.late, over(CLASS_LATE)),
+        (carried.no_supervisor, over(CLASS_SUPERVISOR)),
+        (carried.no_standby, over(CLASS_STANDBY)),
         (
             carried.on_battery,
             LogInput::Power {
@@ -257,7 +267,7 @@ pub fn resume(
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
     let mut carried = Carried::default();
-    if let Some(fault) = apply_records(&mut reader, &mut log, runtime, &mut carried)? {
+    if let Some(fault) = apply_records(&mut reader, &mut log, runtime, &mut carried, &mut |_| ())? {
         return Err(crate::input_log_file::fault_text(&fault));
     }
     begin_own_run(&mut log, runtime, &carried)?;

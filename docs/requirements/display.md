@@ -2959,7 +2959,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-042** The faults of the host the engine runs on are published in one status kind, 24 (`STATUS_HOST_FAULT`),
   required, with the technician as its next step: subject 0 the engine was restarted and the picture was absent
   (message 700), subject 1 the host clock stepped and the log times are not reliable (message 701), subject 2 the
-  picture is late (message 702). Each is in the frame from the record that gives it, is shown and reported by the
+  picture is late (message 702), subject 3 the engine has no supervisor (message 850), subject 4 it has no standby (message 851), and
+  subject 5, which is no fault and has no next step, the session was started without a standby (message 852). Each is in the frame from the record that gives it, is shown and reported by the
   reference display with no required item unshown, and ends as its own text says. The kit gains the `os_faults`
   scenario, recorded from the session; the frame numbers of the other scenarios are unchanged.
   - **Tests.** `tools/oa-display-kit-reference/tests/os_faults.rs`, `tests/reference.rs`.

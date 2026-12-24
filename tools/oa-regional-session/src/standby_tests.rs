@@ -123,6 +123,7 @@ fn standing_by(
         let closed = AtomicBool::new(false);
         let own = Own {
             feed,
+            at: &mut |_| (),
             ordered: &AtomicBool::new(ordered),
             closed: &closed,
             shown: &mut |runtime, applied| {
@@ -131,6 +132,7 @@ fn standing_by(
             },
             taken: &mut || (),
             old_chain: None,
+            cover: &|| Some(Cover::FULL),
         };
         let ended = stand_by(runtime(LoadVariant::Conus), &log, &own_dir, Some(own));
         (ended, frames)
@@ -445,9 +447,27 @@ fn a_closed_session_goes_on_only_when_the_switch_was_ordered_and_a_stopped_one_n
     }
 }
 
+/// What a standby holds that has the live log to second 2 when its feed gives 23 cutoffs.
+fn holding<'a>(load: &ScaleLoad, at: &'a mut dyn FnMut(Option<i64>)) -> Held<'a> {
+    let (send, feed) = std::sync::mpsc::channel();
+    let mut held = Held {
+        feed,
+        at,
+        told: None,
+        cutoffs: VecDeque::new(),
+        dropped: None,
+    };
+    for second in 1..=23 {
+        send.send(load.batch(second).unwrap()).unwrap();
+    }
+    held.listen(Some(load.batch(2).unwrap().receipt_ns));
+    held
+}
+
 // Derivation: the feed gives 23 cutoffs before the live log has one. The standby holds the newest 20, so
 // 1 to 3 are given up. From a log that ends at 5 the next cutoff is 6 and none is lacking. The one after 3
-// is 4; a log that ends at 2 lacks 3, which is what `feed_lost` states.
+// is 4; a log that ends at 2 lacks 3, which is what `feed_lost` states. It says
+// where it is when it has a new cutoff from the log and at each it hears, 24 times.
 // REQ: OA-REG-139
 #[test]
 fn a_standby_holds_the_newest_cutoffs_of_its_feed_and_knows_the_last_it_gave_up() {
@@ -457,25 +477,21 @@ fn a_standby_holds_the_newest_cutoffs_of_its_feed_and_knows_the_last_it_gave_up(
         variant: LoadVariant::Conus,
     });
     let at = |second| load.batch(second).unwrap().receipt_ns;
-    let holding = || {
-        let (heard, feed) = std::sync::mpsc::channel();
-        let mut held = Held {
-            feed,
-            cutoffs: VecDeque::new(),
-            dropped: None,
-        };
-        for second in 1..=23 {
-            heard.send(load.batch(second).unwrap()).unwrap();
-        }
-        held.listen();
-        held
-    };
-    let mut held = holding();
+    let (mut told, mut unheard) = (Vec::new(), |_| ());
+    let mut tell = |applied| told.push(applied);
+    let mut held = holding(&load, &mut tell);
     assert_eq!((held.cutoffs.len(), held.dropped), (20, Some(at(3))));
     assert_eq!(held.next_after(Some(at(5))).unwrap().receipt_ns, at(6));
-    assert_eq!(holding().next_after(Some(at(3))).unwrap().receipt_ns, at(4));
+    assert_eq!(
+        holding(&load, &mut unheard)
+            .next_after(Some(at(3)))
+            .unwrap()
+            .receipt_ns,
+        at(4)
+    );
     assert!(held.dropped > Some(at(2)) && held.dropped <= Some(at(3)));
     assert!(held.next_after(Some(at(23))).is_none());
+    assert_eq!(told, vec![Some(at(2)); 24]);
 }
 
 // Derivation: a byte of the third record is changed, so its digest is wrong and the standby names it:

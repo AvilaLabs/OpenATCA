@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-140",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A hung engine that nothing ends leaves the last picture standing, and one that is ended with no standby in step leaves no picture at all."
+}

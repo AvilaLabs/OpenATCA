@@ -9,7 +9,7 @@
 //! in step that has a feed of its own goes on with the session in the live engine's place (OA-REG-139).
 
 use crate::commands::read_stamp;
-use crate::host_faults::HostWatch;
+use crate::host_faults::{Cover, CoverWatch, HostWatch};
 use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
@@ -65,20 +65,28 @@ fn goes_on(end: Option<End>, in_step: bool, ordered: bool) -> bool {
 }
 
 /// What a standby hears itself, held until it is known whether the live log has it.
-struct Held {
+struct Held<'a> {
     feed: Receiver<ReceiptBatch>,
+    /// See [`Own::at`], and what it was last told.
+    at: &'a mut dyn FnMut(Option<i64>),
+    told: Option<i64>,
     cutoffs: VecDeque<ReceiptBatch>,
     /// The receipt time of the newest cutoff given up for a later one.
     dropped: Option<i64>,
 }
 
-impl Held {
-    /// Takes what the feed has by now.
-    fn listen(&mut self) {
+impl Held<'_> {
+    /// Takes what the feed has by now; `applied` is the receipt time of the last cutoff from the log.
+    fn listen(&mut self, applied: Option<i64>) {
+        if self.told != applied {
+            self.told = applied;
+            (self.at)(applied);
+        }
         while let Ok(batch) = self.feed.try_recv() {
             if self.cutoffs.len() == HELD_CUTOFFS {
                 self.dropped = self.cutoffs.pop_front().map(|old| old.receipt_ns);
             }
+            (self.at)(applied);
             self.cutoffs.push_back(batch);
         }
     }
@@ -100,6 +108,10 @@ impl Held {
 /// What a standby takes over with: its own feed, and where each frame it then makes is given.
 pub struct Own<'a> {
     pub feed: Receiver<ReceiptBatch>,
+    /// Told, as long as the standby follows, the receipt time of the last cutoff it has applied from the
+    /// live log: when it has a new one, and at each cutoff its feed gives. So it says where the standby is,
+    /// and that it runs, whether or not the live engine does anything.
+    pub at: &'a mut dyn FnMut(Option<i64>),
     /// Set when an operator has ordered the switch. The live engine's session is then closed, by its
     /// own program, and the standby goes on from where it ended.
     pub ordered: &'a AtomicBool,
@@ -112,21 +124,28 @@ pub struct Own<'a> {
     /// The entry audit chain of the live engine, for one that has a chain: a record it holds and its log
     /// does not is carried to the standby's own.
     pub old_chain: Option<&'a Path>,
+    /// What stands behind it once it serves, asked before each cutoff.
+    pub cover: &'a dyn Fn() -> Option<Cover>,
 }
 
-/// Steps the session at each cutoff `next` gives, through its log, with the notices of its host, and
-/// gives each result to `shown`. Returns the count of the cutoffs.
+/// Steps the session at each cutoff `next` gives, through its log, with the notices of its host and of
+/// its `cover` (none for a session without a standby by choice), and gives each result to `shown`.
+/// Returns the count of the cutoffs.
 pub fn serve(
     runtime: &mut RegionalRuntime,
     log: &mut FileLog,
     mut watch: HostWatch,
     mut next: impl FnMut() -> Option<ReceiptBatch>,
     shown: &mut dyn FnMut(&RegionalRuntime, &Applied),
+    cover: &dyn Fn() -> Option<Cover>,
 ) -> u64 {
     let mut cutoffs = 0;
+    let mut covered = CoverWatch::default();
     while let Some(batch) = next() {
         let stamp = read_stamp();
-        for notice in watch.before_cutoff(stamp).into_iter().flatten() {
+        let of_cover = covered.before_cutoff(cover());
+        let notices = watch.before_cutoff(stamp).into_iter().chain(of_cover);
+        for notice in notices.flatten() {
             let input = LogInput::HostNotice {
                 class: notice.class,
                 value: notice.value,
@@ -146,24 +165,25 @@ pub fn serve(
 
 /// A log as it grows. It ends once what is beside it says that nothing more comes and every byte
 /// written before that has been read.
-struct Tail<'a, R> {
+struct Tail<'a, 'b, R> {
     log: R,
     finished: PathBuf,
     stopped: PathBuf,
     successor: PathBuf,
     live: &'a mut Watch,
-    held: Option<&'a mut Held>,
+    held: Option<&'a mut Held<'b>>,
+    applied: &'a Cell<Option<i64>>,
     end: &'a Cell<Option<End>>,
 }
 
 /// The follower reads the first file of a live log and no other.
-impl<R: Read> LogSource for BufReader<Tail<'_, R>> {}
+impl<R: Read> LogSource for BufReader<Tail<'_, '_, R>> {}
 
-impl<R: Read> Read for Tail<'_, R> {
+impl<R: Read> Read for Tail<'_, '_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             if let Some(held) = self.held.as_mut() {
-                held.listen();
+                held.listen(self.applied.get());
             }
             let ended = self.end.get().is_some();
             let n = self.log.read(buf)?;
@@ -271,11 +291,13 @@ pub fn stand_by(
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, Mode::Live)?;
     let mut live = Watch::new(log)?;
-    let end = Cell::new(None);
+    let (end, applied) = (Cell::new(None), Cell::new(None));
     let (mut held, serving) = match own {
         Some(own) => (
             Some(Held {
                 feed: own.feed,
+                at: own.at,
+                told: None,
                 cutoffs: VecDeque::with_capacity(HELD_CUTOFFS),
                 dropped: None,
             }),
@@ -284,6 +306,7 @@ pub fn stand_by(
                 own.closed,
                 (own.taken, own.shown),
                 own.old_chain,
+                own.cover,
             )),
         ),
         None => (None, None),
@@ -295,6 +318,7 @@ pub fn stand_by(
         successor: successor_path(log),
         live: &mut live,
         held: held.as_mut(),
+        applied: &applied,
         end: &end,
     };
     let adaptation = regional_adaptation_sha256(&runtime);
@@ -307,7 +331,14 @@ pub fn stand_by(
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
     crate::runtime::regional_replay_weather(&mut runtime, Some(weather.clone()));
     let mut carried = Carried::default();
-    let fault = apply_records(&mut reader, &mut copy, &mut runtime, &mut carried)?;
+    let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
+    let fault = apply_records(
+        &mut reader,
+        &mut copy,
+        &mut runtime,
+        &mut carried,
+        &mut reached,
+    )?;
     drop(reader);
     let end = end.get();
     // A log its engine did not close may end inside a record.
@@ -330,7 +361,8 @@ pub fn stand_by(
     let mut chain = crate::entry_chain_start::Carried::default();
     if goes_on(end, in_step, ordered) {
         succeed(log, &own_dir.join(LOG_FILE))?;
-        if let (Some(held), Some((_, closed, (taken, shown), old_chain))) = (held.as_mut(), serving)
+        if let (Some(held), Some((_, closed, (taken, shown), old_chain, cover))) =
+            (held.as_mut(), serving)
         {
             taken();
             copy.begin_rebuild();
@@ -347,7 +379,7 @@ pub fn stand_by(
                 let next = held.next_after(last);
                 next.filter(|_| !closed.load(Ordering::Acquire))
             };
-            took_over = Some(serve(&mut runtime, &mut copy, watch, next, shown));
+            took_over = Some(serve(&mut runtime, &mut copy, watch, next, shown, cover));
         }
     }
     Ok(Followed {

@@ -50,6 +50,7 @@
     "OA-REG-134",
     "OA-REG-138",
     "OA-REG-139",
+    "OA-REG-140",
     "OA-TRN-001",
     "OA-TRN-004",
     "OA-TRN-005",
@@ -911,6 +912,16 @@
       "requirement_id": "OA-REG-139",
       "file": "tools/oa-regional-measure/tests/serving_cli.rs",
       "test_name": "a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out"
+    },
+    {
+      "requirement_id": "OA-REG-140",
+      "file": "tools/oa-regional-measure/src/supervisor.rs",
+      "test_name": "a_silent_engine_is_ended_only_when_a_standby_in_step_can_go_on"
+    },
+    {
+      "requirement_id": "OA-REG-140",
+      "file": "tools/oa-regional-measure/tests/serving_cli.rs",
+      "test_name": "a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_the_supervisors_death"
     }
   ],
   "proof_refs": []

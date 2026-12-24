@@ -390,3 +390,46 @@ fn a_frame_after_a_restart_is_numbered_past_every_frame_shown_before_it() {
     held.apply(step(5)).unwrap();
     assert_eq!(held.frame_number(3), 6);
 }
+
+// Derivation: an engine begins with its cover taken to be whole, so whole cover is said by nothing and a
+// loss by one notice, which stands past the 60 s of a restart notice until its end is said. A session
+// started without a standby says that once, shows it for 60 s, and shows no fault at any time.
+// REQ: OA-REG-140
+#[test]
+fn lost_cover_stands_until_it_is_back_and_a_session_without_a_standby_says_so_once() {
+    let (mut watch, mut held) = (CoverWatch::default(), HostFaults::default());
+    let mut frame = |at_s: i64, cover| {
+        for notice in watch.before_cutoff(cover).into_iter().flatten() {
+            held.apply(notice).unwrap();
+        }
+        let shown = held.standing(at_s * 1_000_000_000).into_iter().flatten();
+        shown.map(|(subject, _)| subject).collect::<Vec<_>>()
+    };
+    let cover = |supervisor, standby| {
+        Some(Cover {
+            supervisor,
+            standby,
+        })
+    };
+    let (alone, none) = (SUBJECT_NO_SUPERVISOR, SUBJECT_NO_STANDBY);
+    assert!(frame(1, Some(Cover::FULL)).is_empty());
+    assert_eq!(frame(2, cover(true, false)), [none]);
+    assert_eq!(frame(3, cover(false, false)), [alone, none]);
+    assert_eq!(frame(500, cover(false, false)), [alone, none]);
+    assert_eq!(frame(501, cover(false, true)), [alone]);
+    assert!(frame(502, Some(Cover::FULL)).is_empty());
+
+    let mut watch = CoverWatch::default();
+    let said: Vec<_> = (0..3).flat_map(|_| watch.before_cutoff(None)).collect();
+    assert_eq!(said.iter().flatten().count(), 1);
+    let mut held = HostFaults::default();
+    held.apply(said[0].unwrap()).unwrap();
+    let text = "SESSION STARTED WITHOUT A STANDBY".to_owned();
+    let last = NOTICE_SHOWN_NS - 1;
+    for at in [0, last] {
+        let shown: Vec<_> = held.standing(at).into_iter().flatten().collect();
+        assert_eq!(shown, [(SUBJECT_WITHOUT_STANDBY, text.clone())]);
+    }
+    assert!(held.standing(last + 1).iter().all(Option::is_none));
+    assert!(!held.any());
+}

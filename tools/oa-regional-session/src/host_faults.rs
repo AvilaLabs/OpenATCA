@@ -93,6 +93,15 @@ pub const CLASS_RESTARTED_AT_MOST: u8 = 4;
 /// engine numbers them from then on ([`number_step`]). It makes no status.
 pub const CLASS_FRAME_NUMBER: u8 = 5;
 
+/// Whether a supervisor is there that would end this engine if it hung: the value is 1 while none is,
+/// and 0 when there is one again.
+pub const CLASS_SUPERVISOR: u8 = 6;
+/// Whether a standby in step is there: the value is 1 while none is, 0 when there is one again, and
+/// [`WITHOUT_STANDBY`] at the start of a session that is run without one on purpose.
+pub const CLASS_STANDBY: u8 = 7;
+/// The value of [`CLASS_STANDBY`] at the start of a session with no standby and no supervisor by choice.
+pub const WITHOUT_STANDBY: i64 = 2;
+
 /// What the frame number steps by at a restart beside the time of absence: the frames of twelve days.
 const NUMBER_STEP: i64 = 1 << 20;
 
@@ -102,6 +111,10 @@ pub const SUBJECT_RESTARTED: u8 = 0;
 pub const SUBJECT_CLOCK_STEP: u8 = 1;
 /// The late-frame status.
 pub const SUBJECT_LATE: u8 = 2;
+/// No supervisor, no standby, and a session started without them.
+pub const SUBJECT_NO_SUPERVISOR: u8 = 3;
+pub const SUBJECT_NO_STANDBY: u8 = 4;
+pub const SUBJECT_WITHOUT_STANDBY: u8 = 5;
 
 /// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
 /// one-time event; sixty seconds is the gap at which the tracker has dropped every track, so a
@@ -141,6 +154,10 @@ pub const LATE_MAX_MS: u64 = 86_400_000;
 const RESTARTED_END: &str = " S - REPORT TO TECHNICIAN";
 const CLOCK_STEP_END: &str = " S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN";
 const LATE_END: &str = " MS - REPORT TO TECHNICIAN";
+/// MSG-850 to MSG-852.
+const NO_SUPERVISOR: &str = "NO SUPERVISOR - ENGINE HANG NOT COVERED - REPORT TO TECHNICIAN";
+const NO_STANDBY: &str = "NO STANDBY - ENGINE LOSS ENDS THE PICTURE - REPORT TO TECHNICIAN";
+const STARTED_WITHOUT: &str = "SESSION STARTED WITHOUT A STANDBY";
 
 /// The step, as the words of a status: whole seconds and a tenth.
 fn seconds_text(ms: u64) -> String {
@@ -165,6 +182,11 @@ pub struct HostFaults {
     clock: Option<(i64, Option<i64>)>,
     /// The lateness standing, ms.
     late: Option<u64>,
+    no_supervisor: bool,
+    no_standby: bool,
+    /// Whether the session was started without a standby, and the engine time of the first frame that
+    /// showed it, until it has been shown.
+    without: Option<Option<i64>>,
     /// How far the number of a frame is past the count of the run's frames ([`CLASS_FRAME_NUMBER`]).
     number_past: u64,
 }
@@ -181,6 +203,9 @@ impl HostFaults {
             CLASS_LATE => {
                 self.late = u64::try_from(notice.value).ok().filter(|ms| *ms > 0);
             }
+            CLASS_SUPERVISOR => self.no_supervisor = notice.value != 0,
+            CLASS_STANDBY if notice.value == WITHOUT_STANDBY => self.without = Some(None),
+            CLASS_STANDBY => self.no_standby = notice.value != 0,
             CLASS_FRAME_NUMBER => {
                 let step = u64::try_from(notice.value).map_err(|_| "frame number step back")?;
                 self.number_past = self.number_past.wrapping_add(step);
@@ -197,10 +222,10 @@ impl HostFaults {
     }
 
     /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
-    /// stands. A restart and a clock step stand [`NOTICE_SHOWN_NS`] from the first frame that
-    /// shows them; the late notice stands until it is cleared.
-    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 3] {
-        let mut out = [None, None, None];
+    /// stands. A restart, a clock step and a start without a standby stand [`NOTICE_SHOWN_NS`] from the
+    /// first frame that shows them; the others stand until they are cleared.
+    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 6] {
+        let mut out = [const { None }; 6];
         if let Some((absent, at_most, from)) = self.restarted.as_mut() {
             let from = *from.get_or_insert(now_ns);
             if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
@@ -233,12 +258,26 @@ impl HostFaults {
         if let Some(ms) = self.late {
             out[2] = Some((SUBJECT_LATE, format!("PICTURE LATE {ms}{LATE_END}")));
         }
+        if self.no_supervisor {
+            out[3] = Some((SUBJECT_NO_SUPERVISOR, NO_SUPERVISOR.to_owned()));
+        }
+        if self.no_standby {
+            out[4] = Some((SUBJECT_NO_STANDBY, NO_STANDBY.to_owned()));
+        }
+        if let Some(from) = self.without.as_mut() {
+            if now_ns.saturating_sub(*from.get_or_insert(now_ns)) < NOTICE_SHOWN_NS {
+                out[5] = Some((SUBJECT_WITHOUT_STANDBY, STARTED_WITHOUT.to_owned()));
+            } else {
+                self.without = None;
+            }
+        }
         out
     }
 
-    /// Whether any notice stands, for the tests.
+    /// Whether any notice stands.
     pub fn any(&self) -> bool {
-        self.restarted.is_some() || self.clock.is_some() || self.late.is_some()
+        let host = self.restarted.is_some() || self.clock.is_some() || self.late.is_some();
+        host || self.no_supervisor || self.no_standby || self.without.is_some()
     }
 }
 
@@ -385,6 +424,65 @@ impl HostWatch {
                 value: i64::try_from(next).unwrap_or(i64::MAX),
             });
         }
+    }
+}
+
+/// What stands behind an engine if it is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cover {
+    /// A supervisor runs, which ends the engine if it hangs and starts a standby when there is none.
+    pub supervisor: bool,
+    /// A standby is in step, or has not been out of step for long.
+    pub standby: bool,
+}
+
+impl Cover {
+    pub const FULL: Self = Self {
+        supervisor: true,
+        standby: true,
+    };
+}
+
+/// The shell's watch on the engine's cover: the notices to write to the log before a cutoff. Only a
+/// change is written.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverWatch {
+    said: Cover,
+    /// Whether it has been said that the session has no cover by choice.
+    without: bool,
+}
+
+impl Default for CoverWatch {
+    fn default() -> Self {
+        Self {
+            said: Cover::FULL,
+            without: false,
+        }
+    }
+}
+
+impl CoverWatch {
+    /// `cover` is none for a session that is run without a standby on purpose.
+    pub fn before_cutoff(&mut self, cover: Option<Cover>) -> [Option<HostNotice>; 2] {
+        let Some(cover) = cover else {
+            let first = !std::mem::replace(&mut self.without, true);
+            let notice = HostNotice {
+                class: CLASS_STANDBY,
+                value: WITHOUT_STANDBY,
+            };
+            return [first.then_some(notice), None];
+        };
+        let said = std::mem::replace(&mut self.said, cover);
+        let changed = |class, was: bool, is: bool| {
+            (was != is).then_some(HostNotice {
+                class,
+                value: i64::from(!is),
+            })
+        };
+        [
+            changed(CLASS_SUPERVISOR, said.supervisor, cover.supervisor),
+            changed(CLASS_STANDBY, said.standby, cover.standby),
+        ]
     }
 }
 
