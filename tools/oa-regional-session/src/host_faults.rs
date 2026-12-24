@@ -81,15 +81,15 @@ pub const SUBJECT_CLOCK_STEP: u8 = 1;
 pub const SUBJECT_LATE: u8 = 2;
 
 /// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
-/// one-time event; sixty seconds is the longest receipt gap the session accepts (`README`, the
-/// development envelope), so a controller who looked away for a full gap still sees it.
+/// one-time event; sixty seconds is the gap at which the tracker has dropped every track, so a
+/// controller who looked away for that long still sees it.
 pub const NOTICE_SHOWN_NS: i64 = 60_000_000_000;
 
 /// The disagreement of the wall clock with the monotonic clock, over one cutoff period, at which
 /// the wall clock is said to have stepped. A disciplined clock is slewed at most 500 parts per
-/// million (the limit of `adjtime` and of NTP's slew), which is 30 ms over the 60 s longest gap
-/// between cutoffs; one second is 33 times that, and is the cutoff period, so a smaller step cannot
-/// reorder two cutoffs of the log.
+/// million (the limit of `adjtime` and of NTP's slew), which is 30 ms over 60 s between
+/// cutoffs; one second is 33 times that, and is the cutoff period, so a smaller step cannot reorder
+/// two cutoffs of the log.
 pub const CLOCK_STEP_LIMIT_MS: i64 = 1_000;
 
 /// The deadline of a frame, from its receipt cutoff to the frame published: the next cutoff, one

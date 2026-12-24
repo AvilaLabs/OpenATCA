@@ -61,15 +61,23 @@ fn the_console_centre_puts_the_recorded_tracks_on_the_scope() {
 // REQ: OA-REG-078
 #[test]
 fn a_recording_the_runtime_refuses_stops_the_console_with_the_reason() {
-    // Derivation: the example's last receipt is at 10 s; a group at 100 s is 90 s later, past the
-    // 60 s frame gap the runtime accepts, so it refuses that step before applying anything.
-    let mut text = example();
-    text.push_str("v1\t100000000000\t100000000000\t16\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tFLIGHT\tUNASSIGNED\n");
-    let (result, output) = session(&text, 12);
-    let error = result.expect_err("a refused step must stop the session");
-    assert!(
-        error == "frame gap must be positive and at most 60 seconds",
-        "{error}"
-    );
-    let _ = fs::remove_dir_all(&output);
+    // Derivation: the example's last receipt is at 10 s. A group at 11.5 s is off the whole-second
+    // grid of frames, so the runtime refuses that step before applying anything. One at 100 s is
+    // after a gap of 90 s, and the console goes on with it.
+    for (at, refusal) in [
+        (
+            11_500_000_000_i64,
+            Err("frame receipt does not match the selected time resolution".to_owned()),
+        ),
+        (100_000_000_000, Ok(())),
+    ] {
+        let text = format!(
+            "{}v1\t{at}\t{at}\t16\tFLIGHT\t{:032}\tABC101\tZAU1\tFLIGHT\tUNASSIGNED\n",
+            example(),
+            1
+        );
+        let (result, output) = session(&text, 12);
+        assert_eq!(result, refusal);
+        let _ = fs::remove_dir_all(&output);
+    }
 }

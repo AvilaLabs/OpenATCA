@@ -533,8 +533,8 @@ pub struct GapOutcome {
     pub step_ns: u64,
 }
 
-/// Runs `config.warmup_s` seconds, then one receipt cutoff `gap_s` seconds after the last (the
-/// session accepts gaps up to 60 s), and reports whether the session took it. A refusal is the
+/// Runs `config.warmup_s` seconds, then one receipt cutoff `gap_s` seconds after the last,
+/// and reports whether the session took it. A refusal is the
 /// loud kind: the step returns its error and the runtime is left as it was.
 pub fn gap_probe(
     config: &RunConfig,

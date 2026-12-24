@@ -547,7 +547,7 @@
     {
       "requirement_id": "OA-REG-035",
       "file": "tools/oa-regional-session/tests/runtime.rs",
-      "test_name": "an_undeclared_gap_over_sixty_seconds_is_refused_and_exactly_sixty_is_not"
+      "test_name": "a_session_goes_on_after_an_undeclared_gap_of_any_length_and_says_it"
     },
     {
       "requirement_id": "OA-REG-035",

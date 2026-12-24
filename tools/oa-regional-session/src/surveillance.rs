@@ -135,9 +135,9 @@ pub const MAX_OFFLINE_CA_WORK_PER_FRAME: u64 = 8_388_608;
 /// Every pair of [`MAX_OFFLINE_TRACKS`] (75,491,328): the ceiling of the candidate-pair table of any
 /// profile. A profile sizes its own table with [`candidate_capacity`], which is never above this.
 pub const MAX_OFFLINE_CANDIDATE_PAIRS: usize = MAX_OFFLINE_TRACKS * (MAX_OFFLINE_TRACKS - 1) / 2;
-/// Tracker output rows an offline profile may hold between drains. Sizing (C2): the session accepts
-/// a receipt gap of [`MAX_FRAME_GAP_NS`] (60 s), over which every live track emits one tick row a
-/// second until the tracker drops it at 60 s, plus at most [`MAX_OFFLINE_RECEIPT_ROWS`] update rows
+/// Tracker output rows an offline profile may hold between drains. Sizing (C2): over a receipt gap
+/// of any length every live track emits one tick row a second until the tracker drops it at 60 s
+/// ([`MAX_FRAME_GAP_NS`]), plus at most [`MAX_OFFLINE_RECEIPT_ROWS`] update rows
 /// of the cutoff itself: 12,288 * 60 + 8,192 = 745,472 rows. 2^20 = 1,048,576 holds that (the
 /// earlier 262,144 held a 60 s gap only up to 4,369 tracks). Measured by the scale test: see
 /// `scale_run::gap_probe`.
@@ -652,8 +652,8 @@ pub struct Surveillance {
     work: crate::frame_work::FrameWorkState,
     altitude_out_of_range: u64,
     vertical_rate_out_of_range: u64,
-    /// Addresses live when a declared outage's gap was accepted, until the resuming frame counts
-    /// the ones the tracker dropped over the gap.
+    /// Addresses live when a gap over [`MAX_FRAME_GAP_NS`] was taken, until its frame counts the ones
+    /// the tracker dropped over it.
     outage_tracks: Option<Vec<u32>>,
     /// A frame without surveillance keeps its rows in `withheld_rows` (the Mode C intruder alert
     /// reads them whatever the mode shows). Not part of the frame, whose digests are pinned.
@@ -4246,22 +4246,6 @@ pub fn source_index(source: SourceKind) -> usize {
     }
 }
 
-/// A frame gap over [`MAX_FRAME_GAP_NS`] is accepted only when the outage was declared: every feed
-/// that had supplied data is DOWN (a `FEED DOWN` row set at or before the gap's start and not yet
-/// cleared by data or UP). Any other long gap is a lost-input refusal.
-fn outage_declared(s: &Surveillance) -> bool {
-    let mut any = false;
-    for (seen, down) in s.seen.iter().zip(s.down.iter()) {
-        if seen.is_some() {
-            any = true;
-            if !*down {
-                return false;
-            }
-        }
-    }
-    any
-}
-
 /// Every refusal `surveillance_begin` can make before it changes anything. The runtime asks this
 /// before the first item of a cutoff is applied, so a refused frame time leaves the session whole.
 pub(crate) fn surveillance_begin_refusal(s: &Surveillance, time_ns: i64) -> Result<(), String> {
@@ -4287,8 +4271,8 @@ pub(crate) fn surveillance_begin_refusal(s: &Surveillance, time_ns: i64) -> Resu
         let gap = time_ns
             .checked_sub(previous)
             .ok_or("frame time difference overflow")?;
-        if gap <= 0 || (gap > MAX_FRAME_GAP_NS && !outage_declared(s)) {
-            return Err("frame gap must be positive and at most 60 seconds".into());
+        if gap <= 0 {
+            return Err("frame gap must be positive".into());
         }
     }
     Ok(())
@@ -4303,6 +4287,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
                 .map_err(|_| "outage track list allocation refused")?;
             live.extend(tracker_live_iter(s.trk()).map(|(address, _)| address));
             s.outage_tracks = Some(live);
+            s.separation.rules.long_gap = true;
         }
     }
     output_clear(&mut s.drain);
@@ -4925,7 +4910,8 @@ pub fn surveillance_event_backed(
                 // A time-gate-held report is transport evidence, not an applied observation.
                 // Read actual accepted tracker time instead of assuming this offered event won.
                 let accepted = accepted_ns(s, event.source_ns);
-                if accepted != i64::MIN {
+                // The frame that ends a gap over [`MAX_FRAME_GAP_NS`] says it: the feed is lost in it.
+                if accepted != i64::MIN && s.outage_tracks.is_none() {
                     s.track_measurement_seen_ns = Some(accepted);
                 }
                 s.track_down = false;
@@ -9476,12 +9462,15 @@ pub(crate) fn feed_statuses_with_track_period(
                 if age < 0 {
                     return Err("feed age is negative".into());
                 }
-                let age_ms = u32::try_from(age / 1_000_000)
-                    .map_err(|_| "feed age exceeds research envelope")?;
+                let age_ms = u32::try_from(age / 1_000_000);
                 if down || age >= lost_threshold_ns {
-                    FeedState::Lost { age_ms }
+                    age_ms.map_or(FeedState::LostAgeOverflow, |age_ms| FeedState::Lost {
+                        age_ms,
+                    })
                 } else if age >= slow_threshold_ns {
-                    FeedState::Slow { age_ms }
+                    FeedState::Slow {
+                        age_ms: age_ms.unwrap_or(u32::MAX),
+                    }
                 } else {
                     FeedState::Live
                 }
@@ -13707,15 +13696,16 @@ mod tests {
         }
     }
 
-    // Kills moving the declared-outage boundary: the live-track list is kept for a gap over a
-    // minute and only then, and the gap is the later frame minus the earlier one.
+    // Kills moving the boundary: the live-track list is kept for a gap over a minute and only then,
+    // whether or not the feed was said to be down, and the gap is the later frame minus the earlier.
     // REQ: OA-REG-018
     #[test]
-    fn a_declared_outage_gap_keeps_the_live_list_only_beyond_a_minute() -> Result<(), String> {
-        for (gap_s, kept) in [(59_i64, false), (60, false), (61, true), (120, true)] {
+    fn a_gap_keeps_the_live_list_only_beyond_a_minute() -> Result<(), String> {
+        let gaps = [(59_i64, false), (60, false), (61, true), (120, true)];
+        for ((gap_s, kept), up) in gaps.into_iter().flat_map(|g| [(g, false), (g, true)]) {
             let mut s = new_surveillance();
             surveillance_begin(&mut s, 10 * SECOND_NS)?;
-            surveillance_event(&mut s, &track_feed_state(10 * SECOND_NS, false, 1))?;
+            surveillance_event(&mut s, &track_feed_state(10 * SECOND_NS, up, 1))?;
             surveillance_finish(&mut s, None)?;
             assert!(s.outage_tracks.is_none());
             let next = (10 + gap_s) * SECOND_NS;
@@ -13723,15 +13713,6 @@ mod tests {
             surveillance_begin(&mut s, next)?;
             assert_eq!(s.outage_tracks.is_some(), kept, "gap {gap_s} s");
         }
-        // A gap over a minute with no declared outage is refused, one of exactly a minute is not.
-        let mut s = new_surveillance();
-        surveillance_begin(&mut s, 10 * SECOND_NS)?;
-        surveillance_finish(&mut s, None)?;
-        assert_eq!(surveillance_begin_refusal(&s, 70 * SECOND_NS), Ok(()));
-        assert_eq!(
-            surveillance_begin_refusal(&s, 71 * SECOND_NS).unwrap_err(),
-            "frame gap must be positive and at most 60 seconds"
-        );
         Ok(())
     }
 

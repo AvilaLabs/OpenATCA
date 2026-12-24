@@ -192,7 +192,9 @@ pub fn resume(
     }
     // The records were judged again as they were written to the new log, under the present rules
     // whatever the old log named.
-    crate::session_rules::name_in_log(runtime, &mut log)?;
+    if crate::runtime::regional_rules(runtime).named != crate::session_rules::PRESENT {
+        crate::session_rules::name_in_log(runtime, &mut log)?;
+    }
     log.end_rebuild();
     let new_log_stop = log.stop().cloned();
     Ok((

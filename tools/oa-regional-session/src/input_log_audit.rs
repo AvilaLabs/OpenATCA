@@ -85,8 +85,9 @@ pub(crate) fn apply(runtime: &mut RegionalRuntime, input: &AuditInput) -> Applie
     }
 }
 
-/// Writes the rule at the start of the log of a live session, before its first cutoff. Every program
-/// that writes a live log calls this: without it the log replays under the old rule.
+/// Writes the rule at the start of the log of a live session, before its first cutoff, and the rules
+/// the session is judged under. Every program that writes a live log calls this: without it the log
+/// replays under the old rule.
 pub fn start(
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut RegionalRuntime,
@@ -94,6 +95,6 @@ pub fn start(
     log.apply_strict(
         runtime,
         &crate::input_log::LogInput::Audit(AuditInput::EntryRule),
-    )
-    .map(|_| ())
+    )?;
+    crate::session_rules::name_in_log(runtime, log)
 }

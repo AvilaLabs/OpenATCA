@@ -836,7 +836,7 @@
     {
       "name": "chain_setup",
       "class": "NOT NEEDED",
-      "what": "The session starts its chain, says that entries wait for their records, and says which rule its log follows for entry records and which rules it judges conflicts by.",
+      "what": "The session starts its chain, says that entries wait for their records, and says which rule its log follows for entry records and which rules it judges traffic by.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "start_entry_audit_at",
       "inputs": [

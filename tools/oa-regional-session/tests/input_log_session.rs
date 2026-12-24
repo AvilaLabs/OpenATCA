@@ -66,8 +66,9 @@ fn run_logged_with(
 
 fn synthetic_rows() -> String {
     let mut text = String::from("OA-RS\t1\n");
+    // The input stops for 70 s after the third second, and no feed is said to be down.
     for second in 1..=6_i64 {
-        let t = second * SECOND;
+        let t = (second + if second > 3 { 70 } else { 0 }) * SECOND;
         let lon = -869_990_000 + second * 12_000;
         text.push_str(&format!(
             "v1\t{t}\t{t}\t{second}\tSURVEILLANCE\t{:032X}\tABC101\tZAU1\tPOS\t410000000\t{lon}\t10000\t100000\t0\t0\tCALLSIGN\tABC101\n",
@@ -75,7 +76,7 @@ fn synthetic_rows() -> String {
         ));
     }
     // A row that does not parse is set aside, and the set-aside is logged too.
-    text.push_str("v1\t7000000000\t7000000000\t99\tNOPE\tx\tx\tx\tx\n");
+    text.push_str("v1\t77000000000\t77000000000\t99\tNOPE\tx\tx\tx\tx\n");
     text
 }
 
@@ -99,7 +100,7 @@ fn a_cli_session_log_replays_from_the_file_with_identical_evidence() {
     .expect("replay from disk matches the live evidence");
     assert!(report.contains("replay matches live evidence"), "{report}");
     let lines = std::fs::read_to_string(&evidence).unwrap();
-    assert!(lines.lines().any(|line| line.contains("\tframe\t")));
+    assert!(lines.lines().any(|line| line.contains("\tframe\t6\t")));
     assert!(lines.lines().any(|line| line.contains("row set aside")));
 
     // Alter one frame digest in the live evidence: the check names that record and frame.
@@ -381,8 +382,8 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     let free = temp("fills-free");
     run_free(rows.as_bytes(), &free);
     let dir = temp("fills");
-    // Five records fit, the rule of the entry records and four cutoffs; the session has more.
-    oa_regional_session::input_log_file::set_thread_limits(Some((5, u64::MAX)));
+    // Six records fit, the rules of the entry records and of the traffic and four cutoffs; the session has more.
+    oa_regional_session::input_log_file::set_thread_limits(Some((6, u64::MAX)));
     let log = run_logged(rows.as_bytes(), &dir, RegionalCliProfile::Default);
     oa_regional_session::input_log_file::set_thread_limits(None);
     // Every frame was published, as with no log.
@@ -398,7 +399,7 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("input_log_stopped\t"))
         .map(str::to_owned)
         .expect("the manifest names the stop");
-    assert!(stop.starts_with("input_log_stopped\t5\t"), "{stop}");
+    assert!(stop.starts_with("input_log_stopped\t6\t"), "{stop}");
     assert!(stop.contains("input log full"), "{stop}");
     // A run whose log is a part of it is not marked complete: its marker says what it is.
     assert!(free.join("out/COMPLETE").exists());
@@ -413,13 +414,13 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("stopped\t"))
         .expect("a stop line");
     assert!(
-        stopped.starts_with("stopped\t5\tinput log full"),
+        stopped.starts_with("stopped\t6\tinput log full"),
         "{stopped}"
     );
     let unlogged = lines.last().unwrap();
     assert!(unlogged.starts_with("unlogged\t"), "{unlogged}");
     assert!(unlogged["unlogged\t".len()..].parse::<u64>().unwrap() > 0);
-    // The five records it holds replay to the live evidence of those records.
+    // The six records it holds replay to the live evidence of those records.
     let report = replay_input_log(
         &log,
         &ModelSource::Synthetic,
@@ -429,7 +430,7 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     )
     .expect("the valid prefix matches the live evidence");
     assert!(
-        report.contains("replay matches live evidence: 5 records"),
+        report.contains("replay matches live evidence: 6 records"),
         "{report}"
     );
     assert!(report.contains("INPUT LOG STOPPED AT "), "{report}");
@@ -535,7 +536,7 @@ fn the_route_settings_are_logged_and_replay_with_identical_evidence_and_are_abse
 /// there), which is enough: what the test is about is whether a chain stands behind it.
 fn input_with_a_controller_entry() -> String {
     let mut text = synthetic_rows();
-    text.push_str("v1\t8000000000\t8000000000\t100\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000\n");
+    text.push_str("v1\t78000000000\t78000000000\t100\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\tCOMMAND\tPLAN00000001\t1\t1\t1\tASSIGNED\t12000\n");
     text
 }
 

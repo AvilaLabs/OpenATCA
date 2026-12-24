@@ -204,9 +204,9 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     assert_eq!(summary.unlogged, 0);
     // 54 before the request record: the 14 more are the request of each of the 9 control lines and of
     // the 5 NEXT that advance the session first; the 4 more are the display's report of each frame
-    // those that took a step put on the screen; the last is the rule its entry records follow, which
-    // every live log names at its start.
-    assert_eq!(summary.records, 73);
+    // those that took a step put on the screen; the last 2 are the rule its entry records follow and
+    // the rules of its traffic, which every live log names at its start.
+    assert_eq!(summary.records, 74);
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,
@@ -276,15 +276,14 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
     // This preset has a 5,556 m minimum, below 5 NM, and the log states no separation settings, so
     // every replay says first that the present rule is used: checked and matching, unchecked, and
     // against evidence this build does not reach, as an earlier build's under this preset may be.
-    // It names no rules either, and an area inhibit was made in it, so that is said next.
+    // It names the present rules, so the area inhibit made in it is no change to tell of.
     let note = crate::cli::SEPARATION_RULE_CHANGED;
     let replayed = replayed.unwrap();
     let said: Vec<&str> = replayed.lines().collect();
-    assert_eq!(said.len(), 3, "{replayed}");
+    assert_eq!(said.len(), 2, "{replayed}");
     assert_eq!(said[0], note);
-    assert!(said[1].starts_with(RULE_CHANGED), "{replayed}");
     assert_eq!(
-        said[2],
+        said[1],
         format!("replay matches live evidence: {} records", summary.records)
     );
     let unchecked = crate::cli::replay_runtime_log(
@@ -325,7 +324,7 @@ fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
     let mut file = FileLog::create(&log, model_sha).unwrap();
     *file.side_mut() = InputSide::in_dir(&dir);
     if named {
-        crate::cli::set_session_separation(&mut runtime, Some(&mut file), None).unwrap();
+        crate::input_log_audit::start(&mut file, &mut runtime).unwrap();
     }
     if inhibit {
         let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n53\tconfigure\n".to_vec();

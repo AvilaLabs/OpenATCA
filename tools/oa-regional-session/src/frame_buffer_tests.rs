@@ -54,9 +54,9 @@ fn a_refused_cutoff_leaves_no_trace_in_the_next_frame() {
         regional_step(&mut a, &batch).expect("frame");
         regional_step(&mut b, &batch).expect("frame");
     }
-    // A cutoff 200 s on is past the 60 s gap the session accepts: refused, runtime as it was.
-    let refused = regional_step(&mut a, &load.batch(212).expect("batch"));
-    assert!(refused.is_err(), "the gap is refused");
+    // A cutoff before the last one is refused, runtime as it was.
+    let refused = regional_step(&mut a, &load.batch(11).expect("batch"));
+    assert!(refused.is_err(), "the cutoff is refused");
     let batch = load.batch(13).expect("batch");
     let after_refusal = regional_step(&mut a, &batch).expect("frame after the refusal");
     let alone = regional_step(&mut b, &batch).expect("frame");

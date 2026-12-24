@@ -88,8 +88,7 @@ that an executable was built from a claimed source commit. Frame evidence uses s
 formatting and is reproducible for a fixed executable, not a general wire API.
 
 The development envelope is explicit: 32 retained flight records and 32 simultaneous tracks; 512 admitted frames;
-whole-second positive receipt cutoffs separated by at most 60 seconds, unless every feed is declared
-`DOWN` across the gap; 100,000 input events;
+whole-second positive receipt cutoffs, each later than the last; 100,000 input events;
 256 measurement/flight events per receipt; 256 retained route revisions and 256 cursors across the session; 16 MiB
 normalized input; 768 bytes per row; 256 bytes per filed route/cursor text; 64 MiB adaptation.
 GROUND and GROUND_UNKNOWN evidence stays in the same atomic receipt group but does not use the

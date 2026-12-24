@@ -141,10 +141,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-034** Rows whose source time is after their receipt are counted per feed with the feed's
   share. A feed that loses more than half its rows this way makes the import `INCOMPLETE`.
 - **OA-REG-035** The importers write `FEED <feed> DOWN 2` at a feed's last data before an outage and
-  `FEED <feed> UP 2` where it resumes; the batch and window importers write the same rows. The runtime
-  crosses a frame gap over 60 s only when every feed that has supplied data is down: tracks and the
-  nets are withheld while it lasts, and tracks dropped across it are counted as
-  `tracks_dropped_in_outage`. Any other gap over 60 s is refused.
+  `FEED <feed> UP 2` where it resumes; the batch and window importers write the same rows. While every
+  feed that has supplied data is down, tracks and the nets are withheld.
+  - **A gap over 60 s.** A session whose input stops goes on from the first cutoff after the gap, however long it was and
+    whether or not a feed was said to be down. The tracks older than the drop age are dropped, by the tracker's own rule, and
+    counted as `tracks_dropped_in_outage`. The first frame after it, and each until the tracker takes a report again, gives the
+    surveillance feed as lost, with its age (status kind 8), and withholds tracks and the nets, so no alert is published from
+    data of before the gap. The aircraft are new tracks, shown as they are confirmed, by the third cutoff at one report a second.
+  - **Limit.** The next cutoff must be later than the last one taken. After a cutoff whose time was wrongly far ahead, the right
+    ones are refused until the input's time has passed it.
 - **OA-REG-036** Every tracker counter is published in the frame index (cumulative and as the frame's
   change), the compact report and the hour summary; a test names every field, so a new counter cannot
   go unpublished.
@@ -2101,7 +2106,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-110** The engine runs on sensor time. No alert, coast, age or expiry reads the host wall clock, so a step of
   that clock changes none of them (the state digest of a run whose clock is stepped at the stamp seam equals the
   uninterrupted run's). The shell compares the wall clock with the monotonic clock over each cutoff; a disagreement
-  over 1,000 ms (`CLOCK_STEP_LIMIT_MS`: a slew of 500 ppm is 30 ms in the longest 60 s gap) is written as a
+  over 1,000 ms (`CLOCK_STEP_LIMIT_MS`: a slew of 500 ppm is 30 ms in 60 s) is written as a
   `HostNotice` (class 2) and published as kind 24, subject 1, `HOST CLOCK STEPPED FORWARD|BACK {s.t} S - LOG TIMES NOT
   RELIABLE - REPORT TO TECHNICIAN` (message 701), for 60 seconds. The step is rounded to 100 ms. Setting the system
   clock needs root: the drill steps the stamp the engine reads (`seam_injected`).
@@ -2556,8 +2561,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   the run with no node on mains, and a replay of the log gives the same state digests.
   - **Tests.** `tests/power_node.rs`.
 
-- **OA-REG-136** The input log of a session on a facility's conflict-alert preset names the rules its run judged traffic
-  under, by a number, before the first cutoff (record 57). The numbers and what each means are the table at the head of
+- **OA-REG-136** The input log of every session names the rules its run judged traffic under, by a number, before the first
+  cutoff (record 57). The numbers and what each means are the table at the head of
   `tools/oa-regional-session/src/session_rules.rs`; a change of rule that can change a replay takes the next one. A
   replay runs the present rules, whatever the log names, and says first, naming both, when the log's are earlier ones that
   can have judged that session otherwise. A log that names a later number than the program knows is refused.
@@ -2565,13 +2570,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     area inhibit of conflict alert was accepted in the log. For the probe's of number 2 (OA-REG-073): when a volume of the
     preset, the default included, has a vertical minimum over 1,000 ft. The probe's list is in no digest of the evidence, only the banner's count of
     pairs not evaluated is, in the picture, so such a replay can match and list other conflicts, and the notice says so.
-    Each change has a line of its own. A session with no preset has one minimum and admits no inhibit
-    (OA-CA-060), so its log names no rules and its replay says nothing.
+    A session with no preset has one minimum and admits no inhibit (OA-CA-060), so its replay says nothing of either. For
+    the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. Each change has a line of
+    its own. A log that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
   - **Tests.** `a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered` (`operator_log_limit_tests.rs`),
     `a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out` (`operator_probe_rule_tests.rs`),
     `a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own` (the same file),
+    `a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap` and
     `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`).
 
 - **OA-REG-135** The rows of a frame are the tracks the tracker holds at the frame's time, one row each: the rows of

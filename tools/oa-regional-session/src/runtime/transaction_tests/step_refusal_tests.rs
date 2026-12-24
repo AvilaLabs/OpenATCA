@@ -183,7 +183,7 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
     // A filed route without a full flight key is no longer a step refusal: it is set aside alone
     // (see `a_filed_route_without_a_full_key_is_quarantined_and_its_batch_commits`).
 
-    // A frame time off the second grid and one more than a minute after the last frame.
+    // A frame time off the second grid.
     let error = refused_then_continued(
         runtime,
         &first(),
@@ -205,14 +205,6 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
         error,
         "frame receipt does not match the selected time resolution"
     );
-    let error = refused_then_continued(
-        runtime,
-        &first(),
-        &batch(62, vec![position(62, 1, 0xabc)]),
-        // Exactly a minute after the last frame is still admitted.
-        &batch(61, vec![position(61, 1, 0xabc)]),
-    );
-    assert_eq!(error, "frame gap must be positive and at most 60 seconds");
     // A second frame at the same time is not after the last one.
     let error = refused_then_continued(
         runtime,
@@ -220,7 +212,7 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
         &batch(1, vec![position(1, 1, 0xabc)]),
         &next,
     );
-    assert_eq!(error, "frame gap must be positive and at most 60 seconds");
+    assert_eq!(error, "frame gap must be positive");
 }
 
 // REQ: OA-REG-018

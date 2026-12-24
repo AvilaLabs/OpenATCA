@@ -1952,18 +1952,14 @@ fn admit_session_input<'a>(
     })
 }
 
-/// Names the rules of the run in its log, then sets the 3 NM settings before the first cutoff,
-/// through the log when there is one: the host's,
+/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
 /// or the default under a minimum below 5 NM, so that every log written under such a minimum
 /// states them and a replay can tell a log from before the rule (OA-CA-070).
 pub(crate) fn set_session_separation(
     runtime: &mut crate::runtime::RegionalRuntime,
-    mut log: Option<&mut FileLog>,
+    log: Option<&mut FileLog>,
     given: Option<crate::separation_mode::SeparationSettings>,
 ) -> Result<(), String> {
-    if let Some(log) = log.as_deref_mut() {
-        crate::session_rules::name_in_log(runtime, log)?;
-    }
     let Some(settings) = given
         .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
     else {

@@ -3,14 +3,16 @@
 //! A log holds what a run was given, and a replay judges it again with the present code. Where the
 //! code has changed since, the replay can differ from the run through no fault of the log, so the
 //! log names the rules by number and the replay says when they are not the present ones. A change
-//! of rule that can change a replay takes the next number and a line in [`changes_since`]; the old
+//! of rule that can change a replay takes the next number and a note in [`changes_since`]; the old
 //! rule itself is not kept.
 //!
 //! | number | rules |
 //! |---|---|
-//! | 0 | what a log that names none was run with |
+//! | none | those before 3: until then only a log on a conflict-alert preset named its rules, and that from 1 on |
+//! | 0 | those before 1 |
 //! | 1 | conflict alert: the vertical minimum is the largest at either aircraft and the midpoint (OA-CA-008), and an area inhibit hides a pair only when it holds both aircraft and the midpoint, now and at the predicted loss, and an alert it has let go again only after a wait (OA-CA-035) |
 //! | 2 | conflict probe: the vertical minimum of a pair is the largest that conflict alert's volumes give either aircraft or the midpoint in a segment of the prediction, and never under 1,000 ft, where it was 1,000 ft everywhere (OA-REG-073) |
+//! | 3 | a session goes on from the first cutoff after a gap over 60 s; it refused that cutoff and every later one, unless every feed was declared down (OA-REG-035) |
 
 use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -23,15 +25,18 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = 2;
+pub const PRESENT: u16 = 3;
 
-/// What a session knows of its rules: the number its log named, and whether a conflict-alert area
-/// inhibit was made, under which the rules before 1 hid other alerts.
+/// What a session knows of its rules: the number its log named, and what it has had that earlier rules
+/// judged otherwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionRules {
     /// 0 until the log names one.
     pub(crate) named: u16,
+    /// A conflict-alert area inhibit was made: the rules before 1 hid other alerts under it.
     pub(crate) area_inhibit: bool,
+    /// Two cutoffs in turn were over 60 s apart: the rules before 3 refused the later one.
+    pub(crate) long_gap: bool,
 }
 
 pub(crate) fn encode(enc: &mut Enc, number: u16) -> u8 {
@@ -56,31 +61,34 @@ pub(crate) fn apply(runtime: &mut RegionalRuntime, number: u16) -> Applied {
     }
 }
 
-/// Names the present rules in `log`, if it does not already and they can matter to the session:
-/// only a facility's conflict-alert preset gives different minima or admits an inhibit.
+/// Names the present rules in `log`.
 pub(crate) fn name_in_log(runtime: &mut RegionalRuntime, log: &mut FileLog) -> Result<(), String> {
-    if crate::runtime::regional_rules(runtime).named != PRESENT
-        && crate::runtime::regional_ca_config_in_use(runtime).is_some()
-    {
-        log.apply_strict(runtime, &LogInput::SessionRules { number: PRESENT })?;
-    }
-    Ok(())
+    log.apply_strict(runtime, &LogInput::SessionRules { number: PRESENT })
+        .map(|_| ())
 }
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 2] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 3] {
     let rules = crate::runtime::regional_rules(runtime);
+    let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None; 2];
+        return [None, None, gap];
     };
     let alert = rules.area_inhibit || oa_ca::vertical_minima_differ(config);
     let probe = ProbeMinima::of(config).widest_ft() > PROBE_VERTICAL_FT;
     [
         (rules.named < 1 && alert).then_some(CONFLICT_RULE_CHANGED),
         (rules.named < 2 && probe).then_some(PROBE_RULE_CHANGED),
+        gap,
     ]
 }
+
+const GAP_RULE_CHANGED: &str = "GAP RULE CHANGED: the log is of rules before 3 and holds two \
+cutoffs over 60 s apart. Its run refused the later one and every cutoff after it, unless every feed \
+had been declared down. It is replayed under rules 3: the session goes on from the first cutoff after \
+the gap, which gives the surveillance feed as lost (OA-REG-035). The replay may have frames the run \
+did not.";
 
 pub(crate) const CONFLICT_RULE_CHANGED: &str = "CONFLICT ALERT RULE CHANGED: the log names no \
 rules, so its run judged a pair at its midpoint alone, for the vertical minimum and for an area \
@@ -99,6 +107,52 @@ replay can match it and list other conflicts.";
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::scale_load::LoadVariant;
+    use crate::scale_run::{centre_for, new_runtime, profile_for};
+
+    // Derivation: two cutoffs with no report, `gap` seconds apart. A gap of 60 s was taken under every
+    // rule; one of 61 s was refused before 3, by a log of rules 2 and by one that names none.
+    // REQ: OA-REG-136, OA-REG-035
+    #[test]
+    fn a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap() {
+        let new =
+            || new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
+        for (number, gap, said) in [
+            (None, 61, true),
+            (Some(2), 61, true),
+            (Some(2), 60, false),
+            (Some(PRESENT), 61, false),
+        ] {
+            let name = format!("oa-gap-rule-{}-{number:?}-{gap}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("run.oalog");
+            let mut runtime = new();
+            let model = crate::runtime::regional_adaptation_sha256(&runtime);
+            let mut log = FileLog::create(&path, model).unwrap();
+            if let Some(number) = number {
+                log.apply_strict(&mut runtime, &LogInput::SessionRules { number })
+                    .unwrap();
+            }
+            for second in [1, 1 + gap] {
+                let batch = crate::ReceiptBatch {
+                    receipt_ns: second * crate::surveillance::SECOND_NS,
+                    source_clock_regressions: 0,
+                    events: Vec::new(),
+                    route_text: Default::default(),
+                };
+                let stamp = crate::entry_audit::Stamp::default();
+                log.apply_strict(&mut runtime, &LogInput::Step { batch, stamp })
+                    .unwrap();
+            }
+            assert_eq!(log.finish().stop, None);
+            let msaw = crate::cli::MsawSource::Disabled;
+            let text = crate::cli::replay_runtime_log(new(), &path, &msaw, None).unwrap();
+            assert_eq!(text.starts_with(GAP_RULE_CHANGED), said, "{number:?} {gap}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     // Derivation: a later program's rules are not known here, and 0 is what a log without the record
     // means, so neither is a number a record may hold.

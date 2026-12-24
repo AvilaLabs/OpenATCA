@@ -136,9 +136,9 @@ fn a_run_with_the_bank_is_the_run_without_it_plus_its_digest_record() {
     };
     assert_eq!(masked(&live_on)[1..], masked(&live_off)[..]);
     let (with, without) = (body(&live_on), body(&live_off));
-    // The rule of the entry records, then three cutoffs that are the same.
-    assert_eq!(with[1..5], without[..4]);
-    assert_ne!(with[5], without[4]);
+    // The rules of the entry records and of the traffic, then three cutoffs that are the same.
+    assert_eq!(with[1..6], without[..5]);
+    assert_ne!(with[6], without[5]);
     let settings =
         String::from_utf8(oa_sealed::read(on_dir.join("out").join("settings.tsv")).unwrap())
             .unwrap();

@@ -249,8 +249,8 @@ fn a_replay_given_another_sector_config_is_refused_by_name() {
         error.contains("is not the one the log was written under"),
         "{error}"
     );
-    // After the rule of the entry records and the start of the chain.
-    assert!(error.contains("record 2"), "{error}");
+    // After the two rules and the start of the chain.
+    assert!(error.contains("record 3"), "{error}");
     cleanup(&[&log, &evidence, &config, &other], &output);
 }
 
