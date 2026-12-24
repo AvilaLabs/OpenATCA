@@ -1061,6 +1061,29 @@ jobs:
         run: |
           out="$RUNNER_TEMP/time-budgets"
           python3 tools/check_time_budgets.py --reports "$out" --base-commit "$(cat "$out/base-commit" 2>/dev/null)"
+  # Every region of a reviewed safety crate that no test runs has a row with its class and reason (OA-MEAS-003,
+  # docs/verification/COVERAGE_ANALYSIS.md). Once per landing, not again at night on the same commit: the listing
+  # changes only with the code. A few minutes of one runner. Synthetic data only.
+  coverage-check:
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Every region no test runs has a reviewed row
+        run: .github/scripts/coverage_check.sh
+      - name: Attach the listing
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-check
+          path: ${{ runner.temp }}/show-nightly-branch.txt
+          if-no-files-found: warn
+          retention-days: 30
   # Short coverage-guided run of every fuzz target (docs/FUZZING.md). fuzz/ is its own workspace
   # with its own Cargo.lock; the root workspace never builds it. The corpus is the committed
   # synthetic seeds (the real-data corpora from make_corpora.py are not redistributable).

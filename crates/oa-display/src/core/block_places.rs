@@ -293,6 +293,7 @@ mod tests {
         assert!(!segment_crosses_box(l((0, 15), (9, 15)), b));
         assert!(!segment_crosses_box(l((0, 0), (30, 5)), b));
         assert!(!segment_crosses_box(l((0, 15), (30, 15)), [10, 10, 10, 20]));
+        assert!(!segment_crosses_box(l((15, 0), (15, 30)), [10, 10, 20, 10]));
     }
 
     // Two lines cross only at a point inside both. REQ: OA-DSP-149

@@ -217,6 +217,28 @@ class CoverageAnalysis(unittest.TestCase):
                 self.classify(Path(docs) / "coverage" / "oa-track.md")
                 self.assertEqual(a.main(["x", "check", str(shown), docs, "--root", d]), 0)
 
+    # REQ: OA-MEAS-003
+    def test_a_file_still_open_is_counted_and_not_checked_and_a_new_file_of_the_crate_is_checked(self):
+        still = "crates/oa-ca/src/open.rs"
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(a, "OPEN_FILES", frozenset({still})):
+            shown = Path(d) / "show.txt"
+            docs = str(Path(d) / "docs")
+            shown.write_text(listing(still, ROWS))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(a.main(["x", "check", str(shown), docs, "--root", d]), 0)
+            self.assertIn(f"not covered by this check yet: {still}, 2 regions", out.getvalue())
+            shown.write_text(listing(still, ROWS) + listing(FILE, ROWS))
+            self.assertEqual(a.main(["x", "check", str(shown), docs, "--root", d]), 1)
+            a.main(["x", "generate", str(shown), docs, "--root", d])
+            self.assertNotIn(still, (Path(docs) / "coverage" / "oa-ca.md").read_text())
+
+    # REQ: OA-MEAS-003
+    def test_every_file_still_open_exists_and_belongs_to_a_reviewed_crate(self):
+        files = a.source_files(Path(__file__).resolve().parents[2])
+        self.assertLessEqual(a.OPEN_FILES, set(files))
+        self.assertLessEqual({a.group_of(f) for f in a.OPEN_FILES}, set(a.REVIEWED))
+
     @unittest.mock.patch.object(a, "REVIEWED", {"oa-ca": ("oa-ca",), "oa-display-core": ("oa-display",)})
     # REQ: OA-MEAS-003
     def test_a_file_of_each_crate_and_the_display_core_get_their_own_table(self):

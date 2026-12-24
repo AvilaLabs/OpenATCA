@@ -147,15 +147,20 @@ pub fn ownership_line_fits_with(
     {
         return Ok(false);
     }
+    let (text, _) = budgeted_text(line)?;
+    Ok(left16(proj, text_str(&text).len(), sizes.ownership) >= 0)
+}
+
+/// The line's text, within its budget, and its colour.
+fn budgeted_text(line: &OwnershipLine) -> Result<(TextBuf, u8), DisplayError> {
     let mut text = text_new();
-    line_text(line, &mut text);
-    let content = text_str(&text);
-    if text_clipped(&text) || content.len() > OWNERSHIP_TEXT_BYTES {
+    let colour = line_text(line, &mut text);
+    if text_clipped(&text) || text_str(&text).len() > OWNERSHIP_TEXT_BYTES {
         return Err(DisplayError::BadView(
             "ownership status exceeds its text budget",
         ));
     }
-    Ok(left16(proj, content.len(), sizes.ownership) >= 0)
+    Ok((text, colour))
 }
 
 fn check_identifiers(line: &OwnershipLine) -> Result<(), DisplayError> {
@@ -344,14 +349,8 @@ pub fn build_ownership_line_with(
             "frame leaves no room for ownership status row",
         ));
     }
-    let mut text = text_new();
-    let colour = line_text(line, &mut text);
+    let (text, colour) = budgeted_text(line)?;
     let content = text_str(&text);
-    if text_clipped(&text) || content.len() > OWNERSHIP_TEXT_BYTES {
-        return Err(DisplayError::BadView(
-            "ownership status exceeds its text budget",
-        ));
-    }
     let left16 = left16(proj, content.len(), sizes.ownership);
     if left16 < 0 {
         return Err(DisplayError::BadView(

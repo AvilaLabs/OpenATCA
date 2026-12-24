@@ -1083,13 +1083,14 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   `#[cfg(test)] mod name;` declaration mounts are test code and are left out of the figures. The export and the tables
   are the artifact, and no percentage is a threshold.
   A profile that cannot be read (of a program a test killed) is named and left out, which can only show less coverage.
-  The input set to `check` runs only the tests of the reviewed safety crates on the pinned nightly, and
+  The input set to `check`, and the `coverage-check` job of `after-land.yml` on every landing, run only the tests of
+  the reviewed safety crates on the pinned nightly, and
   `.github/scripts/coverage_analysis.py` reads their line and branch listing and checks it against
   `docs/verification/coverage/<crate>.md` (index and totals in `COVERAGE_ANALYSIS.md`), which have a row, with its
   class and reason, for each region that no test runs in the safety crates of its list `REVIEWED`. That
   job fails on a region of those crates without a row, a badly formed row, a reason that cites nothing where its class
-  needs a file and line, and a row not yet reviewed. The other safety crates are open: the check prints how many
-  regions each has.
+  needs a file and line, and a row not yet reviewed. The other safety crates, and the files in its list
+  `OPEN_FILES`, are open: the check prints how many regions each has.
   - **Tests.** `.github/scripts/test_coverage_report.py` (the files counted, the crate of a file, the percentage
     rounding, the safety order and sums, the ranking, the executables read from the build, the files a `cfg(test)`
     module mounts) and `.github/scripts/test_coverage_analysis.py` (the regions, their keys, the check and generate).

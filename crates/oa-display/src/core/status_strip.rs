@@ -28,6 +28,11 @@ const CONSOLE_ROW_PITCH_PX: u32 = 9;
 const MODE_ROW_MAX_CHARS: usize = 77;
 const CONSOLE_ROW_CHARS: usize = 64;
 const MAX_CONSOLE_BYTES: usize = CONSOLE_ROW_CHARS * 2;
+// A text buffer holds the mode row and both console rows whole, so neither is ever clipped.
+const _: () = assert!(
+    MODE_ROW_MAX_CHARS <= crate::core::text::TEXT_BYTES
+        && MAX_CONSOLE_BYTES <= crate::core::text::TEXT_BYTES
+);
 const HEADING_ROW_MAX_CHARS: usize = crate::core::text::TEXT_BYTES;
 const SAFETY_ROW_MAX_CHARS: usize = crate::core::text::TEXT_BYTES;
 const MAX_DECIMAL_U64_DIGITS: usize = 20;
@@ -421,14 +426,9 @@ pub fn declutter_notice_text(count: usize) -> Result<TextBuf, DisplayError> {
 }
 
 fn counted_notice(head: &str, count: usize, tail: &str) -> Result<TextBuf, DisplayError> {
-    let count = u64::try_from(count).map_err(|_| DisplayError::TooLarge {
-        what: "data-block notice count",
-        requested: u128::MAX,
-        limit: u64::MAX as u128,
-    })?;
     let mut text = text_new();
     text_push_str(&mut text, head);
-    text_push_dec(&mut text, count, 0);
+    text_push_dec(&mut text, count as u64, 0);
     text_push_str(&mut text, tail);
     if text_clipped(&text) {
         return Err(DisplayError::BadView(
@@ -476,11 +476,6 @@ pub fn regional_strip_requirements_with(
     let mut maximum_console = text_new();
     for _ in 0..MAX_CONSOLE_BYTES {
         text_push_char(&mut maximum_console, b' ');
-    }
-    if text_clipped(&maximum_console) {
-        return Err(DisplayError::BadView(
-            "maximum operator console is unrepresentable",
-        ));
     }
     let console = text_str(&maximum_console);
     for mode in [
@@ -554,9 +549,6 @@ pub fn regional_operator_rows(
     }
     let mut mode_text = text_new();
     text_push_str(&mut mode_text, mode);
-    if text_clipped(&mode_text) {
-        return Err(DisplayError::BadView("regional mode row is too long"));
-    }
     let mut rows = [text_new(); 2];
     let mut count = 0usize;
     for (index, bytes) in console.as_bytes().chunks(CONSOLE_ROW_CHARS).enumerate() {
@@ -566,9 +558,6 @@ pub fn regional_operator_rows(
         let line = core::str::from_utf8(bytes)
             .map_err(|_| DisplayError::BadView("regional console encoding is invalid"))?;
         text_push_str(row, line);
-        if text_clipped(row) {
-            return Err(DisplayError::BadView("regional console row is too long"));
-        }
         count += 1;
     }
     Ok(RegionalOperatorRows {

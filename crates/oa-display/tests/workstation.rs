@@ -8,7 +8,10 @@
 )]
 
 use oa_display::core::workstation::*;
-use oa_display::interaction::interaction_new;
+use oa_display::eram::Look;
+use oa_display::interaction::{
+    interaction_new, select_target, InteractionResult, InteractionState,
+};
 use oa_display::list::*;
 use oa_display::palette as pal;
 use oa_display::project::{projection_new, Projection};
@@ -65,8 +68,18 @@ fn build(
     receipt: Option<&EntryReceipt>,
     list: &mut DisplayList,
 ) -> Result<RSideFrameReport, DisplayError> {
+    let look = (Look::Product, 100, &interaction_new());
+    build_as(p, pos, receipt, list, look)
+}
+
+fn build_as(
+    p: &Projection,
+    pos: &Position,
+    receipt: Option<&EntryReceipt>,
+    list: &mut DisplayList,
+    (look, text_percent, interaction): (Look, u16, &InteractionState),
+) -> Result<RSideFrameReport, DisplayError> {
     let set: TargetSet = targets_new(1).unwrap();
-    let interaction = interaction_new();
     build_r_side(
         list,
         &RSideFrame {
@@ -75,13 +88,13 @@ fn build(
             position: pos,
             targets: &set,
             traffic_style: &DEFAULT_STYLE,
-            interaction: &interaction,
+            interaction,
             entry_receipt: receipt,
             ownership: &[],
             alerts: &[],
-            look: oa_display::eram::Look::Product,
+            look,
             destinations: &[],
-            text_percent: 100,
+            text_percent,
             status_percent: 100,
         },
     )
@@ -474,4 +487,35 @@ fn a_traffic_style_the_builder_refuses_is_refused_before_the_banner_is_added() {
     };
     assert!(build_r_side(&mut l, &frame).is_err());
     assert!(l.rects.x0.is_empty());
+}
+
+// Derivation: a text scale whose notice size is over the 255 pixels a size can say is refused by its
+// name. The ERAM look has no band and its mark needs a text row: a list without one refuses it. A
+// refused selection adds its status row, which the overlay holds beside the mark and not beside the
+// mark and a receipt.
+// Break: draw at the largest size a byte holds; drop the error of the mark's or the status' push.
+// REQ: OA-DSP-143
+#[test]
+fn a_text_scale_past_a_byte_and_a_list_without_room_for_a_row_are_refused() {
+    let (p, r_side) = (projection(600), position(R_SIDE));
+    let mut state = interaction_new();
+    let past = (Look::Product, u16::MAX, &state);
+    assert_eq!(
+        build_as(&p, &r_side, None, &mut list(), past),
+        Err(DisplayError::BadView("R-side text scale is out of range"))
+    );
+    let overlay = r_side_overlay_caps();
+    for (texts, drawn) in [(0, false), (1, true)] {
+        let mut l = list_new(ListCaps { texts, ..overlay }).unwrap();
+        let built = build_as(&p, &r_side, None, &mut l, (Look::Eram, 100, &state));
+        assert_eq!((built.is_ok(), l.rects.x0.len()), (drawn, 0));
+    }
+    let selected = select_target(&mut state, &[], 1, 0, 0, None);
+    assert!(matches!(selected, InteractionResult::Refused(_)));
+    let receipt = receipt(EntryOutcome::Applied);
+    for (receipt, drawn) in [(None, true), (Some(&receipt), false)] {
+        let mut l = list_new(overlay).unwrap();
+        let built = build_as(&p, &r_side, receipt, &mut l, (Look::Product, 100, &state));
+        assert_eq!(built.is_ok(), drawn);
+    }
 }

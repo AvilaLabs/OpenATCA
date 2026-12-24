@@ -274,48 +274,28 @@ jobs:
           retention-days: 30
   # The check of the coverage analysis (docs/verification/COVERAGE_ANALYSIS.md): fails on a region of a reviewed
   # crate that no test runs and nobody has reviewed. It runs the tests of the reviewed crates only, on the leg with
-  # branch counts, so it takes minutes where the whole workspace takes about two hours. Synthetic data only.
+  # branch counts, so it takes minutes where the whole workspace takes about two hours. after-land.yml runs the same
+  # script on every landing. Synthetic data only.
   coverage-check:
     if: ${{ inputs.coverage == 'check' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      RUSTFLAGS: -C instrument-coverage -Z coverage-options=branch
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Configure isolated synthetic data root
         run: python3 .github/scripts/configure_test_data_root.py
-      - name: Toolchain
-        run: rustup toolchain install nightly-2026-08-21 --profile minimal --component llvm-tools
-      - name: Build and run the instrumented tests of the reviewed crates
-        run: |
-          set -euo pipefail
-          mapfile -t packages < <(python3 .github/scripts/coverage_analysis.py packages)
-          cargo +nightly-2026-08-21 test "${packages[@]}" --no-run --locked --message-format=json > "$RUNNER_TEMP/build.json"
-          python3 .github/scripts/coverage_report.py objects "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/objects.txt"
-          mkdir -p "$RUNNER_TEMP/prof"
-          LLVM_PROFILE_FILE="$RUNNER_TEMP/prof/%p-%m.profraw" cargo +nightly-2026-08-21 test "${packages[@]}" --no-fail-fast --locked
-      - name: Line and branch listing of the safety crates
-        run: |
-          set -euo pipefail
-          bin="$(rustc +nightly-2026-08-21 --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
-          "$bin/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/cov.profdata"
-          objects=()
-          while IFS= read -r exe; do objects+=(-object "$exe"); done < <(tail -n +2 "$RUNNER_TEMP/objects.txt")
-          mapfile -t sources < <(python3 .github/scripts/coverage_analysis.py sources)
-          "$bin/llvm-cov" show --use-color=false --show-branches=count -instr-profile "$RUNNER_TEMP/cov.profdata" "$(head -n 1 "$RUNNER_TEMP/objects.txt")" "${objects[@]}" "${sources[@]}" > "$RUNNER_TEMP/show-nightly-branch.txt"
+      - name: Every region no test runs has a reviewed row
+        run: .github/scripts/coverage_check.sh
       - name: Attach the listing
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-check
           path: ${{ runner.temp }}/show-nightly-branch.txt
+          if-no-files-found: warn
           retention-days: 30
-      - name: Every region no test runs has a reviewed row
-        run: python3 .github/scripts/coverage_analysis.py check "$RUNNER_TEMP/show-nightly-branch.txt" docs/verification
   # One runner, both targets, so the only difference between the two sides is the C library. A
   # measurement only; the path check is in repro.yml. This is
   # a dispatch input on this file, not a new workflow file, because a workflow can only be

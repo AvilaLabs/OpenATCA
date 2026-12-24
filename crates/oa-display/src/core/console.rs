@@ -227,7 +227,9 @@ pub fn parse_demo(line: &str) -> Result<DemoAction, String> {
             (Some(unit), _) => return Ok(DemoAction::Handoff(HandoffEntry::Accept(unit))),
             // A number is the console's own entry and is read as it always was; anything else is
             // not a neighbour and is refused here, in the demo's words.
-            (None, _) if !digits_only(name) => return Err(HANDOFF_UNIT_REFUSAL.into()),
+            (None, _) if !name.bytes().all(|b| b.is_ascii_digit()) => {
+                return Err(HANDOFF_UNIT_REFUSAL.into())
+            }
             (None, _) => {}
         }
     }
@@ -608,11 +610,6 @@ pub const CONSOLE_WORDS: [WordDoc; 31] = [
 /// The refusal of a demo handoff entry whose unit is neither a number nor a neighbour. The engine
 /// writes it after `REFUSED: `.
 pub const HANDOFF_UNIT_REFUSAL: &str = "HANDOFF UNIT MUST BE WEST, EAST, NORTH OR SOUTH";
-
-/// One or more ASCII digits and nothing else.
-fn digits_only(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-}
 
 /// A run of at most `max_len` ASCII digits and nothing else (no sign, no space), as a number.
 fn digits(text: &str, max_len: usize) -> Option<u16> {
@@ -1164,6 +1161,23 @@ mod tests {
             console("SELECT 2000000"),
             Err("SELECT requires a positive full address".to_owned())
         );
+    }
+
+    // An address typed and one carried in a request keep the same limits.
+    // Break: take zero, or 26 bits.
+    // REQ: OA-DEMO-007
+    #[test]
+    fn the_address_rule_refuses_zero_and_more_than_the_flag_and_24_bits() {
+        let refused = Err("SEP requires a positive full hexadecimal address".to_owned());
+        for (address, text, want) in [
+            (1, "1", Ok(1)),
+            (0x01ff_ffff, "0x1FFFFFF", Ok(0x01ff_ffff)),
+            (0x0200_0000, "2000000", refused.clone()),
+            (0, "0", refused),
+        ] {
+            assert_eq!(check_address(address, "SEP"), want);
+            assert_eq!(parse_address(text, "SEP"), want);
+        }
     }
 
     // REQ: OA-DEMO-007

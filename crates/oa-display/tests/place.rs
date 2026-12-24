@@ -76,6 +76,25 @@ fn targets_on_the_map_are_placed_in_the_order_given_and_the_rest_are_counted() {
     }
 }
 
+// Derivation: the point opposite the centre on the projection's conformal sphere has no place on the plane:
+// 180 / n degrees of longitude from the centre and its conformal latitude negated, for this centre
+// 42.1843073 S, 91.9102399 E. It is a loss, not a target off the map.
+// Break: count it as off the map.
+// REQ: OA-DIF-006
+#[test]
+fn a_target_the_projection_cannot_place_is_counted_as_a_loss_and_not_as_off_the_map() {
+    let mut set = targets_new(2).unwrap();
+    let st = targets_place(&mut set, &proj(), &[at(1, -421_843_073, 919_102_399)]);
+    assert_eq!(
+        st,
+        PlaceStats {
+            unprojectable: 1,
+            ..PlaceStats::default()
+        }
+    );
+    assert!(targets_columns(&set).addr.is_empty());
+}
+
 // REQ: OA-DIF-006
 #[test]
 fn a_target_the_set_has_no_room_for_is_counted_by_the_set_and_not_as_placed() {

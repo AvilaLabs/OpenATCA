@@ -189,16 +189,13 @@ enum Place {
     Box(i32, i32, i32, i32),
     /// Wholly outside the picture.
     Off,
-    /// A level that is none, or a corner the projection cannot place.
+    /// A corner the projection cannot place.
     Unplaced,
 }
 
 fn place(proj: &Projection, c: &WxCell) -> Place {
     let (w, h) = (i64::from(proj.width) * 16, i64::from(proj.height) * 16);
     let top = i64::from(proj.top_inset) * 16;
-    if level_colour(c.level).is_none() {
-        return Place::Unplaced;
-    }
     // The four corners: the projection can turn a latitude and longitude rectangle a little, so
     // the rectangle is the bounds of all four.
     let (Some(a), Some(b), Some(nw), Some(se)) = (
@@ -1328,5 +1325,95 @@ mod tests {
                 no_room: 1
             }
         );
+    }
+
+    // REQ: OA-DSP-187
+    #[test]
+    fn a_cell_past_any_edge_of_the_picture_is_off_it() {
+        // Derivation: a cell 10 degrees north, south, east or west of the centre is wholly outside a
+        // 20 NM picture: nothing is drawn and none is said to have no place.
+        // Break: leave out one of the four edges.
+        let p = proj();
+        let mut l = list_new(weather_caps(4, 800, 600)).unwrap();
+        let far = 100_000_000;
+        let cells = [(far, 0), (-far, 0), (0, far), (0, -far)]
+            .map(|(lat, lon)| cell(CENTRE.0 + lat, CENTRE.1 + lon, 3));
+        let s = draw(&mut l, &p, &cells).unwrap();
+        assert_eq!((s.drawn, s.off_picture, s.unplaced), (0, 4, 0));
+        assert!(l.rects.x0.is_empty());
+    }
+
+    // REQ: OA-DSP-187, OA-WX-018
+    #[test]
+    fn a_line_of_the_pattern_stops_at_an_area_in_the_middle_and_goes_on_past_it() {
+        // Derivation: an area 0.1 degree each way about the centre, on the map from pixel 336 to 464
+        // across and 230 to 400 down. The line across at 318 and the line down at 384 pass through
+        // it, so each has two stretches that end at its edges, to 2 pixels.
+        // Break: let a line that has begun run to its end.
+        let p = proj();
+        let c = cell(CENTRE.0, CENTRE.1, 1);
+        let area = WxExtent {
+            south_e7: c.south_e7,
+            west_e7: c.west_e7,
+            north_e7: c.north_e7,
+            east_e7: c.east_e7,
+        };
+        let mut lines = Vec::new();
+        let room = pattern_room(800, 600);
+        assert_eq!(lay_pattern(&p, Some(&area), room, &mut lines), 0);
+        let (west, north) = project(&p, c.north_e7, c.west_e7).unwrap();
+        let (east, south) = project(&p, c.south_e7, c.east_e7).unwrap();
+        let near = |a: i32, b: i32| (a - b).abs() <= 32;
+        let (x, y) = (384 * 16, 318 * 16);
+        let across: Vec<_> = lines.iter().filter(|l| l.1 == y && l.3 == y + 16).collect();
+        let down: Vec<_> = lines.iter().filter(|l| l.0 == x && l.2 == x + 16).collect();
+        assert_eq!((across.len(), down.len()), (2, 2), "{across:?} {down:?}");
+        assert!(across[0].0 == 0 && near(across[0].2, west), "{across:?}");
+        assert!(near(across[1].0, east) && across[1].2 == 800 * 16);
+        assert!(down[0].1 == 480 && near(down[0].3, north), "{down:?}");
+        assert!(near(down[1].1, south) && down[1].3 == 600 * 16);
+    }
+
+    // REQ: OA-DSP-189
+    #[test]
+    fn a_refused_file_turns_the_age_row_to_the_alert_colour_and_the_cells_keep_their_legend() {
+        // Derivation: the cells of the last good file are drawn while it is current, so their legend
+        // is; the refusal is said in the alert colour.
+        // Break: take the colour from the state alone.
+        let p = proj();
+        let h = WxHeader {
+            refused: true,
+            ..header(WxMode::Terminal, WxState::Current, 0, "WX FILE REFUSED")
+        };
+        let mut l = list_new(weather_caps(0, 800, 600)).unwrap();
+        append_weather_notice(&mut l, &p, &h, 0).unwrap();
+        assert_eq!((text_at(&l, 0), l.texts.colour[0]), (h.text, ALERT));
+        assert_eq!(l.rects.x0.len(), LEGEND_RECTS);
+    }
+
+    // REQ: OA-DSP-191
+    #[test]
+    fn a_notice_with_one_row_too_few_is_refused_whole_wherever_the_room_ends() {
+        // Derivation: the terminal notice with cells left out is nine texts and ten rectangles; with
+        // any fewer of either it fails, and the list is as it was.
+        // Break: drop the error of the no-coverage outline, the last rectangle, or of the last text.
+        let p = proj();
+        let h = header(WxMode::Terminal, WxState::Current, 1, "WX");
+        let full = ListCaps {
+            texts: 9,
+            rects: LEGEND_RECTS,
+            ..weather_caps(0, 800, 600)
+        };
+        let short = (0..full.texts)
+            .map(|texts| ListCaps { texts, ..full })
+            .chain((0..full.rects).map(|rects| ListCaps { rects, ..full }));
+        for caps in short {
+            let mut l = list_new(caps).unwrap();
+            assert!(append_weather_notice(&mut l, &p, &h, 0).is_err());
+            assert!(l.texts.x.is_empty() && l.rects.x0.is_empty() && !l.faulted);
+        }
+        let mut l = list_new(full).unwrap();
+        append_weather_notice(&mut l, &p, &h, 0).unwrap();
+        assert_eq!((l.texts.x.len(), l.rects.x0.len()), (9, LEGEND_RECTS));
     }
 }

@@ -688,6 +688,13 @@ mod tests {
         })
         .unwrap();
         assert!(append_wake_cues(&mut small, &p, &[on, on]).is_err());
+        // Nor with room for the line and the tick and none for the figures.
+        let mut no_text = list_new(ListCaps {
+            texts: 0,
+            ..CUE_CAPS
+        })
+        .unwrap();
+        assert!(append_wake_cues(&mut no_text, &p, &[on]).is_err());
     }
 
     // The top inset is outside the map: a cue on it is off the picture, one on its edge is on.
@@ -858,6 +865,14 @@ mod tests {
             crate::core::scene::LAYER_TEXT,
         )
         .unwrap();
+        append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
+        assert_eq!(first(&l), right.0);
+        // Nor does a map polyline there.
+        let mut l = big_list();
+        let map = crate::core::scene::LAYER_TEXT;
+        begin_polyline_w(&mut l, palette::DIM_TEXT, map, 1).unwrap();
+        push_vertex(&mut l, right.0 + 16 * 10, right.1 - 16 * 20).unwrap();
+        push_vertex(&mut l, right.0 + 16 * 10, right.1 + 16 * 20).unwrap();
         append_wake_cues(&mut l, &p, &[cue(CueState::Alert)]).unwrap();
         assert_eq!(first(&l), right.0);
         // The same cue twice: the second's figures are elsewhere and clear of the first's.
@@ -1109,5 +1124,36 @@ mod tests {
         want.push(((mx, my - row), ALIGN_CENTRE));
         want.push(((mx, my + row - 160), ALIGN_CENTRE));
         assert_eq!(candidate_places(from, to).to_vec(), want);
+    }
+
+    // The figures' box may touch each edge of the map area and not pass it: 800 by 600 with 30 px on top.
+    // Break: leave out one edge.
+    // REQ: OA-DSP-157
+    #[test]
+    fn the_figures_fit_the_map_area_to_the_pixel_on_every_side() {
+        for (x0, y0, x1, y1, fits) in [
+            (0, 30, 800, 600, true),
+            (-1, 30, 800, 600, false),
+            (0, 29, 800, 600, false),
+            (0, 30, 801, 600, false),
+            (0, 30, 800, 601, false),
+        ] {
+            let b = TextBounds { x0, y0, x1, y1 };
+            assert_eq!(box_on_picture(&proj(), &b), fits, "{b:?}");
+        }
+    }
+
+    // A cue whose ends fall on one place has no direction for a tick: its figures alone say the state.
+    // Break: draw a tick of no length.
+    // REQ: OA-DSP-157
+    #[test]
+    fn a_cue_of_no_length_has_its_figures_and_no_tick() {
+        let mut c = cue(CueState::Alert);
+        (c.to_lat_e7, c.to_lon_e7) = (c.from_lat_e7, c.from_lon_e7);
+        let mut l = list();
+        let stats = append_wake_cues(&mut l, &proj(), &[c]).unwrap();
+        assert_eq!((stats.drawn, stats.figures_not_placed), (1, 0));
+        assert!(l.lines.x0.is_empty());
+        assert_eq!(text_of(&l, 0), "W 3.2/4.0");
     }
 }

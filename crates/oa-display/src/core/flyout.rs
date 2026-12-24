@@ -218,7 +218,6 @@ pub fn place(
             && r[1] >= bounds[1]
             && r[2] <= bounds[2]
             && r[3] <= bounds[3]
-            && !overlaps(r, anchor)
             && avoid.iter().all(|a| !overlaps(r, a))
     };
     for side in sides(mid, alert) {
@@ -348,6 +347,14 @@ mod tests {
         let alert = [520, 280, 600, 300];
         let got = place(&anchor, size, &[alert], &bounds, Some((560, 290))).unwrap();
         assert!(got[2] <= anchor[0], "{got:?}");
+        // An alert to the left, below and above, each nearer along that axis: the opposite side.
+        for (alert, want) in [
+            ((330, 321), [464, 300, 514, 420]),
+            ((431, 420), [400, 176, 450, 296]),
+            ((431, 220), [400, 344, 450, 464]),
+        ] {
+            assert_eq!(place(&anchor, size, &[], &bounds, Some(alert)), Some(want));
+        }
         // Alerts all round: it slides along the edge to the first clear place.
         let wall = [[464, 100, 560, 330], [100, 100, 396, 840]];
         let got = place(&anchor, size, &wall, &bounds, Some((520, 200))).unwrap();
@@ -373,5 +380,6 @@ mod tests {
         assert!(!dwell_keeps(&held, DWELL_MARGIN_PX, 93, 120));
         assert!(!dwell_keeps(&held, DWELL_MARGIN_PX, 166, 120));
         assert!(!dwell_keeps(&held, DWELL_MARGIN_PX, 120, 146));
+        assert!(!dwell_keeps(&held, DWELL_MARGIN_PX, 120, 93));
     }
 }

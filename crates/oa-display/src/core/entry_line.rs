@@ -321,4 +321,49 @@ mod tests {
         line.take();
         assert_eq!(line.last(), "QZ 110");
     }
+
+    // Break: let the cursor pass the end.
+    // REQ: OA-UI-029
+    #[test]
+    fn the_cursor_moves_right_to_the_end_and_no_farther() {
+        let mut line = EntryLine::default();
+        assert!(line.is_empty() && line.overstrike());
+        line.move_cursor(true);
+        assert_eq!(line.cursor(), 0);
+        typed(&mut line, "AB");
+        assert!(!line.is_empty());
+        line.move_cursor(false);
+        line.move_cursor(false);
+        for want in [1, 2, 2] {
+            line.move_cursor(true);
+            assert_eq!(line.cursor(), want);
+        }
+    }
+
+    // Break: cut a long text to the line's length, or keep it to recall.
+    // REQ: OA-UI-029, OA-UI-030
+    #[test]
+    fn a_text_too_long_for_the_line_is_refused_and_is_not_kept_to_recall() {
+        let mut line = EntryLine::new();
+        line.set("QZ 110").unwrap();
+        line.remember("QZ 120");
+        let long: String = core::iter::repeat_n('A', ENTRY_BYTES + 1).collect();
+        assert_eq!(line.set(&long), Err(Refused::Full));
+        assert_eq!((line.text(), line.cursor()), ("QZ 110", 6));
+        line.remember(&long);
+        assert_eq!(line.last(), "QZ 120");
+    }
+
+    // Break: leave the old line when the one put back is empty.
+    // REQ: OA-UI-030
+    #[test]
+    fn the_line_to_recall_is_put_back_as_it_was_empty_or_not() {
+        let mut line = EntryLine::new();
+        line.remember("HEADING 270 UAL2064");
+        for text in ["QZ 110", ""] {
+            line.restore_last(text);
+            assert_eq!(line.last(), text);
+        }
+        assert!(!line.recall());
+    }
 }

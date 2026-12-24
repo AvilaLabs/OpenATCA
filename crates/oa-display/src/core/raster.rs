@@ -150,7 +150,7 @@ pub fn render_work_charge(l: &DisplayList, spec: &FrameSpec) -> Result<u128, Ren
     let h = u128::from(spec.height);
     let pixels = w * h;
     let axis = w + h;
-    let rows = [
+    let rows: u128 = [
         l.lines.x0.len(),
         l.rects.x0.len(),
         l.circles.x.len(),
@@ -158,13 +158,8 @@ pub fn render_work_charge(l: &DisplayList, spec: &FrameSpec) -> Result<u128, Ren
         l.texts.x.len(),
     ]
     .iter()
-    .try_fold(0u128, |sum, n| sum.checked_add(*n as u128));
-    let Some(rows) = rows else {
-        return Err(RenderError::WorkLimit {
-            requested: u128::MAX,
-            limit: MAX_RENDER_WORK,
-        });
-    };
+    .map(|n| *n as u128)
+    .sum();
     let poly = l.poly_x.len() as u128;
     let text = l.text.len() as u128;
     if rows > (MAX_LIST_ROWS as u128) * 5
@@ -208,12 +203,7 @@ fn rect_pixels(l: &DisplayList, spec: &FrameSpec) -> u128 {
     let shared = r.x0.len().min(r.y0.len()).min(r.x1.len()).min(r.y1.len());
     let extra = (r.x0.len().max(r.y0.len()).max(r.x1.len()).max(r.y1.len()) - shared) as u128;
     let mut sum = extra * u128::from(spec.width) * u128::from(spec.height);
-    for i in 0..shared {
-        let (Some(&x0), Some(&y0), Some(&x1), Some(&y1)) =
-            (r.x0.get(i), r.y0.get(i), r.x1.get(i), r.y1.get(i))
-        else {
-            continue;
-        };
+    for (((&x0, &y0), &x1), &y1) in r.x0.iter().zip(&r.y0).zip(&r.x1).zip(&r.y1) {
         let (x0, y0, x1, y1) = (i64::from(x0), i64::from(y0), i64::from(x1), i64::from(y1));
         let left = ((x0.min(x1) + 8) >> 4).max(0);
         let right = ((x0.max(x1) + 8) >> 4).min(w);
@@ -969,21 +959,19 @@ fn draw_layer(c: &mut Canvas<'_>, l: &DisplayList, layer: u8, table: &[u32; PALE
         }
     }
     let t = &l.texts;
-    for (i, (((((x, y), size), align), k), ly)) in
+    for (((((((x, y), size), align), k), ly), s), n) in
         t.x.iter()
             .zip(&t.y)
             .zip(&t.size)
             .zip(&t.align)
             .zip(&t.colour)
             .zip(&t.layer)
-            .enumerate()
+            .zip(&t.start)
+            .zip(&t.len)
     {
         if *ly != layer {
             continue;
         }
-        let (Some(s), Some(n)) = (t.start.get(i), t.len.get(i)) else {
-            continue;
-        };
         let (s, n) = (*s as usize, *n as usize);
         if let Some(text) = l.text.get(s..s + n) {
             draw_text(

@@ -253,9 +253,8 @@ pub fn push_conflict_banner_at(
     layer: u8,
     size: u8,
 ) -> Result<[i32; 4], DisplayError> {
-    banner_rows(list, origin, pairs.len(), more, layer, size, |n| {
-        pairs.get(n).map(|&(a, b)| (a, b, ""))
-    })
+    let rows = pairs.iter().map(|&(a, b)| (a, b, ""));
+    banner_rows(list, origin, rows, more, layer, size)
 }
 
 /// Marks of a banner row's grade, at most this many characters: they stand in the gap of three
@@ -273,24 +272,21 @@ pub fn push_conflict_banner_graded_at(
     layer: u8,
     size: u8,
 ) -> Result<[i32; 4], DisplayError> {
-    banner_rows(list, origin, pairs.len(), more, layer, size, |n| {
-        pairs.get(n).copied()
-    })
+    banner_rows(list, origin, pairs.iter().copied(), more, layer, size)
 }
 
-/// The banner of `count` pairs, row `n` given by `row(n)`.
+/// The banner of `pairs`, each two identities and the marks of its grade.
 fn banner_rows<'a>(
     list: &mut DisplayList,
     origin: (i32, i32),
-    count: usize,
+    pairs: impl ExactSizeIterator<Item = (&'a str, &'a str, &'a str)>,
     more: usize,
     layer: u8,
     size: u8,
-    row: impl Fn(usize) -> Option<(&'a str, &'a str, &'a str)>,
 ) -> Result<[i32; 4], DisplayError> {
     let pitch = banner_pitch_px_at(size);
-    let rows = count.min(BANNER_ROWS);
-    let more = more + count - rows;
+    let rows = pairs.len().min(BANNER_ROWS);
+    let more = more + pairs.len() - rows;
     let (x0, y0) = origin;
     let x1 = x0 + banner_width_px_at(size);
     let y1 = y0 + banner_height_px_at(rows, more, size);
@@ -328,10 +324,7 @@ fn banner_rows<'a>(
         "CONFLICT ALERT",
     )?;
     let col = BANNER_ID_CHARS * i32::from(size) + 3 * i32::from(size);
-    for n in 0..rows {
-        let Some((a, b, marks)) = row(n) else {
-            break;
-        };
+    for (n, (a, b, marks)) in pairs.take(rows).enumerate() {
         let y = y0 + title_h + 4 + n as i32 * pitch;
         if !marks.is_empty() && marks.len() <= BANNER_MARK_CHARS {
             push_text(
@@ -757,5 +750,25 @@ mod tests {
         push_conflict_banner(&mut p, (10, 20), &plain, 1, 14).unwrap();
         assert_eq!(p.texts.x.len() + 3, l.texts.x.len());
         assert_eq!(banner_graded_caps(4).texts, banner_caps(4).texts + 4);
+    }
+
+    // A list short of one row of any table the banner needs refuses it and is faulted, so a banner that names fewer
+    // aircraft than it counts is never drawn.
+    // Break: drop the error of the last push, the `+1 MORE` row.
+    // REQ: OA-DSP-152, OA-DSP-174
+    #[test]
+    fn a_banner_the_list_has_no_room_for_is_refused_at_every_row_it_draws() {
+        let pairs = [("A1", "B1", "!!"), ("A2", "B2", "!")];
+        let refused = |caps: ListCaps| {
+            let mut l = list_new(caps).unwrap();
+            let drawn = push_conflict_banner_graded_at(&mut l, (0, 0), &pairs, 3, 14, BANNER_SIZE);
+            assert_eq!(l.faulted, drawn.is_err());
+            drawn.is_err()
+        };
+        let full = banner_graded_caps(2);
+        assert!(!refused(full));
+        assert!(refused(ListCaps { rects: 0, ..full }));
+        assert!((0..full.texts).all(|texts| refused(ListCaps { texts, ..full })));
+        assert!((0..full.lines).all(|lines| refused(ListCaps { lines, ..full })));
     }
 }

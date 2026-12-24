@@ -655,11 +655,6 @@ pub fn rasterize_incremental(
             Some(rows) => redraw_band(l, spec, buf, cache, key, inc, rows),
         };
         if let Some(drawn) = drawn {
-            if let Drawn::Rows { lo, hi } = drawn {
-                if lo <= hi {
-                    inc.dirty_from = inc.dirty_from.min(lo as usize);
-                }
-            }
             inc.valid = true;
             return Ok(drawn);
         }
@@ -675,8 +670,8 @@ pub fn rasterize_incremental(
 }
 
 /// Draws the rows `lo..=hi` of the frame: the cached background there, then the primitives of the
-/// other layers that can touch them. `None` when the background is not the one for `key` or a
-/// table holds more primitives in the band than a band redraw visits; nothing was written then.
+/// other layers that can touch them. `None` when the background is not the one for `key`; nothing
+/// was written then.
 fn redraw_band(
     l: &DisplayList,
     spec: &FrameSpec,
@@ -690,8 +685,7 @@ fn redraw_band(
     for t in 0..TABLES {
         let x = inc.hits.get_mut(t)?;
         x.clear();
-        // Room was made for one hit per row of the table, and a push never passes it.
-        let room = *inc.room.get(t)?;
+        // Room was made for one hit per row of the table, so a push does not allocate.
         let (layers, spans) = (inc.layer.get(t)?, inc.span.get(t)?);
         for i in 0..*inc.len.get(t)? {
             let (layer, span) = (*layers.get(i)?, *spans.get(i)?);
@@ -699,9 +693,6 @@ fn redraw_band(
                 continue;
             }
             if unpack_span(span).is_some_and(|(a, b)| a <= hi && b >= lo) {
-                if x.len() >= room {
-                    return None;
-                }
                 x.push(i as u32);
             }
         }
@@ -732,6 +723,7 @@ fn redraw_band(
     }
     note_background_reused(cache);
     inc.bands += 1;
+    inc.dirty_from = inc.dirty_from.min(lo);
     Some(Drawn::Rows {
         lo: u32::try_from(lo).ok()?,
         hi: u32::try_from(hi).ok()?,
@@ -790,6 +782,8 @@ pub fn frame_digest_incremental(
     Ok(h.finalize())
 }
 
+#[cfg(test)]
+mod hits_tests;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

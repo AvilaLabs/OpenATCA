@@ -9,8 +9,8 @@
     "crates/oa-ca/tests/ca.rs": 4951,
     "crates/oa-demo-engine/src/core/mod.rs": 7341,
     "crates/oa-display-present/src/linux.rs": 2129,
-    "crates/oa-display/src/core/raster.rs": 2754,
-    "crates/oa-display/src/core/raster_inc.rs": 2692,
+    "crates/oa-display/src/core/raster.rs": 2742,
+    "crates/oa-display/src/core/raster_inc.rs": 2686,
     "crates/oa-display/src/core/safety.rs": 2788,
     "crates/oa-display/src/core/scene.rs": 2439,
     "crates/oa-display/src/core/traffic.rs": 4302,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 973748
+  "rust_lines": 974158
 }

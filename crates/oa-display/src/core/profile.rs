@@ -410,24 +410,7 @@ pub fn apply_brightness(
     buf: &mut [u8],
     b: Brightness,
 ) -> Result<(), RenderError> {
-    check_frame(spec, buf.len())?;
-    if b == BRIGHTNESS_FULL {
-        return Ok(());
-    }
-    let (width, stride, height) = (
-        spec.width as usize,
-        spec.stride as usize,
-        spec.height as usize,
-    );
-    for row in buf.chunks_exact_mut(stride).take(height) {
-        if let Some(visible) = row.get_mut(..width * 4) {
-            for p in visible.as_chunks_mut::<4>().0 {
-                let c = dim_colour(u32::from_le_bytes(*p), b.0);
-                *p = u32::to_le_bytes(c);
-            }
-        }
-    }
-    Ok(())
+    apply_brightness_rows(spec, buf, b, 0, spec.height as usize)
 }
 
 #[cfg(test)]

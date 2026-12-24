@@ -798,7 +798,6 @@ fn append_final_monitor_frame_impl(
     let source = AlertHeaderSource::FinalMonitor { degraded };
     let validated = validate_and_project_markers(
         projection,
-        markers.len(),
         markers.iter().map(final_marker_as_alert),
         marker_budget,
         ProducerRefusalInput::default(),
@@ -970,7 +969,6 @@ fn select_visible_marker(
 
 fn validate_and_project_markers<I>(
     projection: &Projection,
-    input_count: usize,
     markers: I,
     marker_budget: usize,
     producer_omitted: ProducerRefusalInput,
@@ -978,7 +976,7 @@ fn validate_and_project_markers<I>(
     doubts: Option<&[MarkerDoubt]>,
 ) -> Result<ValidatedMarkerSet, DisplayError>
 where
-    I: IntoIterator<Item = Result<AlertMarker, DisplayError>>,
+    I: ExactSizeIterator<Item = Result<AlertMarker, DisplayError>>,
 {
     let producer_total = producer_omitted
         .graded
@@ -1004,17 +1002,11 @@ where
         visible_high_severity: 0,
         refused_warning: producer_omitted.graded.warning,
     };
+    let input_count = markers.len();
     let prioritize = input_count > marker_budget;
-    let mut seen = 0usize;
     let mut previous_address = 0u32;
-    for (index, item) in markers.into_iter().enumerate() {
-        if index >= input_count {
-            return Err(bad_alert(
-                "alert input iterator exceeded its declared length",
-            ));
-        }
+    for (index, item) in markers.enumerate() {
         let marker = item?;
-        seen = index + 1;
         increment(&mut selected.stats.examined)?;
         if marker.address == 0 || marker.address <= previous_address {
             return Err(bad_alert(
@@ -1044,16 +1036,8 @@ where
             )?;
         }
     }
-    if seen != input_count {
-        return Err(bad_alert("alert input iterator length changed"));
-    }
     if overflow_reserved {
-        let input_count_u64 = u64::try_from(input_count).map_err(|_| DisplayError::TooLarge {
-            what: "omitted alert marker input count",
-            requested: input_count as u128,
-            limit: u64::MAX as u128,
-        })?;
-        let renderer_omitted = input_count_u64
+        let renderer_omitted = (input_count as u64)
             .checked_sub(selected.stats.drawn)
             .ok_or_else(|| bad_alert("drawn marker count exceeds input count"))?;
         let requested_omitted = u128::from(renderer_omitted) + u128::from(producer_total);
@@ -1320,7 +1304,6 @@ fn append_alert_markers_titled(
     }
     let validated = validate_and_project_markers(
         projection,
-        markers.len(),
         markers.iter().copied().map(Ok),
         marker_budget,
         producer_omitted,
@@ -1372,9 +1355,7 @@ fn append_validated_markers(
     });
     let overflow_bytes = overflow.as_ref().map_or(0, |text| text_str(text).len());
     if let Some(text) = overflow.as_ref() {
-        if crate::core::text::text_clipped(text)
-            || projection.width < required_row_width_px(overflow_row, text)?
-        {
+        if projection.width < required_row_width_px(overflow_row, text)? {
             return Err(bad_alert(
                 "alert overflow indication does not fit the reserved view",
             ));
@@ -1512,5 +1493,37 @@ mod header_budget_tests {
     fn msaw_budget_for_the_full_marker_count_has_the_pinned_text_bytes() {
         let budget = alert_render_budget(AlertRenderKind::Msaw, MAX_ALERT_MARKERS).unwrap();
         assert_eq!(budget.text_bytes, 128 + 64 + 67);
+    }
+
+    // Derivation: aircraft left out for any one of the reasons alone are said; beside 999 markers
+    // not shown the row still has them, which is its longest text, and at 1,000 it reads the omitted count alone.
+    // Break: leave one reason out of `any`; make the limit 1,000.
+    // REQ: OA-DSP-077
+    #[test]
+    fn the_final_row_says_each_count_alone_and_fits_its_reserved_length() {
+        let row = |omitted, counts| {
+            let source = AlertHeaderSource::FinalMonitor { degraded: true };
+            text_str(&overflow_text(source, omitted, 0, counts)).to_owned()
+        };
+        for (stale, uncertain, capacity) in [(4, 0, 0), (0, 4, 0), (0, 0, 4)] {
+            let alone = FinalNotMonitored {
+                stale,
+                uncertain,
+                capacity,
+            };
+            let want = format!(
+                "FINAL NOT MONITORED STALE {stale} UNCERTAIN {uncertain} CAPACITY {capacity}"
+            );
+            assert!(alone.any());
+            assert_eq!(row(0, alone), want);
+        }
+        assert!(!FinalNotMonitored::default().any());
+        let most = FinalNotMonitored {
+            stale: u16::MAX,
+            uncertain: u16::MAX,
+            capacity: u16::MAX,
+        };
+        assert_eq!(row(999, most).len(), FINAL_ROW_MAX_CHARS);
+        assert_eq!(row(1_000, most), "FINAL +1000 NOT SHOWN");
     }
 }

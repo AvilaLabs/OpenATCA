@@ -226,4 +226,17 @@ mod tests {
         text_clear(&mut c);
         assert!(!text_clipped(&c));
     }
+
+    // Only a zero that another digit follows is dropped.
+    // Break: drop any leading zero.
+    // REQ: OA-DSP-151
+    #[test]
+    fn a_leading_zero_is_dropped_only_before_another_digit() {
+        for (text, want) in [("090C", "90C"), ("000", "00"), ("0C", "0C"), ("0", "0")] {
+            let mut b = text_new();
+            text_push_str(&mut b, text);
+            text_drop_leading_zero(&mut b);
+            assert_eq!(text_str(&b), want);
+        }
+    }
 }

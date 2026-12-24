@@ -611,10 +611,32 @@ mod tests {
         assert!(projection_new(ORD.0, ORD.1, 1e9, 1920, 1080, 0).is_err());
         assert!(projection_new(ORD.0, ORD.1, 100.0, 0, 1080, 0).is_err());
         assert!(projection_new(i32::MIN, 0, 100.0, 1920, 1080, 0).is_err());
+        for lon in [-1_800_000_001, 1_800_000_001] {
+            assert!(projection_new(ORD.0, lon, 100.0, 1920, 1080, 0).is_err());
+        }
         // Far points saturate instead of overflowing.
         let tiny = projection_new(ORD.0, ORD.1, 0.05, 1920, 1080, 0).unwrap();
         let (x, y) = project(&tiny, ORD.0 + 400_000_000, ORD.1 + 500_000_000).unwrap();
         assert!(x.abs() <= COORD_LIMIT && y.abs() <= COORD_LIMIT);
+    }
+
+    // Derivation: the inverse has no finite latitude on a pole. Of 1,000 centres a centimetre apart, 10 NM
+    // views 600 NM from it, some have the pole on a whole 1/16 pixel: those give no position, and the
+    // others the pole to a sixteenth of a pixel, about 1 m or 1e-5 degree.
+    // Break: drop the check that the latitude is finite; the pole then reads as the equator.
+    // REQ: OA-DSP-006
+    #[test]
+    fn a_place_on_a_pole_gives_no_position_and_never_a_false_one() {
+        let mut none = 0;
+        for step in 0..1_000 {
+            let p = projection_new(800_000_000 + step, 0, 10.0, 1000, 1000, 0).unwrap();
+            let (x, y) = project(&p, 900_000_000, 0).unwrap();
+            match unproject(&p, x, y) {
+                None => none += 1,
+                Some((lat, _)) => assert!((899_999_000..=900_000_000).contains(&lat), "{lat}"),
+            }
+        }
+        assert!(none > 0);
     }
 
     // REQ: OA-DSP-028

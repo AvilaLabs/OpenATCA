@@ -495,10 +495,7 @@ fn place_readouts(
         y1: 0,
     }; MAX_READOUTS];
     let mut crowded = 0u32;
-    for i in 0..out.n {
-        let (Some(&mid), Some(text)) = (out.mid.get(i), out.text.get(i)) else {
-            continue;
-        };
+    for (i, (mid, text)) in out.mid.iter().zip(&out.text).take(out.n).enumerate() {
         let s = text_str(text);
         let mut chosen: Option<((i32, i32), u8, TextBounds)> = None;
         'search: for side in [ALIGN_LEFT, ALIGN_RIGHT] {

@@ -18,7 +18,7 @@ white space collapsed. So the entry stays with its code when the function moves,
 when the condition or the code changes. A row says the class
 of the region and why; the classes are in the document. `check` fails when a region of the listing
 has no row, a row is badly formed, a reason cannot be checked, or a row is `unreviewed`. Both it and
-`generate` cover the crates of REVIEWED; `regions` lists every safety crate. `sources` prints the source files of the safety crates, for `llvm-cov show`; `generate` writes the tables and the index again, keeping the class and reason of each row it
+`generate` cover the crates of REVIEWED; `regions` lists every safety crate. The files of OPEN_FILES are left out until they are reviewed. `sources` prints the source files of the safety crates, for `llvm-cov show`; `generate` writes the tables and the index again, keeping the class and reason of each row it
 finds again and giving a new region the class `unreviewed`. Standard library only.
 
 Left out: files that a `#[cfg(test)] mod name;` declaration mounts, and items written under
@@ -46,10 +46,16 @@ SAFE = tuple(source_dir(c) for c in coverage_report.SAFETY)
 # tests the check runs for it. To add a crate, add its line here and run `generate`; never take one out.
 REVIEWED = {
     "oa-ca": ("oa-ca",),
+    "oa-display-core": ("oa-display", "oa-scope-core", "oa-reference-display"),
     "oa-msaw": ("oa-msaw",),
     "oa-net-state": ("oa-net-state", "oa-safety"),
     "oa-sha256": ("oa-sha256",),
 }
+# Files of a reviewed crate that are still to be reviewed: the check prints how many regions they have and does not
+# fail on them. A file goes out of this list when its last region has a class; none is ever put in.
+OPEN_FILES = frozenset(f"crates/oa-display/src/core/{name}.rs" for name in (
+    "interaction", "safety", "scene", "toolbar", "traffic",
+))
 CLASSES = ("defensive", "unreachable", "needs-test", "dead", "deactivated", "instrumentation", "unreviewed")
 FILE_LINE = re.compile(r"^/.*?/(crates/[^:]*\.rs):$")
 SOURCE_LINE = re.compile(r"^\s*(\d+)\|\s*([0-9.]+[kMG]?)?\|(.*)$")
@@ -237,6 +243,11 @@ def group_of(path):
     return "oa-display-core" if parts[1] == "oa-display" else parts[1]
 
 
+def reviewed(path):
+    """Whether the check covers a source file."""
+    return group_of(path) in REVIEWED and path not in OPEN_FILES
+
+
 def read_tables(directory):
     rows, bad = {}, []
     for table in sorted(Path(directory).glob("*.md")):
@@ -385,7 +396,7 @@ def main(argv):
         return 0
     if len(args) == 3 and args[0] in ("generate", "check"):
         every = load(args[1], root)
-        found = [row for row in every if group_of(row[0]) in REVIEWED]
+        found = [row for row in every if reviewed(row[0])]
         docs = Path(args[2])
         directory = docs / "coverage"
         old, bad = read_tables(directory)
@@ -429,7 +440,9 @@ def main(argv):
         if stale:
             print(f"{len(stale)} entries of {directory} match no region of the listing (remove them with `generate`)")
         print(f"{len(found)} regions, {len(missing)} without an entry, {len(bad)} bad rows, {len(problems)} rows with a reason that cannot be checked, {len(still)} unreviewed")
-        rest = collections.Counter(group_of(row[0]) for row in every if group_of(row[0]) not in REVIEWED)
+        rest = collections.Counter(
+            row[0] if group_of(row[0]) in REVIEWED else group_of(row[0]) for row in every if not reviewed(row[0])
+        )
         for group, count in sorted(rest.items()):
             print(f"not covered by this check yet: {group}, {count} regions")
         return 1 if (missing or bad or problems or still) else 0
