@@ -167,31 +167,32 @@ fn handed_over(given: &[Untaken], used: &[usize]) -> Vec<Offered> {
 pub struct Unlike {
     /// Left by the trace and not handed over.
     pub missing: u64,
-    /// Of those, plots with a twin in the capture: same radar, time, range and azimuth.
-    pub copies: u64,
+    /// Of those, plots the trace has no decision on: the fusion never reached them.
+    pub undecided: u64,
     /// Handed over and not left by the trace.
     pub extra: u64,
 }
 
-fn unlike(trace: &[Offered], given: &[Offered]) -> Unlike {
+fn unlike(trace: &[Offered], given: &[Offered], done: &[u8]) -> Unlike {
     let key = |o: &Offered| {
         let p = o.plot;
         (o.radar, p.t_ns, p.range_m.to_bits(), p.az_deg.to_bits())
     };
-    let mut counts: BTreeMap<_, (u64, u64)> = BTreeMap::new();
-    for o in trace {
-        counts.entry(key(o)).or_default().0 += 1;
-    }
+    let mut handed: BTreeMap<_, u64> = BTreeMap::new();
     for o in given {
-        counts.entry(key(o)).or_default().1 += 1;
+        *handed.entry(key(o)).or_default() += 1;
     }
     let mut u = Unlike::default();
-    for (left, handed) in counts.into_values() {
-        let missing = left.saturating_sub(handed);
-        u.missing += missing;
-        u.copies += if left > 1 { missing } else { 0 };
-        u.extra += handed.saturating_sub(left);
+    for o in trace {
+        match handed.get_mut(&key(o)).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => {
+                u.missing += 1;
+                u.undecided += u64::from(done.get(o.label as usize).is_none_or(|&a| a == 0));
+            }
+        }
     }
+    u.extra = handed.values().sum();
     u
 }
 
@@ -309,7 +310,7 @@ pub fn measure(
     let mut layer = PrimaryPaths::new(&periods, PATHS_MAX, PLOTS_MAX);
     let none = BTreeMap::new();
     let given = handed_over(&res.untaken, &used);
-    let unlike = unlike(&untaken(&plots, &used, &done, &none), &given);
+    let unlike = unlike(&untaken(&plots, &used, &done, &none), &given, &done);
     let seen = offer_all(&mut layer, &given, &none, &mut lines);
     let span_s = ((res.last_ns - res.first_ns) as f64 / NS as f64).max(1.0);
     for s in seen.values() {
@@ -382,8 +383,8 @@ pub fn render(r: &Report) -> String {
     ));
     let u = r.unlike;
     out.push_str(&format!(
-        "left by the trace, not handed over\t{}\ttwins in the capture\t{}\nhanded over, not left by the trace\t{}\n",
-        u.missing, u.copies, u.extra
+        "left by the trace, not handed over\t{}\tnever decided by the fusion\t{}\nhanded over, not left by the trace\t{}\n",
+        u.missing, u.undecided, u.extra
     ));
     if r.not_handed_over > 0 {
         out.push_str(&format!("plots not handed over\t{}\n", r.not_handed_over));
