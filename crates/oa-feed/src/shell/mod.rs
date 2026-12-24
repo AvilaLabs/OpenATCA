@@ -3,6 +3,7 @@
 //! (`src/main.rs`) is shell too.
 
 pub mod cli;
+pub mod feed_audit;
 pub mod record;
 pub mod replay;
 pub mod stream;

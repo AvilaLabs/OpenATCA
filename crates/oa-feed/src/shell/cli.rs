@@ -5,12 +5,15 @@
 //!         [--record <dir> | --record-raw <dir>] [--sync-closed-segments] [--stop-on-recording-failure]
 //!         [--max-bytes <n>] [--rotate-bytes <n>]
 //!         [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]
-//!         [--duration <s>] [--summary-every <s>]
+//!         [--duration <s>] [--summary-every <s>] [--audit <file>]
 //! oa-feed replay <file.oaf | file.oaf.gz>...
 //! oa-feed measure-rate <raw-file.oaf>...
 //! oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>
 //! oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>
 //! ```
+//!
+//! `--audit` names the chain that has who started the feed, how it is recorded and how it ended;
+//! without it that is the chain beside the recording directory, `<dir>.audit` (OA-AUDIT-023).
 //!
 //! `slice` copies the frames received in the half-open range, byte for byte, to a new file; it
 //! refuses a damaged input, an existing output and a range that reaches into a sealed window.
@@ -85,6 +88,8 @@ pub struct Live {
     pub summary_secs: u64,
     /// Optional measured, at-least-45-day retention policy.
     pub retention: Option<RetentionPolicy>,
+    /// The chain of the run, when not the one beside the recording.
+    pub audit: Option<PathBuf>,
 }
 
 /// A parsed command line.
@@ -118,7 +123,7 @@ pub enum Command {
 pub const USAGE: &str =
     "usage:\n  oa-feed (--env <file> [--jar <jar>] [--java <java>] | --stdin) [--feed <name>] \
 [--record <dir> | --record-raw <dir>] [--sync-closed-segments] [--stop-on-recording-failure] [--max-bytes <n>] [--rotate-bytes <n>] [--duration <s>] \
-[--summary-every <s>] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>\n  oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>";
+[--summary-every <s>] [--audit <file>] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>\n  oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>";
 
 /// Parses arguments (without the program name).
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -130,6 +135,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut feed = None;
     let mut record = None;
     let mut record_raw = false;
+    let mut audit = None;
     let mut sync_closed_segments = false;
     let mut stop_on_recording_failure = false;
     let mut max_bytes = DEFAULT_MAX_BYTES;
@@ -176,6 +182,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--jar" => jar = Some(PathBuf::from(value("--jar")?)),
             "--java" => java = Some(PathBuf::from(value("--java")?)),
             "--feed" => feed = Some(value("--feed")?),
+            "--audit" if audit.is_none() => audit = Some(PathBuf::from(value("--audit")?)),
             "--record" | "--record-raw" => {
                 if record.is_some() {
                     return Err("--record and --record-raw are exclusive and given once".into());
@@ -305,6 +312,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         duration_secs,
         summary_secs,
         retention,
+        audit,
     }))
 }
 

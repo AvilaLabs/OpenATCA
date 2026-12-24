@@ -11,6 +11,9 @@ workspace = true
 
 [dependencies]
 oa-sealed = { path = "../oa-sealed" }
+# Workspace crates, not outside dependencies (RULESET F1): who ran a feed and how it was recorded (OA-AUDIT-023).
+oa-audit-core = { path = "../oa-audit-core" }
+oa-audit-log = { path = "../oa-audit-log" }
 # Workspace crate (CRC-32 for frame checks); not an outside dependency (RULESET F1).
 oa-zip = { path = "../oa-zip" }
 # Workspace crate (gzip compression of recordings); not an outside dependency (RULESET F1).

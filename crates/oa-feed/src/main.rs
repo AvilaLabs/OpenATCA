@@ -25,6 +25,7 @@ use oa_feed::record::{format_recording, utc_iso, Format, Outcome, Recorder};
 use oa_feed::replay::{
     replay_files_counted, replay_files_counted_with_rate, GzNoteKind, HourlyRateMeter,
 };
+use oa_feed::shell::feed_audit::between_records;
 use oa_feed::{
     encode_frame_mono, format_summary, frame_work_refusal_retryable, frames_in_window,
     windows_overlap, FrameReader, FrameWorkBudget, FrameWorkRefusal, WindowCounts, MAX_FRAME_LEN,
@@ -180,7 +181,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Ok(Command::Live(cfg)) => match live(&cfg) {
+        Ok(Command::Live(cfg)) => match between_records(&cfg, |ended| live(&cfg, ended)) {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("oa-feed: {e}");
@@ -355,7 +356,7 @@ fn spawn_bridge(env: &PathBuf, jar: &Option<PathBuf>, java: &Option<PathBuf>) ->
         .spawn()
 }
 
-fn live(cfg: &Live) -> Result<ExitCode, String> {
+fn live(cfg: &Live, ended: &mut String) -> Result<ExitCode, String> {
     let mut recorder = match &cfg.record {
         Some(dir) => {
             let format = if cfg.record_raw {
@@ -744,8 +745,14 @@ fn live(cfg: &Live) -> Result<ExitCode, String> {
     if let Some(e) = finalize_reader(&mut reader, &mut health, terminal_error.is_some()) {
         eprintln!("oa-feed: {e}");
     }
+    ended.push_str(if stopping {
+        "the time it was given is over"
+    } else {
+        "its source ended"
+    });
     if let Some(r) = end_reason {
-        eprintln!("oa-feed: source read error: {r}");
+        *ended = format!("source read error: {r}");
+        eprintln!("oa-feed: {ended}");
         exit = ExitCode::FAILURE;
     }
     if let Some(mut c) = child {
@@ -763,6 +770,7 @@ fn live(cfg: &Live) -> Result<ExitCode, String> {
                 "oa-feed: ERROR feed={} {reason}; exit status is failure",
                 cfg.feed
             );
+            *ended = reason.to_string();
             exit = ExitCode::FAILURE;
         }
     }
@@ -777,6 +785,7 @@ fn live(cfg: &Live) -> Result<ExitCode, String> {
     }
     if let Some(error) = terminal_error {
         eprintln!("oa-feed: {error}");
+        *ended = error;
     }
     print!("final ");
     print_summary(&cfg.feed, &health);

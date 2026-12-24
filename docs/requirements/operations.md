@@ -348,6 +348,13 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     check that lets nothing pass and changes nothing has no record.
   - **Before.** The record is on disk before the clip, a file of the import, the signature or a key is written, and before a
     bundle is said to be good. Without it nothing is written and the bundle is refused.
+- **OA-AUDIT-023** A live run of `oa-feed` has two records of action 14 (OA-AUDIT-022): `FEED STARTED`, with who
+  ran it, the feed, the source, and whether it is recorded, where and under what limits; and `FEED ENDED`, with why.
+  They are on the chain `--audit` names, or on `<dir>.audit` beside the recording directory. A run that is killed has no end.
+  - **The feed does not wait.** Without a record the feed runs all the same, and standard error says
+    `FEED STARTED NOT AUDITED` or `FEED ENDED NOT AUDITED` and why. So does a run with neither `--record` nor `--audit`.
+  - **After a crash.** A last record that a crash cut short is moved to a file beside the chain and the chain goes on,
+    since whatever starts the feed again has nobody to do it. A chain that is broken is left as it is.
 
 ## Release build (A1)
 

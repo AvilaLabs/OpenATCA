@@ -74,6 +74,8 @@ pub const SESSION_INPUT_MADE: &str = "SESSION INPUT MADE";
 pub const BUNDLE_TAKEN: &str = "BUNDLE TAKEN";
 pub const BUNDLE_SIGNED: &str = "BUNDLE SIGNED";
 pub const KEYS_MADE: &str = "KEYS MADE";
+pub const FEED_STARTED: &str = "FEED STARTED";
+pub const FEED_ENDED: &str = "FEED ENDED";
 /// What the record it names says was made could then not be written.
 pub const NOT_DONE: &str = "NOT DONE";
 

@@ -55,6 +55,72 @@ fn without_mono(recorded: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Runs the feed on `data` with `args`; its exit and what it said on standard error.
+fn fed(args: &[&str], data: &[u8]) -> (bool, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oa-feed"))
+        .args(["--stdin", "--feed", "it"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), said)
+}
+
+// Derivation: a recorded feed has its start and its end on the chain beside the recording, not in it,
+// and one with nowhere to record says so and runs. A chain whose last record a crash cut short is
+// put right and goes on; one that is no chain is left as it is, and the feed is recorded all the same.
+// REQ: OA-AUDIT-023
+#[test]
+fn a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one() {
+    let dir = std::env::temp_dir().join(format!("oa-feed-it-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let (recording, chain) = (dir.join("rec"), dir.join("rec.audit"));
+    let args = ["--record-raw", recording.to_str().unwrap()];
+    let data = frames();
+    let (ok, said) = fed(&args, &data);
+    assert!(ok && !said.contains("NOT AUDITED"), "{said}");
+    // seal-allow: reads back a file the test's own run wrote in its temp dir
+    let mut bytes = std::fs::read(&chain).unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let start = text.find("FEED STARTED").unwrap();
+    let end = text.find("FEED ENDED").unwrap();
+    assert!(text[start..end].contains("\nstops_when_recording_fails\tno\n"));
+    assert!(text[end..].contains("\nreason\tits source ended\n"));
+
+    bytes.truncate(bytes.len() - 5);
+    std::fs::write(&chain, &bytes).unwrap();
+    let (ok, said) = fed(&args, &data);
+    assert!(ok && !said.contains("NOT AUDITED"), "{said}");
+    assert!(dir.join("rec.audit.torn").is_file());
+    let end = oa_audit_log::shell::chain_end(&chain).unwrap();
+    assert_eq!((end.verified.checkpoint.count, end.torn_bytes), (3, 0));
+
+    std::fs::write(&chain, "no chain").unwrap();
+    let (ok, said) = fed(&args, &data);
+    assert!(ok, "{said}");
+    assert!(said.contains("FEED STARTED NOT AUDITED"), "{said}");
+    assert!(said.contains("FEED ENDED NOT AUDITED"), "{said}");
+    // seal-allow: reads back a file the test's own run wrote in its temp dir
+    assert_eq!(std::fs::read(&chain).unwrap(), b"no chain");
+
+    let (ok, said) = fed(&[], &data);
+    assert!(ok, "{said}");
+    assert!(said.contains("--audit FILE names no chain"), "{said}");
+    let named = dir.join("named.audit");
+    let (ok, said) = fed(&["--audit", named.to_str().unwrap()], &data);
+    assert!(ok && !said.contains("NOT AUDITED"), "{said}");
+    // seal-allow: reads back a file the test's own run wrote in its temp dir
+    let text = String::from_utf8_lossy(&std::fs::read(&named).unwrap()).into_owned();
+    assert!(text.contains("\nrecording\tNOT RECORDED\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // REQ: OA-FEED-023, OA-FEED-026, OA-SEAL-014
 #[test]
 fn stdin_mode_records_verbatim_and_replay_agrees() {
@@ -123,6 +189,7 @@ fn stdin_mode_records_verbatim_and_replay_agrees() {
         "replay output is identical on every run"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_file(dir.with_extension("audit"));
 }
 
 #[cfg(target_os = "linux")]
@@ -162,6 +229,7 @@ fn stdin_can_sync_rotated_files_in_the_checked_directory() {
     }
     assert_eq!(without_mono(&recorded), data);
     std::fs::remove_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_file(dir.with_extension("audit"));
 }
 
 // REQ: OA-FEED-178

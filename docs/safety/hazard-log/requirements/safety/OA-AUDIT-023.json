@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-023",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Whether a feed was recorded, and when it stopped being, is one person's choice at its start and is asked after an event. The record is never worth the feed itself."
+}

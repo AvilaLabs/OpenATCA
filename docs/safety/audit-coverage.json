@@ -1383,10 +1383,10 @@
     },
     {
       "name": "feed_recording",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "oa-feed started with or without --record, and its retention limits.",
-      "file": "crates/oa-feed/src/main.rs",
-      "function": "live",
+      "file": "crates/oa-feed/src/shell/feed_audit.rs",
+      "function": "between_records",
       "options": {
         "feed": [
           "--record",
@@ -1400,11 +1400,32 @@
           "--peak-rate-source"
         ]
       },
-      "record": "the program's own lines and the recording",
+      "record": "the chain beside the recording, FEED STARTED and FEED ENDED, with the limits and why it ended",
+      "when": "before",
+      "named": "the user of the operating system",
+      "on_failure": "The feed runs, and standard error says NOT AUDITED and why.",
+      "reason": "A feed that stopped for its record would lose the frames too. A recording that fails is told on standard error, and stops the feed only with --stop-on-recording-failure.",
+      "test": "crates/oa-feed/tests/stdin.rs::a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one",
+      "actions": [
+        "OfflineTool"
+      ]
+    },
+    {
+      "name": "feed_not_recorded",
+      "class": "GAP",
+      "what": "oa-feed started with neither --record nor --audit.",
+      "file": "crates/oa-feed/src/shell/feed_audit.rs",
+      "function": "chain_of",
+      "options": {
+        "feed": [
+          "--audit"
+        ]
+      },
+      "record": "standard error, NOT AUDITED",
       "when": "none",
       "named": "nobody",
-      "on_failure": "A recording that fails is told on standard error, and stops the feed only with --stop-on-recording-failure.",
-      "reason": "Whether the feed is recorded, and for how long it is kept, is one person's choice at the start with no audit record."
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "A feed that is not recorded has no directory to put a chain beside. With --audit it has one; requiring it would stop the starts there are today."
     },
     {
       "name": "migration_switch",

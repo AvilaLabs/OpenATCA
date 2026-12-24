@@ -114,6 +114,8 @@ dependencies = [
 name = "oa-feed"
 version = "0.0.1"
 dependencies = [
+ "oa-audit-core",
+ "oa-audit-log",
  "oa-deflate",
  "oa-sealed",
  "oa-zip",
