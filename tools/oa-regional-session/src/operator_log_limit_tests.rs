@@ -100,6 +100,8 @@ pub(super) fn logged_runner_after(
         Some(log),
     )
     .unwrap();
+    // The records and digests of two runs are compared, whatever the load of the machine was in each.
+    runner.frame_time_ns = Some(1_000_000);
     // The audit sync is run in the step, so a command's row is its result at once and the records
     // and digests the tests count do not depend on the speed of the disk (OA-REG-097).
     if beside {

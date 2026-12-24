@@ -1454,10 +1454,10 @@ struct SessionRunner {
     links: crate::training::LinkGuard,
     /// Where the input log is, when the session has one: the manifest names it and its hash.
     log_path: Option<PathBuf>,
-    /// The time the display's report is given as having taken, in place of the clock's: `None`
-    /// except in a test, so that two runs of the same actions make the same frames on a machine
-    /// that is not quiet.
-    report_latency_ns: Option<i64>,
+    /// The time each frame and the display's report of it are given as having taken, in place of
+    /// the clock's: `None` except in a test, so that two runs of the same actions make the same
+    /// frames on a machine that is not quiet ([`crate::host_faults::set_thread_frame_time`]).
+    frame_time_ns: Option<u64>,
     /// The files whose call at the close did not return (see [`FileLog::finish_within`]).
     close_unanswered: Vec<&'static str>,
     /// The limit of the whole close; [`CLOSE_LIMIT`] unless a test sets a shorter one.
@@ -2720,10 +2720,9 @@ impl SessionRunner {
         }
         let began = Instant::now();
         let stepped = self.strict(&LogInput::Step { batch, stamp })?;
-        self.host.after_frame(
-            stamp.monotonic_ns,
-            clock_stamp(self.wall_start)?.monotonic_ns,
-        );
+        let done = clock_stamp(self.wall_start)?.monotonic_ns;
+        let done = (self.frame_time_ns).map_or(done, |ns| stamp.monotonic_ns + ns);
+        self.host.after_frame(stamp.monotonic_ns, done);
         let Some(mut frame) = stepped.frame.map(|frame| *frame) else {
             self.next_batch += 1;
             self.selected = None;
@@ -2849,8 +2848,9 @@ impl SessionRunner {
     /// to put the frame on the screen is the time since. A report the engine refuses is counted
     /// there and is not an error of the session.
     fn report_display(&mut self, began: Instant) -> Result<(), String> {
-        let latency = i64::try_from(began.elapsed().as_nanos()).unwrap_or(i64::MAX);
-        let latency = self.report_latency_ns.unwrap_or(latency);
+        let taken = self.frame_time_ns.map(std::time::Duration::from_nanos);
+        let taken = taken.unwrap_or(began.elapsed()).as_nanos();
+        let latency = i64::try_from(taken).unwrap_or(i64::MAX);
         let position = self.actor.unwrap_or(0);
         let mut bytes = std::mem::take(&mut self.report_buf);
         bytes.clear();
@@ -5294,7 +5294,7 @@ fn init_runner_with_holds(
             crate::training::SessionMode::Live
         }),
         log_path: input_log.map(Path::to_path_buf),
-        report_latency_ns: None,
+        frame_time_ns: crate::host_faults::thread_frame_time(),
         close_unanswered: Vec::new(),
         close_limit: CLOSE_LIMIT,
         stop_told: StopTold::Nothing,

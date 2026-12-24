@@ -239,6 +239,8 @@ fn the_console_takes_the_weather_flags_and_an_operated_session_replays_with_its_
 
 /// An operated session of the same six seconds with the files of `watched`.
 fn console(dir: &Path, watched: &Path, tag: &str) -> PathBuf {
+    // The frames of two runs are compared, whatever the load of the machine was in each.
+    oa_regional_session::host_faults::set_thread_frame_time(Some(1_000_000));
     let (input, script) = (dir.join("rows.tsv"), dir.join("six"));
     std::fs::write(&input, rows()).unwrap();
     std::fs::write(&script, "NEXT\n".repeat(6) + "QUIT\n").unwrap();

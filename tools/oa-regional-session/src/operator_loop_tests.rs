@@ -88,6 +88,8 @@ pub(super) fn runner_with(
         .as_mut()
         .unwrap()
         .set_pacing(crate::durable_sync::Pacing::Unpaced);
+    // The frames of two runs are compared, whatever the load of the machine was in each.
+    runner.frame_time_ns = Some(1_000_000);
     for line in ["NEXT", "NEXT"] {
         run_line(&mut runner, line);
     }

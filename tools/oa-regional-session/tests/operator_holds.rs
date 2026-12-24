@@ -240,6 +240,8 @@ fn long_recording() -> PathBuf {
 }
 
 fn run_long(script: &str, holds: Option<oa_hold::Config>) -> (PathBuf, PathBuf) {
+    // The frames of two runs are compared, whatever the load of the machine was in each.
+    oa_regional_session::host_faults::set_thread_frame_time(Some(1_000_000));
     let input = long_recording();
     let script_path = temp_path("long-script");
     fs::write(&script_path, script).unwrap();

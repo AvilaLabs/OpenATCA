@@ -48,7 +48,7 @@ fn a_picture_with_more_alerts_than_a_report_holds_does_not_stop_the_console() {
     let source = crate::cli::ModelSource::Synthetic;
     let (mut runner, _, _) = init_runner(&output, &source, batches, None).unwrap();
     // A machine under load is not what the test is about: the report says it took a millisecond.
-    runner.report_latency_ns = Some(1_000_000);
+    runner.frame_time_ns = Some(1_000_000);
     let (mut most, mut left_out, mut sounds) = (0, 0, 0);
     for second in 1..=SECONDS {
         let stepped = runner.action(

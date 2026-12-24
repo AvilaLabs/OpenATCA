@@ -36,9 +36,6 @@ const FILES: &[(&str, Scope, &str)] = &[
 /// The cutoffs not on disk past which the strip says the log is behind in these runs.
 const THOUSAND_BEHIND: u64 = 1_000;
 
-/// The time the display's report says it took, in every run: a millisecond.
-const REPORT_TOOK_NS: i64 = 1_000_000;
-
 /// The files only the archive writer calls: with one of them hung the entry's record is as on a
 /// healthy disk.
 const ARCHIVE_FILES: [&str; 3] = ["frame files", "frames log", "operator journal log"];
@@ -100,11 +97,10 @@ fn run(name: &str, hung: &[(&str, Scope, &'static str)]) -> Run {
     let (mut runner, output) = runner_with(name, &log, 40, true);
     runner.close_limit = LIMIT;
     // What the load of the machine changes in a frame is held still, so that a run of the same
-    // actions makes the same frames whenever it is made: the time the display's report took (the
-    // clock's, in the report) is given, and the strip that says the input log is behind is raised
-    // only past a count of cutoffs these runs do not reach (they make nine), however slow the disk
-    // is: a file hung is not "the log is behind" and the strip is not what the test compares.
-    runner.report_latency_ns = Some(REPORT_TOOK_NS);
+    // actions makes the same frames whenever it is made: `runner_with` gives the time a frame and the
+    // display's report of it take, and the strip that says the input log is behind is raised only
+    // past a count of cutoffs these runs do not reach (they make nine), however slow the disk is: a
+    // file hung is not "the log is behind" and the strip is not what the test compares.
     runner
         .log
         .as_mut()

@@ -19,6 +19,22 @@ use std::sync::OnceLock;
 
 use crate::entry_audit::Stamp;
 
+std::thread_local! {
+    static THREAD_FRAME_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Gives the time, in nanoseconds, each frame of the console sessions this thread starts takes, and
+/// the display's report of it, so that a test which compares the frames of two runs does not compare
+/// how busy the machine was in each. Nothing in the product calls it; `None` is the clock's time.
+#[doc(hidden)]
+pub fn set_thread_frame_time(ns: Option<u64>) {
+    THREAD_FRAME_TIME.with(|cell| cell.set(ns));
+}
+
+pub(crate) fn thread_frame_time() -> Option<u64> {
+    THREAD_FRAME_TIME.with(|cell| cell.get())
+}
+
 /// The file beside the log in which a panic writes its reason before the process ends.
 pub const PANIC_EXTENSION: &str = "panic";
 

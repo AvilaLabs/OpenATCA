@@ -32,6 +32,8 @@ fn config_file() -> PathBuf {
 
 /// Runs `script` over the example recording; the journal of the session, the output and the log.
 fn session(script: &str, config: Option<&Path>) -> (String, PathBuf, PathBuf) {
+    // The frames of two runs are compared, whatever the load of the machine was in each.
+    oa_regional_session::host_faults::set_thread_frame_time(Some(1_000_000));
     let input = temp_path("input");
     fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),

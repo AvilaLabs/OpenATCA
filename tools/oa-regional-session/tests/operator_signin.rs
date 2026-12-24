@@ -43,6 +43,8 @@ struct Run {
 
 /// Runs `script` over the example recording with the given files.
 fn session(script: &str, files: &ConsoleFiles<'_>) -> Result<Run, String> {
+    // The frames of two runs are compared, whatever the load of the machine was in each.
+    oa_regional_session::host_faults::set_thread_frame_time(Some(1_000_000));
     let input = temp_path("input");
     fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
