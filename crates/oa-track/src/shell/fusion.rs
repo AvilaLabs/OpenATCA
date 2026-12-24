@@ -1241,6 +1241,8 @@ pub struct Fusion {
     /// The record of what was applied, for the 3 NM separation mode; `None` unless a caller
     /// turned it on ([`fusion_enable_applied`]).
     applied_log: Option<Box<applied_log::AppliedLog>>,
+    /// The primary returns left for a caller; `None` unless turned on.
+    handoff: Option<Box<primary_handoff::Handoff>>,
 }
 
 /// A fusion layer over `sites`. Refuses an invalid site or configuration (E5).
@@ -1502,6 +1504,7 @@ fn fusion_new_profile(
         late: false,
         check_events: None,
         applied_log: None,
+        handoff: None,
     };
     fusion.stats.network_fusion_owned_bytes = fusion_network_owned_bytes(&fusion);
     Ok(fusion)
@@ -1586,6 +1589,7 @@ pub fn fusion_prefault(f: &mut Fusion) -> (usize, usize) {
     touch_spare(&mut log.reason, &mut acc);
     check_events::prefault(f, &mut acc);
     applied_log::prefault(f, &mut acc);
+    primary_handoff::prefault(f, &mut acc);
     acc
 }
 
@@ -1736,6 +1740,7 @@ pub fn fusion_network_owned_bytes(f: &Fusion) -> u64 {
         add::<(u32, f64, usize, Decision)>(&mut total, workspace.hard.capacity());
         add::<u32>(&mut total, workspace.taken.capacity());
     }
+    primary_handoff::count_bytes(f, &mut total);
     u64::try_from(total).unwrap_or(u64::MAX)
 }
 
@@ -2378,6 +2383,7 @@ pub fn fusion_finish(f: &mut Fusion, now_ns: i64, out: &mut TrackOutput) {
         return;
     }
     process_pending(f, i64::MAX, out);
+    primary_handoff::flush(f);
     mark_adsb_silent(f, now_ns);
     tracker_advance(&mut f.tracker, now_ns, out);
     split_expire(f, now_ns);
@@ -5303,89 +5309,6 @@ fn log_forensic(f: &mut Fusion, row: ForensicRow) {
     }
 }
 
-fn forensic_log_push(l: &mut AssocForensics, row: ForensicRow, physical_sensor_id: u16) -> bool {
-    let n = l.t_ns.len();
-    if n >= l.max_rows
-        || l.ordinal.len() != n
-        || l.plot_range_m.len() != n
-        || l.plot_az_deg.len() != n
-        || l.plot_alt_ft.len() != n
-        || l.plot_addr.len() != n
-        || l.label.len() != n
-        || l.plot_mode_a.len() != n
-        || l.radar.len() != n
-        || l.physical_sensor_id.len() != n
-        || l.action.len() != n
-        || l.selected_key.len() != n
-        || l.selected_cost.len() != n
-        || l.alternate_key.len() != n
-        || l.alternate_cost.len() != n
-        || l.ambiguous.len() != n
-        || l.hold_run.len() != n
-        || l.held.len() != n
-        || l.forced.len() != n
-        || l.component_size.len() != n
-        || l.solver_path.len() != n
-        || l.exclusion_regret.len() != n
-        || l.regret_status.len() != n
-        || l.incomplete.len() != n
-        || l.capped.len() != n
-        || l.t_ns.capacity() < l.max_rows
-        || l.ordinal.capacity() < l.max_rows
-        || l.plot_range_m.capacity() < l.max_rows
-        || l.plot_az_deg.capacity() < l.max_rows
-        || l.plot_alt_ft.capacity() < l.max_rows
-        || l.plot_addr.capacity() < l.max_rows
-        || l.label.capacity() < l.max_rows
-        || l.plot_mode_a.capacity() < l.max_rows
-        || l.radar.capacity() < l.max_rows
-        || l.physical_sensor_id.capacity() < l.max_rows
-        || l.action.capacity() < l.max_rows
-        || l.selected_key.capacity() < l.max_rows
-        || l.selected_cost.capacity() < l.max_rows
-        || l.alternate_key.capacity() < l.max_rows
-        || l.alternate_cost.capacity() < l.max_rows
-        || l.ambiguous.capacity() < l.max_rows
-        || l.hold_run.capacity() < l.max_rows
-        || l.held.capacity() < l.max_rows
-        || l.forced.capacity() < l.max_rows
-        || l.component_size.capacity() < l.max_rows
-        || l.solver_path.capacity() < l.max_rows
-        || l.exclusion_regret.capacity() < l.max_rows
-        || l.regret_status.capacity() < l.max_rows
-        || l.incomplete.capacity() < l.max_rows
-        || l.capped.capacity() < l.max_rows
-    {
-        return false;
-    }
-    l.t_ns.push(row.t_ns);
-    l.ordinal.push(row.ordinal);
-    l.plot_range_m.push(row.range_m);
-    l.plot_az_deg.push(row.az_deg);
-    l.plot_alt_ft.push(row.alt_ft);
-    l.plot_addr.push(row.plot_addr);
-    l.label.push(row.label);
-    l.plot_mode_a.push(row.mode_a);
-    l.radar.push(row.radar);
-    l.physical_sensor_id.push(physical_sensor_id);
-    l.action.push(row.action);
-    l.selected_key.push(row.selected_key);
-    l.selected_cost.push(row.selected_cost);
-    l.alternate_key.push(row.alternate_key);
-    l.alternate_cost.push(row.alternate_cost);
-    l.ambiguous.push(row.ambiguous);
-    l.hold_run.push(row.hold_run);
-    l.held.push(row.held);
-    l.forced.push(row.forced);
-    l.component_size.push(row.component_size);
-    l.solver_path.push(row.solver_path);
-    l.exclusion_regret.push(row.exclusion_regret);
-    l.regret_status.push(row.regret_status);
-    l.incomplete.push(row.incomplete);
-    l.capped.push(row.capped);
-    true
-}
-
 /// Whether a report is direct ADS-B. A sensor that names no kind of report is taken as direct: the
 /// session states a kind for every report it gives.
 fn is_direct(m: &Measurement) -> bool {
@@ -5791,6 +5714,7 @@ fn process_bucket(f: &mut Fusion, adsb: &[Measurement], plots: &[PendPlot], out:
         f.bucket_plots = pool_plots;
         f.bucket_dec = pool_dec;
     }
+    primary_handoff::settle(f);
 }
 
 /// The initiation work of one unit: [`MAX_INIT_WORK`], or what a test set.
@@ -7105,12 +7029,14 @@ fn initiate_candidates(
                         if let Some(cd) = f.cands.get_mut(i) {
                             add_hit(cd, c.m, p.label, scan);
                         }
+                        primary_handoff::used(f, radar, p, &c.m);
                         seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                         f.stats.cand_joined += 1;
                     }
                 }
                 None => {
                     start_candidate(f, radar, p.addr, c.m, p.label, scan);
+                    primary_handoff::used(f, radar, p, &c.m);
                     seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                 }
             }
@@ -7478,6 +7404,7 @@ fn initiate_candidates(
             if let (Some(m), Some(&i)) = (m, cand_ix.get(ci as usize)) {
                 if let Some(cd) = f.cands.get_mut(i) {
                     add_hit(cd, m, p.label, scan);
+                    primary_handoff::used(f, radar, p, &m);
                     seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                     f.stats.cand_joined += 1;
                 }
@@ -7489,6 +7416,7 @@ fn initiate_candidates(
             Ok(c) => {
                 if !(f.late && behind_a_candidate(f, radar, &cand_ix, &c.m, scan)) {
                     start_candidate(f, radar, NO_ADDR, c.m, p.label, scan);
+                    primary_handoff::used(f, radar, p, &c.m);
                     seen_taken(&mut f.seen_plots, radar, p, TAKEN_BY_CANDIDATE);
                 }
             }
@@ -7784,6 +7712,7 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
         f.next_serial = serial;
     }
     f.stats.cand_confirmed += 1;
+    primary_handoff::confirmed(f, radar, c);
     if serial.is_some() && born_at_dissenting_plots(f, radar, c) {
         if let Some(st) = f.reg.get_mut(radar) {
             reg_note_birth(st, decision_ns);
@@ -14862,9 +14791,16 @@ pub use time_align::{fusion_set_time_align, fusion_time_align, TimeAlign};
 mod applied_log;
 pub use applied_log::{fusion_applied, fusion_clear_applied, fusion_enable_applied};
 mod addr_adopt;
+mod forensic_push;
+use forensic_push::forensic_log_push;
+mod primary_handoff;
 pub use addr_adopt::{
     fusion_addr_adopt_bytes, fusion_adoptions, fusion_clear_adoptions, fusion_set_addr_adopt,
     AdoptRecord, ADOPT_RETIRED, ADOPT_TAKEN,
+};
+pub use primary_handoff::{
+    fusion_clear_untaken, fusion_enable_primary_handoff, fusion_untaken, fusion_untaken_lost,
+    fusion_untaken_mut, Untaken, HELD_MAX, UNTAKEN_MAX,
 };
 #[cfg(test)]
 mod addr_adopt_tests;

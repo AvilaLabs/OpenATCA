@@ -27,6 +27,7 @@
 //! per class here.
 
 use crate::adsb_check::ClockSays;
+use crate::primary_paths::Targets;
 use oa_display::core::safety::FeedStatus;
 use oa_scope_replay::adapt::registration_notice;
 use oa_track::applied::TrackChange;
@@ -34,12 +35,13 @@ use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
 use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance_with_ground,
     fusion_applied, fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions,
-    fusion_clear_applied, fusion_clear_check_events, fusion_config, fusion_enable_applied,
-    fusion_enable_check_events, fusion_last_adsb_ns, fusion_last_plot_ns,
-    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
-    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
-    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
-    CheckEvent, Fusion, FusionConfig,
+    fusion_clear_applied, fusion_clear_check_events, fusion_clear_untaken, fusion_config,
+    fusion_enable_applied, fusion_enable_check_events, fusion_enable_primary_handoff,
+    fusion_last_adsb_ns, fusion_last_plot_ns, fusion_network_owned_bytes, fusion_new_network,
+    fusion_plots_for_sensor, fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt,
+    fusion_set_apply_drill, fusion_stats, fusion_tracker, fusion_tracker_config,
+    fusion_tracker_log_clear, fusion_untaken_lost, fusion_untaken_mut, AdoptRecord, CheckEvent,
+    Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -95,6 +97,82 @@ pub struct RadarFusionOptions {
     /// Estimate and apply radar registration. Off unless the run asks (OA-TRK-445 records why it
     /// is not on by default), and the registration notices are drawn only when it is on.
     pub registration: bool,
+    /// Look for paths in the primary returns no track took (OA-TRK-492). Off unless the run
+    /// asks; off, nothing is reserved and nothing differs.
+    pub primary_paths: bool,
+}
+
+impl RadarFusionOptions {
+    /// Radar fusion with registration as given and no primary paths.
+    pub const fn new(registration: bool) -> Self {
+        Self {
+            registration,
+            primary_paths: false,
+        }
+    }
+
+    pub const fn with_primary_paths(self, primary_paths: bool) -> Self {
+        Self {
+            primary_paths,
+            ..self
+        }
+    }
+
+    /// The setting byte of the input log's record: 0 or 1 as it was before primary paths.
+    pub(crate) fn to_byte(self) -> u8 {
+        u8::from(self.registration) | (u8::from(self.primary_paths) << 1)
+    }
+
+    pub(crate) fn from_byte(byte: u8) -> Option<Self> {
+        (byte <= 3).then(|| Self::new(byte & 1 != 0).with_primary_paths(byte & 2 != 0))
+    }
+
+    /// The options as the evidence of a log record says them.
+    pub(crate) fn words(self) -> String {
+        let registration = if self.registration { "on" } else { "off" };
+        let paths = if self.primary_paths {
+            " primary paths on"
+        } else {
+            ""
+        };
+        format!("registration {registration}{paths}")
+    }
+}
+
+/// The radar flags of a command line. A7.2: cold, at start.
+#[derive(Debug, Default)]
+pub struct RadarFlags {
+    fusion: bool,
+    registration: bool,
+    primary_paths: bool,
+}
+
+impl RadarFlags {
+    /// Takes `flag`, once: false for another flag and for one already taken.
+    pub fn take(&mut self, flag: &str) -> bool {
+        let set = match flag {
+            "--radar-fusion" => &mut self.fusion,
+            // Estimate and apply radar registration, and draw its notices. Off unless given.
+            "--radar-registration" => &mut self.registration,
+            "--primary-paths" => &mut self.primary_paths,
+            _ => return false,
+        };
+        !std::mem::replace(set, true)
+    }
+
+    /// The options the flags ask for; an error when one needs `--radar-fusion`.
+    pub fn options(&self) -> Result<Option<RadarFusionOptions>, &'static str> {
+        if !self.fusion && self.registration {
+            return Err("--radar-registration needs --radar-fusion");
+        }
+        if !self.fusion && self.primary_paths {
+            return Err("--primary-paths needs --radar-fusion");
+        }
+        let options = RadarFusionOptions::new(self.registration);
+        Ok(self
+            .fusion
+            .then(|| options.with_primary_paths(self.primary_paths)))
+    }
 }
 
 /// What a run's offered radar rows did. Plain data (A1); A7.2: cold struct.
@@ -351,6 +429,8 @@ pub struct SessionRadar {
     /// and time, and the reports that say two things at one time.
     pub(crate) begun: Vec<(u32, i64)>,
     pub(crate) same_time: Vec<SameTime>,
+    /// The paths in the primary returns, with `--primary-paths`.
+    targets: Option<Box<Targets>>,
     /// Notices a test puts where the registration state would have raised them.
     #[cfg(test)]
     pub(crate) test_notices: Vec<FeedStatus>,
@@ -423,7 +503,12 @@ impl SessionRadar {
         let mut fusion =
             fusion_new_network(&config, &list).map_err(|e| format!("radar fusion: {e}"))?;
         fusion_set_addr_adopt(&mut fusion, true);
+        let targets = options.primary_paths.then(|| {
+            fusion_enable_primary_handoff(&mut fusion);
+            Box::new(Targets::new(&list))
+        });
         Ok(Self {
+            targets,
             losses: LossWatch {
                 sources: vec![LossSource::default(); sites.rows().len() + 1],
                 clocks: vec![ClockWatch::default(); sites.rows().len()],
@@ -551,6 +636,10 @@ impl SessionRadar {
     ) {
         let end_ns = until_ns.saturating_add(BUCKET_NS);
         fusion_advance_with_ground(&mut self.fusion, end_ns, on_ground, out);
+        if let Some(targets) = self.targets.as_mut() {
+            targets.step(fusion_untaken_mut(&mut self.fusion));
+            fusion_clear_untaken(&mut self.fusion);
+        }
         self.watch_losses(until_ns);
     }
 
@@ -904,7 +993,18 @@ impl SessionRadar {
     /// Bytes the fusion shell reserves (the tracker's own buffers and the output table are
     /// separate bounded allocations).
     pub fn owned_bytes(&self) -> u64 {
-        fusion_network_owned_bytes(&self.fusion)
+        let targets = self.targets.as_ref().map_or(0, |t| t.bytes());
+        fusion_network_owned_bytes(&self.fusion).saturating_add(targets as u64)
+    }
+
+    /// The paths in the primary returns; `None` unless the run asked.
+    pub(crate) fn targets(&self) -> Option<&Targets> {
+        self.targets.as_deref()
+    }
+
+    /// Primary returns the fusion had no room to hand over.
+    pub(crate) fn untaken_lost(&self) -> u64 {
+        fusion_untaken_lost(&self.fusion)
     }
 
     /// The fusion's tables for the start-time memory check: reserved is what the shell owns
@@ -976,6 +1076,9 @@ impl crate::memory_guard::Prefault for FusionTable<'_> {
 
     fn prefault(&mut self) -> crate::memory_guard::TableReport {
         let (spare_bytes, writes) = oa_track::fusion::fusion_prefault(&mut self.0.fusion);
+        if let Some(targets) = self.0.targets.as_mut() {
+            targets.prefault();
+        }
         crate::memory_guard::TableReport {
             reserved_bytes: usize::try_from(self.0.owned_bytes()).unwrap_or(usize::MAX),
             spare_bytes,

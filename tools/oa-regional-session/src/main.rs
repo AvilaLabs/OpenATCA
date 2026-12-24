@@ -137,8 +137,7 @@ fn arguments_from(
     let mut weather_dir: Option<PathBuf> = None;
     let mut weather_mode = None;
     let mut separation = None;
-    let mut radar_fusion = false;
-    let mut radar_registration = false;
+    let mut radar = oa_regional_session::radar_fusion::RadarFlags::default();
     // No count of arguments is kept: every flag is taken once (a repeat falls to the refusal arm),
     // and there are fewer than 64 flags, so the loop ends within 64 turns on its own.
     while let Some(arg) = args.next() {
@@ -293,11 +292,8 @@ fn arguments_from(
                         .ok_or(CliError::Usage)?,
                 );
             }
-            Some("--radar-fusion") if execute && !radar_fusion => radar_fusion = true,
-            // Estimate and apply radar registration, and draw its notices. Off unless given.
-            Some("--radar-registration") if execute && !radar_registration => {
-                radar_registration = true
-            }
+            Some("--radar-fusion" | "--radar-registration" | "--primary-paths")
+                if execute && radar.take(arg.to_str().unwrap_or_default()) => {}
             Some("--performance") if execute && performance.is_none() => {
                 performance = Some(args.next().map(PathBuf::from).ok_or(CliError::Usage)?);
             }
@@ -534,10 +530,10 @@ fn arguments_from(
     options.sua = sua;
     options.wake = wake;
     options.separation = separation;
-    if radar_registration && !radar_fusion {
-        eprintln!("--radar-registration needs --radar-fusion");
-        return Err(CliError::Usage);
-    }
+    let radar_fusion = radar.options().map_err(|why| {
+        eprintln!("{why}");
+        CliError::Usage
+    })?;
     if weather_dir.is_none() && weather_mode.is_some() {
         eprintln!("--weather-mode needs --weather");
         return Err(CliError::Usage);
@@ -546,10 +542,6 @@ fn arguments_from(
         let mode = weather_mode.unwrap_or(oa_regional_session::weather::DEFAULT_MODE);
         (dir, oa_regional_session::weather::WeatherSetup::new(mode))
     });
-    let radar_fusion =
-        radar_fusion.then_some(oa_regional_session::radar_fusion::RadarFusionOptions {
-            registration: radar_registration,
-        });
     Ok(Arguments {
         radar_fusion,
         weather,
@@ -1418,7 +1410,7 @@ fn main() {
     oa_regional_session::host_faults::install_panic_abort();
     if let Err(error) = run() {
         let message = match error {
-            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--entry-audit NEW_FILE] [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--radar-fusion [--radar-registration]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
+            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--entry-audit NEW_FILE] [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--radar-fusion [--radar-registration] [--primary-paths]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
             CliError::Io(error) => format!("I/O error: {error}"),
             CliError::InputTooLarge { max_bytes } => format!(
                 "input exceeds the {} MiB profile limit",

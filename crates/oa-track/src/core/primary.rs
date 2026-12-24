@@ -297,6 +297,24 @@ impl PrimaryPaths {
         }
     }
 
+    /// Writes the pages of the room `new` reserved by capacity alone, once, before traffic.
+    pub fn prefault(&mut self) {
+        fn commit<T: Clone + Default>(v: &mut Vec<T>) {
+            if v.is_empty() {
+                v.resize(v.capacity(), T::default());
+                v.clear();
+            }
+        }
+        for r in &mut self.radars {
+            commit(&mut r.samples.ring);
+        }
+        commit(&mut self.spots);
+        commit(&mut self.cands);
+        commit(&mut self.outcomes);
+        commit(&mut self.took);
+        self.work.iter_mut().for_each(commit);
+    }
+
     pub fn counts(&self) -> &PrimaryCounts {
         &self.counts
     }

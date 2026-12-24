@@ -5,6 +5,7 @@
 use crate::reader::{AdsReport, Calib, Capture, PpbPlot};
 use crate::sites::SiteFit;
 use oa_regional_session::radar_fusion::{session_fusion_config, session_site};
+use oa_track::fusion::Untaken;
 use oa_track::fusion::{
     fusion_adoptions, fusion_adsb, fusion_advance, fusion_assign_log, fusion_clear_adoptions,
     fusion_config, fusion_finish, fusion_new_network, fusion_plots_for_sensor,
@@ -58,6 +59,10 @@ pub struct RunResult {
     pub views: Vec<ViewRow>,
     /// With [`Tweaks::trace`]: what the association did with every plot.
     pub trace: Vec<TraceRow>,
+    /// With [`Tweaks::hand_over`]: the primary returns the fusion handed over, and how many it
+    /// had no room for.
+    pub untaken: Vec<Untaken>,
+    pub untaken_lost: u64,
     /// Each radar's time alignment at the end of the run, in site order (empty with it off).
     pub time_align: Vec<oa_track::fusion::TimeAlign>,
 }
@@ -94,6 +99,12 @@ pub struct TraceRow {
 }
 
 /// Moves the fusion's forensics rows to `rows` and empties its record.
+/// Moves what the fusion has handed over to `all`.
+fn drain_untaken(f: &mut Fusion, all: &mut Vec<Untaken>) {
+    all.extend_from_slice(oa_track::fusion::fusion_untaken(f));
+    oa_track::fusion::fusion_clear_untaken(f);
+}
+
 fn drain_trace(f: &mut Fusion, rows: &mut Vec<TraceRow>) {
     let l = oa_track::fusion::fusion_forensics(f);
     for i in 0..l.t_ns.len() {
@@ -320,6 +331,8 @@ pub struct Tweaks {
     pub trace: bool,
     /// The fusion's own time alignment of the radars on (`fusion_set_time_align`).
     pub time_align: bool,
+    /// Keep the primary returns the fusion hands over ([`RunResult::untaken`]).
+    pub hand_over: bool,
 }
 
 /// What the radars-split detector made of one pair of radars on one track at the end of one
@@ -486,6 +499,10 @@ pub fn run_plots_with(
         }),
         None => None,
     };
+    if tweaks.hand_over {
+        oa_track::fusion::fusion_enable_primary_handoff(&mut f);
+    }
+    let mut untaken = Vec::new();
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
     let mut views = Vec::new();
     let mut trace = Vec::new();
@@ -528,6 +545,7 @@ pub fn run_plots_with(
         if tweaks.trace {
             drain_trace(&mut f, &mut trace);
         }
+        drain_untaken(&mut f, &mut untaken);
         if sec.rem_euclid(DRAIN_S) == 0 {
             window_peak = window_peak.max(fusion_adoptions(&f).len());
             adopted.extend_from_slice(fusion_adoptions(&f));
@@ -553,6 +571,7 @@ pub fn run_plots_with(
     if tweaks.trace {
         drain_trace(&mut f, &mut trace);
     }
+    drain_untaken(&mut f, &mut untaken);
     window_peak = window_peak.max(fusion_adoptions(&f).len());
     adopted.extend_from_slice(fusion_adoptions(&f));
     let st = fusion_stats(&f);
@@ -593,6 +612,8 @@ pub fn run_plots_with(
         cals: cals_of(&f, fits),
         views,
         trace,
+        untaken,
+        untaken_lost: oa_track::fusion::fusion_untaken_lost(&f),
         time_align: oa_track::fusion::fusion_time_align(&f).to_vec(),
     })
 }

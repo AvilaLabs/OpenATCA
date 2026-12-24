@@ -198,7 +198,7 @@ fn attached(mut s: Surveillance, registration: bool) -> Surveillance {
         &mut s,
         &sites(),
         [7; 32],
-        RadarFusionOptions { registration },
+        RadarFusionOptions::new(registration),
     )
     .expect("attach radar");
     s
@@ -839,15 +839,8 @@ fn joined_case(second: (f64, f64)) -> (usize, usize, usize, bool) {
     let seconds = 200;
     let rows = joined_pair_rows(&sites, seconds, second);
     let mut s = new_surveillance();
-    surveillance_attach_radar(
-        &mut s,
-        &sites,
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    )
-    .expect("attach radar");
+    surveillance_attach_radar(&mut s, &sites, [7; 32], RadarFusionOptions::new(false))
+        .expect("attach radar");
     let frames = run(&mut s, seconds, &rows, &[]);
     assert!(frames
         .iter()
@@ -1108,26 +1101,14 @@ fn a_session_with_no_radar_has_no_fusion_and_no_extra_feed() {
 #[test]
 fn radar_attaches_once_and_before_the_first_frame() {
     let mut s = radar_session(false);
-    let again = surveillance_attach_radar(
-        &mut s,
-        &sites(),
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    );
+    let again =
+        surveillance_attach_radar(&mut s, &sites(), [7; 32], RadarFusionOptions::new(false));
     assert!(again.unwrap_err().contains("already attached"));
     let mut late = new_surveillance();
     surveillance_begin(&mut late, SECOND_NS).unwrap();
     surveillance_finish(&mut late, None).unwrap();
-    let refused = surveillance_attach_radar(
-        &mut late,
-        &sites(),
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    );
+    let refused =
+        surveillance_attach_radar(&mut late, &sites(), [7; 32], RadarFusionOptions::new(false));
     assert!(refused.unwrap_err().contains("before the first frame"));
 }
 
@@ -1222,7 +1203,7 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
             &mut s,
             &grid_sites(sites),
             [7; 32],
-            RadarFusionOptions { registration },
+            RadarFusionOptions::new(registration),
         )
         .expect("543 sites attach");
         let reserved = surveillance_radar(&s).unwrap().owned_bytes();
@@ -1259,9 +1240,7 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
         &mut t,
         &grid_sites(545),
         [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
+        RadarFusionOptions::new(false),
     );
     assert_eq!(
         refused,
@@ -2613,15 +2592,8 @@ fn five_sites() -> RadarSites {
 fn a_fusion_that_silently_drops_plots_steps_down_with_no_ads_b() {
     let sites = five_sites();
     let mut s = surveillance_new(test_model(), test_config(100.0)).expect("session");
-    surveillance_attach_radar(
-        &mut s,
-        &sites,
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    )
-    .expect("attach");
+    surveillance_attach_radar(&mut s, &sites, [7; 32], RadarFusionOptions::new(false))
+        .expect("attach");
     let mut rows = Vec::new();
     for site in 0..5 {
         for t in (1 + site as i64..=70).step_by(5) {
@@ -2849,9 +2821,7 @@ fn timed_session() -> Surveillance {
         &mut s,
         &timed_sites(),
         [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
+        RadarFusionOptions::new(false),
     )
     .expect("attach radar");
     s
@@ -2966,9 +2936,7 @@ fn session_with_periods(periods: [&str; 2]) -> Surveillance {
         &mut s,
         &parse_sites(text.as_bytes()).expect("test site table"),
         [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
+        RadarFusionOptions::new(false),
     )
     .expect("attach radar");
     s
@@ -3016,7 +2984,7 @@ fn every_lost_radar_losing_source_and_notice_is_named_or_counted_with_its_own_ki
             &mut s,
             &five_named_sites(),
             [7; 32],
-            RadarFusionOptions { registration: true },
+            RadarFusionOptions::new(true),
         )
         .expect("attach radar");
         for second in 1..=60 {

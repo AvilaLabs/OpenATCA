@@ -7,7 +7,7 @@ use crate::plane::PlaneMap;
 use crate::reader::{read_capture, Capture, Options};
 use crate::run::{run_plots_with, site_plots, Engine, RunResult, Tweaks};
 use crate::sites::{fit_sites, SiteFit};
-use oa_track::fusion::{FORENSIC_APPLIED, FORENSIC_INIT};
+use oa_track::fusion::{Untaken, FORENSIC_APPLIED, FORENSIC_INIT};
 use oa_track::primary::{PrimaryCounts, PrimaryPaths, PrimaryPlot, PATHS_MAX, PLOTS_MAX};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
@@ -58,6 +58,8 @@ pub struct Report {
     pub hours: f64,
     pub counts: PrimaryCounts,
     pub pool_bytes: usize,
+    /// Plots the fusion had no room to hand over.
+    pub not_handed_over: u64,
     pub silenced: Option<Silenced>,
 }
 
@@ -132,8 +134,35 @@ fn offer_all(
     seen
 }
 
-/// The primary-only plots no track took and no candidate used, and those of `own` besides, in
-/// the order offered.
+/// The plots the fusion handed over, of the radars used, in the order a session offers them.
+fn handed_over(given: &[Untaken], used: &[usize]) -> Vec<Offered> {
+    let place = |u: &Untaken| used.iter().position(|&site| site == usize::from(u.radar));
+    let mut v: Vec<Offered> = given
+        .iter()
+        .filter_map(|u| {
+            let plot = PrimaryPlot {
+                t_ns: u.t_ns,
+                range_m: u.range_m,
+                az_deg: u.az_deg,
+            };
+            let radar = place(u)?;
+            Some(Offered {
+                radar,
+                plot,
+                label: u32::MAX,
+            })
+        })
+        .collect();
+    v.sort_by_key(|o| {
+        let p = o.plot;
+        let place = (p.range_m.to_bits(), p.az_deg.to_bits());
+        (p.t_ns.div_euclid(NS), o.radar, p.t_ns, place)
+    });
+    v
+}
+
+/// The plots a silenced run offers: the primary-only plots no track took and no candidate used,
+/// by the trace, and those of `own` besides, in the order offered.
 fn untaken(
     plots: &[Vec<oa_track::radar::RadarPlot>],
     used: &[usize],
@@ -220,6 +249,7 @@ pub fn measure(
 ) -> Result<Report, Box<dyn std::error::Error>> {
     let tweaks = Tweaks {
         trace: true,
+        hand_over: true,
         ..Tweaks::default()
     };
     let plots = site_plots(cap, fits, false);
@@ -246,7 +276,7 @@ pub fn measure(
     let none = BTreeMap::new();
     let seen = offer_all(
         &mut layer,
-        &untaken(&plots, &used, &done, &none),
+        &handed_over(&res.untaken, &used),
         &none,
         &mut lines,
     );
@@ -267,6 +297,7 @@ pub fn measure(
     });
     Ok(Report {
         radars: lines,
+        not_handed_over: res.untaken_lost,
         left_out: fits.len() - used.len(),
         hours: span_s / 3600.0,
         counts: *layer.counts(),
@@ -317,6 +348,9 @@ pub fn render(r: &Report) -> String {
         c.paths_peak,
         r.pool_bytes
     ));
+    if r.not_handed_over > 0 {
+        out.push_str(&format!("plots not handed over\t{}\n", r.not_handed_over));
+    }
     if let Some(s) = &r.silenced {
         out.push_str(&format!(
             "silenced aircraft\t{}\twith a track\t{}\nsilenced plots\t{}\tin a track\t{:.0} %\nmedian delay to a track, s\t{:.0}\n",

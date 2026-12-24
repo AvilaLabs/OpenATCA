@@ -1992,7 +1992,7 @@ fn load_session_auxiliary(
                     runtime,
                     &LogInput::RadarSetup {
                         sha256: side.sites_sha256(),
-                        registration: options.registration,
+                        options,
                     },
                 )?;
             }
@@ -2159,15 +2159,6 @@ fn optional_config_settings(options: &RegionalSessionOptions) -> String {
     text
 }
 
-/// What the settings say the radar of a recording is used for.
-fn radar_use_word(side: &crate::radar_input::RadarSide) -> &'static str {
-    match side.fusion() {
-        None => "COUNTED_NOT_TRACKED",
-        Some(options) if options.registration => "FUSED_REGISTRATION_ON",
-        Some(_) => "FUSED_REGISTRATION_OFF",
-    }
-}
-
 fn build_session_settings(
     request: &SessionRequest<'_>,
     setup: &SessionRuntimeSetup,
@@ -2307,7 +2298,7 @@ fn build_session_settings(
             "radar_sites_sha256\t{}\nradar_rows\t{}\nradar_use\t{}\n",
             oa_sha256::to_hex(&side.sites_sha256()),
             side.row_count(),
-            radar_use_word(side)
+            side.use_word()
         ));
     }
     if let Some(data) = performance_data {
@@ -3292,6 +3283,7 @@ fn finish_session_output(
             ));
         }
     }
+    crate::primary_paths::write_report(runtime, output_path, &mut manifest)?;
     // The wake alert log, only when the run gave a wake config (OA-DSP-158).
     if let Some(tsv) = crate::runtime::regional_wake_log_tsv(runtime) {
         write_new(&output_path.join("wake-alerts.tsv"), tsv.as_bytes())?;

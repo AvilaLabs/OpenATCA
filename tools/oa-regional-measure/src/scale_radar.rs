@@ -84,7 +84,7 @@ impl RadarFeed {
         let table = read_file(&dir.join("sites.tsv"))?;
         let sites = parse_sites(&table).map_err(|e| e.to_string())?;
         let digest = oa_sha256::sha256(&table);
-        let options = RadarFusionOptions { registration: true };
+        let options = RadarFusionOptions::new(true);
         regional_attach_radar(runtime, &sites, digest, options)?;
         Self::read(dir, &sites)
     }

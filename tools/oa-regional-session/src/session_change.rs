@@ -358,7 +358,7 @@ pub(crate) fn start_run(
     let options = given.options;
     let radar = given.input.radar;
     let fusion = radar.and_then(|side| side.fusion().map(|fusion| (side, fusion)));
-    let started = Started {
+    let mut started = Started {
         program: "run",
         model: given.model,
         input_sha256: Some(oa_sha256::sha256(given.input.bytes)),
@@ -418,6 +418,9 @@ pub(crate) fn start_run(
             ("route_conformance", setting(options.route_conform)),
         ],
     };
+    if fusion.is_some_and(|(_, fusion)| fusion.primary_paths) {
+        started.given.push(("primary_paths", setting(Some(true))));
+    }
     let fields = started.fields(runtime);
     let user = OsUser::of_this_process();
     let stamp = crate::commands::read_stamp();

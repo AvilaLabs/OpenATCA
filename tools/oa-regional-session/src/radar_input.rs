@@ -1033,6 +1033,15 @@ impl RadarSide {
 
     /// Asks for the radar to be fused (OA-REG-098). Without it the radar is counted and not
     /// tracked, as it was.
+    /// What the settings say the radar of a recording is used for.
+    pub(crate) fn use_word(&self) -> &'static str {
+        match self.fusion() {
+            None => "COUNTED_NOT_TRACKED",
+            Some(options) if options.registration => "FUSED_REGISTRATION_ON",
+            Some(_) => "FUSED_REGISTRATION_OFF",
+        }
+    }
+
     pub fn set_fusion(&mut self, options: Option<crate::radar_fusion::RadarFusionOptions>) {
         self.fusion = options;
     }

@@ -20,12 +20,13 @@ const WAKE: &[u8] = b"caution_margin_m 926\nfinal 27 lat_e7=413000000 lon_e7=-86
 
 /// The options of `run` that log something before the first cutoff, and the two that change what
 /// a log's chain holds.
-const OPTIONS: [&str; 13] = [
+const OPTIONS: [&str; 14] = [
     "--entry-audit",
     "--crda-config",
     "--code-bank",
     "--radar-fusion",
     "--radar-registration",
+    "--primary-paths",
     "--wake-config",
     "--sua-file",
     "--position-profile",
@@ -153,9 +154,10 @@ fn run_and_replay(dir: &Path, on: &[&str]) -> Result<String, String> {
     let (text, last_line) = recording(dir, on);
     let mut radar: Option<RadarSide> =
         crate::radar_input::prepare(text.as_bytes(), &dir.join("in.tsv"))?;
-    let fusion = given("--radar-fusion").then_some(RadarFusionOptions {
-        registration: given("--radar-registration"),
-    });
+    let fusion = given("--radar-fusion").then_some(
+        RadarFusionOptions::new(given("--radar-registration"))
+            .with_primary_paths(given("--primary-paths")),
+    );
     if let Some(side) = radar.as_mut() {
         side.set_fusion(fusion);
     }
@@ -206,9 +208,10 @@ fn sets() -> Vec<Vec<&'static str>> {
             sets.push(vec![one, other]);
         }
     }
-    // Registration is an option of the fusion.
+    // Registration and primary paths are options of the fusion.
     for set in &mut sets {
-        if set.contains(&"--radar-registration") && !set.contains(&"--radar-fusion") {
+        let radar = ["--radar-registration", "--primary-paths"];
+        if radar.iter().any(|o| set.contains(o)) && !set.contains(&"--radar-fusion") {
             set.push("--radar-fusion");
         }
     }

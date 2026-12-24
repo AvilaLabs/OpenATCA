@@ -136,3 +136,58 @@ fn a_primary_only_aircraft_with_no_height_gets_no_track() {
     assert_eq!(f.stats.applied_assoc, 0, "{:?}", f.stats);
     assert_eq!(output_len(&out), 0);
 }
+
+/// [`fly`] with the hand-over on: the times of the plots handed over, `scans` of them offered.
+fn handed(height: bool, scans: i64) -> (Fusion, Vec<i64>) {
+    let mut f = fusion();
+    fusion_enable_primary_handoff(&mut f);
+    let mut out = output_new(1 << 18);
+    for k in 0..16 {
+        let mut p = plot_at(
+            -50_000.0 + 200.0 * (k * 12) as f64,
+            30_000.0,
+            k * SCAN,
+            k < scans,
+        );
+        if !height {
+            p.alt_ft = NONE_ALT;
+        }
+        fusion_plots(&mut f, 0, &[p]);
+        fusion_advance(&mut f, k * SCAN, &mut out);
+    }
+    fusion_finish(&mut f, 15 * SCAN, &mut out);
+    let times = fusion_untaken(&f).iter().map(|u| u.t_ns).collect();
+    (f, times)
+}
+
+// A plot a track took is never handed over, the two that began the track among them; one no track
+// took is handed over once; and a candidate that becomes no track gives its plots back.
+// REQ: OA-TRK-492
+#[test]
+fn the_plots_no_track_took_are_handed_over_once_and_no_others() {
+    let (f, times) = handed(true, 16);
+    assert!(f.stats.applied_assoc >= 10, "{:?}", f.stats);
+    assert!(times.is_empty(), "{times:?}");
+    // With no height no candidate starts: every plot is left.
+    let (mut f, times) = handed(false, 16);
+    assert_eq!(times, (0..16).map(|k| k * SCAN).collect::<Vec<_>>());
+    assert_eq!(fusion_untaken_lost(&f), 0);
+    fusion_clear_untaken(&mut f);
+    assert!(fusion_untaken(&f).is_empty());
+    // Two plots make no track: the candidate's plots come when it can no longer make one.
+    let (_, times) = handed(true, 2);
+    assert_eq!(times, [0, SCAN]);
+}
+
+// Off, nothing is held and the bytes are those of a fusion that never had it.
+// REQ: OA-TRK-492
+#[test]
+fn the_hand_over_is_empty_and_takes_no_bytes_until_it_is_turned_on() {
+    let (mut f, _) = fly(true, false);
+    assert!(fusion_untaken(&f).is_empty());
+    let off = fusion_network_owned_bytes(&f);
+    fusion_enable_primary_handoff(&mut f);
+    let on = fusion_network_owned_bytes(&f);
+    assert_eq!(f.stats.network_fusion_owned_bytes, on);
+    assert!(on - off >= (UNTAKEN_MAX * core::mem::size_of::<Untaken>()) as u64);
+}
