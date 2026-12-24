@@ -53,10 +53,10 @@
 //!   the windows of the first 220 s of a run of the usual length: a run that ends with such a
 //!   window apart is gone on with to `SETTLE_END_MS`, and there is none then.
 
+mod counts;
 mod log_use;
 mod prompt;
 mod settle;
-mod splits;
 
 use super::after_faults::{check_n, check_power, disturbance};
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
@@ -66,13 +66,13 @@ use crate::machine::{
     body_hash, summary_budget, Cell, Engine, LaneKind, Notice, Phase, Relation, ABSENT_NS,
     DEEP_COOLDOWN, DEEP_TICKS, SEARCH_STEP_TICKS, TAG_ADOPT, TAG_BATCH, TAG_REVISE, TICK_MS,
 };
+use counts::{even_splits, Claims, Counted, RULE};
 use log_use::check_p;
 use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
 };
 use prompt::check_o;
 use settle::{check_i, healing_until};
-use splits::{even_splits, kept_until_ms};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -767,13 +767,19 @@ fn check_b_differences(
         .collect();
     windows.sort_unstable();
     windows.dedup();
-    let splits = even_splits((first_window, keep), f, record, &windows);
+    let claims = Claims {
+        record,
+        f,
+        first: first_window,
+        keep,
+    };
+    let splits = even_splits(&claims, &windows);
     if !splits.is_empty() && f.equivocators.is_empty() {
         stats.splits += 1;
         // A node that named a member in the window had decided it with a claim another passed on,
         // which is not on the record of what reached it (seed 30000992); whether more than half
         // held that claim is for the namings above.
-        for (h, w) in splits {
+        for (h, w, since) in splits {
             let reported = record.notices.iter().any(|(_, node, n)| {
                 *node == h
                     && matches!(n, Notice::Split { lane: LaneKind::Compare, window }
@@ -783,7 +789,7 @@ fn check_b_differences(
                 fail(
                     out,
                     'b',
-                    format!("n{h} held an even split of comparison window {w} and did not report a split"),
+                    format!("n{h} held an even split of comparison window {w} and did not report a split; it counted the claims that make it at {since} ms ({RULE})"),
                 );
             }
         }
@@ -821,45 +827,31 @@ fn check_b_differences(
             else {
                 continue;
             };
-            // A claim counts for a node only if it came while the window was in its memory.
-            let kept_until = kept_until_ms(first_window, keep, w);
             for (h, own) in &healthy {
-                let arrivals: Vec<u64> = record
-                    .received
-                    .get(&(*m, LaneKind::Compare, w))
-                    .into_iter()
-                    .flatten()
-                    .filter(|(to, b, c, _)| to == h && *b == p.body && *c == p.cover)
-                    .map(|(_, _, _, at)| *at)
-                    .collect();
-                if arrivals.is_empty() || own.body.state == p.body.state {
+                let since = match claims.counted(*h, *m, w, |b, c| *b == p.body && *c == p.cover) {
+                    Counted::NotCome => continue,
+                    Counted::NotKept => None,
+                    Counted::From(since, _) => Some(since),
+                };
+                if own.body.state == p.body.state {
                     continue;
                 }
                 if !same_inputs_as(&own.body, &p.body) {
                     other.insert((*h, *m));
                     continue;
                 }
-                if arrivals.iter().all(|at| *at > kept_until) {
+                let Some(since) = since else {
                     late.insert((*h, *m));
                     continue;
-                }
-                // The claims it holds of that window: its own, and those of the healthy nodes
-                // that reached it while the window was in its memory (a claim that comes after
-                // that, or never reaches it, is not one it can count).
-                let mine = 1 + healthy
-                    .iter()
-                    .filter(|(n, _)| {
-                        n != h
-                            && record
-                                .received
-                                .get(&(*n, LaneKind::Compare, w))
-                                .is_some_and(|got| {
-                                    got.iter().any(|(to, b, _, at)| {
-                                        to == h && same_claim(b, &own.body) && *at <= kept_until
-                                    })
-                                })
-                    })
-                    .count();
+                };
+                // The claims it holds of that window: its own, and those of the healthy nodes that it
+                // counts.
+                let holds = |n: usize| {
+                    let its = claims.counted(*h, n, w, |b, _| same_claim(b, &own.body));
+                    matches!(its, Counted::From(..))
+                };
+                let others = healthy.iter().filter(|(n, _)| n != h && holds(*n));
+                let mine = 1 + others.count();
                 if mine * 2 > f.members {
                     demanded
                         .entry((*h, *m))
@@ -871,7 +863,7 @@ fn check_b_differences(
                         fail(
                             out,
                             'b',
-                            format!("n{h} was given a wrong checkpoint of window {w} by n{m} and held by {mine} of {} members the claim it differs from, and said nothing of a disagreement", f.members),
+                            format!("n{h} was given a wrong checkpoint of window {w} by n{m} and held by {mine} of {} members the claim it differs from, and said nothing of a disagreement; it counted that checkpoint from {since} ms ({RULE})", f.members),
                         );
                     }
                 }

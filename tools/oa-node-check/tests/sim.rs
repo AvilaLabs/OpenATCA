@@ -141,9 +141,8 @@ fn the_landing_gate_seeds_pass_every_check() {
     // for good; 26304473 the same, seen on main as two honest nodes that blamed each other. 26702339
     // an audit that waited for headers in a log its peer had shut, as 20802067: two healthy nodes were
     // apart for longer than check (m) gives; 26709258 check (i) asking at the end of the run, as 24110362.
-    // 27400564 check (b) asking for a split that no healthy node could see (a fault of the check);
-    // 26807362 check (b) as 23112566: a node named rightly on three of four claims, that stopped for
-    // good 12 ms later.
+    // 27400564 check (b) asking for a split no healthy node could see, and 42201179 for a claim a crash
+    // took (faults of the check); 26807362 as 23112566: a node named rightly and stopped 12 ms later.
     // 29307895 a replay that stood for good at a window whose reports a flipped bit had spoiled, so that
     // two healthy nodes held different members for good; 28611365 a member's bucket emptied by its
     // summaries of old windows, so that those of windows in memory were refused. 28907698 failed
@@ -162,6 +161,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
         27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
         31_358_051, 21_903_495, 33_509_949, 34_012_459, 34_105_138, 34_111_920, 37_510_297,
+        42_201_179,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();

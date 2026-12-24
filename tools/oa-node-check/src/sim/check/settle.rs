@@ -233,7 +233,8 @@ fn late_until(
 
 /// (i) at `until`, the time a wait or a value that came late gives the nodes, in the run gone on with:
 /// every window the check asks about is the same at all of them by then, or by the time of a wait
-/// or a value that came later still. Whether it could be asked, and what it fails.
+/// or a value that came later still. Whether it could be asked, and what it fails, with which of the
+/// two gave the time that ran out.
 pub fn check_i_later<S: Scenario>(
     scenario: &S,
     longer: &Plan,
@@ -248,22 +249,26 @@ pub fn check_i_later<S: Scenario>(
     );
     let later = |t: u64| {
         let waits = waits_until(longer, record, &f.healthy, rates.1, (0, t));
-        late_until(first, rates, &f, record, t).max(waits)
+        let waits = waits.map(|until| (until, "a wait after an empty read of the log"));
+        let value = late_until(first, rates, &f, record, t);
+        let value = value.map(|until| (until, "a value of an old window that came late"));
+        value.max(waits)
     };
-    while let Some(next) = later(until).filter(|next| *next > until) {
-        until = next;
+    let mut rule = later(END_MS).map_or("the run", |(_, rule)| rule);
+    while let Some((next, its)) = later(until).filter(|(next, _)| *next > until) {
+        (until, rule) = (next, its);
     }
     if until > longer.end_ms().0 {
         return (false, None);
     }
     let apart = (first..first + REQUIRED_WINDOWS).find(|w| apart_at(record, &f.healthy, *w, until));
     if apart.is_none() && !agreed_by(record, &f.healthy, first, until) {
-        let text = format!("healthy nodes published no checkpoint that is the same at all of them by {until} ms, the bound of a value of an old window that came late or of a wait after an empty read of the log");
+        let text = format!("healthy nodes published no checkpoint that is the same at all of them by {until} ms, the bound of {rule} (sim/check/settle.rs)");
         return (true, Some(Failure { check: 'i', text }));
     }
     let failure = apart.map(|w| Failure {
         check: 'i',
-        text: format!("healthy nodes hold different members or reports of window {w} at {until} ms, the bound of a value of an old window that came late or of a wait after an empty read of the log"),
+        text: format!("healthy nodes hold different members or reports of window {w} at {until} ms, the bound of {rule} (sim/check/settle.rs)"),
     });
     (true, failure)
 }

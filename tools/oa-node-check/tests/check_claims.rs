@@ -8,8 +8,8 @@
 )]
 
 use oa_node_check::machine::{Bugs, Cell, Cover, LaneKind, Run, TICK_MS};
-use oa_node_check::sim::check::check;
-use oa_node_check::sim::plan::Plan;
+use oa_node_check::sim::check::{check, Failure};
+use oa_node_check::sim::plan::{Fault, Plan};
 use oa_node_check::sim::run::{run_plan, Outcome};
 use oa_node_check::sim::toy::ToyScenario;
 use oa_node_check::sim::world::{Record, Scenario, END_MS};
@@ -58,6 +58,41 @@ fn a_member_proved_to_give_two_claims_is_no_holder_of_an_even_split() {
         }
         let (failures, _) = check(&scenario, &plan, &record);
         assert!(failures.iter().any(|f| f.text.starts_with(&text)));
+    }
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_claim_a_node_lost_or_refused_as_too_far_ahead_is_not_one_it_counts() {
+    // Derivation: a node counts the claims it was given but those a crash took off its disk before the
+    // sync, and those of windows beyond its ceiling, which it refuses. In the first plan n3 crashes 7 ms
+    // after a wrong claim came. In the other two node 1 is on battery and then has late frames, so it
+    // stands still while the claims of the others run ahead of it. With the loss taken off the record,
+    // or with node 1 having adopted every window at the start, the same claims count and (b) fails.
+    let held_back = |seed: u64| {
+        let mut plan = Plan::generate(seed);
+        let (node, from, to) = (1, 40_000, 100_000);
+        plan.faults.push(Fault::Power { node, from, to });
+        let (from, to) = (103_000, 170_000);
+        plan.faults.push(Fault::Late { node, from, to });
+        plan
+    };
+    let not_lost: fn(&mut Record) = |record| record.dropped.clear();
+    let not_behind: fn(&mut Record) = |record| {
+        let of_node = record.adopts.iter_mut().filter(|((node, _), _)| *node == 1);
+        of_node.for_each(|(_, at)| *at = 0);
+    };
+    for (plan, change) in [
+        (Plan::generate(42_201_179).without(&[3, 4, 6, 7]), not_lost),
+        (held_back(64), not_behind),
+        (held_back(109), not_behind),
+    ] {
+        let seed = plan.seed;
+        let (scenario, mut outcome) = run(&plan);
+        change(&mut outcome.record);
+        let (failures, _) = check(&scenario, &plan, &outcome.record);
+        let counted = |f: &Failure| f.check == 'b' && f.text.contains("counts.rs");
+        assert!(failures.iter().any(counted), "seed {seed}: {failures:?}");
     }
 }
 

@@ -158,7 +158,11 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   another gave it the majority: seed 30,000,992). A member that had given it two claims of the window that contradict is
   not counted from then on, since the node holds the proof and leaves it out too (OA-NOD-030). What others published and it did not have
   in time is not counted (seed 27,400,564: two wrong claims alike, and the second right one from a node cut off
-  until the window had left memory). A claim of a window older than memory is not published again after a
+  until the window had left memory). Which claims a node counts, and from when until when, is one rule for the split, the
+  wrong claim and those it differs from (`sim/check/counts.rs`): a claim that reached the node while the window
+  was in its memory and at most twice `keep_windows` and `DEEP_MARGIN` ahead of the window it adopts next (the
+  node refuses a later one, `window_ceiling`), and that no crash took off its disk before the sync; a failure says the time
+  the node counted it. A claim of a window older than memory is not published again after a
   revision, so a node's last claim of such a window may keep other inputs than the others' though the sets end equal
   (check (n)); (b) takes the claim as it was. The run summary prints how many namings (b) demanded;
   (c) the live checkpoints of each node equal those of a run alone on the same feed, so peer data never reaches the
@@ -1076,11 +1080,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   Known limits, all in runs with a loss of power or late frames joined to other faults, with 6 windows kept, and open:
   (1) a healthy node can say that the record of a healthy peer is not what its summaries make (`Notice::Record`, check
   (a)), 2 of 300 runs of seeds with late frames from 40 to 120 s and battery from 122 to 140 s, 7 of 1,500 with
-  battery from 40 to 100 s and late frames from 103 to 170 s; (2) in the last plan check (b) finds an even split or a
-  wrong checkpoint that a node was given and said nothing of, 11 of 1,500. In the run followed to its cause the check
-  counts wrongly: late frames had stopped the node (`Notice::Stopped`), it refused the checkpoints of windows that far
-  ahead, as it must, and the check takes them as held; (3) healthy nodes ended with different members' reports or
-  checkpoints in a window (check (i)), 2 of 300 in that plan; (4) a window was adopted up to 9 s after it could be
+  battery from 40 to 100 s and late frames from 103 to 170 s; (2) healthy nodes ended with different members' reports or
+  checkpoints in a window (check (i)), 2 of 300 in that plan; (3) a window was adopted up to 9 s after it could be
   while a replay went on, the bound being 4 s (check (o)), 7 of 1,500 in that plan. The same seeds without a
   power fault or late frames fail no check.
   Tests: `tests/power.rs`, `tests/sim_power.rs`.
