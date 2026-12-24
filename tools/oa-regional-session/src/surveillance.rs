@@ -1458,7 +1458,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         withheld_rows: (Vec::new(), Vec::new()),
         withheld_held: false,
         unbuilt: false,
-        frame_unshown: false,
+        frame_unshown: source.frame_unshown,
         tracks_dropped_in_outage: source.tracks_dropped_in_outage,
         baro_table_full: source.baro_table_full,
         baro_expired: source.baro_expired,

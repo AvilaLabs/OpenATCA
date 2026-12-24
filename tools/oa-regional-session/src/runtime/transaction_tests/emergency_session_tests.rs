@@ -772,6 +772,41 @@ fn an_entry_before_the_first_frame_after_a_restore_is_as_any_other() {
     }
 }
 
+// Derivation: the picture is withheld when the session's checkpoint is taken. A track the tracker
+// holds is pointed at in the session restored from it as in the one that went on, and a mark put on
+// it before the next frame has the same flight and callsign in both at once.
+// REQ: OA-CA-095, OA-CA-097
+#[test]
+fn a_restored_session_knows_that_its_last_frame_showed_no_tracks() {
+    use crate::runtime::{
+        regional_checkpoint_clone, regional_held_unshown, regional_select_automation_mode,
+        RegionalAutomationMode,
+    };
+    let dal = 0x00ac_0002;
+    let mut f = marked_flight();
+    regional_select_automation_mode(&mut f.runtime, RegionalAutomationMode::FlightDataOnly)
+        .unwrap();
+    sky(&mut f, 7, &BOTH, &[], &BOTH_LIVE, &[]);
+    let restored = regional_checkpoint_clone(&f.runtime).expect("a checkpoint");
+    assert!(regional_held_unshown(&f.runtime, dal));
+    assert!(regional_held_unshown(&restored, dal));
+    let marked = |f: &mut Fixture, name: &str| {
+        let mut audit = AlertControlAudit {
+            audit_log: f.audit.audit_log.with_extension(name),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(UNITS_REGISTRY).unwrap(),
+        };
+        regional_alert_control(&mut f.runtime, &mut audit, &command(51, 7, mark_track(dal)))
+            .expect("accepted");
+        surveillance::surveillance_emergency_marks(&f.runtime.surveillance)
+            .rows()
+            .to_vec()
+    };
+    let went_on = marked(&mut f, "a");
+    f.runtime = restored;
+    assert_eq!(marked(&mut f, "b"), went_on);
+}
+
 // Derivation: the label of a marked aircraft changes and is told, and then the clock of the reports
 // is set back 40 s while the session's own goes on, so the tracker takes none of them for a time. A
 // frame dated before the last is refused and changes nothing. The change is acknowledged two seconds
