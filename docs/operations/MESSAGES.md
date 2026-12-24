@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-817 texts, 742 of them failures or refusals: 250 already named a next action, 432 changed to name one (274 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+819 texts, 744 of them failures or refusals: 250 already named a next action, 434 changed to name one (274 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -826,3 +826,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-861 | `--simulated-neighbour needs --input-log: a frame goes out only once its record is on disk` | a script is given a simulated neighbour and no input log | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
 | MSG-862 | `--simulated-neighbour is for a script or a training session: its traffic is not real; leave it out` | a live session at a display is given a simulated neighbour | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
 | MSG-863 | `--replay-log takes the neighbour from the log, not --simulated-neighbour; leave it out` | a replay is given a simulated neighbour | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
+| MSG-864 | `NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2` | NBR is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator_neighbour.rs` |
+| MSG-865 | `NBR requires a selected flight that is current; SELECT the flight again` | NBR is entered with no flight selected, or the selected one is gone or is another now | SELECT the flight | `tools/oa-regional-session/src/operator_neighbour.rs` |

@@ -19,8 +19,7 @@ and 13-1-15 and JO 7210.3 12-6-1c; the ERAM to non-US ICD NAS-IC-82422100 3.2.2.
 **Not built, as missing from this row.** The handoff track update (the RTU of the NAM document), the procedural transfer of
 control and its acceptance (TOC, AOC), the free text of a point-out (Field 31 c), a transport (the link is a state machine
 the caller feeds bytes and the time; nothing opens a socket), plan transfer on the receiving side (a plan a neighbour sends
-is refused, OA-IFC-022), and the entries of our controller toward a neighbour (a session takes what a neighbour asks and
-answers it, OA-IFC-034; no entry of the console offers it a flight yet). The display interface has no status for a controller notice of an exchange that did not complete:
+is refused, OA-IFC-022), and an entry of our controller that sends a plan (OA-IFC-035 has the others). The display interface has no status for a controller notice of an exchange that did not complete:
 the notices are returned to the shell by `take_notices` and are not yet a status of the frame.
 
 **Our limits and times, in one place.** Every value below that is not a quoted figure is ours and is marked so where it is
@@ -720,7 +719,7 @@ standing check, OA-IFC-032.
   - **Measured** (release, on a machine of the CI, 8,192 flights and 8 neighbours). With 128 checks in doubt for each neighbour, the 128
     costliest frames of a second took 68 ms and a tick 17 ms, the longest of 60 seconds; a cutoff takes no more than that.
     With every neighbour asking about flights we do not hold, the longest of 40 full cutoffs took 31 ms, the log's evidence included.
-  - **Residual risk.** No entry of our controller goes to a neighbour yet. A standby that takes
+  - **Residual risk.** A standby that takes
     a session over (OA-REG-138) does not ask the links to open: they stay shown as lost, and the exchange stops there. A log that stops, for a full disk say, lets no more frames out: the links are lost and told. The notices
     of a console are in its journal, not in the frame.
   - **Hazard.** `HZ-COORDINATION-001`.
@@ -734,3 +733,26 @@ standing check, OA-IFC-032.
     `tools/oa-regional-session/tests/operator_neighbour.rs`
     (`a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays`,
     `a_simulated_exchange_is_refused_at_a_display_without_a_log_and_in_a_replay`).
+
+- **OA-IFC-035** Our controller offers a flight to a neighbour, accepts or takes back a handoff, asks for a point-out, cancels it, and
+  approves or refuses the neighbour's, with `NBR FACILITY` and `HANDOFF [SECTOR]`, `ACCEPT`, `RETRACT`, `POINTOUT [SECTOR]`, `CANCEL`,
+  `APPROVE` or `REFUSE`, about the selected flight, or with request 150 of a display. Each is an `NBR-V1` record of the entry chain, and is
+  made only when that record is on the chain: in a session that defers its records the row says RECORDING till then, and an entry whose
+  record is lost is refused. Entries to neighbours wait one behind another. What an entry sends goes out with the next input of the
+  exchange, once that is on disk (OA-IFC-034). An entry is checked when it is made and again when its record is written: the neighbour's
+  link is up, the flight is live under the callsign the controller saw, our facility has it for an offer, a point-out or the end of one,
+  and the exchange it speaks of is open or, for a new one, is not. One that fails is refused with the reason, and the refusal is
+  recorded. A flight that a position has is offered, pointed out and taken back by that position only. The flights of our positions are
+  our facility's. A handoff and a point-out carry the place and the reported altitude the controller's frame had; with no reported
+  altitude they are refused. An accept is shown as pending till the owner answers (OA-IFC-016).
+  - **Source.** Ours; that an entry is recorded before it takes effect is OA-REG-116.
+  - **Our own choice.** The words, and that a flight the feed gives to our facility and to no position may be entered by any position.
+  - **Residual risk.** A handoff a neighbour gives us is our facility's and no position's: which position has it is not kept. No entry
+    sends a plan. An entry goes out a second or two after it is made, as the exchange has a turn each cutoff.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_session.rs`
+    (`an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain`,
+    `an_entry_that_can_no_longer_be_made_when_its_record_is_written_is_refused`,
+    `an_entry_to_a_neighbour_that_cannot_be_made_is_refused_and_recorded`);
+    `tools/oa-regional-session/tests/operator_neighbour.rs`
+    (`a_controller_of_the_console_hands_a_flight_to_the_neighbour`).

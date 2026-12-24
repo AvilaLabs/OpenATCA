@@ -2,7 +2,7 @@
 //! is looked for in the whole table: once for a statement that arrives, and at a tick once for all
 //! the names there are, however many neighbours have how many flights in question.
 
-use super::{flight_id_of, Interfacility};
+use super::{flight_id_of, IfcError, Interfacility};
 use crate::flight::{flight_live_records, flight_record, FlightDriver};
 use oa_flight::{flight_is_live, key_gufi, FlightKey, PoSubject, KEY_GUFI};
 use oa_ifc::{Body, FlightId, LinkState, Unit};
@@ -92,15 +92,23 @@ impl Interfacility {
         else {
             return;
         };
-        let Found::Here(key) = self.find(flights, (0, flight)) else {
-            return;
-        };
-        if self.is_bound(&key) {
-            return;
+        if let Found::Here(key) = self.find(flights, (0, flight)) {
+            // With no room the flight stays not bound, and the request is refused and counted.
+            let _ = self.bind_key(flights, centre, key);
         }
-        let Some(f) = flight_record(flights, &key) else {
-            return;
-        };
+    }
+
+    /// Binds the flight of `key` where it is not bound yet, for point-outs by the plan of `centre`.
+    pub(super) fn bind_key(
+        &mut self,
+        flights: &FlightDriver,
+        centre: [u8; 4],
+        key: FlightKey,
+    ) -> Result<(), IfcError> {
+        if self.is_bound(&key) {
+            return Ok(());
+        }
+        let f = flight_record(flights, &key).ok_or(IfcError::BadFlight)?;
         let views = f.views.get(..usize::from(f.n_views)).unwrap_or(&[]);
         let view = views.iter().find(|v| v.centre == centre).or(views.first());
         let subject = PoSubject {
@@ -109,8 +117,7 @@ impl Interfacility {
             centre: view.map_or(centre, |v| v.centre),
             plan_id: view.map_or([0; 12], |v| v.plan_id),
         };
-        // With no room the flight stays not bound, and the request is refused and counted.
-        let _ = self.bind(flights, key, subject);
+        self.bind(flights, key, subject)
     }
 
     /// The same for every check that a tick states and that is not bound, by neighbour and place, in

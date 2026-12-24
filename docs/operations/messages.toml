@@ -11502,6 +11502,32 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-864"
+text = "NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2"
+condition = "NBR is entered before ACTOR is set"
+next_action = "enter ACTOR 1 or ACTOR 2"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-865"
+text = "NBR requires a selected flight that is current; SELECT the flight again"
+condition = "NBR is entered with no flight selected, or the selected one is gone or is another now"
+next_action = "SELECT the flight"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/operator_session.rs"
 text = "QUIT entered"

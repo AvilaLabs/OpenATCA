@@ -2,11 +2,11 @@
 //! logged before the bridge acts on it, so that a replay, a restart and a standby make the same
 //! bridge, the same flights and the same frames to send.
 
-use super::{ControllerNotice, Facility, Interfacility};
+use super::{neighbour_entry, ControllerNotice, Facility, Interfacility, NeighbourCommand};
 use crate::flight::FlightDriver;
-use crate::input_log::{done_evidence, Applied, InputSide};
+use crate::input_log::{chain_text, done_evidence, waiting_applied, Applied, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
-use crate::runtime::RegionalRuntime;
+use crate::runtime::{regional_neighbours, with_neighbours, Admitted, RegionalRuntime};
 use oa_ifc::WIRE_MAX;
 
 /// The record kind of every [`NeighbourInput`].
@@ -14,7 +14,7 @@ pub const NEIGHBOUR_RECORD_KIND: u8 = 61;
 /// The most neighbours, and the most feed codes of a facility, a record may name.
 const MAX_CODES: usize = 16;
 
-const NOT_STARTED: &str = "no neighbour is configured in this session";
+pub(crate) const NOT_STARTED: &str = "no neighbour is configured in this session";
 const STARTED_TWICE: &str = "the neighbours are configured twice";
 const FRAME_TOO_LONG: CodecError = CodecError::BadValue("neighbour frame length");
 
@@ -52,12 +52,14 @@ pub enum NeighbourInput {
         session: u32,
         now_ns: i64,
     },
+    /// Our controller's entry to a neighbour (OA-IFC-035).
+    Entry(NeighbourCommand),
 }
 
 /// The bridge in a session, and what the last input made of it.
 // A7.2: cold struct, size guard waived; one per session that has a neighbour.
 pub struct Neighbours {
-    bridge: Interfacility,
+    pub(crate) bridge: Interfacility,
     /// The frames the last input wants sent, and to whom.
     pub sent: Vec<(usize, Vec<u8>)>,
     /// What the last input has for the controller.
@@ -117,6 +119,10 @@ pub(crate) fn encode(enc: &mut Enc, input: &NeighbourInput) -> Result<u8, CodecE
             enc.u32(*session);
             enc.i64(*now_ns);
         }
+        NeighbourInput::Entry(command) => {
+            enc.u8(7);
+            neighbour_entry::encode(enc, command);
+        }
     }
     Ok(NEIGHBOUR_RECORD_KIND)
 }
@@ -157,6 +163,7 @@ pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<NeighbourInput, CodecError> {
             session: dec.u32()?,
             now_ns: dec.i64()?,
         },
+        7 => NeighbourInput::Entry(neighbour_entry::decode(dec)?),
         other => return Err(CodecError::UnknownTag("neighbour input", other)),
     })
 }
@@ -193,52 +200,68 @@ fn decode_facility(dec: &mut Dec<'_>) -> Result<Facility, CodecError> {
 
 /// Applies one input: the live session and its replay both come through here. The evidence holds the
 /// digest of what the bridge wants sent and of what it has for the controller.
-pub(crate) fn apply(
-    runtime: &mut RegionalRuntime,
-    side: &mut InputSide,
-    input: &NeighbourInput,
-) -> Applied {
-    if let NeighbourInput::Start {
-        session,
-        own,
-        neighbours,
-    } = input
-    {
-        return done_evidence(start(side, *session, own, neighbours));
+pub(crate) fn apply(runtime: &mut RegionalRuntime, input: &NeighbourInput) -> Applied {
+    match input {
+        NeighbourInput::Start {
+            session,
+            own,
+            neighbours,
+        } => return done_evidence(start(runtime, *session, own, neighbours)),
+        NeighbourInput::Entry(command) => {
+            return apply_entry(runtime, command);
+        }
+        _ => {}
     }
-    let Some(held) = side.neighbours.as_deref_mut() else {
+    let Some((done, links)) = with_neighbours(runtime, |held, flights, centre| {
+        let lost = held.bridge.peer_links();
+        let done = act(&mut held.bridge, input, flights, centre);
+        held.sent = held.bridge.take_outbound();
+        held.notices = held.bridge.take_notices();
+        let done = done.map(|what| {
+            format!(
+                "neighbour {what}: {} to send {}, {} notices {}",
+                held.sent.len(),
+                digest(held.sent.iter().map(|(to, frame)| (*to, frame.as_slice()))),
+                held.notices.len(),
+                digest(held.notices.iter().map(|n| (0, n.text.as_bytes()))),
+            )
+        });
+        let links = held.bridge.peer_links();
+        (done, (links != lost).then_some(links))
+    }) else {
         return done_evidence(Err(NOT_STARTED.into()));
     };
-    let lost = held.bridge.peer_links();
-    let done = crate::runtime::with_flights(runtime, |flights, centre| {
-        act(&mut held.bridge, input, flights, centre)
-    });
-    held.sent = held.bridge.take_outbound();
-    held.notices = held.bridge.take_notices();
-    let links = held.bridge.peer_links();
-    if links != lost {
+    if let Some(links) = links {
         crate::runtime::regional_set_peer_links(runtime, &links);
     }
-    done_evidence(done.map(|what| {
-        format!(
-            "neighbour {what}: {} to send {}, {} notices {}",
-            held.sent.len(),
-            digest(held.sent.iter().map(|(to, frame)| (*to, frame.as_slice()))),
-            held.notices.len(),
-            digest(held.notices.iter().map(|n| (0, n.text.as_bytes()))),
-        )
-    }))
+    done_evidence(done)
+}
+
+/// An entry of our controller: it waits for its record where the session defers its records, and is
+/// recorded and made at once where it does not. What it sends is in the evidence of the next input.
+fn apply_entry(runtime: &mut RegionalRuntime, command: &NeighbourCommand) -> Applied {
+    let result = match crate::runtime::regional_neighbour_entry(runtime, command) {
+        Admitted::Done(result) => result,
+        Admitted::Waiting(ticket) => return waiting_applied(runtime, "neighbour entry", ticket),
+    };
+    let chain = crate::runtime::regional_entry_checkpoint(runtime)
+        .map_or_else(|| "chain=none".into(), |at| chain_text(&at));
+    let mut applied = done_evidence(match &result {
+        Ok(sequence) => Ok(format!("neighbour entry audit={sequence} {chain}")),
+        Err(reason) => Err(format!("{reason} {chain}")),
+    });
+    applied.outcome = Outcome::Neighbour(result);
+    applied
 }
 
 /// What an engine that goes on with the session of another logs before its first cutoff; nothing
 /// where the session has no neighbour. `now_ms` is the time of day, which numbers the start: past
 /// the start before it whatever that clock says.
 pub(crate) fn own_run(
-    side: &InputSide,
-    runtime: &RegionalRuntime,
+    runtime: &mut RegionalRuntime,
     now_ms: i64,
 ) -> Option<crate::input_log::LogInput> {
-    let before = side.neighbours.as_deref()?.bridge.session;
+    let before = regional_neighbours(runtime)?.bridge.session;
     let session = u32::try_from(now_ms / 1_000).unwrap_or(0);
     let input = NeighbourInput::OwnRun {
         session: session.max(before.saturating_add(1)),
@@ -248,12 +271,12 @@ pub(crate) fn own_run(
 }
 
 fn start(
-    side: &mut InputSide,
+    runtime: &mut RegionalRuntime,
     session: u32,
     own: &Facility,
     neighbours: &[Facility],
 ) -> Result<String, String> {
-    if side.neighbours.is_some() {
+    if regional_neighbours(runtime).is_some() {
         return Err(STARTED_TWICE.into());
     }
     let mut bridge = Interfacility::new(own.clone(), 1, session);
@@ -262,11 +285,12 @@ fn start(
             .add_neighbour(facility.clone())
             .map_err(|error| format!("a neighbour is refused: {error:?}"))?;
     }
-    side.neighbours = Some(Box::new(Neighbours {
+    let held = Neighbours {
         bridge,
         sent: Vec::new(),
         notices: Vec::new(),
-    }));
+    };
+    crate::runtime::start_neighbours(runtime, held);
     Ok(format!("neighbours {}", neighbours.len()))
 }
 
@@ -278,7 +302,6 @@ fn act(
 ) -> Result<&'static str, String> {
     let refused = |error| format!("the neighbour input is refused: {error:?}");
     match input {
-        NeighbourInput::Start { .. } => Err(STARTED_TWICE.into()),
         NeighbourInput::Open { neighbour, now_ns } => bridge
             .open(usize::from(*neighbour), *now_ns)
             .map(|()| "link opened")
@@ -306,6 +329,8 @@ fn act(
             bridge.begin_own_run(*session, *now_ns, flights);
             Ok("own run")
         }
+        // Neither comes here: see `apply`.
+        NeighbourInput::Start { .. } | NeighbourInput::Entry(_) => Err(NOT_STARTED.into()),
     }
 }
 

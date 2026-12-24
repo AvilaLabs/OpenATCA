@@ -3,7 +3,9 @@
 //! without the option has none of this.
 
 use super::*;
-use crate::interfacility::{Edge, Facility, NeighbourInput};
+use crate::interfacility::neighbour_entry::label;
+use crate::interfacility::{Edge, Facility, NeighbourAction, NeighbourCommand, NeighbourInput};
+use crate::runtime::{place_of, regional_callsign, regional_neighbours};
 use oa_ifc::sim::{Sim, SimConfig};
 use oa_ifc::WIRE_MAX;
 
@@ -11,6 +13,9 @@ const FORM: &str =
     "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again";
 const NEEDS_LOG: &str =
     "--simulated-neighbour needs --input-log: a frame goes out only once its record is on disk";
+const NBR_NO_ACTOR: &str = "NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2";
+const NBR_NO_FLIGHT: &str =
+    "NBR requires a selected flight that is current; SELECT the flight again";
 const NOT_AT_A_DISPLAY: &str =
     "--simulated-neighbour is for a script or a training session: its traffic is not real; leave it out";
 /// The steps the simulated neighbour takes in a cutoff, and the time between them.
@@ -36,13 +41,17 @@ pub(super) fn admit(options: &ConsoleOptions) -> Result<(), String> {
 
 /// Ours and the neighbour's, from the option's text.
 fn facilities(text: &str) -> Result<(Facility, Facility), String> {
-    let one = |part: &str| -> Result<Facility, String> {
+    let one = |part: &str, positions: &[&str]| -> Result<Facility, String> {
         let (name, code) = part.split_once('=').ok_or(FORM)?;
         let name = <[u8; 4]>::try_from(name.as_bytes()).map_err(|_| FORM)?;
-        Facility::new(name, &[code]).map_err(|error| format!("{FORM} ({error:?})"))
+        let codes: Vec<&str> = positions.iter().copied().chain([code]).collect();
+        Facility::new(name, &codes).map_err(|error| format!("{FORM} ({error:?})"))
     };
     let (ours, theirs) = text.split_once(',').ok_or(FORM)?;
-    Ok((one(ours)?, one(theirs)?))
+    // The flights of our own positions are our facility's: the first four characters of their units.
+    let positions = crate::commands::UNITS[0].get(..4).unwrap_or(&[]);
+    let positions = std::str::from_utf8(positions).map_err(|_| FORM)?;
+    Ok((one(ours, &[positions])?, one(theirs, &[])?))
 }
 
 /// The simulated neighbour of a session, and the edge it is behind.
@@ -79,6 +88,52 @@ impl SessionRunner {
             sim_ms: None,
         }));
         Ok(())
+    }
+
+    /// An entry to a neighbour about the selected flight, by the position the console acts for. It
+    /// is recorded before it is made, and the row says RECORDING till then (OA-IFC-035).
+    pub(super) fn neighbour_action(
+        &mut self,
+        action: NeighbourAction,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Some(unit) = self.actor else {
+            return self.refusal(ordinal, NBR_NO_ACTOR);
+        };
+        let (address, gufi) = match self.selected_aircraft() {
+            Ok(found) => found,
+            Err(_) => return self.refusal(ordinal, NBR_NO_FLIGHT),
+        };
+        let Some(frame) = &self.current_frame else {
+            return self.refusal(ordinal, NBR_NO_FLIGHT);
+        };
+        let at = place_of(&frame.surveillance, address).filter(|_| action.op.has_place());
+        let command = NeighbourCommand {
+            principal: u64::from(unit),
+            time_ns: frame.surveillance.time_ns,
+            peer: action.peer,
+            op: action.op,
+            gufi,
+            callsign: regional_callsign(&self.runtime, gufi).unwrap_or([0; 8]),
+            at,
+        };
+        let input = LogInput::Neighbour(NeighbourInput::Entry(command));
+        let label = label(&command);
+        let line = match self.input(&input)?.outcome {
+            Outcome::Neighbour(Ok(sequence)) => format!("{label} SENT AUDIT {sequence}"),
+            Outcome::Neighbour(Err(reason)) => return self.refusal(ordinal, &reason),
+            Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "NBR", &label),
+            _ => return self.refusal(ordinal, "NBR REFUSED: unexpected evidence"),
+        };
+        operator_journal_push(
+            &mut self.journal,
+            format!(
+                "NBR\t{ordinal}\t{}\t{}\t{line}\n",
+                stamp.wall_ms, stamp.monotonic_ns
+            ),
+        )?;
+        self.update_overlay(&line, ordinal, stamp)
     }
 
     /// After the step of a cutoff: what is on disk goes to the neighbour, what it has
@@ -127,11 +182,7 @@ impl SessionRunner {
             // A refused frame is in the evidence and changes nothing; the session goes on.
             self.input(&LogInput::Neighbour(input))?;
             let records = self.log.as_ref().map_or(0, |log| log.records_on_disk().0);
-            let side = match self.log.as_mut() {
-                Some(log) => log.side_mut(),
-                None => &mut self.side,
-            };
-            let Some(made) = side.neighbours.as_deref_mut() else {
+            let Some(made) = regional_neighbours(&mut self.runtime) else {
                 continue;
             };
             let sent = std::mem::take(&mut made.sent);

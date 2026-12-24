@@ -34,6 +34,7 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod held;
 mod hold_entries;
 mod host_power;
 mod neighbours;
@@ -42,6 +43,7 @@ pub(crate) mod package_approval;
 #[path = "presentation.rs"]
 mod presentation;
 mod unwaited;
+pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
 pub(crate) use hold_entries::regional_hold_told;
 pub use hold_entries::{
@@ -49,8 +51,11 @@ pub use hold_entries::{
     regional_hold_version,
 };
 pub use host_power::{regional_set_node, regional_set_power};
-pub use neighbours::regional_set_peer_links;
-pub(crate) use neighbours::with_flights;
+use neighbours::regional_neighbour_with;
+pub(crate) use neighbours::{
+    place_of, regional_callsign, regional_neighbour_entry, start_neighbours, with_neighbours,
+};
+pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 pub(crate) use unwaited::{
@@ -625,6 +630,8 @@ pub struct RegionalRuntime {
     /// The entries admitted and waiting for their records on `entry_audit`; `None` when the run
     /// does not defer them, and an entry is then recorded and applied in the step (OA-REG-116).
     pending_entries: Option<commands::PendingEntries>,
+    /// The bridge to the neighbouring facilities, once a record configured them (OA-IFC-034).
+    neighbours: Option<Box<crate::interfacility::Neighbours>>,
     /// The table of holds; present only when the run gave both limits (OA-FLT-061).
     holds: Option<Box<crate::holds::HoldSession>>,
     /// The sectors and which position holds each; present only when the run gave a sector config
@@ -1025,6 +1032,8 @@ impl RegionalRuntime {
             }),
             entry_stamp: self.entry_stamp,
             pending_entries: self.pending_entries.clone(),
+            // The links are the session's own: no copy of it speaks to a neighbour.
+            neighbours: None,
             holds: self.holds.clone(),
             sectors: self.sectors.clone(),
             signin: self.signin.clone(),
@@ -3121,137 +3130,6 @@ fn with_chain<T>(
     runtime.entry_audit = Some(audit);
     runtime.pending_entries = Some(pending);
     Some(out)
-}
-
-/// What one pass of a held command's family code came to, in the words the console shows.
-// A7.2: cold enum, size guard waived; one per command.
-pub(crate) enum HeldPass {
-    /// The command took effect: the text after the row's label, and the receipt of a sign-in for
-    /// the console that saves what the outgoing controller had set.
-    Done(String, Option<crate::signin::SignInReceipt>),
-    /// Pass 1 queued the command's record; nothing took effect.
-    Queued,
-    /// The command was refused: "REFUSED: " and the reason.
-    Refused(String),
-}
-
-/// The text a refusal shows the controller.
-fn refused_text(reason: &str) -> String {
-    format!("REFUSED: {}", reason.to_ascii_uppercase())
-}
-
-/// Runs the family code of `command` in `mode`, whatever the family: the one place a pass is
-/// dispatched. The row pass 1 queued comes back with it.
-pub(crate) fn run_held(
-    runtime: &mut RegionalRuntime,
-    command: &commands::HeldCommand,
-    mode: crate::entry_held::Mode,
-) -> (HeldPass, Option<crate::entry_pending::Queued>) {
-    match command {
-        commands::HeldCommand::Alert(command) => {
-            let named = command.request.emergency_id();
-            let before = named.and_then(|id| regional_emergency_name(runtime, id));
-            let (result, row) = regional_alert_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| {
-                    let what = match command.request.of_emergency_mark() {
-                        true => regional_emergency_words(runtime, receipt.id, before.as_deref()),
-                        false => receipt.id.to_string(),
-                    };
-                    let text = format!("ACCEPTED {what} AUDIT {}", receipt.audit_sequence);
-                    HeldPass::Done(text, None)
-                },
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::Hold(command) => {
-            let (result, row) = regional_hold_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| {
-                    let text = format!(
-                        "ACCEPTED V{} AUDIT {}",
-                        receipt.version, receipt.audit_sequence
-                    );
-                    HeldPass::Done(text, None)
-                },
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::Sector(command) => {
-            let (result, row) = regional_sector_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| {
-                    let text = format!(
-                        "ACCEPTED V{} AUDIT {}",
-                        receipt.version, receipt.audit_sequence
-                    );
-                    HeldPass::Done(text, None)
-                },
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::Sua(command) => {
-            let (result, row) = regional_sua_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| HeldPass::Done(crate::sua::done_text(&receipt), None),
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::Track(command) => {
-            let (result, row) = regional_track_with(runtime, command, mode);
-            let unit = u32::try_from(command.principal).unwrap_or(0);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| {
-                    let text = crate::track_control::done_text(unit, command, &receipt);
-                    HeldPass::Done(text, None)
-                },
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::View(command) => {
-            let (result, row) = regional_view_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| HeldPass::Done(crate::liveview::done_text(&receipt), None),
-            );
-            (pass, row)
-        }
-        commands::HeldCommand::SignIn(command) => {
-            let (result, row) = regional_signin_with(runtime, command, mode);
-            let pass = held_pass(
-                result,
-                |refusal| &refusal.reason,
-                |receipt| {
-                    HeldPass::Done(crate::signin::done_text(command, &receipt), Some(receipt))
-                },
-            );
-            (pass, row)
-        }
-    }
-}
-
-/// What a family's pass came to, in the words the console shows.
-fn held_pass<R, F>(
-    result: Result<crate::entry_held::Pass<R>, F>,
-    reason: fn(&F) -> &str,
-    done: impl FnOnce(R) -> HeldPass,
-) -> HeldPass {
-    match result {
-        Ok(crate::entry_held::Pass::Done(receipt)) => done(receipt),
-        Ok(crate::entry_held::Pass::Queued) => HeldPass::Queued,
-        Err(refusal) => HeldPass::Refused(refused_text(reason(&refusal))),
-    }
 }
 
 /// What a family's pass returns: its result and the row pass 1 queued.
@@ -5940,6 +5818,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         entry_audit: None,
         entry_stamp: crate::entry_audit::Stamp::default(),
         pending_entries: None,
+        neighbours: None,
         holds: None,
         sectors: None,
         signin: None,

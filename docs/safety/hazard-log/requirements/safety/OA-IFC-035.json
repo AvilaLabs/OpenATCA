@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-035",
+  "function": "interfacility_controller_entry",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A handoff or an answer that reaches a neighbour and is in no record cannot be accounted for, and one shown as sent that was refused leaves two controllers each sure that the other has the flight."
+}

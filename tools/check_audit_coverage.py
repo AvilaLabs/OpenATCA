@@ -61,6 +61,7 @@ GRAMMARS = {
         f"{SESSION}/track_control.rs",
         ("parse_track", "parse_track_word", "parse_departure_word"),
     ),
+    "neighbour_entry.rs": (f"{SESSION}/interfacility/neighbour_entry.rs", ("parse_neighbour",)),
     "training.rs": (f"{SESSION}/training.rs", ("read_pilot",)),
     "operator.rs": (f"{SESSION}/operator.rs", ("parse_action",)),
     "console.rs": ("crates/oa-display/src/core/console.rs", ("parse_console",)),
@@ -82,6 +83,7 @@ READERS = {
     "parse_view",
     "parse_sua",
     "parse_track",
+    "parse_neighbour",
     "read_pilot",
     "parse_console",
     "parse_action",
@@ -89,7 +91,10 @@ READERS = {
 KINDS_FILE = "crates/oa-display-interface/src/entry.rs"
 INPUTS_FILE = f"{SESSION}/input_log.rs"
 # A variant of `LogInput` that holds the inputs of an enum of its own: the rows name those.
-WRAPPED_INPUTS = {"Audit": (f"{SESSION}/input_log_audit.rs", "AuditInput")}
+WRAPPED_INPUTS = {
+    "Audit": (f"{SESSION}/input_log_audit.rs", "AuditInput"),
+    "Neighbour": (f"{SESSION}/interfacility/logged.rs", "NeighbourInput"),
+}
 ACTIONS_FILE = "crates/oa-audit-core/src/lib.rs"
 # The programs whose every option has a row.
 PROGRAMS = {

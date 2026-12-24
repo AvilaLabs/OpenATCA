@@ -1242,6 +1242,8 @@ pub enum Outcome {
     Sua(Box<Result<SuaReceipt, SuaRefusal>>),
     /// The receipt or the refusal of a track entry.
     Track(Box<Result<TrackReceipt, TrackRefusal>>),
+    /// The audit sequence of an entry to a neighbour, or why it was refused.
+    Neighbour(Result<u64, String>),
 }
 
 /// State an input needs beside the runtime: where the audit chains live, the alert chain (the
@@ -1260,8 +1262,6 @@ pub struct InputSide {
     pub quarantine_chain: Option<oa_audit_core::Checkpoint>,
     /// The NAM peer session, once a `NamPeer` record configured it.
     pub nam_ingress: Option<crate::nam_handoff::NamSessionIngress>,
-    /// The bridge to the neighbouring facilities, once a record configured them.
-    pub neighbours: Option<Box<crate::interfacility::Neighbours>>,
 }
 
 impl InputSide {
@@ -1274,7 +1274,6 @@ impl InputSide {
             quarantine_audit_path: None,
             quarantine_chain: None,
             nam_ingress: None,
-            neighbours: None,
         }
     }
 
@@ -1560,7 +1559,7 @@ pub fn apply_with(
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
-        LogInput::Neighbour(input) => crate::interfacility::logged::apply(runtime, side, input),
+        LogInput::Neighbour(input) => crate::interfacility::logged::apply(runtime, input),
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::NamHandoff(message) => apply_nam_handoff(runtime, side, message),
@@ -1727,7 +1726,7 @@ fn take_evidence(text: String, outcome: Outcome) -> Applied {
     }
 }
 
-fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
+pub(crate) fn chain_text(checkpoint: &oa_audit_core::Checkpoint) -> String {
     format!(
         "chain={}:{}",
         checkpoint.count,
@@ -1773,7 +1772,7 @@ fn apply_alert_control(runtime: &mut RegionalRuntime, command: &AlertControlComm
 }
 
 /// The evidence of a command that waits for its record, under `ticket` (OA-REG-116).
-fn waiting_applied(runtime: &RegionalRuntime, what: &str, ticket: u64) -> Applied {
+pub(crate) fn waiting_applied(runtime: &RegionalRuntime, what: &str, ticket: u64) -> Applied {
     let chain =
         regional_entry_checkpoint(runtime).map_or_else(|| "chain=none".into(), |c| chain_text(&c));
     let mut applied = done_evidence(Ok(format!(

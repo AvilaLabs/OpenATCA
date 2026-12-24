@@ -11,6 +11,7 @@
 
 use crate::ca_console::{ControlEntry, ControlWhat};
 use crate::hold_console::{parse_fix, ConsoleFields, HhMm, HoldAction};
+use crate::interfacility::neighbour_entry::{parse_neighbour, NeighbourAction};
 use crate::liveview::{ViewAction, ViewRequest};
 use crate::operator::Action;
 use crate::sector_console::{SectorAction, SectorNames};
@@ -178,6 +179,7 @@ pub fn request_for(
             ],
         ),
         Action::Track(t) => track_parts(&t.op),
+        Action::Neighbour(entry) => neighbour_parts(entry),
         // A word of the pilot has no form as a display's request: kind 0 is no kind, and the
         // request is refused by name if one is ever made of it.
         Action::Pilot(_) => (0, vec![]),
@@ -918,6 +920,7 @@ fn console_action(kind: u16, a: &mut Args<'_>) -> Result<Action, String> {
                 request: SuaRequest { id, status },
             })
         }
+        k::NEIGHBOUR => neighbour_entry(a)?,
         k::TRACK_START..=k::TRACK_FREE
         | k::DEPARTURE_RELEASE
         | k::DEPARTURE_WITHDRAW
@@ -928,6 +931,31 @@ fn console_action(kind: u16, a: &mut Args<'_>) -> Result<Action, String> {
         }),
         _ => return Err(ARGUMENT_OUT_OF_RANGE.to_owned()),
     })
+}
+
+fn neighbour_parts(entry: &NeighbourAction) -> (u16, Vec<Arg>) {
+    let name = |text: &[u8]| {
+        let mut name = [0; 8];
+        for (slot, byte) in name.iter_mut().zip(text) {
+            *slot = *byte;
+        }
+        Arg::Name(name)
+    };
+    let mut args = vec![name(&entry.peer), name(entry.op.word().as_bytes())];
+    args.extend(entry.op.sector().map(|sector| name(&sector)));
+    (k::NEIGHBOUR, args)
+}
+
+/// An entry to a neighbour, read by the grammar of the typed line.
+fn neighbour_entry(a: &mut Args<'_>) -> Result<Action, String> {
+    let mut words = vec!["NBR".to_owned()];
+    while !a.rest.is_empty() {
+        words.push(name_str(&a.name()?));
+    }
+    let fields: Vec<&str> = words.iter().map(String::as_str).collect();
+    parse_neighbour(&fields)
+        .unwrap_or_else(|| Err(ARGUMENT_OUT_OF_RANGE.to_owned()))
+        .map(Action::Neighbour)
 }
 
 /// The track entry of a kind, its values checked by the rules the grammar holds.

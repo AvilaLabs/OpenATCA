@@ -423,6 +423,9 @@ pub(crate) fn refusal_event(
         HeldCommand::View(command) => crate::liveview::refusal_event(audit, command, reason),
         HeldCommand::SignIn(command) => crate::signin::refusal_event(audit, command, reason),
         HeldCommand::Sua(command) => crate::sua::refusal_event(audit, command, reason),
+        HeldCommand::Neighbour(command) => {
+            crate::interfacility::neighbour_entry::refusal_event(audit, command, reason)
+        }
     }
 }
 

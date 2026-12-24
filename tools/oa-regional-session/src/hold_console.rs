@@ -66,6 +66,22 @@ pub fn parse_hold(fields: &[&str]) -> Option<Result<HoldAction, String>> {
     }
 }
 
+/// The console row's name of a hold entry.
+pub(crate) fn hold_label(request: &crate::holds::HoldRequest) -> String {
+    use crate::holds::HoldRequest;
+    match request {
+        HoldRequest::Enter { fields, .. } => {
+            format!("HOLD {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::Amend { fields, .. } => {
+            format!("HOLD AMEND {}", crate::holds::fix_text(&fields.fix))
+        }
+        HoldRequest::ReviseEfc { .. } => "HOLD EFC".into(),
+        HoldRequest::WithdrawEfc { .. } => "HOLD NOEFC".into(),
+        HoldRequest::Cancel { .. } => "HOLD CANCEL".into(),
+    }
+}
+
 fn parse_holds(rest: &[&str]) -> Result<HoldAction, String> {
     match rest {
         [] => Ok(HoldAction::List),

@@ -193,6 +193,7 @@ pub mod kind {
     pub const EMERGENCY_LIST: u16 = 142;
     pub const EMERGENCY_FLIGHT: u16 = 143;
     pub const AUDIT_ACK: u16 = 144;
+    pub const NEIGHBOUR: u16 = 150;
 }
 
 use ArgKind::{Anchor, Name, Point, Text as TextArg, I32, U32, U64, U8};
@@ -264,6 +265,11 @@ pub const fn schema(kind: u16) -> Option<Schema> {
         EMERGENCY_FLIGHT => Schema {
             fixed: &[Name],
             run: Some((ArgKind::Text, 0, 1)),
+        },
+        // The facility and what is asked of it; then its sector, where one is named.
+        NEIGHBOUR => Schema {
+            fixed: &[Name, Name],
+            run: Some((Name, 0, 1)),
         },
         SECTORS_MOVE | SECTORS_PLAN => Schema {
             fixed: &[Name],
