@@ -55,6 +55,7 @@
     "oa-nam": {"too_many_lines":0,"too_many_arguments":0},
     "oa-nasr": {"too_many_lines":0,"too_many_arguments":0},
     "oa-notam": {"too_many_lines":2,"too_many_arguments":0},
+    "oa-node": {"too_many_lines":0,"too_many_arguments":0},
     "oa-node-check": {"too_many_lines":0,"too_many_arguments":0},
     "oa-record": {"too_many_lines":0,"too_many_arguments":0},
     "oa-ppb": {"too_many_lines":0,"too_many_arguments":0},

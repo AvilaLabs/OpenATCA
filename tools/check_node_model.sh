@@ -8,9 +8,11 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 java=${JAVA:-$HOME/.local/opt/jdk-21.0.13.1+2-jre/bin/java}
 jar=${TLA2TOOLS:-$HOME/.local/opt/tlaplus-1.8.0/tla2tools.jar}
-spec=$here/docs/tla
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# TLC reads a configuration beside its model and writes traces there, so it works on a copy.
+spec=$work/tla
+cp -r "$here/docs/tla" "$spec"
 fail=0
 
 run() { # name cfg expectation (pass, or the invariant that must be violated) [module]
@@ -45,16 +47,16 @@ run NodeRecord "$spec/NodeRecord.cfg" pass
 run NodeRecord_WeakFetch "$spec/NodeRecord_WeakFetch.cfg" NoForgedInRecord
 run NodeRecord_WeakShadow "$spec/NodeRecord_WeakShadow.cfg" ServingAfterRecoveryIsCorrect
 for reach in NeverClassedData NeverClassedCompute NeverServesAfterRecovery; do
-  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeRecord.cfg" > "$work/reach-$reach.cfg"
-  run "reach-$reach" "$work/reach-$reach.cfg" "$reach"
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeRecord.cfg" > "$spec/reach-$reach.cfg"
+  run "reach-$reach" "$spec/reach-$reach.cfg" "$reach"
 done
 
 # The two lanes: no alarm unless the states differ over identical reconciled inputs.
 run NodeLanes "$spec/NodeLanes.cfg" pass NodeLanes
 run NodeLanes_WeakCompare "$spec/NodeLanes_WeakCompare.cfg" NoFalseAlarm NodeLanes
 for reach in NeverFetches NeverAlarms; do
-  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeLanes.cfg" > "$work/lanes-$reach.cfg"
-  run "lanes-reach-$reach" "$work/lanes-$reach.cfg" "$reach" NodeLanes
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeLanes.cfg" > "$spec/lanes-$reach.cfg"
+  run "lanes-reach-$reach" "$spec/lanes-$reach.cfg" "$reach" NodeLanes
 done
 # The growing set of a window: no false alarm, revisions grow, one body per set, and every
 # node ends with the same set once the summaries have arrived (a deadlock otherwise).
@@ -64,8 +66,8 @@ run NodeSets_WeakShrink "$spec/NodeSets_WeakShrink.cfg" RevisionsGrow NodeSets
 run NodeSets_WeakRepublish "$spec/NodeSets_WeakRepublish.cfg" OneBodyPerSet NodeSets
 run NodeSets_WeakNoRevise "$spec/NodeSets_WeakNoRevise.cfg" deadlock NodeSets
 for reach in NeverRevised NeverAlarms; do
-  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSets.cfg" > "$work/sets-$reach.cfg"
-  run "sets-reach-$reach" "$work/sets-$reach.cfg" "$reach" NodeSets
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSets.cfg" > "$spec/sets-$reach.cfg"
+  run "sets-reach-$reach" "$spec/sets-$reach.cfg" "$reach" NodeSets
 done
 # A member that signs two different summaries: its value only goes up to VOID, the nodes end with
 # the same value for it whatever the order, nothing but the liar is ever VOID; without the VOID
@@ -73,8 +75,8 @@ done
 run NodeSets_Liar "$spec/NodeSets_Liar.cfg" pass NodeSets
 run NodeSets_LiarNoVoid "$spec/NodeSets_LiarNoVoid.cfg" deadlock NodeSets
 run NodeSets_LiarNoExchange "$spec/NodeSets_LiarNoExchange.cfg" deadlock NodeSets
-sed "s/^INVARIANTS.*/INVARIANTS NeverVoid/" "$spec/NodeSets_Liar.cfg" > "$work/liar-NeverVoid.cfg"
-run liar-reach-NeverVoid "$work/liar-NeverVoid.cfg" NeverVoid NodeSets
+sed "s/^INVARIANTS.*/INVARIANTS NeverVoid/" "$spec/NodeSets_Liar.cfg" > "$spec/liar-NeverVoid.cfg"
+run liar-reach-NeverVoid "$spec/liar-NeverVoid.cfg" NeverVoid NodeSets
 # A memory bound (OA-NOD-032): a node forgets a window and holds one of two summaries of a member.
 # With the search every state ends with equal records; without it, or with it only inside memory,
 # the nodes end with records that differ for good (a deadlock); a window can be forgotten while the
@@ -83,10 +85,8 @@ run NodeSearch "$spec/NodeSearch.cfg" pass NodeSearch
 run NodeSearch_NoSearch "$spec/NodeSearch_NoSearch.cfg" deadlock NodeSearch
 run NodeSearch_NoOldSearch "$spec/NodeSearch_NoOldSearch.cfg" deadlock NodeSearch
 for reach in NeverApart NeverVoid; do
-  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSearch.cfg" > "$work/search-$reach.cfg"
-  run "search-reach-$reach" "$work/search-$reach.cfg" "$reach" NodeSearch
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSearch.cfg" > "$spec/search-$reach.cfg"
+  run "search-reach-$reach" "$spec/search-$reach.cfg" "$reach" NodeSearch
 done
-# TLC writes counterexample traces next to the spec; they are not kept.
-rm -f "$spec"/*_TTrace_*
 [ $fail = 0 ] && echo "NODE-MODEL-OK"
 exit $fail

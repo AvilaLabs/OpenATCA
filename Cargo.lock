@@ -456,6 +456,16 @@ name = "oa-net-state"
 version = "0.0.1"
 
 [[package]]
+name = "oa-node"
+version = "0.0.1"
+dependencies = [
+ "oa-node-check",
+ "oa-record",
+ "oa-regional-session",
+ "oa-sealed",
+]
+
+[[package]]
 name = "oa-node-check"
 version = "0.0.1"
 dependencies = [

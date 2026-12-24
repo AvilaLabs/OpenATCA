@@ -270,7 +270,7 @@ software, as with any well-designed cryptographic system.
 ### One network
 
 There is one node network, and the software is built for it. A node is never asked which network to
-join, and no setting names one. (Design; the node of section 6b has no links and one fixed group.)
+join, and no setting names one. (Design; the node of section 6d has no links and one fixed group.)
 
 - **One identity, in the program.** The network's identifier is a constant that every message and
   every signature carries, not a setting. A message with another identifier is dropped. Rehearsal
@@ -294,8 +294,8 @@ join, and no setting names one. (Design; the node of section 6b has no links and
   country's; and that country then signs for its own facilities.
 - **The node is a download of its own.** It is built from this repository and the same engine
   crates, so that its results can be compared, and runs beside whatever system the facility
-  controls traffic with, with no OpenATCA console installed. (Not built: the node of section 6b is
-  a check program that reads recordings.)
+  controls traffic with, with no OpenATCA console installed. (Not built: the node of section 6d is
+  a test program that plays recordings.)
 - **One published format.** The messages are specified with test vectors, so a facility that runs
   another system can take part in comparing inputs (which reports each received) from the document
   alone. Such a member runs no engine, so it is never counted when a compute fault is named.
@@ -391,7 +391,7 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   nodes, six inputs, windows of two, one fault at a time; no error in 56,493 distinct states.
   The two weakened variants (a fetched window accepted without its hash; a rebuilt node serving
   without its shadow matches) each fail with a counterexample. `tools/check_node_model.sh` runs
-  them. The bounds are small and the model abstracts hashes and time. Liveness is not checked.
+  them, on GitHub (`node-model.yml`, TLA+ tools 1.7.4) when a model changes. The bounds are small and the model abstracts hashes and time. Liveness is not checked.
 - **The same recording on two architectures.** `oa-node-checkpoints` (`tools/oa-node-check`) converts the
   committed excerpt, runs the session over it to its input log, has one node with its comparison lane consume
   the log, and writes every checkpoint as text (`tests/golden/excerpt.checkpoints`, 123 lines, 18.9 kB): the
@@ -446,8 +446,8 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   the last frame, so the next picture drawn from a copy could place some blocks elsewhere and have another hash, and
   a node that went back was then named for a compute fault it did not have. The copy holds the places now, and a lane
   replaced by its copy before every window has the checkpoints of one that never was (`tests/real.rs`).
-- **Not built.** Signatures and the validated gateway; links between nodes and the witness
-  protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
+- **Not built.** Signatures and the validated gateway; links between nodes (section 6d has the program that is to
+  hold them) and the witness protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
   the switch of a picture (section 6); observer nodes; the simulation of section 11 with links, signatures or the
   regional lane under hostile reports (the regional engine itself runs in the simulator, above). The windows
   close on receipt cutoffs of the recorded log; the late-arrival handling belongs to the session
@@ -549,6 +549,24 @@ percentiles 990 ms, maximum 990 ms, minimum 0, none later than 5 s. The spread i
 `LATE_NS` is 5 s, five times the observed maximum. Flight, route, weather and adaptation have no recorded data under
 `derived`, so they are not measured, and an archive carries no live network delay; the figure is to be remeasured on
 the first live feed. A test counts the reports later than `LATE_NS` on the committed excerpt.
+
+## 6d. The node as a program
+
+`oa-node run FILE` (`tools/oa-node`, OA-NOD-061 to 065) runs the state machine and the regional engine of section 6b
+outside the simulator: one node, on the committed excerpt, with a real disk and a real clock. It is a test program. Its
+traffic is a recording and nothing is signed, and each line of its standard output says so.
+
+- **One thread owns the state machine** and gives it one event at a time: a finished sync, the timer, a cutoff of the
+  recording. Another thread has the disk, so the step waits for no file.
+- **A node that is killed goes on from its log.** It reads the log back, makes its checkpoints again and says how many
+  are the same bytes. The cutoffs of the time it was down stay missed, and it is not trusted until its checkpoints have
+  matched its peers' (section 6).
+- **A full, failing or hanging disk** stops what the node writes out: no checkpoint is written out that is
+  not on the disk (OA-NOD-063).
+- **Not built.** The link between nodes, so `network = on` is refused; signatures, whose place is held by marks that
+  prove nothing about who made them; and **a start from a saved state at a checkpoint**. `start = checkpoint` keeps that
+  place and is refused. A node's record begins at the first window and a start replays all of its log, so a start takes
+  longer as the log grows, and a log over 1 GiB (about seven hours of the excerpt's traffic with four members) is refused.
 
 ## 7. What replication does not catch
 
@@ -656,6 +674,8 @@ operator turns that on.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
+  Plans that fail are known and open, one of them with no loss of power (OA-NOD-059, A and B). What passed below
+  is those seeds on the build of that day.
   With the regional engine (`oa-node-sim run <first> <count> --engine real --recording <path>`) the recording is read
   once and shared by every node and seed. On 20 December 2026 seeds 22,000,000 to 22,000,239 passed every check: 240
   networks, 383,787 cutoffs given to the live lanes (46 refused, none of them in a comparison lane), 44,941 windows

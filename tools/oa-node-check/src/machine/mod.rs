@@ -74,9 +74,9 @@ pub use search::{
     SEARCH_WAIT_TICKS,
 };
 pub use types::{
-    Action, Alone, BlockDigest, Cell, ClaimHead, Cover, Event, File, LaneKind, Message, Never,
-    Notice, OwedAudit, Phase, Point, Proof, Relation, Run, Signed, SignedHeader, SummaryHeader,
-    Tag,
+    date_time, Action, Alone, BlockDigest, Cell, ClaimHead, Cover, Event, File, LaneKind, Message,
+    Never, Notice, OwedAudit, Phase, Point, Proof, Relation, Run, Signed, SignedHeader,
+    SummaryHeader, Tag,
 };
 
 use crate::lane::Summary;

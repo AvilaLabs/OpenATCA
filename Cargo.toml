@@ -99,6 +99,7 @@ members = [
     "tools/oa-regional-measure",
     "tools/oa-dis-adapter",
     "tools/oa-dis-compare",
+    "tools/oa-node",
     "tools/oa-node-check",
     "tools/oa-trace",
     "validation/oa-cov-check",

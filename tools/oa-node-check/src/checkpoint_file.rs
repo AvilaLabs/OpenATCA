@@ -28,7 +28,8 @@ pub const LIVE: &str = "live";
 /// The lane name of the comparison lane's lines.
 pub const LANE: &str = "comparison";
 
-fn line(lane: &str, body: &CheckpointBody) -> String {
+/// The line of a checkpoint in a lane.
+pub fn line(lane: &str, body: &CheckpointBody) -> String {
     format!(
         "{lane} {} {} {} {} {}\n",
         body.window.number,

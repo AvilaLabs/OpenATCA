@@ -452,7 +452,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   `docs/tla/NodeSearch.tla` adds a memory: a node forgets a window and no longer takes or passes on summaries of it,
   and two nodes that took X and Y of the same window before they forgot it end with equal covers and different
   records unless the search of OA-NOD-032 gives one the header of the other (the variants without the search, and
-  with it only for windows both hold, deadlock with records that differ). Run by `tools/check_node_model.sh`.
+  with it only for windows both hold, deadlock with records that differ). Run by `tools/check_node_model.sh`,
+  in the workflow `node-model.yml` when a model changes.
 - **OA-NOD-025** What a member contributes to a window is a value that only goes up: nothing, one summary, void. Two
   different summaries signed by one member for one window, or a signed summary that lists a report proved to belong
   to another window (OA-NOD-027), make that member void for that window: its reports are left out of the window.
@@ -581,14 +582,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   whatever one member says.
 
   What it cannot do, each with the check or test that shows it: make an honest member void or accused (check (a),
-  12,800 seeds); put its words in another member's mouth (OA-NOD-026, `tests/machine.rs` and the forged relay of
+  12,800 seeds; seven of the plans of B in OA-NOD-059 fail it, and whether a member's lie is part of them is not known); put its words in another member's mouth (OA-NOD-026, `tests/machine.rs` and the forged relay of
   `tests/sim.rs`); keep honest nodes apart on the set of a window for longer than `flood_lag_ms` after the last
   value of its own for the window or any before it reached them, while it floods (check (m),
   `a_member_that_floods_valid_summaries_does_not_keep_honest_nodes_apart` and
   `a_flood_of_valid_summaries_in_a_run_that_keeps_forty_windows_does_not_keep_nodes_apart`), or, with a whole memory
-  of summaries at once, for longer than one revision of the memory (L9); leave two honest nodes that hold the same
-  members in every window with records that differ for good, whatever the age of the window the two summaries it
-  signed are in (the search of OA-NOD-032, check (n) in 12,800 seeds, and
+  of summaries at once, for longer than one revision of the memory (L9; not so in A of OA-NOD-059); leave two honest
+  nodes that hold the same members in every window with records that differ for good, whatever the age of the window
+  the two summaries it signed are in, but for A of OA-NOD-059, an open fault in which it does (the search of
+  OA-NOD-032, check (n) in 12,800 seeds, and
   `two_summaries_held_on_the_two_sides_of_a_cut_off_longer_than_the_memory_are_found_after_it_heals` with 6 and 64
   windows kept); stop comparison or naming for good, which follows from those bounds; make a node keep or write
   more than L5 and L6 (check (j)); make a node read its log or replay
@@ -798,7 +800,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   memory: 72 bytes a window, kept for every window of the run, as the log keeps them.
   Bound: from the heal of a cut-off, the first window is found in a second or two (the claims of the two sides cross,
   3 ticks, a question and its answer) and the nodes hold one record for every window within `heal_bound_ms`, the bound
-  check (n) holds in every seed: `ADOPT_BOUND_MS` (60 s) plus one tick for each `replay` windows the run had
+  check (n) holds a run to (A of OA-NOD-059 is a plan that fails it, open): `ADOPT_BOUND_MS` (60 s) plus one tick for each `replay` windows the run had
   made up to the last fault (a window is 5 s; for the toy `replay` is 2 a tick), and the times below are well inside it:
   measured with 6 windows kept and a cut-off of 60 s (the first window void 4.1 s after it, the 15th and last 12.1 s)
   and with 64 kept and a cut-off of 380 s (the first void 1.1 s after it, the 79th and last 37.1 s: the revision of 80
@@ -1077,13 +1079,51 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   each window that left a healthy node's memory was compared with each member, or audited, or is owed and said to be, or
   was said never to be compared for a reason that holds; and no node said it caught up before all of them were, with
   every window in memory but the newest compared on the same reports.
-  Known limits, all in runs with a loss of power or late frames joined to other faults, with 6 windows kept, and open:
-  (1) a healthy node can say that the record of a healthy peer is not what its summaries make (`Notice::Record`, check
-  (a)), 2 of 300 runs of seeds with late frames from 40 to 120 s and battery from 122 to 140 s, 7 of 1,500 with
-  battery from 40 to 100 s and late frames from 103 to 170 s; (2) healthy nodes ended with different members' reports or
-  checkpoints in a window (check (i)), 2 of 300 in that plan; (3) a window was adopted up to 9 s after it could be
-  while a replay went on, the bound being 4 s (check (o)), 7 of 1,500 in that plan. The same seeds without a
-  power fault or late frames fail no check.
+  Open faults, with the toy engine and 6 windows kept, to be cured before a node serves anyone:
+  (A) two honest nodes end with different records (checks (m), (i) and (n)) when one member floods, two crash and one
+  of those loses 407 of 1,000 messages for 36 s, with no loss of power and no late frame: seed 21006502 without its
+  faults 5 and 6, at 4 of the 201 times tried for the crash of the third node, from 58.6 to 78.6 s;
+  (B) 29 of 1,500 runs with battery from 40 to 100 s and late frames from 103 to 170 s: a healthy node says that the
+  record of a healthy peer is not what its summaries make (`Notice::Record`, check (a)), 7; the node back from battery
+  is not trusted by the end (check (f)), 11; healthy nodes end with different members' reports or checkpoints in a window
+  (check (i)), 3; healthy nodes do not agree in time under a flood (check (m)), 3; a window is adopted later than the
+  replay allows (check (o)), 5.
   Tests: `tests/power.rs`, `tests/sim_power.rs`.
 - **OA-NOD-060** A window adopted while the node catches up names as missing only members not heard since its return.
   Tests: `tests/power.rs`.
+
+## The node as a program (tools/oa-node)
+
+`oa-node run FILE` is the state machine and the regional engine with a real disk and a real clock, on a recording. It is
+a test program: nothing is signed, there is no link between nodes, and no controller sees what it writes.
+
+- **OA-NOD-061** A node takes its settings from the one file it is given, and refuses a file with a setting that is
+  unknown, missing, given twice or out of its range, naming it. The network is off unless the file says it is on. Off, the
+  node opens no socket, says NODE NETWORK OFF in each status line, and does not say that its results count with
+  peers. On is refused until the link is built.
+  Tests: `tests/parts.rs`, `tests/program.rs`.
+- **OA-NOD-062** Recorded traffic is never presented as the traffic of now. Each line of standard output begins with TEST
+  NETWORK, NOTHING IS SIGNED, then RECORDED TRAFFIC OF the date and time in the recording and NOT LIVE, and says when the
+  recording has not begun, has ended, or is played faster than it was recorded. The time zero and the rate change that
+  time and no word of it, and no setting takes the words away. The date is of the receipt times in the recording, never of
+  the computer's clock, which is read once, at the start; a change of it later moves nothing.
+  Tests: `tests/parts.rs`, `tests/program.rs`.
+- **OA-NOD-063** What a node publishes is on its disk first, and its step never waits for the disk. The log is synced
+  before the marks that speak of it are written. **Full, or failing:** the node says THE DISK FAILED with the reason and
+  stops, with status 1, at the first write or sync that fails; it does not try that one again. The part of a record that a
+  failed write left is cut off at the next start, and with room again the node goes on from there. **Hanging:** the node goes
+  on computing and publishes nothing; after 10 s it says THE DISK DOES NOT ANSWER, and later that it answers again. With more
+  than 64 MiB waiting (`MAX_WAITING`, about half an hour) it says THE DISK DOES NOT KEEP UP and stops. A program whose disk
+  call never returns cannot be ended by the system before the call does; it is stopped for its peers and publishes nothing.
+  Tests: `tests/parts.rs`, `tests/program.rs`.
+- **OA-NOD-064** A node that is killed goes on from its folder: the records it had written whole stay as they were, new ones
+  follow, and it says how many of the checkpoints it had written out it made again with the same bytes, and how many not.
+  The folder says whose it is, and is refused for another member, network or first window, while another program has
+  it, without its log, or with a log over 1 GiB. A member that lost its log must not join again under its number: it would
+  give second summaries for old windows and be void for them.
+  Limit: a start replays the log from the first window. A start from a saved state at a checkpoint is not built, and the
+  setting that is to ask for it is refused by name.
+  Tests: `tests/program.rs`, `tests/parts.rs`.
+- **OA-NOD-065** Where a signature will be there is a mark: the first 8 bytes of a SHA-256 over the member and the bytes,
+  with no key. It tells a damaged message and a mix-up of members. It does not show who made it, and no text calls it a signature.
+  Tests: `tests/parts.rs`.

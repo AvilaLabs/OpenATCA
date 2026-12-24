@@ -501,11 +501,15 @@ fn time_of(window: u64) -> String {
     time_of_day(window.saturating_mul(WINDOW_NS.unsigned_abs() / 1_000_000_000))
 }
 
-/// The date and the time of day, UTC, at which a window begins. The date is worked out from the
+/// The date and the time of day, UTC, at which a window begins.
+fn date_time_of(window: u64) -> String {
+    date_time(window.saturating_mul(WINDOW_NS.unsigned_abs() / 1_000_000_000))
+}
+
+/// The date and the time of day, UTC, at `seconds` after the epoch. The date is worked out from the
 /// days since 1970-01-01 in the Gregorian calendar, in years that begin on 1 March, so that the leap
 /// day is the last of its year.
-fn date_time_of(window: u64) -> String {
-    let seconds = window.saturating_mul(WINDOW_NS.unsigned_abs() / 1_000_000_000);
+pub fn date_time(seconds: u64) -> String {
     // Days since 0000-03-01, 719,468 before 1970-01-01, in cycles of 400 years of 146,097 days.
     let days = seconds / 86_400 + 719_468;
     let (cycle, day) = (days / 146_097, days % 146_097);

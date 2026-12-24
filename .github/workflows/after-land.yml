@@ -378,8 +378,9 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install 1.89.0 --profile minimal --component clippy --component rustfmt && rustup default 1.89.0
       - name: Build tools
-        # aws-lc-fips-sys builds the FIPS module from its bundled source with cmake and Go; both are on
-        # the runner image, and the versions are printed so a change of image shows in the log.
+        # aws-lc-fips-sys builds AWS-LC FIPS 4.2.0 from its bundled source with cmake and Go. That is not the
+        # validated module, which is 4.0.0 (docs/security/CRYPTOGRAPHY_POLICY_DRAFT.md). Both tools are on the
+        # runner image, and the versions are printed so a change of image shows in the log.
         run: |
           cmake --version | head -1
           go version

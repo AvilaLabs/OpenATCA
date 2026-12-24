@@ -1,0 +1,26 @@
+[package]
+name = "oa-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "A node of the network as a program: the node's state machine and the regional engine on a recording, with a real disk and a real clock"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The node's state machine, the engine behind it, and the excerpt's settings and inputs.
+oa-node-check = { path = "../oa-node-check" }
+# The windows and the hash of the marks.
+oa-record = { path = "../../crates/oa-record" }
+# The input log's records, which are what a node is fed.
+oa-regional-session = { path = "../oa-regional-session" }
+# The sealed-data guard for every path a setting names.
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: a program of its own; nothing links it and no controller sees its output.
+role = "product"

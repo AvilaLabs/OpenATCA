@@ -253,7 +253,7 @@ fn implicit_target_discovery_keeps_rust_entries_and_excludes_neighboring_data() 
 #[test]
 fn every_bin_and_example_target_uses_the_guard_or_is_exempt_with_a_reason() {
     let all = targets();
-    assert_eq!(all.len(), 38, "review the current guarded target inventory");
+    assert_eq!(all.len(), 39, "review the current guarded target inventory");
     let exempt = exempt();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
@@ -363,7 +363,9 @@ const ALLOW: &str = "seal-allow:";
 // test's append to the log it wrote, +1.
 // The path of the engine's display socket (w5-04): what is there is looked up, not opened, +1.
 // Supervisor (w5-04): it starts its own program again as an engine, +1.
-const ALLOW_COUNT: usize = 193;
+// Node program (w5-07): a node opens its own files to read and write, refused by name before and checked
+// after as what was opened, +1.
+const ALLOW_COUNT: usize = 194;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.
