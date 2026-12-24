@@ -586,6 +586,14 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         .map_err(|e| CliError::Usage(format!("invalid --audit-tail: {e}")))?;
     let (target, target_len) = oa_audit_core::target(facility.as_bytes())
         .map_err(|e| CliError::Usage(format!("invalid audit target: {e:?}")))?;
+    // A map built from sources of different cycles says so in itself, and so does its issue record.
+    let cycles = decode(&snapshot_bytes)
+        .map_err(|e| failed(&format!("read {}", snapshot_path.display()), e))?
+        .cycle_override;
+    let cycles = cycles.as_deref().map_or_else(
+        || SAME_CYCLE.to_owned(),
+        |note| format!("{MIXED_CYCLES}: {note}"),
+    );
     let details = encode_issue_audit_details(&[
         release,
         facility,
@@ -593,6 +601,7 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         get("--change-class")?,
         approver,
         reason,
+        &cycles,
     ])?;
     let (details, details_len) = oa_audit_core::details(&details)
         .map_err(|e| CliError::Usage(format!("adaptation issue audit details invalid: {e:?}")))?;
@@ -661,6 +670,9 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     Ok(())
 }
 
+/// What the record of an issue says of the cycles of the files its map was built from.
+const SAME_CYCLE: &str = "SOURCES OF ONE CYCLE";
+const MIXED_CYCLES: &str = "SOURCES OF DIFFERENT CYCLES";
 /// The first field of the record that follows an issue when no package was made.
 const NOT_ISSUED: &str = "NOT ISSUED";
 /// The first field when the package was written and a later step failed: it may be whole.
@@ -1062,6 +1074,7 @@ mod tests {
         assert!(!output.exists());
         let details = two_records(&log, &refused);
         assert!(details[0].contains("sector field correction"));
+        assert!(details[0].ends_with(SAME_CYCLE), "{}", details[0]);
         assert!(!details[0].contains(NOT_ISSUED));
         assert!(details[1].contains(NOT_ISSUED), "{}", details[1]);
         assert!(
@@ -1087,6 +1100,24 @@ mod tests {
         let lost = issue_not_made(&log, stale, event, &error).to_string();
         assert!(lost.contains("no room"), "{lost}");
         assert!(lost.contains("could not be written"), "{lost}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Derivation: a map whose sources were of different cycles, which the build takes only when it is
+    // told to, says which in its snapshot. The record of its issue has those words, although nobody
+    // gave them to the command.
+    // REQ: OA-AUDIT-005
+    #[test]
+    fn the_record_of_an_issue_says_that_the_sources_were_of_different_cycles() {
+        let IssueFixture { root, args, .. } = issue_fixture();
+        let snapshot = root.join("candidate.snapshot");
+        let mut model = decode(&std::fs::read(&snapshot).expect("snapshot")).expect("decodes");
+        model.cycle_override = Some("NASR is cycle 2611, CIFP is cycle 2612".to_owned());
+        std::fs::write(&snapshot, encode(&model).expect("encodes")).expect("write snapshot");
+        run(&args, &mut Vec::new()).expect("it is issued");
+        let bytes = std::fs::read(root.join("audit.log")).expect("the chain");
+        let said = format!("{MIXED_CYCLES}: NASR is cycle 2611, CIFP is cycle 2612");
+        assert!(String::from_utf8_lossy(&bytes).contains(&said));
         let _ = std::fs::remove_dir_all(root);
     }
 

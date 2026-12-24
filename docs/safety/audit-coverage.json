@@ -1297,20 +1297,24 @@
     },
     {
       "name": "adaptation_cycle_check_loosened",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "oa-adapt build --allow-cycle-mismatch takes source files of different cycles.",
       "file": "tools/oa-adapt/src/cli.rs",
-      "function": "run_build",
+      "function": "run_issue",
       "options": {
         "other": [
           "--allow-cycle-mismatch"
         ]
       },
-      "record": "the output of the command",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "It loosens a check while a map is built. The map is in force only once a package of it is issued, and that record does not say the check was off."
+      "record": "the record of the issue on the adaptation chain, SOURCES OF DIFFERENT CYCLES and which; also the snapshot itself",
+      "when": "before",
+      "named": "the principal of the issue, who need not have built the map",
+      "on_failure": "The package is not issued.",
+      "reason": "The option loosens a check while a map is built, which puts nothing in force. The map carries it, and no package of it is issued without a record that says so.",
+      "test": "tools/oa-adapt/src/cli.rs::the_record_of_an_issue_says_that_the_sources_were_of_different_cycles",
+      "actions": [
+        "AdaptationIssue"
+      ]
     },
     {
       "name": "adaptation_package_made",

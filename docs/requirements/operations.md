@@ -129,7 +129,9 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   reason. When the manifest was made and its write, its sync or the read-back failed, the package may be whole:
   the record is `NOT COMPLETED, DIRECTORY RETAINED` with the number, the manifest's SHA-256 and the reason, and
   the refusal says not to put that manifest in force. If the second record cannot be written either, the refusal
-  says that the first stands uncorrected.
+  says that the first stands uncorrected. The record of an issue also says whether the sources of its map were of
+  one cycle, and which they were when `oa-adapt build --allow-cycle-mismatch` took different ones (OA-ASP-072): read
+  from the snapshot, so nobody has to say it, and nobody can leave it out.
 - **OA-AUDIT-006** Every audit-log read, append destination, and parent directory synchronization
   path is checked by the production `oa-sealed` guard before filesystem access; read and append
   descriptors are verified after opening, and no append bytes are written until the destination
