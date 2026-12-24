@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-055",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a new engine could not take the path of a dead one, no display would hear it and the picture would stay the dead engine's; if it could take the path of an engine that lives, displays would be cut from the session they show; and if a display that hangs held up the step, every other display would show an old picture."
+}

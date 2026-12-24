@@ -16,6 +16,7 @@
 //! permissions of its path, and needs no port; the web demo's bridge (`bridge`) is the one place a
 //! loopback TCP socket is used, because a browser can speak nothing else.
 
+mod claim;
 mod codec;
 mod display;
 mod server;

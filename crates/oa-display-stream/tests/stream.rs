@@ -112,6 +112,47 @@ fn every_display_is_sent_every_frame_whole_and_in_order() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// Derivation: a killed engine leaves its socket file with nothing listening. A listener that never
+// accepts is an engine that hangs: its queue still takes the connection, so it lives.
+// REQ: OA-DIF-055
+#[test]
+fn a_dead_engines_path_is_taken_over_and_one_that_answers_or_is_no_socket_is_left() {
+    let (path, dir) = socket("path");
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(path.exists(), "the dead engine's socket is still there");
+    let server = Server::bind(&path, Config::default()).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o600
+    );
+    // The engine that lives keeps its path, and goes on serving.
+    let refused = |path: &std::path::Path| {
+        let error = Server::bind(path, Config::default()).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        error.to_string()
+    };
+    assert!(refused(&path).ends_with("an engine that lives answers there"));
+    let mut client = Client::connect(&path, 1).unwrap();
+    wait_for("a display", || server.connected().len() == 1);
+    server.publish(b"frame");
+    assert!(matches!(
+        client.receive().unwrap(),
+        Some(FromEngine::Frame { .. })
+    ));
+    let hung = dir.join("hung.sock");
+    let _never_accepts = std::os::unix::net::UnixListener::bind(&hung).unwrap();
+    assert!(refused(&hung).ends_with("an engine that lives answers there"));
+    let file = dir.join("file");
+    std::fs::write(&file, b"kept").unwrap();
+    assert!(refused(&file).ends_with("a file that is not a socket is there"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+    let left = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(left, 3, "no name of an attempt is left behind");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // REQ: OA-DIF-023
 #[test]
 fn what_a_display_sends_comes_back_with_its_kind_and_a_display_that_is_not_one_is_not_taken() {

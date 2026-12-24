@@ -1,4 +1,4 @@
-# The local stream (OA-DIF-023 to OA-DIF-027)
+# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055)
 
 Version 1. The engine serves presentation frames to one or more displays over a Unix socket. This is the
 second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
@@ -63,6 +63,10 @@ A disconnect reaches the harness as a `Disconnected` message and nothing more. T
 of `PRESENTATION_REPORT.md` section 4 unchanged: a frame sent without a good report back counts, and after 4
 DISPLAY NOT PRESENTING (kind 20) stands in the frame, until the first good report. A display that reconnects takes
 the next frame and its first good report clears the status. No state of the stream is held in the session.
+
+An engine that is started at the path of one that died takes the path over in one step (a new socket is renamed onto it),
+so a display that connects finds the dead socket, which refuses it, or the new one. An engine is refused a path where
+something answers, hung or not, and one that holds a file that is no socket (OA-DIF-055).
 
 ## 5. The web demo
 

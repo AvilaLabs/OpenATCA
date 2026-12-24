@@ -186,6 +186,56 @@ fn a_slow_display_costs_the_session_nothing_and_loses_only_its_own_frames() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// Derivation: the two sessions are the same and step in turn, so what the machine does meanwhile falls
+// on both. Their medians may differ by the machine's noise, which half as much again and 1 ms allow; a
+// step that waited for the display once would wait for the write timeout, 200 ms.
+// REQ: OA-DIF-055
+#[test]
+fn a_hung_display_is_dropped_and_counted_and_the_step_takes_the_time_it_takes_with_none() {
+    let dir = scratch("hung");
+    let config = Config {
+        queue_depth: 2,
+        write_timeout: Duration::from_millis(200),
+        ..Config::default()
+    };
+    let mut alone = Engine::new(&dir.join("alone.sock"), config).unwrap();
+    let path = dir.join("hung.sock");
+    let mut hung = Engine::new(&path, config).unwrap();
+    // It says hello and never reads.
+    let _display = oa_display_stream::Client::connect(&path, 9).unwrap();
+    wait_for("the display", || !hung.server.connected().is_empty());
+    // A frame of 100 KB follows each of the scene's small ones, so that the socket's buffer fills.
+    let large = vec![0u8; 100 * 1024];
+    let cost = |engine: &mut Engine| {
+        let tick = engine.tick().unwrap();
+        let began = std::time::Instant::now();
+        engine.server.publish(&large);
+        let large = u64::try_from(began.elapsed().as_nanos()).unwrap();
+        tick.step_ns + tick.publish_ns + large
+    };
+    let (mut without, mut with) = (Vec::new(), Vec::new());
+    for _ in 0..40 {
+        without.push(cost(&mut alone));
+        with.push(cost(&mut hung));
+    }
+    without.sort_unstable();
+    with.sort_unstable();
+    let (without, with, longest) = (without[20], with[20], with[39]);
+    eprintln!("step and publish: median {without} ns with no display, {with} ns with one hung, longest {longest} ns");
+    assert!(
+        with < without + without / 2 + 1_000_000,
+        "{with} ns against {without} ns"
+    );
+    wait_for("the hung display to be dropped", || {
+        hung.server.connected().is_empty()
+    });
+    let stats = hung.server.stats()[0];
+    assert!(!stats.connected);
+    assert!(stats.dropped > 0, "{stats:?}");
+    drop((alone, hung));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A WebSocket client of the bridge: the handshake, and masked frames out.
 struct Page {
     stream: TcpStream,

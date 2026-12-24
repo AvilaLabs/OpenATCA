@@ -55,6 +55,7 @@
     "OA-DIF-029",
     "OA-DIF-053",
     "OA-DIF-054",
+    "OA-DIF-055",
     "OA-DSP-202",
     "OA-DSP-203"
   ],
@@ -90,9 +91,23 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-054, OA-DSP-202, OA-DSP-203"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-055"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-055",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_dead_engines_path_is_taken_over_and_one_that_answers_or_is_no_socket_is_left"
+    },
+    {
+      "requirement_id": "OA-DIF-055",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_hung_display_is_dropped_and_counted_and_the_step_takes_the_time_it_takes_with_none"
+    },
     {
       "requirement_id": "OA-DSP-150",
       "file": "crates/oa-display/src/core/eram.rs",

@@ -5,7 +5,6 @@
 use crate::codec::{read_message, write_message, Kind, HELLO_MAGIC, HELLO_VERSION};
 use std::collections::VecDeque;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -176,10 +175,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The displays that are gone whose counts are kept, the newest: one that connects again and again
+/// through a long session must not fill the memory.
+const GONE_KEPT: usize = 256;
+
 struct Shared {
     config: Config,
     displays: Mutex<Vec<Arc<Display>>>,
-    finished: Mutex<Vec<DisplayStats>>,
+    finished: Mutex<VecDeque<DisplayStats>>,
     incoming: Mutex<VecDeque<Incoming>>,
     stopping: AtomicBool,
     next_id: AtomicU64,
@@ -211,7 +214,12 @@ impl Shared {
         lock(&self.displays).retain(|d| d.id != display.id);
         let mut stats = display.stats();
         stats.connected = false;
-        lock(&self.finished).push(stats);
+        let mut finished = lock(&self.finished);
+        if finished.len() >= GONE_KEPT {
+            finished.pop_front();
+        }
+        finished.push_back(stats);
+        drop(finished);
         self.push_incoming(display, IncomingKind::Disconnected, Vec::new());
     }
 }
@@ -223,16 +231,16 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens on the Unix socket at `path`, which must not exist; the socket is made readable and
-    /// writable by its owner alone.
+    /// Listens on the Unix socket at `path`, readable and writable by its owner alone. The path may
+    /// hold the socket of an engine that is dead, which is taken over; it is refused when something
+    /// answers there or it is no socket.
     pub fn bind(path: &Path, config: Config) -> io::Result<Server> {
-        let listener = UnixListener::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let listener = crate::claim::listen(path)?;
         listener.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
             config,
             displays: Mutex::new(Vec::new()),
-            finished: Mutex::new(Vec::new()),
+            finished: Mutex::new(VecDeque::new()),
             incoming: Mutex::new(VecDeque::new()),
             stopping: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
@@ -303,9 +311,10 @@ impl Server {
         lock(&self.shared.displays).iter().map(|d| d.id).collect()
     }
 
-    /// What the server counts for each display, connected or gone, in the order they came.
+    /// What the server counts for each display connected and for the last 256 gone, in the order they
+    /// came.
     pub fn stats(&self) -> Vec<DisplayStats> {
-        let mut all = lock(&self.shared.finished).clone();
+        let mut all: Vec<_> = lock(&self.shared.finished).iter().copied().collect();
         all.extend(lock(&self.shared.displays).iter().map(|d| d.stats()));
         all.sort_by_key(|s| s.display);
         all

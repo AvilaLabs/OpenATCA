@@ -3054,6 +3054,17 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `crates/oa-display-interface/tests/report.rs`; `crates/oa-reference-display/tests/placement.rs`;
     `tools/oa-regional-session/src/display_report_tests.rs`.
 
+- **OA-DIF-055** An engine that offers its frames at a path takes the path over when the socket there is a dead engine's, in one
+  step, so that a display that connects never finds no path. It refuses the path, with the reason, and leaves it as it was,
+  when something answers there or what is there is no socket; an engine that hangs still answers. A display that hangs is
+  dropped after the write timeout and counted, and the session's step takes the time it takes with no display.
+  - **Limits.** Two engines that start on one path at the same instant can both find it free, and the later one has it, until
+    the engine's lock on its session is asked first (row w5-04). The counts are kept for the last 256 displays that are gone.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-stream/tests/stream.rs` (`a_dead_engines_path_is_taken_over_and_one_that_answers_or_is_no_socket_is_left`),
+    `tools/oa-display-demo/tests/demo.rs` (`a_hung_display_is_dropped_and_counted_and_the_step_takes_the_time_it_takes_with_none`).
+
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
   the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's
   (message 763).
