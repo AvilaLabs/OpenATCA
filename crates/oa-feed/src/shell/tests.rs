@@ -1209,7 +1209,7 @@ fn command_line_parsing() {
         c => panic!("{c:?}"),
     }
     match cli::parse(&a(
-        "--stdin --feed t --max-bytes 5 --rotate-bytes 3 --summary-every 2",
+        "--stdin --no-audit --feed t --max-bytes 5 --rotate-bytes 3 --summary-every 2",
     ))
     .unwrap()
     {
@@ -1309,10 +1309,10 @@ fn durations_over_the_operational_limits_are_refused() {
         ("--summary-every", cli::MAX_SUMMARY_SECS),
     ] {
         // At the limit it parses; one above it, and u64::MAX, are refused, with no panic.
-        let at = cli::parse(&a(&format!("--stdin {flag} {limit}")));
+        let at = cli::parse(&a(&format!("--stdin --no-audit {flag} {limit}")));
         assert!(matches!(at, Ok(Command::Live(_))), "{flag} {limit}: {at:?}");
         for over in [limit + 1, u64::MAX - 1, u64::MAX] {
-            let r = cli::parse(&a(&format!("--stdin {flag} {over}")));
+            let r = cli::parse(&a(&format!("--stdin --no-audit {flag} {over}")));
             assert!(r.is_err(), "{flag} {over} should be refused, got {r:?}");
         }
     }
@@ -2642,16 +2642,16 @@ fn recording_size_defaults_are_two_gib_and_256_mib() {
         Command::Live(l) => l,
         other => panic!("{other:?}"),
     };
-    let l = live(&["--stdin"]);
+    let l = live(&["--stdin", "--no-audit"]);
     assert_eq!(l.max_bytes, 2 * 1024 * 1024 * 1024);
     assert_eq!(l.rotate_bytes, 256 * 1024 * 1024);
     // Each default holds when only the other is given.
-    let l = live(&["--stdin", "--max-bytes", "1000"]);
+    let l = live(&["--stdin", "--no-audit", "--max-bytes", "1000"]);
     assert_eq!(
         (l.max_bytes, l.rotate_bytes),
         (1000, cli::DEFAULT_ROTATE_BYTES)
     );
-    let l = live(&["--stdin", "--rotate-bytes", "500"]);
+    let l = live(&["--stdin", "--no-audit", "--rotate-bytes", "500"]);
     assert_eq!((l.max_bytes, l.rotate_bytes), (cli::DEFAULT_MAX_BYTES, 500));
     assert_eq!(cli::DEFAULT_SUMMARY_SECS, 10);
 }
@@ -2964,19 +2964,18 @@ fn bad_labels() -> Vec<String> {
 // REQ: OA-FEED-179
 #[test]
 fn a_feed_label_that_is_not_a_single_safe_filename_component_is_refused_at_parse_time() {
+    let labelled = |label: &str| ["--stdin", "--no-audit", "--feed", label].map(String::from);
     for label in bad_labels() {
-        let args = vec!["--stdin".to_string(), "--feed".to_string(), label.clone()];
-        assert!(cli::parse(&args).is_err(), "accepted {label:?}");
+        assert!(cli::parse(&labelled(&label)).is_err(), "accepted {label:?}");
     }
     // A default derived from the env file name is held to the same rule.
     let a = |s: &str| -> Vec<String> { s.split_whitespace().map(String::from).collect() };
-    assert!(cli::parse(&a("--env /x/bad\u{e9}.env")).is_err());
+    assert!(cli::parse(&a("--no-audit --env /x/bad\u{e9}.env")).is_err());
     for ok in ["scds-tbfm", "a.b_c-1", "x", &"y".repeat(64)] {
-        let args = vec!["--stdin".to_string(), "--feed".to_string(), ok.to_string()];
-        assert!(cli::parse(&args).is_ok(), "refused {ok:?}");
+        assert!(cli::parse(&labelled(ok)).is_ok(), "refused {ok:?}");
     }
-    assert!(cli::parse(&a("--stdin")).is_ok());
-    assert!(cli::parse(&a("--env /x/scds-tbfm.env")).is_ok());
+    assert!(cli::parse(&a("--no-audit --stdin")).is_ok());
+    assert!(cli::parse(&a("--no-audit --env /x/scds-tbfm.env")).is_ok());
 }
 
 // REQ: OA-FEED-179

@@ -5,7 +5,7 @@
 //!         [--record <dir> | --record-raw <dir>] [--sync-closed-segments] [--stop-on-recording-failure]
 //!         [--max-bytes <n>] [--rotate-bytes <n>]
 //!         [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]
-//!         [--duration <s>] [--summary-every <s>] [--audit <file>]
+//!         [--duration <s>] [--summary-every <s>] [--audit <file> | --no-audit]
 //! oa-feed replay <file.oaf | file.oaf.gz>...
 //! oa-feed measure-rate <raw-file.oaf>...
 //! oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>
@@ -13,7 +13,8 @@
 //! ```
 //!
 //! `--audit` names the chain that has who started the feed, how it is recorded and how it ended;
-//! without it that is the chain beside the recording directory, `<dir>.audit` (OA-AUDIT-023).
+//! without it that is the chain beside the recording directory, `<dir>.audit` (OA-AUDIT-023). A run
+//! with neither a recording nor `--audit` starts only with `--no-audit`.
 //!
 //! `slice` copies the frames received in the half-open range, byte for byte, to a new file; it
 //! refuses a damaged input, an existing output and a range that reaches into a sealed window.
@@ -88,7 +89,7 @@ pub struct Live {
     pub summary_secs: u64,
     /// Optional measured, at-least-45-day retention policy.
     pub retention: Option<RetentionPolicy>,
-    /// The chain of the run, when not the one beside the recording.
+    /// The chain of the run, when not the one beside the recording. With neither, `--no-audit` was given.
     pub audit: Option<PathBuf>,
 }
 
@@ -123,7 +124,7 @@ pub enum Command {
 pub const USAGE: &str =
     "usage:\n  oa-feed (--env <file> [--jar <jar>] [--java <java>] | --stdin) [--feed <name>] \
 [--record <dir> | --record-raw <dir>] [--sync-closed-segments] [--stop-on-recording-failure] [--max-bytes <n>] [--rotate-bytes <n>] [--duration <s>] \
-[--summary-every <s>] [--audit <file>] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>\n  oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>";
+[--summary-every <s>] [--audit <file> | --no-audit] [--retain-days <n> --peak-bytes-per-hour <n> --peak-rate-source <measurement-path>]\n  oa-feed replay <file.oaf | file.oaf.gz>...\n  oa-feed measure-rate <raw-file.oaf>...\n  oa-feed recordings --feed <name> --from <unix-seconds> --to <unix-seconds> <dir>\n  oa-feed slice --from <unix-seconds> --to <unix-seconds> --out <new-file> <file.oaf>";
 
 /// Parses arguments (without the program name).
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -136,6 +137,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut record = None;
     let mut record_raw = false;
     let mut audit = None;
+    let mut no_audit = false;
     let mut sync_closed_segments = false;
     let mut stop_on_recording_failure = false;
     let mut max_bytes = DEFAULT_MAX_BYTES;
@@ -182,6 +184,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--jar" => jar = Some(PathBuf::from(value("--jar")?)),
             "--java" => java = Some(PathBuf::from(value("--java")?)),
             "--feed" => feed = Some(value("--feed")?),
+            "--no-audit" if !no_audit => no_audit = true,
             "--audit" if audit.is_none() => audit = Some(PathBuf::from(value("--audit")?)),
             "--record" | "--record-raw" => {
                 if record.is_some() {
@@ -300,6 +303,17 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ),
     };
     check_feed_label(&feed).map_err(|e| format!("--feed: {e}"))?;
+    match (record.is_some() || audit.is_some(), no_audit) {
+        (true, true) => {
+            return Err("--no-audit is for a run with no --record, --record-raw or --audit".into())
+        }
+        (false, false) => {
+            return Err("nothing would say who ran this feed: give --record <dir>, \
+                        --record-raw <dir> or --audit <file>, or --no-audit to go without"
+                .into())
+        }
+        _ => {}
+    }
     Ok(Command::Live(Live {
         source,
         feed,

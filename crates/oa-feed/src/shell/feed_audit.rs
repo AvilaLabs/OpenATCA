@@ -37,7 +37,7 @@ fn chain_of(cfg: &Live) -> Result<PathBuf, String> {
     match (&cfg.audit, &cfg.record) {
         (Some(chain), _) => Ok(chain.clone()),
         (None, Some(dir)) => chain_beside(dir),
-        (None, None) => Err("nothing is recorded, and --audit FILE names no chain".to_owned()),
+        (None, None) => Err("--no-audit was given".to_owned()),
     }
 }
 

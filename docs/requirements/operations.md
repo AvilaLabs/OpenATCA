@@ -352,7 +352,9 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   ran it, the feed, the source, and whether it is recorded, where and under what limits; and `FEED ENDED`, with why.
   They are on the chain `--audit` names, or on `<dir>.audit` beside the recording directory. A run that is killed has no end.
   - **The feed does not wait.** Without a record the feed runs all the same, and standard error says
-    `FEED STARTED NOT AUDITED` or `FEED ENDED NOT AUDITED` and why. So does a run with neither `--record` nor `--audit`.
+    `FEED STARTED NOT AUDITED` or `FEED ENDED NOT AUDITED` and why.
+  - **A run with no record is a choice.** With neither `--record` nor `--record-raw` nor `--audit` the feed refuses to start,
+    unless `--no-audit` is given, which both of those lines then say. Beside any of the three `--no-audit` is refused.
   - **After a crash.** A last record that a crash cut short is moved to a file beside the chain and the chain goes on,
     since whatever starts the feed again has nobody to do it. A chain that is broken is left as it is.
 

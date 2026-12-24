@@ -1384,7 +1384,7 @@
     {
       "name": "feed_recording",
       "class": "RECORDED",
-      "what": "oa-feed started with or without --record, and its retention limits.",
+      "what": "oa-feed started with a recording or with --audit, and its retention limits.",
       "file": "crates/oa-feed/src/shell/feed_audit.rs",
       "function": "between_records",
       "options": {
@@ -1412,20 +1412,22 @@
     },
     {
       "name": "feed_not_recorded",
-      "class": "GAP",
-      "what": "oa-feed started with neither --record nor --audit.",
+      "class": "NOT NEEDED",
+      "what": "oa-feed started with --no-audit, or with neither a recording nor --audit, which is refused.",
       "file": "crates/oa-feed/src/shell/feed_audit.rs",
       "function": "chain_of",
       "options": {
         "feed": [
-          "--audit"
+          "--audit",
+          "--no-audit"
         ]
       },
-      "record": "standard error, NOT AUDITED",
+      "record": "standard error, NOT AUDITED and that --no-audit was given, at the start and at the end",
       "when": "none",
       "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "A feed that is not recorded has no directory to put a chain beside. With --audit it has one; requiring it would stop the starts there are today."
+      "on_failure": "Without --no-audit the feed does not start.",
+      "reason": "Going without a record is somebody's choice, made at the start and said by the feed. It names nobody.",
+      "test": "crates/oa-feed/tests/stdin.rs::a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one"
     },
     {
       "name": "migration_switch",
