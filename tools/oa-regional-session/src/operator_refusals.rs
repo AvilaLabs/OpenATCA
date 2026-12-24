@@ -226,10 +226,15 @@ impl SessionRunner {
         let row = limit.row(refused);
         self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
         // The record goes to the disk on a thread of its own, so the row is drawn at once. A record
-        // the queue cannot take is lost: the row says so, whether or not it is one of the rows the
-        // count of refusals draws.
+        // the queue cannot take is lost: a row says so at the first of them and at each doubling of
+        // their count, apart from the rows the count of refusals draws, so that a held key on a
+        // slow disk does not use up the redraws kept for refusals.
         let queued = self.record_limit_refusal(&row)?;
-        if refused.is_power_of_two() || !queued {
+        let dropped = self
+            .refusal_writer
+            .as_ref()
+            .map_or(0, crate::refusal_writer::RefusalWriter::dropped);
+        if refused.is_power_of_two() || (!queued && dropped.is_power_of_two()) {
             let row = if queued {
                 row
             } else {

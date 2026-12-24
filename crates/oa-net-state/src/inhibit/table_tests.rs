@@ -289,3 +289,19 @@ fn the_records_of_ended_controls_are_read_back_as_written() {
         Ok(ack)
     );
 }
+
+// REQ: OA-REG-153
+#[test]
+fn each_case_of_a_track_is_read_back_from_its_word_and_from_its_number() {
+    for (case, word) in [
+        (TrackCase::Vfr, "VFR"),
+        (TrackCase::IfrCancelled, "IFR_CANCELLED"),
+        (TrackCase::BelowMinKnown, "BELOW_MIN_KNOWN"),
+    ] {
+        assert_eq!(case.word(), word);
+        assert_eq!(TrackCase::parse(word), Some(case));
+        assert_eq!(TrackCase::from_tag(case.tag()), Some(case));
+    }
+    assert_eq!(TrackCase::parse("vfr"), None);
+    assert_eq!(TrackCase::from_tag(0), None);
+}

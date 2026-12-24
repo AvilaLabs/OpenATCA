@@ -9231,9 +9231,10 @@ mod entry_console_tests {
     // Derivation: the refusal record is written on a thread of its own and no step waits for it.
     // With the write on the disk stalled, a refused entry returns at once and its row is drawn;
     // the queue holds REFUSAL_QUEUE records, and the refusals past it (and the one the thread is
-    // on, which is not on its queue) are lost, counted, and said on their own row to be not
-    // recorded. At the close the wait for the writer is bounded and what is still queued is counted
-    // lost as well.
+    // on, which is not on its queue) are lost, counted, and said on a row at the first and at each
+    // doubling of their count: the 70 refusals draw 7 rows (1 to 64) and the 5 or 6 lost draw 3
+    // (1, 2 and 4). At the close the wait for the writer is bounded and what is still queued is
+    // counted lost as well.
     // REQ: OA-REG-082
     // REQ: OA-REG-116
     #[test]
@@ -9245,6 +9246,7 @@ mod entry_console_tests {
         let stall = std::time::Duration::from_millis(1500);
         crate::step_io::arm_stall(&output, "audit-write", stall);
         let total = REFUSAL_QUEUE + 6;
+        let redraws = runner.console_redraws.used();
         let began = std::time::Instant::now();
         for _ in 0..total {
             run(&mut runner, 0, "ACTOR 2");
@@ -9256,6 +9258,7 @@ mod entry_console_tests {
         );
         let counted = u64::try_from(total).unwrap();
         assert_eq!(runner.limits.refused(), [0, counted]);
+        assert_eq!(runner.console_redraws.used(), redraws + 7 + 3);
         let writer = runner.refusal_writer.as_mut().unwrap();
         // One record is in the call that stalls, the queue holds REFUSAL_QUEUE more; the thread may
         // not yet have taken the first when the last of them is queued.

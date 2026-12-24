@@ -1431,7 +1431,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the last. With none left the clear is not drawn, `CLEAR_SELECTION_NOT_DRAWN` is journaled and the event
     goes on.
   - **Counts.** Each refusal is counted by limit and journaled while there is room; the row is drawn on the
-    first refusal and at each doubling of the count, so the redraws are bounded. A closing QUIT writes
+    first refusal and at each doubling of the count, so the redraws are bounded. A refusal whose record is lost
+    draws a row the same way, by the count of those lost. A closing QUIT writes
     `LIMIT_REFUSALS` with the presentation and journal counts and the rows dropped.
   - **Audit.** A refused entry has no flight, so the flight-entry audit chain (OA-UI-026) takes no record of
     it; the journal row and the count are its record. A limit that needs an audit record of its own is open.

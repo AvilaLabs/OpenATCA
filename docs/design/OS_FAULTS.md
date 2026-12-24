@@ -531,7 +531,7 @@ The step makes no call on the chain, the log or the evidence file and makes no w
 - **The refusal record** (OA-REG-082, an entry refused at a limit) is a chain of its own in its own file, not a
   logged input and not in the outbox. It goes to the disk on a thread of its own (`refusal_writer.rs`) with a
   queue of 64; the console row is drawn at once. A record the queue cannot take is lost, counted, and said on
-  that refusal's row ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"). A record the disk refuses is counted on
+  that refusal's row at the first and at each doubling of the count ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN"). A record the disk refuses is counted on
   the thread and the loop shows one console line for it, at the first and at each doubling of the count
   ("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN (n SO FAR)"), not one per record. The close waits for the writer for at
   most the entry drain limit (30 s), counts what is then still not written as lost, and tells the technician

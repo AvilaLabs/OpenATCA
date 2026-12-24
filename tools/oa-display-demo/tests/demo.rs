@@ -500,10 +500,10 @@ fn the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_fram
     assert_eq!(run.dropped(), 0);
     assert!(run
         .through_stream
-        .contains("17 passed, 0 failed, 2 not checkable"));
-    // 120 frames handed over (24, the 34 of the aural scenarios, the 10 of the degraded scenario, the 6 of the os_faults scenario, the 13 of the four silence scenarios, the 9 of the power_shed scenario and the 21 of the six marked emergency scenarios:
-    // 3 of emergency_7700_then_mark, 5 of emergency_details_handoff, 3 of emergency_mark_end_squawking, 3 of emergency_mark_no_code, 3 of emergency_mark_then_7700 and 4 of emergency_mark_track_lost), the 2 of the missing_entry_records scenario and the 1 of the crowded scenario, all presented through the stream.
-    assert_eq!(run.presented, 120);
+        .contains("18 passed, 0 failed, 2 not checkable"));
+    // 124 frames handed over (24, the 34 of the aural scenarios, the 10 of the degraded scenario, the 6 of the os_faults scenario, the 13 of the four silence scenarios, the 9 of the power_shed scenario and the 21 of the six marked emergency scenarios:
+    // 3 of emergency_7700_then_mark, 5 of emergency_details_handoff, 3 of emergency_mark_end_squawking, 3 of emergency_mark_no_code, 3 of emergency_mark_then_7700 and 4 of emergency_mark_track_lost), the 2 of the missing_entry_records scenario, the 1 of the crowded scenario and the 4 of the switch_answers scenario, all presented through the stream.
+    assert_eq!(run.presented, 124);
 }
 
 /// Keeps the count of the frames it is told it was not sent.
