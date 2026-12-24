@@ -26,5 +26,5 @@ pub use codec::{
     decode_silence, encode_silence, read_message, write_message, Kind, ReadError,
     DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
 };
-pub use display::{serve_display, Client, FromEngine, StreamDisplay};
+pub use display::{serve_display, Client, FromEngine, StreamDisplay, CONNECT_EVERY};
 pub use server::{Config, DisplayStats, Incoming, IncomingKind, Server};

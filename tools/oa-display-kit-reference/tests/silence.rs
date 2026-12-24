@@ -12,6 +12,7 @@ use oa_display_interface as dif;
 use oa_display_kit::{evaluate, load_dir, play, DisplayUnderTest, Scenario, Status, Step};
 use oa_display_kit_reference::{reference_display, synthetic_adaptation};
 use oa_reference_display::display::{Display, DisplaySetup};
+use oa_reference_display::report::ReportId;
 use std::path::PathBuf;
 
 const MS: u64 = 1_000_000;
@@ -215,4 +216,59 @@ fn the_reference_display_states_its_silence_from_the_notice_it_placed_and_counts
     };
     assert!(display.enter(&request).is_some());
     assert_eq!(display.silence().unwrap().entries_unanswered, 1);
+}
+
+// Derivation: a frame is the whole picture. The old engine's frame has a conflict and aircraft no other frame
+// has, so anything kept of it would make the two lists, or the two reports, differ.
+// REQ: OA-DIF-057
+#[test]
+fn the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before() {
+    let a = synthetic_adaptation().unwrap();
+    let fresh = || {
+        Display::new(&DisplaySetup {
+            snapshot: &a.snapshot,
+            view: a.view,
+            profile: a.profile,
+            msaw_marker_budget: a.msaw_marker_budget,
+        })
+        .unwrap()
+    };
+    let scenarios = load_dir(&committed()).unwrap();
+    let first = |s: &Scenario| dif::decode(frames(s).first()?).ok().map(|(f, _)| f);
+    let mixed = scenarios.iter().find(|s| s.name == "conflict_mixed");
+    let mut old = first(mixed.unwrap()).unwrap();
+    let other = |key: &mut u32| {
+        if *key != 0 {
+            *key ^= 0x80_0000;
+        }
+    };
+    old.tracks.iter_mut().for_each(|t| other(&mut t.key));
+    for alert in &mut old.alerts {
+        other(&mut alert.key_a);
+        other(&mut alert.key_b);
+    }
+    assert!(!old.tracks.is_empty() && !old.alerts.is_empty());
+    let mut compared = 0;
+    for (name, new) in scenarios.iter().filter_map(|s| Some((&s.name, first(s)?))) {
+        let drawn = |mut display: Display, now: u64| {
+            display.draw_at(now, &new).unwrap();
+            let id = ReportId {
+                frame_digest: [7; 32],
+                position: 1,
+                display_seq: 1,
+                visible_ns: 0,
+            };
+            let mut report = dif::PresentationReport::default();
+            display.report(&new, &id, &mut report);
+            (display.scope_list().clone(), report)
+        };
+        let mut seen = fresh();
+        seen.draw_at(0, &old).unwrap();
+        let (list, report) = drawn(seen, 2_000 * MS);
+        let (alone, report_alone) = drawn(fresh(), 0);
+        assert!(list == alone, "{name}: {}\n{}", list.text, alone.text);
+        assert_eq!(report, report_alone, "{name}");
+        compared += 1;
+    }
+    assert!(compared > 20, "{compared} frames compared");
 }

@@ -14,6 +14,7 @@ use oa_display_kit::{dif, DisplayUnderTest, Reply, SilenceShown};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 /// A display connected to an engine's socket.
@@ -55,6 +56,11 @@ impl Client {
         Ok(Client {
             stream: self.stream.try_clone()?,
         })
+    }
+
+    /// Ends the stream, for every handle on it.
+    pub fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
     /// Waits for the engine's next message; `None` when the engine closed the stream.
@@ -121,34 +127,105 @@ impl Client {
     }
 }
 
-/// Runs `display` against the engine at `path` until the engine closes the stream: each frame is
-/// presented and answered, each entry the engine drives is made and its request sent. Returns the
-/// number of frames presented.
-pub fn serve_display(
+/// How often a display that is not connected tries to connect (`docs/interface/STREAM.md`, section 4),
+/// and how long [`serve_display`] waits for a message before it lets its caller look at the clock.
+pub const CONNECT_EVERY: Duration = Duration::from_millis(100);
+
+/// What the thread that keeps a display connected hands on.
+enum Link {
+    /// The stream is up; the display answers on this handle.
+    Up(Client),
+    Said(FromEngine),
+    /// There is no stream: it ended, or a try found no engine.
+    Down,
+}
+
+/// Runs `display` against the engine at `path`: each frame is presented and answered, each entry the
+/// engine drives is made and its request sent. When the stream ends, or no engine is there yet, it
+/// connects again until one is. `each` is called when a message has come, before the display is given
+/// it, and at least every [`CONNECT_EVERY`] when none has: there the caller gives the display its clock
+/// and has it say what it shows of the silence, and ends the run with `false`. Returns the number of
+/// frames presented.
+pub fn serve_display<D: DisplayUnderTest>(
     path: &Path,
     position: u32,
-    display: &mut impl DisplayUnderTest,
-) -> io::Result<u64> {
-    let mut client = Client::connect(path, position)?;
-    let mut presented = 0u64;
-    while let Some(message) = client.receive()? {
-        match message {
-            FromEngine::Frame { frame, .. } => {
-                client.send_reply(&display.present(&frame))?;
-                presented += 1;
+    display: &mut D,
+    mut each: impl FnMut(&mut D) -> bool,
+) -> u64 {
+    // One message waits at most, so a display that is slow stays behind at the engine, which drops
+    // its old frames and counts them.
+    let (tell, link) = sync_channel(1);
+    let to = path.to_owned();
+    std::thread::spawn(move || keep_connected(&to, position, &tell));
+    let mut engine: Option<Client> = None;
+    let mut presented = 0;
+    loop {
+        let came = link.recv_timeout(CONNECT_EVERY);
+        if !each(display) || matches!(came, Err(RecvTimeoutError::Disconnected)) {
+            break;
+        }
+        match came {
+            Ok(Link::Up(client)) => engine = Some(client),
+            Ok(Link::Down) => engine = None,
+            Ok(Link::Said(message)) => {
+                presented += u64::from(matches!(message, FromEngine::Frame { .. }));
+                if let Some(client) = engine.as_mut() {
+                    // An answer that cannot be sent has no engine to go to; the thread tells of the end.
+                    let _ = answer(client, display, message);
+                }
             }
-            FromEngine::Clock(ns) => display.at(ns),
-            FromEngine::Ask => client.send_silence(display.silence())?,
-            FromEngine::Drive(bytes) => match dif::decode_request(&bytes) {
-                Ok(entry) => match display.enter(&entry) {
-                    Some(request) => client.send_request(&request)?,
-                    None => client.send_refused("")?,
-                },
-                Err(e) => client.send_refused(e.reason())?,
-            },
+            Err(_) => {}
         }
     }
-    Ok(presented)
+    if let Some(client) = engine {
+        client.close();
+    }
+    presented
+}
+
+/// Connects to the engine at `path` again and again, and hands on what it says, until nobody listens.
+/// It has a thread of its own, since the connection to an engine that hangs may wait for ever.
+fn keep_connected(path: &Path, position: u32, tell: &SyncSender<Link>) {
+    loop {
+        if let Ok(mut client) = Client::connect(path, position) {
+            if let Ok(answers) = client.try_clone() {
+                if tell.send(Link::Up(answers)).is_err() {
+                    return;
+                }
+                while let Ok(Some(message)) = client.receive() {
+                    if tell.send(Link::Said(message)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        if tell.send(Link::Down).is_err() {
+            return;
+        }
+        std::thread::sleep(CONNECT_EVERY);
+    }
+}
+
+fn answer(
+    client: &mut Client,
+    display: &mut impl DisplayUnderTest,
+    message: FromEngine,
+) -> io::Result<()> {
+    match message {
+        FromEngine::Frame { frame, .. } => client.send_reply(&display.present(&frame)),
+        FromEngine::Clock(ns) => {
+            display.at(ns);
+            Ok(())
+        }
+        FromEngine::Ask => client.send_silence(display.silence()),
+        FromEngine::Drive(bytes) => match dif::decode_request(&bytes) {
+            Ok(entry) => match display.enter(&entry) {
+                Some(request) => client.send_request(&request),
+                None => client.send_refused(""),
+            },
+            Err(e) => client.send_refused(e.reason()),
+        },
+    }
 }
 
 /// How long [`StreamDisplay`] waits for a display before it gives the kit nothing.

@@ -11,12 +11,13 @@
 use crate::json::{field_str, field_u64, quote};
 use oa_display_interface as dif;
 use oa_display_stream::websocket::{handshake_reply, read_frame, write_frame, Opcode};
-use oa_display_stream::{Client, FromEngine};
+use oa_display_stream::{Client, FromEngine, CONNECT_EVERY};
 use oa_reference_adapter::{encode_report, refusal_words, Adaptation, Drawn, ReferenceDisplay};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -132,10 +133,20 @@ struct Pending {
 
 /// The state the two threads of a page share.
 struct Shared {
-    out: Mutex<Client>,
+    /// The engine's stream, while there is one.
+    out: Mutex<Option<Client>>,
+    /// The page has gone.
+    gone: AtomicBool,
     ws: Mutex<TcpStream>,
     pending: Mutex<VecDeque<Pending>>,
     next_request: Mutex<u64>,
+}
+
+/// Sends the engine what `say` says; false when no engine is connected or it did not take it.
+fn tell_engine(shared: &Shared, say: impl FnOnce(&mut Client) -> io::Result<()>) -> bool {
+    lock(&shared.out)
+        .as_mut()
+        .is_some_and(|client| say(client).is_ok())
 }
 
 fn send_text(shared: &Shared, text: &str) -> io::Result<()> {
@@ -143,7 +154,8 @@ fn send_text(shared: &Shared, text: &str) -> io::Result<()> {
 }
 
 /// One page: this thread reads the engine's frames and sends the page what was placed, and a
-/// second reads the page's words.
+/// second reads the page's words. When the stream ends the page stays, and is told; the bridge
+/// connects again until an engine is there (`docs/interface/STREAM.md`, section 4).
 fn page_session(
     stream: TcpStream,
     socket: &Path,
@@ -151,9 +163,9 @@ fn page_session(
     adaptation: &Adaptation,
 ) -> io::Result<()> {
     let mut display = ReferenceDisplay::new(adaptation).map_err(io::Error::other)?;
-    let mut client = Client::connect(socket, POSITION)?;
     let shared = Arc::new(Shared {
-        out: Mutex::new(client.try_clone()?),
+        out: Mutex::new(None),
+        gone: AtomicBool::new(false),
         ws: Mutex::new(stream.try_clone()?),
         pending: Mutex::new(VecDeque::new()),
         next_request: Mutex::new(0),
@@ -162,52 +174,77 @@ fn page_session(
     let mut page = stream;
     let reader = std::thread::spawn(move || page_words(&mut page, &from_page));
     let mut seen = notes.len();
-    let result = (|| -> io::Result<()> {
-        while let Some(message) = client.receive()? {
-            let FromEngine::Frame { skipped, frame } = message else {
-                continue;
-            };
-            let arrived = Instant::now();
-            match display.draw(&frame) {
-                Ok(drawn) => {
-                    // The frame is waiting for its report before the page is sent it: a page
-                    // that answers at once must find it, or its report is dropped unanswered.
-                    let json = frame_json(&drawn, skipped, &lock(&shared.pending));
-                    {
-                        let mut pending = lock(&shared.pending);
-                        if pending.len() >= PENDING_MAX {
-                            pending.pop_front();
-                        }
-                        pending.push_back(Pending {
-                            sequence: drawn.frame.header.sequence,
-                            arrived,
-                            engine_time_ns: drawn.frame.header.engine_time_ns,
-                            report: drawn.report,
-                        });
-                    }
-                    send_text(&shared, &json)?;
-                }
-                Err(_) => {
-                    let words = dif::decode(&frame)
-                        .err()
-                        .map_or_else(|| "FRAME NOT DRAWN".to_owned(), refusal_words);
-                    lock(&shared.out).send_refused(&words)?;
-                    send_text(
-                        &shared,
-                        &format!("{{\"t\":\"refused\",\"words\":{}}}", quote(&words)),
-                    )?;
-                }
+    let mut result = Ok(());
+    let mut lost = false;
+    while result.is_ok() && !shared.gone.load(Ordering::SeqCst) {
+        if let Ok(mut client) = Client::connect(socket, POSITION) {
+            *lock(&shared.out) = client.try_clone().ok();
+            // The reports of the old engine's frames mean nothing to this one.
+            lock(&shared.pending).clear();
+            if std::mem::take(&mut lost) {
+                result = send_text(&shared, "{\"t\":\"link\",\"up\":true}");
             }
-            for line in notes.from(seen) {
-                send_text(&shared, &line)?;
+            while result.is_ok() && !shared.gone.load(Ordering::SeqCst) {
+                let Ok(Some(message)) = client.receive() else {
+                    lost = true;
+                    break;
+                };
+                let FromEngine::Frame { skipped, frame } = message else {
+                    continue;
+                };
+                result = take_frame(&shared, &mut display, skipped, &frame).and_then(|()| {
+                    let lines = notes.from(seen);
+                    seen += lines.len();
+                    lines.iter().try_for_each(|line| send_text(&shared, line))
+                });
             }
-            seen = notes.len();
+            *lock(&shared.out) = None;
+            if lost && result.is_ok() {
+                result = send_text(&shared, "{\"t\":\"link\",\"up\":false}");
+            }
         }
-        Ok(())
-    })();
+        std::thread::sleep(CONNECT_EVERY);
+    }
     let _ = lock(&shared.ws).shutdown(std::net::Shutdown::Both);
     let _ = reader.join();
     result
+}
+
+/// Draws a frame and sends the page what was placed, or tells the engine and the page that the frame
+/// was refused. An error is the page's.
+fn take_frame(
+    shared: &Shared,
+    display: &mut ReferenceDisplay,
+    skipped: u32,
+    frame: &[u8],
+) -> io::Result<()> {
+    let arrived = Instant::now();
+    let Ok(drawn) = display.draw(frame) else {
+        let words = dif::decode(frame)
+            .err()
+            .map_or_else(|| "FRAME NOT DRAWN".to_owned(), refusal_words);
+        tell_engine(shared, |engine| engine.send_refused(&words));
+        return send_text(
+            shared,
+            &format!("{{\"t\":\"refused\",\"words\":{}}}", quote(&words)),
+        );
+    };
+    // The frame is waiting for its report before the page is sent it: a page that answers at once
+    // must find it, or its report is dropped unanswered.
+    let json = frame_json(&drawn, skipped, &lock(&shared.pending));
+    {
+        let mut pending = lock(&shared.pending);
+        if pending.len() >= PENDING_MAX {
+            pending.pop_front();
+        }
+        pending.push_back(Pending {
+            sequence: drawn.frame.header.sequence,
+            arrived,
+            engine_time_ns: drawn.frame.header.engine_time_ns,
+            report: drawn.report,
+        });
+    }
+    send_text(shared, &json)
 }
 
 /// What the page sends: that it drew a frame, or an entry.
@@ -232,6 +269,10 @@ fn page_words(page: &mut TcpStream, shared: &Arc<Shared>) {
             Opcode::Binary | Opcode::Pong => {}
         }
     }
+    shared.gone.store(true, Ordering::SeqCst);
+    if let Some(client) = lock(&shared.out).as_ref() {
+        client.close();
+    }
     let _ = lock(&shared.ws).shutdown(std::net::Shutdown::Both);
 }
 
@@ -250,7 +291,9 @@ fn report_drawn(shared: &Shared, sequence: u64) -> io::Result<()> {
     p.report.visible_ns = p.engine_time_ns.saturating_add(took);
     let bytes =
         encode_report(&p.report).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    lock(&shared.out).send_report(&bytes)?;
+    if !tell_engine(shared, |engine| engine.send_report(&bytes)) {
+        return Ok(());
+    }
     send_text(
         shared,
         &format!(
@@ -284,13 +327,15 @@ fn make_entry(shared: &Shared, text: &str) -> io::Result<()> {
     };
     let mut bytes = Vec::new();
     match dif::encode_request(&request, &mut bytes) {
-        Ok(()) => {
-            lock(&shared.out).send_request(&bytes)?;
-            send_text(
-                shared,
-                &format!("{{\"t\":\"sent\",\"display_seq\":{display_seq},\"kind\":{kind}}}"),
-            )
-        }
+        // An entry no engine took is not held for the next one: the controller is told.
+        Ok(()) if !tell_engine(shared, |engine| engine.send_request(&bytes)) => send_text(
+            shared,
+            "{\"t\":\"notsent\",\"why\":\"no engine is connected\"}",
+        ),
+        Ok(()) => send_text(
+            shared,
+            &format!("{{\"t\":\"sent\",\"display_seq\":{display_seq},\"kind\":{kind}}}"),
+        ),
         Err(e) => send_text(
             shared,
             &format!("{{\"t\":\"notsent\",\"why\":{}}}", quote(e.reason())),

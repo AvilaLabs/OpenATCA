@@ -571,6 +571,20 @@ send it again by itself: the entry is audited, and a second send is a second ent
 answer comes in the first frame that follows, matched by `display_seq`, and the display shows that state then; the text
 tells the controller to check it.
 
+**When the connection breaks.** A display that loses the engine connects again by itself and keeps trying (`STREAM.md`, section 4,
+for the local stream). The watch runs on across the break: it is about frames, and neither the break nor a new connection is one.
+- Until the limit, the display shows the last picture as it was drawn, and nothing in it moves or ages. That picture is no older than
+  the limit, as when a frame is late. A display need not say more, since a switch from one engine to another ends within the limit.
+- From the limit on, the notice stands. Its age counts from the arrival of the last new frame and not from the break.
+- The first frame of the next engine is new, and ends the notice if one stands. An engine that goes on from the log of the one before
+  gives it a higher `sequence` than any shown; one started without that log may give the number the display has, which is a repeat, and
+  the frame after it is new.
+- That frame is the whole picture, as every frame is. The display draws it whole and keeps no track, alert, status or list row of the
+  engine before. What it may keep is its own: the controller's settings, and where it last put an aircraft's data block.
+- An entry made while no engine is connected is not sent and is not held for the next engine, and the display says so at once: the
+  controller decides again on a picture that is live. An entry sent just before the break may have no answer, and the display shows
+  no result it was not given.
+
 **The kit.** `CONFORMANCE_KIT.md` has the display state what it shows at clock readings the kit chooses, and checks the
 rules above (`silence_stated`, `silence_quiet`, `silence_entries`). The rule as a function is `oa_display_interface::silence_of`,
 `silence_take` and `silence_words`, which read no clock; `vectors/silence.txt` holds the sequences of arrivals and clock readings

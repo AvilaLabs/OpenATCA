@@ -1,4 +1,4 @@
-# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055)
+# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057)
 
 Version 1. The engine serves presentation frames to one or more displays over a Unix socket. This is the
 second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
@@ -63,6 +63,13 @@ A disconnect reaches the harness as a `Disconnected` message and nothing more. T
 of `PRESENTATION_REPORT.md` section 4 unchanged: a frame sent without a good report back counts, and after 4
 DISPLAY NOT PRESENTING (kind 20) stands in the frame, until the first good report. A display that reconnects takes
 the next frame and its first good report clears the status. No state of the stream is held in the session.
+
+**A display connects again by itself.** When the stream ends, or no engine is there yet, the display waits 100 ms, connects to the same
+path and says hello, for as long as it takes. It does not stop trying and does not ask the controller. The wait keeps a dead path from
+costing more than ten tries a second; it does not grow, because a switch between engines has 5 s in all. A connection to an engine that
+hangs can wait without end, so it is made where it holds up neither the drawing nor the display's clock. The hello says the same
+position; the display's own numbers of its entries and reports go on. The engine sends nothing of what was missed: the next frame is the
+whole picture. What the display shows meanwhile is `PRESENTATION_FRAME.md` section 8. `serve_display` and the web bridge do this (OA-DIF-057).
 
 An engine that is started at the path of one that died takes the path over in one step (a new socket is renamed onto it),
 so a display that connects finds the dead socket, which refuses it, or the new one. An engine is refused a path where

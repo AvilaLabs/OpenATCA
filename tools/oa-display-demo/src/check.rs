@@ -5,6 +5,8 @@ use oa_display_kit::{run_dir, DisplayUnderTest};
 use oa_display_kit_reference::reference_display;
 use oa_display_stream::{serve_display, Config, DisplayStats, Server, StreamDisplay};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The two runs.
@@ -62,9 +64,13 @@ pub fn compare(dir: &Path) -> Result<Comparison, String> {
     let socket = scratch.join("stream.sock");
     let server = Server::bind(&socket, Config::default()).map_err(|e| e.to_string())?;
     let display_socket = socket.clone();
+    let played = Arc::new(AtomicBool::new(false));
+    let all_played = Arc::clone(&played);
     let display = std::thread::spawn(move || {
         let mut display = reference_display()?;
-        serve_display(&display_socket, 1, &mut display).map_err(|e| e.to_string())
+        // The kit gives this display its clock, in the messages.
+        let go_on = |_: &mut _| !all_played.load(Ordering::Acquire);
+        Ok::<_, String>(serve_display(&display_socket, 1, &mut display, go_on))
     });
     let started = Instant::now();
     let id = loop {
@@ -80,6 +86,7 @@ pub fn compare(dir: &Path) -> Result<Comparison, String> {
     let (through_stream, failed_stream) =
         run_dir(&mut over_stream, dir, &[]).map_err(|e| e.to_string())?;
     let stats = server.stats();
+    played.store(true, Ordering::Release);
     drop(server);
     let presented = display
         .join()

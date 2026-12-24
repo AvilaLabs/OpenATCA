@@ -11,13 +11,15 @@
 use oa_display_bridge::{serve, Notes};
 use oa_display_demo::engine::Engine;
 use oa_display_interface as dif;
+use oa_display_kit::{DisplayUnderTest, Reply, SilenceShown};
 use oa_display_kit_reference::{reference_display, synthetic_adaptation};
 use oa_display_stream::websocket::{accept_key, read_frame_unmasked, Opcode};
 use oa_display_stream::{serve_display, Config, IncomingKind};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn scratch(name: &str) -> PathBuf {
@@ -56,9 +58,11 @@ fn a_display_on_the_stream_reports_each_frame_and_the_engine_takes_each_report_i
     let socket = dir.join("s.sock");
     let mut engine = Engine::new(&socket, Config::default()).unwrap();
     let path = socket.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
     let display = std::thread::spawn(move || {
         let mut d = reference_display().unwrap();
-        serve_display(&path, 1, &mut d).unwrap()
+        serve_display(&path, 1, &mut d, |_| !stop.load(Ordering::Acquire))
     });
     wait_for("the display", || !engine.server.connected().is_empty());
     for _ in 0..8 {
@@ -70,9 +74,105 @@ fn a_display_on_the_stream_reports_each_frame_and_the_engine_takes_each_report_i
     assert_eq!((counts.taken, counts.on_time, counts.late), (8, 8, 0));
     assert_eq!(counts.refused, [0; 4]);
     assert!(engine.refusals.is_empty());
+    done.store(true, Ordering::Release);
     drop(engine);
     assert_eq!(display.join().unwrap(), 8);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the display of the next test says at each look at its clock: the frames it has been given, and
+/// the notice, if one stands.
+type Said = Arc<Mutex<(u64, Option<SilenceShown>)>>;
+
+// Derivation: the limit of the scene's frames is 5 s. An engine that is replaced at once gives its first
+// frame long before that; its numbers begin at 1 again, which is new (PRESENTATION_FRAME.md, section 8).
+// With no engine the notice stands from 5 s after the last frame, with that age, whatever the display has
+// tried in between, and it goes with the first frame of the next engine.
+// REQ: OA-DIF-057
+#[test]
+fn a_display_connects_again_by_itself_and_says_the_picture_is_old_only_when_no_engine_comes() {
+    let dir = scratch("again");
+    let socket = dir.join("s.sock");
+    let said = Said::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let (path, tell, stop) = (socket.clone(), Arc::clone(&said), Arc::clone(&done));
+    // The display is there before any engine.
+    let display = std::thread::spawn(move || {
+        let mut d = reference_display().unwrap();
+        let began = Instant::now();
+        let mut frames = 0;
+        serve_display(&path, 1, &mut Counted(&mut d, &mut frames), |d| {
+            d.0.at(u64::try_from(began.elapsed().as_nanos()).unwrap());
+            *tell.lock().unwrap() = (*d.1, d.0.silence());
+            !stop.load(Ordering::Acquire)
+        })
+    });
+    let shown = || *said.lock().unwrap();
+    let stands = || shown().1.unwrap().shown;
+    wait_for("the words that no frame has come", || {
+        shown().1.is_some_and(|now| now.shown)
+    });
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    wait_for("the display", || !engine.server.connected().is_empty());
+    for _ in 0..3 {
+        tick_and_wait_for_report(&mut engine);
+    }
+    wait_for("the picture", || !stands());
+    let before = shown().0;
+    drop(engine);
+    let broke = Instant::now();
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    wait_for("the display again", || {
+        !engine.server.connected().is_empty()
+    });
+    engine.tick().unwrap();
+    wait_for("the new engine's frame", || {
+        assert!(
+            !stands(),
+            "the notice stood {:?} after the break",
+            broke.elapsed()
+        );
+        shown().0 > before
+    });
+    drop(engine);
+    let broke = Instant::now();
+    wait_for("the notice", stands);
+    let (waited, notice) = (broke.elapsed(), shown().1.unwrap());
+    eprintln!(
+        "the notice stood {waited:?} after the break, of age {} ns",
+        notice.age_ns
+    );
+    assert!(waited > Duration::from_millis(4_000), "{waited:?}");
+    assert!((5_000_000_000..6_000_000_000).contains(&notice.age_ns));
+    assert!(notice.picture_kept);
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    wait_for("the display a third time", || {
+        !engine.server.connected().is_empty()
+    });
+    assert!(stands(), "a connection is no frame");
+    // Its first frame has the number of the last one taken, so it is the second that is new.
+    for _ in 0..2 {
+        engine.tick().unwrap();
+    }
+    wait_for("the picture again", || !stands());
+    done.store(true, Ordering::Release);
+    display.join().unwrap();
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A display that counts the frames it is given.
+struct Counted<'a, D>(&'a mut D, &'a mut u64);
+
+impl<D: DisplayUnderTest> DisplayUnderTest for Counted<'_, D> {
+    fn present(&mut self, frame: &[u8]) -> Reply {
+        *self.1 += 1;
+        self.0.present(frame)
+    }
+
+    fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> {
+        self.0.enter(entry)
+    }
 }
 
 // REQ: OA-DIF-025
@@ -90,7 +190,6 @@ fn a_display_that_disconnects_is_named_not_presenting_after_the_missed_report_li
         // Presents three frames and goes.
         let mut n = 0;
         while let Ok(Some(oa_display_stream::FromEngine::Frame { frame, .. })) = client.receive() {
-            use oa_display_kit::DisplayUnderTest;
             client.send_reply(&d.present(&frame)).unwrap();
             n += 1;
             if n == 3 {
@@ -339,6 +438,42 @@ fn a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_en
     drop(page);
     drop(engine);
     let _ = dif::REPORT_MAGIC;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the page's connection is to the bridge, which outlives the engine: the page hears that the
+// engine is gone, an entry made then is not sent and is not held for the next engine, and the next
+// engine's frame comes on the same connection.
+// REQ: OA-DIF-057
+#[test]
+fn a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent() {
+    let dir = scratch("page-switch");
+    let socket = dir.join("s.sock");
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (path, adaptation) = (socket.clone(), Arc::new(synthetic_adaptation().unwrap()));
+    std::thread::spawn(move || serve(&listener, &path, &Arc::default(), &adaptation));
+    let mut page = Page::open(port);
+    let connected = |engine: &Engine| !engine.server.connected().is_empty();
+    wait_for("the bridge's display", || connected(&engine));
+    engine.tick().unwrap();
+    assert!(page.hear().starts_with("{\"t\":\"frame\""));
+    drop(engine);
+    assert_eq!(page.hear(), "{\"t\":\"link\",\"up\":false}");
+    page.say("{\"t\":\"enter\",\"kind\":1}");
+    assert_eq!(
+        page.hear(),
+        "{\"t\":\"notsent\",\"why\":\"no engine is connected\"}"
+    );
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    assert_eq!(page.hear(), "{\"t\":\"link\",\"up\":true}");
+    wait_for("the bridge's display again", || connected(&engine));
+    engine.tick().unwrap();
+    assert!(page.hear().starts_with("{\"t\":\"frame\""));
+    engine.pump();
+    assert!(engine.peek_entries().is_empty());
+    drop(engine);
     let _ = std::fs::remove_dir_all(dir);
 }
 

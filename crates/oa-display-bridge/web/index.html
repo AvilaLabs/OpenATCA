@@ -124,7 +124,8 @@ function lists(f) {
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => { $("conn").textContent = "connected to the stream"; };
-  socket.onclose = () => { $("conn").textContent = "closed; reload to reconnect"; };
+  // The page tries again by itself. What it shows of the silence runs on the watch, which a connection does not touch.
+  socket.onclose = () => { $("conn").textContent = "not connected; trying again"; setTimeout(connect, 100); };
   socket.onmessage = (event) => {
     const m = JSON.parse(event.data);
     if (m.t === "frame") {
@@ -141,6 +142,8 @@ function connect() {
       $("conn").textContent = `reported frame ${m.seq} after ${m.took_us} us`;
     } else if (m.t === "sent") {
       note(`entry ${m.display_seq} (kind ${m.kind}) sent`);
+    } else if (m.t === "link") {
+      $("conn").textContent = m.up ? "connected to the engine" : "no engine is connected; trying again";
     } else if (m.t === "notsent") {
       note(`entry not sent: ${m.why}`);
     } else if (m.t === "refused") {

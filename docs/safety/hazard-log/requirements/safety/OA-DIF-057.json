@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-057",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a display did not connect again, a controller would keep the picture of an engine that is gone; if a new connection cleared the notice before a frame came, that old picture would be shown as live; and an entry held for the next engine would act on a picture the controller had not seen."
+}

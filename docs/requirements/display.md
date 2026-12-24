@@ -3066,6 +3066,18 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `crates/oa-display-stream/tests/stream.rs` (`a_dead_engines_path_is_taken_over_and_one_that_answers_or_is_no_socket_is_left`),
     `tools/oa-display-demo/tests/demo.rs` (`a_hung_display_is_dropped_and_counted_and_the_step_takes_the_time_it_takes_with_none`).
 
+- **OA-DIF-057** A display whose stream ends, or that finds no engine, connects again by itself every 100 ms until one is there
+  (`CONNECT_EVERY`). Its silence watch (OA-DIF-046) runs on across the break and is told of frames alone, so over a gap under its limit it shows the
+  last picture with nothing moved and says nothing, and from the limit on it states the notice with the age of the last new frame, until a new
+  frame comes. The first frame of another engine is drawn whole, with nothing kept of what the one before sent. The web bridge keeps its page over the break and tells it; an entry made while no engine is connected is not sent, not
+  held for the next engine, and said not to be sent. The page connects to the bridge again in the same way.
+  - **Limits.** Under the limit a controller is not told that the connection broke: the picture is then no older than a late frame's may be.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `tools/oa-display-demo/tests/demo.rs` (`a_display_connects_again_by_itself_and_says_the_picture_is_old_only_when_no_engine_comes`,
+    `a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent`),
+    `tools/oa-display-kit-reference/tests/silence.rs` (`the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before`).
+
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
   the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's
   (message 763).

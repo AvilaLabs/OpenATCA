@@ -56,6 +56,7 @@
     "OA-DIF-053",
     "OA-DIF-054",
     "OA-DIF-055",
+    "OA-DIF-057",
     "OA-DSP-202",
     "OA-DSP-203"
   ],
@@ -94,10 +95,25 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-055"
+      "locator": "OA-DIF-055, OA-DIF-057"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-057",
+      "file": "tools/oa-display-kit-reference/tests/silence.rs",
+      "test_name": "the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before"
+    },
+    {
+      "requirement_id": "OA-DIF-057",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_display_connects_again_by_itself_and_says_the_picture_is_old_only_when_no_engine_comes"
+    },
+    {
+      "requirement_id": "OA-DIF-057",
+      "file": "tools/oa-display-demo/tests/demo.rs",
+      "test_name": "a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent"
+    },
     {
       "requirement_id": "OA-DIF-055",
       "file": "crates/oa-display-stream/tests/stream.rs",
