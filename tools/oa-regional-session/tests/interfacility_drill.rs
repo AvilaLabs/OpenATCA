@@ -6,6 +6,10 @@
 //! OA-DSP-199).
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/facility.rs"]
+mod facility;
+use facility::facility;
+
 use oa_display::core::ownership::{HandoffField, OwnershipLine, OwnershipPhase};
 use oa_display_interface as dif;
 use oa_flight::{key_gufi, FlightKey, PoSubject};
@@ -177,8 +181,8 @@ impl Drill {
             variant: LoadVariant::Dense,
         });
         let (flights, key) = flights();
-        let mut ifc = Interfacility::new(US, 100, 1);
-        ifc.add_neighbour(THEM).expect("a neighbour");
+        let mut ifc = Interfacility::new(facility(US), 100, 1);
+        ifc.add_neighbour(facility(THEM)).expect("a neighbour");
         ifc.bind(
             &flights,
             key,

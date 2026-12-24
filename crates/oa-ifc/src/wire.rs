@@ -112,13 +112,15 @@ impl Writer {
         }
     }
 
-    /// The holder, `-` for not held, `0` for no owner known and `1` for another identity; then the
-    /// open offer as its unit, start and count, each `-` where there is none.
+    /// The holder, `-` for not held, `0` for no owner known, `1` for another identity, `2` for
+    /// another facility and `3` for a flight let go of; then the open offer as its unit, start and count, each `-` where there is none.
     fn held(&mut self, held: &Held) {
         match held.holder {
             Holder::NotHeld => self.token(b"-"),
             Holder::Nobody => self.token(b"0"),
             Holder::Unlike => self.token(b"1"),
+            Holder::Another => self.token(b"2"),
+            Holder::LetGo => self.token(b"3"),
             Holder::Unit(unit) => self.token(&unit),
         }
         match held.offer {
@@ -525,6 +527,8 @@ impl<'a> Reader<'a, '_> {
             Some(&b"-") => Some(Holder::NotHeld),
             Some(&b"0") => Some(Holder::Nobody),
             Some(&b"1") => Some(Holder::Unlike),
+            Some(&b"2") => Some(Holder::Another),
+            Some(&b"3") => Some(Holder::LetGo),
             _ => None,
         };
         let holder = match holder {

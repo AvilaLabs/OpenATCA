@@ -24,7 +24,7 @@ fn held(holder: Holder) -> Held {
 // REQ: OA-IFC-032
 #[test]
 fn two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flight() {
-    use Holder::{Nobody, NotHeld, Unit, Unlike};
+    use Holder::{Another, LetGo, Nobody, NotHeld, Unit, Unlike};
     // Ours, the neighbour's, and whether they are the same belief.
     for (ours, theirs, same) in [
         (Unit(US), Unit(US), true),
@@ -45,10 +45,24 @@ fn two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flig
         (NotHeld, Unit(THEM), true),
         (Nobody, Unit(THEM), true),
         (NotHeld, NotHeld, true),
-        // Held on one side and nobody has it.
-        (Nobody, NotHeld, false),
-        (NotHeld, Nobody, false),
-        (Nobody, Nobody, false),
+        // Nobody has it and nobody had it.
+        (Nobody, NotHeld, true),
+        (Nobody, Nobody, true),
+        // Somebody had it and nobody has it now.
+        (LetGo, NotHeld, false),
+        (LetGo, Nobody, false),
+        (LetGo, LetGo, false),
+        (LetGo, Unit(THEM), true),
+        (LetGo, Unit(US), false),
+        // Another is neither of the two and is not none.
+        (Another, Another, true),
+        (Another, Unit(THIRD), true),
+        (Another, Unit(US), false),
+        (Another, Unit(THEM), false),
+        (Another, NotHeld, true),
+        (Another, Nobody, true),
+        (Another, LetGo, true),
+        (Another, Unlike, false),
         // Another flight under the name agrees with nothing.
         (Unlike, Unit(THEM), false),
         (Unit(US), Unlike, false),
@@ -148,6 +162,10 @@ fn the_notice_says_which_facility_each_side_believes_has_the_flight() {
         say(&held(Holder::Nobody), None),
         "CHECK DLH499: NO WORD FROM KZDC; HERE NO OWNER - COORDINATE BY VOICE"
     );
+    assert_eq!(
+        say(&held(Holder::Unit(US)), Some(&held(Holder::Another))),
+        "CHECK DLH499: KZDC SAYS ELSEWHERE; HERE KZMP HAS IT - COORDINATE BY VOICE"
+    );
     // The longest there can be fits the room for it.
     let mut long = dlh();
     long.acid = *b"ABCDEFG";
@@ -159,12 +177,14 @@ fn the_notice_says_which_facility_each_side_believes_has_the_flight() {
         held(Holder::Unlike),
         held(Holder::NotHeld),
         with(Holder::Nobody, US),
+        with(Holder::Another, US),
         with(Holder::Unit(US), US),
     ] {
         for theirs in [
             None,
             Some(&held(Holder::Unlike)),
             Some(&with(Holder::Nobody, THEM)),
+            Some(&with(Holder::Another, THEM)),
             Some(&with(Holder::Unit(THEM), THEM)),
         ] {
             let n = differs_notice(&long, &US, &one, &THEM, theirs);

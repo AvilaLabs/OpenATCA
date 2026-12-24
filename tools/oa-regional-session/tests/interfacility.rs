@@ -3,6 +3,10 @@
 //! (row w4-17, OA-IFC-022, OA-IFC-023, OA-IFC-025).
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/facility.rs"]
+mod facility;
+use facility::facility;
+
 use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
 use oa_flight::{key_gufi, po_len, FlightKey, PoSubject};
 use oa_ifc::sim::{Decision, Mode, Sim, SimConfig};
@@ -111,8 +115,8 @@ struct World {
 impl World {
     fn new(cfg: SimConfig) -> Self {
         let (flights, key) = driver();
-        let mut ifc = Interfacility::new(US, 100, 1);
-        let n = ifc.add_neighbour(THEM).expect("a neighbour");
+        let mut ifc = Interfacility::new(facility(US), 100, 1);
+        let n = ifc.add_neighbour(facility(THEM)).expect("a neighbour");
         assert_eq!(n, 0);
         ifc.bind(&flights, key, subject()).expect("bound");
         let mut world = Self {
@@ -314,8 +318,8 @@ fn a_handoff_the_neighbour_offers_is_refused_until_the_flight_is_bound_then_offe
     cfg.decision = Decision::Never;
     // The neighbour's own flight: only the unit that holds one can offer it.
     let (flights, key) = driver_owned(unit8(THEM, *b"11"));
-    let mut ifc = Interfacility::new(US, 100, 1);
-    ifc.add_neighbour(THEM).expect("a neighbour");
+    let mut ifc = Interfacility::new(facility(US), 100, 1);
+    ifc.add_neighbour(facility(THEM)).expect("a neighbour");
     // The flight is not bound: the offer is answered with a refusal and counted.
     let mut world = World {
         ifc,
@@ -584,9 +588,9 @@ fn a_run_in_which_the_neighbour_agrees_counts_no_differing_picture() {
 // REQ: OA-IFC-023
 #[test]
 fn peer_links_are_lost_only_when_the_link_says_so() {
-    let mut ifc = Interfacility::new(US, 100, 1);
-    let a = ifc.add_neighbour(THEM).expect("a neighbour");
-    let b = ifc.add_neighbour(*b"CZWG").expect("a second");
+    let mut ifc = Interfacility::new(facility(US), 100, 1);
+    let a = ifc.add_neighbour(facility(THEM)).expect("a neighbour");
+    let b = ifc.add_neighbour(facility(*b"CZWG")).expect("a second");
     assert_eq!((a, b), (0, 1));
     // Not asked to open yet: not lost.
     assert!(ifc.peer_links().iter().all(|link| !link.lost));

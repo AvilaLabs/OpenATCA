@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-033",
+  "function": "interfacility_facility_codes",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A facility the flight feed names in a code the link does not know is taken for no owner, so a difference about who has an aircraft is hidden, or so many false ones are told that a true one is not heeded."
+}

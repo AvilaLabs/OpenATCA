@@ -15,9 +15,8 @@ use super::{flight_id_of, picture, Interfacility};
 use crate::flight::{flight_live_records, flight_record, FlightDriver};
 use crate::FlightOperation;
 use oa_flight::{
-    flight_is_live, key_gufi, Flight, FlightKey, DOUBT_HANDOFF, HO_ACCEPTED, HO_NONE, HO_OFFERED,
+    flight_is_live, key_gufi, Flight, FlightKey, DOUBT_HANDOFF, HO_NONE, HO_OFFERED, KEY_GUFI,
 };
-use oa_ifc::message::unit_valid;
 use oa_ifc::notice::differs_notice;
 use oa_ifc::{
     agree, Body, FlightId, Held, Holder, LinkState, Message, Offer, Outbox, STATE_EVERY_MS,
@@ -54,6 +53,8 @@ pub(super) struct Check {
     told_ms: Option<i64>,
     /// The handoff is held in doubt on account of this neighbour.
     doubt: bool,
+    /// Somebody has had the flight since the check began, by our table or the neighbour's word.
+    had: bool,
 }
 
 /// Where a flight a neighbour names is in our table.
@@ -90,6 +91,7 @@ impl Interfacility {
                     due_ms: 0,
                     told_ms: None,
                     doubt,
+                    had: false,
                 }),
             }
         }
@@ -117,16 +119,7 @@ impl Interfacility {
         let Some(f) = record.filter(|f| flight_is_live(f)) else {
             return NOT_HELD;
         };
-        // An accepted handoff has a holder to be: the ordinary transfer is no difference.
-        let unit = if f.ho_state == HO_ACCEPTED {
-            f.ho_accepted_by
-        } else {
-            f.owner
-        };
-        let holder = unit
-            .first_chunk::<4>()
-            .filter(|unit| unit_valid(unit))
-            .map_or(Holder::Nobody, |unit| Holder::Unit(*unit));
+        let holder = self.holder(f);
         let peer = self.peer(neighbour);
         let offer = Some((f.ho_state, f.ho_from, f.ho_to))
             .filter(|p| p.0 == HO_OFFERED)
@@ -143,7 +136,8 @@ impl Interfacility {
     }
 
     /// The flight a statement names: by the GUFI, which is an identity; else by the whole of the
-    /// name, a bound flight before another.
+    /// name, a bound flight before another. A flight with a GUFI of its own that is not the one
+    /// stated is another flight, whatever it is called.
     fn find(&self, flights: &FlightDriver, named: (u128, FlightId)) -> Found {
         let (gufi, flight) = named;
         let by_gufi = key_gufi(gufi);
@@ -155,6 +149,9 @@ impl Interfacility {
         let mut several = false;
         let mut close = false;
         for f in flight_live_records(flights) {
+            if gufi != 0 && f.key.kind == KEY_GUFI {
+                continue;
+            }
             let Some(id) = flight_id_of(f) else { continue };
             if id != flight {
                 close |= parts_alike(&id, &flight) == 3;
@@ -177,7 +174,8 @@ impl Interfacility {
         }
     }
 
-    /// The flight of our table a check is about, and what we hold of it.
+    /// The flight of our table a check is about, and what we hold of it. A flight that nobody has
+    /// and somebody had is let go of.
     fn here(
         &self,
         neighbour: usize,
@@ -191,7 +189,11 @@ impl Interfacility {
         match found {
             Found::Here(key) => {
                 let record = flight_record(flights, &key);
-                (Some(key), self.held(neighbour, record.as_ref()))
+                let mut held = self.held(neighbour, record.as_ref());
+                if check.had && held.holder == Holder::Nobody {
+                    held.holder = Holder::LetGo;
+                }
+                (Some(key), held)
             }
             Found::Unlike => (
                 None,
@@ -230,14 +232,11 @@ impl Interfacility {
         let Some(n) = self.neighbours.get_mut(neighbour) else {
             return;
         };
-        // An answer names the flight as we did.
-        let at = n.checks.iter().position(|c| {
-            if answers_us || !c.bound {
-                c.named == named
-            } else {
-                here.is_some() && c.key == here
-            }
-        });
+        // The bound check of the flight has the statement, whatever name it carries; else the check
+        // of that name. An answer names the flight as we did.
+        let place = |is: &dyn Fn(&Check) -> bool| n.checks.iter().position(is);
+        let at = place(&|c| c.bound && here.is_some() && c.key == here)
+            .or_else(|| place(&|c| (answers_us || !c.bound) && c.named == named));
         let at = match at {
             Some(at) => at,
             None if answers_us => return,
@@ -263,6 +262,7 @@ impl Interfacility {
                     due_ms: 0,
                     told_ms: None,
                     doubt: false,
+                    had: false,
                 });
                 n.checks.len() - 1
             }
@@ -270,11 +270,14 @@ impl Interfacility {
         let Some(mut check) = self.check(neighbour, at) else {
             return;
         };
-        // A statement overtaken by a later one says nothing.
+        // A statement overtaken by a later one says nothing but that somebody had the flight.
+        check.had |= somebody(&held);
         if check.theirs.is_some_and(|(last, _)| count <= last) {
+            self.set_check(neighbour, at, check);
             return;
         }
         let (key, ours) = self.here(neighbour, flights, &check);
+        check.had |= somebody(&ours);
         check.key = key;
         check.theirs = Some((count, held));
         check.heard_ms = now;
@@ -348,6 +351,7 @@ impl Interfacility {
         while let Some(mut check) = self.check(neighbour, at) {
             if check.bound || check.doubt {
                 let (key, ours) = self.here(neighbour, flights, &check);
+                check.had |= somebody(&ours);
                 check.key = key;
                 if check.ours != Some(ours) || now >= check.due_ms {
                     check.ours = Some(ours);
@@ -479,6 +483,14 @@ impl Interfacility {
         }
         Ok(())
     }
+}
+
+/// Whether a statement has somebody with the flight, or says that somebody had it.
+const fn somebody(held: &Held) -> bool {
+    matches!(
+        held.holder,
+        Holder::Unit(_) | Holder::Another | Holder::LetGo
+    )
 }
 
 /// How many of the four parts of two identities are the same.

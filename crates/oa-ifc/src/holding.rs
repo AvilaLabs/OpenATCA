@@ -25,16 +25,24 @@ pub const TELL_AGAIN_MS: i64 = 60_000;
 /// flight, with the same handoff open between us.
 ///
 /// A side that does not hold the flight, or knows no owner, agrees with any holder but itself: it
-/// need not know who has the flight, only not be thought to. No holder on either side is no
-/// agreement while one of them holds the flight.
+/// need not know who has the flight, only not be thought to. With no holder on either side they
+/// agree, unless one of them says that somebody had it: then the flight was let go of.
+///
+/// Another facility is neither of the two, so it agrees with no statement that one of them has the
+/// flight. Two sides that both say another, or one that says it and one that names a third, are
+/// taken to mean the same one.
 pub fn agree(ours: &Held, us: Unit, theirs: &Held, them: Unit) -> bool {
     let holder = match (ours.holder, theirs.holder) {
         (Holder::Unlike, _) | (_, Holder::Unlike) => false,
         (Holder::Unit(a), Holder::Unit(b)) => a == b,
+        (Holder::Unit(named), Holder::Another) | (Holder::Another, Holder::Unit(named)) => {
+            named != us && named != them
+        }
         (Holder::Unit(named), _) => named != them,
         (_, Holder::Unit(named)) => named != us,
-        (Holder::NotHeld, Holder::NotHeld) => true,
-        (Holder::Nobody, _) | (_, Holder::Nobody) => false,
+        (Holder::Another, _) | (_, Holder::Another) => true,
+        (Holder::LetGo, _) | (_, Holder::LetGo) => false,
+        (Holder::NotHeld | Holder::Nobody, Holder::NotHeld | Holder::Nobody) => true,
     };
     holder && ours.offer == theirs.offer
 }

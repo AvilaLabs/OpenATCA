@@ -83,7 +83,8 @@
     "OA-IFC-029",
     "OA-IFC-030",
     "OA-IFC-031",
-    "OA-IFC-032"
+    "OA-IFC-032",
+    "OA-IFC-033"
   ],
   "source_refs": [
     {
@@ -1139,6 +1140,46 @@
       "requirement_id": "OA-IFC-032",
       "file": "tools/oa-regional-session/tests/interfacility_findings.rs",
       "test_name": "a_doubt_about_a_flight_not_bound_here_ends_when_the_two_agree"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "an_owner_written_after_an_accept_is_the_one_that_has_the_flight"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "no_owner_on_either_side_is_told_only_when_somebody_had_the_flight"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "a_flight_with_another_gufi_is_another_flight_and_not_held_under_another_identity"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "a_statement_goes_to_the_bound_check_of_the_flight_whatever_name_it_carries"
+    },
+    {
+      "requirement_id": "OA-IFC-033",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "a_facility_with_no_feed_code_or_one_used_twice_is_refused_at_the_start"
+    },
+    {
+      "requirement_id": "OA-IFC-033",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "a_flight_the_feed_owns_is_handed_over_and_back_with_nothing_told"
+    },
+    {
+      "requirement_id": "OA-IFC-033",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "an_owner_no_code_is_configured_for_is_another_facility_and_not_none"
+    },
+    {
+      "requirement_id": "OA-IFC-033",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
+      "test_name": "a_point_out_is_cancelled_though_the_owner_was_written_in_another_code_since"
     },
     {
       "requirement_id": "OA-IFC-001",

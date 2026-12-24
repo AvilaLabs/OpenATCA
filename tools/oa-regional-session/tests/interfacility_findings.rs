@@ -5,6 +5,12 @@
 // A side's number names its place in every list alike.
 #![allow(clippy::needless_range_loop)]
 
+#[path = "common/facility.rs"]
+mod facility;
+use facility::facility;
+#[path = "interfacility_findings/codes.rs"]
+mod codes;
+
 use std::collections::VecDeque;
 
 use oa_display::core::ownership::{HandoffField, OwnershipLine, OwnershipPhase};
@@ -59,6 +65,12 @@ fn event(
 
 /// A table of `flights` flights, each held by sector 07 of ours.
 fn table(local: [u8; 4], flights: usize) -> FlightDriver {
+    let unit = unit8(UNITS[US], *b"07");
+    table_owned(local, flights, Some(FlightOperation::SetOwner { unit }))
+}
+
+/// The same with the owner written so, or not at all.
+fn table_owned(local: [u8; 4], flights: usize, owner: Option<FlightOperation>) -> FlightDriver {
     let config = FlightDriverConfig {
         flight_capacity: flights.max(4),
         refusal_log_capacity: 16,
@@ -88,10 +100,10 @@ fn table(local: [u8; 4], flights: usize) -> FlightDriver {
             FlightOperation::SetBeacon {
                 code: 0o1000 + flight as u16,
             },
-            FlightOperation::SetOwner {
-                unit: unit8(UNITS[US], *b"07"),
-            },
-        ] {
+        ]
+        .into_iter()
+        .chain(owner)
+        {
             sequence += 1;
             let outcome =
                 flight_apply_event(&mut driver, &event(local, flight, sequence, operation))
@@ -144,13 +156,14 @@ fn place_of(of: usize, peer: usize) -> usize {
 
 fn started(side: usize, sides: usize, flights: &FlightDriver, count: usize, start: u32) -> Side {
     let local = UNITS[side];
-    let mut ifc = Interfacility::new(local, 100, start);
+    let mut ifc = Interfacility::new(facility(local), 100, start);
     if side == US {
         for peer in 1..sides {
-            ifc.add_neighbour(UNITS[peer]).expect("a neighbour");
+            ifc.add_neighbour(facility(UNITS[peer]))
+                .expect("a neighbour");
         }
     } else {
-        ifc.add_neighbour(UNITS[US]).expect("a neighbour");
+        ifc.add_neighbour(facility(UNITS[US])).expect("a neighbour");
     }
     for f in 0..count.min(64) {
         ifc.bind(flights, key(f), subject(local, f)).expect("bound");
@@ -164,11 +177,18 @@ fn started(side: usize, sides: usize, flights: &FlightDriver, count: usize, star
 
 impl World {
     fn new(sides: usize, flights: usize) -> Self {
+        let unit = unit8(UNITS[US], *b"07");
+        Self::owned(sides, flights, Some(FlightOperation::SetOwner { unit }))
+    }
+
+    fn owned(sides: usize, flights: usize, owner: Option<FlightOperation>) -> Self {
         let mut world = Self {
             sides: (0..sides)
                 .map(|s| {
-                    let held = table(UNITS[s], flights);
-                    started(s, sides, &held, flights, 1)
+                    let held = table_owned(UNITS[s], flights, owner);
+                    let mut side = started(s, sides, &held, flights, 1);
+                    side.flights = held;
+                    side
                 })
                 .collect(),
             wire: vec![vec![VecDeque::new(); sides]; sides],
@@ -1665,8 +1685,8 @@ fn a_flight_bound_on_one_side_only_is_compared_all_the_same() {
     assert!(world.sides[THEM].told.is_empty());
     taken_by(&mut world, US, unit8(*b"CZUL", *b"11"));
     world.pass(60);
-    assert!(world.told(US, "CHECK AB000: KZDC SAYS KZMP HAS IT; HERE CZUL HAS IT"));
-    assert!(world.told(THEM, "CHECK AB000: KZMP SAYS CZUL HAS IT; HERE KZMP HAS IT"));
+    assert!(world.told(US, "CHECK AB000: KZDC SAYS KZMP HAS IT; HERE ELSEWHERE"));
+    assert!(world.told(THEM, "CHECK AB000: KZMP SAYS ELSEWHERE; HERE KZMP HAS IT"));
     assert!(world.handoff(US, 0).1 && world.handoff(THEM, 0).1);
 }
 
@@ -1781,7 +1801,7 @@ fn a_statement_overtaken_by_a_later_one_is_not_taken_for_the_present() {
         world.pass(1);
         world.give(THEM, US, &old);
     }
-    assert!(world.told(US, "CHECK AB000: KZDC SAYS CZUL HAS IT; HERE KZMP HAS IT"));
+    assert!(world.told(US, "CHECK AB000: KZDC SAYS ELSEWHERE; HERE KZMP HAS IT"));
 }
 
 // The load of the check: each side states each bound flight once in ten seconds when nothing

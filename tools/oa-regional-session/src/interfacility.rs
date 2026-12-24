@@ -44,8 +44,10 @@
 //! `docs/requirements/interfacility.md` as what is missing.
 
 mod check;
+mod units;
 
 use self::check::Check;
+pub use self::units::{unit8, ConfigError, Facility, FeedCode};
 use crate::flight::{
     flight_apply_event, flight_last_receipt_ns, flight_pointouts, flight_pointouts_set,
     flight_record, FlightDriver,
@@ -108,6 +110,8 @@ pub enum IfcError {
     AlreadyOpen,
     /// The handoff has been accepted: it can no longer be taken back.
     Accepted,
+    /// The facilities are not configured so that each unit of the table is of one of them.
+    Config(ConfigError),
 }
 
 /// A flight the caller maps to the table and to the point-out book.
@@ -196,6 +200,7 @@ struct Seen {
 
 struct Neighbour {
     name: Unit,
+    facility: Facility,
     link: Link,
     open: Vec<Open>,
     owed: Vec<Owed>,
@@ -233,6 +238,7 @@ pub struct PeerLink {
 /// The exchange of one facility with its neighbours.
 pub struct Interfacility {
     local: Unit,
+    own: Facility,
     neighbours: Vec<Neighbour>,
     bound: Vec<Bound>,
     notices: Vec<ControllerNotice>,
@@ -254,28 +260,19 @@ pub struct Interfacility {
     pub counters: IfcCounters,
 }
 
-/// Eight bytes of a unit and sector as the flight table holds them: the facility, the sector and
-/// `00`, as `CZWG1A00` of the NAM bridges.
-pub fn unit8(unit: Unit, sector: [u8; 2]) -> [u8; 8] {
-    let mut out = *b"00000000";
-    for (slot, byte) in out.iter_mut().zip(unit.iter().chain(sector.iter())) {
-        *slot = *byte;
-    }
-    out
-}
-
 fn ms(ns: i64) -> i64 {
     ns.div_euclid(1_000_000)
 }
 
 impl Interfacility {
-    /// A facility named `local` (four characters). `first_sequence` is the sequence the first
+    /// The facility `own`. `first_sequence` is the sequence the first
     /// event it writes to the table takes; the next ones follow it. `session` is the number of
     /// this start, not zero and not one an earlier start used (the time of the start in seconds,
     /// say): it is how a neighbour knows that we have started again.
-    pub const fn new(local: Unit, first_sequence: u64, session: u32) -> Self {
+    pub const fn new(own: Facility, first_sequence: u64, session: u32) -> Self {
         Self {
-            local,
+            local: own.name(),
+            own,
             neighbours: Vec::new(),
             bound: Vec::new(),
             notices: Vec::new(),
@@ -300,13 +297,17 @@ impl Interfacility {
         }
     }
 
-    /// Adds a neighbour and returns its place. The link is asked to open with [`Self::open`].
-    pub fn add_neighbour(&mut self, name: Unit) -> Result<usize, IfcError> {
+    /// Adds a neighbour and returns its place. One whose designator or feed code stands for a
+    /// facility already is refused. The link is asked to open with [`Self::open`].
+    pub fn add_neighbour(&mut self, facility: Facility) -> Result<usize, IfcError> {
         if self.neighbours.len() >= MAX_NEIGHBOURS {
             return Err(IfcError::TableFull);
         }
+        self.check_names(&facility)?;
+        let name = facility.name();
         self.neighbours.push(Neighbour {
             name,
+            facility,
             link: Link::new(LinkConfig::standard(self.local, name).with_session(self.session)),
             open: Vec::new(),
             owed: Vec::new(),
@@ -547,27 +548,6 @@ impl Interfacility {
     ) -> bool {
         let from = flight_record(flights, &key).map_or([0; 8], |f| f.ho_from);
         self.handoff_op(flights, key, operation, from, [0; 8])
-    }
-
-    /// Whether a handoff of the table is between us and `peer`, one of us at each end: `true`
-    /// when we offered it, `false` when `peer` did. Any other handoff is none of ours.
-    fn between(&self, peer: Unit, picture: Picture) -> Option<bool> {
-        let (state, from, to) = picture;
-        let is = |end: [u8; 8], unit: Unit| end.get(..4) == Some(&unit[..]);
-        if state == HO_NONE {
-            None
-        } else if is(from, self.local) && is(to, peer) {
-            Some(true)
-        } else if is(from, peer) && is(to, self.local) {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    /// The neighbour a handoff of the table is with, and whether we offered it.
-    fn with_neighbour(&self, picture: Picture) -> Option<(usize, bool)> {
-        (0..self.neighbours.len()).find_map(|n| Some((n, self.between(self.peer(n), picture)?)))
     }
 
     /// Whether the table shows the flight offered from `peer` to us, or from us to `peer`.
@@ -851,6 +831,7 @@ impl Interfacility {
             if let Some(slot) = self.bound.get_mut(at) {
                 slot.looked = count;
             }
+            self.caught_up(flights, bound.key);
             for neighbour in bound.looked..count {
                 let peer = self.peer(neighbour);
                 self.unknown_point_outs(flights, neighbour, bound);
@@ -872,22 +853,17 @@ impl Interfacility {
     /// made (we have started again) is ended there and told.
     fn unknown_point_outs(&mut self, flights: &mut FlightDriver, neighbour: usize, bound: Bound) {
         let peer = self.peer(neighbour);
-        let is = |end: [u8; 8], unit: Unit| end.get(..4) == Some(&unit[..]);
-        let open: Vec<([u8; 8], [u8; 8])> = po_open(flight_pointouts(flights))
-            .filter(|p| {
-                p.subject == bound.subject
-                    && (is(p.from, self.local) && is(p.to, peer)
-                        || is(p.from, peer) && is(p.to, self.local))
-            })
-            .map(|p| (p.from, p.to))
+        let open: Vec<(bool, [u8; 8])> = po_open(flight_pointouts(flights))
+            .filter(|p| p.subject == bound.subject)
+            .filter_map(|p| Some((self.asked_by_us(peer, p.from, p.to)?, p.to)))
             .collect();
-        for (from, to) in open {
+        for (ours, to) in open {
             if self
                 .position(neighbour, |o| o.hid.is_none() && o.key == bound.key)
                 .is_none()
             {
-                self.point_out_end(flights, bound, from, to, End::Cancel);
-                let what = (Kind::PointOutRequest, is(from, peer));
+                self.point_out_end(flights, bound, to, End::Cancel);
+                let what = (Kind::PointOutRequest, !ours);
                 self.tell(peer, what, &bound.id, NOT_KNOWN);
             }
         }
@@ -902,7 +878,7 @@ impl Interfacility {
             if open.pending() {
                 f.ho_state == HO_OFFERED && between
             } else {
-                f.ho_state == HO_ACCEPTED && between || f.owner.get(..4) == Some(&peer[..])
+                f.ho_state == HO_ACCEPTED && between || self.is_of(f.owner, peer)
             }
         })
     }
@@ -1069,17 +1045,9 @@ impl Interfacility {
             // Neither side knows what the other holds, so it ends on both: ours unless already
             // cancelled, theirs always.
             if !open.ours || open.phase == Phase::Offered {
-                if let Some((bound, owner)) = self
-                    .bound_key(open.key)
-                    .ok()
-                    .and_then(|b| flight_record(flights, &b.key).map(|f| (b, f.owner)))
-                {
-                    let (from, to) = if open.ours {
-                        (owner, unit8(peer, open.sector))
-                    } else {
-                        (unit8(peer, NO_SECTOR), unit8(self.local, open.sector))
-                    };
-                    self.point_out_end(flights, bound, from, to, End::Cancel);
+                if let Ok(bound) = self.bound_key(open.key) {
+                    let to = unit8(if open.ours { peer } else { self.local }, open.sector);
+                    self.point_out_end(flights, bound, to, End::Cancel);
                 }
             }
             self.tell_open(peer, &open, NOT_COMPLETED_LINK_LOST);
@@ -1281,8 +1249,7 @@ impl Interfacility {
         }
         match (kind, reply) {
             (Kind::PointOutRequest, Reply::Reject(_)) => {
-                let from = flight_record(flights, &bound.key).map_or([0; 8], |f| f.owner);
-                self.point_out_end(flights, bound, from, unit8(peer, open.sector), End::Cancel);
+                self.point_out_end(flights, bound, unit8(peer, open.sector), End::Cancel);
                 self.remove(neighbour, at);
             }
             (Kind::PointOutApprove | Kind::PointOutRefuse, Reply::Ack { differs: false, .. }) => {
@@ -1293,7 +1260,7 @@ impl Interfacility {
                     End::Refuse
                 };
                 let by = unit8(self.local, open.sector);
-                self.point_out_end(flights, bound, unit8(peer, NO_SECTOR), by, end);
+                self.point_out_end(flights, bound, by, end);
                 self.remove(neighbour, at);
             }
             (Kind::PointOutCancel, _) => self.remove(neighbour, at),
@@ -1363,12 +1330,8 @@ impl Interfacility {
             self.push_notice(peer, n.as_str());
         }
         if kind == Kind::PointOutRequest {
-            if let Some((bound, from)) = self
-                .bound_key(open.key)
-                .ok()
-                .and_then(|b| flight_record(flights, &b.key).map(|f| (b, f.owner)))
-            {
-                self.point_out_end(flights, bound, from, unit8(peer, open.sector), End::Cancel);
+            if let Ok(bound) = self.bound_key(open.key) {
+                self.point_out_end(flights, bound, unit8(peer, open.sector), End::Cancel);
             }
         }
         if matches!(kind, Kind::PointOutRequest | Kind::PointOutCancel) {
@@ -1431,7 +1394,7 @@ impl Interfacility {
             .filter(|&other| other != neighbour)
             .any(|other| {
                 let peer = self.peer(other);
-                f.owner.get(..4) == Some(&peer[..])
+                self.is_of(f.owner, peer)
                     || self.between(peer, shown).is_some()
                     || self.position(other, |o| o.key == bound.key).is_some()
             })
@@ -1576,7 +1539,7 @@ impl Interfacility {
         }
         // Only a flight held by the neighbour can be offered by it: the offer comes from the
         // position that holds it, whichever sector that is.
-        let ok = owner.get(..4) == Some(&peer[..])
+        let ok = self.is_of(owner, peer)
             && self.handoff_op(
                 flights,
                 bound.key,
@@ -1737,9 +1700,8 @@ impl Interfacility {
         else {
             return Answer::Reject(RejectReason::WrongState);
         };
-        let from = flight_record(flights, &bound.key).map_or([0; 8], |f| f.owner);
         let end = if approve { End::Approve } else { End::Refuse };
-        let ok = self.point_out_end(flights, bound, from, unit8(peer, open.sector), end);
+        let ok = self.point_out_end(flights, bound, unit8(peer, open.sector), end);
         self.remove(neighbour, at);
         match (ok, approve) {
             (false, _) => {
@@ -1766,13 +1728,7 @@ impl Interfacility {
             self.withdraw(neighbour, request);
             return Answer::Reject(RejectReason::WrongState);
         };
-        let ok = self.point_out_end(
-            flights,
-            bound,
-            unit8(peer, NO_SECTOR),
-            unit8(self.local, open.sector),
-            End::Cancel,
-        );
+        let ok = self.point_out_end(flights, bound, unit8(self.local, open.sector), End::Cancel);
         self.remove(neighbour, at);
         if ok {
             ack(AckState::PointOutCancelled, None)
@@ -1821,7 +1777,7 @@ impl Interfacility {
             }
             // The neighbour has one open at a time: it has ended the earlier one.
             let to = unit8(self.local, old.sector);
-            self.point_out_end(flights, bound, from, to, End::Cancel);
+            self.point_out_end(flights, bound, to, End::Cancel);
             self.remove(neighbour, at);
         }
         if !self.room(neighbour, (Kind::PointOutRequest, true), &bound.id) {
@@ -1849,13 +1805,12 @@ impl Interfacility {
         }
     }
 
-    /// Ends the point-out of a bound flight in the book. `from` is the requesting position and
-    /// `to` the receiving one.
+    /// Ends the point-out of a bound flight to the receiving position `to` in the book. The
+    /// requesting one is the book's: the owner may have been written in other bytes since.
     fn point_out_end(
         &mut self,
         flights: &mut FlightDriver,
         bound: Bound,
-        from: [u8; 8],
         to: [u8; 8],
         end: End,
     ) -> bool {
@@ -1864,7 +1819,12 @@ impl Interfacility {
         let done = match end {
             End::Approve => po_approve(&mut book, &bound.subject, &to, now),
             End::Refuse => po_refuse(&mut book, &bound.subject, &to, now),
-            End::Cancel => po_cancel(&mut book, &bound.subject, &from, &to, now),
+            End::Cancel => {
+                let from = po_open(&book)
+                    .find(|p| p.subject == bound.subject && p.to == to)
+                    .map_or([0; 8], |p| p.from);
+                po_cancel(&mut book, &bound.subject, &from, &to, now)
+            }
         };
         if done.is_ok() {
             flight_pointouts_set(flights, book);
@@ -1952,7 +1912,7 @@ impl Interfacility {
         let (bound, owner) = self.flight_to_send(flights, key)?;
         let peer = self.up(neighbour)?;
         // We hand off only what we hold.
-        if owner.get(..4) != Some(&self.local[..]) {
+        if !self.is_of(owner, self.local) {
             self.tell(peer, (Kind::HandoffInitiate, false), &bound.id, NOT_ENTERED);
             return Err(IfcError::Refused);
         }
@@ -2203,9 +2163,9 @@ impl Interfacility {
             .position(neighbour, |o| o.hid.is_none() && o.ours && o.key == key)
             .and_then(|at| Some((at, self.entry(neighbour, at)?)))
             .ok_or(IfcError::NothingOpen)?;
-        let (_, owner) = self.flight_to_send(flights, key)?;
+        flight_record(flights, &key).ok_or(IfcError::BadFlight)?;
         let peer = self.peer(neighbour);
-        if !self.point_out_end(flights, bound, owner, unit8(peer, open.sector), End::Cancel) {
+        if !self.point_out_end(flights, bound, unit8(peer, open.sector), End::Cancel) {
             return Err(IfcError::Refused);
         }
         let body = Body::PointOutCancel { flight: open.id };

@@ -2,8 +2,10 @@
 //! bridges, or three, each with its own flight table, are joined by a wire the test controls. Every
 //! sequence of an action set is run to the depth given, and after each one the wire is healed,
 //! everything is let run past the time of the standing check, and the state at rest is judged. For
-//! each flight and each two neighbours the judge reads both tables: who has the flight (the unit
-//! that accepted, else the owner), and whether an offer is open between the two and which way. If
+//! each flight and each two neighbours the judge says who has the flight on each side, and whether
+//! an offer is open between the two and which way. Who has it is told from what happened to the
+//! side's record in order ([`Side::see`]): the last of an accept and an owner written, whichever
+//! came later. It is not the bridge's rule read back. Two third facilities are taken for one. If
 //! they differ, each controller must have been told that they do, by a notice of the check
 //! (`CHECK`) since either belief last changed, and each table must have the handoff marked in doubt.
 //! No doubt or notice from before is an excuse. If they do not differ, no mark may be left, but
@@ -40,15 +42,23 @@
 //! * `clock`: the clock stepping back with a handoff under way, then records written at the
 //!   clock's own time.
 //! * `neighbours`: two neighbours at once, the flight offered to one and the other.
+//! * `feed`: both tables with their owner from the flight feed, in the feed's codes and with a
+//!   sector; the feed writing any facility, one unknown to both among them, to either table at any
+//!   point of a handoff.
+//! * `unowned`: no owner in either table till the feed writes one; either record ending.
 //! * `points` (starting with our request): point-outs asked of one sector and another, approved,
 //!   refused and cancelled, with loss. Judged while none has timed out: the two books hold the same
 //!   point-outs open, or both controllers have been told.
 //!
-//! `OA_IFC_DEPTH` sets the depth of every set (`owner`, the largest, is run to one less). Beyond it, orders of [`LENGTH`] actions drawn from
+//! `OA_IFC_DEPTH` sets the depth of every set (`owner` and `unowned`, the largest, are run to one less). Beyond it, orders of [`LENGTH`] actions drawn from
 //! all of them are run from [`SEEDS`] seeds, and from [`LONG_SEEDS`] when asked for by name.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 // The flight's number names its key, its GUFI and its callsign alike.
 #![allow(clippy::needless_range_loop)]
+
+#[path = "common/facility.rs"]
+mod facility;
+use facility::facility;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +68,7 @@ use oa_flight::{
     key_gufi, po_due, po_open, FlightKey, PoSubject, DOUBT_HANDOFF, HO_ACCEPTED, HO_NONE,
     HO_OFFERED,
 };
-use oa_ifc::{Kind, Place};
+use oa_ifc::{Holder, Kind, Place};
 use oa_regional_session::flight::{
     flight_apply_event, flight_driver_new, flight_pointouts, flight_view_for_gufi, FlightDriver,
     FlightDriverConfig, SharedFlightView,
@@ -88,9 +98,59 @@ const THIRD: [u8; 4] = *b"CZUL";
 const NS: i64 = 1_000_000;
 const CALLSIGNS: [&[u8; 8]; 2] = [b"DLH499\0\0", b"DLH500\0\0"];
 
+/// The feed's codes for the facilities of [`UNITS`], and for one that nobody here has configured.
+const FEED: [[u8; 4]; 4] = [*b"ZMP\0", *b"ZDC\0", *b"ZWG\0", *b"ZNY\0"];
+/// The place of the last in [`FEED`].
+const UNKNOWN: usize = 3;
+
 /// A bridge as it is after its `start`th start.
 fn bridge(local: [u8; 4], start: u32) -> Interfacility {
-    Interfacility::new(local, 100, start)
+    Interfacility::new(facility(local), 100, start)
+}
+
+fn add_neighbour(ifc: &mut Interfacility, peer: [u8; 4]) {
+    ifc.add_neighbour(facility(peer)).expect("a neighbour");
+}
+
+/// The facility of a unit as a table has it, by its designator where it is one of ours.
+fn of(unit: [u8; 8]) -> Option<[u8; 4]> {
+    let code = [unit[0], unit[1], unit[2], unit[3]];
+    let known = (0..UNITS.len()).find(|&i| FEED[i] == code);
+    (unit != [0; 8]).then(|| known.map_or(code, |i| UNITS[i]))
+}
+
+/// The feed says that a facility of [`FEED`] has the flight, in a sector of its own.
+fn fed(who: usize) -> FlightOperation {
+    FlightOperation::SetOwnerFromFeed {
+        unit_code: FEED[who],
+        sector_code: [*b"08\0\0", *b"42\0\0", *b"11\0\0", *b"21\0\0"][who],
+    }
+}
+
+/// Who each table has as the owner at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// Sector 07 of ours, by our designator.
+    Ours,
+    /// Each its own facility.
+    Split,
+    /// Sector 07 of ours, as the feed writes it.
+    Feed,
+    Nobody,
+}
+
+impl Owner {
+    fn operation(self, local: [u8; 4]) -> Option<FlightOperation> {
+        let unit = unit8(if self == Self::Split { local } else { US }, *b"07");
+        match self {
+            Self::Ours | Self::Split => Some(FlightOperation::SetOwner { unit }),
+            Self::Feed => Some(FlightOperation::SetOwnerFromFeed {
+                unit_code: FEED[US_SIDE],
+                sector_code: *b"07\0\0",
+            }),
+            Self::Nobody => None,
+        }
+    }
 }
 
 fn gufi(flight: usize) -> u128 {
@@ -123,8 +183,8 @@ fn write(
     flight_apply_event(driver, &event).is_ok_and(|o| o.adapter_refusal.is_none())
 }
 
-/// A table whose flights are held by sector 07 of `owner`.
-fn table(local: [u8; 4], owner: [u8; 4], flights: usize) -> FlightDriver {
+/// A table whose flights have `owner`.
+fn table(local: [u8; 4], owner: Owner, flights: usize) -> FlightDriver {
     let mut driver = flight_driver_new(FlightDriverConfig {
         flight_capacity: 4,
         refusal_log_capacity: 4,
@@ -151,10 +211,10 @@ fn table(local: [u8; 4], owner: [u8; 4], flights: usize) -> FlightDriver {
             FlightOperation::SetBeacon {
                 code: 0o2543 + flight as u16,
             },
-            FlightOperation::SetOwner {
-                unit: unit8(owner, *b"07"),
-            },
-        ] {
+        ]
+        .into_iter()
+        .chain(owner.operation(local))
+        {
             sequence += 1;
             let at = sequence as i64 * NS;
             assert!(
@@ -216,6 +276,8 @@ enum Action {
     /// The neighbour approves or refuses the point-out.
     Decide(bool),
     CancelPointOut,
+    /// The feed writes the owner of the side's flight: the facility of [`FEED`] at that place.
+    Feed(usize, usize, usize),
 }
 
 /// How often an action may be in one sequence.
@@ -236,13 +298,13 @@ fn limit(action: Action) -> usize {
 const US_SIDE: usize = 0;
 const THEM_SIDE: usize = 1;
 
-/// One set of actions: how many flights, whether each table holds its own facility as owner, and
-/// what may happen.
+/// One set of actions: how many flights, who the tables have as the owner, and what may
+/// happen.
 #[derive(Clone)]
 struct Set {
     name: &'static str,
     flights: usize,
-    split: bool,
+    owner: Owner,
     neighbours: usize,
     /// The point-out books are judged, while nothing in them has timed out.
     points: bool,
@@ -315,9 +377,43 @@ fn point_outs() -> Vec<Action> {
     all
 }
 
+/// The sets in which the feed writes the owners.
+fn feed_set(name: &'static str) -> Set {
+    let (owner, start, actions) = if name == "feed" {
+        let mut all = handoffs(1, &[US_SIDE]);
+        for d in 0..2 {
+            all.extend([
+                Action::Deliver(d),
+                Action::LoseExchanges(d),
+                Action::Feed(d, 0, THEM_SIDE),
+                Action::Feed(d, 0, UNKNOWN),
+            ]);
+        }
+        all.extend([Action::Feed(US_SIDE, 0, US_SIDE), Action::Long]);
+        (Owner::Feed, Vec::new(), all)
+    } else {
+        let mut all = vec![Action::Talk, Action::Offer(US_SIDE, 0)];
+        for d in 0..2 {
+            all.extend([Action::LoseExchanges(d), Action::End(d, 0)]);
+            all.extend([US_SIDE, THEM_SIDE, UNKNOWN].map(|who| Action::Feed(d, 0, who)));
+        }
+        (Owner::Nobody, vec![Action::Talk], all)
+    };
+    Set {
+        name,
+        flights: 1,
+        owner,
+        neighbours: 1,
+        points: false,
+        first: Action::Offer(US_SIDE, 0),
+        start,
+        actions,
+    }
+}
+
 fn set(name: &'static str) -> Set {
     let mut flights = 1;
-    let mut split = false;
+    let mut owner = Owner::Ours;
     let mut neighbours = 1;
     let mut points = false;
     let mut first = Action::Offer(US_SIDE, 0);
@@ -428,6 +524,7 @@ fn set(name: &'static str) -> Set {
             all.push(Action::LoseExchanges(3));
             all
         }
+        "feed" | "unowned" => return feed_set(name),
         "points" => {
             points = true;
             first = Action::PointOut;
@@ -443,7 +540,7 @@ fn set(name: &'static str) -> Set {
             all
         }
         _ => {
-            split = true;
+            owner = Owner::Split;
             let mut all = handoffs(1, &[US_SIDE, THEM_SIDE]);
             for d in 0..2 {
                 all.extend([Action::Deliver(d), Action::Drop(d), Action::Twice(d)]);
@@ -455,7 +552,7 @@ fn set(name: &'static str) -> Set {
     Set {
         name,
         flights,
-        split,
+        owner,
         neighbours,
         points,
         first,
@@ -467,20 +564,24 @@ fn set(name: &'static str) -> Set {
 /// What a side believes of a flight, as far as one neighbour goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Belief {
-    /// The facility that has the flight or has accepted it, none when the record has ended.
+    /// The facility that has the flight or has accepted it, none when the record has ended or has
+    /// had no owner.
     holder: Option<[u8; 4]>,
+    /// The record stands with no owner, and the other side was heard to say that somebody had it.
+    let_go: bool,
     /// The facility that has offered it to the other of the two, while the offer is open.
     offered_by: Option<[u8; 4]>,
 }
 
-/// Whether two facilities hold beliefs that cannot both be so. One whose record has ended need
-/// only not be thought to have the flight.
+/// Whether two facilities hold beliefs that cannot both be so. One whose record has ended or has no
+/// owner need only not be thought to have the flight; with no owner on either side nobody may be
+/// known to have had it. Two third facilities may be one: a side cannot say which it means.
 fn apart(a: Belief, a_unit: [u8; 4], b: Belief, b_unit: [u8; 4]) -> bool {
     let holders = match (a.holder, b.holder) {
-        (Some(x), Some(y)) => x != y,
+        (Some(x), Some(y)) => x != y && [x, y].iter().any(|z| [a_unit, b_unit].contains(z)),
         (Some(x), None) => x == b_unit,
         (None, Some(y)) => y == a_unit,
-        (None, None) => false,
+        (None, None) => a.let_go || b.let_go,
     };
     holders || a.offered_by != b.offered_by
 }
@@ -494,13 +595,46 @@ struct Side {
     /// The same of its point-outs.
     po_told: bool,
     ended: [bool; 2],
-    /// Its flights are not bound again yet.
+    /// Its flights are not bound again yet, but for one bound by an amendment.
     unbound: bool,
+    bound: [bool; 2],
     /// The flights its table had in doubt when it last restarted, till the mark is off. The new
     /// start does not know who set the mark, which may be a source of its own, and leaves it.
     marked_before: [bool; 2],
     starts: u32,
     sequence: u64,
+    /// What happened to each flight's record, as far as who has it goes.
+    past: [Past; 2],
+    /// Whether each neighbour was heard to say that somebody had the flight, since it was bound.
+    heard: [[bool; 2]; 2],
+}
+
+/// Who has a flight by the events of its record.
+#[derive(Clone, Copy, Debug, Default)]
+struct Past {
+    has: Option<[u8; 4]>,
+    owner: [u8; 8],
+    accepted: Option<[u8; 8]>,
+}
+
+impl Side {
+    /// Takes in what a step did to the flight's record. An accept gives the flight to the unit that
+    /// accepted; an owner written later gives it to the owner; an accept taken back leaves it with
+    /// the owner it had. A table takes no write older than its last, so the order of the steps is
+    /// the order of the times, whatever the clock did.
+    fn see(&mut self, flight: usize, view: &SharedFlightView) {
+        let past = &mut self.past[flight];
+        let accepted = (view.handoff_state == HO_ACCEPTED).then_some(view.handoff_accepted_by);
+        if (past.owner, past.accepted) == (view.owner_unit, accepted) {
+            return;
+        }
+        past.has = of(match accepted {
+            Some(unit) if past.accepted != accepted => unit,
+            _ => view.owner_unit,
+        });
+        past.owner = view.owner_unit;
+        past.accepted = accepted;
+    }
 }
 
 struct World {
@@ -540,25 +674,32 @@ fn bind(side: &mut Side, local: [u8; 4], flight: usize) {
         plan_id: *b"PLAN00000001",
     };
     // A flight that has ended or has no identity to name is not bound.
-    let _ = side.ifc.bind(&side.flights, key(flight), subject);
+    let done = side.ifc.bind(&side.flights, key(flight), subject).is_ok();
+    // What was heard is kept from when the flight was first bound; binding it again changes nothing.
+    if done && !std::mem::replace(&mut side.bound[flight], true) {
+        side.heard.iter_mut().for_each(|link| link[flight] = false);
+    }
 }
 
 impl World {
-    fn new(flights: usize, split: bool, neighbours: usize) -> Self {
-        let side = |local: [u8; 4], owner| Side {
+    fn new(flights: usize, owner: Owner, neighbours: usize) -> Self {
+        let side = |local: [u8; 4]| Side {
             ifc: bridge(local, 1),
             flights: table(local, owner, flights),
             told: [[false; 2]; 2],
             po_told: false,
             ended: [false; 2],
             unbound: false,
+            bound: [false; 2],
             marked_before: [false; 2],
             starts: 1,
             sequence: 100,
+            past: [Past::default(); 2],
+            heard: [[false; 2]; 2],
         };
-        let mut sides = vec![side(US, US), side(THEM, if split { THEM } else { US })];
+        let mut sides = vec![side(US), side(THEM)];
         if neighbours == 2 {
-            sides.push(side(OTHER, US));
+            sides.push(side(OTHER));
         }
         let mut world = Self {
             sides,
@@ -577,7 +718,7 @@ impl World {
                 &UNITS[..1]
             };
             for &peer in peers {
-                side.ifc.add_neighbour(peer).expect("a neighbour");
+                add_neighbour(&mut side.ifc, peer);
             }
             for f in 0..flights {
                 bind(side, UNITS[i], f);
@@ -616,22 +757,21 @@ impl World {
     /// What the side believes of the flight, as far as it and `peer` go.
     fn belief(&mut self, side: usize, flight: usize, peer: [u8; 4]) -> Belief {
         let view = self.record_of(side, flight);
-        let unit = |end: [u8; 8]| [end[0], end[1], end[2], end[3]];
         if self.sides[side].ended[flight] {
             return Belief {
                 holder: None,
+                let_go: false,
                 offered_by: None,
             };
         }
-        let ends = [unit(view.handoff_from), unit(view.handoff_to)];
-        let between = ends == [US, peer] || ends == [peer, US];
+        let ends = [of(view.handoff_from), of(view.handoff_to)];
+        let between = ends == [Some(US), Some(peer)] || ends == [Some(peer), Some(US)];
+        let link = usize::from(side == US_SIDE && peer == OTHER);
+        let holder = self.sides[side].past[flight].has;
         Belief {
-            holder: Some(unit(if view.handoff_state == HO_ACCEPTED {
-                view.handoff_accepted_by
-            } else {
-                view.owner_unit
-            })),
-            offered_by: (view.handoff_state == HO_OFFERED && between).then_some(ends[0]),
+            holder,
+            let_go: holder.is_none() && self.sides[side].heard[link][flight],
+            offered_by: ends[0].filter(|_| view.handoff_state == HO_OFFERED && between),
         }
     }
 
@@ -645,8 +785,9 @@ impl World {
     fn pump(&mut self) {
         for f in 0..self.flights {
             for i in 0..self.sides.len() {
-                let marked = self.view(i, f).1;
-                self.sides[i].marked_before[f] &= marked;
+                let view = self.record_of(i, f);
+                self.sides[i].marked_before[f] &= view.doubt & DOUBT_HANDOFF != 0;
+                self.sides[i].see(f, &view);
             }
             for p in 1..self.sides.len() {
                 let pair = self.pair(p, f);
@@ -687,9 +828,16 @@ impl World {
             };
             let now = self.now_ms * NS;
             let side = &mut self.sides[to];
+            let taken = |side: &Side| side.ifc.link_counters(link).map(|c| c.statements_received);
+            let before = taken(side);
             side.ifc
                 .receive(link, now, &frame, &mut side.flights)
                 .expect("receive");
+            if taken(side) != before {
+                if let Some(f) = had_by_somebody(&frame) {
+                    side.heard[link][f] = true;
+                }
+            }
             self.pump();
         }
     }
@@ -767,10 +915,11 @@ impl World {
         side.starts += 1;
         side.ifc = bridge(UNITS[i], side.starts);
         // A neighbour restarts only in the sets of two facilities.
-        side.ifc.add_neighbour(UNITS[1 - i]).expect("a neighbour");
+        add_neighbour(&mut side.ifc, UNITS[1 - i]);
         side.ifc.open(0, now).expect("open");
         side.ifc.tick(now, &mut side.flights);
         side.unbound = true;
+        side.bound = [false; 2];
     }
 
     /// The side's own sources write a handoff of the flight.
@@ -923,6 +1072,7 @@ impl World {
                 let (state, from, _) = self.view(i, f).0;
                 state != HO_NONE && self.write_handoff(i, f, HandoffOperation::Fail, (from, [0; 8]))
             }
+            Action::Feed(i, f, who) => self.record(i, f, fed(who)),
             Action::Third(i) => {
                 let units = (unit8(US, *b"07"), unit8(THIRD, *b"11"));
                 self.view(i, 0).0 .0 == HO_NONE
@@ -1126,6 +1276,21 @@ fn of_the_link(frame: &[u8]) -> bool {
     })
 }
 
+/// The flight of a statement that says somebody has it.
+fn had_by_somebody(frame: &[u8]) -> Option<usize> {
+    let oa_ifc::Body::Holding {
+        gufi: named, held, ..
+    } = oa_ifc::decode(frame).ok()?.body
+    else {
+        return None;
+    };
+    let nobody = matches!(
+        held.holder,
+        Holder::Nobody | Holder::NotHeld | Holder::Unlike
+    );
+    (0..CALLSIGNS.len()).find(|&f| gufi(f) == named && !nobody)
+}
+
 /// Whether an acknowledgement answers a probe.
 fn probe_ack(m: &oa_ifc::Message) -> bool {
     matches!(
@@ -1179,7 +1344,7 @@ impl Tally {
 
 /// Runs `prefix` and judges it; whether every action of it could be carried out.
 fn run(set: &Set, prefix: &[Action], tally: &mut Tally) -> bool {
-    let mut world = World::new(set.flights, set.split, set.neighbours);
+    let mut world = World::new(set.flights, set.owner, set.neighbours);
     for &action in &set.start {
         assert!(world.act(action), "{action:?}");
     }
@@ -1196,7 +1361,7 @@ fn run(set: &Set, prefix: &[Action], tally: &mut Tally) -> bool {
     };
     tally.differ += usize::from(differ);
     // Nothing lost: the tables must agree. With each side its own owner neither can offer.
-    let quiet = !set.split
+    let quiet = set.owner != Owner::Split
         && prefix.iter().all(|a| {
             matches!(
                 a,
@@ -1287,7 +1452,7 @@ fn report(name: &'static str) -> (usize, usize) {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEPTH);
-    let depth = if name == "owner" { depth - 1 } else { depth };
+    let depth = depth - usize::from(matches!(name, "owner" | "unowned"));
     report_to(name, depth)
 }
 
@@ -1328,17 +1493,19 @@ fn at_rest_the_two_facilities_agree_or_both_controllers_have_been_told() {
         "third",
         "clock",
         "neighbours",
+        "feed",
+        "unowned",
         "points",
     ]
     .map(report);
     assert_eq!(
         found.map(|f| f.0),
-        [0; 12],
+        [0; 14],
         "runs that left a controller untold"
     );
     assert_eq!(
         found.map(|f| f.1),
-        [0; 12],
+        [0; 14],
         "runs with nothing lost that left the tables differing"
     );
 }
@@ -1364,6 +1531,11 @@ fn any_action(flights: usize, neighbours: usize) -> Vec<Action> {
             ]);
         }
         all.push(Action::Third(d));
+    }
+    for side in 0..=neighbours {
+        for f in 0..flights {
+            all.extend((0..FEED.len()).map(|who| Action::Feed(side, f, who)));
+        }
     }
     if neighbours == 2 {
         // A neighbour restarts only in a world of two facilities.
@@ -1396,7 +1568,13 @@ fn random_order(seed: u64) -> (Vec<Action>, Option<String>) {
     };
     let (flights, neighbours) = [(1, 1), (2, 1), (1, 2)][below(3)];
     let actions = any_action(flights, neighbours);
-    let mut world = World::new(flights, below(8) == 0, neighbours);
+    let owner = match below(8) {
+        0 => Owner::Split,
+        1..=3 => Owner::Feed,
+        4 => Owner::Nobody,
+        _ => Owner::Ours,
+    };
+    let mut world = World::new(flights, owner, neighbours);
     let mut done = Vec::new();
     // A draw that cannot be carried out is no action of the order.
     for _ in 0..LENGTH * 40 {
@@ -1476,10 +1654,12 @@ fn at_rest_one_action_deeper_no_difference_is_left_untold() {
         ("third", 7),
         ("clock", 7),
         ("neighbours", 7),
+        ("feed", 7),
+        ("unowned", 6),
         ("points", 7),
     ]
     .map(|(name, depth)| report_to(name, depth));
-    assert_eq!(found, [(0, 0); 11]);
+    assert_eq!(found, [(0, 0); 13]);
 }
 
 // REQ: OA-IFC-026, OA-IFC-032

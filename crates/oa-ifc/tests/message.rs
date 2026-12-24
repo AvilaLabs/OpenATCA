@@ -644,6 +644,18 @@ fn each_thing_a_side_can_hold_of_a_flight_has_its_own_wire_form() {
             "- DLH499 2543 KMSP KBWI 7 1 - - -)",
         ),
         (
+            0,
+            Holder::Another,
+            None,
+            "- DLH499 2543 KMSP KBWI 7 2 - - -)",
+        ),
+        (
+            0,
+            Holder::LetGo,
+            offer(US, None),
+            "- DLH499 2543 KMSP KBWI 7 3 KZMP - -)",
+        ),
+        (
             0xAB,
             Holder::Unit(THEM),
             offer(THEM, None),
@@ -699,11 +711,11 @@ fn each_thing_a_side_can_hold_of_a_flight_has_its_own_wire_form() {
             "{gufi}"
         );
     }
-    assert_eq!(error_of(&frame("-", "2 - - -")), WireError::Token(13));
+    assert_eq!(error_of(&frame("-", "4 - - -")), WireError::Token(13));
     assert!(decode(frame("-", "0 KZMP 1 -").as_bytes()).is_err());
     assert!(decode(frame("-", "0 - 1 1").as_bytes()).is_err());
     assert_eq!(
-        oa_ifc::peek_header(frame("-", "2 - - -").as_bytes()),
+        oa_ifc::peek_header(frame("-", "4 - - -").as_bytes()),
         None,
         "a statement that cannot be read is not answered"
     );

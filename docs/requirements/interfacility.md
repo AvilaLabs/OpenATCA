@@ -92,7 +92,7 @@ standing check, OA-IFC-032.
   written `+0` for zero; a handoff's identity is three tokens (offering facility, start number, count), after the flight, and
   `- - -` in an answer that names none. A statement has the flight's GUFI as 32 hexadecimal digits, or `-`, before the
   flight, then its count, the holder (a facility, `-` for not held, `0` for no owner known, `1` for a flight held under
-  another identity) and the open offer (its identity, `KZMP - -` for one with none, `- - -` for none). What `encode` makes, `decode` reads back to the same message, and what `decode` accepts, `encode`
+  another identity, `2` for a facility the side has no designator for, `3` for a flight with no owner that somebody had) and the open offer (its identity, `KZMP - -` for one with none, `- - -` for none). What `encode` makes, `decode` reads back to the same message, and what `decode` accepts, `encode`
   writes back to the same bytes.
   - **Source.** Ours: the ICD's messages are parenthesised fixed-position text (for example `(RTI...)`), which is the
     model; the layout is ours.
@@ -393,17 +393,18 @@ standing check, OA-IFC-032.
 - **OA-IFC-026** Two facilities do not go on holding different beliefs about who has a flight, or about a handoff open
   between them, without both controllers being told that they do. No protocol can give agreement over a link that can fail,
   so what is claimed is that a difference is found and told, whatever caused it (OA-IFC-032). A test runs every sequence, to
-  a depth of six actions (five for the largest set), of twelve sets of actions on two bridges, or three: the wire (offer, accept, retract, delivery,
+  a depth of six actions (five for the two largest sets), of fourteen sets of actions on two bridges, or three: the wire (offer, accept, retract, delivery,
   loss, duplication, reordering, time-out, a restart of the neighbour) for one flight and for two; the records (an amended
   code, an ended flight, a clock stepping back); restarts of either side and a handoff back after control is taken; an
   accept and a retraction with a time in which only the link's own frames get through; both tables holding their own facility
   as the owner; either controller cancelling in its own table before and after an accept; after a confirmed accept, a take
   entered in one table only, a cancel, a cancel and an offer again between two calls, a settling by either controller, and a
   restart whose flights are bound only later; a handoff with a third unit; records written at the clock's time after it has
-  stepped back; two neighbours at once; and point-outs. A second test runs orders of 24 actions drawn from all of these at
+  stepped back; two neighbours at once; owners the flight feed writes in its own
+  codes on either side, one of a facility nobody has configured among them, during a handoff and where neither table had an owner; and point-outs. A second test runs orders of 24 actions drawn from all of these at
   random, 20,000 of them each time and 4,000,000 when asked for by name. After each, the wire is healed and the run goes on past
-  the times of the check. Then, read from the two tables, **ownership is compared**: the facility that has the flight (the
-  one that accepted it, else the owner), and whether an offer is open between the two and from which. Where they differ, both
+  the times of the check. Then **ownership is compared**: the facility that has the flight, by the order of what happened to
+  each record (the later of an accept and an owner written), and whether an offer is open between the two and from which. Where they differ, both
   controllers have had a notice of the check since either belief last changed, and both tables have the handoff in doubt; no
   earlier doubt or notice counts. Where they do not, no table has it in doubt, but for a mark a side restarted with. A side whose record has ended must only not be
   thought to have the flight. A handoff with a third unit is not in doubt. Every run of the sets with nothing lost ends with
@@ -545,11 +546,17 @@ standing check, OA-IFC-032.
     `notices_past_the_room_for_them_are_counted_to_the_controller_and_the_doubt_stays`).
 
 - **OA-IFC-032** Each side states to each neighbour what its own table holds of every flight it has bound (`HLD`): the flight
-  by its GUFI and its identity; the holder, which is the facility that accepted the handoff, else the owner; and the offer
+  by its GUFI and its identity; the holder, which is the facility that accepted the handoff until the owner is written after
+  the accept, by the times of the sources, and from then on the owner (a restatement of the owner already held is no write);
+  and the offer
   open between the two, which way, with the handoff's identity where there is one. It states it when it changes, when the link
   comes up, and again every 10 seconds (`STATE_EVERY_MS`), whatever it has stated before. The receiver compares each
   statement with its own table as it then is, unless a later one has come. They agree when they name the same holder and the same offer; a side that does
-  not hold the flight, or knows no owner for it, agrees with any holder but itself. A flight that goes 38 seconds
+  not hold the flight, or knows no owner for it, agrees with any holder but itself. A holder of no configured facility (OA-IFC-033)
+  is stated as another, not as none, and told as `ELSEWHERE`, without its code: it disagrees with a statement that either of the two has the flight, and agrees with
+  another and with a third facility named. With no holder on either side they agree while nobody has had the flight since the
+  check of it began, by our table or the neighbour's statements; once somebody had, a side that holds it with no owner says it was let go of, and that
+  is a difference (`HERE NO OWNER`). A flight that goes 38 seconds
   (`TELL_AFTER_MS`) without a statement that agrees is told to the controller, in words that say which facility each side
   believes has it, and is marked in doubt: `CHECK <flight>: <peer> SAYS <who>; HERE <who> - COORDINATE BY VOICE`, or
   `NO WORD FROM <peer>` when none came on this connection, or that the two show two different offers (message rows 823,
@@ -558,7 +565,9 @@ standing check, OA-IFC-032.
   differ. A flight the neighbour states and we have not bound is found by its GUFI, else by the whole of its identity,
   answered from our table and told by the same rule, and is
   stated by us too while it is in doubt here, so that the doubt can end; one not found, or ended, is stated as not held, and one that differs in
-  one part of the identity from a flight of ours as held under another. A neighbour's statements touch only the check with
+  one part of the identity from a flight of ours as held under another. Two GUFIs that are both there and differ are two flights,
+  whatever they are called. A statement goes to the check of the bound flight it is about before that of one not bound,
+  whatever name it carries. A neighbour's statements touch only the check with
   that neighbour, and nothing is stated or told on a link that is not up, which is told as a lost link (OA-IFC-023).
   - **Source.** Ours. The 38 seconds are every send of an exchange in good order (three waits of 6 seconds, OA-IFC-011 and
     OA-IFC-012), in which the two tables differ rightly, and two intervals: the last statement that agreed may be one old when
@@ -573,13 +582,12 @@ standing check, OA-IFC-032.
     neighbour that does not make these statements, as a real one would not, is told of for every flight. A flight held under
     another identity in more than one part is stated as not held. A mark that stands when a facility restarts stays until its
     controller settles it or a source writes the handoff: the new start does not know whose it is. Point-outs are not stated.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). The flight
-    feed writes a facility in its own code (`ZDC`), the link in another (`KZDC`), and nothing maps one to the other: an owner
-    or a handoff from the feed is not recognised, which gives false notices and can hide a difference. An accepted handoff
-    hides an owner the feed writes after it. When more flights differ at once than a neighbour's share of the notices, the
+    Two sides that both say another may mean two different facilities, which is not found. That a flight was let go of is
+    known only to a side that saw or heard of its holder since it was bound there: after a restart it is learned again only
+    from the other side.
+  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). When more flights differ at once than a neighbour's share of the notices, the
     same ones are dropped each minute and never named. A flight that ends on one side is not stated as ended. A clock that
-    steps forward, or a stall of 38 seconds, tells of every flight. The 38 seconds start again when a flight is bound. Two
-    flights with different GUFIs can be taken for one held under another identity. The work of one step is not bounded.
+    steps forward, or a stall of 38 seconds, tells of every flight. The 38 seconds start again when a flight is bound. The work of one step is not bounded.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
     (`two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flight`,
@@ -596,4 +604,34 @@ standing check, OA-IFC-032.
     `a_statement_overtaken_by_a_later_one_is_not_taken_for_the_present`,
     `a_doubt_about_a_flight_not_bound_here_ends_when_the_two_agree`,
     `a_flight_stated_with_no_gufi_is_found_only_by_the_whole_of_its_identity`,
-    `each_bound_flight_is_stated_once_in_the_interval_and_no_oftener`).
+    `each_bound_flight_is_stated_once_in_the_interval_and_no_oftener`);
+    `tools/oa-regional-session/tests/interfacility_findings/codes.rs`
+    (`an_owner_written_after_an_accept_is_the_one_that_has_the_flight`,
+    `no_owner_on_either_side_is_told_only_when_somebody_had_the_flight`,
+    `a_flight_with_another_gufi_is_another_flight_and_not_held_under_another_identity`,
+    `a_statement_goes_to_the_bound_check_of_the_flight_whatever_name_it_carries`).
+
+- **OA-IFC-033** Our facility and each neighbour are configured with the designator the link uses (`KZDC`) and with every code
+  the flight feed uses for the facility (`ZDC`), one to four letters or digits. Neither is made from the other. A unit of the
+  flight table or of the point-out book belongs to the facility that has its first four bytes as its designator (what the bridge
+  writes) or as a code (what the feed writes), whatever the sector; to another facility when nobody configured has them; and
+  to nobody when the unit is not there. One function reads this (`Interfacility::facility`), and who holds a flight, whether a
+  handoff or a point-out is between us and a neighbour, and whose offer is taken are all asked of it. A facility with no code,
+  or with something that is no code, is refused at the start, and so is a designator or a code that stands for a facility
+  already; the text names it and says what is wrong (message rows 832 to 834). A handoff with a neighbour whose receiving facility is written as the owner
+  after it ends there, though the flight table, which knows no facilities, ends it only for the very unit (OA-FLT-010).
+  - **Source.** Ours. The feed's units are those of the SFDPS record (OA-FLT-017): `ZAN` is the facility `PAZA`, and a TRACON
+    has a code of three characters that is no designator, so no rule makes one from the other.
+  - **Our own choice.** A configuration that names no feed code is refused, not run with the comparison off: it would call every
+    owner the feed writes another facility and tell of every flight.
+  - **Residual risk.** A code left out of the configuration makes its flights another facility's: they are told as a difference,
+    not hidden, unless the neighbour leaves it out too. The bridge writes the designator, so the feed's own events of a
+    handoff the bridge has entered are refused by the table as another unit's, until the feed writes the owner. A handoff
+    ended because its receiver became the owner in other bytes is counted by the table as failed, not as completed. No
+    program has an option for these codes yet: they are given by the caller of the bridge.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_findings/codes.rs`
+    (`a_facility_with_no_feed_code_or_one_used_twice_is_refused_at_the_start`,
+    `a_flight_the_feed_owns_is_handed_over_and_back_with_nothing_told`,
+    `an_owner_no_code_is_configured_for_is_another_facility_and_not_none`,
+    `a_point_out_is_cancelled_though_the_owner_was_written_in_another_code_since`).

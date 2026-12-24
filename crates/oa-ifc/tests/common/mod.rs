@@ -384,7 +384,7 @@ impl Rng {
                 },
                 flight,
                 count: self.count(),
-                held: match self.below(4) {
+                held: match self.below(6) {
                     0 => Held {
                         holder: Holder::NotHeld,
                         offer: None,
@@ -394,10 +394,11 @@ impl Rng {
                         offer: None,
                     },
                     n => Held {
-                        holder: if n == 2 {
-                            Holder::Nobody
-                        } else {
-                            Holder::Unit(self.unit())
+                        holder: match n {
+                            2 => Holder::Nobody,
+                            3 => Holder::Another,
+                            4 => Holder::LetGo,
+                            _ => Holder::Unit(self.unit()),
                         },
                         offer: match self.below(3) {
                             0 => None,

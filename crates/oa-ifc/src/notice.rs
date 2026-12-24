@@ -79,7 +79,8 @@ impl Notice {
     fn push_held(&mut self, held: &Held, us: &Unit, peer: &Unit) {
         match held.holder {
             Holder::NotHeld => self.push("NOT HELD"),
-            Holder::Nobody => self.push("NO OWNER"),
+            Holder::Nobody | Holder::LetGo => self.push("NO OWNER"),
+            Holder::Another => self.push("ELSEWHERE"),
             Holder::Unlike => self.push("HELD AS ANOTHER FLIGHT"),
             Holder::Unit(unit) => {
                 self.push_bytes(&unit);

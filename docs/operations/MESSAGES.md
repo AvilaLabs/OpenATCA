@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-784 texts, 710 of them failures or refusals: 234 already named a next action, 417 changed to name one (259 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+787 texts, 713 of them failures or refusals: 234 already named a next action, 420 changed to name one (262 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -788,6 +788,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-822 | `{what} {flight} FROM {peer} NOT TAKEN, PLANS NOT ACCEPTED - COORDINATE BY VOICE` | a neighbour sent a flight plan, which the exchange does not put in the flight table and so refuses | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-823 | `CHECK {flight}: {peer} SAYS {held}; HERE {held} - COORDINATE BY VOICE` | for 38 s no statement of the neighbour's about the flight agreed with our table: which facility each side believes has it | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-824 | `CHECK {flight}: NO WORD FROM {peer}; HERE {held} - COORDINATE BY VOICE` | for 38 s the neighbour stated nothing of the flight on a link that is up | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-832 | `{name} HAS NO FLIGHT FEED CODE IN THE CONFIGURATION - LINK NOT STARTED - REPORT TO TECHNICIAN` | at the start, our facility or a neighbour is configured with its designator and no code of the flight feed | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/interfacility/units.rs` |
+| MSG-833 | `{name} HAS A FLIGHT FEED CODE THAT IS NOT ONE TO FOUR LETTERS AND DIGITS - LINK NOT STARTED - REPORT TO TECHNICIAN` | at the start, a facility is configured with a flight feed code of another form | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/interfacility/units.rs` |
+| MSG-834 | `{name} IS CONFIGURED TWICE AS A FACILITY OR A FLIGHT FEED CODE - LINK NOT STARTED - REPORT TO TECHNICIAN` | at the start, a designator or a flight feed code would stand for two facilities, or is given twice | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/interfacility/units.rs` |
 | MSG-765 | `LINK {name} LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN` | the link to a neighbouring facility is lost: it no longer answers, or it never answered a request to open | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/presentation.rs` |
 | MSG-767 | `{what} {flight} TO {peer} NOT COMPLETED, LINK LOST - COORDINATE BY VOICE` | a plan transfer, handoff or point-out was waiting for a neighbour's answer when the link to it was lost | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-768 | `{what} {flight} TO {peer} NOT COMPLETED, NO ANSWER - COORDINATE BY VOICE` | a neighbour did not answer a plan transfer, handoff or point-out after it was sent again twice | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |

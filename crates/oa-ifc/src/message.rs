@@ -104,8 +104,12 @@ impl HandoffId {
 pub enum Holder {
     /// The side does not hold the flight, or the flight has ended there.
     NotHeld,
-    /// The side holds the flight and knows of no owner.
+    /// The side holds the flight and knows of no owner, now or since it began to look.
     Nobody,
+    /// The side holds the flight with no owner, and somebody had it before.
+    LetGo,
+    /// A facility has it that the side has no designator for.
+    Another,
     /// The side holds what looks like this flight under another identity.
     Unlike,
     Unit(Unit),
@@ -620,7 +624,7 @@ pub fn message_valid(m: &Message) -> bool {
 fn held_valid(held: &Held, h: &Header) -> bool {
     let holder = match &held.holder {
         Holder::Unit(unit) => unit_valid(unit),
-        Holder::Nobody => true,
+        Holder::Nobody | Holder::LetGo | Holder::Another => true,
         Holder::NotHeld | Holder::Unlike => held.offer.is_none(),
     };
     holder

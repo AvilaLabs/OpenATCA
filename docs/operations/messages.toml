@@ -10927,6 +10927,51 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-832"
+text = " HAS NO FLIGHT FEED CODE IN THE CONFIGURATION - LINK NOT STARTED - REPORT TO TECHNICIAN"
+template = "{name} HAS NO FLIGHT FEED CODE IN THE CONFIGURATION - LINK NOT STARTED - REPORT TO TECHNICIAN"
+condition = "at the start, our facility or a neighbour is configured with its designator and no code of the flight feed"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/interfacility/units.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the technician corrects the facility codes of the configuration"
+
+[[message]]
+id = "MSG-833"
+text = " HAS A FLIGHT FEED CODE THAT IS NOT ONE TO FOUR LETTERS AND DIGITS - LINK NOT STARTED - REPORT TO TECHNICIAN"
+template = "{name} HAS A FLIGHT FEED CODE THAT IS NOT ONE TO FOUR LETTERS AND DIGITS - LINK NOT STARTED - REPORT TO TECHNICIAN"
+condition = "at the start, a facility is configured with a flight feed code of another form"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/interfacility/units.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the technician corrects the facility codes of the configuration"
+
+[[message]]
+id = "MSG-834"
+text = " IS CONFIGURED TWICE AS A FACILITY OR A FLIGHT FEED CODE - LINK NOT STARTED - REPORT TO TECHNICIAN"
+template = "{name} IS CONFIGURED TWICE AS A FACILITY OR A FLIGHT FEED CODE - LINK NOT STARTED - REPORT TO TECHNICIAN"
+condition = "at the start, a designator or a flight feed code would stand for two facilities, or is given twice"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/interfacility/units.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the technician corrects the facility codes of the configuration"
+
+[[message]]
 id = "MSG-765"
 text = " - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN"
 template = "LINK {name} LOST - ALERT DATA MAY BE AFFECTED - REPORT TO TECHNICIAN"
