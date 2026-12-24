@@ -37,6 +37,7 @@ use crate::stage_clock::{self, Stage};
 mod held;
 mod hold_entries;
 mod host_power;
+mod key_reclaim;
 mod neighbours;
 pub(crate) mod package_approval;
 // The presentation frame the runtime publishes with each update (row w2-73).
@@ -51,6 +52,7 @@ pub use hold_entries::{
     regional_hold_version,
 };
 pub use host_power::{regional_set_node, regional_set_power};
+use key_reclaim::reclaim_retired_flight_keys;
 use neighbours::regional_neighbour_with;
 pub(crate) use neighbours::{
     place_of, regional_callsign, regional_neighbour_entry, start_neighbours, with_neighbours,
@@ -70,12 +72,6 @@ const QUARANTINE_CLOCK_DOMAIN_ID: u32 = 1;
 const MAX_FLIGHT_KEY_SEARCH_STEPS: usize = 14;
 /// C7 budget for the bounded in-place suffix move when a new key is registered.
 const MAX_FLIGHT_KEY_INSERT_MOVES: usize = flight::MAX_OFFLINE_DRIVER_FLIGHTS;
-/// C7 budget for terminal-key retirement when the view ledger reaches its configured capacity.
-const MAX_FLIGHT_KEY_RECLAIM_WORK: usize = flight::MAX_OFFLINE_DRIVER_FLIGHTS;
-/// C7 worst-case hash probes for that retirement pass: at most two exact-key lookups per ledger
-/// key, each bounded by the driver's exact `by_key.cells.len()` limit.
-const MAX_FLIGHT_KEY_RECLAIM_PROBE_WORK: usize =
-    MAX_FLIGHT_KEY_RECLAIM_WORK * 2 * flight::MAX_OFFLINE_DRIVER_KEY_INDEX_CELLS;
 /// C7 budget for exporting the current bounded full-key flight view list once per frame.
 const MAX_FLIGHT_DATA_VIEW_WORK: usize = flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 const MAX_RUNTIME_ITEM_WORK: u32 =
@@ -1863,52 +1859,6 @@ fn flight_key_search(
         }
     }
     Ok(Err(low))
-}
-
-fn reclaim_retired_flight_keys(runtime: &mut RegionalRuntime, now_ms: i64) -> Result<(), String> {
-    let len = runtime.known_flights.len();
-    if len > MAX_FLIGHT_KEY_RECLAIM_WORK {
-        return Err("flight-key retirement scan exceeded its C7 bound".into());
-    }
-    let probes_per_key = flight::flight_driver_key_index_cells(&runtime.flights);
-    if probes_per_key > flight::MAX_OFFLINE_DRIVER_KEY_INDEX_CELLS {
-        return Err("flight-key index exceeds its declared C7 probe bound".into());
-    }
-    let maximum_probe_work = len
-        .checked_mul(probes_per_key)
-        .and_then(|work| work.checked_mul(2))
-        .ok_or("flight-key retirement probe-work counter overflow")?;
-    if maximum_probe_work > MAX_FLIGHT_KEY_RECLAIM_PROBE_WORK {
-        return Err("flight-key retirement probe-work budget exceeded".into());
-    }
-    let mut write = 0usize;
-    for read in 0..len {
-        if read >= MAX_FLIGHT_KEY_RECLAIM_WORK {
-            return Err("flight-key retirement work budget exceeded".into());
-        }
-        let known = runtime
-            .known_flights
-            .get(read)
-            .copied()
-            .ok_or("flight-key retirement index invariant")?;
-        let retired =
-            flight::flight_driver_remove_retired(&mut runtime.flights, &known.key, now_ms)
-                .map_err(|error| format!("flight-key retirement receipt: {error}"))?;
-        if retired.is_none() && flight::flight_driver_has_key(&runtime.flights, known.key) {
-            if write != read {
-                let dest = runtime
-                    .known_flights
-                    .get_mut(write)
-                    .ok_or("flight-key retirement destination invariant")?;
-                *dest = known;
-            }
-            write = write
-                .checked_add(1)
-                .ok_or("flight-key retirement count overflow")?;
-        }
-    }
-    runtime.known_flights.truncate(write);
-    Ok(())
 }
 
 /// What the key ledger can do for one item. `Ready(Some)` reserves a new exact key for commit.
