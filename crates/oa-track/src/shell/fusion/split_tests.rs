@@ -1439,6 +1439,30 @@ fn the_offset_of_a_plot_from_the_prediction_and_the_sum_of_their_covariances() {
     assert!(east < -82.0 && north < -111.0, "{east} {north}");
 }
 
+// REQ: OA-TRK-480
+#[test]
+fn a_rejected_plot_is_judged_with_the_tracks_velocity() {
+    // A track going east at 150 m/s and north at 80: the offset of a plot from it comes with that
+    // velocity, which the calibration's time difference is multiplied by.
+    let mut f = fusion();
+    let mut out = output_new(64);
+    let m = Measurement {
+        vel_east_mps: 150.0,
+        vel_north_mps: 80.0,
+        ..fix(421_500_000, -879_000_000)
+    };
+    tracker_update(&mut f.tracker, &m, &mut out);
+    let plot = RadarPlot {
+        time_ns: SCAN,
+        ..plot_at(20_000.0, 15.0)
+    };
+    let (_, _, [east, north]) = plot_offset_vel(&f, KEY, 1, &plot).unwrap();
+    assert!(
+        (east - 150.0).abs() < 5.0 && (north - 80.0).abs() < 5.0,
+        "{east} {north}"
+    );
+}
+
 fn track_at(key: u32, rho: f64, az: f64) -> TrackAt {
     TrackAt {
         key,

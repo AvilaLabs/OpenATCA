@@ -6306,12 +6306,11 @@ fn plot_offset_vel(
     } else {
         NO_BIAS
     };
+    // The full forecast: the association's own row carries no velocity.
     let row = if f.late {
         forecast_at(f, key, p.time_ns).ok()?.0
     } else {
-        tracker_predict_for_association(&f.tracker, key, p.time_ns)
-            .ok()?
-            .0
+        tracker_predict_checked(&f.tracker, key, p.time_ns).ok()?.0
     };
     let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
     let (o, c) = plot_offset(&row, &conv.m);
