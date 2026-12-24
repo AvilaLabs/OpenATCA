@@ -881,7 +881,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [cov, slow, track, rest]
+        leg: [session-lib, session-tests, cov, track, measure, node, rest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Configure isolated synthetic data root
@@ -911,7 +911,7 @@ jobs:
         if: matrix.leg == 'rest'
         run: timeout 10m cargo +1.89.0 run --offline --manifest-path validation/oa-vectors/Cargo.toml --target-dir "$RUNNER_TEMP/oa-vectors-target" --locked
       - name: Test (release, aarch64)
-        run: cargo +1.89.0 test $(python3 .github/scripts/test_shard.py "${{ matrix.leg }}") --no-fail-fast --release --locked
+        run: python3 .github/scripts/test_shard.py run "${{ matrix.leg }}" --no-fail-fast --release --locked
       - name: Native C and Python FFI vectors (aarch64)
         if: matrix.leg == 'rest'
         run: |

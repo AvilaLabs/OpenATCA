@@ -646,7 +646,7 @@ jobs:
           cmp "$x86/vectors.records" "$RUNNER_TEMP/qemu.records"
           echo "the arm64 SPARK build under QEMU gives the x86-64 records byte for byte" | tee -a "$GITHUB_STEP_SUMMARY"
   # The release-profile workspace tests, in their own job so the longest step of `check` does not set
-  # how long a landing waits. Two legs run in parallel: the slowest packages, and every other package
+  # how long a landing waits. The legs run in parallel: the slowest packages, and every other package
   # (.github/scripts/test_shard.py holds the one list; its test proves the legs cover the workspace).
   test:
     runs-on: ubuntu-24.04
@@ -655,7 +655,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [cov, slow, track, rest]
+        leg: [session-lib, session-tests, cov, track, measure, node, rest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -689,7 +689,7 @@ jobs:
       - name: Remove stale cached example executables
         run: rm -rf target/debug/examples target/release/examples
       - name: Test
-        run: cargo +1.89.0 test $(python3 .github/scripts/test_shard.py "${{ matrix.leg }}") --no-fail-fast --release --locked
+        run: python3 .github/scripts/test_shard.py run "${{ matrix.leg }}" --no-fail-fast --release --locked
   # The dev profile (opt-level 1, debug assertions and overflow checks on). The debug_assert! checks
   # never run in the release-only test job above.
   debug-assertions:
@@ -701,7 +701,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [cov, slow, track, rest]
+        leg: [session-lib, session-tests, cov, track, measure, node, rest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Configure isolated synthetic data root
@@ -725,4 +725,4 @@ jobs:
       - name: Remove stale cached example executables
         run: rm -rf target/debug/examples target/release/examples
       - name: Test (dev profile)
-        run: cargo +1.89.0 test $(python3 .github/scripts/test_shard.py "${{ matrix.leg }}") --no-fail-fast --locked
+        run: python3 .github/scripts/test_shard.py run "${{ matrix.leg }}" --no-fail-fast --locked
