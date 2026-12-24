@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-139",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A standby that goes on out of step, leaves a cutoff out, or repeats a frame number shows a picture that is not the live one and does not say so."
+}

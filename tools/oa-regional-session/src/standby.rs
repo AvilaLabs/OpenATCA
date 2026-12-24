@@ -5,24 +5,36 @@
 //! It applies every whole record as soon as the file holds it, whether or not the disk does: what a
 //! process wrote stays with the system when the process dies. A record not yet whole is waited for,
 //! never judged. It ends when the live log does: closed, stopped, or left by an engine that is gone,
-//! which the lock beside the log tells (`log_lock`). It does not yet take over.
+//! which the lock beside the log tells (`log_lock`). Then, or when an operator has ordered it, a standby
+//! in step that has a feed of its own goes on with the session in the live engine's place (OA-REG-139).
 
-use crate::input_log::{InputSide, StreamReader};
+use crate::commands::read_stamp;
+use crate::host_faults::HostWatch;
+use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
-use crate::input_log_recover::{apply_records, Carried};
+use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
 use crate::input_log_set::LogSource;
 use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
+use crate::ReceiptBatch;
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// How long the standby sleeps at the end of the live log before it looks for more. A cutoff comes
 /// each second, so this adds little to how far the standby is behind and costs little when idle.
 const TAIL_POLL: Duration = Duration::from_millis(2);
+
+/// The cutoffs a standby keeps of its own feed, the newest: more seconds than the live log can lack when
+/// its engine is lost. The log is up to 10 s behind the picture on a slow disk (`durable_sync`), an
+/// engine that hangs is given up after 2.5 s, and a switch takes less than 5.
+const HELD_CUTOFFS: usize = 20;
 
 /// The standby's own log, in its directory.
 pub const LOG_FILE: &str = "session.oalog";
@@ -40,6 +52,98 @@ enum End {
     Succeeded,
 }
 
+/// Whether the standby goes on with the session in the live engine's place. This alone decides it, so a
+/// third party that has to agree is asked here.
+fn goes_on(end: Option<End>, in_step: bool, ordered: bool) -> bool {
+    let engine_ended = match end {
+        Some(End::EngineGone) => true,
+        Some(End::Finished) => ordered,
+        // The session of a stopped log went on without it, and another standby has this one.
+        Some(End::Stopped | End::Succeeded) | None => false,
+    };
+    engine_ended && in_step
+}
+
+/// What a standby hears itself, held until it is known whether the live log has it.
+struct Held {
+    feed: Receiver<ReceiptBatch>,
+    cutoffs: VecDeque<ReceiptBatch>,
+    /// The receipt time of the newest cutoff given up for a later one.
+    dropped: Option<i64>,
+}
+
+impl Held {
+    /// Takes what the feed has by now.
+    fn listen(&mut self) {
+        while let Ok(batch) = self.feed.try_recv() {
+            if self.cutoffs.len() == HELD_CUTOFFS {
+                self.dropped = self.cutoffs.pop_front().map(|old| old.receipt_ns);
+            }
+            self.cutoffs.push_back(batch);
+        }
+    }
+
+    /// The next cutoff after `last`, waited for; none when the feed has ended.
+    fn next_after(&mut self, last: Option<i64>) -> Option<ReceiptBatch> {
+        loop {
+            let batch = match self.cutoffs.pop_front() {
+                Some(batch) => batch,
+                None => self.feed.recv().ok()?,
+            };
+            if last.is_none_or(|last| batch.receipt_ns > last) {
+                return Some(batch);
+            }
+        }
+    }
+}
+
+/// What a standby takes over with: its own feed, and where each frame it then makes is given.
+pub struct Own<'a> {
+    pub feed: Receiver<ReceiptBatch>,
+    /// Set when an operator has ordered the switch. The live engine's session is then closed, by its
+    /// own program, and the standby goes on from where it ended.
+    pub ordered: &'a AtomicBool,
+    /// Set when the session it serves after the switch is to end: no cutoff is stepped from then on.
+    pub closed: &'a AtomicBool,
+    /// Called once the session is this standby's, which no other can then take, and before anything else is
+    /// done: up to a second before the first frame. What displays connect to is opened here.
+    pub taken: &'a mut dyn FnMut(),
+    pub shown: &'a mut dyn FnMut(&RegionalRuntime, &Applied),
+    /// The entry audit chain of the live engine, for one that has a chain: a record it holds and its log
+    /// does not is carried to the standby's own.
+    pub old_chain: Option<&'a Path>,
+}
+
+/// Steps the session at each cutoff `next` gives, through its log, with the notices of its host, and
+/// gives each result to `shown`. Returns the count of the cutoffs.
+pub fn serve(
+    runtime: &mut RegionalRuntime,
+    log: &mut FileLog,
+    mut watch: HostWatch,
+    mut next: impl FnMut() -> Option<ReceiptBatch>,
+    shown: &mut dyn FnMut(&RegionalRuntime, &Applied),
+) -> u64 {
+    let mut cutoffs = 0;
+    while let Some(batch) = next() {
+        let stamp = read_stamp();
+        for notice in watch.before_cutoff(stamp).into_iter().flatten() {
+            let input = LogInput::HostNotice {
+                class: notice.class,
+                value: notice.value,
+            };
+            log.apply(runtime, &input);
+        }
+        let applied = log.apply(runtime, &LogInput::Step { batch, stamp });
+        watch.after_frame(stamp.monotonic_ns, read_stamp().monotonic_ns);
+        shown(runtime, &applied);
+        if let Some(frame) = applied.frame {
+            crate::runtime::regional_reclaim(runtime, *frame);
+        }
+        cutoffs += 1;
+    }
+    cutoffs
+}
+
 /// A log as it grows. It ends once what is beside it says that nothing more comes and every byte
 /// written before that has been read.
 struct Tail<'a, R> {
@@ -48,6 +152,7 @@ struct Tail<'a, R> {
     stopped: PathBuf,
     successor: PathBuf,
     live: &'a mut Watch,
+    held: Option<&'a mut Held>,
     end: &'a Cell<Option<End>>,
 }
 
@@ -57,6 +162,9 @@ impl<R: Read> LogSource for BufReader<Tail<'_, R>> {}
 impl<R: Read> Read for Tail<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
+            if let Some(held) = self.held.as_mut() {
+                held.listen();
+            }
             let ended = self.end.get().is_some();
             let n = self.log.read(buf)?;
             if n > 0 || ended {
@@ -94,6 +202,14 @@ pub struct Followed {
     /// The live engine died and closed nothing. A standby in step is then marked as the one that goes
     /// on from its log.
     pub engine_gone: bool,
+    /// Whether an operator had ordered the switch.
+    pub ordered: bool,
+    /// The cutoffs it made itself after it took over, if it did.
+    pub took_over: Option<u64>,
+    /// Its feed gave more cutoffs than it holds before the live log had them: the session lacks some.
+    pub feed_lost: bool,
+    /// What the live engine's entry audit chain held behind the last flush its log holds.
+    pub chain: crate::entry_chain_start::Carried,
     /// The close of the standby's own log.
     pub own: LogSummary,
     /// One line for each weather file the live log names that could not be had.
@@ -124,12 +240,15 @@ impl Followed {
             ));
         }
         if self.engine_gone {
-            out.push_str("\nthe live engine is gone; this standby is ");
-            out.push_str(if self.in_step() {
-                "its successor"
-            } else {
-                "not in step and does not go on"
-            });
+            out.push_str("\nthe live engine is gone");
+        }
+        if let Some(cutoffs) = self.took_over {
+            out.push_str(&format!("\ntook over\tcutoffs {cutoffs}"));
+        } else if self.ordered {
+            out.push_str("\nSWITCH REFUSED: the standby is not in step");
+        }
+        if self.feed_lost {
+            out.push_str("\nthe session lacks cutoffs its feed gave while it was not in step");
         }
         for line in &self.weather_missing {
             out.push_str(&format!("\nweather_missing\t{line}"));
@@ -140,36 +259,56 @@ impl Followed {
 
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
 /// writes what it applies to a log ([`LOG_FILE`]) and audit chains of its own in the new directory
-/// `own`. An error is a fault of the live log, a session the standby cannot be in step with, or an
-/// engine that is gone and that another standby went on from.
-pub fn follow(mut runtime: RegionalRuntime, log: &Path, own: &Path) -> Result<Followed, String> {
+/// `own_dir`. With `own` it goes on with the session when [`goes_on`] says so, until its feed ends. An
+/// error is a fault of the live log, a session the standby cannot be in step with, or an engine that
+/// is gone and that another standby went on from.
+pub fn stand_by(
+    mut runtime: RegionalRuntime,
+    log: &Path,
+    own_dir: &Path,
+    own: Option<Own<'_>>,
+) -> Result<Followed, String> {
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, Mode::Live)?;
     let mut live = Watch::new(log)?;
     let end = Cell::new(None);
+    let (mut held, serving) = match own {
+        Some(own) => (
+            Some(Held {
+                feed: own.feed,
+                cutoffs: VecDeque::with_capacity(HELD_CUTOFFS),
+                dropped: None,
+            }),
+            Some((
+                own.ordered,
+                own.closed,
+                (own.taken, own.shown),
+                own.old_chain,
+            )),
+        ),
+        None => (None, None),
+    };
     let tail = Tail {
         log: file,
         finished: durable_path(log),
         stopped: stop_path(log),
         successor: successor_path(log),
         live: &mut live,
+        held: held.as_mut(),
         end: &end,
     };
     let adaptation = regional_adaptation_sha256(&runtime);
     let mut reader = StreamReader::new(BufReader::with_capacity(1 << 16, tail), &adaptation)
         .map_err(|fault| named(&fault, log, &runtime))?;
-    std::fs::create_dir(own).map_err(|e| format!("the standby's directory: {e}"))?;
-    let mut copy = FileLog::create(&own.join(LOG_FILE), adaptation)?;
-    *copy.side_mut() = InputSide::in_dir(own);
-    // Its sync is beside its step: a writer behind the step says in the log when it falls behind,
-    // and this log holds the live one's records and no other.
-    copy.sync_beside_step();
+    std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))?;
+    let mut copy = FileLog::create(&own_dir.join(LOG_FILE), adaptation)?;
+    *copy.side_mut() = InputSide::in_dir(own_dir);
     copy.begin_rebuild();
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
-    crate::runtime::regional_replay_weather(&mut runtime, weather.clone());
+    crate::runtime::regional_replay_weather(&mut runtime, Some(weather.clone()));
     let mut carried = Carried::default();
     let fault = apply_records(&mut reader, &mut copy, &mut runtime, &mut carried)?;
-    copy.end_rebuild();
+    drop(reader);
     let end = end.get();
     // A log its engine did not close may end inside a record.
     let torn = end != Some(End::Finished);
@@ -179,20 +318,56 @@ pub fn follow(mut runtime: RegionalRuntime, log: &Path, own: &Path) -> Result<Fo
     if end == Some(End::Succeeded) {
         return Err(format!("another standby went on from {}", log.display()));
     }
-    let followed = Followed {
+    // What its own disk did not take is known before it is decided whether it goes on.
+    copy.end_rebuild();
+    let weather_missing = weather.missing_lines();
+    let in_step = copy.stop().is_none() && weather_missing.is_empty();
+    let ordered = serving
+        .as_ref()
+        .is_some_and(|(ordered, ..)| ordered.load(Ordering::Acquire));
+    let mut took_over = None;
+    let mut feed_lost = false;
+    let mut chain = crate::entry_chain_start::Carried::default();
+    if goes_on(end, in_step, ordered) {
+        succeed(log, &own_dir.join(LOG_FILE))?;
+        if let (Some(held), Some((_, closed, (taken, shown), old_chain))) = (held.as_mut(), serving)
+        {
+            taken();
+            copy.begin_rebuild();
+            begin_own_run(&mut copy, &mut runtime, &carried)?;
+            copy.end_rebuild();
+            chain = carry_chain(old_chain, &runtime);
+            crate::runtime::regional_replay_weather(&mut runtime, None);
+            let last = carried.last_receipt_ns;
+            feed_lost = held.dropped > last;
+            let watch = carried
+                .last_stamp
+                .map_or_else(HostWatch::new, |last| HostWatch::after_restart(last, false));
+            let next = || {
+                let next = held.next_after(last);
+                next.filter(|_| !closed.load(Ordering::Acquire))
+            };
+            took_over = Some(serve(&mut runtime, &mut copy, watch, next, shown));
+        }
+    }
+    Ok(Followed {
         records: carried.records,
         cutoffs: carried.cutoffs,
         last_state: carried.last_state,
         stopped: (end == Some(End::Stopped)).then(|| known(log).unwrap_or_default()),
         engine_gone: end == Some(End::EngineGone),
+        ordered,
+        took_over,
+        feed_lost,
+        chain,
         own: copy.finish(),
-        weather_missing: weather.missing_lines(),
-    };
-    // One that is not in step leaves the name to a standby that is.
-    if followed.engine_gone && followed.in_step() {
-        succeed(log, &own.join(LOG_FILE))?;
-    }
-    Ok(followed)
+        weather_missing,
+    })
+}
+
+/// Follows the live log as [`stand_by`] does, with no feed of its own to go on with.
+pub fn follow(runtime: RegionalRuntime, log: &Path, own_dir: &Path) -> Result<Followed, String> {
+    stand_by(runtime, log, own_dir, None)
 }
 
 #[cfg(test)]

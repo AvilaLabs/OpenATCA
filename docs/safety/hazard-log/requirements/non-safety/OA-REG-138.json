@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-138",
-  "function": "traffic_and_safety_status_display",
-  "rationale": "It decides which process a log belongs to and shows nothing. An engine that cannot have the lock does not begin its log and says why; one that runs is not touched by it.",
-  "register_clause": "An input log belongs to one live engine, and one standby is its successor."
-}

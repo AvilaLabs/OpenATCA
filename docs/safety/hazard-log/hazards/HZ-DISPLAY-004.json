@@ -21,40 +21,42 @@
     "OA-DIF-046",
     "OA-DIF-047",
     "OA-DIF-048",
+    "OA-DIF-049",
+    "OA-DIF-050",
+    "OA-DIF-051",
+    "OA-DIF-052",
+    "OA-DSP-193",
+    "OA-DSP-194",
+    "OA-DSP-197",
+    "OA-DSP-198",
+    "OA-DSP-199",
+    "OA-IFC-023",
     "OA-REG-109",
     "OA-REG-110",
     "OA-REG-111",
     "OA-REG-112",
     "OA-REG-114",
-    "OA-REG-120",
-    "OA-DIF-049",
-    "OA-DIF-050",
-    "OA-DIF-051",
-    "OA-DIF-052",
     "OA-REG-117",
     "OA-REG-118",
     "OA-REG-119",
+    "OA-REG-120",
     "OA-REG-123",
     "OA-REG-124",
+    "OA-REG-125",
+    "OA-REG-126",
+    "OA-REG-127",
+    "OA-REG-131",
+    "OA-REG-133",
+    "OA-REG-134",
+    "OA-REG-138",
+    "OA-REG-139",
     "OA-TRN-001",
     "OA-TRN-004",
     "OA-TRN-005",
     "OA-TRN-006",
     "OA-TRN-007",
     "OA-TRN-008",
-    "OA-TRN-016",
-    "OA-REG-125",
-    "OA-REG-126",
-    "OA-REG-127",
-    "OA-DSP-193",
-    "OA-DSP-194",
-    "OA-REG-131",
-    "OA-REG-133",
-    "OA-REG-134",
-    "OA-DSP-197",
-    "OA-DSP-198",
-    "OA-DSP-199",
-    "OA-IFC-023"
+    "OA-TRN-016"
   ],
   "source_refs": [
     {
@@ -884,6 +886,31 @@
       "requirement_id": "OA-IFC-023",
       "file": "tools/oa-regional-session/tests/interfacility_drill.rs",
       "test_name": "a_session_with_no_link_lost_has_no_link_status"
+    },
+    {
+      "requirement_id": "OA-REG-138",
+      "file": "tools/oa-regional-session/src/standby_tests.rs",
+      "test_name": "one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused"
+    },
+    {
+      "requirement_id": "OA-REG-138",
+      "file": "tools/oa-regional-session/tests/os_faults.rs",
+      "test_name": "a_standby_waits_for_an_engine_that_hangs_and_succeeds_one_that_is_killed"
+    },
+    {
+      "requirement_id": "OA-REG-139",
+      "file": "tools/oa-regional-session/src/standby_tests.rs",
+      "test_name": "a_standby_goes_on_from_an_engine_that_died_with_the_pictures_of_an_uninterrupted_session"
+    },
+    {
+      "requirement_id": "OA-REG-139",
+      "file": "tools/oa-regional-session/src/standby_tests.rs",
+      "test_name": "a_closed_session_goes_on_only_when_the_switch_was_ordered_and_a_stopped_one_never"
+    },
+    {
+      "requirement_id": "OA-REG-139",
+      "file": "tools/oa-regional-measure/tests/serving_cli.rs",
+      "test_name": "a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out"
     }
   ],
   "proof_refs": []

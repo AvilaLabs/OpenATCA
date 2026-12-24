@@ -1028,3 +1028,6 @@ fn a_close_behind_a_slow_disk_that_has_time_loses_nothing() {
 
 #[path = "entry_chain_torn_tests.rs"]
 mod torn;
+
+#[path = "standby_entry_tests.rs"]
+mod standby;

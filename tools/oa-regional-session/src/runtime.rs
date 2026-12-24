@@ -31,7 +31,6 @@ use oa_quarantine::{
 use oa_track::source_contract::REPORT_KINDS;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::Instant;
 
 use crate::stage_clock::{self, Stage};
 
@@ -2047,19 +2046,8 @@ fn runtime_item_outcome(
     item_index: usize,
     batch_ordinal: u64,
     reasons: u16,
-    clock_origin: Instant,
-    item_started: Instant,
 ) -> Result<InputOutcome, String> {
     let input_source = quarantine_source(event)?;
-    let started_at_ns = i64::try_from(
-        item_started
-            .checked_duration_since(clock_origin)
-            .ok_or("runtime quarantine clock regressed")?
-            .as_nanos(),
-    )
-    .map_err(|_| "runtime quarantine start clock overflow")?;
-    let completed_at_ns = i64::try_from(clock_origin.elapsed().as_nanos())
-        .map_err(|_| "runtime quarantine completion clock overflow")?;
     Ok(InputOutcome {
         identity: InputIdentity {
             source: input_source,
@@ -2068,10 +2056,11 @@ fn runtime_item_outcome(
         },
         refusal_reasons: ReasonFlags(reasons),
         clock_domain_id: QUARANTINE_CLOCK_DOMAIN_ID,
-        started_at_ns,
-        completed_at_ns,
-        // This is offline processing. Duration is observed only; input work is bounded by the
-        // route converter, fixed batch size, and bounded event fields, not interrupted by time.
+        // The cutoff's time, from the log, so that every engine and every replay shows the same one.
+        // Work on an item is bounded by the route converter, the fixed batch size and the bounded
+        // event fields, not by time.
+        started_at_ns: event.receipt_ns,
+        completed_at_ns: event.receipt_ns,
         elapsed_limit_ns: u64::MAX,
         work_units: MAX_RUNTIME_ITEM_WORK,
         work_limit: MAX_RUNTIME_ITEM_WORK,
@@ -2232,19 +2221,9 @@ fn quarantine_runtime_item(
     item_index: usize,
     batch_ordinal: u64,
     reasons: u16,
-    clock_origin: Instant,
-    item_started: Instant,
 ) -> Result<RuntimeQuarantineRecord, String> {
     let input_source = quarantine_source(event)?;
-    let outcome = runtime_item_outcome(
-        runtime,
-        event,
-        item_index,
-        batch_ordinal,
-        reasons,
-        clock_origin,
-        item_started,
-    )?;
+    let outcome = runtime_item_outcome(runtime, event, item_index, batch_ordinal, reasons)?;
     match route_input(&mut runtime.quarantine_queue, outcome)
         .map_err(|error| format!("quarantine core invariant: {error:?}"))?
     {
@@ -2271,18 +2250,8 @@ fn accept_runtime_item(
     event: &crate::input::NormalizedEvent,
     item_index: usize,
     batch_ordinal: u64,
-    clock_origin: Instant,
-    item_started: Instant,
 ) -> Result<(), String> {
-    let outcome = runtime_item_outcome(
-        runtime,
-        event,
-        item_index,
-        batch_ordinal,
-        0,
-        clock_origin,
-        item_started,
-    )?;
+    let outcome = runtime_item_outcome(runtime, event, item_index, batch_ordinal, 0)?;
     match route_input(&mut runtime.quarantine_queue, outcome)
         .map_err(|error| format!("quarantine core invariant: {error:?}"))?
     {
@@ -4776,12 +4745,12 @@ pub(crate) fn regional_weather_lost(
         .map_or_else(Default::default, |replay| replay.lost.clone())
 }
 
-/// Gives a replay the store its log's weather files are read from.
+/// Gives a replay the store its log's weather files are read from; with none the session is live.
 pub(crate) fn regional_replay_weather(
     runtime: &mut RegionalRuntime,
-    replay: crate::weather::WeatherReplay,
+    replay: Option<crate::weather::WeatherReplay>,
 ) {
-    surveillance::surveillance_weather_input(&mut runtime.surveillance).replay = Some(replay);
+    surveillance::surveillance_weather_input(&mut runtime.surveillance).replay = replay;
 }
 
 /// Gives the session the auto-acquisition areas the file carries (OA-TRK-459). Called once, before
@@ -6265,7 +6234,6 @@ fn execute(
         next_frame_sequence,
     } = plan;
     let batch_ordinal = next_frame_sequence;
-    let processing_started = Instant::now();
     let mut quarantine_records = Vec::new();
     // The flight name and reason of each set-aside item, for the status strip.
     let mut refused_lines: Vec<String> = Vec::new();
@@ -6301,7 +6269,6 @@ fn execute(
     work_admit(runtime, crate::frame_work::FrameWork::ApplyEvents);
     let apply_mark = stage_clock::enter(Stage::ApplyEvents);
     for event in &batch.events {
-        let item_started = Instant::now();
         let phase_stage = if is_phase_candidate(event) {
             Some(surveillance::phase_stage(&runtime.surveillance, event)?)
         } else {
@@ -6516,15 +6483,8 @@ fn execute(
                     return Err("refused filed route lacks an availability fence".into());
                 }
             }
-            let record = quarantine_runtime_item(
-                runtime,
-                event,
-                item_index,
-                batch_ordinal,
-                reasons,
-                processing_started,
-                item_started,
-            )?;
+            let record =
+                quarantine_runtime_item(runtime, event, item_index, batch_ordinal, reasons)?;
             // The description of the set-aside item is the non-safety part; the quarantine queue
             // it was routed to, and the line on the strip, are not.
             if work_admit(runtime, crate::frame_work::FrameWork::QuarantineRecords) {
@@ -6550,14 +6510,7 @@ fn execute(
             continue;
         }
 
-        accept_runtime_item(
-            runtime,
-            event,
-            item_index,
-            batch_ordinal,
-            processing_started,
-            item_started,
-        )?;
+        accept_runtime_item(runtime, event, item_index, batch_ordinal)?;
         let flight_outcome = flight::flight_apply_event(&mut runtime.flights, event)
             .map_err(|error| format!("accepted flight commit invariant: {error:?}"))?;
         commit_flight_key(runtime, pending_flight_key, event, flight_outcome)?;

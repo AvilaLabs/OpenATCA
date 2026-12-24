@@ -47,12 +47,95 @@ impl Live {
     }
 
     fn step(&mut self, second: u32) {
+        self.shown(second);
+    }
+
+    fn shown(&mut self, second: u32) -> Shown {
         let input = LogInput::Step {
-            batch: self.load.batch(second).unwrap(),
+            batch: fed(&self.load, second),
             stamp: second_stamp(second),
         };
-        self.log.apply(&mut self.runtime, &input);
+        let applied = self.log.apply(&mut self.runtime, &input);
+        Shown::of(&self.runtime, &applied)
     }
+}
+
+/// What the feed gives at `second`: at the third also a route the session refuses, which waits in the
+/// list of quarantined items from then on.
+fn fed(load: &ScaleLoad, second: u32) -> ReceiptBatch {
+    let mut batch = load.batch(second).unwrap();
+    if second == 3 {
+        let (at, sequence) = (batch.receipt_ns, (u64::from(second) + 1) << 20);
+        let route = format!(
+            "v1\t{at}\t{at}\t{sequence}\tROUTE\t{:032x}\tABCDEF\tZAU1\tFILED_ROUTE\tPLAN00000001\tFIXB\tNOT A:ROUTE",
+            1
+        );
+        let route = crate::input::parse_event_line_into(&route, &mut batch.route_text);
+        batch.events.push(route.unwrap());
+    }
+    batch
+}
+
+/// What a display is given of one cutoff: the number of the frame, its time, its tracks, its alerts and
+/// its lists, and the statuses.
+#[derive(Debug)]
+struct Shown {
+    number: u64,
+    picture: (i64, String),
+    statuses: String,
+}
+
+impl Shown {
+    fn of(runtime: &RegionalRuntime, applied: &Applied) -> Self {
+        let s = &applied.frame.as_ref().unwrap().surveillance;
+        let frame = runtime.presentation_frame().unwrap();
+        let statuses = frame.statuses.iter().map(|s| s.text.as_str());
+        Self {
+            number: frame.header.sequence,
+            picture: (
+                s.time_ns,
+                format!(
+                    "{:?}{:?}{:?}{:?}",
+                    s.tracks, s.flags, s.ca_open, frame.lists
+                ),
+            ),
+            statuses: statuses.collect::<Vec<_>>().join("|"),
+        }
+    }
+}
+
+type Ended = (Result<Followed, String>, Vec<Shown>);
+
+/// A standby of `log` with a feed of its own, on a thread; its files are in `dir/standby`. The session it
+/// goes on with is closed when it has shown five frames.
+fn standing_by(
+    dir: &Path,
+    log: &Path,
+    ordered: bool,
+) -> (
+    std::sync::mpsc::Sender<ReceiptBatch>,
+    std::thread::JoinHandle<Ended>,
+) {
+    let (log, own_dir) = (log.to_owned(), dir.join("standby"));
+    let (heard, feed) = std::sync::mpsc::channel();
+    let standby = std::thread::spawn(move || {
+        let mut frames = Vec::new();
+        let closed = AtomicBool::new(false);
+        let own = Own {
+            feed,
+            ordered: &AtomicBool::new(ordered),
+            closed: &closed,
+            shown: &mut |runtime, applied| {
+                frames.push(Shown::of(runtime, applied));
+                closed.store(frames.len() == 5, Ordering::Release);
+            },
+            taken: &mut || (),
+            old_chain: None,
+        };
+        let ended = stand_by(runtime(LoadVariant::Conus), &log, &own_dir, Some(own));
+        (ended, frames)
+    });
+    (heard, standby)
 }
 
 // Derivation: a log of 5 cutoffs is given to the standby a byte at a time. With all of a record there
@@ -224,6 +307,175 @@ fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
     let refused = begun_again(&live.path);
     assert!(refused.contains("successor file"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the live engine makes 5 cutoffs and dies. The feed gave the standby those five, and 6 and 7
+// that no engine stepped; 8 to 11 come after, and the session is closed after the frame of 10. The standby
+// shows 6 to 10 and no other, each with the tracks
+// and alerts of a session nobody interrupted. Its first frame has a number past any the old engine can
+// have shown and says that the picture was absent. The old engine had said that its log was behind, its
+// picture late and its host on battery: none of this is said of the new one. The standby's log is the live
+// one, byte for byte, then one step of the frame number, and holds the ten cutoffs.
+// The route refused at the third cutoff is listed with the time of that cutoff by both.
+// REQ: OA-REG-139
+#[test]
+fn a_standby_goes_on_from_an_engine_that_died_with_the_pictures_of_an_uninterrupted_session() {
+    let (dir, _) = written("standby-takeover");
+    let whole = dir.join("whole");
+    std::fs::create_dir(&whole).unwrap();
+    let mut uninterrupted = Live::new(&whole);
+    let mut live = Live::new(&dir);
+    // With no writer behind the step the line that the log is behind stands until it is cleared.
+    live.log.sync_beside_step();
+    let (heard, standby) = standing_by(&dir, &live.path, false);
+    let mut last_number = 0;
+    for second in 1..=5 {
+        heard.send(fed(&live.load, second)).unwrap();
+        last_number = live.shown(second).number;
+        uninterrupted.step(second);
+        if second == 4 {
+            for said in [
+                LogInput::LogBehind { lag: 3 },
+                LogInput::HostNotice {
+                    class: crate::host_faults::CLASS_LATE,
+                    value: 200,
+                },
+                LogInput::Power {
+                    on_mains: false,
+                    runtime_left_s: 600,
+                },
+            ] {
+                live.log.apply(&mut live.runtime, &said);
+            }
+        }
+    }
+    let set_aside = &uninterrupted.runtime.presentation_frame().unwrap().lists;
+    let set_aside = set_aside
+        .iter()
+        .find(|row| row.list == oa_display_interface::LIST_QUARANTINED);
+    assert_eq!(set_aside.unwrap().time_ns, 3_000_000_000);
+    let of_the_host = |said: &str| {
+        let lines = ["INPUT LOG BEHIND", "PICTURE LATE", "ON BATTERY"];
+        lines.map(|line| said.contains(line))
+    };
+    let last = live.runtime.presentation_frame().unwrap();
+    let last = last.statuses.iter().map(|s| s.text.as_str());
+    assert_eq!(of_the_host(&last.collect::<Vec<_>>().join("|")), [true; 3]);
+    for second in 6..=7 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    drop(live.log);
+    for second in 8..=11 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    drop(heard);
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert_eq!((ended.cutoffs, ended.took_over), (5, Some(5)), "{ended:?}");
+    assert!(ended.engine_gone && ended.in_step() && !ended.feed_lost);
+    let due: Vec<_> = (6..=10).map(|s| uninterrupted.shown(s).picture).collect();
+    let pictures: Vec<_> = frames.iter().map(|shown| shown.picture.clone()).collect();
+    assert_eq!(pictures, due);
+    assert!(frames[0].number > last_number + (1 << 20), "{last_number}");
+    assert!(frames[0]
+        .statuses
+        .contains("ENGINE RESTARTED - PICTURE ABSENT"));
+
+    // A later frame may say that the log of this engine is behind: it steps five cutoffs at once.
+    assert_eq!(of_the_host(&frames[0].statuses), [false; 3]);
+
+    let own = dir.join("standby").join(LOG_FILE);
+    let (was, is) = (bytes_of(&live.path).unwrap(), bytes_of(&own).unwrap());
+    assert!(is.starts_with(&was));
+    let adaptation = regional_adaptation_sha256(&live.runtime);
+    let mut reader = StreamReader::new(&is[..], &adaptation).unwrap();
+    let mut steps_at = Vec::new();
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        let class = crate::host_faults::CLASS_FRAME_NUMBER;
+        if matches!(input, LogInput::HostNotice { class: of, .. } if of == class) {
+            steps_at.push(reader.consumed_bytes());
+        }
+    }
+    assert!(
+        steps_at.len() == 1 && steps_at[0] > was.len() as u64,
+        "{steps_at:?}"
+    );
+    let again = follow(runtime(LoadVariant::Conus), &own, &dir.join("again")).unwrap();
+    assert!(again.in_step());
+    assert_eq!(again.cutoffs, 10);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a session that its program closes is over, and a standby with the next cutoff in hand does
+// not make it. When the switch was ordered it does. When the live log had stopped, the order is refused
+// with the reason: the session went on after the log, and the standby has none of that.
+// REQ: OA-REG-139, OA-REG-078
+#[test]
+fn a_closed_session_goes_on_only_when_the_switch_was_ordered_and_a_stopped_one_never() {
+    for (name, ordered, stopped) in [
+        ("closed", false, false),
+        ("ordered", true, false),
+        ("stopped", true, true),
+    ] {
+        let (dir, _) = written(&format!("standby-{name}"));
+        crate::input_log_file::set_thread_limits(stopped.then_some((4, 1 << 32)));
+        let mut live = Live::new(&dir);
+        crate::input_log_file::set_thread_limits(None);
+        let (heard, standby) = standing_by(&dir, &live.path, ordered);
+        for second in 1..=4 {
+            // The standby of the log that stopped may have ended by now.
+            let _ = heard.send(fed(&live.load, second));
+            if second < 4 {
+                live.step(second);
+            }
+        }
+        live.log.finish();
+        drop(heard);
+        let (ended, frames) = standby.join().unwrap();
+        let ended = ended.unwrap();
+        let goes_on = ordered && !stopped;
+        assert_eq!(ended.took_over, goes_on.then_some(1), "{name} {ended:?}");
+        assert_eq!(frames.len(), usize::from(goes_on), "{name}");
+        assert_eq!(successor_path(&live.path).exists(), goes_on, "{name}");
+        let text = ended.text();
+        let refused = text.contains("OUT OF STEP: the live log stopped")
+            && text.contains("SWITCH REFUSED: the standby is not in step");
+        assert_eq!(refused, stopped, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// Derivation: the feed gives 23 cutoffs before the live log has one. The standby holds the newest 20, so
+// 1 to 3 are given up. From a log that ends at 5 the next cutoff is 6 and none is lacking. The one after 3
+// is 4; a log that ends at 2 lacks 3, which is what `feed_lost` states.
+// REQ: OA-REG-139
+#[test]
+fn a_standby_holds_the_newest_cutoffs_of_its_feed_and_knows_the_last_it_gave_up() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 1,
+        variant: LoadVariant::Conus,
+    });
+    let at = |second| load.batch(second).unwrap().receipt_ns;
+    let holding = || {
+        let (heard, feed) = std::sync::mpsc::channel();
+        let mut held = Held {
+            feed,
+            cutoffs: VecDeque::new(),
+            dropped: None,
+        };
+        for second in 1..=23 {
+            heard.send(load.batch(second).unwrap()).unwrap();
+        }
+        held.listen();
+        held
+    };
+    let mut held = holding();
+    assert_eq!((held.cutoffs.len(), held.dropped), (20, Some(at(3))));
+    assert_eq!(held.next_after(Some(at(5))).unwrap().receipt_ns, at(6));
+    assert_eq!(holding().next_after(Some(at(3))).unwrap().receipt_ns, at(4));
+    assert!(held.dropped > Some(at(2)) && held.dropped <= Some(at(3)));
+    assert!(held.next_after(Some(at(23))).is_none());
 }
 
 // Derivation: a byte of the third record is changed, so its digest is wrong and the standby names it:

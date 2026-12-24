@@ -285,7 +285,7 @@ areas, `ident` is the area id, `state` the area status, `time_ns` the end of a h
 id and status word. Holds and sectors, `number` is the row index (the sector heading is state 0),
 and the text is the engine's line. Quarantined, list 6: one row for each of the three inputs (`FLTDATA`, `SURVEIL`, `ADAPT` in
 `ident`) that holds items for manual handling, state 1, `other` the reason bits of the oldest
-waiting item as a u64, `time_ns` when it was completed and `number` how many items wait. Only the
+waiting item as a u64, `time_ns` the time of the update that refused it and `number` how many items wait. Only the
 oldest waiting item of each input is readable. Coast list, list 7: one row for each aircraft on
 the scope's coast list, `ident` its callsign, `number` its address, `time_ns` its age in
 nanoseconds from whole seconds (-1 when the age is not known), state 1 or 2 when its callsign is

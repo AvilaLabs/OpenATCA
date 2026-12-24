@@ -105,6 +105,8 @@ pub(crate) struct Carried {
     /// The stamp of the last cutoff and the state digest there.
     pub(crate) last_stamp: Option<crate::entry_audit::Stamp>,
     pub(crate) last_state: Option<[u8; 32]>,
+    /// The receipt time of the last cutoff.
+    pub(crate) last_receipt_ns: Option<i64>,
     /// Whether the old engine last said that its picture was late, and that its host ran on battery.
     late: bool,
     on_battery: bool,
@@ -135,8 +137,11 @@ pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
         {
             return Err(reason.clone());
         }
-        if let LogInput::Step { stamp, .. } | LogInput::StepPerformance { stamp, .. } = &input {
+        if let LogInput::Step { stamp, batch } | LogInput::StepPerformance { stamp, batch, .. } =
+            &input
+        {
             carried.last_stamp = Some(*stamp);
+            carried.last_receipt_ns = Some(batch.receipt_ns);
             if let Evidence::Frame { state, .. } = &applied.evidence {
                 carried.cutoffs += 1;
                 carried.last_state = Some(*state);
@@ -278,7 +283,7 @@ pub fn resume(
 /// Has the rows that wait in the rebuilt session looked for on the old run's chain
 /// ([`crate::entry_chain_start::carry`]): the session's first input then takes those as recorded and
 /// the others as lost.
-fn carry_chain(
+pub(crate) fn carry_chain(
     old: Option<&Path>,
     runtime: &crate::runtime::RegionalRuntime,
 ) -> crate::entry_chain_start::Carried {

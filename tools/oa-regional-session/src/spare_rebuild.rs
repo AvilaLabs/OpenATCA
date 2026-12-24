@@ -419,7 +419,7 @@ pub fn rebuild(
     let mut compare = Compare::new(live, mode);
     let mut written = Ok(());
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
-    crate::runtime::regional_replay_weather(&mut runtime, weather.clone());
+    crate::runtime::regional_replay_weather(&mut runtime, Some(weather.clone()));
     let fault = replay_stream(&mut runtime, &mut side, source, |record, item| {
         compare.unpictured = weather.lost.load(std::sync::atomic::Ordering::Relaxed);
         if let (Some(sink), Ok(())) = (out.as_mut(), &written) {

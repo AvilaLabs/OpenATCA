@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-138",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Two engines that go on from one log, or a standby that takes a hung engine for one that is gone, serve two pictures, of which one is old."
+}

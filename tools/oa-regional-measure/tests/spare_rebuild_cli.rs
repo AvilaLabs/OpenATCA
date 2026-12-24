@@ -205,7 +205,7 @@ fn a_log_being_written_by_another_process_rebuilds_to_its_last_whole_record() {
 
 // Derivation: a finished log of 5 records is followed to its end and the standby's own log is the same
 // bytes, exit 0. The log of an engine that is gone (no closing line, a free lock) is followed too, and
-// the standby says it is the successor. A second one is refused with exit 1 and the reason.
+// the standby says so and is its successor. A second one is refused with exit 1 and the reason.
 // REQ: OA-REG-137, OA-REG-138
 #[test]
 fn a_standby_process_follows_a_log_to_its_end_and_a_second_successor_is_refused() {
@@ -232,7 +232,7 @@ fn a_standby_process_follows_a_log_to_its_end_and_a_second_successor_is_refused(
     let gone = follow("successor");
     let stdout = String::from_utf8_lossy(&gone.stdout);
     assert_eq!(gone.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("this standby is its successor"), "{stdout}");
+    assert!(stdout.contains("the live engine is gone"), "{stdout}");
     let second = follow("second");
     let stderr = String::from_utf8_lossy(&second.stderr);
     assert_eq!(second.status.code(), Some(1), "{stderr}");

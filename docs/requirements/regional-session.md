@@ -977,12 +977,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **What it applies.** Every whole record, checked as in a replay (OA-REG-077), as soon as the file holds it. It does not wait for the disk to: what a
     process wrote stays with the system when the process dies, and a loss of power takes both. A record not yet whole is waited for. It looks for more every
     2 ms (`TAIL_POLL`).
-  - **Its own log** waits for the disk at each cutoff, beside the step, so it never says that it is behind (OA-REG-115): it holds the live log's records and no other.
+  - **Its own log** is written behind the step as a live one is, and waits for the disk when it is behind it. That is not recorded (OA-REG-109, The old records): it holds the live log's records and no other.
   - **How it ends.** With the live log: closed by its session, exit 0. A log that stopped (OA-REG-078) ends it with `OUT OF STEP`, since the session goes on
     without a log, and exit 1. So do a stop of its own log and a weather file it could not have. Left by an engine that is gone (OA-REG-138): it reads what is
     left, a last record cut off by the death set aside, and says so. A record that does not verify is refused by its number, and a
     training log as in OA-REG-104.
-  - **Limits.** It does not take over. It must be built as the live session was, with the same profile, since the state
+  - **Limits.** Without a feed it does not take over (OA-REG-139). It must be built as the live session was, with the same profile, since the state
     digest holds the drawing. This program builds the synthetic scale session: a log whose session was given terrain data is followed without it, and nothing says so but
     the evidence files, which then differ. Its log names weather files that are in the live log's store and not in its own. A log that rolls into chunks is not read.
   - **Source.** Ours.
@@ -998,6 +998,32 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     1.2 s on the two machines measured, for a process of 93 MB. The core file is kept at that price.
   - **Source.** Ours.
   - **Tests.** `src/standby_tests.rs`, `tests/os_faults.rs`.
+- **OA-REG-139** The standby goes on with the session when the live engine is gone, on one machine. `regional-scale-load --standby LOG DIR
+  --feed-from UNIX_S` hears the same feed as the live engine, `--serve LOG --feed-from UNIX_S`, and from its first cutoff on it makes the frames the live
+  engine would have made: tracks, flags, open alerts and lists equal those of an uninterrupted session at every cutoff (`standby::stand_by`).
+  - **When.** The engine is gone (OA-REG-138), or an operator has ordered the switch (`switch` on the standby's input) and then closed the live session (`close` on
+    its input). One function decides it (`goes_on`). A session that is closed with no order is over. The session a standby went on with is closed the
+    same way. A standby that is not in step never goes on: when the live
+    log had stopped (OA-REG-078), an order is answered `SWITCH REFUSED: the standby is not in step`.
+  - **From when it is the one.** As soon as it has made itself the successor (OA-REG-138) it calls `Own::taken`, before its first frame, which can be a second later: a program opens there what
+    displays connect to. `--standby` says `taken` and the time.
+  - **Its first frame.** The standby ends its rebuild as a restart does (OA-REG-109): the frame has a number past any the live engine showed, and says how long the
+    picture was absent.
+  - **The cutoffs between.** It holds the newest 20 cutoffs of its feed (`HELD_CUTOFFS`), more seconds than the live log can lack, and steps at once those the log has not.
+    A cutoff in the log is not stepped again, whether or not its frame was seen. When the feed gave more than it holds before the log had them, as while a late
+    standby catches up, it goes on and its report says that the session lacks some.
+  - **The time it takes.** From the last frame of the old engine to the first of the new one at a display, the limit is 5 s. An engine that aborts is the slowest of those that are gone, 3.4 s when each part is at its slowest:
+    1.2 s to the free lock while the system writes the core dump (measured, OA-REG-138), up to 1.0 s to the next cutoff, 0.8 s for the two writes that make the standby the one that serves (reasoned, twice
+    0.4 s, over the slowest 0.32 s wait for a disk measured), 0.16 s for the first frame (the slowest measured on an hour of the whole NAS, drawn) and 0.2 s for a display to connect again (reasoned). A killed one
+    lets go of the lock in 10 ms, which makes 2.2 s.
+  - **Entries.** One that took effect stands. One that waited for its record when the engine went is refused once, `the session restarted before the entry was recorded`,
+    as after a restart (OA-REG-116). The standby writes the entry chain of the session again beside its own log, and takes over the records the old chain holds and the old log does not
+    (`Own::old_chain`), so a record is on both chains or on neither.
+  - **Limits.** A live engine that hangs keeps its lock, and nothing here ends it. Power and weather watches and the console are not carried by this
+    program, which steps the synthetic feed alone. A display is not moved to the standby. The time from the last frame to the first new one is held under 5 s by the test, for a
+    small session on one machine.
+  - **Source.** Ours.
+  - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

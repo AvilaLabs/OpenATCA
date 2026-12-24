@@ -12,6 +12,7 @@
 use oa_regional_measure::scale_clip::{run_clip_report, ClipArgs, ClipConfig};
 use oa_regional_measure::scale_response::{self, ResponseConfig};
 use oa_regional_measure::scale_stages::stage_table;
+use oa_regional_measure::serving::ServingArgs;
 use oa_regional_measure::whole_nas_commands::CommandConfig;
 use oa_regional_measure::whole_nas_frames::{FramesConfig, FramesView};
 use oa_regional_measure::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
@@ -26,7 +27,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--standby LOG DIR [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--serve LOG --feed-from UNIX_S [--render]] [--standby LOG DIR [--feed-from UNIX_S] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -56,8 +57,8 @@ struct Args {
     live: bool,
     /// A new file for `--spare-rebuild`: one line per record applied.
     lines: Option<PathBuf>,
-    /// The standby (OA-REG-137): follow this live log, with a log of its own in this new directory.
-    standby: Option<(PathBuf, PathBuf)>,
+    /// A session served as it happens, and its standby.
+    serving: ServingArgs,
     /// Measure the time from a command to its pixels, logging into this new directory.
     input_response: Option<PathBuf>,
     /// The hold limits the console takes, in whole seconds; the caller gives both.
@@ -175,7 +176,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         keep: false,
         recovery_replay: None,
         spare_rebuild: None,
-        standby: None,
+        serving: ServingArgs::default(),
         live: false,
         lines: None,
         input_response: None,
@@ -228,9 +229,6 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--recovery" => out.recovery = Some(path(args.next())?),
             "--recovery-replay" => out.recovery_replay = Some(path(args.next())?),
             "--spare-rebuild" => out.spare_rebuild = Some(path(args.next())?),
-            "--standby" => {
-                out.standby = Some((path(args.next())?, path(args.next())?));
-            }
             "--live" => out.live = true,
             "--lines" => out.lines = Some(path(args.next())?),
             "--input-response" => out.input_response = Some(path(args.next())?),
@@ -273,7 +271,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 out.ca_reference = true;
             }
             other => {
-                if !out.clip.accept(other, &mut args)? {
+                if !out.clip.accept(other, &mut args)? && !out.serving.accept(other, &mut args)? {
                     return Err(USAGE.to_string());
                 }
             }
@@ -322,24 +320,6 @@ fn spare_rebuild(args: &Args, log: &Path, started: std::time::Instant) -> ExitCo
         }
         Err(reason) => {
             eprintln!("spare rebuild MISMATCH: {reason}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-/// `--standby LOG DIR`: follows the live log at `log` until its session ends it.
-fn standby(args: &Args, log: &Path, own: &Path) -> ExitCode {
-    use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
-    let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
-    let followed = new_runtime(centre_for(variant), profile_for(args.render), false)
-        .and_then(|runtime| oa_regional_session::standby::follow(runtime, log, own));
-    match followed {
-        Ok(followed) => {
-            println!("{}", followed.text());
-            ExitCode::from(u8::from(!followed.in_step()))
-        }
-        Err(reason) => {
-            eprintln!("standby: {reason}");
             ExitCode::from(1)
         }
     }
@@ -632,8 +612,13 @@ fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> 
     if let Some(log) = &args.spare_rebuild {
         return Some(spare_rebuild(args, log, started));
     }
-    if let Some((log, own)) = &args.standby {
-        return Some(standby(args, log, own));
+    let load = LoadSpec {
+        seed: args.seed,
+        aircraft: args.aircraft,
+        variant: args.variants.first().copied().unwrap_or(LoadVariant::Conus),
+    };
+    if let Some(code) = args.serving.run(load, args.seconds, args.render) {
+        return Some(code);
     }
     if let Some(dir) = &args.recovery {
         return Some(recovery(args, dir));
