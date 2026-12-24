@@ -9,7 +9,7 @@
 )]
 
 use super::*;
-use crate::radar::{plot_convert, NONE_CODE};
+use crate::radar::{plot_convert, NONE_ALT, NONE_CODE};
 use crate::types::{output_len, DEFAULT_CONFIG, M_PRIMARY_ONLY, M_RADAR_PLOT};
 
 const SITE: RadarSite = RadarSite {
@@ -57,19 +57,23 @@ fn plot_at(x: f64, y: f64, t_ns: i64, primary_only: bool) -> RadarPlot {
     }
 }
 
-/// Sixteen scans of one aircraft moving east at 200 m/s, through a fusion; the output rows.
-fn fly(primary_only: bool) -> (Fusion, TrackOutput) {
+/// Sixteen scans of one aircraft moving east at 200 m/s, through a fusion; the output rows. With
+/// no `height` its plots carry none, as a primary radar reports them.
+fn fly(primary_only: bool, height: bool) -> (Fusion, TrackOutput) {
     let mut f = fusion();
     let mut out = output_new(1 << 18);
     let mut end = 0;
     for k in 0..16 {
         let t = k * SCAN;
-        let p = plot_at(
+        let mut p = plot_at(
             -50_000.0 + 200.0 * (k * 12) as f64,
             30_000.0,
             t,
             primary_only,
         );
+        if !height {
+            p.alt_ft = NONE_ALT;
+        }
         fusion_plots(&mut f, 0, &[p]);
         fusion_advance(&mut f, t, &mut out);
         end = t;
@@ -106,8 +110,8 @@ fn a_primary_only_plot_reaches_the_tracker_flagged_and_any_other_plot_does_not()
 // REQ: OA-TRK-469
 #[test]
 fn a_primary_only_aircraft_is_tracked_anonymously_exactly_as_any_anonymous_aircraft_is() {
-    let (f, out) = fly(true);
-    let (g, control) = fly(false);
+    let (f, out) = fly(true, true);
+    let (g, control) = fly(false, true);
     // One track, keyed as every anonymous plot's track is (above every address), with the plots
     // applied.
     let keys: std::collections::BTreeSet<u32> = out.addr.iter().copied().collect();
@@ -120,4 +124,15 @@ fn a_primary_only_aircraft_is_tracked_anonymously_exactly_as_any_anonymous_aircr
     assert_eq!(out.lat_e7, control.lat_e7);
     assert_eq!(out.lon_e7, control.lon_e7);
     assert_eq!(f.stats, g.stats);
+}
+
+// A limit: with no height a primary plot begins no candidate, so an aircraft that only the
+// primary radar sees gets no track.
+// REQ: OA-TRK-469
+#[test]
+fn a_primary_only_aircraft_with_no_height_gets_no_track() {
+    let (f, out) = fly(true, false);
+    assert_eq!(f.stats.plots_in, 16, "{:?}", f.stats);
+    assert_eq!(f.stats.applied_assoc, 0, "{:?}", f.stats);
+    assert_eq!(output_len(&out), 0);
 }
