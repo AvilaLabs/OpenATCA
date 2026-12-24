@@ -267,7 +267,7 @@ fn a_next_file_that_could_not_be_made_stands_until_one_is() {
     };
     held.apply(notice(1)).unwrap();
     for now in [0, NOTICE_SHOWN_NS * 100] {
-        let (subject, text) = held.standing(now)[6].clone().unwrap();
+        let (subject, text) = held.standing(now)[8].clone().unwrap();
         assert_eq!(subject, SUBJECT_NEXT_FILE);
         assert_eq!(
             text,
