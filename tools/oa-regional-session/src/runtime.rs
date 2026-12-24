@@ -41,6 +41,8 @@ mod hold_entries;
 mod host_power;
 mod key_reclaim;
 mod neighbours;
+pub(crate) mod state;
+pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
@@ -596,13 +598,6 @@ pub(crate) fn regional_measure_inhibit(
     now_ns: i64,
 ) -> Result<(), String> {
     surveillance::surveillance_measure_inhibit(&mut runtime.surveillance, corners, band_ft, now_ns)
-}
-
-/// A deep copy of the runtime as the session stages it before a cutoff: every table the runtime
-/// holds, so a copy fed the inputs the original is fed next reaches the same state. A node's
-/// snapshot is this copy (docs/NODE_NETWORK.md section 6); the runtime has no serialised form.
-pub fn regional_checkpoint_clone(runtime: &RegionalRuntime) -> Result<RegionalRuntime, String> {
-    runtime.checkpoint_clone()
 }
 
 // A7.2: cold subsystem composition. All core memory belongs to its originating subsystem.

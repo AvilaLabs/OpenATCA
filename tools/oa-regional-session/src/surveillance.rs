@@ -59,6 +59,8 @@ use oa_track::{
 use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
 
+pub(crate) mod alert_state;
+use alert_state::clone_with_room;
 mod key_rename;
 pub use key_rename::KeyRename;
 mod fused_notes;
@@ -1376,11 +1378,6 @@ fn checkpoint_onsets(
         .as_ref()
         .map(crate::ca_onset::CaOnsetLedger::checkpoint_clone)
         .transpose()
-}
-
-/// A copy of a list with the room the list has.
-fn clone_with_room<T: Clone>(list: &Vec<T>) -> Result<Vec<T>, String> {
-    crate::checkpoint::clone_vec(list, list.capacity())
 }
 
 pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, String> {

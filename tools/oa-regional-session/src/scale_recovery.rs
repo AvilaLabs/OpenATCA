@@ -10,9 +10,11 @@ use crate::cli::{replay_runtime_log, MsawSource};
 use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{evidence_path, open_log, FileLog};
-use crate::runtime::regional_adaptation_sha256;
+use crate::runtime::state::encode_alert_state;
+use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
+use crate::surveillance::alert_state;
 use oa_field_codec::{Dec, Enc};
 use oa_track_core::{tracker_config, tracker_decode, tracker_encode, Tracker};
 use std::io::{Read, Write};
@@ -44,6 +46,41 @@ pub struct Recorded {
     /// Nanoseconds spent applying the cutoffs and closing the log (batch generation excluded).
     pub live_ns: u64,
     pub tracker: TrackerState,
+    pub alerts: AlertNets,
+}
+
+/// The run's alert nets, each part written as bytes, read back and written again (OA-REG-153).
+/// The bytes are not put on disk and nothing resumes from them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlertNets {
+    /// Bytes of each part: conflict alert, the nets' state table, the inhibition table.
+    pub bytes: [u64; alert_state::PARTS.len()],
+    /// Nanoseconds to write all parts once, and to read them back and write them again.
+    pub encode_ns: u64,
+    pub decode_ns: u64,
+    /// Every part read back wrote the same bytes.
+    pub same: bool,
+}
+
+fn alert_nets(runtime: &RegionalRuntime) -> Result<AlertNets, String> {
+    let mut nets = AlertNets {
+        bytes: [0; alert_state::PARTS.len()],
+        encode_ns: 0,
+        decode_ns: 0,
+        same: true,
+    };
+    for (part, bytes) in nets.bytes.iter_mut().enumerate() {
+        let before = Instant::now();
+        let mut written = Enc::new();
+        encode_alert_state(runtime, part, &mut written)?;
+        nets.encode_ns = nets.encode_ns.saturating_add(elapsed_ns(before));
+        let before = Instant::now();
+        let again = alert_state::rewrite(&runtime.surveillance, part, &written.bytes)?;
+        nets.decode_ns = nets.decode_ns.saturating_add(elapsed_ns(before));
+        nets.same &= again == written.bytes;
+        *bytes = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
+    }
+    Ok(nets)
 }
 
 /// The run's last tracker, written as bytes, read back and written again (OA-REG-150). The bytes
@@ -107,6 +144,22 @@ pub struct RecoveryReport {
     pub first_frame_note: String,
 }
 
+impl AlertNets {
+    /// A line of bytes for each part, then one line of time for all.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for (part, bytes) in alert_state::PARTS.iter().zip(self.bytes) {
+            text.push_str(&format!("{part}_state_bytes\t{bytes}\n"));
+        }
+        text.push_str(&format!(
+            "alert_state_ms\tencode {}\tdecode {}\n",
+            millis_text(self.encode_ns),
+            millis_text(self.decode_ns)
+        ));
+        text
+    }
+}
+
 /// `ns` as milliseconds with three decimals.
 fn millis_text(ns: u64) -> String {
     format!("{}.{:03}", ns / 1_000_000, ns % 1_000_000 / 1_000)
@@ -125,9 +178,11 @@ impl RecoveryReport {
     }
 
     /// Whether the replay's evidence, frame digests included, equalled the live run's, with the
-    /// record count the live run wrote, and the tracker read back wrote the bytes it came from.
+    /// record count the live run wrote, and the tracker and the alert nets read back wrote the
+    /// bytes they came from.
     pub fn matches(&self) -> bool {
         self.recorded.tracker.same
+            && self.recorded.alerts.same
             && self.child.matched
             && self.child.answer
                 == format!(
@@ -168,6 +223,7 @@ impl RecoveryReport {
              replay_speed_session_s_per_wall_s\t{}\n\
              first_frame_s\t{}\n\
              tracker_state_bytes\t{}\ntracker_encode_ms\t{}\ntracker_decode_ms\t{}\n\
+             {}\
              result\t{}\t{}",
             self.variant,
             self.aircraft,
@@ -184,6 +240,7 @@ impl RecoveryReport {
             self.recorded.tracker.bytes,
             millis_text(self.recorded.tracker.encode_ns),
             millis_text(self.recorded.tracker.decode_ns),
+            self.recorded.alerts.text(),
             verdict,
             self.child.answer,
         )
@@ -243,6 +300,7 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
         log_bytes,
         live_ns,
         tracker: tracker_state(runtime.surveillance.trk())?,
+        alerts: alert_nets(&runtime)?,
     })
 }
 

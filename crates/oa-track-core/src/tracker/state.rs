@@ -6,7 +6,7 @@
 
 use core::ops::RangeInclusive;
 
-use oa_field_codec::{CodecError, Dec, Enc};
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 
 use super::*;
 use crate::filter::state::{
@@ -296,14 +296,6 @@ fn column_decode<'a, T>(
         into.push(one(dec)?);
     }
     Ok(())
-}
-
-fn refuse_unless(holds: bool, field: &'static str) -> Result<(), CodecError> {
-    if holds {
-        Ok(())
-    } else {
-        Err(CodecError::BadValue(field))
-    }
 }
 
 fn filter_encode(f: &Filter, enc: &mut Enc) {

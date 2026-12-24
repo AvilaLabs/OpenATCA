@@ -69,6 +69,7 @@ def crate_key(rel):
     return name
 
 
+CFG_TEST_PATH = re.compile(r'^\s*#\[cfg\(test\)\]\s*\n\s*#\[path = "([^"]+)"\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod ', re.M)
 CFG_TEST_MOD = re.compile(
     r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
 )
@@ -91,6 +92,11 @@ def cfg_test_files(root):
                     continue
                 # A module named by lib.rs, main.rs or mod.rs sits beside it; one named by foo.rs in foo/.
                 base = path.parent if name in ("lib.rs", "main.rs", "mod.rs") else path.parent / path.stem
+                for found in CFG_TEST_PATH.finditer(text):
+                    # The path of a module that names its file is taken from the directory of the file that says so.
+                    candidate = path.parent / found.group(1)
+                    if candidate.is_file():
+                        mounted.add(str(candidate.resolve().relative_to(root.resolve())))
                 for found in CFG_TEST_MOD.finditer(text):
                     for candidate in (base / f"{found.group(1)}.rs", base / found.group(1) / "mod.rs"):
                         if candidate.is_file():

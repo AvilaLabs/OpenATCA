@@ -69,6 +69,17 @@ class CfgTestModules(unittest.TestCase):
         )
 
     # REQ: OA-MEAS-003
+    def test_a_file_named_by_a_path_under_cfg_test_is_test_code_and_one_named_plainly_is_not(self):
+        root = self.tree(
+            {
+                "crates/oa-ca/src/bytes.rs": '#[cfg(test)]\n#[path = "bytes_tests.rs"]\nmod tests;\n#[path = "real.rs"]\nmod other;\n',
+                "crates/oa-ca/src/bytes_tests.rs": "",
+                "crates/oa-ca/src/real.rs": "",
+            }
+        )
+        self.assertEqual(c.cfg_test_files(root), {"crates/oa-ca/src/bytes_tests.rs"})
+
+    # REQ: OA-MEAS-003
     def test_a_directory_module_mounted_by_cfg_test_takes_its_children_and_a_sibling_file_declares_beside_its_stem(self):
         root = self.tree(
             {

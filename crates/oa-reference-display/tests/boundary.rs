@@ -134,7 +134,7 @@ fn the_base_and_the_controls_are_drawn_from_the_decoded_frame() {
 /// drawing and the display's own plain inputs, the readers of the adaptation, arithmetic, the
 /// state of the safety nets without their logic, and the kit and the stream a display is tested
 /// and fed through. Nothing that tracks, runs a net, reads a feed or holds a session is here.
-const DISPLAY_CLOSURE: [&str; 20] = [
+const DISPLAY_CLOSURE: [&str; 21] = [
     "oa-airspace",
     "oa-arinc424",
     "oa-csv",
@@ -143,6 +143,7 @@ const DISPLAY_CLOSURE: [&str; 20] = [
     "oa-display-interface",
     "oa-display-kit",
     "oa-display-stream",
+    "oa-field-codec",
     "oa-geo",
     "oa-ieee",
     "oa-math",

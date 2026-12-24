@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 //! Fixed-width little-endian fields: [`Enc`] appends them, [`Dec`] reads them back without
-//! indexing and refuses what does not fit ([`CodecError`]). The input log's records and the
-//! tracker's state are written with these.
+//! indexing and refuses what does not fit ([`CodecError`]). The input log's records, the
+//! tracker's state and the state of the alert nets are written with these.
 
 #[cfg(not(any(
     target_pointer_width = "64",
@@ -224,6 +224,11 @@ impl<'a> Dec<'a> {
         }
         Ok(values)
     }
+    /// The length of a list, at most `max`: a longer one is refused as `field`.
+    pub fn len(&mut self, max: usize, field: &'static str) -> Result<usize, CodecError> {
+        let len = self.usize()?;
+        refuse_unless(len <= max, field).map(|()| len)
+    }
     pub fn rest(&mut self, count: usize) -> Result<&'a [u8], CodecError> {
         self.take(count)
     }
@@ -231,6 +236,15 @@ impl<'a> Dec<'a> {
         let present = self.bool()?;
         let value = self.i32()?;
         Ok(present.then_some(value))
+    }
+}
+
+/// Refuses as `field` what does not hold.
+pub fn refuse_unless(holds: bool, field: &'static str) -> Result<(), CodecError> {
+    if holds {
+        Ok(())
+    } else {
+        Err(CodecError::BadValue(field))
     }
 }
 

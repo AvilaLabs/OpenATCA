@@ -21,6 +21,8 @@
 use crate::geom::{polygon_contains, polygon_extent, polygon_new, Polygon, Vertex, POLYGON_EMPTY};
 use crate::net::{net_index, NetId, NET_COUNT};
 
+mod table;
+pub use table::{inhibit_table_decode, inhibit_table_encode, inhibits_new};
 mod terrain;
 pub use terrain::{
     function_inhibit_create, function_inhibits_slice, inhibits_set_volumes, is_open_ended,
@@ -618,43 +620,6 @@ pub struct InhibitTable {
     refused_full: u32,
     refused_event_full: u32,
     refused_invalid: u32,
-}
-
-/// An empty table. The one allocation of the subsystem is the caller's, for the value itself
-/// (about 200 KiB with all bounded logs/control tables): box it once at start.
-pub fn inhibits_new() -> InhibitTable {
-    InhibitTable {
-        items: [EMPTY; INHIBIT_CAP],
-        len: 0,
-        next_id: 1,
-        events: [EVENT_EMPTY; EVENT_CAP],
-        events_len: 0,
-        events_overflow: 0,
-        suppressed: [SUPPRESSED_EMPTY; SUPPRESSED_CAP],
-        suppressed_len: 0,
-        suppressed_overflow: 0,
-        suppressed_overflow_net: [0; NET_COUNT],
-        pair_controls: [PAIR_SUPPRESSION_EMPTY; PAIR_SUPPRESS_CAP],
-        pair_controls_len: 0,
-        group_controls: [GROUP_SUPPRESSION_EMPTY; GROUP_SUPPRESS_CAP],
-        group_controls_len: 0,
-        tracks: [TRACK_EMPTY; TRACK_INHIBIT_CAP],
-        tracks_len: 0,
-        track_ends: TrackEnds {
-            dropped: 0,
-            status_ended: 0,
-        },
-        emergency_acks: [EMERGENCY_ACK_EMPTY; EMERGENCY_ACK_CAP],
-        emergency_acks_len: 0,
-        volumes: [terrain::VOLUME_EMPTY; MAX_ADAPTED_VOLUMES],
-        volumes_len: 0,
-        functions: [terrain::FUNCTION_EMPTY; NET_COUNT],
-        refused_control: 0,
-        control_work_refused: 0,
-        refused_full: 0,
-        refused_event_full: 0,
-        refused_invalid: 0,
-    }
 }
 
 /// The text of a zero-padded field: the bytes before the first zero. Empty if it is not valid

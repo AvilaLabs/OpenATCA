@@ -1162,6 +1162,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `crates/oa-track-core/src/tracker/state_tests.rs`, `crates/oa-field-codec/src/lib.rs`,
     `tools/oa-regional-session/src/scale_recovery_tests.rs`.
+- **OA-REG-153** The state of the alert nets that are written is read back as nets that raise in every later cycle the
+  alerts, events and counts the written ones raise. It is the second part of a session state.
+  - **Written.** Conflict alert: its open alerts, the altitudes of the last cycle, the times of the last two cycles, the
+    totals, the rows counted lost, where the rotation and the next scan start, the untracked list, and its logs of
+    finished alerts and of altitude losses (`oa-ca`, `ca_encode`). The nets' state table with what it holds standing
+    (`oa-net-state`, `state_table_encode`). The inhibition table: inhibitions, controls, per-track and whole-function
+    inhibitions, emergency acknowledgments, volumes, both logs and the counters (`inhibit_table_encode`). Floats by
+    their bits.
+  - **Not written.** The configuration and what is derived from it, which the reader is given, and the tables one cycle
+    fills again before it reads them.
+  - **Refused**, by name: a session with terrain warning, the final monitor, the mode C intruder alert, wake cues,
+    route conformance, a level bust memory, a marked emergency or an ended control still held; and, by field name, bytes
+    that do not fit the tables.
+  - **Caller.** `regional-scale-load --recovery` writes each part of the run after its last cutoff, reads it back and
+    writes it again, and reports `conflict_alert_state_bytes`, `net_state_table_state_bytes`,
+    `inhibit_table_state_bytes` and `alert_state_ms`. Parts that differ are a mismatch and exit 1.
+  - **Limits.** As OA-REG-150: nothing is put on disk, nothing resumes from these bytes, and they carry no version,
+    configuration or digest. Times, counts and addresses are taken as written, and the order of the open alerts is not
+    checked. The refused parts are not written yet, so no session with one of them can have a state.
+  - **Source.** Ours.
+  - **Tests.** `crates/oa-ca/src/bytes_tests.rs`, `crates/oa-net-state/src/net/bytes.rs`,
+    `crates/oa-net-state/src/inhibit/table_tests.rs`, `tools/oa-regional-session/src/scale_recovery_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

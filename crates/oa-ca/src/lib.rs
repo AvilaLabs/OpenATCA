@@ -53,6 +53,7 @@ extern crate alloc;
 
 mod ahead;
 mod area_hide;
+mod bytes;
 mod cycle;
 pub mod grade;
 mod grid;
@@ -70,6 +71,10 @@ mod types;
 mod volume;
 
 pub use area_hide::AREA_REHIDE_S;
+pub use bytes::{
+    alert_log_decode, alert_log_encode, ca_config, ca_decode, ca_encode, event_log_decode,
+    event_log_encode,
+};
 pub use cycle::{
     ca_cycle, ca_cycle_with_inhibits, ca_finish, ca_publish_refused, net_report_of, CycleOut,
 };

@@ -8,6 +8,9 @@
 //! "Inhibited" is not reported by a net: it is derived from the inhibition table (at least one
 //! inhibition in force for the net), so a net cannot claim it and an inhibition cannot be hidden.
 
+mod bytes;
+pub use bytes::{state_table_decode, state_table_encode};
+
 use crate::inhibit::{inhibits_in_force, suppressed_overflow_net, InhibitTable, TimeNs};
 
 /// Number of safety nets.

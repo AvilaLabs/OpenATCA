@@ -18,6 +18,12 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 decode_ns: 900_000,
                 same: true,
             },
+            alerts: AlertNets {
+                bytes: [1_200, 340, 5_600],
+                encode_ns: 2_000_000,
+                decode_ns: 3_500_000,
+                same: true,
+            },
         },
         replay_wall_ns: 2_500_000_000,
         fresh_process: true,
@@ -71,7 +77,7 @@ fn the_speed_and_the_times_are_exact() {
     assert_eq!(report(60, "", true).speed_milli(), Some(24_000));
 }
 
-// REQ: OA-REG-079, OA-REG-150
+// REQ: OA-REG-079, OA-REG-150, OA-REG-153
 #[test]
 fn the_report_text_carries_every_measure() {
     let ok = report(63, "replay matches live evidence: 63 records", true);
@@ -84,6 +90,8 @@ fn the_report_text_carries_every_measure() {
          replay_speed_session_s_per_wall_s\t24.000\n\
          first_frame_s\t0.210 s (record 0, runtime setup included)\n\
          tracker_state_bytes\t45678\ntracker_encode_ms\t12.345\ntracker_decode_ms\t0.900\n\
+         conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
+         inhibit_table_state_bytes\t5600\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
          result\tmatch: every evidence line, frame digests included, equals the live run\treplay matches live evidence: 63 records"
     );
     let mut none = report(63, "", false);
@@ -102,7 +110,7 @@ fn the_report_text_carries_every_measure() {
 
 // Derivation: the run is a match only when the replay says so and counts the records the live
 // run wrote (63); a replay that matched fewer, or says it differs, exits 1.
-// REQ: OA-REG-079, OA-REG-150
+// REQ: OA-REG-079, OA-REG-150, OA-REG-153
 #[test]
 fn a_mismatch_exits_nonzero() {
     let same = "replay matches live evidence: 63 records";
@@ -117,6 +125,25 @@ fn a_mismatch_exits_nonzero() {
     other.recorded.tracker.same = false;
     assert_eq!(other.exit_code(), 1);
     assert!(other.text().contains("\nresult\tMISMATCH\t"));
+    let mut other = report(63, same, true);
+    other.recorded.alerts.same = false;
+    assert_eq!(other.exit_code(), 1);
+}
+
+// Terrain warning is a net no part writes: a session that has it is refused by its name, and one
+// without it has every part written and read back as the same bytes.
+// REQ: OA-REG-153
+#[test]
+fn a_session_with_a_net_that_is_not_written_is_refused_by_its_name() {
+    let new = |msaw| new_runtime(centre_for(LoadVariant::Conus), profile_for(false), msaw).unwrap();
+    let mut enc = Enc::new();
+    assert_eq!(
+        encode_alert_state(&new(true), 0, &mut enc),
+        Err("alert state: terrain warning is not written".to_owned())
+    );
+    assert!(enc.bytes.is_empty());
+    let nets = alert_nets(&new(false)).unwrap();
+    assert!(nets.same && nets.bytes.iter().all(|&bytes| bytes > 0));
 }
 
 // REQ: OA-REG-079
@@ -191,7 +218,7 @@ fn the_first_frame_is_the_first_evidence_line_that_is_one() {
 // holds 5 records. The replay builds the same runtime in a new one and every evidence line
 // equals the live run's, so the report matches and exits 0; a log record dropped from the
 // evidence file makes the replay say where it differs, and the child reports no match.
-// REQ: OA-REG-079, OA-REG-150
+// REQ: OA-REG-079, OA-REG-150, OA-REG-153
 #[test]
 fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found() {
     let dir = scratch("end-to-end");
