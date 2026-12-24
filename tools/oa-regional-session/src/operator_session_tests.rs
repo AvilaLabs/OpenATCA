@@ -70,7 +70,7 @@ fn remove(output: &Path, log: &Path) {
     let _ = fs::remove_dir_all(output);
 }
 
-// Derivation: a session of its own chain: started, left with unit 1 as the ACTOR, come back to with
+// Derivation: a session of its own chain: started, made unit 1's by ACTOR, left with it set, come back to with
 // nobody set, and ended by QUIT. The chain alone tells it, in that order, with the start first and
 // the end last, and the log replays to the chain, byte for byte. That the start's user is the one
 // the system gives is `tests/entry_chain_start.rs`'s.
@@ -93,6 +93,7 @@ fn a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the
         told.targets(),
         [
             "SESSION START",
+            "POSITION SELECTED",
             "TERMINAL AWAY",
             "TERMINAL BACK",
             "SESSION END"
@@ -103,15 +104,16 @@ fn a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the
     let started_by = crate::os_user::OsUser::of_this_process().principal();
     assert_eq!(
         principals,
-        [started_by, 1, CONSOLE_PRINCIPAL, CONSOLE_PRINCIPAL]
+        [started_by, 1, 1, CONSOLE_PRINCIPAL, CONSOLE_PRINCIPAL]
     );
-    assert_eq!(told.field(1, "position"), "unit 1");
-    assert_eq!(told.field(1, "signed_in"), "no sign-in in this session");
-    assert_eq!(told.field(2, "position"), "none set");
-    assert_eq!(told.field(3, "reason"), QUIT_ENTERED);
+    assert_eq!(told.field(1, "from"), "none set");
+    assert_eq!(told.field(2, "position"), "unit 1");
+    assert_eq!(told.field(2, "signed_in"), "no sign-in in this session");
+    assert_eq!(told.field(3, "position"), "none set");
+    assert_eq!(told.field(4, "reason"), QUIT_ENTERED);
     // What depends on how fast the session ran has the width of any `u64`.
-    assert_eq!(told.field(1, "commands_dropped"), "0".repeat(20));
-    for (at, field) in [(2, "away_ns"), (0, "wall_ms"), (3, "monotonic_ns")] {
+    assert_eq!(told.field(2, "commands_dropped"), "0".repeat(20));
+    for (at, field) in [(3, "away_ns"), (0, "wall_ms"), (4, "monotonic_ns")] {
         assert_eq!(told.field(at, field).len(), 20, "{field}");
     }
     assert_eq!(
@@ -142,12 +144,13 @@ fn an_error_is_the_reason_of_the_end_and_a_session_that_never_closed_has_none() 
         }
         let told = Told::of(&output.join(ENTRY_AUDIT_FILE));
         if closed {
-            assert_eq!(told.targets(), ["SESSION START", "SESSION END"]);
-            assert_eq!(told.records[1].1, CONSOLE_PRINCIPAL, "nobody ended it");
-            assert_eq!(told.field(1, "position"), "unit 1");
-            assert_eq!(told.field(1, "reason"), "native console idle limit reached");
+            let targets = ["SESSION START", "POSITION SELECTED", "SESSION END"];
+            assert_eq!(told.targets(), targets);
+            assert_eq!(told.records[2].1, CONSOLE_PRINCIPAL, "nobody ended it");
+            assert_eq!(told.field(2, "position"), "unit 1");
+            assert_eq!(told.field(2, "reason"), "native console idle limit reached");
         } else {
-            assert_eq!(told.targets(), ["SESSION START"]);
+            assert_eq!(told.targets(), ["SESSION START", "POSITION SELECTED"]);
         }
         remove(&output, &log);
     }
@@ -272,7 +275,15 @@ fn the_start_says_what_was_given_and_what_was_not() {
     };
     let (with, without) = (dir.join("with"), dir.join("without"));
     start(&with, Some(holds), all).unwrap();
-    start(&without, None, Loaded::default()).unwrap();
+    let no_sign_in = ConsoleFiles {
+        no_sign_in: true,
+        ..ConsoleFiles::default()
+    };
+    let nothing = Loaded {
+        given: Given::of(&no_sign_in, &started, None),
+        ..Loaded::default()
+    };
+    start(&without, None, nothing).unwrap();
     let (with, without) = (
         Told::of(&with.join(ENTRY_AUDIT_FILE)),
         Told::of(&without.join(ENTRY_AUDIT_FILE)),
@@ -283,12 +294,12 @@ fn the_start_says_what_was_given_and_what_was_not() {
             "SYNTHETIC MODEL, no issue record",
             "SYNTHETIC MODEL, no issue record",
         ),
-        ("input_sha256", &"07".repeat(32), "none"),
+        ("input_sha256", &"07".repeat(32), &"07".repeat(32)),
         ("training", "off", "off"),
         ("terrain_warning", "off", "off"),
         ("input_log", "off", "off"),
         ("idle_limit", "120 s", "none"),
-        ("power_status", "the directory given", ""),
+        ("power_status", "the directory given", "not read"),
         (
             "code_bank",
             &oa_sha256::to_hex(&bank.as_ref().unwrap().sha256()),
@@ -302,12 +313,64 @@ fn the_start_says_what_was_given_and_what_was_not() {
     for (field, part, not_given) in [
         ("weather", "EnRoute", "none"),
         ("hold_limits", "efc_warn_ns: 60000000000", "none"),
-        ("controllers", " sign-in not required", "none, no sign-in"),
+        (
+            "controllers",
+            " an entry needs a controller signed in",
+            "none, no sign-in, by --no-sign-in",
+        ),
     ] {
         assert!(with.field(0, field).contains(part), "{field}");
         assert_eq!(without.field(0, field), not_given, "{field}");
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: a live session at a display is started with the registry or with the option that says
+// it goes without, and with one of them only. A training session needs neither. The refusal is ahead
+// of everything the start reads: a start that is taken here fails at the first file it opens.
+// REQ: OA-FLT-066
+#[test]
+fn a_live_session_at_a_display_starts_with_a_registry_or_says_it_goes_without() {
+    let device = NativeConsoleConfig {
+        drm: "/dev/null",
+        tty: "/dev/null",
+        connector: 0,
+        input_device: "/dev/null",
+        idle_limit_seconds: 60,
+    };
+    let absent = Path::new("/nonexistent/oa-sign-in");
+    let output = std::env::temp_dir().join("oa-sign-in-refused");
+    let model = crate::cli::ModelSource::Synthetic;
+    for (controllers, no_sign_in, training, refused) in [
+        (
+            false,
+            false,
+            false,
+            Some("a live session needs --controllers FILE"),
+        ),
+        (
+            true,
+            true,
+            false,
+            Some("--controllers and --no-sign-in were both given"),
+        ),
+        (true, false, false, None),
+        (false, true, false, None),
+        // The training session is past this and refused for the live input it was given.
+        (false, false, true, Some("TRAINING REFUSES LIVE INPUT")),
+    ] {
+        let files = ConsoleFiles {
+            controllers: controllers.then_some(absent),
+            no_sign_in,
+            training: training.then_some(absent),
+            ..ConsoleFiles::default()
+        };
+        let error = run_device_session(absent, &output, &model, &device, None, None, &files);
+        let error = error.unwrap_err();
+        let expected = refused.unwrap_or("guarded input");
+        assert!(error.starts_with(expected), "{expected}: {error}");
+    }
+    assert!(!output.exists(), "nothing started");
 }
 
 // Derivation: the chain cannot be written when the session starts (its first write fails), so its

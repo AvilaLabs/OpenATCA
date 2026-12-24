@@ -210,7 +210,12 @@ The engine takes every request through one entry point, whatever display sent it
    controller entry; a request cannot name a flight any other way.
 
 The refusal of step 2 reads "entry claims a position that is not the actor; enter ACTOR first" or
-"entry claims a controller who is not signed in at its position; SIGNIN first".
+"entry claims a controller who is not signed in at its position; SIGNIN first". Where the run was
+given a controller registry, a request that claims nothing (position 0, no principal) is refused with
+"entry states no position, and this session needs a controller signed in; SIGNIN, then ACTOR", unless
+it changes nothing but what is shown: `select`, the tools (30 to 35), the lists of sectors, holds and
+emergencies (60, 75, 76, 142) and the plan of a sector move (63). A conflict-alert control names its
+principal in its arguments; there it must be the claimed position.
 
 An entry that is taken is recorded on the engine's entry chain before it takes effect and is
 accepted only once that record is on disk, as before.

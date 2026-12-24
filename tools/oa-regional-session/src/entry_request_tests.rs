@@ -10,8 +10,8 @@
 )]
 
 use crate::entry_request::{
-    action_for, check_claim, parse_request, request_for, ARGUMENT_OUT_OF_RANGE, POSITION_NOT_ACTOR,
-    PRINCIPAL_NOT_SIGNED_IN,
+    action_for, check_claim, parse_request, request_for, ARGUMENT_OUT_OF_RANGE, NO_CLAIM,
+    POSITION_NOT_ACTOR, PRINCIPAL_NOT_SIGNED_IN,
 };
 use crate::input_log::{encode_input, replay_log, Evidence, InputLogWriter, LogInput};
 use crate::operator::parse_action;
@@ -710,6 +710,45 @@ fn a_claim_is_checked_against_the_actor_and_the_sign_in() {
         request.kind = kind;
         assert_eq!(check_claim(&request, None, true, holder), Ok(()), "{kind}");
     }
+}
+
+// Derivation: where controllers sign in, a request that states no position is taken only when it
+// changes nothing but what is shown, so an entry nobody stands behind is refused whatever the ACTOR
+// is; with no registry nobody signs in and it passes. Every kind the request format has is one or
+// the other, or is of those that claim nothing.
+// REQ: OA-DIF-009, OA-FLT-066
+#[test]
+fn where_controllers_sign_in_only_what_shows_something_is_taken_with_no_claim() {
+    let mut open = Vec::new();
+    for kind in 0..=200 {
+        let mut request = select_claiming(0, [0; 8]);
+        request.kind = kind;
+        for actor in [None, Some(1)] {
+            assert_eq!(check_claim(&request, actor, false, holder), Ok(()));
+        }
+        let taken = check_claim(&request, Some(1), true, holder);
+        assert_eq!(check_claim(&request, None, true, holder), taken);
+        match taken {
+            Ok(()) => open.push(kind),
+            Err(reason) => assert_eq!(reason, NO_CLAIM, "{kind}"),
+        }
+    }
+    let shows = [
+        (k::CTL_LINE..=k::CTL_CLEAR).collect::<Vec<_>>(),
+        vec![
+            k::SECTORS_LIST,
+            k::SECTORS_PLAN,
+            k::HOLD_LIST,
+            k::HOLD_STACK,
+        ],
+    ]
+    .concat();
+    let holds_no_position = (k::SIGN_IN..=k::RELIEF_BRIEF).collect::<Vec<_>>();
+    let mut expected = vec![k::NEXT, k::SELECT, k::ACTOR, k::QUIT, k::EMERGENCY_LIST];
+    expected.extend(shows);
+    expected.extend(holds_no_position);
+    expected.sort_unstable();
+    assert_eq!(open, expected);
 }
 
 fn adaptation() -> [u8; 32] {

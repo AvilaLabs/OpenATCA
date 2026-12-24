@@ -47,8 +47,8 @@ pub enum Action {
     /// first and last times when it could be written again. Any role may be recorded as the
     /// principal of the entry that resumed it.
     ChainGap = 12,
-    /// The session itself: its start, its end, its terminal left and taken back. The target says
-    /// which ([`SESSION_START`] and those after it).
+    /// The session itself: its start, its end, its terminal left and taken back, the position its
+    /// entries are made from. The target says which ([`SESSION_START`] and those after it).
     SessionChange = 13,
 }
 
@@ -58,6 +58,7 @@ pub const SESSION_START: &str = "SESSION START";
 pub const SESSION_END: &str = "SESSION END";
 pub const TERMINAL_AWAY: &str = "TERMINAL AWAY";
 pub const TERMINAL_BACK: &str = "TERMINAL BACK";
+pub const POSITION_SELECTED: &str = "POSITION SELECTED";
 
 /// The principal of a [`Action::SessionChange`] record made with no position set: the program
 /// itself. It is no person and no position, and no registry needs to name it.

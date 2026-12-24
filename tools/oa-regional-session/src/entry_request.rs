@@ -30,6 +30,9 @@ pub const POSITION_NOT_ACTOR: &str =
 /// The refusal for a controller who is not signed in at the claimed position.
 pub const PRINCIPAL_NOT_SIGNED_IN: &str =
     "entry claims a controller who is not signed in at its position; SIGNIN first";
+/// The refusal for an entry that states no position where controllers sign in.
+pub const NO_CLAIM: &str =
+    "entry states no position, and this session needs a controller signed in; SIGNIN, then ACTOR";
 /// The refusal for an argument that no grammar text states.
 pub const ARGUMENT_OUT_OF_RANGE: &str =
     "entry argument is outside what the entry takes; check the entry";
@@ -50,9 +53,30 @@ const fn claim_free(kind: u16) -> bool {
     )
 }
 
+/// The kinds that change nothing but what is shown: open to whoever is at the display, signed in or
+/// not. A kind that is not here needs a claim where controllers sign in.
+const fn only_shows(kind: u16) -> bool {
+    matches!(
+        kind,
+        k::SELECT
+            | k::CTL_LINE
+            | k::CTL_HALO
+            | k::CTL_SEP
+            | k::CTL_TRAIL
+            | k::CTL_LOOK
+            | k::CTL_CLEAR
+            | k::SECTORS_LIST
+            | k::SECTORS_PLAN
+            | k::HOLD_LIST
+            | k::HOLD_STACK
+            | k::EMERGENCY_LIST
+    )
+}
+
 /// Checks the position and principal `request` claims against the sign-in. `actor` is the unit the
 /// console acts for, `signin` whether a controller registry was given, and `holder` the controller
-/// signed in at a unit. A request with no claim (position 0, no principal) states none and passes.
+/// signed in at a unit. A request with no claim (position 0, no principal) passes without a
+/// registry; with one only a request that shows something does.
 pub fn check_claim(
     request: &EntryRequest,
     actor: Option<u32>,
@@ -64,10 +88,10 @@ pub fn check_claim(
     }
     let principal = request.principal != [0; 8];
     if request.position == 0 {
-        return if principal {
-            Err(PRINCIPAL_NOT_SIGNED_IN)
-        } else {
-            Ok(())
+        return match (principal, signin && !only_shows(request.kind)) {
+            (true, _) => Err(PRINCIPAL_NOT_SIGNED_IN),
+            (false, true) => Err(NO_CLAIM),
+            (false, false) => Ok(()),
         };
     }
     if actor != Some(request.position) {

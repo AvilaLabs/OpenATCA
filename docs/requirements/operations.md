@@ -259,7 +259,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     the issued package's manifest, or a bare snapshot or the synthetic model, with the digest of the adaptation
     and of the input; training on or off; the terrain warning off, on synthetic data or on supplied data; the
     weather, the input log, the idle limit, the hold limits and where the power is read from; the controller
-    registry, and that no session requires sign-in; and the digest of each other file and the values of each other
+    registry, or that there is none and whether `--no-sign-in` said so; and the digest of each other file and the values of each other
     setting. What was not given is stated as not given. It is written before the entries are deferred, and a
     session that cannot record its start does not start. `run` writes it when it has a chain (`--entry-audit`).
   - **`SESSION END`** is the last record. It says why: `QUIT` or the Esc key, the end of a script or of the
@@ -268,6 +268,9 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     says `SESSION END NOT RECORDED` on the terminal and in the journal and goes on.
   - **`TERMINAL AWAY` and `TERMINAL BACK`** say that the console's terminal was left and taken back, and how long
     it was away. The session does not wait for them; one that is lost is counted (OA-AUDIT-018).
+  - **`POSITION SELECTED`** says that `ACTOR` made a position the one the console's entries are made from: the position,
+    the controller signed in there and the position before it. It is ahead of every entry made under it. The session
+    does not wait for it; one that is lost is counted (OA-AUDIT-018).
   - **Who started it.** The principal of the start is the user of the operating system whose process it is: the
     real user id, with bit 63 set. The details say it as `operating system user 1000`, never as a controller's
     name, with the effective user id when it differs and the login id, which `su` and `sudo` do not change. All

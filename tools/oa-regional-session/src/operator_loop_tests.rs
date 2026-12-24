@@ -281,7 +281,10 @@ fn entries_made_on_the_console_are_accepted_by_the_loop_and_the_log_replays() {
     let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
     let mut records = 0;
     oa_audit_log::shell::read_records(&chain, checkpoint, &mut |_| records += 1).unwrap();
-    assert_eq!(records, 7, "the start and one record for each entry");
+    assert_eq!(
+        records, 8,
+        "the start, the position selected and one record for each entry"
+    );
     runner.finish_log().unwrap();
     let evidence = crate::input_log_file::evidence_path(&log);
     let replayed = replay_input_log_with_files(
@@ -364,8 +367,8 @@ fn a_take_left_to_expire_with_deferral_on_is_queued_recorded_and_replayed() {
     .unwrap();
     assert_eq!(
         results,
-        [false, false, true, false],
-        "start, offer, expired take, request"
+        [false, false, false, false, true, false, false],
+        "start, ACTOR 1, offer, ACTOR 2, expired take, ACTOR 1, request"
     );
     runner.finish_log().unwrap();
     assert_eq!(

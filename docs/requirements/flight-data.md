@@ -255,7 +255,7 @@
   - **Audit.** Every move and undo is a controller entry on the session's entry chain with its principal and time,
     accepted or refused, and is recorded before it takes effect. With no audit chain it is refused, saying so. The
     list and the plan are queries and are not recorded. Which position this console is (the position named as the
-    actor unit) is set at `ACTOR`, logged and not audited, as the picture's setting and not an entry. An actor that is
+    actor unit) is set at `ACTOR` and logged; the chain has the position selected (OA-AUDIT-019), not the scope. An actor that is
     no position in the config, or no local unit, is logged as a scope of none and the console row says why.
   - **Log.** Input record 26 carries the command (a move, an undo, the scope or the config digest), so a replay with
     the same config file gives the same evidence. The first sector record is the SHA-256 of the config file the run
@@ -310,6 +310,13 @@
   `--controllers FILE`, and keeps each controller's scope preferences in `--preferences FILE`. Without the registry no
   command is taken (`sign-in not configured`), `ACTOR` is as it was, and no byte of a frame, log or digest moves.
   Sign-in names who holds a position; it authenticates no one, and the entry audit records keep naming the unit.
+  - **Required.** A live session at a display starts with `--controllers`, or with `--no-sign-in`, which says that it goes
+    without; with neither, or both, it does not start. A script has nobody at it and a training session has simulated
+    traffic, so both start without. The start record says which it was (OA-AUDIT-019).
+  - **Entries.** With a registry an entry that states no position is refused, whatever the `ACTOR` is, unless it changes
+    nothing but what is shown (a selection, the tools, the lists and the plan of a sector move) or is one that says who
+    holds a position (`ACTOR`, the sign-ins, `NEXT`, `QUIT`). A conflict-alert control, whose line names its principal,
+    is refused unless that is the `ACTOR`'s own position.
   - **Registry.** One `controller NAME` line each (one to eight capital letters or digits), blank lines and `#` lines
     skipped, at most 16 KiB and 256 names, read once through the guard. A line of another form, a repeated or bad name,
     a file that is not text and an empty registry stop the start, the reason naming the line.

@@ -465,7 +465,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   OA-AUDIT-017 and 018), and one that names none is from before it: an entry with no chain is taken, a lost
   record is neither counted nor drawn, and a command refused before its family saw it leaves no record. An
   expired take of a session that defers its records is an input of its own (kind 55), since the entry record of
-  kind 18 queues nothing there. What the session itself does (its start, its end, its terminal) is an input of
+  kind 18 queues nothing there. What the session itself does (its start, its end, its terminal, its position) is an input of
   kind 59 with the clock readings and the text of its record (OA-AUDIT-019). A rule a program does not know is refused by name. The log of `run` and of the
   console replays with any of their options on together: the records a program writes before its first step (the
   start of the entry chain, the digests of the files, the features turned on) are taken in the order it writes them.

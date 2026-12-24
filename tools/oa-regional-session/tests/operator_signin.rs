@@ -191,13 +191,13 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
             "SIGNIN REFUSED: ALPHA is already signed in at unit 1",
             "SIGNIN REFUSED: ZULU is not in the controller registry; use a name from the registry",
             "SIGNOUT REFUSED: no controller is signed in at unit 2",
-            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 7",
+            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 8",
             "ACTOR 1: no controller is signed in at unit 1",
         ],
         "{rows:#?}"
     );
     // The refusals that reach the chain are audited too: the start of the session is record
-    // 1, the sign-in 2, the four refusals 3 to 6 and the sign-out 7.
+    // 1, the sign-in 2, the ACTOR 3, the four refusals 4 to 7 and the sign-out 8.
     let chain = entry_chain(&run);
     assert_eq!(chain.matches("SIGN-IN-V1").count(), 6, "{chain}");
     cleanup(&run);
@@ -205,7 +205,7 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
 
 // Derivation: ALPHA at unit 1 and BRAVO at unit 2. RELIEF 1 BRAVO is refused (BRAVO is at unit 2);
 // RELIEF 1 ALPHA is refused (already holds); RELIEF 1 CHARLIE hands the position over in one
-// record (record 6 after the start, the two sign-ins and the two refusals), ALPHA out and CHARLIE in. The sectors, which unit 1 holds, are listed before and after
+// record (record 7 after the start, the two sign-ins, the ACTOR and the two refusals), ALPHA out and CHARLIE in. The sectors, which unit 1 holds, are listed before and after
 // and are the same lines: the relief moves no sector. RELIEF 2 BRAVO on a held-by-BRAVO position
 // is refused, and RELIEF 1 on an empty position is refused after a sign-out.
 // REQ: OA-FLT-066
@@ -235,8 +235,8 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
         [
             "RELIEF REFUSED: BRAVO is already signed in at unit 2",
             "RELIEF REFUSED: ALPHA already holds unit 1",
-            "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 6 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
-            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 7",
+            "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 7 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
+            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 8",
             "RELIEF REFUSED: no controller is signed in at unit 1 to relieve; use SIGNIN",
         ],
         "{rows:#?}"
@@ -472,6 +472,41 @@ fn a_bad_registry_or_a_preference_file_without_one_stops_the_start() {
     assert_eq!(parsed.controllers, Some(PathBuf::from("c")));
     assert_eq!(parsed.preferences, Some(PathBuf::from("p")));
     assert!(args(&["--controllers", "a", "--controllers", "b"]).is_err());
+    assert!(!parsed.no_sign_in);
+    assert!(args(&["--no-sign-in"]).unwrap().no_sign_in);
+}
+
+// Derivation: with a registry and nobody signed in, a selection and a ring are drawn, for they
+// change nothing but the scope; a group suppression that names unit 1 itself is refused, since nobody
+// stands behind it. ALPHA signs in and takes ACTOR 1: the same line for unit 2 is refused and for
+// unit 1 is taken. The chain names ALPHA at the position that ACTOR selected, before that entry.
+// REQ: OA-FLT-066, OA-AUDIT-019
+#[test]
+fn an_entry_needs_a_controller_signed_in_and_a_control_is_in_the_name_of_that_position() {
+    let registry = file_with("registry", REGISTRY);
+    let files = ConsoleFiles {
+        controllers: Some(&registry),
+        ..ConsoleFiles::default()
+    };
+    let run = session(
+        "NEXT\nNEXT\nSELECT ABC101\nHALO ABC101 3\nCA_GROUP 1 operate 60 ABC101,ABC102 EXERCISE\n\
+         SIGNIN 1 ALPHA\nACTOR 1\nCA_GROUP 2 operate 60 ABC101,ABC102 EXERCISE\n\
+         CA_GROUP 1 operate 60 ABC101,ABC102 EXERCISE\nQUIT\n",
+        &files,
+    )
+    .unwrap();
+    let rows = console_rows(&run.journal);
+    let count = |text: &str| rows.iter().filter(|row| row.contains(text)).count();
+    assert_eq!(count("HALO ABC101 3.0 NM"), 1, "{rows:#?}");
+    assert_eq!(count("entry states no position"), 1, "{rows:#?}");
+    assert_eq!(count("the control names a principal"), 1, "{rows:#?}");
+    let chain = entry_chain(&run);
+    let selected = chain.find("POSITION SELECTED").unwrap();
+    let said = "position\tunit 1\nsigned_in\tALPHA\nfrom\tnone set\n";
+    assert!(chain[selected..].contains(said), "{chain}");
+    assert_eq!(chain.matches("EXERCISE").count(), 1, "one was taken");
+    assert!(chain[selected..].contains("EXERCISE"), "after the ACTOR");
+    cleanup(&run);
 }
 
 // Derivation: a log written under one registry is replayed with the same file (it matches), with

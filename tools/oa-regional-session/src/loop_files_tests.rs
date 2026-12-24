@@ -485,7 +485,7 @@ fn function_text(name: &str) -> String {
 // REQ: OA-REG-116
 #[test]
 fn the_device_session_defers_its_entries_and_always_has_a_log_and_a_script_does_not_defer() {
-    let device = function_text("run_device_session_with_files");
+    let device = function_text("run_device_session");
     assert!(device.contains("defer_entries: true"));
     assert!(device.contains("Some(&log_path)"));
     // The fixed name is the live log's, or the training log's name when the session trains.

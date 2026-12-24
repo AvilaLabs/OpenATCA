@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-789 texts, 715 of them failures or refusals: 234 already named a next action, 422 changed to name one (264 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+793 texts, 719 of them failures or refusals: 238 already named a next action, 422 changed to name one (264 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -632,6 +632,10 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-810 | `EM LL` | an aircraft marked for an emergency also has a lost link (7400) | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
 | MSG-811 | `EMERGENCY_FLIGHT takes the callsign of one flight, and its plan number where two have it` | the entry has no callsign, more than two words or a first word that is not a callsign | the text says what to give | `tools/oa-regional-session/src/emergency_console.rs` |
 | MSG-812 | `EMERGENCY refused: {word} is also a callsign; SELECT the aircraft, or EMERGENCY_FLIGHT {word}` | a mark is entered with a word that is the key of one aircraft and the callsign of another | the text says to select the aircraft or to use EMERGENCY_FLIGHT | `tools/oa-regional-session/src/operator.rs` |
+| MSG-837 | `a live session needs --controllers FILE for its sign-in; give it, or --no-sign-in to start without one` | a live session at a display is started with neither --controllers nor --no-sign-in | the text says what to do | `tools/oa-regional-session/src/operator_session.rs` |
+| MSG-838 | `--controllers and --no-sign-in were both given; give one and start again` | a session at a display is started with both --controllers and --no-sign-in | the text says what to do | `tools/oa-regional-session/src/operator_session.rs` |
+| MSG-839 | `entry states no position, and this session needs a controller signed in; SIGNIN, then ACTOR` | an entry that changes more than what is shown states no position in a session with a controller registry | the text says what to do | `tools/oa-regional-session/src/entry_request.rs` |
+| MSG-840 | `the control names a principal that is not this position; give the unit of the ACTOR` | a conflict-alert control names a principal other than the ACTOR in a session with a controller registry | the text says what to do | `tools/oa-regional-session/src/operator.rs` |
 | MSG-566 | `TRACKING FAILED - RAW POSITIONS ONLY` | the tracker has failed and the scope shows the newest report of each aircraft as a bare symbol (the raw picture) | none stated in the text: the raw picture is the state, and the status after it gives the age of the newest report (held: the cause is a tracker failure and no facility procedure for working from raw positions is known to us, so the text does not yet send the controller anywhere) | `crates/oa-reference-display/src/setup.rs` |
 | MSG-567 | `NEWEST REPORT {}.{} S OLD` | the raw picture is shown: seconds since the newest position report, to a tenth | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
 | MSG-568 | `NO POSITION REPORT RECEIVED` | the raw picture is shown and no position report has been received | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |

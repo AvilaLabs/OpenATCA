@@ -1,5 +1,6 @@
 //! What the session itself does, on the entry chain (OA-AUDIT-019): its start, with what it was
-//! started on; its end, with why; its terminal left and taken back.
+//! started on; its end, with why; its terminal left and taken back; the position its entries are
+//! made from.
 //!
 //! Each is an input of the log (record kind [`KIND`]) that holds the text of its record, so a replay
 //! writes the same chain, byte for byte. It changes nothing else: no flight, no alert, no picture.
@@ -35,14 +36,20 @@ pub enum Change {
     End,
     TerminalAway,
     TerminalBack,
+    PositionSelected,
 }
 
 impl Change {
-    const ALL: [(u8, Change, &'static str); 4] = [
+    const ALL: [(u8, Change, &'static str); 5] = [
         (1, Change::Start, oa_audit_core::SESSION_START),
         (2, Change::End, oa_audit_core::SESSION_END),
         (3, Change::TerminalAway, oa_audit_core::TERMINAL_AWAY),
         (4, Change::TerminalBack, oa_audit_core::TERMINAL_BACK),
+        (
+            5,
+            Change::PositionSelected,
+            oa_audit_core::POSITION_SELECTED,
+        ),
     ];
 
     fn row(self) -> (u8, &'static str) {
@@ -78,7 +85,7 @@ impl SessionChange {
         stamp: Stamp,
         fields: &str,
     ) -> Self {
-        let position = actor.map_or_else(|| "none set".to_owned(), |unit| format!("unit {unit}"));
+        let position = position_text(actor);
         let holder = actor.and_then(|unit| crate::runtime::regional_signin_holder(runtime, unit));
         let signed_in = match holder {
             Some(name) => clean(String::from_utf8_lossy(&name).trim_end_matches('\0'), 8),
@@ -218,11 +225,18 @@ pub(crate) struct Started<'a> {
     pub weather: Option<crate::weather::WeatherSetup>,
     pub input_log: bool,
     pub idle_limit_seconds: Option<u64>,
+    /// Started without sign-in by the option that says so.
+    pub no_sign_in: bool,
     pub holds: Option<oa_hold::Config>,
     /// Where the host's power is read from.
     pub power_status: &'static str,
     /// The digests of the files it was given and the values of its other settings, by name.
     pub given: Vec<(&'static str, String)>,
+}
+
+/// The position set at the console, as a record says it.
+pub(crate) fn position_text(actor: Option<u32>) -> String {
+    actor.map_or_else(|| "none set".to_owned(), |unit| format!("unit {unit}"))
 }
 
 /// A file a session was given, by its digest, or that it was given none.
@@ -273,11 +287,11 @@ impl Started<'_> {
             setting(self.holds),
             self.power_status,
         );
-        // A registry lets a controller sign in; no session makes one do so before an entry.
-        let controllers = regional_signin_config_sha256(runtime).map_or_else(
-            || "none, no sign-in".to_owned(),
-            |sha| format!("{} sign-in not required", hex(&sha)),
-        );
+        let controllers = match regional_signin_config_sha256(runtime) {
+            Some(sha) => format!("{} an entry needs a controller signed in", hex(&sha)),
+            None if self.no_sign_in => "none, no sign-in, by --no-sign-in".to_owned(),
+            None => "none, no sign-in".to_owned(),
+        };
         let _ = writeln!(out, "controllers\t{controllers}");
         for (name, value) in &self.given {
             let _ = writeln!(out, "{name}\t{value}");
@@ -345,6 +359,7 @@ pub(crate) fn start_run(
         weather: given.input.weather.map(|(_, setup)| setup),
         input_log: log.is_some(),
         idle_limit_seconds: None,
+        no_sign_in: false,
         holds: None,
         power_status: "not read",
         given: vec![

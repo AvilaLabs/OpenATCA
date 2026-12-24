@@ -672,10 +672,10 @@
     },
     {
       "name": "position_selected",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "ACTOR sets the unit the console's next entries are made and recorded under.",
-      "file": "tools/oa-regional-session/src/operator.rs",
-      "function": "signin_blocks_actor",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "function": "select_position",
       "words": {
         "console.rs": [
           "ACTOR"
@@ -684,12 +684,15 @@
       "kinds": [
         "ACTOR"
       ],
-      "record": "the ACTOR row of the operator journal and the input log; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_signin.rs::a_controller_signs_in_and_out_and_the_actor_follows_the_position",
-      "reason": "With --controllers the unit must have a signed-in controller. Without it anyone at the console may enter as either unit, and only the journal says when the unit changed."
+      "record": "the entry chain, POSITION SELECTED, with the position before it; also the ACTOR row of the operator journal",
+      "when": "after",
+      "named": "position, and the controller signed in there",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the position is selected all the same.",
+      "test": "tools/oa-regional-session/tests/operator_signin.rs::an_entry_needs_a_controller_signed_in_and_a_control_is_in_the_name_of_that_position",
+      "reason": "It is on the chain ahead of every entry made under it. With --controllers the unit must have a signed-in controller; a session started with --no-sign-in names the unit only. A refused ACTOR has no record.",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "display_only_words",
@@ -967,21 +970,22 @@
     {
       "name": "console_without_sign_in",
       "class": "RECORDED",
-      "what": "A console started without --controllers, so nobody signs in and every entry names a unit only.",
+      "what": "A console started without --controllers, so nobody signs in and every entry names a unit only. A live session at a display needs --no-sign-in for it.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "parse_args",
       "options": {
         "console": [
           "--controllers",
-          "--preferences"
+          "--preferences",
+          "--no-sign-in"
         ]
       },
-      "record": "the entry chain, SESSION START, the digest of the controller registry and that sign-in is not required, or that there is no sign-in",
+      "record": "the entry chain, SESSION START, the digest of the controller registry and that an entry needs a controller signed in, or that there is no sign-in and whether --no-sign-in said so",
       "when": "before",
       "named": "the operating system's user who started it",
       "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
-      "reason": "No start option makes sign-in required, and the frames do not say it is off. Of --preferences the record says only that a file was given: it changes as controllers sign out. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
+      "reason": "The frames do not say that sign-in is off. Of --preferences the record says only that a file was given: it changes as controllers sign out. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "terrain_warning_source",

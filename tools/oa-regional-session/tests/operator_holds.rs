@@ -77,19 +77,19 @@ fn a_controller_enters_amends_lists_and_cancels_a_hold_and_a_replay_agrees() {
     let (journal, output, log) = session(script, limits());
     let rows = console_rows(&journal);
     let expect = [
-        "HOLD KUBBS ACCEPTED V1 AUDIT 2",
+        "HOLD KUBBS ACCEPTED V1 AUDIT 3",
         "HOLD KUBBS REFUSED: the flight already has a hold; amend it",
-        "HOLD EFC ACCEPTED V2 AUDIT 4",
+        "HOLD EFC ACCEPTED V2 AUDIT 5",
         "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT 5000 EFC 1245Z EFC AHEAD",
         "HOLDS KUBBS 1 | ABC101 ALT 5000 EFC 1245Z",
-        "HOLD NOEFC ACCEPTED V3 AUDIT 5",
+        "HOLD NOEFC ACCEPTED V3 AUDIT 6",
         "HOLD NOEFC REFUSED: the hold has no EFC to withdraw",
-        "HOLD AMEND KUBBS ACCEPTED V4 AUDIT 7",
+        "HOLD AMEND KUBBS ACCEPTED V4 AUDIT 8",
         "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT NONE EFC NONE NO EFC",
-        "HOLD CANCEL ACCEPTED V4 AUDIT 8",
+        "HOLD CANCEL ACCEPTED V4 AUDIT 9",
         "HOLDS 0",
         "HOLD CANCEL REFUSED: the flight has no hold; enter the hold first",
-        "HOLD KUBBS ACCEPTED V5 AUDIT 10",
+        "HOLD KUBBS ACCEPTED V5 AUDIT 11",
     ];
     let held: Vec<_> = rows.iter().filter(|r| r.starts_with("HOLD")).collect();
     assert_eq!(held, expect.iter().collect::<Vec<_>>(), "{rows:#?}");

@@ -1,8 +1,9 @@
 //! The session's own start and end: what a console was started with, the digests its log opens with,
-//! and the records of its start, its end and its terminal on the entry chain (OA-AUDIT-019).
+//! and the records of its start, its end, its terminal and its position on the entry chain
+//! (OA-AUDIT-019).
 
 use super::*;
-use crate::session_change::{digest, reason_field, Change, SessionChange, Started};
+use crate::session_change::{digest, position_text, reason_field, Change, SessionChange, Started};
 
 /// Why a session that QUIT or the Esc key ended was ended.
 pub(super) const QUIT_ENTERED: &str = "QUIT entered";
@@ -23,6 +24,7 @@ pub(super) struct Given {
     preferences: bool,
     /// The idle limit of a session on a display.
     idle_limit_seconds: Option<u64>,
+    no_sign_in: bool,
 }
 
 impl Given {
@@ -42,6 +44,7 @@ impl Given {
             },
             preferences: files.preferences.is_some(),
             idle_limit_seconds: idle,
+            no_sign_in: files.no_sign_in,
         }
     }
 }
@@ -66,6 +69,7 @@ pub(super) fn start_of(
         weather: given.weather,
         input_log,
         idle_limit_seconds: given.idle_limit_seconds,
+        no_sign_in: given.no_sign_in,
         holds,
         power_status: given.power_status,
         given: vec![
@@ -98,6 +102,20 @@ pub(super) fn start_of(
     SessionChange::start(runtime, user, given.first_ns, stamp, &fields)
 }
 
+/// A live session at a display has a controller in front of it, who signs in: it is given the
+/// registry, or the option that says it goes without. A script and a training session need neither.
+pub(super) fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
+    match (files.controllers, files.no_sign_in, files.training) {
+        (Some(_), true, _) => {
+            Err("--controllers and --no-sign-in were both given; give one and start again".into())
+        }
+        (None, false, None) => Err(
+            "a live session needs --controllers FILE for its sign-in; give it, or --no-sign-in to start without one".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Closes a session that `error` ended: the end is recorded with it, and the close's own errors are
 /// added to it.
 pub(super) fn close_on_error(mut runner: SessionRunner, error: String) -> String {
@@ -117,9 +135,16 @@ impl SessionRunner {
         SessionChange::new(change, &self.runtime, self.actor, at_ns, stamp, fields)
     }
 
-    /// Records that the terminal was left or taken back. The session does not wait for it: a record
-    /// that is lost is counted on the strip.
-    pub(super) fn record_terminal(
+    /// Makes `unit` the position the console's entries are made from, and records it.
+    pub(super) fn select_position(&mut self, unit: u32, stamp: ClockStamp) -> Result<(), String> {
+        let from = format!("from\t{}\n", position_text(self.actor));
+        self.actor = Some(unit);
+        self.record_change(Change::PositionSelected, stamp, &from)
+    }
+
+    /// Records a change of the terminal or of the position. The session does not wait for it: a
+    /// record that is lost is counted on the strip.
+    pub(super) fn record_change(
         &mut self,
         change: Change,
         stamp: ClockStamp,

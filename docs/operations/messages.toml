@@ -8362,6 +8362,58 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-837"
+text = "a live session needs --controllers FILE for its sign-in; give it, or --no-sign-in to start without one"
+condition = "a live session at a display is started with neither --controllers nor --no-sign-in"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-838"
+text = "--controllers and --no-sign-in were both given; give one and start again"
+condition = "a session at a display is started with both --controllers and --no-sign-in"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_session.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-839"
+text = "entry states no position, and this session needs a controller signed in; SIGNIN, then ACTOR"
+condition = "an entry that changes more than what is shown states no position in a session with a controller registry"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/entry_request.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-840"
+text = "the control names a principal that is not this position; give the unit of the ACTOR"
+condition = "a conflict-alert control names a principal other than the ACTOR in a session with a controller registry"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "create"

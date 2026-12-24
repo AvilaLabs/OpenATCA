@@ -93,8 +93,7 @@ fn frames(output: &Path) -> Vec<(String, Vec<u8>)> {
 
 // Derivation: both flights of the example are owned by SECTOR1, which unit 1 holds, so the plan of
 // moving it to SECTOR2 has 2 flights, all given, and 2 now belong to SECTOR2. The first change is
-// the first audited entry (AUDIT 2, behind the session's start); the scope setting of ACTOR 1 is not
-// an entry. The undo is at the version the console saw (2) and is the next, so the sectors are at version 3. A repeated sector
+// the first audited entry (AUDIT 3, behind the session's start and ACTOR 1). The undo is at the version the console saw (2) and is the next, so the sectors are at version 3. A repeated sector
 // and an unknown one are refused and audited as entries 3 and 4.
 // REQ: OA-FLT-063
 #[test]
@@ -111,9 +110,9 @@ fn a_controller_lists_plans_moves_and_undoes_sectors_and_a_replay_agrees() {
     let expect = [
         "SECTORS V1 2 | SECTOR1 SECTOR1 V1 | SECTOR2 SECTOR2 V1",
         "SECTORS PLAN | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | HANDOFFS KEPT 0 NEED ACTION 0",
-        "SECTORS MOVE ACCEPTED V2 AUDIT 2 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | +1 MORE",
+        "SECTORS MOVE ACCEPTED V2 AUDIT 3 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR2 2 | +1 MORE",
         "SECTORS V2 2 | SECTOR1 SECTOR2 V2 | SECTOR2 SECTOR2 V2",
-        "SECTORS UNDO ACCEPTED V3 AUDIT 3 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR1 2 | +1 MORE",
+        "SECTORS UNDO ACCEPTED V3 AUDIT 4 | FLIGHTS 2 GIVEN 2 OUTSIDE 0 NO OWNER 0 DOUBTFUL 0 | NOW SECTOR1 2 | +1 MORE",
         "SECTORS MOVE REFUSED: sector SECTOR1 is named twice; name each sector once",
         "SECTORS MOVE REFUSED: sector SECTOR9 is not registered; use a registered sector",
         "SECTORS MOVE REFUSED: the position is not registered; use a registered position",

@@ -92,7 +92,7 @@ impl Terminal {
         let discarded_commands = runner.queue.len();
         let pending_bytes = line.len();
         // While the ACTOR is still known.
-        runner.record_terminal(
+        runner.record_change(
             Change::TerminalAway,
             clock_stamp(self.start)?,
             &timed_field(
@@ -171,7 +171,7 @@ impl Terminal {
             stamp.monotonic_ns,
             stamp.monotonic_ns.saturating_sub(left_ns)
         ))?;
-        runner.record_terminal(
+        runner.record_change(
             Change::TerminalBack,
             stamp,
             &timed_field("away_ns", stamp.monotonic_ns.saturating_sub(left_ns)),

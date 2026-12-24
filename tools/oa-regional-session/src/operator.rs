@@ -219,6 +219,8 @@ pub struct ConsoleOptions {
     pub terrain_volumes: Option<PathBuf>,
     /// The controller registry file (OA-FLT-066); without it there is no sign-in.
     pub controllers: Option<PathBuf>,
+    /// `--no-sign-in`: a live session at a display starts without the registry (OA-FLT-066).
+    pub no_sign_in: bool,
     /// The file the controllers' scope preferences are kept in; needs the registry.
     pub preferences: Option<PathBuf>,
     /// `--power-status DIR`: the directory the host's power is read from, in the layout of
@@ -248,6 +250,8 @@ pub struct ConsoleFiles<'a> {
     pub acquisition_file: Option<&'a Path>,
     pub terrain_volumes: Option<&'a Path>,
     pub controllers: Option<&'a Path>,
+    /// As [`ConsoleOptions::no_sign_in`].
+    pub no_sign_in: bool,
     pub preferences: Option<&'a Path>,
     /// Where the host's power is read from; a script session reads none without it and a device
     /// session reads `/sys/class/power_supply` (OA-REG-121).
@@ -268,6 +272,8 @@ pub struct NativeConsoleConfig<'a> {
     pub idle_limit_seconds: u64,
 }
 
+const CONTROL_FOR_ANOTHER: &str =
+    "the control names a principal that is not this position; give the unit of the ACTOR";
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
@@ -333,7 +339,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let mut power_status = None;
     let mut scope = None;
     let mut training = None;
-    let mut scalar_sha256 = false;
+    let (mut scalar_sha256, mut no_sign_in) = (false, false);
     let mut index = 0usize;
     while index < args.len() {
         let key = args.get(index).ok_or(MISSING_OPTION)?.as_str();
@@ -403,6 +409,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--preferences" if preferences.is_none() => preferences = Some(path(&mut index)?),
             "--power-status" if power_status.is_none() => power_status = Some(path(&mut index)?),
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
+            "--no-sign-in" if !no_sign_in => no_sign_in = true,
             "--training" if training.is_none() => training = Some(path(&mut index)?),
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
@@ -457,6 +464,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         acquisition_file,
         terrain_volumes,
         controllers,
+        no_sign_in,
         preferences,
         power_status,
         scope,
@@ -2462,7 +2470,7 @@ impl SessionRunner {
                 self.refusal(ordinal, &reason)?;
             }
             Action::Actor(unit) => {
-                self.actor = Some(unit);
+                self.select_position(unit, stamp)?;
                 let note = self.sector_scope(unit);
                 operator_journal_push(
                     &mut self.journal,
@@ -2986,6 +2994,10 @@ impl SessionRunner {
                 "CA control requires a completed current frame; enter NEXT",
             );
         };
+        // The line names its principal; where controllers sign in it is the position's own.
+        if self.signin.is_some() && self.actor.map(u64::from) != Some(entry.principal) {
+            return self.refusal(ordinal, CONTROL_FOR_ANOTHER);
+        }
         let time_ns =
             u64::try_from(frame.surveillance.time_ns).map_err(|_| "negative frame time")?;
         let command = crate::alert_control::AlertControlCommand {
@@ -6471,58 +6483,10 @@ pub fn run_device_session(
     model_source: &crate::cli::ModelSource,
     device: &NativeConsoleConfig<'_>,
     input_log: Option<&Path>,
-) -> Result<(), String> {
-    run_device_session_with_holds(input, output, model_source, device, input_log, None)
-}
-
-/// As [`run_device_session`], with the caller's hold limits when it gave them.
-pub fn run_device_session_with_holds(
-    input: &Path,
-    output: &Path,
-    model_source: &crate::cli::ModelSource,
-    device: &NativeConsoleConfig<'_>,
-    input_log: Option<&Path>,
-    holds: Option<oa_hold::Config>,
-) -> Result<(), String> {
-    run_device_session_with_sectors(input, output, model_source, device, input_log, holds, None)
-}
-
-/// As [`run_device_session_with_holds`], with the caller's sector config file when it gave one.
-pub fn run_device_session_with_sectors(
-    input: &Path,
-    output: &Path,
-    model_source: &crate::cli::ModelSource,
-    device: &NativeConsoleConfig<'_>,
-    input_log: Option<&Path>,
-    holds: Option<oa_hold::Config>,
-    sector_config: Option<&Path>,
-) -> Result<(), String> {
-    let files = ConsoleFiles {
-        sector_config,
-        code_bank: None,
-        ..ConsoleFiles::default()
-    };
-    run_device_session_with_files(
-        input,
-        output,
-        model_source,
-        device,
-        input_log,
-        holds,
-        &files,
-    )
-}
-
-/// As [`run_device_session_with_sectors`], with the sector config and code bank files it gave.
-pub fn run_device_session_with_files(
-    input: &Path,
-    output: &Path,
-    model_source: &crate::cli::ModelSource,
-    device: &NativeConsoleConfig<'_>,
-    input_log: Option<&Path>,
     holds: Option<oa_hold::Config>,
     files: &ConsoleFiles<'_>,
 ) -> Result<(), String> {
+    session::sign_in_settled(files)?;
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
@@ -8390,9 +8354,13 @@ mod entry_console_tests {
         let input = Path::new("/nonexistent/oa-operator-input.tsv");
         let output = std::env::temp_dir().join("oa-operator-device-refused");
         let source = crate::cli::ModelSource::Synthetic;
+        let files = ConsoleFiles {
+            no_sign_in: true,
+            ..ConsoleFiles::default()
+        };
         for bad in [0, NATIVE_IDLE_LIMIT_SECONDS + 1] {
             assert_eq!(
-                run_device_session(input, &output, &source, &device(bad), None),
+                run_device_session(input, &output, &source, &device(bad), None, None, &files),
                 Err("native idle limit must be 1..=300 seconds".to_owned())
             );
         }
@@ -8403,6 +8371,8 @@ mod entry_console_tests {
             &source,
             &device(NATIVE_IDLE_LIMIT_SECONDS),
             None,
+            None,
+            &files,
         )
         .unwrap_err();
         assert!(error.starts_with("guarded input"), "{error}");
@@ -8832,7 +8802,7 @@ mod entry_console_tests {
         );
         run(&mut runner, 0, "NEXT");
         assert_eq!(ci_blocks(&runner), 0);
-        assert_eq!(audit_records(&runner, &output), 3);
+        assert_eq!(audit_records(&runner, &output), 4);
         let _ = fs::remove_dir_all(output);
     }
 
@@ -8888,10 +8858,7 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "CA_SUPPRESS ABD202");
         assert_eq!(control_count(&runner), 0, "refused before any command");
-        assert!(
-            !output.join(ENTRY_AUDIT_FILE).exists(),
-            "nothing is audited"
-        );
+        assert_eq!(audit_records(&runner, &output), 1, "the position's alone");
         assert!(
             crate::runtime::regional_text_rows_for_test(&runner.runtime)
                 .iter()
@@ -8906,7 +8873,7 @@ mod entry_console_tests {
             "{}",
             last_control(&runner)
         );
-        assert_eq!(audit_records(&runner, &output), 1);
+        assert_eq!(audit_records(&runner, &output), 3);
         run(&mut runner, 0, "NEXT");
         let shown = runner.runtime.presentation_frame().expect("a frame");
         assert!(shown.alerts.iter().any(|a| {

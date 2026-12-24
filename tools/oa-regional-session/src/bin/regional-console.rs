@@ -30,6 +30,7 @@ fn main() {
             acquisition_file: options.acquisition_file.as_deref(),
             terrain_volumes: options.terrain_volumes.as_deref(),
             controllers: options.controllers.as_deref(),
+            no_sign_in: options.no_sign_in,
             preferences: options.preferences.as_deref(),
             power_status: options.power_status.as_deref(),
             scope: options.scope,
@@ -63,7 +64,7 @@ fn main() {
                 connector,
                 input_device,
                 idle_limit_seconds,
-            } => oa_regional_session::operator::run_device_session_with_files(
+            } => oa_regional_session::operator::run_device_session(
                 &options.input,
                 &options.output,
                 &options.model,

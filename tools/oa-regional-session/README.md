@@ -342,8 +342,10 @@ live time. The model and input must be selected explicitly; output must be a new
 ```text
 oa-regional-console --input FILE --synthetic-model --out NEW_DIR --script ACTIONS
 oa-regional-console --input FILE --snapshot FILE --out NEW_DIR \
-  --drm /dev/dri/card0 --tty /dev/tty1 --connector ID --input-device /dev/input/event0
+  --controllers FILE --drm /dev/dri/card0 --tty /dev/tty1 --connector ID --input-device /dev/input/event0
 ```
+
+A live session at a display needs the registry of its controllers (`--controllers`), or `--no-sign-in` to go without.
 
 The bounded ASCII action grammar is `NEXT`, `SELECT ADDRESS`, `ACTOR 1|2`, `ASSIGNED ft`,
 `UNASSIGNED`, `INTERIM ft`, `CLEAR_INTERIM`, `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`,
