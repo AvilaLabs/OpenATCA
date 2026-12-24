@@ -2,8 +2,8 @@
 //! of the healthy nodes, (s) a node that was on battery or had late frames, (t) its own summaries.
 
 use super::check::{
-    adopted_in, audit_bound_ms, can_talk, fail, nominal_ready_ms, required_windows, Adopted, Facts,
-    Failure, Stats, ADOPT_BOUND_MS,
+    adopted_in, audit_bound_ms, can_talk, fail, nominal_ready_ms, required_windows, waits_until,
+    Adopted, Facts, Failure, Stats, ADOPT_BOUND_MS,
 };
 use super::compared::check_u;
 use super::plan::{Fault, Plan, WHOLE_RUN};
@@ -465,7 +465,9 @@ pub(super) fn heal_bound_ms(last_fault_ms: u64, replay: u64) -> u64 {
     ADOPT_BOUND_MS + windows.div_ceil(replay.max(1)) * TICK_MS
 }
 
-/// (n): once the faults have stopped and the bound of `heal_bound_ms` has passed, two healthy nodes
+/// (n): once the faults have stopped and the bound of `heal_bound_ms` has passed, with no wait of a node
+/// still to settle at the end (`waits_until`: check (i) asks for every window then, in a run of the
+/// usual length, and nothing does in a longer one), two healthy nodes
 /// that hold the same members in every window up to a window (the same cover) hold the same
 /// reports in it, for every window of the run and not only those in memory: the record of a node
 /// (the root of its tree) carries every window before the latest, so two nodes with the same
@@ -488,7 +490,8 @@ pub(super) fn check_n(
         .max()
         .unwrap_or(0);
     let bound = heal_bound_ms(last, replay);
-    if f.healthy.len() < 2 || last.saturating_add(bound) > end {
+    let waiting = waits_until(plan, record, &f.healthy, replay, (0, end)).is_some();
+    if f.healthy.len() < 2 || last.saturating_add(bound) > end || waiting {
         return;
     }
     let adopted: Vec<(usize, Adopted)> = f

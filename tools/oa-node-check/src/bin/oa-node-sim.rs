@@ -239,7 +239,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     let (first, count) = (number(first, "first_seed")?, number(count, "count")?);
     let mut failed = 0u64;
-    let (mut excused, mut never_met) = ([0u64; 3], 0u64);
+    let (mut excused, mut never_met) = (0u64, 0u64);
     // What check (m) gave more time, and the runs that ended with healthy nodes apart and healed
     // when gone on with: how many, the latest time and its seed.
     let (mut healing, mut healed) = (Healing::default(), (0u64, 0u64, 0u64));
@@ -266,9 +266,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         undecided += outcome.stats.undecided;
         late += outcome.stats.late;
         other_inputs += outcome.stats.other_inputs;
-        for (sum, n) in excused.iter_mut().zip(outcome.stats.excused) {
-            *sum += n;
-        }
+        excused += outcome.stats.excused;
         healing = healing.plus(outcome.stats.healing);
         settled_later.0 += outcome.stats.settled_later.0;
         settled_later.1 += outcome.stats.settled_later.1;
@@ -319,7 +317,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         print!("{reduced}");
     }
     println!(
-        "windows check (m) gave the time of an older one still apart: asked at the bound of the last disturbance {}, at a later one's {}, in the run gone on with {}; not asked, past the end of every run {}, no longer held to it in the run gone on with {}. Runs check (i) asked when gone on with, for a value of an old window that came late {}, and could not ask {}. Runs that ended with healthy nodes apart and healed when gone on with {} (latest {} ms, seed {})",
+        "windows check (m) gave the time of an older one still apart: asked at the bound of the last disturbance or of a wait after an empty read of the log {}, at a later one's {}, in the run gone on with {}; not asked, past the end of every run {}, no longer held to it in the run gone on with {}. Runs check (i) asked when gone on with, for a value of an old window that came late or such a wait {}, and could not ask {}. Runs that ended with healthy nodes apart and healed when gone on with {} (latest {} ms, seed {})",
         healing.asked, healing.moved, healing.later, healing.past_end, healing.released, settled_later.0, settled_later.1, healed.0, healed.1, healed.2,
     );
     named.sort_unstable();
@@ -330,7 +328,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         );
     }
     println!(
-        "seeds {count} from {first}: {failed} failed; namings demanded by check (b) {demanded} (not demanded, a difference said or named instead: {undecided}; wrong checkpoint after the window left memory: {late}; other inputs: {other_inputs}), excused for a log read that brought nothing {excused:?} (restarted nodes of check (f), runs of (i), windows of (m)), corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed} (not exposed, the two that held the claims never met while they held them: {never_met}), restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows adopted again in one tick {replayed}, longest adoption lag while a replay went on {replay_lag} ms, most of its log a node held at once {log_held} bytes, most of its log a node read in a run {log_read} bytes, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms (seed {flood_seed}; {flood_ready} ms counted from the window being ready), runs where a member ran out of its budget {budget_runs}, equivocators said after the heal of a cut-off that outlasted the memory {audited} (longest from the heal {audit_said} ms), audits {audits} (most bytes sent in a run {audit_sent}, taken in {audit_received}), most bytes of block digests of a node {digest_bytes}, messages {messages}",
+        "seeds {count} from {first}: {failed} failed; namings demanded by check (b) {demanded} (not demanded, a difference said or named instead: {undecided}; wrong checkpoint after the window left memory: {late}; other inputs: {other_inputs}), restarted nodes excused from check (f) for a log read that brought nothing {excused}, corrupted nodes named {} times (median {} ms, longest {} ms), splits reported {splits}, equivocators exposed {exposed} (not exposed, the two that held the claims never met while they held them: {never_met}), restarts {restarts}, damaged disks {damaged}, longest adoption lag {lag} ms, longest lag cut off from members {cut_off} ms, revisions {revisions}, deep rebuilds {deep}, largest healthy log {log_bytes} bytes, most held of one member {held} bytes, most windows adopted again in one tick {replayed}, longest adoption lag while a replay went on {replay_lag} ms, most of its log a node held at once {log_held} bytes, most of its log a node read in a run {log_read} bytes, most log reads by one node {reads}, longest time to one member set while a member floods {flood_lag} ms (seed {flood_seed}; {flood_ready} ms counted from the window being ready), runs where a member ran out of its budget {budget_runs}, equivocators said after the heal of a cut-off that outlasted the memory {audited} (longest from the heal {audit_said} ms), audits {audits} (most bytes sent in a run {audit_sent}, taken in {audit_received}), most bytes of block digests of a node {digest_bytes}, messages {messages}",
         named.len(),
         named.get(named.len() / 2).copied().unwrap_or(0),
         named.last().copied().unwrap_or(0),

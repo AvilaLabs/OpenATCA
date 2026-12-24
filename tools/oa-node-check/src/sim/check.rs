@@ -21,7 +21,8 @@
 //!   named where the naming rule allows.
 //! - (i) After the faults stop, all healthy nodes hold the same member set and the same
 //!   checkpoint for every window. When a liar gave a value of an old window so near the end of the
-//!   run that the nodes are still taking it in, that is asked in the run gone on with (`late_until`).
+//!   run that the nodes are still taking it in, or a wait after an empty read of the log ran so
+//!   near it, that is asked in the run gone on with (`settle.rs`).
 //! - (j) What a lying member can make a healthy node write or hold is bounded: its log stays
 //!   below a fixed ceiling, and what it holds in memory of one member stays within that member's
 //!   byte budget.
@@ -53,9 +54,10 @@
 //!   window apart is gone on with to `SETTLE_END_MS`, and there is none then.
 
 mod prompt;
+mod settle;
 mod splits;
 
-use super::after_faults::{check_n, check_power, disturbance, disturbance_over, heal_bound_ms};
+use super::after_faults::{check_n, check_power, disturbance};
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
 use crate::machine::store::{frames, Reader, FRAME_OVERHEAD};
@@ -68,10 +70,14 @@ use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
 };
 use prompt::{check_o, replay_spans};
+use settle::{check_i, healing_until};
 use splits::{even_splits, kept_until_ms};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 pub use prompt::PROMPT_MS;
+pub(super) use settle::waits_until;
+pub use settle::{check_i_later, settle_ms};
 
 /// How long after the faults stop (or after a window is ready, if later) a healthy node may take
 /// to adopt it, in virtual milliseconds.
@@ -159,18 +165,17 @@ pub struct Stats {
     pub undecided: u64,
     pub late: u64,
     pub other_inputs: u64,
-    /// What checks (f), (i) and (m) would have failed and did not, because a healthy node waited
-    /// for its next read of the log after one that a disturbance left empty (`empty_read`): the
-    /// restarted nodes, the runs and the windows.
-    pub excused: [u64; 3],
+    /// The restarted nodes check (f) would have failed and did not, because the node waited for its
+    /// next read of the log after one that a disturbance left empty (`empty_read`).
+    pub excused: u64,
     /// The windows check (m) gave the time of an older one that a disturbance left apart.
     pub healing: Healing,
     /// Those of them whose time is past the end of the run, by the liar and the window: they are
     /// asked in the run gone on with.
     pub heal_later: BTreeSet<(usize, u64)>,
-    /// When check (i) asks for one record in the run gone on with, for a value of an old window that
-    /// came too near the end of the run (`late_until`), in virtual ms; zero for a run it asked at
-    /// its end. And the runs so asked and not asked, because such values went on coming.
+    /// When check (i) asks for one record in the run gone on with, for a wait after an empty read or a
+    /// value of an old window that came too near the end of the run, in virtual ms; zero for a run
+    /// it asked at its end. And the runs so asked and not asked, because such values went on coming.
     pub settle_later: u64,
     pub settled_later: (u64, u64),
     /// When the healthy nodes came to hold one record of every window, for a run that ended before
@@ -1338,7 +1343,7 @@ fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stat
                 && *restarted + 80_000 < FEED_END_MS
             {
                 if waiting_on_a_read(plan, record, *node, *restarted) {
-                    stats.excused[0] += 1;
+                    stats.excused += 1;
                 } else {
                     fail(
                         out,
@@ -1771,16 +1776,6 @@ fn check_m(
             };
             let extra = waits(base + lag).saturating_sub(keep.div_ceil(replay.max(1))) * TICK_MS;
             let by = base + lag + extra;
-            // A log read that a disturbance left empty is not made again for `REREAD_MS`
-            // (OA-NOD-023): a difference only that read could settle is not held to the bound
-            // until the wait is over.
-            let waiting = healthy.iter().any(|n| {
-                reads_of(record, *n).any(|t| {
-                    t + REREAD_MS > ready.saturating_sub(15_000)
-                        && t <= by
-                        && empty_read(plan, record, *n, t)
-                })
-            });
             if ready < from + 5_000 || by > to || disturbed(ready.saturating_sub(15_000), by) {
                 continue;
             }
@@ -1794,24 +1789,22 @@ fn check_m(
                     p.cover != reference.cover || !same_claim(&p.body, &reference.body)
                 })
             });
-            if waiting && (apart || pubs.len() < healthy.len()) {
-                stats.excused[2] += u64::from(!left_out);
-                continue;
-            }
             // The checkpoint of a window covers every window before it: with one of a disturbance
-            // still to be settled the window has until the bound of that one.
-            let healing = (apart && !records_equal_by(record, &logs, first, w, by))
-                .then(|| {
-                    healing_until(
-                        plan,
-                        record,
-                        &healthy,
-                        (first, w, by),
-                        (lag, replay),
-                        &allowed,
-                    )
-                })
-                .flatten();
+            // still to be settled, or a wait for a read of the log, the window has until the bound of that.
+            let healing = if apart && !records_equal_by(record, &logs, first, w, by) {
+                let rates = (lag, replay);
+                healing_until(
+                    plan,
+                    record,
+                    &healthy,
+                    (first, w),
+                    (base, by),
+                    rates,
+                    &allowed,
+                )
+            } else {
+                None
+            };
             if let Some((until, moved)) = healing {
                 allowed.insert(w);
                 if left_out {
@@ -1821,7 +1814,7 @@ fn check_m(
                 if let Some(why) =
                     ask_healing(plan, record, (liar, &healthy), of, (until, moved), stats)
                 {
-                    fail(out, 'm', format!("{why} by {until} ms, the bound of the disturbance that left a window before {w} apart, while n{liar} floods in {from}..{to} ms"));
+                    fail(out, 'm', format!("{why} by {until} ms, the bound of the disturbance that left a window up to {w} apart or a read of the log empty, while n{liar} floods in {from}..{to} ms"));
                 }
                 continue;
             }
@@ -2011,45 +2004,6 @@ fn apart_at(record: &Record, nodes: &[usize], window: u64, t: u64) -> bool {
     held.any(|h| h != first)
 }
 
-/// The time by which the healthy nodes hold one record through window `w`, which they do not at
-/// `by`, when what is left to settle is older: a window before `w` that a disturbance fell on (or
-/// that was given this time itself, `allowed`) is apart at `by`. The time is the bound of check
-/// (n) after the last disturbance that ended by then, and, when another falls before that time,
-/// the same bound after that one (the second value says so). None when no such window is
-/// apart, or when that time is not after `by`: then the bound of `w` itself stands.
-fn healing_until(
-    plan: &Plan,
-    record: &Record,
-    healthy: &[usize],
-    (first, w, by): (u64, u64, u64),
-    (lag, replay): (u64, u64),
-    allowed: &BTreeSet<u64>,
-) -> Option<(u64, bool)> {
-    let older = (first..w).any(|v| {
-        let ready = nominal_ready_ms(first, v);
-        apart_at(record, healthy, v, by)
-            && (allowed.contains(&v) || disturbed(plan, ready.saturating_sub(15_000), ready + lag))
-    });
-    if !older {
-        return None;
-    }
-    let spans: Vec<(u64, u64)> = plan.faults.iter().filter_map(disturbance_over).collect();
-    let bound = |last: u64| last.saturating_add(heal_bound_ms(last, replay));
-    let ended = spans.iter().map(|(_, to)| *to).filter(|to| *to <= by);
-    let mut until = Some(bound(ended.max()?)).filter(|until| *until > by)?;
-    let mut last = by;
-    while let Some(next) = spans
-        .iter()
-        .filter(|(from, to)| *from < until && *to > last)
-        .map(|(_, to)| *to)
-        .max()
-    {
-        last = next;
-        until = bound(last);
-    }
-    Some((until, last > by))
-}
-
 /// (j): what a member can make a healthy node write or hold is bounded: its log, at the end of
 /// the run, is below the scenario's ceiling (`LOG_CEILING` for the toy) however a liar floods it, and the bytes it holds of what
 /// one member made it keep are within what a bucket of summaries and one of proofs let in over the
@@ -2097,25 +2051,6 @@ fn check_j<E: Engine>(
             }
         }
     }
-}
-
-/// The revisions of a node, as (time, windows replayed, restarts of the node before it).
-fn revisions_of(record: &Record, node: usize) -> Vec<(u64, u64, usize)> {
-    record
-        .notices
-        .iter()
-        .filter_map(|(time, n, notice)| match notice {
-            Notice::Revised { replayed, .. } if *n == node => {
-                let lives = record
-                    .restarts
-                    .iter()
-                    .filter(|(r, at)| *r == node && at <= time)
-                    .count();
-                Some((*time, *replayed, lives))
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// The windows each node adopted again in each tick of its own, as (node, restarts of the node
@@ -2285,188 +2220,6 @@ fn check_l(f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats
     }
 }
 
-/// (i): once the faults stop, all healthy nodes hold the same members and the same checkpoint for
-/// every window within the bound: the windows every node still holds in memory, the last `keep`
-/// each adopted (an older window is not published again after a revision, and a checkpoint of a
-/// later window covers it; a node that adopted one window more has dropped one more).
-fn check_i(
-    first: u64,
-    (keep, replay): (u64, u64),
-    (plan, f): (&Plan, &Facts),
-    record: &Record,
-    out: &mut Vec<Failure>,
-    stats: &mut Stats,
-) {
-    if f.healthy.len() < 2 {
-        return;
-    }
-    let mut found: Vec<Failure> = Vec::new();
-    // Of those, the claims of the same inputs with another state, which no window apart explains.
-    let mut same_inputs: Vec<Failure> = Vec::new();
-    // Each node's end is the window after the last it adopted; it holds the `keep` before that,
-    // so a window is held by all of them from the newest of those starts.
-    let ends: Vec<u64> = f
-        .healthy
-        .iter()
-        .filter_map(|n| {
-            record
-                .adopts_last
-                .keys()
-                .filter(|(m, _)| m == n)
-                .map(|(_, w)| *w + 1)
-                .max()
-        })
-        .collect();
-    let end = ends.iter().copied().min().unwrap_or(first);
-    let from = ends
-        .iter()
-        .map(|e| e.saturating_sub(keep))
-        .max()
-        .unwrap_or(first)
-        .max(first);
-    for w in from..(first + REQUIRED_WINDOWS).min(end) {
-        let pubs = final_pubs(record, LaneKind::Compare, w, &f.healthy);
-        if let Some((n0, p0)) = pubs.first() {
-            for (n, p) in &pubs {
-                if p.cover != p0.cover {
-                    fail(&mut found, 'i', format!("healthy n{n0} and n{n} hold different member sets for window {w} ({} and {} member-windows)", p0.cover.weight(), p.cover.weight()));
-                } else if !same_claim(&p0.body, &p.body) {
-                    let text = format!("healthy n{n0} and n{n} hold different comparison checkpoints for window {w}");
-                    if same_inputs_as(&p0.body, &p.body) {
-                        fail(&mut same_inputs, 'i', text.clone());
-                    }
-                    fail(&mut found, 'i', text);
-                }
-            }
-        }
-    }
-    // After a read that a disturbance left empty the next waits out `REREAD_MS` (OA-NOD-023). When
-    // that next read brings its revision with less of the run left than the replay of the windows
-    // takes, the sets are still on their way to one at the end: that is counted and not a failure.
-    let on_its_way = f.healthy.iter().any(|n| {
-        reads_of(record, *n).any(|late| {
-            late + 40_000 > END_MS
-                && revisions_of(record, *n)
-                    .iter()
-                    .any(|(r, _, _)| *r >= late && *r <= late + 5_000)
-                && reads_of(record, *n)
-                    .any(|t| t + REREAD_MS <= late && empty_read(plan, record, *n, t))
-        })
-    });
-    if found.is_empty() {
-        return;
-    }
-    // A member that lies may give a value of an old window near the end of the run. The nodes have
-    // the bound of that value to come to one record, and are asked then, in the run gone on with.
-    let late = late_until(first, (keep, replay), f, record, END_MS);
-    if on_its_way {
-        stats.excused[1] += 1;
-    } else if let Some(until) = late.filter(|until| *until > END_MS && plan.end_ms().0 == END_MS) {
-        stats.settle_later = until;
-        out.extend(same_inputs);
-    } else {
-        out.extend(found);
-    }
-}
-
-/// How long the healthy nodes may take to hold one record after a value of a window older than their
-/// memory first reached one of them at `t`, in virtual ms, for a node that replays `replay`
-/// windows a tick: such a window is in the log only, so the node may first have to see out a session
-/// that has just begun and the wait after it (`DEEP_TICKS` and `DEEP_COOLDOWN`), then waits
-/// for the reports the value lists (`ABSENT_NS`), sees out a replay of all the windows there are
-/// that began just before, and makes its own; and three ticks and 1 s for the clocks, as in
-/// `flood_lag_ms`.
-pub fn late_value_ms(t: u64, replay: u64) -> u64 {
-    let windows = t / (WINDOW_NS as u64 / 1_000_000) + 1;
-    (DEEP_TICKS + DEEP_COOLDOWN + 2 * windows.div_ceil(replay.max(1)) + 3) * TICK_MS
-        + ABSENT_NS / 1_000_000
-        + 1_000
-}
-
-/// The time by which the healthy nodes hold one record, when every window they hold apart at `t` had
-/// a value of a liar come to one of them late, after it had left that node's memory, and the time a node
-/// has for the last such value (`late_value_ms`) is not over at `t`. A value comes when it is in a
-/// form a node may take (`takeable_at`), as in check (m). None when they hold a window apart for
-/// which that is not so. A window whose set changed in the last tick counts as apart: the checkpoint
-/// of it is sent after a sync, for which a tick is more than enough.
-fn late_until(
-    first: u64,
-    (keep, replay): (u64, u64),
-    f: &Facts,
-    record: &Record,
-    t: u64,
-) -> Option<u64> {
-    let healthy = &f.healthy;
-    let mut until = None;
-    let sent = t.saturating_sub(TICK_MS);
-    let apart = |w: &u64| [sent, t].iter().any(|t| apart_at(record, healthy, *w, *t));
-    for w in (first..first + REQUIRED_WINDOWS).filter(apart) {
-        // The first time each value of a liar for the window reached a healthy node in a form it may
-        // take, and the node.
-        let mut firsts: BTreeMap<(usize, [u8; 32], u32), (u64, usize)> = BTreeMap::new();
-        for (key, at) in &record.arrivals {
-            let (member, window, inputs, count, node) = key;
-            if *window != w || !f.liars.contains(member) || !healthy.contains(node) {
-                continue;
-            }
-            if let Some(at) = takeable_at(record, key, *at) {
-                let seen = firsts
-                    .entry((*member, *inputs, *count))
-                    .or_insert((at, *node));
-                *seen = (*seen).min((at, *node));
-            }
-        }
-        let late = firsts
-            .into_values()
-            .filter(|(at, node)| {
-                *at <= t
-                    && record
-                        .adopts
-                        .get(&(*node, w + keep))
-                        .is_some_and(|left| left <= at)
-            })
-            .map(|(at, _)| at + late_value_ms(at, replay))
-            .max()
-            .filter(|bound| *bound >= t)?;
-        until = until.max(Some(late));
-    }
-    until
-}
-
-/// (i) at `until`, the time a value that came late gives the nodes (`late_until`), in the run gone on
-/// with: every window the check asks about is the same at all of them by then, or by the time of
-/// a value that came later still. Whether it could be asked, and what it fails.
-pub fn check_i_later<S: Scenario>(
-    scenario: &S,
-    longer: &Plan,
-    record: &Record,
-    mut until: u64,
-) -> (bool, Option<Failure>) {
-    let first = scenario.first_window();
-    let f = facts(longer, record);
-    let rates = (
-        longer.keep_windows(scenario.keep_windows()),
-        <S::E as Engine>::REPLAY_WINDOWS_PER_TICK,
-    );
-    while let Some(next) = late_until(first, rates, &f, record, until).filter(|next| *next > until)
-    {
-        until = next;
-    }
-    if until > longer.end_ms().0 {
-        return (false, None);
-    }
-    let apart = (first..first + REQUIRED_WINDOWS).find(|w| apart_at(record, &f.healthy, *w, until));
-    if apart.is_none() && !agreed_by(record, &f.healthy, first, until) {
-        let text = format!("healthy nodes published no checkpoint that is the same at all of them by {until} ms, the bound of a value of an old window that came late");
-        return (true, Some(Failure { check: 'i', text }));
-    }
-    let failure = apart.map(|w| Failure {
-        check: 'i',
-        text: format!("healthy nodes hold different members or reports of window {w} at {until} ms, the bound of a value of an old window that came late"),
-    });
-    (true, failure)
-}
-
 /// The cell of a window a node adopted and a hash of its reports.
 pub type Held = (Cell, u64);
 
@@ -2481,13 +2234,19 @@ pub type Adopted = BTreeMap<u64, Held>;
 /// not ask this: the first sees only the windows in memory, and the second stops at the first
 /// window of which the members differ.
 pub fn records_apart(first: u64, plan: &Plan, record: &Record) -> Option<(u64, usize, usize)> {
+    apart_in(first..first + REQUIRED_WINDOWS, plan, record)
+}
+
+/// The same for the windows of a range.
+fn apart_in(windows: Range<u64>, plan: &Plan, record: &Record) -> Option<(u64, usize, usize)> {
     let healthy = facts(plan, record).healthy;
     let logs: Vec<(usize, Adopted)> = healthy
         .iter()
         .filter_map(|n| record.disks.get(*n).map(|(log, _)| (*n, adopted_in(log))))
         .collect();
     let (a, reference) = logs.first()?;
-    (first..first + REQUIRED_WINDOWS).find_map(|w| {
+    let mut windows = windows;
+    windows.find_map(|w| {
         logs.iter()
             .find(|(_, log)| log.get(&w) != reference.get(&w))
             .map(|(b, _)| (w, *a, *b))
@@ -2509,12 +2268,22 @@ fn agreed_by(record: &Record, nodes: &[usize], first: u64, until: u64) -> bool {
 }
 
 /// (r) of the run gone on with: what keeps the healthy nodes apart at its end, if anything does.
-/// The same sets in the logs are not enough, their records must be the same too (`agreed_by`).
+/// The same sets in the logs of the windows of the usual length of a run are not enough, a
+/// checkpoint of a later window must be the same too (`agreed_by`).
 pub fn check_r_later(first: u64, longer: &Plan, record: &Record) -> Option<Failure> {
+    let usual = first + REQUIRED_WINDOWS;
     let text = match records_apart(first, longer, record) {
         Some((window, a, b)) => format!("healthy n{a} and n{b} hold different members or reports of window {window} at the end and still do at {SETTLE_END_MS} ms, in the same run gone on with"),
         None if agreed_by(record, &facts(longer, record).healthy, first, SETTLE_END_MS) => return None,
-        None => format!("healthy nodes were apart at the end, hold the same members and reports at {SETTLE_END_MS} ms, in the same run gone on with, and published no checkpoint that is the same at all of them"),
+        None => {
+            let ready = |w: &u64| nominal_ready_ms(first, *w) <= SETTLE_END_MS;
+            let end = (usual..).take_while(ready).last().map_or(usual, |w| w + 1);
+            let later = apart_in(usual..end, longer, record).map_or_else(
+                || "they hold the same of every later window too".to_string(),
+                |(window, a, b)| format!("the first later window they hold different members or reports of is {window} (n{a} and n{b})"),
+            );
+            format!("healthy nodes were apart at the end and published no checkpoint of a window from {usual} on that is the same at all of them by {SETTLE_END_MS} ms, in the same run gone on with; they hold the same members and reports in every window before it, and {later}")
+        }
     };
     Some(Failure { check: 'r', text })
 }

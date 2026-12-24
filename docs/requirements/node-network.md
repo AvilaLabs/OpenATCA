@@ -178,17 +178,19 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   members, comparison goes on within a stated lag past the window's readiness, and a compute fault in that side is
   still named where the naming rule allows;
   (i) once faults stop all healthy nodes hold the same member set and the same comparison checkpoint for every
-  window they all still hold in memory (a node that adopted one window more has dropped one more; a run that ends with
-  less than 40 s left after a node's first useful read of its log, the one before it made in a disturbance and empty,
-  is counted and not failed). A liar may give a value of a window that has left memory near the end of the run (seed
-  24,110,362: the other of its two summaries, 30 s before it). Such a window is in the logs only, and the nodes have
-  `late_value_ms` from its first arrival at any of them, in a form a node may take, as in (m) (seed 21,903,495, where
-  every node had refused four summaries of 5,000 reports 200 s before the header of one came): a session that has just begun and the wait after it (80
-  ticks), the 10 s they wait for the reports, two replays of all the windows there are, three ticks and 1 s for the
-  clocks (140 s at 220 s in the toy). When every window apart at the end is one of those and that time is not over,
-  the check asks at the end of it, in the run gone on with, for the same sets in every window and one checkpoint of a
-  later window that all of them published the same. The check decides from the logs whether to give that time, and
-  judges the checkpoints the nodes published. A checkpoint is sent after its sync, so a node whose log holds the value
+  window they all still hold in memory (a node that adopted one window more has dropped one more). Two causes give the
+  nodes more time, both for windows that have left memory and are in the logs only. A liar may give a value of such a
+  window near the end of the run: the time counts from its first arrival at any of them, in a form a node may take, as
+  in (m). And a node may read its log while it cannot talk with another healthy node at any time of the read, which
+  costs it a wait before the next (OA-NOD-023): the time counts from the end of that wait. A read that brings nothing
+  with the links up gives no time. From then the nodes have `settle_ms`: a session that has just begun and the wait
+  after it (80 ticks), the 10 s they wait for the reports, two replays of all the windows there are, three ticks and
+  1 s for the clocks (140 s at 220 s in the toy). When that time is not over at the end of the run (and, for the first
+  cause, every window apart is one of those), the check asks at the end of it, in the run gone on with, for the same
+  sets in every window and one checkpoint of a later window that all of them published the same. While such a wait is
+  still to settle check (n) asks nothing, and (i) asks then for the windows that left memory too; in a run longer than
+  the usual 250 s, which is not gone on with, none asks for those. The check decides from the logs
+  whether to give that time, and judges the checkpoints the nodes published. A checkpoint is sent after its sync, so a node whose log holds the value
   and whose checkpoint still waits for the sync is given the time too: a window that was apart a tick before the end
   counts as apart. The run summary prints how many were asked so, and how
   many could not be because such values went on coming to 500 s;
@@ -212,11 +214,11 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   window before it is counted because the checkpoint of a window covers every window before it. What the liar
   releases late is its own doing, so a bound counted from the window being ready would fail a liar that
   releases a little later with nothing wrong in the machine. The windows held to it are those ready 5 s or more
-  after the flood began, in a run with no loss, delay, partition, crash or slow disk around them; a window apart at the end of
-  the bound because a healthy node's log read in such a disturbance brought nothing less than `REREAD_MS` (126 s,
-  OA-NOD-023) before is counted and not failed. The checkpoint of a window covers every window before it, so a window
-  apart at the end of its bound while an older one, on which a disturbance fell, is still apart has until the
-  bound of check (n) after the last disturbance before it (60 s and the replay of the windows there were); by then
+  after the flood began, in a run with no loss, delay, partition, crash or slow disk around them. The checkpoint of a
+  window covers every window before it, so a window apart at the end of its bound has its own bound after the time of
+  the older ones when an older one, on which a disturbance fell, was still apart at the start of it: the bound of
+  check (n) after the last disturbance before it (60 s and the replay of the windows there were). So has one that
+  was ready before a wait of a healthy node as in (i) was over, after the time (i) gives for that wait. By then
   every window up to it is the same in the logs, every healthy node has published its checkpoint of the window, and
   the claims are the same, or the check fails (seeds 20,802,067 and 21,900,924 held a window
   with no fault near it to 17 s while a window of a cut-off before it was settled inside its own bound). Another
@@ -227,8 +229,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   window, whatever its age. The checkpoints are compared only between nodes that still had the window in memory a tick
   after the last change to the record through it, since a node publishes no checkpoint of a window that has left its
   memory: with one such node or none, (m) compares no claim of the window, and a record that differs over equal sets is
-  left to (i), (n) and (r). It prints how many (f), (i) and (m) counted. The bound is
-  what the nodes need after the last value: the 10 s (`ABSENT_NS`) they may wait for the reports of a summary
+  left to (i), (n) and (r). The bound is what the nodes need after the last value: the 10 s (`ABSENT_NS`) they may wait for the reports of a summary
   the liar does not serve, the wait out of the replay of a revision begun just before (the windows kept over
   the engine's replay rate: 3 s for the toy's 6 windows, 20 s for the 40 of a plan that drips), three ticks to
   ask, answer, adopt and publish, and 1 s for the clocks. That is 17 s for the toy, 34 s with the memory of
@@ -277,8 +278,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (r) no two healthy nodes hold different members or different reports of any window for good. A run that ends with such
   a window, whatever its age, is made again and gone on with to `SETTLE_END_MS` (500 s), and the nodes hold the same
   members and reports in every window of the first 220 s then, and have all published the same checkpoint of one window
-  after that, since the sets of their logs can be the same and their records not (seed 26,207,371). That is what it covers: a difference in the first 220 s
-  that lasts to 500 s, in runs of the usual 250 s. It says nothing of a difference that heals late, in a longer run
+  after that, since the sets of their logs can be the same and their records not (seed 26,207,371). When no such
+  checkpoint is the same it names the first later window they hold apart, if they do. That is what it covers: a difference in the
+  first 220 s that lasts to 500 s, in runs of the usual 250 s. It says nothing of a difference that heals late, in a longer run
   (which is not gone on with) or in a window after 220 s; a run that heals between 250 s and 500 s passes, and the
   sweep prints its seed with the time from which the nodes held one record, and the latest of them. Check (i) sees only the windows in memory and (n) stops
   at the first window whose members differ, so neither saw the void of seed 21,211,889 stay on one side for good.
@@ -286,7 +288,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   The plan may make one member lie (OA-NOD-025), for a stretch or the whole run; (h) and (i) are then asked of the
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
   node is still named within the stated bound. Checkpoints of different member sets are never compared as one.
-  Tests: `tests/sim.rs`.
+  Tests: `tests/sim.rs`, `tests/check_settle.rs`.
 - **OA-NOD-021** Each of twenty-four planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
@@ -383,8 +385,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   claims want is read only in a tick in which no other wants one and while the session holds fewer than
   `SESSION_BLOCKS`. That block gives way at once to the next one wanted for another, without the `SESSION_STAY` ticks
   of theirs. So it causes no session, does not make one longer, and takes no place from a member that does not wait.
-  It is told the wait (`LogWait`) only when the session has no place for it, so a search or an audit is not put off by
-  a wait of a peer whose log is open and has a place.
+  It is told the wait (`LogWait`) only when the session has no place for it. A search is still put off by any wait
+  of either side: it needs the node's own log open as well, and serving is enough because the peer's claims, read in
+  such a place, show the difference without it.
 
   A revision publishes the windows from the first whose members changed on. A window before that one, adopted again
   only because the snapshot gone back to is older, has the checkpoint the node published. If it comes out another way,

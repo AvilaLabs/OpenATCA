@@ -10,15 +10,14 @@
     clippy::panic
 )]
 
-use oa_node_check::machine::store::{frame, frames};
 use oa_node_check::machine::{
     claim_bytes, summary_budget, Bug, Bugs, Cell, Cover, Engine, LaneKind, Notice, Phase, Relation,
-    ABSENT_NS, TAG_REVISE,
+    ABSENT_NS,
 };
 use oa_node_check::sim::check::{
-    audit_bound_ms, check, check_i_later, check_m_later, check_r_later, flood_lag_ms,
-    last_new_value, late_value_ms, nominal_ready_ms, Failure, Healing, CUT_OFF_LAG_MS, LOG_CEILING,
-    NAME_BOUND_MS, REQUIRED_WINDOWS, SETTLE_END_MS,
+    audit_bound_ms, check, check_i_later, check_m_later, flood_lag_ms, last_new_value,
+    nominal_ready_ms, settle_ms, Failure, Healing, CUT_OFF_LAG_MS, LOG_CEILING, NAME_BOUND_MS,
+    REQUIRED_WINDOWS, SETTLE_END_MS,
 };
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::rng::{mix, Rng};
@@ -640,9 +639,10 @@ fn check_m_gives_a_window_the_time_of_an_older_one_that_a_disturbance_left_apart
     // Derivation: the checkpoint of a window covers every window before it. In seed 21900924 a
     // cut-off from 23.9 s to 53.3 s left the fourth window apart, an audit found it at 85 s and
     // it was settled at 96 s, inside the bound of check (n) after that cut-off (53.3 s and 60 s
-    // and 6 s of replay: 119 s); the twelfth window, with no fault near it, was held to 93 s. In seed
+    // and 6 s of replay: 119 s, and 17 s for the window itself: 136 s); the twelfth window, with no
+    // fault near it, was held to 93 s. In seed
     // 20802067 the seventh was found at 138 s and the replays it cost held back the search for the
-    // windows the liar splits after it, all settled at 188 s (bound 120 s and 60 s and 13 s: 193 s).
+    // windows the liar splits after it, all settled at 188 s (120 s and 60 s, 13 s and 17 s: 210 s).
     // Since a search is put off and a restart syncs before it sends, that run goes another way and
     // every window is settled inside its first bound.
     // Nodes that do not search for a difference older than memory are apart past the later time in
@@ -693,7 +693,7 @@ fn failed_with<'a>(failures: &'a [Failure], check: char, text: &str) -> Vec<&'a 
 #[test]
 fn check_m_asks_at_the_later_time_for_the_checkpoint_too_and_not_only_for_what_the_logs_hold() {
     // Derivation: in seed 21900924 without the faults that are not needed one window is given until
-    // 119 s, for an older one a cut-off left apart, and by then every healthy node has published the
+    // 136 s, for an older one a cut-off left apart, and by then every healthy node has published the
     // same checkpoint of it. The record is then changed as a faulty node would have it: node 0
     // adopts the window and logs it as before, and (1) sent no checkpoint of it to anyone, or (2) sent
     // one with another state. What the logs hold is the same, so a check that reads only them at the
@@ -735,12 +735,11 @@ fn check_m_asks_at_the_later_time_for_the_checkpoint_too_and_not_only_for_what_t
 #[test]
 fn check_m_asks_later_when_another_disturbance_falls_before_its_time_and_past_the_end_of_the_run() {
     // Derivation: a loss of nothing changes the plan the check reads and not the run. Seed 21900924
-    // as above gives a window until 119 s. A loss from 110 s to 111 s moves that to 111 + 60 +
-    // 12 = 183 s, inside the run; one from 110 s to 185 s to 185 + 60 + 19 = 264 s, past the end of the
-    // run at 250 s, so the run is gone on with and the check asks there. In seed 20802067 one from
-    // 190 s to 191 s moves 193 s to 191 + 60 + 20 = 271 s: nodes that do not search for a
+    // as above gives a window until 136 s. A loss from 110 s to 111 s moves that to 111 + 60 +
+    // 12 + 17 = 200 s, inside the run; one from 110 s to 185 s to 185 + 60 + 19 + 17 = 281 s, past the
+    // end of the run at 250 s, so the run is gone on with and the check asks there. In seed 20802067 one
+    // from 190 s to 191 s moves 210 s to 191 + 60 + 20 + 17 = 288 s: nodes that do not search for a
     // difference older than memory are apart then still, and are found in the run gone on with.
-    // Before, nothing was asked of any of them.
     let first = Plan::generate(21_900_924).without(&[0, 2, 4, 5]);
     for (to, counts) in [(111_000, (0, 1, 0)), (185_000, (0, 0, 1))] {
         let plan = with_idle_loss(&first, 110_000, to);
@@ -757,7 +756,7 @@ fn check_m_asks_later_when_another_disturbance_falls_before_its_time_and_past_th
     let later = with_idle_loss(&second, 190_000, 191_000);
     let (_, failures, _) = run_with_refused_values(&later, Bugs::none().with(Bug::NoOldSearch));
     assert!(
-        !failed_with(&failures, 'm', "by 271000 ms, the bound").is_empty(),
+        !failed_with(&failures, 'm', "by 288000 ms, the bound").is_empty(),
         "{failures:?}"
     );
 }
@@ -785,8 +784,8 @@ fn check_i_gives_the_nodes_the_time_of_a_value_of_an_old_window_a_liar_gave_near
         stats.healed_ms,
         stats.settle_later
     );
-    assert_eq!(late_value_ms(220_000, 2), 80_000 + 46_000 + 3_000 + 11_000);
-    assert!(220_000 + late_value_ms(220_000, 2) < SETTLE_END_MS);
+    assert_eq!(settle_ms(220_000, 2), 80_000 + 46_000 + 3_000 + 11_000);
+    assert!(220_000 + settle_ms(220_000, 2) < SETTLE_END_MS);
     // The same run gone on with: its record passes, and a record in which node 3 never took the value
     // in, so that it is apart from the others at the bound, does not.
     let scenario = ToyScenario {
@@ -1164,50 +1163,6 @@ fn a_node_back_from_a_cut_off_keeps_the_summaries_in_its_memory_of_a_member_that
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
     let one = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
     assert!(one.failures.iter().any(|f| f.check == 'm'));
-}
-
-// REQ: OA-NOD-020
-#[test]
-fn check_r_asks_for_the_same_record_and_not_only_for_the_same_sets() {
-    // Derivation: the run of the test of check (i) above, gone on with to 500 s: its nodes held different
-    // reports at the end and hold the same now, so (r) passes. The same run fails it when node 3 never
-    // took the last value of the 15th window in, and when the sets of its log are the same and its
-    // checkpoints of every window after that are of another record, as in seed 26207371.
-    let plan = Plan::generate(24_110_362).without(&[0, 2, 3, 5, 6, 7]);
-    let scenario = ToyScenario {
-        seed: plan.seed,
-        crowd: 0,
-    };
-    let first = scenario.first_window();
-    let mut longer = plan.clone();
-    longer.faults.push(Fault::Memory {
-        keep: plan.keep_windows(scenario.keep_windows()),
-        run_ms: SETTLE_END_MS,
-    });
-    let record = run_plan(&longer, Bugs::none()).unwrap().record;
-    assert_eq!(check_r_later(first, &longer, &record), None);
-    let mut other = record.clone();
-    for ((node, _, w), published) in &mut other.published {
-        if *node == 3 && *w > first + 14 {
-            published.iter_mut().for_each(|p| p.body.root[0] ^= 1);
-        }
-    }
-    let failure = check_r_later(first, &longer, &other).unwrap();
-    assert_eq!(failure.check, 'r');
-    assert!(failure
-        .text
-        .contains("published no checkpoint that is the same"));
-    let mut apart = record;
-    let (log, _) = &mut apart.disks[3];
-    let (all, _, _) = frames(log);
-    let kept: Vec<u8> = all
-        .iter()
-        .filter(|p| p.first() != Some(&TAG_REVISE))
-        .flat_map(|p| frame(p))
-        .collect();
-    *log = kept;
-    let failure = check_r_later(first, &longer, &apart).unwrap();
-    assert!(failure.text.contains("hold different members or reports"));
 }
 
 // REQ: OA-NOD-023
