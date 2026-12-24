@@ -1650,3 +1650,139 @@ fn a_mark_last_seen_after_now_is_not_put_on_a_track_by_itself() {
         assert_eq!(held.may_be, on.is_none().then_some(1), "{last}");
     }
 }
+
+fn table_bytes(table: &EmergencyTable) -> Vec<u8> {
+    let mut enc = oa_field_codec::Enc::new();
+    emergency_table_encode(table, &mut enc);
+    enc.bytes
+}
+
+fn table_read(bytes: &[u8]) -> Result<EmergencyTable, oa_field_codec::CodecError> {
+    let mut dec = oa_field_codec::Dec::new(bytes);
+    let table = emergency_table_decode(&mut dec)?;
+    dec.finish()?;
+    Ok(table)
+}
+
+/// Three marks: one of a flight handed to another facility, with every detail stated; one whose
+/// track was lost; one of a typed name on no track. A fourth was made and ended.
+fn marked(w: &mut World) -> EmergencyTable {
+    let mut table = EmergencyTable::default();
+    w.track_at(1, 1, 1, name("UAL101"));
+    w.link_as(1, 9, name("UAL101"));
+    w.track_at(2, 2, 1, CALL);
+    w.track(3, 1);
+    let first = mark(&mut table, w, 1).unwrap();
+    let lost = mark(&mut table, w, 2).unwrap();
+    of(w, &mut table, name("N42X"), Called::default()).unwrap();
+    let gone = mark(&mut table, w, 3).unwrap();
+    table.end(gone, Some(3), None).unwrap();
+    let text = |t: &str| DetailText::new(t.as_bytes()).unwrap();
+    for detail in [
+        Detail::Nature(text("ENGINE FIRE")),
+        Detail::Wishes(text("RETURN")),
+        Detail::FuelMinutes(40),
+        Detail::Persons(150),
+        Detail::Type(TypeName::new(b"B738").unwrap()),
+    ] {
+        table.state(first, detail, BY, 2 * SECOND).unwrap();
+    }
+    w.lose(2);
+    follow_at(&mut table, w, 2);
+    hand(&mut table, |_, _| Handoff::Away {
+        to: name("ZKC"),
+        sender: BY,
+    });
+    assert_eq!(due(&table, first), [(9, name("ZKC"))]);
+    assert!(row(&table, lost).off_ns.is_some());
+    table
+}
+
+/// One cutoff and the command of its second, if any: the lost aircraft comes back, is checked
+/// and then calls itself another; the voice pass is made; a mark is ended and another made.
+fn marked_cutoff(table: &mut EmergencyTable, w: &mut World, second: i64) {
+    match second {
+        12 => w.track_at(2, 2, second, CALL),
+        30 => w.link_as(2, 20, name("DAL202")),
+        45 => w.lose(1),
+        _ => {}
+    }
+    follow_at(table, w, second);
+    hand(table, |_, _| Handoff::Away {
+        to: name("ZKC"),
+        sender: BY,
+    });
+    match second {
+        16 => check(table, 2).unwrap(),
+        35 => table.passed(1, name("UAL101"), BY).unwrap(),
+        50 => table.end(3, None, Some("N42X")).unwrap(),
+        55 => {
+            w.track(4, second);
+            mark(table, w, 4).unwrap();
+        }
+        _ => {}
+    }
+}
+
+// Derivation: the table is written with a pass due, a mark off its track and a number already
+// used and ended. In the 60 cutoffs after it the lost mark goes back and is checked, a label
+// changes, the pass is made, a track is lost, a mark is ended and another made: the table read
+// back is equal after each.
+// REQ: OA-REG-153
+#[test]
+fn the_marks_read_back_do_in_sixty_cutoffs_what_the_written_ones_do() {
+    let mut w = World::default();
+    let mut table = marked(&mut w);
+    let written = table_bytes(&table);
+    let mut back = table_read(&written).unwrap();
+    assert_eq!(back, table);
+    assert!(table_bytes(&back) == written);
+    let mut back_world = w.clone();
+    for second in 3..63 {
+        marked_cutoff(&mut table, &mut w, second);
+        marked_cutoff(&mut back, &mut back_world, second);
+        assert_eq!(back, table, "{second} s");
+        assert_eq!(
+            back.due().collect::<Vec<_>>(),
+            table.due().collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(table.last_id(), 5);
+    assert_eq!(table.rows().len(), 3);
+    assert!(table_bytes(&back) == table_bytes(&table));
+}
+
+// Derivation: the rows' count is the first eight bytes and a list may hold 32; the flag of the
+// first mark's track is at byte 12, after its number.
+// REQ: OA-REG-153
+#[test]
+fn bytes_that_do_not_fit_the_table_of_marks_are_refused_by_field() {
+    use oa_field_codec::CodecError;
+    let mut w = World::default();
+    let table = marked(&mut w);
+    let written = table_bytes(&table);
+    let with = |at: usize, byte: u8| {
+        let mut bad = written.clone();
+        bad[at] = byte;
+        table_read(&bad).err()
+    };
+    assert_eq!(with(0, 33), Some(CodecError::BadValue("emergencies.rows")));
+    assert_eq!(with(12, 2), Some(CodecError::UnknownTag("bool", 2)));
+    let at = written
+        .windows(11)
+        .position(|w| w == b"ENGINE FIRE")
+        .unwrap();
+    assert_eq!(
+        with(at, b'a'),
+        Some(CodecError::BadValue("emergencies.text"))
+    );
+    assert_eq!(
+        with(at - 8, 33),
+        Some(CodecError::BadValue("emergencies.text"))
+    );
+    let cut = written.len() - 1;
+    assert_eq!(
+        table_read(&written[..cut]).err(),
+        Some(CodecError::Truncated)
+    );
+}

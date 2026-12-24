@@ -262,15 +262,7 @@ fn event_decode(dec: &mut Dec<'_>) -> Result<Event, CodecError> {
     Ok(Event {
         time_ns: dec.i64()?,
         id: dec.u32()?,
-        kind: match dec.u8()? {
-            0 => EventKind::Created,
-            1 => EventKind::Expired,
-            2 => EventKind::Removed,
-            3 => EventKind::TrackDropped,
-            4 => EventKind::StatusEnded,
-            5 => EventKind::AlertEnded,
-            tag => return Err(CodecError::UnknownTag("inhibits.event_kind", tag)),
-        },
+        kind: kind_decode(dec)?,
         subject: match dec.u8()? {
             EMERGENCY_SUBJECT => Subject::EmergencyCode,
             tag => Subject::Net(
@@ -280,6 +272,81 @@ fn event_decode(dec: &mut Dec<'_>) -> Result<Event, CodecError> {
             ),
         },
         by: dec.arr()?,
+    })
+}
+
+fn kind_decode(dec: &mut Dec<'_>) -> Result<EventKind, CodecError> {
+    Ok(match dec.u8()? {
+        0 => EventKind::Created,
+        1 => EventKind::Expired,
+        2 => EventKind::Removed,
+        3 => EventKind::TrackDropped,
+        4 => EventKind::StatusEnded,
+        5 => EventKind::AlertEnded,
+        tag => return Err(CodecError::UnknownTag("inhibits.event_kind", tag)),
+    })
+}
+
+fn case_decode(dec: &mut Dec<'_>) -> Result<TrackCase, CodecError> {
+    let tag = dec.u8()?;
+    TrackCase::from_tag(tag).ok_or(CodecError::UnknownTag("inhibits.case", tag))
+}
+
+/// Appends the record of one track inhibition the sweep ended, which the caller holds until it
+/// is on its audit chain.
+pub fn track_ended_encode(end: &TrackEnded, enc: &mut Enc) {
+    let TrackEnded {
+        id,
+        addr,
+        net,
+        case,
+        author,
+        why,
+    } = end;
+    enc.u32(*id);
+    enc.u32(*addr);
+    enc.u8(*net as u8);
+    enc.u8(case.tag());
+    enc.raw(author);
+    enc.u8(*why as u8);
+}
+
+/// Reads what [`track_ended_encode`] wrote.
+pub fn track_ended_decode(dec: &mut Dec<'_>) -> Result<TrackEnded, CodecError> {
+    Ok(TrackEnded {
+        id: dec.u32()?,
+        addr: dec.u32()?,
+        net: net_decode(dec)?,
+        case: case_decode(dec)?,
+        author: dec.arr()?,
+        why: kind_decode(dec)?,
+    })
+}
+
+/// Appends the record of one emergency acknowledgment the sweep ended.
+pub fn emergency_ack_ended_encode(end: &EmergencyAckEnded, enc: &mut Enc) {
+    let EmergencyAckEnded {
+        id,
+        addr,
+        code,
+        author,
+        start_ns,
+    } = end;
+    enc.u32(*id);
+    enc.u32(*addr);
+    enc.u16(*code);
+    enc.raw(author);
+    enc.i64(*start_ns);
+}
+
+/// Reads what [`emergency_ack_ended_encode`] wrote.
+pub fn emergency_ack_ended_decode(dec: &mut Dec<'_>) -> Result<EmergencyAckEnded, CodecError> {
+    Ok(EmergencyAckEnded {
+        id: dec.u32()?,
+        addr: dec.u32()?,
+        code: dec.u16()?,
+        author: dec.arr()?,
+        start_ns: dec.i64()?,
     })
 }
 
@@ -419,10 +486,7 @@ fn track_decode(dec: &mut Dec<'_>) -> Result<TrackInhibit, CodecError> {
         reason: dec.arr()?,
         author: dec.arr()?,
         net: net_decode(dec)?,
-        case: {
-            let tag = dec.u8()?;
-            TrackCase::from_tag(tag).ok_or(CodecError::UnknownTag("inhibits.case", tag))?
-        },
+        case: case_decode(dec)?,
         seen_active: dec.bool()?,
     })
 }

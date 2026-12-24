@@ -1,6 +1,7 @@
 //! What a session keeps of an aircraft's altitude, rate and level with radar fusion (OA-REG-098):
 //! the same as a session without it, given the same reports.
 
+use super::super::super::alert_state::{level_bust_decode, level_bust_encode};
 use super::super::super::fused_notes::note_fused_change;
 use super::*;
 use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy, TrafficGround};
@@ -566,4 +567,134 @@ fn an_address_taken_from_a_plot_keeps_the_altitude_of_the_radar_track() {
             "after {second} s: {age_ds}"
         );
     }
+}
+
+/// Three aircraft assigned FL300, one of them on an interim 25,000 ft, and what each reports at a
+/// second: the first is level and then climbs away, returns, and climbs again; the second leaves
+/// later; the third's track is gone for a while.
+fn levels(second: i64) -> Vec<(ObservedTrack, TrafficBlockPolicy)> {
+    let first = match second {
+        0..=40 => 30_000,
+        41..=60 => 30_000 + 25 * (second as i32 - 40),
+        61..=80 => 30_000,
+        _ => 30_600,
+    };
+    let second_ft = if second < 70 { 30_000 } else { 29_400 };
+    let mut out = Vec::new();
+    for (address, altitude_ft, interim_ft) in [
+        (1, first, None),
+        (2, second_ft, None),
+        (3, 25_000 + if second > 55 { 800 } else { 0 }, Some(25_000)),
+    ] {
+        if address == 3 && (75..80).contains(&second) {
+            continue;
+        }
+        let track = ObservedTrack {
+            state_ns: second * SECOND_NS,
+            newest_source_ns: second * SECOND_NS,
+            address,
+            lat_e7: 0,
+            lon_e7: 0,
+            altitude_ft,
+            vertical_rate_fpm: 0,
+            east_mmps: 0,
+            north_mmps: 0,
+            r95_mm: 0,
+        };
+        let policy = TrafficBlockPolicy {
+            address,
+            detail: TrafficBlockDetail::AltitudeOnly,
+            flight_callsign: None,
+            ground: TrafficGround::NotReported,
+            flight_plan_in_doubt: false,
+            identity_claims: 0,
+            assigned_ft: Some(30_000),
+            interim_ft,
+            owner_unit: None,
+        };
+        out.push((track, policy));
+    }
+    out
+}
+
+/// One frame's level bust pass, and what it shows: the tagged addresses and the strip's names.
+fn level_frame(s: &mut Surveillance, second: i64) -> (Vec<u32>, Vec<String>) {
+    let (tracks, policies): (Vec<_>, Vec<_>) = levels(second).into_iter().unzip();
+    s.frames = second as usize;
+    let marks = altitude_deviation_marks(s, &tracks, &policies);
+    let tagged = marks.iter().map(|mark| mark.address).collect();
+    (tagged, s.notice_alt.clone())
+}
+
+fn level_bytes(s: &Surveillance) -> Vec<u8> {
+    let mut enc = oa_field_codec::Enc::new();
+    level_bust_encode(&s.alt_conform, &s.alt_raised, &s.ground, &mut enc);
+    enc.bytes
+}
+
+fn level_read(max: usize, bytes: &[u8]) -> Result<Surveillance, oa_field_codec::CodecError> {
+    let mut s = new_surveillance();
+    let mut dec = oa_field_codec::Dec::new(bytes);
+    let Surveillance {
+        alt_conform,
+        alt_raised,
+        ground,
+        ..
+    } = &mut s;
+    level_bust_decode(max, alt_conform, alt_raised, ground, &mut dec)?;
+    dec.finish()?;
+    Ok(s)
+}
+
+// Derivation: at 50 s the first aircraft is 250 ft above FL300 and climbing, so its alert is
+// raised, and the others hold their levels. The 60 cutoffs after it see that alert end and a
+// second one, the other two aircraft leave their levels and one track go and come back.
+// REQ: OA-REG-153
+#[test]
+fn the_level_bust_memory_read_back_raises_in_sixty_cutoffs_what_the_written_one_does() {
+    let mut s = new_surveillance();
+    for second in 1..=50 {
+        level_frame(&mut s, second);
+    }
+    assert_eq!(s.alt_raised.keys().collect::<Vec<_>>(), [&1]);
+    let written = level_bytes(&s);
+    let mut back = level_read(s.profile.max_tracks, &written).unwrap();
+    assert!(level_bytes(&back) == written);
+    for second in 51..=110 {
+        let shown = level_frame(&mut s, second);
+        assert_eq!(level_frame(&mut back, second), shown, "{second} s");
+        assert_eq!(back.ground.alt_alerts_raised, s.ground.alt_alerts_raised);
+    }
+    assert!(
+        s.ground.alt_alerts_raised >= 3,
+        "{}",
+        s.ground.alt_alerts_raised
+    );
+    assert!(level_bytes(&back) == level_bytes(&s));
+}
+
+// Derivation: the first eight bytes count the tracks held; three are.
+// REQ: OA-REG-153
+#[test]
+fn bytes_that_do_not_fit_the_level_bust_memory_are_refused_by_field() {
+    use oa_field_codec::CodecError;
+    let mut s = new_surveillance();
+    level_frame(&mut s, 1);
+    let written = level_bytes(&s);
+    assert_eq!(
+        level_read(2, &written).err(),
+        Some(CodecError::BadValue("level_bust.conform"))
+    );
+    let cut = written.len() - 1;
+    assert_eq!(
+        level_read(3, &written[..cut]).err(),
+        Some(CodecError::Truncated)
+    );
+    let mut twice = written.clone();
+    // The second track's address, after the count and the first's 35 bytes.
+    twice[8 + 35] = 1;
+    assert_eq!(
+        level_read(3, &twice).err(),
+        Some(CodecError::BadValue("level_bust.conform"))
+    );
 }

@@ -46,7 +46,10 @@
 //!   ([`AlertControlRequest::at_once`], OA-REG-116).
 
 use crate::alert_control::AlertControlRequest;
+pub(crate) use bytes::{emergency_table_decode, emergency_table_encode};
 use oa_track_core::RADAR_KEY_BASE;
+
+mod bytes;
 
 /// The most emergencies held at once. Our own choice: more than a position works at one time, and
 /// an emergency is ended by a controller, so a full table is one that has not been tidied.

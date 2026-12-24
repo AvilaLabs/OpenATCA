@@ -260,3 +260,29 @@ fn an_event_of_every_kind_is_read_back_as_written() {
         assert_eq!(event_decode(&mut Dec::new(&enc.bytes)), Ok(event));
     }
 }
+
+// REQ: OA-REG-153
+#[test]
+fn the_records_of_ended_controls_are_read_back_as_written() {
+    let track = TrackEnded {
+        id: 3,
+        addr: 0xABC123,
+        net: NetId::Msaw,
+        case: TrackCase::from_tag(1).unwrap(),
+        author: [b'A'; AUTHOR_BYTES],
+        why: EventKind::TrackDropped,
+    };
+    let mut enc = Enc::new();
+    track_ended_encode(&track, &mut enc);
+    assert_eq!(track_ended_decode(&mut Dec::new(&enc.bytes)), Ok(track));
+    let ack = EmergencyAckEnded {
+        id: 4,
+        addr: 0xABC123,
+        code: 0o7700,
+        author: [b'B'; AUTHOR_BYTES],
+        start_ns: 5 * S,
+    };
+    let mut enc = Enc::new();
+    emergency_ack_ended_encode(&ack, &mut enc);
+    assert_eq!(emergency_ack_ended_decode(&mut Dec::new(&enc.bytes)), Ok(ack));
+}

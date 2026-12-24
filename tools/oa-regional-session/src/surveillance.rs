@@ -36,7 +36,7 @@ use oa_display::core::traffic::{
     targets_columns, AlertState, BlockAlertMark, TrafficGround, TrafficStyle,
 };
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
-use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason, StateTable};
+use oa_safety::net::{state_report, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::frame::Replay;
 use oa_scope_replay::rows::{Callsigns, RowStore};
 use oa_scope_replay::store::{
@@ -2982,7 +2982,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ca,
         alerts: alert_log_new(profile.max_open_alerts).map_err(err)?,
         events: event_log_new(profile.max_tracks).map_err(err)?,
-        states: state_table_new(10 * SECOND_NS, 0).map_err(err)?,
+        states: alert_state::state_table_for(None)?,
         inhibits: Box::new(inhibits_new()),
         ended_controls: Box::new(crate::alert_control::EndedControls::new()),
         alert_policy: crate::alert_control::policy_from_preset(preset.map(|(p, _)| p)),
@@ -4228,8 +4228,7 @@ pub(crate) fn surveillance_enable_msaw(
     if s.frames != 0 || s.previous_ns.is_some() || s.msaw.is_some() {
         return Err("MSAW must be configured exactly once before the first frame".into());
     }
-    let (stale_ns, future_ns) = crate::msaw_bridge::regional_msaw_net_policy(&service);
-    s.states = state_table_new(stale_ns, future_ns).map_err(err)?;
+    s.states = alert_state::state_table_for(Some(&service))?;
     s.msaw_marker_budget = marker_budget;
     s.msaw = Some(service);
     Ok(())

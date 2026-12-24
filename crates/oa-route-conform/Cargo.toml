@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 # Workspace crates, not outside dependencies (RULESET F1).
+oa-field-codec = { path = "../oa-field-codec" }
 oa-geo = { path = "../oa-geo" }
 oa-ieee = { path = "../oa-ieee" }
 oa-math = { path = "../oa-math" }

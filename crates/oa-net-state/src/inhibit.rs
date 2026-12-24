@@ -22,7 +22,10 @@ use crate::geom::{polygon_contains, polygon_extent, polygon_new, Polygon, Vertex
 use crate::net::{net_index, NetId, NET_COUNT};
 
 mod table;
-pub use table::{inhibit_table_decode, inhibit_table_encode, inhibits_new};
+pub use table::{
+    emergency_ack_ended_decode, emergency_ack_ended_encode, inhibit_table_decode,
+    inhibit_table_encode, inhibits_new, track_ended_decode, track_ended_encode,
+};
 mod terrain;
 pub use terrain::{
     function_inhibit_create, function_inhibits_slice, inhibits_set_volumes, is_open_ended,

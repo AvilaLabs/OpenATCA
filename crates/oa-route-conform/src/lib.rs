@@ -49,6 +49,7 @@ pub use nearest::{
 };
 pub use oa_geo::LatLon;
 
+use oa_field_codec::{CodecError, Dec, Enc};
 use oa_geo::Ellipsoid;
 
 /// The most points in one route. Our own limit, not an FAA value; a longer route is refused by
@@ -251,6 +252,48 @@ impl ConformMem {
         self.off_run = 0;
         self.on_run = 0;
     }
+}
+
+/// Appends one track's memory (OA-REG-153).
+pub fn conform_mem_encode(mem: &ConformMem, enc: &mut Enc) {
+    let ConformMem {
+        version,
+        last_time_ns,
+        has_version,
+        has_time,
+        raised,
+        off_run,
+        on_run,
+        vectors_to,
+        out_of_order,
+        refused,
+    } = mem;
+    enc.u64(*version);
+    enc.i64(*last_time_ns);
+    enc.bool(*has_version);
+    enc.bool(*has_time);
+    enc.bool(*raised);
+    enc.u8(*off_run);
+    enc.u8(*on_run);
+    enc.u8(*vectors_to);
+    enc.u32(*out_of_order);
+    enc.u32(*refused);
+}
+
+/// Reads the memory [`conform_mem_encode`] wrote.
+pub fn conform_mem_decode(dec: &mut Dec<'_>) -> Result<ConformMem, CodecError> {
+    Ok(ConformMem {
+        version: dec.u64()?,
+        last_time_ns: dec.i64()?,
+        has_version: dec.bool()?,
+        has_time: dec.bool()?,
+        raised: dec.bool()?,
+        off_run: dec.u8()?,
+        on_run: dec.u8()?,
+        vectors_to: dec.u8()?,
+        out_of_order: dec.u32()?,
+        refused: dec.u32()?,
+    })
 }
 
 /// Decides what the evidence of one measured distance says. `Outside` is when `distance_m -

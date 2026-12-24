@@ -524,13 +524,13 @@ const ENDED_EMPTY: EndedControl = EndedControl {
 /// found. Fixed size; it never grows and nothing is allocated to fill it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndedControls {
-    items: [EndedControl; ENDED_CAP],
+    pub(crate) items: [EndedControl; ENDED_CAP],
     /// Items held. The three counters are narrow so the record keeps its size.
-    len: u16,
+    pub(crate) len: u16,
     /// Records that failed to write on the last pass and are still pending.
-    audit_failed: u16,
+    pub(crate) audit_failed: u16,
     /// Pair-end records that left the table without being written (record full), cumulative.
-    audit_lost: u32,
+    pub(crate) audit_lost: u32,
 }
 
 impl EndedControls {

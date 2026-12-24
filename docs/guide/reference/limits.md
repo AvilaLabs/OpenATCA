@@ -55,8 +55,8 @@ A pair is judged at the largest minimum of three lookups in the preset's volumes
 | `oa_msaw::MAX_SPEED_LIMIT_MPS` | 1,000 | m/s | Largest speed limit the configuration may set. | `crates/oa-msaw/src/types.rs:24` |
 | `oa_msaw::MAX_TRACKS_LIMIT` | 1,048,576 | tracks | Largest per-cycle track capacity that can be configured. | `crates/oa-msaw/src/types.rs:16` |
 | `oa_safety::MAX_VERTICES` | 32 | vertices | Most vertices of an inhibition or alerting-volume polygon; a larger polygon is refused. | `crates/oa-net-state/src/geom.rs:16` |
-| `oa_safety::REASON_BYTES` | 32 | bytes | Longest reason text on an inhibition request. | `crates/oa-net-state/src/inhibit.rs:39` |
-| `oa_safety::AUTHOR_BYTES` | 24 | bytes | Longest author identifier on an inhibition request. | `crates/oa-net-state/src/inhibit.rs:41` |
+| `oa_safety::REASON_BYTES` | 32 | bytes | Longest reason text on an inhibition request. | `crates/oa-net-state/src/inhibit.rs:42` |
+| `oa_safety::AUTHOR_BYTES` | 24 | bytes | Longest author identifier on an inhibition request. | `crates/oa-net-state/src/inhibit.rs:44` |
 | `oa_hold::MAX_HOLDS` | 1,024 | holds | Most holds in one hold table. | `crates/oa-hold/src/lib.rs:34` |
 
 ## Controller entry and displays

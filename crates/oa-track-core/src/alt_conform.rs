@@ -6,6 +6,8 @@
 //! or STARS value exists, and EUROCONTROL SPEC-0142 3.1.3 leaves every value a parameter. The
 //! raise hold is OpenATCA's own value (see [`ALT_CONFORM_RAISE_UPDATES`]).
 
+use oa_field_codec::{CodecError, Dec, Enc};
+
 /// How far from the reference altitude a track may be and still conform in RVSM airspace, feet:
 /// ICAO Doc 4444 8.5.5.1.1 (reference from FL290 to FL410 inclusive).
 pub const ALT_CONFORM_TOLERANCE_RVSM_FT: u32 = 200;
@@ -87,6 +89,45 @@ pub struct AltConformMem {
     level_run: u8,
     /// Consecutive off-altitude, not-approaching updates while armed.
     off_run: u8,
+}
+
+/// Appends one track's memory (OA-REG-153).
+pub fn alt_conform_mem_encode(mem: &AltConformMem, enc: &mut Enc) {
+    let AltConformMem {
+        reference_ft,
+        last_alt_ft,
+        has_reference,
+        has_last,
+        armed,
+        alerted,
+        level_start_ns,
+        level_run,
+        off_run,
+    } = mem;
+    enc.i32(*reference_ft);
+    enc.i32(*last_alt_ft);
+    enc.bool(*has_reference);
+    enc.bool(*has_last);
+    enc.bool(*armed);
+    enc.bool(*alerted);
+    enc.i64(*level_start_ns);
+    enc.u8(*level_run);
+    enc.u8(*off_run);
+}
+
+/// Reads the memory [`alt_conform_mem_encode`] wrote.
+pub fn alt_conform_mem_decode(dec: &mut Dec<'_>) -> Result<AltConformMem, CodecError> {
+    Ok(AltConformMem {
+        reference_ft: dec.i32()?,
+        last_alt_ft: dec.i32()?,
+        has_reference: dec.bool()?,
+        has_last: dec.bool()?,
+        armed: dec.bool()?,
+        alerted: dec.bool()?,
+        level_start_ns: dec.i64()?,
+        level_run: dec.u8()?,
+        off_run: dec.u8()?,
+    })
 }
 
 /// The reference altitude: the interim one when set, else the assigned one.

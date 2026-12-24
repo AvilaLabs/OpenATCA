@@ -19,7 +19,7 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 same: true,
             },
             alerts: AlertNets {
-                bytes: [1_200, 340, 5_600],
+                bytes: [1_200, 340, 5_600, 14, 24, 40, 1],
                 encode_ns: 2_000_000,
                 decode_ns: 3_500_000,
                 same: true,
@@ -98,7 +98,9 @@ fn the_report_text_carries_every_measure() {
          tracker_state_bytes\t45678\ntracker_encode_ms\t12.345\ntracker_decode_ms\t0.900\n\
          flight_state_bytes\t6789\nflight_state_ms\tencode 2.000\tdecode 40.100\n\
          conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
-         inhibit_table_state_bytes\t5600\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
+         inhibit_table_state_bytes\t5600\nended_controls_state_bytes\t14\n\
+         emergency_marks_state_bytes\t24\nlevel_bust_state_bytes\t40\n\
+         route_conformance_state_bytes\t1\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
          result\tmatch: every evidence line, frame digests included, equals the live run\treplay matches live evidence: 63 records"
     );
     let mut none = report(63, "", false);
@@ -153,8 +155,21 @@ fn a_session_with_a_net_that_is_not_written_is_refused_by_its_name() {
         Err("alert state: terrain warning is not written".to_owned())
     );
     assert!(enc.bytes.is_empty());
-    let nets = alert_nets(&new(false)).unwrap();
+    let mut runtime = new(false);
+    let nets = alert_nets(&runtime).unwrap();
     assert!(nets.same && nets.bytes.iter().all(|&bytes| bytes > 0));
+    // With route conformance its part holds more than the word that it is off.
+    let setup = crate::route_conform::RouteConformSetup {
+        limit_mm: 1_000_000,
+        raise_after: 2,
+        clear_after: 2,
+        gap_s: 600,
+        work_cap: u16::MAX,
+    };
+    crate::surveillance::surveillance_enable_route_conform(&mut runtime.surveillance, setup)
+        .unwrap();
+    let with_route = alert_nets(&runtime).unwrap();
+    assert!(with_route.same && with_route.bytes[6] > nets.bytes[6]);
 }
 
 // REQ: OA-REG-079

@@ -55,7 +55,7 @@ pub struct Recorded {
 /// The bytes are not put on disk and nothing resumes from them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlertNets {
-    /// Bytes of each part: conflict alert, the nets' state table, the inhibition table.
+    /// Bytes of each part of [`alert_state::PARTS`].
     pub bytes: [u64; alert_state::PARTS.len()],
     /// Nanoseconds to write all parts once, and to read them back and write them again.
     pub encode_ns: u64,
