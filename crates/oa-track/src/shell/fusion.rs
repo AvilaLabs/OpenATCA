@@ -6313,8 +6313,8 @@ fn plot_offset_vel(
         tracker_predict_checked(&f.tracker, key, p.time_ns).ok()?.0
     };
     let conv = plot_convert(g, s, p, &bias, track_height(&row), key).ok()?;
-    let (o, c) = plot_offset(&row, &conv.m);
     let vel = [f64::from(row.vel_east_mps), f64::from(row.vel_north_mps)];
+    let (o, c) = plot_offset(&row, &time_align::carried_by(f, radar, &conv.m, vel));
     Some((o, c, vel))
 }
 

@@ -2,5 +2,5 @@
   "id": "OA-TRK-491",
   "function": "plot_to_track_association_and_identity",
   "hazard_id": "HZ-SURV-ASSOC-001",
-  "rationale": "A radar whose plots are stamped later than their positions misses the gate of a track other radars feed and begins a second track of the aircraft; with the time alignment on its plots are carried to where the aircraft is at the stamp, so one aircraft keeps one track. It is off by default: on, one aircraft is flagged as two more often where a long-range and a terminal radar share a track."
+  "rationale": "A radar whose plots are stamped later than their positions misses the gate of a track other radars feed and begins a second track of the aircraft; with the time alignment on its plots are carried to where the aircraft is at the stamp, so one aircraft keeps one track. It is off by default: on, one aircraft is flagged as two more often, and why is not known."
 }

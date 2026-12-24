@@ -184,6 +184,24 @@ fn a_plot_older_than_the_tracks_newest_update_is_carried_by_the_tracks_velocity_
 
 // REQ: OA-TRK-491
 #[test]
+fn a_rejected_plot_is_judged_by_the_radars_split_detector_where_it_is_carried_to() {
+    // The track is at 20.5 km at 105 s, going east at 100 m/s. A plot 150 m behind it: of the
+    // second radar, told 1.5 s late, it lies on the track; of the first it is 150 m behind.
+    let mut f = with_track(100.0);
+    set_offset(&mut f, 1, -1.5);
+    let east_of = |f: &Fusion, radar: usize, site: &RadarSite| {
+        let plot = plot_of(site, 20_350.0, 0.0, 105 * S, 0);
+        plot_offset_vel(f, KEY, radar, &plot).unwrap().0[0]
+    };
+    let (late, on_time) = (east_of(&f, 1, &SITE_B), east_of(&f, 0, &SITE_A));
+    assert!(
+        late.abs() < 25.0 && (on_time + 150.0).abs() < 25.0,
+        "{late} {on_time}"
+    );
+}
+
+// REQ: OA-TRK-491
+#[test]
 fn a_track_born_of_a_shifted_radars_plots_starts_where_the_aircraft_is_at_the_stamp() {
     // One aircraft at 100 m/s east, seen by the second radar alone, whose plots show where it was
     // 1.5 s before their stamps. The track its first three plots make is where the aircraft is.
@@ -285,10 +303,10 @@ fn a_number_under_half_a_second_leaves_the_radar_alone() {
     assert_eq!(radar(&f, 1).shift_ns, 0);
     set_offset(&mut f, 1, -0.5);
     assert_eq!(radar(&f, 1).shift_ns, -S / 2);
-    // In use, it is kept down to 0.375 s and dropped under it.
-    set_offset(&mut f, 1, -0.38);
-    assert_eq!(radar(&f, 1).shift_ns, -3 * S / 8);
-    set_offset(&mut f, 1, -0.37);
+    // In use, it is kept down to a quarter second and dropped under it.
+    set_offset(&mut f, 1, -0.26);
+    assert_eq!(radar(&f, 1).shift_ns, -S / 4);
+    set_offset(&mut f, 1, -0.24);
     assert_eq!(radar(&f, 1).shift_ns, 0);
     // Early stamps are a shift too.
     set_offset(&mut f, 1, 0.75);
@@ -341,6 +359,40 @@ fn a_group_is_measured_from_the_mean_of_the_radars_near_its_least_late_one() {
     time_align::new_bucket(&mut f);
     let shifts: Vec<i64> = fusion_time_align(&f).iter().map(|t| t.shift_ns).collect();
     assert_eq!(shifts, [0, 0, -23 * S / 16]);
+}
+
+// REQ: OA-TRK-491
+#[test]
+fn a_shift_in_use_stays_until_the_number_is_a_whole_step_away() {
+    let mut f = with_track(100.0);
+    set_offset(&mut f, 1, -1.0);
+    assert_eq!(radar(&f, 1).shift_ns, -S);
+    // Past the rounding step (1.03125) and short of a whole step: as it was.
+    set_offset(&mut f, 1, -1.05);
+    assert_eq!(radar(&f, 1).shift_ns, -S);
+    set_offset(&mut f, 1, -1.07);
+    assert_eq!(radar(&f, 1).shift_ns, -17 * S / 16);
+}
+
+// REQ: OA-TRK-491
+#[test]
+fn a_radar_being_carried_is_not_one_of_the_least_late_until_it_is_a_quarter_second_from_them() {
+    // Two radars of one group ADS-B never taught. The second is 0.6 s late and is carried. When
+    // its number comes to 0.45 s it is still measured from the first alone; at 0.2 s it is one of
+    // the least late again and left alone.
+    let mut f = fusion();
+    fusion_set_time_align(&mut f, true);
+    let mut shift_at = |late_s: f64| {
+        let a = f.time_align.as_mut().unwrap();
+        a.radars[0].samples = 64;
+        (a.radars[1].offset_s, a.radars[1].samples) = (late_s, 64);
+        a.parent.fill(0);
+        time_align::new_bucket(&mut f);
+        (radar(&f, 0).shift_ns, radar(&f, 1).shift_ns)
+    };
+    assert_eq!(shift_at(-0.6), (0, -10 * S / 16));
+    assert_eq!(shift_at(-0.45), (0, -7 * S / 16));
+    assert_eq!(shift_at(-0.2), (0, 0));
 }
 
 // REQ: OA-TRK-491

@@ -2110,7 +2110,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   - **Residual risk.** The prediction's own error is not the feeding radar's alone when three radars feed a track.
   - **Hazard.** HZ-SURV-IDENT-001.
   - **Tests.** `a_rejected_plot_is_expected_where_the_calibration_puts_its_radar_from_the_feeder`
-    (`core/radar_split.rs`); the rejected-plot tests of OA-TRK-431 (`fusion/split_tests.rs`).
+    (`core/radar_split.rs`); `a_rejected_plot_is_judged_with_the_tracks_velocity` and the rejected-plot tests of
+    OA-TRK-431 (`fusion/split_tests.rs`).
 - **OA-TRK-481** `ppb-run split` scores the two-aircraft flag of OA-TRK-431 on a STARS playback file with the ADS-B
   reports withheld from the tracker and used as the truth, and prints counts and seconds only, never an aircraft.
   It runs the session's fusion on the radar plots alone and reports four things. **Flags.** Every stretch of rows
@@ -2348,14 +2349,16 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   radar the seconds its stamps are from the time of their positions, and where an anonymous plot of that radar
   meets a track it carries the plot's place along the track's velocity over that time, to where the aircraft would
   be at the stamp, and adds (0.25 s x velocity) squared along the velocity to the plot's covariance. The gate, the
-  cost and the update take the carried plot; no stamp is changed, so nothing is late (OA-TRK-088). The plots that
+  cost and the update take the carried plot, and the radars-split detector judges a rejected plot where it is
+  carried to (OA-TRK-480); no stamp is changed, so nothing is late (OA-TRK-088). The plots that
   begin a track are carried by the velocity from the first of them to the last. A plot given to a track of 50 m/s
   or more is a sample, left out beyond 3 s: on a track ADS-B fed within 5 s, of the radar's own number; otherwise,
   when the track's last plot was another radar's within 30 s, of the difference between the two, of which half
   goes to each with opposite signs. Sample n of a radar counts 1/(n+64) of itself, never less than 1/1024. A
-  radar is carried once it has 64 samples and its number is 0.5 s or more (it stops under 0.375 s), in
-  sixteenths of a second, at most 3 s. Radars joined by difference samples whom ADS-B never taught use their
-  numbers less the mean of those within 0.5 s of the least late of them. With it off no plot is carried and the
+  radar is carried once it has 64 samples and its number is 0.5 s or more (it stops under 0.25 s), in
+  sixteenths of a second, at most 3 s; the shift in use moves only when the number is a sixteenth or more from
+  it. Radars joined by difference samples whom ADS-B never taught use their numbers less the mean of those within
+  0.5 s of the least late of them (a radar being carried is one of those only within 0.25 s). With it off no plot is carried and the
   output is the same byte for byte.
   - **Source.** None; row w2-60. Measured on four STARS recordings against their ADS-B reports: the long-range
     radars' plots show the aircraft 1.2 to 1.6 s before their stamps, the terminal radars' 0 to 0.5 s, and a
@@ -2365,13 +2368,17 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     median 82.5, 85.4, 91.4 and 95.4 m against 67.5, 72.2, 81.2 and 86.2 m; tracks that go from one aircraft to
     another 1, 2, 8 and 6 against 0, 2, 5 and 3. Off by default because it changes which plots a track takes, and
     because of the first residual risk.
-  - **Residual risk.** One aircraft is flagged as two (OA-TRK-431) more often with it on where a long-range and a
-    terminal radar share a track: 22 tracks against 33 on one recording and 5 against 8 on another (8 against 3
-    and 1 against 0 on the other two); 7 of 19 new flagged stretches are where there were two tracks before, the
-    rest are not explained. A radar whose plots never meet another source's track gives no sample: a shift so
+  - **Residual risk.** One aircraft is flagged as two (OA-TRK-431) more often with it on: 21 tracks against 28 on
+    one recording, 2 against 4 and 3 against 4 on two others, none on the fourth. Where the same radars feed the
+    track either way, the track now holds plots of a long-range radar that its gate refused before, and those lie
+    400 to 1,400 m from the path the other radars give: the detector judges that radar's own error at long
+    range, which the refusal used to hide. Two aircraft 500 m beside each other on one track are tagged less
+    often with it on (53 % of the time against 38 % on one recording, 55 against 47 and 60 against 58 on two,
+    74 against 76 on the fourth), whether the detector is given the plots carried or as they lie; why is not
+    known. A radar whose plots never meet another source's track gives no sample: a shift so
     large that its plots miss every gate at the speeds flown is never learned, and one that changes by that much
     is not followed. The part all radars share is not seen without ADS-B. A plot with a Mode S address is neither
-    carried nor a sample. A rejected plot is judged by the radars-split detector where it lies, not carried.
+    carried nor a sample.
     Whether a live CAT048 feed has the lag of the recordings is not known.
   - **Hazard.** HZ-SURV-ASSOC-001.
   - **Tests.** `a_plot_is_carried_along_the_velocity_over_the_shift_and_widened`,

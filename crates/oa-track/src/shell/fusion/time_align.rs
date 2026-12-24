@@ -26,7 +26,9 @@
 //! taught some radar uses its numbers as they are. A group ADS-B never taught uses the
 //! differences only, from the middle of its least late radars (those within the dead band of
 //! the least late one), and each of its radars says so ([`TimeAlign::anchored`] is false). A
-//! number under [`TIME_ALIGN_DEAD_S`] is not clearly a shift and the radar is left alone.
+//! number under [`TIME_ALIGN_DEAD_S`] is not clearly a shift and the radar is left alone. A shift
+//! in use is held: it moves when the number is a whole step from it, and is dropped, or its radar
+//! counted among the least late again, only under [`TIME_ALIGN_DEAD_OFF_S`].
 
 use super::{fusion_last_adsb_ns, Fusion};
 use crate::fixed_map::FixedMap;
@@ -50,8 +52,12 @@ pub const TIME_ALIGN_MAX_S: f64 = 3.0;
 pub const TIME_ALIGN_QUANTUM_NS: i64 = NS_PER_S / 16;
 /// A number smaller than this is not used: the radar has no clear shift. Seconds.
 pub const TIME_ALIGN_DEAD_S: f64 = 0.5;
-/// A shift in use is dropped only when the number falls under this, seconds.
-pub const TIME_ALIGN_DEAD_OFF_S: f64 = 0.375;
+/// A shift in use is dropped only when the number falls under this, seconds; and a radar being
+/// carried is one of those its group is measured from only within this of the least late.
+pub const TIME_ALIGN_DEAD_OFF_S: f64 = 0.25;
+/// A shift in use stays until the number is this far from it, seconds (one step), so a number
+/// that wanders across a rounding step does not move the radar's plots each time.
+pub const TIME_ALIGN_HOLD_S: f64 = 1.0 / 16.0;
 /// Samples a radar needs before its number is used, and ADS-B samples before it anchors a group.
 pub const TIME_ALIGN_MIN_SAMPLES: u32 = 64;
 /// A track ADS-B fed this recently is at true time, ns.
@@ -161,15 +167,20 @@ pub(super) fn carried(m: &Measurement, shift_s: f64, vel: (f64, f64)) -> Option<
 /// The plot's measurement against the track `key`, carried over the radar's shift by the track's
 /// velocity at the stamp. With no shift in use it is the measurement as it is.
 pub(super) fn carried_to_track(f: &Fusion, radar: usize, key: u32, m: &Measurement) -> Measurement {
-    let s = shift_s(f, radar);
-    if s == 0.0 {
+    if shift_s(f, radar) == 0.0 {
         return *m;
     }
     let Ok((full, _, _)) = tracker_predict_checked(&f.tracker, key, m.toa_ns) else {
         return *m;
     };
-    let vel = (f64::from(full.vel_east_mps), f64::from(full.vel_north_mps));
-    carried(m, s, vel).unwrap_or(*m)
+    let vel = [f64::from(full.vel_east_mps), f64::from(full.vel_north_mps)];
+    carried_by(f, radar, m, vel)
+}
+
+/// The measurement `m` of a plot of `radar`, carried over the radar's shift by the velocity `vel`
+/// (east, north, m/s) of the track it is compared with.
+pub(super) fn carried_by(f: &Fusion, radar: usize, m: &Measurement, vel: [f64; 2]) -> Measurement {
+    carried(m, shift_s(f, radar), (vel[0], vel[1])).unwrap_or(*m)
 }
 
 /// The first `n` plots of a candidate of `radar` about to become a track, carried over the radar's
@@ -262,7 +273,12 @@ fn settle(a: &mut AlignState) {
         let (Some(t), Some(b)) = (a.radars.get(i), base.get(r).copied()) else {
             continue;
         };
-        if t.samples >= TIME_ALIGN_MIN_SAMPLES && b - t.offset_s < TIME_ALIGN_DEAD_S {
+        let near = if t.shift_ns == 0 {
+            TIME_ALIGN_DEAD_S
+        } else {
+            TIME_ALIGN_DEAD_OFF_S
+        };
+        if t.samples >= TIME_ALIGN_MIN_SAMPLES && b - t.offset_s < near {
             if let (Some(s), Some(c)) = (sum.get_mut(r), count.get_mut(r)) {
                 *s += t.offset_s;
                 *c += 1;
@@ -293,13 +309,16 @@ fn settle(a: &mut AlignState) {
         } else {
             TIME_ALIGN_DEAD_OFF_S
         };
-        t.shift_ns = if t.samples >= TIME_ALIGN_MIN_SAMPLES && raw.abs() >= dead {
+        let used_s = t.shift_ns as f64 / NS_PER_S as f64;
+        t.shift_ns = if t.samples < TIME_ALIGN_MIN_SAMPLES || raw.abs() < dead {
+            0
+        } else if t.shift_ns != 0 && (raw - used_s).abs() < TIME_ALIGN_HOLD_S {
+            t.shift_ns
+        } else {
             let steps = oa_ieee::round(raw * 16.0) as i64;
             steps
                 .saturating_mul(TIME_ALIGN_QUANTUM_NS)
                 .clamp(-max_ns, max_ns)
-        } else {
-            0
         };
     }
 }
