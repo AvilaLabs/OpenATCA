@@ -233,7 +233,10 @@ fn answer(
     presented: &mut u64,
 ) -> io::Result<()> {
     match message {
-        FromEngine::Frame { frame, .. } => {
+        FromEngine::Frame { skipped, frame } => {
+            if skipped > 0 {
+                display.skipped(skipped);
+            }
             *presented += 1;
             client.send_reply(&display.present(&frame))
         }

@@ -51,6 +51,8 @@ impl Offer {
     pub(crate) fn frame(&self, frame: &[u8]) {
         match &mut *lock(&self.0) {
             State::None => {}
+            // One too long for the stream leaves the one before as the newest, as the open path does.
+            State::Opening(_) if frame.len() > Config::default().max_frame => {}
             State::Opening(newest) => *newest = Some((frame.to_vec(), Instant::now())),
             State::Open(server) => server.publish(frame),
         }

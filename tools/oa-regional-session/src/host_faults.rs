@@ -129,6 +129,9 @@ pub const SUBJECT_CUTOFFS_LACKING: u8 = 6;
 pub const SUBJECT_CHAIN_LEFT: u8 = 7;
 /// The status that the log could not go on in a new file.
 pub const SUBJECT_NEXT_FILE: u8 = 8;
+/// The status that frames were too long for a display to be sent. The session sees it in the frames it
+/// makes, so no record of the log gives it: a replay makes the same frames.
+pub const SUBJECT_TOO_LARGE: u8 = 9;
 
 /// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
 /// one-time event; sixty seconds is the gap at which the tracker has dropped every track, so a
@@ -181,6 +184,9 @@ const CHAIN_AHEAD: &str =
 /// MSG-841.
 const NEXT_FILE: &str = "INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN";
 
+/// The end of MSG-884; the count comes before it.
+const TOO_LARGE_END: &str = " PICTURES TOO LARGE TO SEND - REPORT TO TECHNICIAN";
+
 /// The step, as the words of a status: whole seconds and a tenth.
 fn seconds_text(ms: u64) -> String {
     format!("{}.{}", ms / 1000, ms % 1000 / 100)
@@ -216,6 +222,9 @@ pub struct HostFaults {
     number_past: u64,
     /// The log could not go on in a new file.
     next_file: bool,
+    /// The frames too long to be sent, and the engine time of the first frame that showed the newest
+    /// count.
+    too_large: Option<(u64, Option<i64>)>,
 }
 
 impl HostNotice {
@@ -252,6 +261,15 @@ impl HostFaults {
         Ok(())
     }
 
+    /// Takes the length of a frame just made. One that no display can be sent is counted, and the
+    /// count stands [`NOTICE_SHOWN_NS`] from the first frame that shows its newest.
+    pub fn frame_made(&mut self, bytes: usize) {
+        if bytes > oa_display_interface::MAX_FRAME_BYTES {
+            let before = self.too_large.map_or(0, |(count, _)| count);
+            self.too_large = Some((before.saturating_add(1), None));
+        }
+    }
+
     /// The number a display is given with the run's frame `count`. Past 2^64 it goes on from 0: a
     /// display takes a lower number for a new frame, and one that stood still for a repeat.
     pub fn frame_number(&self, count: u64) -> u64 {
@@ -259,10 +277,11 @@ impl HostFaults {
     }
 
     /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
-    /// stands. A restart, a clock step, a start without a standby and what a takeover lacks stand
+    /// stands. A restart, a clock step, a start without a standby, what a takeover lacks and the frames
+    /// too long to send stand
     /// [`NOTICE_SHOWN_NS`] from the first frame that shows them; the others until they are cleared.
-    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 9] {
-        let mut out = [const { None }; 9];
+    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 10] {
+        let mut out = [const { None }; 10];
         if let Some((absent, at_most, from)) = self.restarted.as_mut() {
             let from = *from.get_or_insert(now_ns);
             if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
@@ -307,6 +326,10 @@ impl HostFaults {
         self.without = self.without.take_if(stands);
         self.lacking = self.lacking.take_if(stands);
         self.chain_left = self.chain_left.take_if(|(_, from)| stands(from));
+        self.too_large = self.too_large.take_if(|(_, from)| stands(from));
+        if let Some((count, _)) = self.too_large {
+            out[9] = Some((SUBJECT_TOO_LARGE, format!("{count}{TOO_LARGE_END}")));
+        }
         if self.without.is_some() {
             out[5] = Some((SUBJECT_WITHOUT_STANDBY, STARTED_WITHOUT.to_owned()));
         }
@@ -329,7 +352,7 @@ impl HostFaults {
     /// Whether any notice stands.
     pub fn any(&self) -> bool {
         let host = self.restarted.is_some() || self.clock.is_some() || self.late.is_some();
-        let lacks = self.lacking.is_some() || self.chain_left.is_some();
+        let lacks = self.lacking.is_some() || self.chain_left.is_some() || self.too_large.is_some();
         host || lacks
             || self.no_supervisor
             || self.no_standby

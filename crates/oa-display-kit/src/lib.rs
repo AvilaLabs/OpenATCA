@@ -55,6 +55,10 @@ pub struct SilenceShown {
 
 /// A display the kit can test.
 pub trait DisplayUnderTest {
+    /// Takes the count of the frames the engine did not send this display before the next one given to
+    /// [`DisplayUnderTest::present`], to be shown to the controller. The default shows nothing.
+    fn skipped(&mut self, _frames: u32) {}
+
     /// Takes one encoded presentation frame, draws it as the display would for a controller, and
     /// gives back its report. The kit times the call with its own clock.
     fn present(&mut self, frame: &[u8]) -> Reply;

@@ -4,6 +4,13 @@ use crate::text::TEXT_MAX;
 
 /// The frame header, bytes.
 pub const HEADER_LEN: usize = 128;
+/// The longest encoded frame the stream takes, from the engine to a display. It guards against a broken
+/// peer and is no budget: it is above what the engine can make. At its table caps, each record at its
+/// longest, a served frame is under 31.5 MiB: 12,288 tracks and as many first reports (3.6 MiB), 82,700
+/// alerts (18.8), 115,400 sounds (3.9), 8,192 flights and their routes (1.2), and overlays, lists,
+/// statuses and the rest (3.9). The session's test computes this from the caps themselves. The conflict
+/// probe's alerts have no cap under it and are not in the sum (OA-DIF-024).
+pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// The section header, bytes: tag, flags, body length.
 pub const SECTION_HEADER_LEN: usize = 8;
 /// The record length prefix, bytes.

@@ -18,7 +18,7 @@ that port serves one page and one WebSocket.
 ## 2. Messages
 
 Each message is `u32` length (little endian, counting the kind byte and the payload), a kind byte and the payload. A
-reader refuses a length of 0, a length over its limit (4 MiB and 9 bytes from the engine, 1 MiB from a display) and a
+reader refuses a length of 0, a length over its limit (32 MiB and 9 bytes from the engine, 1 MiB from a display) and a
 kind it does not know, in that order and before it reads the message; the stream is then closed.
 
 | Kind | Name | From | Payload |
@@ -51,7 +51,7 @@ refusal. The kit's `StreamDisplay` reads to that message, so a reply is whole.
 | Bound | Default | Effect when over |
 |---|---|---|
 | frames queued for one display | 4 | the oldest queued frame is dropped and counted; the display is told on its next frame |
-| largest frame | 4 MiB | the frame is not queued and is counted as oversize |
+| largest frame | 32 MiB | the frame is not queued, is counted as oversize and as skipped; the newest frame stays the one before |
 | messages from displays held for the engine | 1024 | the oldest is dropped and counted |
 | write timeout | 5 s | the display is disconnected |
 

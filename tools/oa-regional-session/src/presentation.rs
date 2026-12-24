@@ -13,9 +13,8 @@
 //! carries its explicit not-provided value (`oa_display_interface::*_NOT_PROVIDED`), never a
 //! default that reads as a fact.
 //!
-//! The buffers are reserved when the runtime starts, sized from its profile, so a frame within the
-//! profile allocates nothing (OA-REG-081). Class: shell, a child of `runtime` for its private
-//! tables.
+//! The buffers are reserved at the start: a frame within them allocates nothing, one of over 512
+//! alerts or sounds does (OA-REG-081). Class: shell, a child of `runtime` for its private tables.
 
 use super::{regional_signin_holder, RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
@@ -346,9 +345,9 @@ impl Presentation {
         }
     }
 
-    /// Tells the monitor of the frame just encoded, once for each digest.
+    /// Tells the monitor, once for each digest, of a frame short enough for a display to be sent.
     fn note_sent(&mut self) {
-        if self.noted == self.digest {
+        if self.noted == self.digest || self.bytes.len() > dif::MAX_FRAME_BYTES {
             return;
         }
         self.noted = self.digest;
@@ -465,6 +464,7 @@ impl RegionalRuntime {
         };
         let result = assemble(&mut p, self, frame);
         if result.is_ok() {
+            self.host_faults.frame_made(p.bytes.len());
             p.note_sent();
         }
         self.presentation = Some(p);

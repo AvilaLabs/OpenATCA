@@ -24,7 +24,7 @@ const MAX_REGIONAL_MSAW_LOGS: usize = 4096;
 const MAX_REGIONAL_MSAW_ROWS: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
 const MAX_REGIONAL_MSAW_CYCLES: usize = crate::surveillance::MAX_OFFLINE_FRAMES;
 const MAX_REGIONAL_MSAW_CORE_TRACKS: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
-const MAX_REGIONAL_MSAW_OPEN: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
+pub(crate) const MAX_REGIONAL_MSAW_OPEN: usize = crate::surveillance::MAX_OFFLINE_TRACKS;
 
 /// Explicit, bounded startup manifest. Observation time is never substituted for a METAR
 /// file's actual receipt time. Relative paths resolve beside this manifest.

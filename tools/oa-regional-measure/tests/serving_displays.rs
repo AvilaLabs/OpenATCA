@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -505,6 +505,82 @@ fn the_gap_a_display_sees_over_thirty_switches_of_each_kind() {
         );
     }
     assert!(switches.iter().all(|switch| switch.shown < GAP_LIMIT));
+}
+
+/// The load of the measurement of row w5-04.
+const TEN_THOUSAND: [&str; 5] = ["--aircraft", "10000", "--variant", "conus", "--render"];
+
+/// A session of ten thousand that begins at about cutoff `begins` of its load and is fed for 80 more, as
+/// one display sees it: every second the engine made a frame for has an arrival. Says the engine's lines
+/// and the arrivals from 15 cutoffs on.
+fn every_frame_arrives_from(begins: i64) {
+    // Two sessions of this size at once would slow each other.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let (dir, now) = scratch(&format!("leg-{begins}"));
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+    let (log, path) = (at("live.oalog"), at("s.sock"));
+    let feed_from = (now.parse::<i64>().unwrap() - begins).to_string();
+    let display = Watch::start(&path);
+    let args = ["--serve", &log, "--displays", &path];
+    let last = (begins + 80).to_string();
+    let mut engine = Engine::start(&args, &TEN_THOUSAND, &feed_from, &last);
+    let (shown_from, mut second, mut made) = (begins + 15, 0, Vec::new());
+    for line in engine.lines.by_ref().map_while(Result::ok) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        if let ["frame", _, at, ..] = cells[..] {
+            second = at.parse().unwrap();
+            made.push(second);
+        }
+        if second >= shown_from || !matches!(cells[0], "frame" | "refused") {
+            say!("{line}");
+        }
+    }
+    // What the engine wrote last may still be on its way to the display.
+    sleep(Duration::from_secs(5));
+    let arrivals = display.arrivals.lock().unwrap().clone();
+    drop(display);
+    for arrival in arrivals.iter().filter(|a| a.second >= shown_from) {
+        let (aircraft, bytes) = arrival.size;
+        say!(
+            "arrival\t{}\t{}\t{aircraft}\t{bytes}",
+            arrival.second,
+            arrival.number
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let first = arrivals.first().unwrap().second;
+    let newest = arrivals.last().unwrap().second;
+    let arrived: Vec<i64> = arrivals.iter().map(|a| a.second).collect();
+    let missing: Vec<i64> = made
+        .iter()
+        .copied()
+        .filter(|s| (first..=newest).contains(s) && !arrived.contains(s))
+        .collect();
+    assert!(missing.is_empty(), "no arrival for seconds {missing:?}");
+    // A gap that lasts to the end of the feed is a gap too.
+    let ended = *made.last().unwrap();
+    assert!(
+        newest >= ended - 5,
+        "last arrival {newest}, last frame {ended}"
+    );
+}
+
+// Derivation: every aircraft of the load starts its leg again at second 3,600, 20 cutoffs after this
+// session begins. A display that loses no frame has one for every second the engine made one.
+// REQ: OA-DIF-056
+#[test]
+#[ignore = "two minutes of ten thousand aircraft; run in release"]
+fn a_display_through_the_start_of_the_next_leg() {
+    every_frame_arrives_from(3_580);
+}
+
+// Derivation: the same session half a leg earlier, where no aircraft starts again.
+// REQ: OA-DIF-056
+#[test]
+#[ignore = "two minutes of ten thousand aircraft; run in release"]
+fn a_display_as_long_without_the_start_of_the_next_leg() {
+    every_frame_arrives_from(1_780);
 }
 
 // REQ: OA-DIF-056

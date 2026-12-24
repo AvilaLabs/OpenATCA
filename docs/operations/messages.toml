@@ -10001,6 +10001,21 @@ technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
+id = "MSG-884"
+text = " PICTURES TOO LARGE TO SEND - REPORT TO TECHNICIAN"
+template = "{count} PICTURES TOO LARGE TO SEND - REPORT TO TECHNICIAN"
+condition = "the engine made frames longer than the stream takes, which no display was sent; the text gives their count, stands on the frames after and clears 60 s of engine time after the last of them"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
 id = "MSG-703"
 text = " - REPORT TO TECHNICIAN"
 template = "START REFUSED: CANNOT RESERVE {bytes} BYTES FOR {tracks} TRACKS, ONLY {given} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN"

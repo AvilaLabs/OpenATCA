@@ -3,6 +3,7 @@
 //! never waits for a socket.
 
 use crate::codec::{read_message, write_message, Kind, HELLO_MAGIC, HELLO_VERSION};
+use oa_display_kit::dif;
 use std::collections::VecDeque;
 use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -17,7 +18,8 @@ use std::time::{Duration, Instant};
 pub struct Config {
     /// Frames queued for one display; one more drops the oldest of them. At least 1.
     pub queue_depth: usize,
-    /// The largest frame sent to a display; a larger one is not queued and is counted.
+    /// The largest frame sent to a display; a larger one is not queued, is counted, and is among the frames
+    /// the display is told it missed.
     pub max_frame: usize,
     /// Messages from displays held until the engine takes them; one more drops the oldest.
     pub max_incoming: usize,
@@ -29,7 +31,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             queue_depth: 4,
-            max_frame: 4 * 1024 * 1024,
+            max_frame: dif::MAX_FRAME_BYTES,
             max_incoming: 1024,
             write_timeout: Duration::from_secs(5),
         }
@@ -287,11 +289,11 @@ impl Server {
         let mut room = lock(&self.shared.room);
         let Room { displays, newest } = &mut *room;
         if frame.len() > self.shared.config.max_frame {
-            // The one before it is no longer the newest.
-            *newest = None;
+            // The one before it stays the newest: a display that connects is told how old it is.
             for d in displays.iter() {
                 d.counters.offered.fetch_add(1, Ordering::Relaxed);
                 d.counters.oversize.fetch_add(1, Ordering::Relaxed);
+                d.counters.skipped.fetch_add(1, Ordering::Relaxed);
             }
             return;
         }

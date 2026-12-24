@@ -489,3 +489,32 @@ fn what_a_takeover_lacks_is_said_for_a_minute_and_nothing_when_nothing_lacks() {
     assert_eq!(said(false, chain(3, Some("torn")), last), [unread]);
     assert!(said(true, chain(3, None), last + 1).is_empty());
 }
+
+// Derivation: a frame of the limit is sent and is not counted; each longer one is, and the count stands
+// on the frames after until a minute has passed with none.
+// REQ: OA-DIF-024
+#[test]
+fn the_frames_too_long_to_send_are_counted_for_the_displays() {
+    let limit = oa_display_interface::MAX_FRAME_BYTES;
+    let said = |held: &mut HostFaults, at| {
+        let shown = held.standing(at).into_iter().flatten();
+        shown.map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    let words = |n| {
+        [format!(
+            "{n} PICTURES TOO LARGE TO SEND - REPORT TO TECHNICIAN"
+        )]
+    };
+    let mut held = HostFaults::default();
+    held.frame_made(limit);
+    assert!(!held.any());
+    held.frame_made(limit + 1);
+    assert!(held.any());
+    assert_eq!(said(&mut held, 0), words(1));
+    held.frame_made(limit + 1);
+    assert_eq!(said(&mut held, NOTICE_SHOWN_NS), words(2));
+    held.frame_made(100);
+    assert_eq!(said(&mut held, 2 * NOTICE_SHOWN_NS - 1), words(2));
+    assert!(said(&mut held, 2 * NOTICE_SHOWN_NS).is_empty());
+    assert!(!held.any());
+}

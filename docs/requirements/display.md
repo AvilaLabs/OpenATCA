@@ -2831,7 +2831,19 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   frame, the loss is counted for that display, and the display is told with the next frame it reads how many it missed.
   Another display is not affected, and the engine's call to publish never waits for a socket: a thread for each display
   writes its queue, and a display that stops reading is disconnected after the write timeout. With no display connected
-  the call keeps the frame for the next one (OA-DIF-059).
+  the call keeps the frame for the next one (OA-DIF-059). The largest frame of the stream is 32 MiB, a guard against a
+  broken peer above what the engine makes at its table caps; a reader makes room for a message as its bytes arrive, not
+  for the length it claims. A frame over the limit is among those the display is told it missed, is not one whose report
+  is waited for (OA-DIF-017), and does not replace the newest frame. The session counts such frames, with or without a
+  display, and says their count on the frames after until 60 s have passed with none (message 884).
+  - **Limits.** The alerts of the conflict probe have no cap that keeps a frame under 32 MiB: a flight has one for each
+    special use volume it meets, of up to 1,024, and one for each pair in conflict within the solve budget. A profile
+    of up to 2^20 open alerts, as the recorded peak's, is over it too; no session offers one to a display. Not said to
+    anyone: a `refused` or `frame` line dropped because 60 wait to be written; a frame not offered to a display whose
+    queue has closed; the frames queued for a display that is closed by a write error or timeout, or still queued when
+    the session ends; a message a reader refuses, after which `serve_display` connects again and the screen and the web
+    page show the link down with no reason; and a display's refusal of a frame it cannot read, which a served session
+    drops, leaving only DISPLAY NOT PRESENTING.
 - **OA-DIF-025** A display that disconnects, or whose reports stop for any reason, is read by the engine as missed
   reports and by no rule of its own: the frames without a good report count, and after 4 DISPLAY NOT PRESENTING (kind 20)
   is raised and the next good report clears it (OA-DIF-017). The disconnect is also given to the harness so it can say
@@ -3114,7 +3126,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   it for no new picture: it draws nothing, starts no sound, sends no report, and its silence runs on (`silence_is_new`, `silence_take_late`). A frame an engine has made
   before its path was open is given to the displays that connect then. A display of stream version 1 is not sent it, and one that does not say that it counts
   the age (`DisplayUnderTest::present_late`) passes it over; both have the next frame.
-  - **Limits.** What the frame took from the engine's write to the display's read is not in its age. After a frame over the size limit there is none to give until the next.
+  - **Limits.** What the frame took from the engine's write to the display's read is not in its age. After a frame over the size limit the one given is the last that was under it, with its age.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-003.
   - **Tests.** `crates/oa-display-stream/tests/stream.rs` (`a_display_that_connects_is_given_the_newest_frame_once_with_its_age_and_then_the_next`,

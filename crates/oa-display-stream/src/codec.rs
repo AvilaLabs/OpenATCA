@@ -3,16 +3,16 @@
 //! `length` counts the kind byte and the payload, so it is at least 1 and at most the reader's
 //! limit; a reader refuses a longer message before it reads a byte of it.
 
-use oa_display_kit::SilenceShown;
+use oa_display_kit::{dif, SilenceShown};
 use std::io::{self, Read, Write};
 
 /// The bytes of a hello payload, which a display sends first.
 pub const HELLO_MAGIC: [u8; 4] = *b"OADS";
 /// The stream version this crate speaks. A display of version 1 is not sent a [`Kind::Newest`].
 pub const HELLO_VERSION: u16 = 2;
-/// The largest message a reader takes unless told another limit: a frame of 4 MiB, the 8 bytes of its age
+/// The largest message a reader takes unless told another limit: the longest frame, the 8 bytes of its age
 /// ahead of it, and the kind.
-pub const DEFAULT_MAX_MESSAGE: usize = 4 * 1024 * 1024 + 9;
+pub const DEFAULT_MAX_MESSAGE: usize = dif::MAX_FRAME_BYTES + 9;
 
 /// What a message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,8 +132,12 @@ pub fn read_message(r: &mut impl Read, max: usize) -> Result<(Kind, Vec<u8>), Re
     r.read_exact(&mut kind_byte)?;
     let kind_byte = kind_byte[0];
     let kind = Kind::from_byte(kind_byte).ok_or(ReadError::Kind(kind_byte))?;
-    let mut body = vec![0u8; len as usize - 1];
-    r.read_exact(&mut body)?;
+    // The length is the peer's claim: room is made as the bytes arrive, so a claim alone costs nothing.
+    let want = u64::from(len) - 1;
+    let mut body = Vec::new();
+    if (r.take(want).read_to_end(&mut body)? as u64) < want {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
     Ok((kind, body))
 }
 

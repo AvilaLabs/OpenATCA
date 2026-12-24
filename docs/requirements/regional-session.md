@@ -1319,9 +1319,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   peak resident memory 292,372 KiB (289,804 and 290,680 before). A run that tallies (the measurement) also notes, for each
   agreeing plan outside the corridor, where it stood; that table and the route texts a diagnosis keeps are the tally's, as
   the join's distinct plans are, and a session that does not tally holds neither.
+  The presentation frame's sections are reserved as well, among them room for 512 alerts and 512 sounds; a frame
+  with more of either allocates.
   - **Tests.** `surveillance/tests/frame_index_tests.rs`, the callsign rows and marks buffer tests in
     `surveillance.rs`, `tools/test_alloc_sites.py`, and the check's own tests; the reserved size of the position
     check's buffers over a run in `code_confirm_session_tests.rs`.
+
 - **OA-REG-082** A limit on the console refuses the one entry that meets it; the session goes on. Three limits
   did end it: 4,096 numbered entries (now a u64 ordinal with no limit, below), the presentation budget of 8,192
   console redraws (now a window of the last 64 frames, below), and the 16 MiB operator journal. Each is now checked before the entry starts, so a refused entry changes nothing and writes no input

@@ -54,4 +54,4 @@ pub use silence::{
     SILENCE_NO_FRAME_WORDS, SILENCE_SHOW_WITHIN_NS,
 };
 pub use text::{Text, TEXT_MAX};
-pub use wire::{HEADER_LEN, MAGIC, SECTION_HEADER_LEN};
+pub use wire::{HEADER_LEN, MAGIC, MAX_FRAME_BYTES, SECTION_HEADER_LEN};

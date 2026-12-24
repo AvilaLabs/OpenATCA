@@ -14,7 +14,9 @@ use oa_display_interface as dif;
 use oa_display_kit::{DisplayUnderTest, Reply, SilenceShown};
 use oa_display_kit_reference::{reference_display, synthetic_adaptation};
 use oa_display_stream::websocket::{accept_key, read_frame_unmasked, Opcode};
-use oa_display_stream::{serve_display, Config, IncomingKind};
+use oa_display_stream::{
+    serve_display, Came, Client, Config, FromEngine, IncomingKind, Polled, Server,
+};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -502,4 +504,165 @@ fn the_kit_through_the_stream_gives_the_verdicts_it_gives_in_process_and_no_fram
     // 120 frames handed over (24, the 34 of the aural scenarios, the 10 of the degraded scenario, the 6 of the os_faults scenario, the 13 of the four silence scenarios, the 9 of the power_shed scenario and the 21 of the six marked emergency scenarios:
     // 3 of emergency_7700_then_mark, 5 of emergency_details_handoff, 3 of emergency_mark_end_squawking, 3 of emergency_mark_no_code, 3 of emergency_mark_then_7700 and 4 of emergency_mark_track_lost), the 2 of the missing_entry_records scenario and the 1 of the crowded scenario, all presented through the stream.
     assert_eq!(run.presented, 120);
+}
+
+/// Keeps the count of the frames it is told it was not sent.
+#[derive(Default)]
+struct Told(u32);
+
+impl DisplayUnderTest for Told {
+    fn skipped(&mut self, frames: u32) {
+        self.0 += frames;
+    }
+
+    fn present(&mut self, _frame: &[u8]) -> Reply {
+        Reply::default()
+    }
+}
+
+// Derivation: a frame over the server's limit and then one under it: a display run by `serve_display` is
+// told of the one before it is given the other.
+// REQ: OA-DIF-024
+#[test]
+fn a_display_that_serve_display_runs_is_told_the_frames_it_was_not_sent() {
+    let dir = scratch("told");
+    let socket = dir.join("s.sock");
+    let config = Config {
+        max_frame: 1000,
+        ..Config::default()
+    };
+    let server = Server::bind(&socket, config).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let (path, stop) = (socket.clone(), Arc::clone(&done));
+    let display = std::thread::spawn(move || {
+        let mut told = Told::default();
+        let frames = serve_display(&path, 1, &mut told, |_| !stop.load(Ordering::Acquire));
+        (frames, told.0)
+    });
+    wait_for("the display", || !server.connected().is_empty());
+    server.publish(&[0; 1001]);
+    server.publish(b"next");
+    wait_for("the frame", || server.stats()[0].sent == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    done.store(true, Ordering::Release);
+    assert_eq!(display.join().unwrap(), (1, 1));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The next text the bridge sends `page`, of any length.
+fn hear_long(page: &mut Page) -> String {
+    let mut head = [0u8; 2];
+    page.stream.read_exact(&mut head).unwrap();
+    assert_eq!(head, [0x81, 127], "a text of over 64 KiB");
+    let mut length = [0u8; 8];
+    page.stream.read_exact(&mut length).unwrap();
+    let mut text = vec![0; usize::try_from(u64::from_be_bytes(length)).unwrap()];
+    page.stream.read_exact(&mut text).unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+/// `frame` with 10,000 tracks, 32,768 conflict alerts and 32,706 sounds: the counts of the frame that no
+/// display had when the limit was 4 MiB.
+fn crowded(frame: &[u8]) -> Vec<u8> {
+    let (mut frame, _) = dif::decode(frame).unwrap();
+    let track = frame.tracks[0];
+    frame.tracks = (1..=10_000u32)
+        .map(|key| dif::TrackRecord {
+            key,
+            lat_e7: track.lat_e7 + i32::try_from(key % 100).unwrap() * 100_000,
+            lon_e7: track.lon_e7 + i32::try_from(key / 100).unwrap() * 100_000,
+            ..track
+        })
+        .collect();
+    let start_ns = frame.header.engine_time_ns;
+    frame.alerts = (0..32_768u32)
+        .map(|at| dif::AlertRecord {
+            net: dif::NET_CONFLICT_ALERT,
+            key_a: at % 10_000 + 1,
+            key_b: 10_001 + at,
+            start_ns,
+            grade: 3,
+            rank: u16::try_from(at).unwrap(),
+            text: dif::Text::from_str_clipped("ABCDEFGHIJKLMNOPQRSTUVWXABCDEFGHIJKLMNOPQRSTUV").0,
+            ..dif::AlertRecord::default()
+        })
+        .collect();
+    frame.aural = frame
+        .alerts
+        .iter()
+        .take(32_706)
+        .map(|alert| dif::AuralEvent {
+            kind: dif::AURAL_CONFLICT_ALERT,
+            net: alert.net,
+            key_a: alert.key_a,
+            key_b: alert.key_b,
+            key_c: 0,
+            alert_start_ns: start_ns,
+            grade: alert.grade,
+            phase: dif::AURAL_START,
+            stop_reason: dif::AURAL_NO_STOP,
+            start_ns,
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    dif::encode(&frame, &mut bytes).unwrap();
+    bytes
+}
+
+// Derivation: the frame is longer than the 4 MiB a reader took. Each of the three readers of the stream is
+// given it: the client and the polled reader give its bytes, and the bridge gives the page its every alert.
+// The page is sent no sounds by the bridge, so they are counted in what the two others give.
+// REQ: OA-DIF-023, OA-DIF-024, OA-DIF-027
+#[test]
+fn a_frame_of_over_4_mib_reaches_a_client_a_polled_reader_and_the_page_whole() {
+    let dir = scratch("crowded");
+    let mut engine = Engine::new(&dir.join("e.sock"), Config::default()).unwrap();
+    let mut first = Client::connect(&dir.join("e.sock"), 1).unwrap();
+    wait_for("the display", || !engine.server.connected().is_empty());
+    engine.tick().unwrap();
+    let Some(FromEngine::Frame { frame, .. }) = first.receive().unwrap() else {
+        panic!("a frame");
+    };
+    let frame = crowded(&frame);
+    assert!(frame.len() > 4_600_000, "{}", frame.len());
+
+    let socket = dir.join("s.sock");
+    let server = Server::bind(&socket, Config::default()).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (path, adaptation) = (socket.clone(), Arc::new(synthetic_adaptation().unwrap()));
+    std::thread::spawn(move || serve(&listener, &path, &Arc::default(), &adaptation));
+    let mut page = Page::open(port);
+    page.stream
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .unwrap();
+    let mut client = Client::connect(&socket, 2).unwrap();
+    let mut polled = Polled::new(&socket, 3);
+    assert_eq!(polled.look(Instant::now()), Some(Came::Up));
+    wait_for("the three displays", || server.connected().len() == 3);
+    server.publish(&frame);
+
+    let Some(FromEngine::Frame { frame: got, .. }) = client.receive().unwrap() else {
+        panic!("a frame");
+    };
+    let mut also = None;
+    wait_for("the polled reader's frame", || {
+        if let Some(Came::Said(FromEngine::Frame { frame, .. })) = polled.look(Instant::now()) {
+            also = Some(frame);
+        }
+        also.is_some()
+    });
+    for got in [got, also.unwrap()] {
+        assert!(got == frame, "the bytes published, whole");
+        let (read, _) = dif::decode(&got).unwrap();
+        assert_eq!((read.alerts.len(), read.aural.len()), (32_768, 32_706));
+    }
+    let said = hear_long(&mut page);
+    let (_, alerts) = said.split_once("\"alerts\":[").unwrap();
+    let (alerts, _) = alerts.split_once("],\"statuses\":[").unwrap();
+    assert_eq!(alerts.matches('[').count(), 32_768);
+    drop(server);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
 }

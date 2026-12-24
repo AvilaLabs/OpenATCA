@@ -11,7 +11,7 @@ use oa_display_kit::SilenceShown;
 use oa_display_stream::websocket::{accept_key, base64, sha1};
 use oa_display_stream::{
     decode_silence, encode_silence, read_message, write_message, Client, Config, FromEngine,
-    IncomingKind, Kind, ReadError, Server,
+    IncomingKind, Kind, ReadError, Server, DEFAULT_MAX_MESSAGE,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -262,6 +262,39 @@ fn a_slow_display_loses_its_own_frames_and_is_told_how_many_and_the_others_lose_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Gives `bytes`, then the end of the stream, and notes the most room it was offered at once.
+struct Claims<'a> {
+    bytes: &'a [u8],
+    offered: usize,
+}
+
+impl std::io::Read for Claims<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.offered = self.offered.max(buf.len());
+        std::io::Read::read(&mut self.bytes, buf)
+    }
+}
+
+// Derivation: a message of the longest length of which ten bytes come. A reader that made room for what
+// is claimed would offer the whole of it to the peer at its first read.
+// REQ: OA-DIF-023
+#[test]
+fn a_length_that_is_only_claimed_reserves_no_room_for_it() {
+    let len = u32::try_from(DEFAULT_MAX_MESSAGE).unwrap();
+    let mut wire = len.to_le_bytes().to_vec();
+    wire.push(Kind::Frame.byte());
+    wire.extend_from_slice(&[0; 10]);
+    let mut peer = Claims {
+        bytes: &wire,
+        offered: 0,
+    };
+    assert!(matches!(
+        read_message(&mut peer, DEFAULT_MAX_MESSAGE),
+        Err(ReadError::Io(_))
+    ));
+    assert!(peer.offered <= 64 * 1024, "offered {}", peer.offered);
+}
+
 // REQ: OA-DIF-024
 #[test]
 fn a_frame_over_the_size_bound_is_not_queued_and_is_counted() {
@@ -275,10 +308,14 @@ fn a_frame_over_the_size_bound_is_not_queued_and_is_counted() {
     wait_for("a display", || server.connected().len() == 1);
     server.publish(&[0u8; 1001]);
     server.publish(&[1u8; 1000]);
-    let Some(FromEngine::Frame { frame, .. }) = client.receive().unwrap() else {
+    let Some(FromEngine::Frame { skipped, frame }) = client.receive().unwrap() else {
         panic!("a frame");
     };
-    assert_eq!(frame, [1u8; 1000]);
+    assert_eq!(
+        (skipped, frame.as_slice()),
+        (1, &[1u8; 1000][..]),
+        "told of the one it missed"
+    );
     // The writer thread counts a frame as sent after its write returns, which can be after the
     // display has already read it.
     wait_for("the sent count", || server.stats()[0].sent == 1);
@@ -344,9 +381,13 @@ fn a_display_that_connects_is_given_the_newest_frame_once_with_its_age_and_then_
     let counts = || -> Vec<_> { server.stats().iter().map(|s| (s.offered, s.sent)).collect() };
     let due: Vec<_> = std::iter::once((2, 2)).chain([(1, 1); 20]).collect();
     wait_for("each frame sent to be counted", || counts() == due);
-    // A frame no display can be sent leaves none that is the newest.
+    // A frame no display can be sent leaves the one before it as the newest, with its own age.
     server.publish(&vec![0; Config::default().max_frame + 1]);
+    std::thread::sleep(Duration::from_millis(50));
     let mut client = Client::connect(&path, 1).unwrap();
+    let (late, frame) = newest(&mut client);
+    assert_eq!(frame, [4; 10]);
+    assert!(late >= Duration::from_millis(50), "{late:?}");
     wait_for("the display", || server.connected().len() == 1);
     server.publish(b"next");
     assert!(matches!(

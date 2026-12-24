@@ -866,3 +866,115 @@ fn the_training_text_is_a_numbered_message_and_no_other_text_is() {
         764
     );
 }
+
+/// The records of a served frame at the engine's own table caps, the sounds of every alert that has one
+/// ending as as many start. The probe's alerts are not here: no cap on them is under the limit.
+fn at_the_table_caps() -> usize {
+    use crate::surveillance::{MAX_OFFLINE_TRACKS, SCALE_OPEN_ALERTS};
+    let tracks = MAX_OFFLINE_TRACKS;
+    let flights = crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
+    let marked = dif::EMERGENCIES_MAX;
+    // Conflict and terrain alerts, emergency codes, unrecognized emergencies and two rows a mark.
+    let sounding = SCALE_OPEN_ALERTS
+        + crate::msaw_bridge::MAX_REGIONAL_MSAW_OPEN
+        + crate::mci_session::MAX_ALERTS
+        + tracks
+        + 3 * marked;
+    let alerts = sounding
+        // Level bust and route conformance: one of each a track.
+        + 2 * tracks
+        + oa_runway::final_monitor::MAX_TRACKS
+        + crate::wake_session::MAX_CUES
+        + crate::crda_session::MAX_GHOSTS;
+    // A special use area file of its size limit holds fewer areas and corners than it has bytes.
+    let sua = crate::sua::MAX_FILE_BYTES / 16;
+    let lists = 2 + sua + 2 * oa_hold::MAX_HOLDS + oa_sector_plan::MAX_SECTORS + 2;
+    let lists = lists + oa_flight::PO_CAPACITY + 3 + 16;
+    let overlays = dif::WX_CELLS_MAX
+        + 2
+        + sua
+        + crate::interference::MAX_AREAS
+        + crate::wake_session::MAX_CUES
+        + crate::crda_session::MAX_GHOSTS
+        + crate::track_control::MAX_COASTS
+        + oa_sector_plan::MAX_SECTORS
+        + OVERLAY_ROOM;
+    let records = Capacity {
+        tracks,
+        flights,
+        alerts,
+        statuses: STATUS_ROOM + dif::INHIBIT_AREAS_MAX + 2 * marked,
+        lists,
+        entries: ENTRY_ROOM + 1,
+        routes: flights,
+        route_points: ROUTE_POINT_ROOM,
+        trail_points: 0,
+        inhibits: dif::INHIBIT_AREAS_MAX,
+        overlays,
+        overlay_points: dif::OVERLAY_POINTS_MAX + crate::interference::MAX_AREAS * 4 + 64,
+        aural: 2 * sounding,
+    };
+    // The names of the altitude and route notices are a callsign or an address, one a track each.
+    let name = dif::Overlay {
+        text: Text::from_str_clipped("ABCD1234").0,
+        ..dif::Overlay::default()
+    };
+    let grown = |frame: &PresentationFrame| {
+        let mut bytes = Vec::new();
+        dif::encode(frame, &mut bytes).unwrap();
+        bytes.len()
+    };
+    let mut frame = PresentationFrame::default();
+    let empty = grown(&frame);
+    frame.overlays.push(name);
+    let names = 2 * tracks * (grown(&frame) - empty);
+    frame.overlays.clear();
+    let long = |_| Text::from_str_clipped(&"X".repeat(dif::TEXT_MAX)).0;
+    let text = dif::EmergencyText {
+        text: long(()),
+        ..dif::EmergencyText::default()
+    };
+    frame.emergencies.push(dif::EmergencyRecord {
+        nature: text,
+        wishes: text,
+        ..dif::EmergencyRecord::default()
+    });
+    let emergencies = marked * (grown(&frame) - empty);
+    // As many first reports again, each shorter than a track with its scope columns.
+    frame.emergencies.clear();
+    frame.tracks.push(dif::TrackRecord::default());
+    let first_reports = tracks * (grown(&frame) - empty);
+    records.max_encoded_len() + names + emergencies + first_reports
+}
+
+// REQ: OA-DIF-024
+#[test]
+fn a_frame_at_the_engines_table_caps_is_under_the_limit_of_the_stream() {
+    let bytes = at_the_table_caps();
+    println!("a frame at the table caps: {bytes} bytes");
+    assert!(bytes <= dif::MAX_FRAME_BYTES, "{bytes}");
+}
+
+// Derivation: a display that reported once is waited on. Ten frames follow that are too long to be sent
+// to it, and it is not said to be silent; the same ten at a length that is sent are.
+// REQ: OA-DIF-024
+#[test]
+fn a_frame_that_no_display_was_sent_is_not_waited_on_for_a_report() {
+    let after_ten_of = |length: usize| {
+        let mut p = Presentation::new(4, 4, 0, 0, [0; 32]);
+        p.frame.header.sequence = 1;
+        p.digest = [1; 32];
+        p.note_sent();
+        let report = dif::PresentationReport::default();
+        p.monitor.take(&report, 1, None, |_| None).unwrap();
+        p.bytes.resize(length, 0);
+        for n in 2..12u8 {
+            p.frame.header.sequence = u64::from(n);
+            p.digest = [n; 32];
+            p.note_sent();
+        }
+        p.monitor.not_presenting()
+    };
+    assert!(!after_ten_of(dif::MAX_FRAME_BYTES + 1));
+    assert!(after_ten_of(dif::MAX_FRAME_BYTES));
+}
