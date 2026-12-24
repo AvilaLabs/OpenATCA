@@ -47,6 +47,7 @@ pub(crate) mod package_approval;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
+pub(crate) mod state_part;
 mod unwaited;
 pub(crate) use flight_refusals::regional_flights_not_taken_told;
 pub(crate) use held::{run_held, HeldPass};
@@ -66,6 +67,7 @@ pub(crate) use neighbours::{
 pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
+use state_part::{KnownFlight, OwnershipFlight, StaleOffer};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
     regional_pending_take,
@@ -380,12 +382,6 @@ impl crate::route_conform::RouteSource for RuntimeRoutes<'_> {
             None => crate::route_conform::RouteAssoc::NoRoute,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct KnownFlight {
-    key: oa_flight::FlightKey,
-    last_consumed_receipt_ns: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -732,22 +728,6 @@ pub struct RegionalRuntime {
     /// The presentation frame of the last update (row w2-73): derived from the update, never read
     /// back by it, and not part of a checkpoint. Created by the first update.
     presentation: Option<Box<presentation::Presentation>>,
-}
-
-/// The flight the ownership line follows: its gufi, the identity the data block shows it by, and
-/// the frame at which it was first found gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct OwnershipFlight {
-    gufi: u128,
-    ident: [u8; 8],
-    gone_in_frame: Option<u64>,
-}
-
-/// A refused-as-stale offer: the flight it named and the unit it offered to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StaleOffer {
-    gufi: u128,
-    to: [u8; 8],
 }
 
 impl crate::memory_guard::ReservedTables for RegionalRuntime {

@@ -11,6 +11,7 @@ use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{evidence_path, open_log, FileLog};
 use crate::runtime::state::encode_alert_state;
+use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
@@ -46,6 +47,7 @@ pub struct Recorded {
     /// Nanoseconds spent applying the cutoffs and closing the log (batch generation excluded).
     pub live_ns: u64,
     pub tracker: TrackerState,
+    pub flights: PartState,
     pub alerts: AlertNets,
 }
 
@@ -116,6 +118,41 @@ fn tracker_state(tracker: &Tracker) -> Result<TrackerState, String> {
     })
 }
 
+/// The run's last flight data, written as bytes, read into a new runtime and written again
+/// (OA-REG-152), as [`TrackerState`] is for the tracker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartState {
+    pub bytes: u64,
+    pub encode_ns: u64,
+    pub decode_ns: u64,
+    pub same: bool,
+}
+
+fn flight_state(
+    runtime: &RegionalRuntime,
+    into: &mut RegionalRuntime,
+) -> Result<PartState, String> {
+    let refused = |name: &'static str| format!("flight state: not written yet: {name}");
+    let before = Instant::now();
+    let mut written = Enc::new();
+    flight_state_encode(runtime, &mut written).map_err(refused)?;
+    let encode_ns = elapsed_ns(before);
+    let before = Instant::now();
+    let mut dec = Dec::new(&written.bytes);
+    flight_state_decode(into, &mut dec)
+        .and_then(|()| dec.finish())
+        .map_err(|e| format!("flight state: {}", e.text()))?;
+    let decode_ns = elapsed_ns(before);
+    let mut again = Enc::new();
+    flight_state_encode(into, &mut again).map_err(refused)?;
+    Ok(PartState {
+        bytes: u64::try_from(written.bytes.len()).unwrap_or(u64::MAX),
+        encode_ns,
+        decode_ns,
+        same: again.bytes == written.bytes,
+    })
+}
+
 /// What a replay child reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildReport {
@@ -178,11 +215,12 @@ impl RecoveryReport {
     }
 
     /// Whether the replay's evidence, frame digests included, equalled the live run's, with the
-    /// record count the live run wrote, and the tracker and the alert nets read back wrote the
-    /// bytes they came from.
+    /// record count the live run wrote, and each part of the state read back wrote the bytes it
+    /// came from.
     pub fn matches(&self) -> bool {
         self.recorded.tracker.same
             && self.recorded.alerts.same
+            && self.recorded.flights.same
             && self.child.matched
             && self.child.answer
                 == format!(
@@ -223,6 +261,7 @@ impl RecoveryReport {
              replay_speed_session_s_per_wall_s\t{}\n\
              first_frame_s\t{}\n\
              tracker_state_bytes\t{}\ntracker_encode_ms\t{}\ntracker_decode_ms\t{}\n\
+             flight_state_bytes\t{}\nflight_state_ms\tencode {}\tdecode {}\n\
              {}\
              result\t{}\t{}",
             self.variant,
@@ -240,6 +279,9 @@ impl RecoveryReport {
             self.recorded.tracker.bytes,
             millis_text(self.recorded.tracker.encode_ns),
             millis_text(self.recorded.tracker.decode_ns),
+            self.recorded.flights.bytes,
+            millis_text(self.recorded.flights.encode_ns),
+            millis_text(self.recorded.flights.decode_ns),
             self.recorded.alerts.text(),
             verdict,
             self.child.answer,
@@ -300,6 +342,14 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
         log_bytes,
         live_ns,
         tracker: tracker_state(runtime.surveillance.trk())?,
+        flights: flight_state(
+            &runtime,
+            &mut new_runtime(
+                centre_for(config.load.variant),
+                profile_for(config.render),
+                false,
+            )?,
+        )?,
         alerts: alert_nets(&runtime)?,
     })
 }

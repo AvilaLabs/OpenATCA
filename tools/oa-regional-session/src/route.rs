@@ -104,31 +104,8 @@ pub struct RouteStore {
     pub snapshot_sha256: [u8; 32],
 }
 
-pub(crate) fn checkpoint_clone(store: &RouteStore) -> Result<RouteStore, String> {
-    Ok(RouteStore {
-        revisions: crate::checkpoint::clone_vec(&store.revisions, store.revisions.capacity())?,
-        route_refusals: crate::checkpoint::clone_vec(
-            &store.route_refusals,
-            store.route_refusals.capacity(),
-        )?,
-        history_expiries: crate::checkpoint::clone_vec(
-            &store.history_expiries,
-            store.history_expiries.capacity(),
-        )?,
-        revision_capacity: store.revision_capacity,
-        refusal_capacity: store.refusal_capacity,
-        reclaim_current_by_key: store.reclaim_current_by_key,
-        history_watermark_ms: store.history_watermark_ms,
-        next_retire_ms: store.next_retire_ms,
-        cursors: crate::checkpoint::clone_vec(&store.cursors, store.cursors.capacity())?,
-        cursor_text_hashes: crate::checkpoint::clone_vec(
-            &store.cursor_text_hashes,
-            store.cursor_text_hashes.capacity(),
-        )?,
-        rejected_legacy_routes: store.rejected_legacy_routes,
-        snapshot_sha256: store.snapshot_sha256,
-    })
-}
+pub(crate) mod state;
+pub(crate) use state::checkpoint_clone;
 
 pub fn route_store_new(snapshot_sha256: [u8; 32]) -> RouteStore {
     route_store_new_with_capacity(snapshot_sha256, MAX_ROUTE_REVISIONS, false)

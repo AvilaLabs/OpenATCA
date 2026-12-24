@@ -40,7 +40,11 @@
 //!   full table refuses new flights (it never evicts); a full log counts what it could not
 //!   list; the counts stay exact.
 //!
-//! No function allocates after construction, none panics, and the same operations in the same
+//! * [`flights_encode`], [`po_encode`] and [`bank_encode`] write the record as bytes, and
+//!   their readers give it back.
+//!
+//! No function allocates after construction (the readers make the table they return and check it
+//! with [`flights_check`]), none panics, and the same operations in the same
 //! order give the same record bit for bit ([`flights_digest`], [`flights_check`] audits every
 //! invariant).
 
@@ -64,6 +68,7 @@ mod apply;
 mod beacon;
 mod index;
 mod pointout;
+mod state;
 mod table;
 pub mod trajectory;
 mod types;
@@ -79,6 +84,11 @@ pub use pointout::{
     po_next_expired_except, po_next_stale, po_next_stale_except, po_open, po_refuse, po_request,
     po_request_during, po_stale_reason, PoBasis, PoEnd, PoEvent, PoGround, PoRefusal, PoState,
     PoSubject, PoTransition, PointOut, PointOutBook, PO_CAPACITY, PO_TIMEOUT_MS,
+};
+pub use state::{
+    bank_decode, bank_encode, cursor_decode, cursor_encode, evidence_decode, evidence_encode,
+    flight_key_decode, flight_key_encode, flights_decode, flights_encode, po_decode, po_encode,
+    route_key_decode, route_key_encode,
 };
 pub use table::{
     flight_get, flight_index_cells, flight_is_flying, flight_is_live, flight_key_index_cells,

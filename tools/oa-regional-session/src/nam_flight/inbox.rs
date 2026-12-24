@@ -78,3 +78,38 @@ pub fn nam_flight_notices(runtime: &NamFlightRuntime) -> &[MisNotice] {
 pub fn nam_flight_notices_overwritten(runtime: &NamFlightRuntime) -> u64 {
     runtime.notices_overwritten
 }
+
+impl NamFlightRuntime {
+    /// Whether no NAM message has left anything here: no plan and nothing hung on one, no notice,
+    /// no count and no message number.
+    pub(crate) fn holds_nothing(&self) -> bool {
+        let Self {
+            plans,
+            estimates,
+            aircraft,
+            notices,
+            notices_overwritten,
+            transfers,
+            abi_refused_after_transfer,
+            capacity: _,
+            last_applied_number,
+        } = self;
+        plans.is_empty()
+            && estimates.is_empty()
+            && aircraft.is_empty()
+            && notices.is_empty()
+            && *notices_overwritten == 0
+            && transfers.is_empty()
+            && *abi_refused_after_transfer == 0
+            && last_applied_number.is_none()
+    }
+}
+
+#[cfg(test)]
+impl NamFlightRuntime {
+    /// For the state's refusal table: as after a MIS notice that was overwritten, so that the
+    /// table needs no peer session.
+    pub(crate) fn mark_received(&mut self) {
+        self.notices_overwritten = 1;
+    }
+}

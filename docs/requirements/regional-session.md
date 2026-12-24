@@ -1171,6 +1171,34 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `crates/oa-track-core/src/tracker/state_tests.rs`, `crates/oa-field-codec/src/lib.rs`,
     `tools/oa-regional-session/src/scale_recovery_tests.rs`.
+- **OA-REG-152** The flight data of a session (flights, point-outs, beacon codes, routes) is written as bytes and read back
+  into a session that gives, at every later cutoff, the same flight rows, refusals and counts as the one it was written
+  from, and writes the same bytes. It is a part of the session state (OA-REG-150 is the tracker's).
+  - **Written.** The flight table with its free stack in order, clock, counts and logs; the open point-outs; what the code
+    bank has issued, in order, with its cursor and counts; the driver's counts, last receipt time, list of flights
+    waiting for a code and reclaim mark; the route store with the points in use of each route, a point resolved from the
+    model as the store holds it; the counts of the NAS route texts; the known flight keys, the flights a full
+    table did not take with when each was last refused, the display generation, the frame number, the stale offer and
+    the flight the ownership line follows. Every type is taken apart with no `..`.
+  - **Not written.** What the run gives again: the configuration, the adaptation, the codes the bank's file allows, the
+    route names and variations of the adaptation. The three indexes of the flight table are rebuilt from the flights,
+    and the table must pass its own audit.
+  - **Refused at writing**, by name, with nothing written: a session with holds, sectors, sign-ins, a table of waiting
+    entries, neighbours, or anything received from a NAM peer. They are not written yet.
+  - **Refused at reading**, by field name: a configuration, centre, code bank or adaptation snapshot that is not the
+    reader's, a count over its table, a slot twice on the free stack, two flights with one key, a table that fails its
+    audit, a code held twice or not in the bank, and bytes that end inside a field.
+  - **Caller.** `regional-scale-load --recovery` writes the flight data of the run after its last cutoff, reads it into
+    a new runtime and writes it again, and reports `flight_state_bytes` and `flight_state_ms`. Two encodings that differ
+    are a mismatch and exit 1.
+  - **Limits.** Nothing is put on disk and nothing resumes from these bytes. The bytes carry no version or digest of
+    their own, so the file that holds them has to check both. A NAM peer session that has been configured and has
+    received nothing is not seen by this writer, which reads the runtime alone.
+  - **Not written yet.** These bytes are not the whole session. Surveillance, the alerts, the controller's selection,
+    the strip's counts of entries and input faults, the quarantine queue and the training mode are not in them.
+  - **Source.** Ours.
+  - **Tests.** `crates/oa-flight/src/state_tests.rs`, `tools/oa-regional-session/src/runtime/state_tests.rs`,
+    `src/scale_recovery_tests.rs`.
 - **OA-REG-153** The state of the alert nets that are written is read back as nets that raise in every later cycle the
   alerts, events and counts the written ones raise. It is the second part of a session state.
   - **Written.** Conflict alert: its open alerts, the altitudes of the last cycle, the times of the last two cycles, the

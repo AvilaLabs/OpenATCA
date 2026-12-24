@@ -24,6 +24,12 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 decode_ns: 3_500_000,
                 same: true,
             },
+            flights: PartState {
+                bytes: 6_789,
+                encode_ns: 2_000_000,
+                decode_ns: 40_100_000,
+                same: true,
+            },
         },
         replay_wall_ns: 2_500_000_000,
         fresh_process: true,
@@ -77,7 +83,7 @@ fn the_speed_and_the_times_are_exact() {
     assert_eq!(report(60, "", true).speed_milli(), Some(24_000));
 }
 
-// REQ: OA-REG-079, OA-REG-150, OA-REG-153
+// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153
 #[test]
 fn the_report_text_carries_every_measure() {
     let ok = report(63, "replay matches live evidence: 63 records", true);
@@ -90,6 +96,7 @@ fn the_report_text_carries_every_measure() {
          replay_speed_session_s_per_wall_s\t24.000\n\
          first_frame_s\t0.210 s (record 0, runtime setup included)\n\
          tracker_state_bytes\t45678\ntracker_encode_ms\t12.345\ntracker_decode_ms\t0.900\n\
+         flight_state_bytes\t6789\nflight_state_ms\tencode 2.000\tdecode 40.100\n\
          conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
          inhibit_table_state_bytes\t5600\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
          result\tmatch: every evidence line, frame digests included, equals the live run\treplay matches live evidence: 63 records"
@@ -110,7 +117,7 @@ fn the_report_text_carries_every_measure() {
 
 // Derivation: the run is a match only when the replay says so and counts the records the live
 // run wrote (63); a replay that matched fewer, or says it differs, exits 1.
-// REQ: OA-REG-079, OA-REG-150, OA-REG-153
+// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153
 #[test]
 fn a_mismatch_exits_nonzero() {
     let same = "replay matches live evidence: 63 records";
@@ -128,6 +135,10 @@ fn a_mismatch_exits_nonzero() {
     let mut other = report(63, same, true);
     other.recorded.alerts.same = false;
     assert_eq!(other.exit_code(), 1);
+    // So is flight data read back that writes other bytes.
+    let mut flights = report(63, same, true);
+    flights.recorded.flights.same = false;
+    assert_eq!(flights.exit_code(), 1);
 }
 
 // Terrain warning is a net no part writes: a session that has it is refused by its name, and one
@@ -239,6 +250,8 @@ fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found()
     // The tracker of the run was written and read back: more bytes than 30 aircraft need empty.
     assert!(report.recorded.tracker.same);
     assert!(report.recorded.tracker.bytes > 30 * 72);
+    assert!(report.recorded.flights.same);
+    assert!(report.recorded.flights.bytes > 0);
     assert!(report.recorded.log_bytes > 5 * (13 + 64) + 40);
     assert!(
         report.first_frame_ns.is_some(),

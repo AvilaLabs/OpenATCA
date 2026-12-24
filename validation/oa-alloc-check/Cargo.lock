@@ -133,6 +133,7 @@ dependencies = [
 name = "oa-flight"
 version = "0.0.1"
 dependencies = [
+ "oa-field-codec",
  "oa-ieee",
  "oa-math",
 ]

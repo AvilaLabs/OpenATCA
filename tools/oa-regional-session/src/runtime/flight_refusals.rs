@@ -4,8 +4,10 @@
 use super::{event_flight_key, RegionalRuntime};
 use crate::flight;
 use crate::input::NormalizedEvent;
+use crate::state_column::{column_decode, column_encode};
 use crate::surveillance::SECOND_NS;
-use oa_flight::FlightKey;
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
+use oa_flight::{flight_key_decode, flight_key_encode, FlightKey};
 
 /// How long a refused flight is counted after it was last refused.
 const COUNTED_NS: i64 = 600 * SECOND_NS;
@@ -52,6 +54,43 @@ impl FlightsNotTaken {
             over_until_ns: self.over_until_ns,
             told: self.told,
         })
+    }
+
+    pub(super) fn encode(&self, enc: &mut Enc) {
+        let Self {
+            listed,
+            over_until_ns,
+            told,
+        } = self;
+        column_encode(enc, listed, |enc, Refused { key, at_ns }| {
+            flight_key_encode(&key, enc);
+            enc.i64(at_ns);
+        });
+        enc.i64(*over_until_ns);
+        enc.bool(*told);
+    }
+
+    /// Reads what [`Self::encode`] wrote; a list that is not in the order its search reads is refused.
+    pub(super) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        column_decode(
+            dec,
+            &mut self.listed,
+            0..=LISTED,
+            "flights_not_taken",
+            |dec| {
+                let key = flight_key_decode(dec)?;
+                let at_ns = dec.i64()?;
+                Ok(Refused { key, at_ns })
+            },
+        )?;
+        let ordered = self
+            .listed
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if order(&a.key) < order(&b.key)));
+        refuse_unless(ordered, "flights_not_taken")?;
+        self.over_until_ns = dec.i64()?;
+        self.told = dec.bool()?;
+        Ok(())
     }
 
     fn find(&self, key: &FlightKey) -> Result<usize, usize> {

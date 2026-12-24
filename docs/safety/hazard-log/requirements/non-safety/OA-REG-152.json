@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-152",
+  "function": "flight_state_bytes",
+  "rationale": "Only the load measurement writes and reads the bytes, in memory; no session resumes from them and nothing a controller is shown depends on them.",
+  "register_clause": "The flight data of a session (flights, point-outs, beacon codes, routes) is written as bytes and read back into a session that gives, at every later cutoff, the same flight rows, refusals and counts as the one it was written from, and writes the same bytes."
+}

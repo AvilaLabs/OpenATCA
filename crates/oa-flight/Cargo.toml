@@ -10,6 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+oa-field-codec = { path = "../oa-field-codec" }
 oa-ieee = { path = "../oa-ieee" }
 oa-math = { path = "../oa-math" }
 

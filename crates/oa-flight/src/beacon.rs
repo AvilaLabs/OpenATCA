@@ -55,7 +55,7 @@ pub fn code_is_reserved(code: u16) -> bool {
 pub const SYNTHETIC_BANK: &str =
     "# synthetic bank, not a facility's allocation\nRANGE 4001 4077\nRANGE 4101 4177\n";
 
-const WORDS: usize = 64;
+pub(crate) const WORDS: usize = 64;
 
 /// Why a bank text was refused; the text names the line's problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,11 +94,11 @@ pub struct BankStats {
 /// facility), size guard waived.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeBank {
-    issuable: [u64; WORDS],
-    held: [u64; WORDS],
-    n_issuable: u16,
-    holders: Vec<(FlightKey, u16)>,
-    cursor: u16,
+    pub(crate) issuable: [u64; WORDS],
+    pub(crate) held: [u64; WORDS],
+    pub(crate) n_issuable: u16,
+    pub(crate) holders: Vec<(FlightKey, u16)>,
+    pub(crate) cursor: u16,
     pub stats: BankStats,
 }
 
@@ -114,7 +114,7 @@ fn bit(words: &[u64; WORDS], code: u16) -> bool {
         .is_some_and(|w| w >> (code & 63) & 1 != 0)
 }
 
-fn set_bit(words: &mut [u64; WORDS], code: u16, on: bool) {
+pub(crate) fn set_bit(words: &mut [u64; WORDS], code: u16, on: bool) {
     if let Some(w) = words.get_mut(usize::from(code >> 6)) {
         if on {
             *w |= 1 << (code & 63);

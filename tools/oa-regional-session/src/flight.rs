@@ -15,11 +15,13 @@ use oa_flight::{
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
 mod retire;
+pub(crate) mod state;
 #[cfg(test)]
 pub(crate) use retire::flight_driver_walk_force;
 pub(crate) use retire::{
     flight_driver_remove_retired, flight_driver_walk_done, flight_driver_walk_due,
 };
+pub(crate) use state::checkpoint_clone;
 
 /// The driver never admits more than this many flights. A regional demonstration is deliberately
 /// small; larger deployment sizing belongs to a separate explicit configuration review.
@@ -167,29 +169,6 @@ pub(crate) fn memory_rows(driver: &FlightDriver, rows: &mut crate::scale_memory:
     for cells in oa_flight::flight_index_cells(t) {
         rows.vec(RUNTIME, "flight table: key indexes", cells);
     }
-}
-
-pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, String> {
-    let mut table = driver.table.clone();
-    table.flights =
-        crate::checkpoint::clone_vec(&driver.table.flights, driver.table.flights.capacity())?;
-    table.free = crate::checkpoint::clone_vec(&driver.table.free, driver.table.free.capacity())?;
-    table.refusals =
-        crate::checkpoint::clone_vec(&driver.table.refusals, driver.table.refusals.capacity())?;
-    table.conflicts =
-        crate::checkpoint::clone_vec(&driver.table.conflicts, driver.table.conflicts.capacity())?;
-    table.removals =
-        crate::checkpoint::clone_vec(&driver.table.removals, driver.table.removals.capacity())?;
-    Ok(FlightDriver {
-        table,
-        stats: driver.stats,
-        last_receipt_ns: driver.last_receipt_ns,
-        capacity: driver.capacity,
-        bank: driver.bank.clone(),
-        unplaced: driver.unplaced.clone(),
-        pointouts: driver.pointouts.clone(),
-        walk_due: driver.walk_due,
-    })
 }
 
 /// Read-only ordering state for a receipt batch. Rejected items do not advance this cursor.

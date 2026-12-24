@@ -174,7 +174,7 @@ pub struct PointOut {
 }
 const _: () = assert!(core::mem::size_of::<PointOut>() == 80);
 
-const FREE: PointOut = PointOut {
+pub(crate) const FREE: PointOut = PointOut {
     subject: PoSubject {
         gufi: 0,
         address: 0,
@@ -191,7 +191,7 @@ const FREE: PointOut = PointOut {
 /// The open point-outs of one console. Fixed size.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointOutBook {
-    slots: [PointOut; PO_CAPACITY],
+    pub(crate) slots: [PointOut; PO_CAPACITY],
 }
 
 /// An empty book.

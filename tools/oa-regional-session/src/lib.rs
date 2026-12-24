@@ -181,6 +181,7 @@ pub mod signin;
 mod signin_tests;
 pub mod spare_rebuild;
 pub mod standby;
+mod state_column;
 pub use oa_reference_display::stage_clock;
 pub mod step_io;
 #[cfg(test)]
