@@ -847,7 +847,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   range and `Event::LogRead { offset, bytes }` answers it. A session of a read holds at most `SESSION_BLOCKS` (4) blocks, reads
   at most `SESSION_READS` (44) in its `DEEP_TICKS`, a block giving way to another only after `SESSION_STAY` ticks
   (OA-NOD-023), and drops them when it ends; a replay holds the blocks it is about to adopt, at most
-  `REPLAY_BLOCKS` (2), and drops those it passed; of two frames of one union in the log the later by position wins. A
+  `REPLAY_BLOCKS` (2), and drops those it passed, also one still on its way (it can pass a block that a session
+  holds); of two frames of one union in the log the later by position wins. A
   range that comes short, long, cut or failing its check is `Phase::Damaged`, as at the start. A window of a block
   held counts as held (`holds`), so what asks about it is answered and not sent to read again. What a node holds of its
   log at once, and reads in a run, is bounded by check (p) (OA-NOD-020). Before, one read held the whole log for 60
@@ -1080,10 +1081,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   counts wrongly: late frames had stopped the node (`Notice::Stopped`), it refused the checkpoints of windows that far
   ahead, as it must, and the check takes them as held; (3) healthy nodes ended with different members' reports or
   checkpoints in a window (check (i)), 2 of 300 in that plan; (4) a window was adopted up to 9 s after it could be
-  while a replay went on, the bound being 4 s (check (o)), 7 of 1,500 in that plan; (5) a node held three blocks of
-  its log for a replay, the bound being two (check (p)), 2 of 1,500 in that plan: a block the replay has passed,
-  because a session held it, is still being read for the replay. The same seeds without a power fault or late frames
-  fail no check.
+  while a replay went on, the bound being 4 s (check (o)), 7 of 1,500 in that plan. The same seeds without a
+  power fault or late frames fail no check.
   Tests: `tests/power.rs`, `tests/sim_power.rs`.
 - **OA-NOD-060** A window adopted while the node catches up names as missing only members not heard since its return.
   Tests: `tests/power.rs`.

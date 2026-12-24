@@ -1,8 +1,10 @@
-//! What a node does for a member that waits, while its log is open for another (OA-NOD-023).
+//! What a node does with its log open: for a member that waits, while it is open for another
+//! (OA-NOD-023), and with a block of it that is still on its way (OA-NOD-037).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use oa_node_check::machine::{
-    Action, Bugs, Config, Engine, Event, File, Machine, Message, Notice, SESSION_BLOCKS,
+    summary_bytes, summary_of, Action, Auth, Bugs, Config, Engine, Event, File, Machine, Message,
+    Notice, REPLAY_BLOCKS, SESSION_BLOCKS,
 };
 use oa_node_check::sim::auth::SimAuth;
 use oa_node_check::sim::plan::{Fault, Plan, WHOLE_RUN};
@@ -17,8 +19,12 @@ const SCENARIO: ToyScenario = ToyScenario { seed: 7, crowd: 0 };
 /// Node 0 of three, with the log it wrote and what it did since it was last asked.
 struct Node {
     m: Machine<ToyEngine>,
+    auth: Arc<SimAuth>,
     log: Vec<u8>,
     did: Vec<Action<ToyItem>>,
+    /// The byte ranges the disk gives only later, and what it has not given of them.
+    slow: Vec<(u64, u64)>,
+    owed: Vec<Event<<ToyEngine as Engine>::Input, ToyItem>>,
 }
 
 impl Node {
@@ -32,11 +38,15 @@ impl Node {
             keep_windows: 2,
             bugs: Bugs::none(),
         };
-        let m = Machine::new(cfg, SCENARIO.engine(0).unwrap(), Arc::new(SimAuth::new(7))).unwrap();
+        let auth = Arc::new(SimAuth::new(7));
+        let m = Machine::new(cfg, SCENARIO.engine(0).unwrap(), auth.clone()).unwrap();
         let mut node = Self {
             m,
+            auth,
             log: Vec::new(),
             did: Vec::new(),
+            slow: Vec::new(),
+            owed: Vec::new(),
         };
         node.give(Event::Start {
             fresh: true,
@@ -52,11 +62,10 @@ impl Node {
             node.give(Event::Feed(SCENARIO.input(cutoff, receipt.unwrap(), &keep)));
             node.give(Event::Tick);
         }
-        node.did.clear();
         node
     }
 
-    /// An event, with every sync and read of the log it asks for done at once.
+    /// An event, with every sync and read of the log it asks for done at once, but for those of `slow`.
     fn give(&mut self, event: Event<<ToyEngine as Engine>::Input, ToyItem>) {
         let mut events = vec![event];
         while let Some(event) = events.pop() {
@@ -71,10 +80,12 @@ impl Node {
                         let from = usize::try_from(*offset).unwrap();
                         let to = from + usize::try_from(*len).unwrap();
                         let bytes = self.log.get(from..to).unwrap().to_vec();
-                        events.push(Event::LogRead {
+                        let read = Event::LogRead {
                             offset: *offset,
                             bytes,
-                        });
+                        };
+                        let slow = self.slow.iter().any(|(a, z)| (*a..*z).contains(offset));
+                        if slow { &mut self.owed } else { &mut events }.push(read);
                     }
                     _ => {}
                 }
@@ -124,6 +135,7 @@ fn a_member_that_waits_is_served_from_the_places_of_an_open_session_that_the_oth
     // session, and member 1 is not told the wait again while it has a place.
     let run = |liar: bool| {
         let mut node = Node::alone();
+        node.did.clear();
         node.give(Event::Message {
             from: 1,
             message: Message::LogWait { ticks: 500 },
@@ -254,4 +266,77 @@ fn healthy_nodes_read_their_logs_together_when_the_message_that_told_a_wait_was_
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
         assert_eq!(outcome.stats.healed_ms, 0);
     }
+}
+
+// REQ: OA-NOD-037
+#[test]
+fn a_replay_does_not_wait_for_a_block_it_has_passed() {
+    // Derivation: a session holds blocks 0, 1 and 2 (2 windows each). Member 1 gives a summary with a report
+    // of its own for the first window of all, where the replay then begins, whatever snapshots are kept.
+    // A bit flipped in the reports of the second: the replay stands at it, and the node reads block 0 again
+    // from a slow disk. The replay asks for the block only then, so it waits for that read. Member 1
+    // gives those reports, and the replay goes on through blocks 1 and 2, which the session holds, with
+    // the read still on its way. It holds and awaits two blocks at most then, the one it stands in and
+    // the next, as check (p) asks.
+    let mut node = Node::alone();
+    let window = SCENARIO.first_window();
+    let of = |window: u64| {
+        let mut own = node.did.iter().filter_map(|a| match a {
+            Action::Send {
+                message:
+                    Message::Summary {
+                        member: 0, summary, ..
+                    },
+                ..
+            } if summary.window == window => Some(summary.leaves.clone()),
+            _ => None,
+        });
+        own.next().unwrap()
+    };
+    let (before, leaves) = (of(window).len() as u64, of(window + 1));
+    for block in 0..3 {
+        node.asks(1, block);
+    }
+    node.did.clear();
+    node.give(Event::Tick);
+    assert_eq!(node.sessions(), 1);
+    let from_1 = |message| Event::Message { from: 1, message };
+    node.give(from_1(Message::Request {
+        window: window + 1,
+        leaves,
+    }));
+    let reports = node.did.iter().find_map(|a| match a {
+        Action::Send {
+            to: 1,
+            message: m @ Message::Report { .. },
+        } => Some(m.clone()),
+        _ => None,
+    });
+    let reports = reports.unwrap();
+    // The copies in memory are in the order of their windows: those of `window` come first.
+    assert!(node.m.corrupt_cache(before));
+    node.slow = node.m.log_ranges(window);
+    let item = SCENARIO.fabricated(window, 0, false).unwrap();
+    let summary = summary_of(window, vec![item.leaf]);
+    let tag = node.auth.sign(1, &summary_bytes(&summary));
+    node.give(from_1(Message::Summary {
+        member: 1,
+        summary,
+        tag,
+        reply: false,
+    }));
+    let items = vec![item];
+    node.give(from_1(Message::Report { window, items }));
+    let mut most = 0;
+    for _ in 0..50 {
+        node.give(Event::Tick);
+        if !node.owed.is_empty() {
+            node.give(from_1(reports.clone()));
+        }
+        most = most.max(node.m.log_held().1);
+    }
+    assert!(!node.owed.is_empty(), "the block was not read again");
+    assert_eq!(node.m.revisions(), 1, "the replay did not end");
+    let bound = REPLAY_BLOCKS * node.m.log_block_bytes_max();
+    assert!(most > 0 && most as u64 <= bound, "{most} bytes of {bound}");
 }

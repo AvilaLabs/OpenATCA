@@ -547,9 +547,11 @@ impl<E: Engine> Machine<E> {
     }
 
     /// The block of the window the replay stands at is wanted, and the next after it is read
-    /// ahead; the blocks it has passed are dropped.
+    /// ahead; the blocks it has passed are dropped, and are not waited for: it may have gone through one
+    /// that a session holds while a read of the block was still on its way.
     fn read_ahead(&mut self, at: u64) {
         let current = self.block_of(at);
+        self.replay_wait.retain(|b| *b >= current);
         let passed: Vec<u64> = self
             .replay_blocks
             .iter()
