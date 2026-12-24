@@ -1043,9 +1043,8 @@ fn a_network_of_more_than_sixty_four_members_is_refused() {
 fn a_report_is_also_asked_of_a_peer_whose_checkpoint_covers_the_member_that_listed_it() {
     // Derivation: node 0 adopted the first window without member 1; member 1's summary then
     // comes, listing a report node 0 lacks. Node 2's checkpoint for that window covers member 1
-    // (it holds the report). The node asks for the report in turns, from the lister and from
-    // each peer whose checkpoint covers the lister: over eight ticks it asks both 1 and 2. With
-    // the planted bug (only the lister is asked) it never asks node 2.
+    // (it holds the report). The node asks the lister first and then each peer whose checkpoint covers
+    // it, by turns. With the planted bug (only the lister is asked) it never asks node 2.
     let first = SCENARIO.first_window();
     let wait = ABSENT_NS / (TICK_MS * 1_000_000);
     let item = SCENARIO.fabricated(first, 0, false).unwrap();
@@ -1081,21 +1080,22 @@ fn a_report_is_also_asked_of_a_peer_whose_checkpoint_covers_the_member_that_list
             1,
             signed_summary(1, summary_of(first, vec![item.leaf])),
         );
-        let mut asked = std::collections::BTreeSet::new();
+        let mut asked = Vec::new();
         for _ in 0..8 {
-            for a in tick(&mut m, &mut disk) {
-                if let Action::Send {
+            asked.extend(tick(&mut m, &mut disk).iter().filter_map(|a| match a {
+                Action::Send {
                     to,
                     message: Message::Request { window, .. },
-                } = a
-                {
-                    assert_eq!(window, first);
-                    asked.insert(to);
-                }
-            }
+                } => Some((*to, *window)),
+                _ => None,
+            }));
         }
-        let want: Vec<usize> = if bug.is_some() { vec![1] } else { vec![1, 2] };
-        assert_eq!(asked.into_iter().collect::<Vec<_>>(), want);
+        let second = if bug.is_some() { 1 } else { 2 };
+        assert_eq!(asked, [(1, first), (second, first)].repeat(4));
+        assert_eq!(m.held().3, 1);
+        let (window, items) = (first, vec![item]);
+        deliver(&mut m, &mut disk, 2, Message::Report { window, items });
+        assert_eq!(m.held().3, 0);
     }
 }
 

@@ -49,6 +49,7 @@ mod audit;
 pub mod auth;
 mod deep;
 pub mod engine;
+mod fetch;
 mod index;
 mod revise;
 mod search;
@@ -655,6 +656,8 @@ pub struct Machine<E: Engine> {
     /// The windows a member is void for, each with the proof.
     voids: BTreeMap<(u64, usize), Proof<E::Item>>,
     items: BTreeMap<(u64, Hash), E::Item>,
+    /// The peers asked in this turn for each report that is asked for and not in, a bit each.
+    asked: BTreeMap<(u64, Hash), u64>,
     revoked: BTreeMap<usize, u64>,
     dirty: BTreeSet<(LaneKind, u64)>,
     named: BTreeSet<(usize, LaneKind, u64)>,
@@ -868,6 +871,7 @@ impl<E: Engine> Machine<E> {
             summaries: BTreeMap::new(),
             voids: BTreeMap::new(),
             items: BTreeMap::new(),
+            asked: BTreeMap::new(),
             revoked: BTreeMap::new(),
             dirty: BTreeSet::new(),
             named: BTreeSet::new(),
@@ -1011,14 +1015,14 @@ impl<E: Engine> Machine<E> {
         self.refused_ahead
     }
 
-    /// The summaries, voids, claims and reports the node holds, and the claims it logged: what a
-    /// peer's messages can make it keep. For the bounds the tests state.
+    /// The summaries, voids and claims the node holds, and the reports it asked for that are not in:
+    /// what a peer's messages can make it keep. For the bounds the tests state.
     pub fn held(&self) -> (usize, usize, usize, usize) {
         (
             self.summaries.len(),
             self.voids.len(),
             self.claims.values().map(Vec::len).sum(),
-            self.items.len(),
+            self.asked.len(),
         )
     }
 
@@ -1980,66 +1984,6 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// Whether a peer's own checkpoint, for this window or a later one, covers `member`'s summary
-    /// of the window: the peer adopted its reports, so it holds them.
-    fn backs(&self, peer: usize, member: usize, window: u64) -> bool {
-        self.direct
-            .range((peer, LaneKind::Compare, window)..=(peer, LaneKind::Compare, u64::MAX))
-            .next_back()
-            .and_then(|(_, claim)| claim.cover.get(self.index_of(window)))
-            .is_some_and(|cell| cell.present >> member & 1 == 1)
-    }
-
-    /// The leaf hashes of the set of `window` the node lacks a report for, each with a peer to ask:
-    /// a member that listed it, or a peer whose checkpoint covers a member that listed it (only the
-    /// latter for a report of the node's own, which it lacks only if a bit of it flipped). The
-    /// peer changes from tick to tick, so one that does not answer does not hold the node up.
-    fn lacking(&self, window: u64) -> Vec<(usize, Hash)> {
-        let mut holders: BTreeMap<Hash, Vec<usize>> = BTreeMap::new();
-        let void = self.void_mask(window);
-        for m in 0..self.cfg.members {
-            if !self.needs(m, window) || void >> m & 1 == 1 {
-                continue;
-            }
-            let Some(signed) = self.summaries.get(&(window, m)) else {
-                continue;
-            };
-            let backers: Vec<usize> = if self.cfg.bugs.has(Bug::AskListersOnly) {
-                Vec::new()
-            } else {
-                self.peers()
-                    .into_iter()
-                    .filter(|q| *q != m && self.backs(*q, m, window))
-                    .collect()
-            };
-            for leaf in &signed.summary.leaves {
-                let have = self
-                    .items
-                    .get(&(window, *leaf))
-                    .is_some_and(|item| E::verify(item, window));
-                if !have {
-                    let list = holders.entry(*leaf).or_default();
-                    // A report of the node's own is held until a bit of it flips in memory; then
-                    // it is asked of the peers that hold it, as any other, or the window could not
-                    // be adopted again until it left memory and came back from the log.
-                    if m != self.cfg.id {
-                        list.push(m);
-                    }
-                    list.extend(backers.iter().copied());
-                }
-            }
-        }
-        let turn = usize::try_from(self.ticks).unwrap_or(0);
-        holders
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, (leaf, from))| {
-                let pick = turn.wrapping_add(i) % from.len().max(1);
-                from.get(pick).map(|m| (*m, leaf))
-            })
-            .collect()
-    }
-
     // ---- messages ----
 
     fn message(&mut self, from: usize, message: Message<E::Item>) {
@@ -2602,6 +2546,7 @@ impl<E: Engine> Machine<E> {
             if check && !E::verify(slot, window) {
                 *slot = item;
             }
+            self.asked.remove(&(window, leaf));
             if window < self.next {
                 self.stale.insert(window);
                 self.last_idle_tick = 0;
@@ -2724,32 +2669,6 @@ impl<E: Engine> Machine<E> {
 
     /// Asks for the reports of the windows it lacks: the one to adopt next and the adopted ones
     /// that summaries came late for.
-    fn pull_reports(&mut self) {
-        let me = self.cfg.id;
-        let mut windows: Vec<u64> = Vec::new();
-        if self.summaries.contains_key(&(self.next, me)) {
-            windows.push(self.next);
-        }
-        let stale: Vec<u64> = self.stale.iter().copied().collect();
-        windows.extend(rotate(&stale, self.ticks, PULL_BATCH));
-        let blocked: Vec<u64> = self.blocked.iter().copied().collect();
-        windows.extend(rotate(&blocked, self.ticks, PULL_BATCH));
-        for window in windows {
-            let lacking = self.lacking(window);
-            for peer in self.peers() {
-                let leaves: Vec<Hash> = lacking
-                    .iter()
-                    .filter(|(m, _)| *m == peer)
-                    .map(|(_, l)| *l)
-                    .take(REQUEST_LEAVES)
-                    .collect();
-                if !leaves.is_empty() {
-                    self.send(peer, Message::Request { window, leaves });
-                }
-            }
-        }
-    }
-
     fn pull_checkpoints(&mut self) {
         let mut asks: Vec<(usize, (LaneKind, u64))> = Vec::new();
         let mut asked: BTreeMap<usize, usize> = BTreeMap::new();
@@ -2903,6 +2822,7 @@ impl<E: Engine> Machine<E> {
         }
         self.voids.retain(|(w, _), _| held(w));
         self.items.retain(|(w, _), _| held(w));
+        self.asked.retain(|(w, _), _| held(w));
         self.own.retain(|(_, w), _| *w >= normal);
         self.direct.retain(|(_, _, w), _| *w >= normal);
         self.claims.retain(|(_, _, w), _| *w >= normal);

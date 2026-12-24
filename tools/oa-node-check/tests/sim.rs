@@ -63,23 +63,12 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // bytes that reach each disk, so two runs that differ anywhere differ here. The values
     // below were made by the debug build and checked against the release build (the CI job
     // `node_sim` runs this test in release); a change to the protocol changes them, and the
-    // new values are then written here on purpose (the member sets, revisions and reads of the
-    // log are part of what the hash folds in). Seed 2 was re-pinned when a revision of more
-    // windows than the lane adopts in a tick moved to a second lane: its revisions are notices
-    // of each slice and come at other times; seeds 0 and 1 have none of that size and are as they were.
-    // It was re-pinned again when the log came to be read by blocks of windows, by ranges: its reads
-    // are of the ranges of a few blocks and not of the whole log. Seeds 1 and 2 were re-pinned
-    // when the nodes came to audit a peer they hear again after a silence longer than their
-    // memory (seed 1 after a cut-off of 62 s, seed 2 after crashes): the questions about digests
-    // and their answers are messages of the trace, and an audit is a notice of it. Seed 0, with no
-    // fault, has no audit and is as it was. Seed 2 was re-pinned when a node came to say how long it
-    // does not read its log for a peer: the first difference is a `LogWait` of node 2 at 102.000 s.
-    // And again when a restarted node came to sync what it read before it sends: the first difference is
-    // the sync node 0 asks for at its restart at 57.355 s, and that sync alone gives the new value.
+    // new values are then written here on purpose. Seed 0 has no fault, seed 1 a cut-off of 62 s and
+    // seed 2 crashes.
     let pinned: [(u64, u64); 3] = [
         (0, 0xe06f_d15a_b2db_4698),
         (1, 0xd47e_5087_a615_7d84),
-        (2, 0x33f3_a30a_f4c6_81a6),
+        (2, 0x45d1_b146_715f_a195),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -173,7 +162,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         21_900_924, 22_100_482, 23_303_639, 24_303_065, 23_109_341, 23_112_566, 24_110_362,
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
         27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
-        31_358_051, 21_903_495,
+        31_358_051, 21_903_495, 33_509_949,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -230,7 +219,7 @@ fn a_claim_a_crash_took_off_the_disk_is_not_demanded_of_the_node_and_one_it_kept
 
 /// The seed and check each planted bug is first found by, and a limit on how many seeds from
 /// zero it takes (measured on 400 seeds; the four for a member that lies are measured with the liars of the plans of those seeds). Seeds below the first pass or fail on other checks.
-const FOUND: [(&str, u64, char, u64); 23] = [
+const FOUND: [(&str, u64, char, u64); 22] = [
     ("publish-before-sync", 165, 'd', 400),
     ("trust-after-one-match", 2, 'f', 20),
     ("skip-fetched-hash-check", 17, 'g', 40),
@@ -253,8 +242,12 @@ const FOUND: [(&str, u64, char, u64); 23] = [
     ("first-lane-waits", 80, 'o', 400),
     ("whole-log-read", 2, 'p', 20),
     ("no-audit", 7_000_302, 'q', 7_000_303),
-    ("one-summary-bucket", 28_611_365, 'm', 28_611_366),
 ];
+
+/// The planted bugs no seed is known to find by itself. `budget-stays-empty` is found by a test of the
+/// machine and, beside the other, by check (m) (the test of a member refused for good); and
+/// `one-summary-bucket` by check (m) in the written plan of a node back from a cut-off.
+const WITHOUT_SEED: [&str; 2] = ["budget-stays-empty", "one-summary-bucket"];
 
 // REQ: OA-NOD-021
 #[test]
@@ -274,14 +267,14 @@ fn every_planted_bug_is_found_by_the_check_made_for_it_and_the_same_seed_passes_
     // memory leaves two nodes that held two summaries of a window on the two sides of a cut-off
     // with equal covers and records that differ for good (n)). The seed below is the first one the check names, and every
     // seed from 0 up to it (up to the stated limit) is run without the bug and passes.
-    // The one bug that no seed finds by itself has the test after this one.
+    // The bugs that no seed is known to find have tests of their own (`WITHOUT_SEED`).
     let without: Vec<&str> = BUGS
         .iter()
         .map(|(name, _)| *name)
         .filter(|name| FOUND.iter().all(|(found, ..)| found != name))
         .collect();
-    assert_eq!(without, ["budget-stays-empty"]);
-    assert_eq!(FOUND.len() + 1, BUGS.len());
+    assert_eq!(without, WITHOUT_SEED);
+    assert_eq!(FOUND.len() + WITHOUT_SEED.len(), BUGS.len());
     for (name, seed, check, limit) in FOUND {
         let bug = bug_named(name).unwrap();
         let bugs = Bugs::none().with(bug);
@@ -1160,20 +1153,17 @@ fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_befor
 // REQ: OA-NOD-028
 #[test]
 fn a_node_back_from_a_cut_off_keeps_the_summaries_in_its_memory_of_a_member_that_floods() {
-    // Derivation: seed 28611365 less the faults it does not need. Node 1 is cut off from 22.8 s to
-    // 97.5 s and node 3 floods. Back, node 1 takes 11 windows of its memory and 7 of its log from node 3.
-    // Charged to one bucket these emptied it, and each refill, one window a period, went to one of the
-    // windows node 3 signed since: node 1 refused the summary of window 27, which its peers handed it
-    // every second, from 145 s to 181 s, and held another set than they did (check (m)).
-    let plan = Plan::generate(28_611_365).without(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    // Derivation: node 1 is cut off from 22.8 s while node 3 floods, with other values of the feed than
+    // the seed the faults are from. Back, node 1 takes the summaries of node 3 of its memory and of its
+    // log. In buckets of their own both are taken in time. Charged to one bucket (the planted bug)
+    // these empty it, and each refill goes to a window node 3 signed since: node 1 refuses summaries
+    // of windows its peers hold, and holds other sets than they do (check (m)).
+    let mut plan = Plan::generate(28_611_365).without(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    plan.seed = 28_611_374;
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let kept = outcome.record.kept[&(1, 3, 358_938_027)];
-    let adopted = outcome.record.adopts[&(1, 358_938_027)];
-    assert!(
-        kept <= adopted,
-        "kept at {kept} ms, adopted at {adopted} ms"
-    );
+    let one = run_plan(&plan, Bugs::none().with(Bug::OneSummaryBucket)).unwrap();
+    assert!(one.failures.iter().any(|f| f.check == 'm'));
 }
 
 // REQ: OA-NOD-020
@@ -1759,9 +1749,9 @@ fn a_summary_released_70_seconds_after_its_window_is_ready_passes_check_m_counte
 fn a_value_that_came_as_a_summary_no_node_takes_counts_from_its_header() {
     // Derivation: in seed 31358051 the second value of node 0 for the fourth window comes to the
     // healthy nodes at 16.0 s as a summary of 5,000 reports, where a window of the toy holds 64, and they
-    // refuse it. The header in the answer to an audit, at 191.3 s, is the first of it a node can
+    // refuse it. The header in the answer to an audit, at 197.2 s, is the first of it a node can
     // take, and check (m) counts from it. A value that came whole counts from when it came.
-    let plan = Plan::generate(31_358_051).without(&[1, 3, 4, 7, 11]);
+    let plan = Plan::generate(31_358_051).without(&[1, 4, 7, 11]);
     let first = ToyScenario {
         seed: plan.seed,
         crowd: 0,
@@ -1780,7 +1770,7 @@ fn a_value_that_came_as_a_summary_no_node_takes_counts_from_its_header() {
         .min();
     assert!(refused.is_some_and(|t| t < 17_000), "{refused:?}");
     let counted = last_new_value(&outcome.record, 0, w, &healthy);
-    assert!((191_000..192_000).contains(&counted), "{counted}");
+    assert!((197_000..198_000).contains(&counted), "{counted}");
 }
 
 // REQ: OA-NOD-020

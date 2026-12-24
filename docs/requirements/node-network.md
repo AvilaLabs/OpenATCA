@@ -299,7 +299,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   plans of those seeds; the seed of `no-replay-budget` was 80 before the replay went on in slices; `no-audit` is
   found by check (q) at seed 7,000,302 of the sweep from 7,000,000 and by none of seeds 0 to 6,399, whose plans
   do not cut two healthy nodes off from each other for longer than the memory with a member that equivocates;
-  `one-summary-bucket` by check (m) at seed 28,611,365; `budget-stays-empty` by a test of the machine and by no seed,
+  `one-summary-bucket` by check (m) in a written plan of a cut-off and a flood; `budget-stays-empty` by a test of the machine and by no seed,
   since with a bucket for old windows no member runs out of one in the 1,595 plans with a flood and a cut-off of
   seeds 31,000,000 to 31,089,999, and by check (m) at seed 23,109,341 with `one-summary-bucket` beside it),
   and the same seeds pass without it.
@@ -659,9 +659,11 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   one of proofs let in over the run, which holds whichever bucket a summary came from, a window being charged once. Check (m) holds the healthy nodes to one member set and one checkpoint for each window ready while a
   member floods with valid summaries within `flood_lag_ms` of the last value of it that reached them.
   Tests: `tests/machine.rs`, `tests/sim.rs`, `tests/lanes.rs`.
-- **OA-NOD-029** A node lacking a report that a summary lists asks, in turn, the members that listed it and every
-  peer whose own checkpoint for that window or a later one covers the member that listed it, so a member that gives a
-  report to some peers only does not leave the others behind. A report of the node's own is asked of those peers
+- **OA-NOD-029** A node lacking a report that a summary lists asks, in turn, the members that listed it and then every
+  peer whose own checkpoint for that window or a later one covers the member that listed it, one of them a tick, so a
+  member that gives a report to some peers only does not leave the others behind. A member that listed it is first,
+  as it must hold it; a peer that covers the member may have adopted another summary of it, without the report. Nobody
+  is asked again before each of them was asked once. A report of the node's own is asked of those peers
   too when a flipped bit spoiled it in memory: before, it was asked of nobody, and a replay that reached the window
   waited there until the window left memory and came back from the log (seed 25,033,074: 100 s). A report of a window
   the node adopted that is lost in memory is also read again from the node's own log, which has it, one read of the
