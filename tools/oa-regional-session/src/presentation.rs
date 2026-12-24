@@ -348,7 +348,7 @@ impl Presentation {
         }
         self.noted = self.digest;
         let required = |flags: &mut dyn Iterator<Item = u8>| {
-            u16::try_from(flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count()).unwrap_or(u16::MAX)
+            flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count() as u64
         };
         let alerts = required(&mut self.frame.alerts.iter().map(|a| a.flags));
         let statuses = required(&mut self.frame.statuses.iter().map(|s| s.flags));
@@ -586,22 +586,12 @@ impl RegionalRuntime {
     ) -> Result<crate::display_report::Taken, crate::display_report::Refusal> {
         use crate::display_report::Refusal;
         let p = self.presentation_mut();
-        let room = p.report.items.capacity();
-        // The count sits in the header: a report with more items than any frame holds names items
-        // the frame does not have.
-        let claimed = bytes
-            .get(64..66)
-            .and_then(|b| <[u8; 2]>::try_from(b).ok())
-            .map(|b| usize::from(u16::from_le_bytes(b)));
-        if claimed.is_some_and(|n| n > room) && bytes.len() >= dif::REPORT_HEADER_LEN {
-            return Err(p.monitor.refuse(Refusal::ItemsMismatch));
-        }
         if let Err(e) = dif::decode_report_into(bytes, &mut p.report) {
             return Err(p.monitor.refuse(Refusal::NotWellFormed(e)));
         }
         // The frame the engine holds can be checked item by item.
         let exact = (answers != 0 && answers == p.monitor.newest())
-            .then(|| required_items_match(p.decoded_frame(), &p.report.items));
+            .then(|| required_items_match(p.decoded_frame(), &p.report));
         let newest = answers != 0 && answers == p.monitor.newest();
         let Presentation {
             monitor,
@@ -698,9 +688,10 @@ impl RegionalRuntime {
     }
 }
 
-/// True when `items` are the required alerts and then the required statuses of `frame`, each once,
-/// in the frame's order, and name them as the frame does.
-fn required_items_match(frame: &PresentationFrame, items: &[dif::ReportItem]) -> bool {
+/// True when the items of `report` are the required alerts and then the required statuses of
+/// `frame`, each once, in the frame's order, and name them as the frame does, but for those the
+/// report says it left out, which are as many of each net and kind as it says.
+fn required_items_match(frame: &PresentationFrame, report: &dif::PresentationReport) -> bool {
     let alerts = frame
         .alerts
         .iter()
@@ -713,24 +704,33 @@ fn required_items_match(frame: &PresentationFrame, items: &[dif::ReportItem]) ->
         .enumerate()
         .filter(|(_, s)| s.flags & dif::FLAG_REQUIRED != 0)
         .map(|(at, s)| (dif::ITEM_STATUS, s.kind, s.subject, at, 0, 0));
-    let mut expected = alerts.chain(statuses);
-    for item in items {
-        let Some((section, class, subject, at, key_a, key_b)) = expected.next() else {
-            return false;
-        };
-        if (
-            item.section,
-            item.class,
-            item.subject,
-            usize::from(item.index),
-            item.key_a,
-            item.key_b,
-        ) != (section, class, subject, at, key_a, key_b)
-        {
-            return false;
+    let mut items = report.items.iter().peekable();
+    // What each entry of the report's own account still has to account for.
+    let mut left_out = report.left_out.clone();
+    for (section, class, subject, at, key_a, key_b) in alerts.chain(statuses) {
+        let named = items.next_if(|item| {
+            (
+                item.section,
+                item.class,
+                item.subject,
+                usize::from(item.index),
+                item.key_a,
+                item.key_b,
+            ) == (section, class, subject, at, key_a, key_b)
+        });
+        if named.is_some() {
+            continue;
+        }
+        let entry = left_out
+            .iter_mut()
+            .find(|l| (l.section, l.class) == (section, class));
+        match entry.and_then(|l| l.count.checked_sub(1).map(|n| l.count = n)) {
+            Some(()) => {}
+            None => return false,
         }
     }
-    expected.next().is_none()
+    // That nothing is left of the account follows from the totals, which the monitor compares.
+    items.next().is_none()
 }
 
 fn next_step(text: &str) -> u8 {

@@ -10,6 +10,9 @@ use super::*;
 use crate::runtime::regional_pending_entries;
 use std::time::Duration;
 
+#[path = "operator_crowded_tests.rs"]
+mod crowded_tests;
+
 impl SessionRunner {
     /// The loop's pass without the input device: what it does at the top of a pass, the wait on
     /// the writers' ring bounded as the device read is, and what it does when woken.

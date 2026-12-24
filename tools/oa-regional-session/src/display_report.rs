@@ -18,15 +18,25 @@ pub(crate) const DISPLAY_NOT_PRESENTING: &str = "DISPLAY NOT PRESENTING - REPORT
 /// template is `REQUIRED NOT PRESENTED {counts} - REPORT TO TECHNICIAN`).
 pub(crate) const REQUIRED_NOT_PRESENTED_END: &str = " - REPORT TO TECHNICIAN";
 
-/// The words each reason is counted under in the status, in the order of the reasons.
-const REASON_WORDS: [&str; dif::REASONS] = ["OFF AREA", "LIST FULL", "HIDDEN", "NOT DRAWN"];
+/// What the status REQUIRED NOT PRESENTED counts under: the reasons, then the items the report had
+/// no room for.
+pub(crate) const CAUSES: usize = dif::REASONS + 1;
 
-/// The text of the status REQUIRED NOT PRESENTED: the total, and each reason that has a count.
-pub(crate) fn required_not_presented_text(counts: [u32; dif::REASONS]) -> String {
+/// The words of each of [`CAUSES`], in their order.
+const CAUSE_WORDS: [&str; CAUSES] = [
+    "OFF AREA",
+    "LIST FULL",
+    "HIDDEN",
+    "NOT DRAWN",
+    "NOT REPORTED",
+];
+
+/// The text of the status REQUIRED NOT PRESENTED: the total, and each cause that has a count.
+pub(crate) fn required_not_presented_text(counts: [u32; CAUSES]) -> String {
     let total: u64 = counts.iter().map(|n| u64::from(*n)).sum();
     let parts: Vec<String> = counts
         .iter()
-        .zip(REASON_WORDS)
+        .zip(CAUSE_WORDS)
         .filter(|(n, _)| **n > 0)
         .map(|(n, word)| format!("{word} {n}"))
         .collect();
@@ -65,8 +75,8 @@ struct Sent {
     /// The count of frames sent when this one went: the frame's own number.
     frame_no: u64,
     time_ns: i64,
-    alerts: u16,
-    statuses: u16,
+    alerts: u64,
+    statuses: u64,
 }
 
 /// Why the engine refused a report, as a counter and a name.
@@ -78,7 +88,8 @@ pub enum Refusal {
     FrameUnknown,
     /// The frame was already answered.
     Repeated,
-    /// The report does not list the frame's required alerts and statuses, each once.
+    /// The report does not list the frame's required alerts and statuses, each once, or is not full
+    /// and says it left some out.
     ItemsMismatch,
 }
 
@@ -103,6 +114,15 @@ impl Refusal {
     }
 }
 
+/// Whether an item is one of the two statuses this monitor raises.
+const fn own_status(section: u8, class: u8) -> bool {
+    section == dif::ITEM_STATUS
+        && matches!(
+            class,
+            dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED
+        )
+}
+
 /// What the engine made of a report it took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken {
@@ -111,6 +131,10 @@ pub struct Taken {
     /// The required items of the report not presented, by reason (index 0 is reason 1).
     pub not_presented: [u32; dif::REASONS],
 }
+
+/// Items of the longest report an engine that had made none was sure to take under the session rules
+/// before 4 (OA-REG-136).
+const ITEMS_BEFORE: usize = 672;
 
 /// What the engine counts of the reports, over the run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,6 +148,10 @@ pub struct ReportCounts {
     pub refused: [u64; 4],
     /// Required items not presented, by reason, over every report taken.
     pub not_presented: [u64; dif::REASONS],
+    /// Required items the reports taken had no room for and counted as left out.
+    pub left_out: u64,
+    /// Reports taken of more items than [`ITEMS_BEFORE`].
+    pub long: u64,
     /// The same alerts by their net, and the statuses by their kind, so a display that cannot show one thing is told apart
     /// from one that cannot show another.
     pub alerts_by_net: [u64; 16],
@@ -148,7 +176,7 @@ pub struct ReportMonitor {
     /// A display has reported once; before that nothing is expected.
     armed: bool,
     /// The counts of the newest report on time, until a report on time holds none.
-    latest: [u32; dif::REASONS],
+    latest: [u32; CAUSES],
     /// Of the items in `latest`, those that are conflict alerts and those that are not.
     latest_causes: (u32, u32),
     counts: ReportCounts,
@@ -177,7 +205,7 @@ impl ReportMonitor {
             frames_sent: 0,
             good_at: 0,
             armed: false,
-            latest: [0; dif::REASONS],
+            latest: [0; CAUSES],
             latest_causes: (0, 0),
             counts: ReportCounts {
                 taken: 0,
@@ -185,6 +213,8 @@ impl ReportMonitor {
                 late: 0,
                 refused: [0; 4],
                 not_presented: [0; dif::REASONS],
+                left_out: 0,
+                long: 0,
                 alerts_by_net: [0; 16],
                 conflict_by_grade: [0; 4],
                 statuses_by_kind: [0; 32],
@@ -210,8 +240,8 @@ impl ReportMonitor {
         self.missed() >= MISSED_REPORTS_LIMIT
     }
 
-    /// The required items the newest report on time did not present, by reason, while it held any.
-    pub fn required_not_presented(&self) -> Option<[u32; dif::REASONS]> {
+    /// The required items the newest report on time did not present, by cause, while it held any.
+    pub fn required_not_presented(&self) -> Option<[u32; CAUSES]> {
         self.latest.iter().any(|n| *n > 0).then_some(self.latest)
     }
 
@@ -234,7 +264,7 @@ impl ReportMonitor {
         digest: [u8; 32],
         sequence: u64,
         time_ns: i64,
-        required: (u16, u16),
+        required: (u64, u64),
     ) {
         let same = self
             .ring
@@ -299,13 +329,17 @@ impl ReportMonitor {
         if sent.answered {
             return Err(self.refuse(Refusal::Repeated));
         }
-        let alerts = report
-            .items
-            .iter()
-            .filter(|i| i.section == dif::ITEM_ALERT)
-            .count();
-        let statuses = report.items.len() - alerts;
-        let listed = alerts == usize::from(sent.alerts) && statuses == usize::from(sent.statuses);
+        let of = |section: u8| {
+            let items = report.items.iter().filter(|i| i.section == section);
+            items.count() as u64 + report.left_out_of(section)
+        };
+        let listed = of(dif::ITEM_ALERT) == sent.alerts
+            && of(dif::ITEM_STATUS) == sent.statuses
+            && (report.items.len() == dif::REPORT_ITEMS_MAX
+                || report
+                    .left_out
+                    .iter()
+                    .all(|l| l.section == dif::LEFT_OUT_AURAL));
         if !listed || exact == Some(false) {
             return Err(self.refuse(Refusal::ItemsMismatch));
         }
@@ -314,6 +348,8 @@ impl ReportMonitor {
         }
         self.armed = true;
         self.counts.taken = self.counts.taken.saturating_add(1);
+        let long = report.items.len() > ITEMS_BEFORE;
+        self.counts.long = self.counts.long.saturating_add(u64::from(long));
         if let Some(text) = report.text {
             self.counts.text_stated = self.counts.text_stated.saturating_add(1);
             // A class of which no text was drawn is stated as 0 and is not under a floor.
@@ -327,7 +363,7 @@ impl ReportMonitor {
         }
         let on_time = report.visible_ns.saturating_sub(sent.time_ns) <= RESPONSE_LIMIT_NS;
         let mut by_reason = [0u32; dif::REASONS];
-        let mut severe = [0u32; dif::REASONS];
+        let mut severe = [0u32; CAUSES];
         let (mut severe_conflicts, mut severe_other) = (0u32, 0u32);
         for item in &report.items {
             if item.outcome != dif::OUTCOME_NOT_PRESENTED {
@@ -351,11 +387,7 @@ impl ReportMonitor {
             }
             // The two statuses of this monitor do not decide the status they stand in: a status
             // that raised itself when it was not presented would hold itself up for good.
-            let own_status = item.section == dif::ITEM_STATUS
-                && matches!(
-                    item.class,
-                    dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED
-                );
+            let own_status = own_status(item.section, item.class);
             // A display made before this status draws no line for it and says so of every frame, and
             // the count it carries never goes down: REQUIRED NOT PRESENTED would stand to the end of
             // the session and hide the next item that is not shown. Counted under its kind.
@@ -385,6 +417,24 @@ impl ReportMonitor {
             };
             if let Some(n) = by {
                 *n = n.saturating_add(1);
+            }
+        }
+        // Nothing is known of what the report left out, so all of it raises the status.
+        for left in &report.left_out {
+            if left.section == dif::LEFT_OUT_AURAL {
+                continue;
+            }
+            self.counts.left_out = self.counts.left_out.saturating_add(left.count.into());
+            if own_status(left.section, left.class) {
+                continue;
+            }
+            if let Some(n) = severe.last_mut() {
+                *n = n.saturating_add(left.count);
+            }
+            if left.section == dif::ITEM_ALERT && left.class == dif::NET_CONFLICT_ALERT {
+                severe_conflicts = severe_conflicts.saturating_add(left.count);
+            } else {
+                severe_other = severe_other.saturating_add(left.count);
             }
         }
         if on_time {

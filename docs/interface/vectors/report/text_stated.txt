@@ -81,4 +81,5 @@ PresentationReport {
         },
     ),
     aural: None,
+    left_out: [],
 }

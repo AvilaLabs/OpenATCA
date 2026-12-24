@@ -52,7 +52,8 @@
     "OA-DIF-021",
     "OA-DIF-022",
     "OA-DIF-028",
-    "OA-DIF-029"
+    "OA-DIF-029",
+    "OA-DIF-053"
   ],
   "source_refs": [
     {
@@ -78,6 +79,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-019 through OA-DIF-022"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-053"
     }
   ],
   "verification_refs": [
@@ -900,6 +905,41 @@
       "requirement_id": "OA-DIF-029",
       "file": "tools/oa-display-kit-reference/tests/reference.rs",
       "test_name": "the_display_without_the_engine_reports_what_the_one_in_the_session_reports"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "a_report_of_minor_4_states_what_it_had_no_room_for"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "a_report_that_is_full_holds_the_most_urgent_items_and_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-display-kit/tests/left_out.rs",
+      "test_name": "a_full_report_that_counts_what_it_left_out_passes_and_any_other_fails"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-display-kit/tests/left_out.rs",
+      "test_name": "a_report_full_of_sounds_counts_the_rest"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "tools/oa-regional-session/src/operator_crowded_tests.rs",
+      "test_name": "a_full_report_is_taken_by_an_engine_that_made_none_and_refused_when_its_account_is_wrong"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "tools/oa-regional-session/src/operator_crowded_tests.rs",
+      "test_name": "a_picture_with_more_alerts_than_a_report_holds_does_not_stop_the_console"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "tools/oa-regional-session/src/frame_text.rs",
+      "test_name": "a_text_that_fits_is_whole_and_a_longer_one_is_cut_at_a_piece_and_says_so"
     }
   ],
   "proof_refs": []

@@ -1,0 +1,112 @@
+the report of aural_stated as minor 4: 70,000 conflict alerts, two feed statuses and one sound of a conflict alert left out, display sequence 13 (minor 4)
+PresentationReport {
+    display_seq: 13,
+    position: 1,
+    frame_digest: [
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+        209,
+    ],
+    visible_ns: 1800000000100000000,
+    items: [
+        ReportItem {
+            section: 3,
+            class: 0,
+            subject: 0,
+            index: 0,
+            key_a: 10597059,
+            key_b: 10597060,
+            outcome: 1,
+            reason: 0,
+        },
+        ReportItem {
+            section: 4,
+            class: 8,
+            subject: 0,
+            index: 0,
+            key_a: 0,
+            key_b: 0,
+            outcome: 1,
+            reason: 0,
+        },
+    ],
+    rows_stated: true,
+    rows: [
+        ReportRow {
+            list: 1,
+            index: 0,
+        },
+        ReportRow {
+            list: 1,
+            index: 2,
+        },
+        ReportRow {
+            list: 2,
+            index: 5,
+        },
+    ],
+    text: Some(
+        ReportText {
+            quick_tenths: 240,
+            other_tenths: 168,
+        },
+    ),
+    aural: Some(
+        [
+            ReportAural {
+                index: 0,
+                outcome: 1,
+            },
+            ReportAural {
+                index: 2,
+                outcome: 2,
+            },
+        ],
+    ),
+    left_out: [
+        ReportLeftOut {
+            section: 3,
+            class: 0,
+            count: 70000,
+        },
+        ReportLeftOut {
+            section: 4,
+            class: 8,
+            count: 2,
+        },
+        ReportLeftOut {
+            section: 11,
+            class: 0,
+            count: 1,
+        },
+    ],
+}

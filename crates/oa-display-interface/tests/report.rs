@@ -71,6 +71,7 @@ fn random_report(seed: u64) -> PresentationReport {
         rows: Vec::new(),
         text: None,
         aural: None,
+        left_out: Vec::new(),
     };
     if report.rows_stated {
         report.rows = (0..r.below(30))
@@ -156,6 +157,25 @@ fn good() -> PresentationReport {
         rows: Vec::new(),
         text: None,
         aural: None,
+        left_out: Vec::new(),
+    }
+}
+
+/// `good_aural()` as a report of minor 4, which states what it had no room for. The form does not
+/// ask that the report be full: that is the engine's rule and the kit's.
+fn good_left_out() -> PresentationReport {
+    let left = |section, class, count| ReportLeftOut {
+        section,
+        class,
+        count,
+    };
+    PresentationReport {
+        left_out: vec![
+            left(ITEM_ALERT, NET_CONFLICT_ALERT, 70_000),
+            left(ITEM_STATUS, STATUS_FEED, 2),
+            left(LEFT_OUT_AURAL, NET_CONFLICT_ALERT, 1),
+        ],
+        ..good_aural()
     }
 }
 
@@ -282,16 +302,18 @@ fn a_malformed_report_is_refused_by_its_named_reason() {
 // REQ: OA-DIF-013
 #[test]
 fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
-    // Minor 4 holds the rows of minor 1, the text sizes of minor 2 and the aural entries of minor 3,
-    // then bytes this version does not know.
-    let mut b = bytes_of(&good_aural());
-    b[6] = 4;
+    // Minor 5 holds the rows of minor 1, the text sizes of minor 2, the aural entries of minor 3 and
+    // what minor 4 left out, then bytes this version does not know.
+    let mut b = bytes_of(&good_left_out());
+    b[6] = 5;
     b.extend_from_slice(&[0xEE; 5]);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode_report(&b).unwrap(), good_aural());
-    // The same extra bytes in a minor 3 report are refused, and in a minor 2, a minor 1 and a
-    // minor 0 report.
+    assert_eq!(decode_report(&b).unwrap(), good_left_out());
+    // The same extra bytes in a minor 4 report are refused, and in a minor 3, a minor 2, a minor 1
+    // and a minor 0 report.
+    b[6] = 4;
+    assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
     b[6] = 3;
     assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
     let mut t = bytes_of(&good_text());
@@ -369,6 +391,15 @@ fn a_report_of_minor_2_states_the_smallest_text_and_minor_0_and_1_state_none() {
             })
             .collect(),
     );
+    longest.left_out = [ITEM_ALERT, ITEM_STATUS, LEFT_OUT_AURAL]
+        .into_iter()
+        .flat_map(|section| (0..=u8::MAX).map(move |class| (section, class)))
+        .map(|(section, class)| ReportLeftOut {
+            section,
+            class,
+            count: u32::MAX,
+        })
+        .collect();
     let bytes = bytes_of(&longest);
     assert_eq!(bytes.len(), REPORT_MAX_LEN);
     assert_eq!(decode_report(&bytes).unwrap(), longest);
@@ -520,7 +551,15 @@ fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
     // The same report of minor 3, which also states what the display showed of two aural events.
     let mut aural = good_aural();
     aural.display_seq = 12;
+    // The same report of minor 4, which also states what it had no room for.
+    let mut left_out = good_left_out();
+    left_out.display_seq = 13;
     vec![
+        (
+            "left_out_stated",
+            "the report of aural_stated as minor 4: 70,000 conflict alerts, two feed statuses and one sound of a conflict alert left out, display sequence 13 (minor 4)",
+            left_out,
+        ),
         (
             "aural_stated",
             "the report of text_stated as minor 3: two aural events, the one at place 0 shown and the one at place 2 not shown, display sequence 12 (minor 3)",
@@ -654,4 +693,50 @@ fn a_report_of_minor_3_states_what_it_showed_of_each_aural_event() {
     let mut cut = bytes_of(&good_text());
     cut[6] = 3;
     assert_eq!(decode_report(&cut), Err(E::AuralTruncated));
+}
+
+// Derivation: a report of minor 4 is a report of minor 3, a u16 count and 6 bytes for each entry: the
+// section, the class and a u32 count (70,000 is 0x00011170). It is written only when something was
+// left out, so a whole report keeps the bytes it had.
+// REQ: OA-DIF-053
+#[test]
+fn a_report_of_minor_4_states_what_it_had_no_room_for() {
+    use ReportError as E;
+    let report = good_left_out();
+    let bytes = bytes_of(&report);
+    let at = bytes_of(&good_aural()).len();
+    assert_eq!(bytes[6..8], [4, 0]);
+    assert_eq!(
+        bytes[at..],
+        [3, 0, 3, 0, 0x70, 0x11, 1, 0, 4, 8, 2, 0, 0, 0, 11, 0, 1, 0, 0, 0]
+    );
+    assert_eq!(decode_report(&bytes).unwrap(), report);
+    assert_eq!(bytes_of(&good_aural())[6..8], [3, 0]);
+    assert_eq!(report.left_out_of(ITEM_ALERT), 70_000);
+    // Cut anywhere, a section that is none of the three, a count of 0, and an entry out of order.
+    for keep in at..bytes.len() {
+        let mut short = bytes[..keep].to_vec();
+        short[8..12].copy_from_slice(&(keep as u32).to_le_bytes());
+        assert_eq!(decode_report(&short), Err(E::BadLeftOut), "{keep}");
+    }
+    for (place, value) in [(at + 2, 5), (at + 10, 0), (at + 14, 4)] {
+        let mut b = bytes.clone();
+        b[place] = value;
+        assert_eq!(decode_report(&b), Err(E::BadLeftOut), "{place}");
+    }
+    // A report that does not state its aural entries cannot state what it left out.
+    let mut no_aural = report.clone();
+    no_aural.aural = None;
+    assert_eq!(encode(&no_aural), Err(E::BadLeftOut));
+    // Counted one at a time, the entries come in order.
+    let mut counted = PresentationReport::default();
+    for (section, class) in [(4, 8), (3, 1), (11, 1), (3, 1), (4, 8), (3, 0)] {
+        counted.leave_out(section, class);
+    }
+    let of: Vec<_> = counted
+        .left_out
+        .iter()
+        .map(|l| (l.section, l.class, l.count))
+        .collect();
+    assert_eq!(of, [(3, 0, 1), (3, 1, 2), (4, 8, 2), (11, 1, 1)]);
 }

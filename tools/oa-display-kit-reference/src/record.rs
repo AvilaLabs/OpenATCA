@@ -26,6 +26,8 @@ use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod crowded;
+
 /// The seed and size of the synthetic scene.
 const SEED: u64 = 20_261_216;
 const AIRCRAFT: usize = 14;
@@ -1688,6 +1690,7 @@ pub fn record() -> Result<Files, String> {
         emergency_details_handoff,
         emergency_mark_track_lost,
         missing_entry_records,
+        crowded::crowded,
     ] {
         files.extend(make(&mut builder)?);
     }

@@ -4,6 +4,7 @@
 #[path = "operator_terminal.rs"]
 mod terminal;
 
+use crate::frame_text::{bounded, FRAME_TEXT_BYTES};
 use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
@@ -75,7 +76,6 @@ const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 // 512 MiB from 256 (17 Dec 2026): the debug test executable passed 256 MiB; it is hashed
 // incrementally, so the bound limits only the read.
 const MAX_EXECUTABLE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_PROCESSOR_REPORT_BYTES: usize = 1024 * 1024;
 const NATIVE_IDLE_LIMIT_SECONDS: u64 = 300;
 const DEFAULT_IDLE_LIMIT_SECONDS: u64 = 60;
@@ -7127,11 +7127,8 @@ fn render_frame(frame: &RegionalFrame, runtime: &RegionalRuntime) -> Result<Rend
     let mut ppm = Vec::new();
     oa_display::ppm::write_ppm(&mut ppm, &spec, pixels).map_err(|e| format!("PPM: {e}"))?;
     let ppm_hash = oa_sha256::sha256(&ppm);
-    let report = format!("OA_REGIONAL_OPERATED_FRAME\t1\npixels_ppm_sha256\t{}\nrendered_frame_sha256\t{}\n{frame:#?}\n",
-        oa_sha256::to_hex(&ppm_hash), oa_sha256::to_hex(&frame.surveillance.frame_sha256));
-    if report.len() > MAX_FRAME_REPORT_BYTES {
-        return Err("frame report exceeds 512 KiB; REPORT TO TECHNICIAN".into());
-    }
+    let report = bounded(FRAME_TEXT_BYTES, format_args!("OA_REGIONAL_OPERATED_FRAME\t1\npixels_ppm_sha256\t{}\nrendered_frame_sha256\t{}\n{frame:#?}\n",
+        oa_sha256::to_hex(&ppm_hash), oa_sha256::to_hex(&frame.surveillance.frame_sha256)));
     let report_hash = oa_sha256::sha256(report.as_bytes());
     Ok(RenderedFrame {
         report,

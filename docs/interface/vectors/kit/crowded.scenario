@@ -1,0 +1,4 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: crowded
+exercises: 1,101 required alerts and two required statuses, more than the 1,024 items of a report: the report holds the two conflict warnings, the terrain warning after every pair, the cautions and the first advisories, and says how many conflict alerts and statuses it left out
+frame: crowded_1.hex

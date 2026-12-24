@@ -1,6 +1,6 @@
 # The presentation report
 
-Version 1.2 (1.0 and 1.1 are read as before; 1.1 adds the rows of the lists the display shows, section 2.2, and 1.2 the smallest text the display drew, section 2.3). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
+Version 1.4 (the lower minors are read as before; 1.1 adds the rows of the lists the display shows, section 2.2, 1.2 the smallest text the display drew, section 2.3, 1.3 the aural events it showed, section 2.4, and 1.4 what the report had no room for, section 2.5). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
 sends a presentation frame (`PRESENTATION_FRAME.md`); the display draws it and answers with one
 report for each frame. The engine cannot see a screen. The report is the display's statement of
 which required alerts and statuses are on it, and it is the only way the engine learns that a
@@ -27,13 +27,13 @@ A report is a 66-byte fixed part and the items.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OAPR` |
 | 4 | 2 | major | 1 |
-| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), 2 when it also states the smallest text it drew (section 2.3), or 3 when it also states what it showed of the aural events (section 2.4) |
-| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, in minor 2 four more, and in minor 3 two more and 3 for each aural entry; at most 15,426 in minor 0, 16,196 in minor 1, 16,200 in minor 2 and 19,274 in minor 3 |
+| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), 2 when it also states the smallest text it drew (section 2.3), 3 when it also states what it showed of the aural events (section 2.4), or 4 when it left something out and says so (section 2.5) |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, in minor 2 four more, in minor 3 two more and 3 for each aural entry, and in minor 4 two more and 6 for each entry of what was left out; at most 15,426 in minor 0, 16,196 in minor 1, 16,200 in minor 2, 19,274 in minor 3 and 23,884 in minor 4 |
 | 12 | 8 | display_seq | the display's own number of this report; one more each report |
 | 20 | 4 | position | the position the display is: a unit number, 0 for none |
 | 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
 | 56 | 8 | visible_ns | i64; the time the frame became visible: the engine's time of the frame plus what the display took to put it on the screen |
-| 64 | 2 | item_count | number of items that follow, at most 1,024 |
+| 64 | 2 | item_count | number of items that follow, at most 1,024 (section 2.5 when the frame requires more) |
 
 The display identity is `position` and `display_seq`. With more than one display on an engine each
 display keeps its numbers apart from the others' (for example by a range of its own); the engine
@@ -66,7 +66,7 @@ The reasons an item is not presented:
 An item the display has a place for and drew is presented. A conflict alert whose pair has a row in
 the list is presented whether or not its connector is on the map; the same holds for a terrain
 alert and its list row and marker. An item of a class the display does not draw is not presented,
-reason 4, and is never left out of the report.
+reason 4, and is not left out of the report for that.
 
 The engine allows no hiding in this version: reason 3 is read, counted and, like the others, makes
 the item not presented. The list of what a controller may hide is written when the engine allows
@@ -120,10 +120,38 @@ lower minor states none, and a reader cannot tell that from a display that did n
 and does not act on them; the conformance check `aural_presented` fails an event stated not shown
 (`CONFORMANCE_KIT.md`). The sound itself is the buyer's, and the engine cannot hear it.
 
+### 2.5 What was left out (minor 4)
+
+A frame may require more items than the 1,024 a report holds, or hold more sounding events than 1,024 entries. The
+display still answers with one report. It holds the most urgent items, in the order of section 3 as before, chosen so:
+
+1. conflict alerts of the warning grade, terrain warnings and lost protections, and every alert of the other nets, which
+   have no lesser grade;
+2. conflict and terrain cautions;
+3. conflict advisories;
+4. statuses.
+
+Where the room ends inside one of the four, the first in the frame's order have items. A record whose place in its section
+is over 65,535, the most `index` can name, has no item. The aural entries are the first 1,024 in the frame's order.
+
+The report is then of minor 4 and has, after its aural entries (a report that states what it left out states them, possibly
+none), a `u16` count of entries and then that many entries of 6 bytes:
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | section | 3 alerts, 4 statuses, 11 aural events: the frame's section |
+| 1 | 1 | class | the alert's `net`, the status's `kind`, or the `net` of the aural event |
+| 2 | 4 | count | how many of that class the report has no item or entry for, at least 1 |
+
+The entries are in ascending order of section, then class, one for each. A report that is whole is written as minor 3, so a
+reader tells a full report from a whole one by its minor and by these entries. The engine refuses a report that leaves
+items out and holds fewer than 1,024, and counts all that were left out as not presented (section 3).
+
 ## 3. Required items
 
 The items of a report are the required items of the frame it answers, each once, in the order of
-the frame: the alerts in the frame's order, then the statuses.
+the frame: the alerts in the frame's order, then the statuses. A frame that requires more than a report holds is
+answered by a full report that counts the rest (section 2.5).
 
 An alert or a status is required when the engine sets bit 0 of its `flags` in the frame
 (`PRESENTATION_FRAME.md`, sections 3.3 and 3.4). The rule the engine follows:
@@ -147,7 +175,8 @@ heading says how many are not listed (`CA n (+k NOT LISTED)`), so the omission i
 pair not presented, a pair of any other net, and any status not presented raise it, but for one: kind 30
 (entry records missing from the audit chain) reported not drawn (reason 4), as a display made before the
 kind reports it. It stands to the end of the session and would hold REQUIRED NOT PRESENTED up as long. It
-is counted under its kind; with any other reason it raises the status.
+is counted under its kind; with any other reason it raises the status. Items a full report left out raise it whatever
+their grade, since nothing is known of them, but for the two statuses of section 6.
 
 A display does not decide what is required. It reports every item the frame marks. A report that
 does not list exactly those items is refused by the engine (section 5).
@@ -155,11 +184,11 @@ does not list exactly those items is refused by the engine (section 5).
 ## 4. Versioning and refusal
 
 - A report whose major version is not 1 is refused with `report_version_not_supported`.
-- A report of minor 1 is read with its rows, one of minor 2 with its rows and its text sizes, and one of minor 3 with
-  those and its aural entries. A report of a higher minor version is read: the items, rows, text sizes and aural
-  entries are those of minor 3 and any bytes after them are skipped. In a report of minor 0 bytes after the items are
+- A report of minor 1 is read with its rows, one of minor 2 with its rows and its text sizes, one of minor 3 with
+  those and its aural entries, and one of minor 4 with those and what it left out. A report of a higher minor version is
+  read: what it holds is that of minor 4 and any bytes after it are skipped. In a report of minor 0 bytes after the items are
   refused, in a report of minor 1 bytes after the rows, in a report of minor 2 bytes after the text sizes, and in a
-  report of minor 3 bytes after the aural entries.
+  report of minor 3 bytes after the aural entries, and in a report of minor 4 bytes after what was left out.
 - A report is refused, with the reason named, for: shorter than the fixed part
   (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
   is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
@@ -171,8 +200,10 @@ does not list exactly those items is refused by the engine (section 5).
   report of minor 1 with no room for its row count, a count over 256 or rows that do not fit the
   bytes (`report_rows_truncated`), a row whose list is neither 1 nor 2 (`report_bad_row_list`), and a report of minor 2 with no room for its text sizes
   (`report_text_truncated`), a report of minor 3 with no room for its aural entries, a count over 1,024, entries that are
-  not in ascending order of place or that state aural entries without text sizes (`report_aural_truncated`), and an
-  entry whose outcome is neither 1 nor 2 (`report_bad_aural_outcome`).
+  not in ascending order of place or that state aural entries without text sizes (`report_aural_truncated`), an
+  entry whose outcome is neither 1 nor 2 (`report_bad_aural_outcome`), and entries of what was left out that do not fit the
+  bytes, are not in ascending order, name another section, count 0 or come with no aural entries stated
+  (`report_bad_left_out`).
 
 ## 5. What the engine does
 
@@ -184,7 +215,8 @@ The engine takes every report through one entry point, whatever display sent it.
    frames. A report whose `frame_digest` is not one of them names a frame the engine did not send,
    or sent too long ago: it is refused as `report_frame_unknown` and counted. A second report for
    a frame already answered is refused as `report_repeated`. A report that does not list the
-   frame's required alerts and statuses, each once, is refused as `report_items_mismatch`.
+   frame's required alerts and statuses, each once, is refused as `report_items_mismatch`. A full report is held to the
+   same by its items and its counts together (section 2.5).
 3. **The time.** A report is on time when `visible_ns` is no more than 250 ms after the engine's
    time of the frame, the response limit (`DISPLAY_INTERFACE.md`, conformance kit). A later one is
    late: it is read and its items counted, but it is not a good report.
@@ -218,7 +250,7 @@ picture-frozen limit, so a display that has stopped is named no later than an en
 
 While the latest accepted report on time holds required items not presented that raise it (section
 3: not a conflict pair below warning that found the list full, nor kind 30 not drawn), a second standing status (kind 21,
-REQUIRED NOT PRESENTED) carries the counts of those items by reason. It clears
+REQUIRED NOT PRESENTED) carries the counts of those items by reason, and as `NOT REPORTED` of those a full report left out. It clears
 with the first report on time that holds none.
 
 The two statuses do not raise one another or themselves. An item of kind 20 or 21 reported not
@@ -278,6 +310,7 @@ reports every alert not drawn.
 | `rows_listed` | minor 1: an alert and a status presented, with the rows of the conflict list and the terrain list |
 | `text_stated` | minor 2: the same, and the smallest text drawn, 24.0 and 16.8 arc minutes |
 | `aural_stated` | minor 3: the same, and two aural events, the one at place 0 shown and the one at place 2 not shown |
+| `left_out_stated` | minor 4: the same, and 70,000 conflict alerts, two feed statuses and one conflict sound left out |
 | `refused_bad_magic` | refused: `report_bad_magic` |
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |

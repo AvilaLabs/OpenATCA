@@ -316,6 +316,7 @@ impl DisplayUnderTest for Fake {
                 && self.text.is_some()
                 && self.rows != Rows::Unstated)
                 .then_some(aural),
+            left_out: Vec::new(),
         };
         let mut out = Vec::new();
         dif::encode_report(&report, &mut out).unwrap();

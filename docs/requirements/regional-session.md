@@ -2571,13 +2571,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     preset, the default included, has a vertical minimum over 1,000 ft. The probe's list is in no digest of the evidence, only the banner's count of
     pairs not evaluated is, in the picture, so such a replay can match and list other conflicts, and the notice says so.
     A session with no preset has one minimum and admits no inhibit (OA-CA-060), so its replay says nothing of either. For
-    the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. Each change has a line of
-    its own. A log that names no rules is of an earlier number than 3.
+    the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. For the display reports
+    of number 4 (OA-DIF-053): when the log holds a report of more than 672 items. Each change has a line of its own. A log
+    that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
   - **Tests.** `a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered` (`operator_log_limit_tests.rs`),
     `a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out` (`operator_probe_rule_tests.rs`),
     `a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own` (the same file),
+    `a_replay_says_the_report_rule_changed_only_for_a_long_report_in_a_log_of_earlier_rules` (`operator_crowded_tests.rs`),
     `a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap` and
     `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`).
 

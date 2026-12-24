@@ -115,6 +115,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 |---|---|
 | `quiet` | frames with traffic and nothing required: the report names no item |
 | `conflict_mixed` | twelve conflict alerts at all three grades, four past the eight rows of the list |
+| `crowded` | 1,101 required alerts and two statuses, more than the 1,024 items of a report: the report holds the most urgent, the terrain warning after every pair among them, and says how many it left out |
 | `mode_c_intruder` | mode C intruder pairs after a conflict pair |
 | `terrain` | two terrain warnings and a caution |
 | `statuses` | every failure status (kinds 1 to 18 and 20 to 22), in groups a display can draw at once, and the one status that is not required (kind 19) |
@@ -165,7 +166,7 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | Check | What it asks | Result on the reference display |
 |---|---|---|
 | `report_form` | every frame the display could draw has one report, and the interface's reader reads it; a frame it refuses has none | pass |
-| `reported_required` | every required alert and status of the frame is in the report | pass |
+| `reported_required` | every required alert and status of the frame is in the report, or is counted there as left out of a full report, by net and kind, with none left out more urgent than one the report holds (`PRESENTATION_REPORT.md`, section 2.5) | pass |
 | `nothing_unsent` | no item is in the report that the frame did not send as required, or that names another record than the frame sent there | pass |
 | `presented` | every required item is presented, or is not presented for a reason the rules allow: only list full, for a conflict pair below the warning grade (`PRESENTATION_REPORT.md`, section 3) | pass |
 | `frame_digest` | the report names the frame the kit sent, by its digest | pass |
@@ -207,7 +208,7 @@ diverging by the rule of OA-CA-083, which the kit writes again on the frame's ow
 a dead band: a pair too near the line of the rule to call from the rounded values (a relative speed along the line of
 sight under 0.01 m/s) is left out of every aural check. A display plays nothing the kit can hear; `aural_presented` reads
 the display's own account (`PRESENTATION_REPORT.md`, section 2.4): each sounding event must be reported shown, and an
-entry for a place that holds no sounding event is a failure. A run whose frames carry no event is not checkable for the
+entry for a place that holds no sounding event is a failure; events past the 1,024 entries of a report are counted as left out. A run whose frames carry no event is not checkable for the
 first three; a display whose reports are of minor 2 or less is not checkable for the fourth, and the check says so.
 
 **The silence.** `PRESENTATION_FRAME.md` section 8 has the display notice, by its own clock, that no new frame has come for the

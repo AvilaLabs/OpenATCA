@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-053",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a display could not answer a frame with more required items than a report holds, the console would stop updating in the most crowded picture, and if the report were cut without saying so the engine would take alerts it knows nothing of for alerts that are shown."
+}

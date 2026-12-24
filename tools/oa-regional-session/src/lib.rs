@@ -60,6 +60,7 @@ pub mod final_monitor;
 pub mod flight;
 #[cfg(test)]
 mod frame_buffer_tests;
+mod frame_text;
 pub mod frame_work;
 pub mod hold_console;
 pub mod holds;

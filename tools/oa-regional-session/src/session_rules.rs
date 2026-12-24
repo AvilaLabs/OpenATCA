@@ -13,6 +13,7 @@
 //! | 1 | conflict alert: the vertical minimum is the largest at either aircraft and the midpoint (OA-CA-008), and an area inhibit hides a pair only when it holds both aircraft and the midpoint, now and at the predicted loss, and an alert it has let go again only after a wait (OA-CA-035) |
 //! | 2 | conflict probe: the vertical minimum of a pair is the largest that conflict alert's volumes give either aircraft or the midpoint in a segment of the prediction, and never under 1,000 ft, where it was 1,000 ft everywhere (OA-REG-073) |
 //! | 3 | a session goes on from the first cutoff after a gap over 60 s; it refused that cutoff and every later one, unless every feed was declared down (OA-REG-035) |
+//! | 4 | a display report is taken whatever its length up to the 1,024 items it can hold, and says what it left out; one of more than 672 was refused unless the engine had made one as long itself (OA-DIF-053) |
 
 use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -25,7 +26,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = 3;
+pub const PRESENT: u16 = 4;
 
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules
 /// judged otherwise.
@@ -69,11 +70,13 @@ pub(crate) fn name_in_log(runtime: &mut RegionalRuntime, log: &mut FileLog) -> R
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 3] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 4] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
+    let long = runtime.display_report_counts().long > 0;
+    let report = (rules.named < 4 && long).then_some(REPORT_RULE_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None, None, gap];
+        return [None, None, gap, report];
     };
     let alert = rules.area_inhibit || oa_ca::vertical_minima_differ(config);
     let probe = ProbeMinima::of(config).widest_ft() > PROBE_VERTICAL_FT;
@@ -81,6 +84,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         (rules.named < 1 && alert).then_some(CONFLICT_RULE_CHANGED),
         (rules.named < 2 && probe).then_some(PROBE_RULE_CHANGED),
         gap,
+        report,
     ]
 }
 
@@ -102,6 +106,12 @@ largest vertical minimum that the conflict-alert volumes give either aircraft or
 (OA-REG-073). The replay's probe may have conflicts the run's did not, and may \
 leave other pairs not evaluated. The evidence holds only how many pairs were not evaluated, so a \
 replay can match it and list other conflicts.";
+
+pub(crate) const REPORT_RULE_CHANGED: &str = "DISPLAY REPORT RULE CHANGED: the log is of rules before 4 \
+and holds a display report of more than 672 items. Its run refused such a report unless its engine had \
+made one as long itself. It is replayed under rules 4, which refuse no report for its length \
+(OA-DIF-053). The replay may count a report the run refused, and may not have the status DISPLAY NOT \
+PRESENTING that the run had.";
 
 #[cfg(test)]
 mod tests {

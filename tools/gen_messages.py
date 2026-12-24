@@ -79,6 +79,7 @@ SOURCES = {
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "operator_terminal.rs": ("err", "ok_or", "notice"),
     S + "display_report.rs": ("const",),
+    S + "frame_text.rs": ("const",),
     S + "entry_audit.rs": ("const",),
     S + "entry_chain_start.rs": ("const",),
     S + "entry_held.rs": ("const",),

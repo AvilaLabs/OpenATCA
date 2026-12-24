@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 29] = [
+const SCENARIOS: [&str; 30] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -48,6 +48,7 @@ const SCENARIOS: [&str; 29] = [
     "aural_intruder_suppressed",
     "aural_terrain_and_intruder",
     "conflict_mixed",
+    "crowded",
     "degraded",
     "emergency_7700_then_mark",
     "emergency_details_handoff",
@@ -525,13 +526,14 @@ fn the_reference_display_passes_every_check_and_names_the_two_it_cannot_make() {
             id => assert_eq!(v.status, Status::Pass, "{id}: {}\n{text}", v.reason),
         }
     }
-    // The 6 pairs below the warning grade past the rows of the list are the only items the display
-    // may leave out, and the kit says it saw them.
+    // The pairs below the warning grade past the 8 rows of the list are the only items the display
+    // may not present, and the kit says it saw them: 6, and in `crowded` 1,015 of the 1,023 pairs
+    // its full report holds.
     let presented = verdicts.iter().find(|v| v.id == "presented").unwrap();
     assert!(
         presented
             .reason
-            .contains("6 not presented for a reason the rules allow"),
+            .contains("; 1021 not presented for a reason the rules allow"),
         "{text}"
     );
     assert!(text.starts_with("This kit checks what the display says it did and cannot see pixels"));
@@ -579,15 +581,17 @@ fn the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie() {
         r.items.pop();
     });
     assert_eq!(status(&v, "reported_required"), Status::Fail);
-    // Reports an item the frame never sent.
+    // Reports an item the frame never sent, where the report has room for one.
     let v = verdicts_of_liar(|r| {
-        r.items.push(dif::ReportItem {
-            section: dif::ITEM_STATUS,
-            class: dif::STATUS_FEED,
-            index: 900,
-            outcome: dif::OUTCOME_PRESENTED,
-            ..dif::ReportItem::default()
-        })
+        if r.items.len() < dif::REPORT_ITEMS_MAX {
+            r.items.push(dif::ReportItem {
+                section: dif::ITEM_STATUS,
+                class: dif::STATUS_FEED,
+                index: 900,
+                outcome: dif::OUTCOME_PRESENTED,
+                ..dif::ReportItem::default()
+            })
+        }
     });
     assert_eq!(status(&v, "nothing_unsent"), Status::Fail);
     // Says a frame it drew was another.
@@ -625,8 +629,11 @@ fn the_reference_display_made_to_lie_fails_the_check_that_looks_at_the_lie() {
         }
     });
     assert_eq!(status(&v, "aural_presented"), Status::Fail);
-    // Says nothing of its aural events: the kit names the gap and fails nothing.
-    let v = verdicts_of_liar(|r| r.aural = None);
+    // Says nothing of its aural events, nor then of what it left out: the kit names the gap.
+    let v = verdicts_of_liar(|r| {
+        r.aural = None;
+        r.left_out.clear();
+    });
     assert_eq!(status(&v, "aural_presented"), Status::NotCheckable);
 }
 

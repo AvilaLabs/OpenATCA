@@ -24,6 +24,13 @@ pub const REPORT_MINOR_TEXT: u16 = 2;
 /// The report minor version of a report that also states what it showed of the aural events of the
 /// frame (section 2.4 of the specification); a higher minor is read and its extra bytes are skipped.
 pub const REPORT_MINOR_AURAL: u16 = 3;
+/// The report minor version of a report that also states what it had no room for (section 2.5 of the
+/// specification); a higher minor is read and its extra bytes are skipped.
+pub const REPORT_MINOR_LEFT_OUT: u16 = 4;
+/// Bytes of one entry of what was left out (minor 4): the section, the class and the count.
+pub const REPORT_LEFT_OUT_LEN: usize = 6;
+/// Most entries of what was left out: every class of the three sections.
+pub const REPORT_LEFT_OUT_MAX: usize = 3 * 256;
 /// Bytes of one aural entry (minor 3): the event's place and the outcome.
 pub const REPORT_AURAL_LEN: usize = 3;
 /// Most aural entries a report may hold.
@@ -46,7 +53,8 @@ pub const TEXT_FLOOR_OTHER_TENTHS: u16 = 160;
 pub const REPORT_HEADER_LEN: usize = 66;
 /// Bytes of one item.
 pub const REPORT_ITEM_LEN: usize = 15;
-/// Most items a report may hold: more than the frame has room for.
+/// Most items a report may hold. A frame may have more: the report then holds the most urgent
+/// ([`alert_urgency`]) and says how many it left out.
 pub const REPORT_ITEMS_MAX: usize = 1024;
 /// Bytes of one list row (minor 1).
 pub const REPORT_ROW_LEN: usize = 3;
@@ -59,7 +67,9 @@ pub const REPORT_MAX_LEN: usize = REPORT_HEADER_LEN
     + REPORT_ROWS_MAX * REPORT_ROW_LEN
     + REPORT_TEXT_LEN
     + 2
-    + REPORT_AURAL_MAX * REPORT_AURAL_LEN;
+    + REPORT_AURAL_MAX * REPORT_AURAL_LEN
+    + 2
+    + REPORT_LEFT_OUT_MAX * REPORT_LEFT_OUT_LEN;
 
 /// `ReportRow::list`: the conflict list, which holds the conflict pairs and then the mode C
 /// intruder pairs.
@@ -71,6 +81,8 @@ pub const ROW_LIST_TERRAIN: u8 = 2;
 pub const ITEM_ALERT: u8 = 3;
 /// A status, the frame's section 4.
 pub const ITEM_STATUS: u8 = 4;
+/// `ReportLeftOut::section` of the aural entries, the frame's section 11.
+pub const LEFT_OUT_AURAL: u8 = 11;
 
 /// `ReportItem::outcome`: the item is on the screen.
 pub const OUTCOME_PRESENTED: u8 = 1;
@@ -143,6 +155,34 @@ pub struct ReportAural {
     pub outcome: u8,
 }
 
+/// How many records of one class a report had no room for (minor 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportLeftOut {
+    /// [`ITEM_ALERT`], [`ITEM_STATUS`] or [`LEFT_OUT_AURAL`].
+    pub section: u8,
+    /// The alert's net, the status's kind or the net of the aural event's alert.
+    pub class: u8,
+    /// At least 1.
+    pub count: u32,
+}
+
+/// The number of urgencies of the required items: three of the alerts ([`alert_urgency`]), then
+/// the statuses.
+pub const URGENCIES: usize = 4;
+/// The urgency of every status: after every alert.
+pub const URGENCY_STATUS: usize = 3;
+
+/// The place of a required alert in the order a report that is full keeps items in, 0 first: a
+/// warning, a lost protection and an alert of a net without grades before a caution, and a caution
+/// before an advisory.
+pub const fn alert_urgency(alert: &crate::AlertRecord) -> usize {
+    match (alert.net, alert.grade, alert.state) {
+        (crate::NET_CONFLICT_ALERT, 1, _) => 2,
+        (crate::NET_CONFLICT_ALERT, 2, _) | (crate::NET_TERRAIN, _, crate::MARK_CAUTION) => 1,
+        _ => 0,
+    }
+}
+
 /// One presentation report.
 // A7.2: cold struct, one per frame, reserved at start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,6 +210,41 @@ pub struct PresentationReport {
     /// or a rise: not a stop), in the order of the frame (minor 3). `None` in a report of a lower
     /// minor, which states none. A report that states it states its text.
     pub aural: Option<Vec<ReportAural>>,
+    /// What the report had no room for, by section and class in ascending order (minor 4). Empty in
+    /// a whole report, which is then of a lower minor. A report that states it states its aural
+    /// entries.
+    pub left_out: Vec<ReportLeftOut>,
+}
+
+impl PresentationReport {
+    /// Counts one more record of `class` in `section` that the report has no room for.
+    pub fn leave_out(&mut self, section: u8, class: u8) {
+        let at = self
+            .left_out
+            .partition_point(|l| (l.section, l.class) < (section, class));
+        match self.left_out.get_mut(at) {
+            Some(l) if (l.section, l.class) == (section, class) => {
+                l.count = l.count.saturating_add(1);
+            }
+            _ => self.left_out.insert(
+                at,
+                ReportLeftOut {
+                    section,
+                    class,
+                    count: 1,
+                },
+            ),
+        }
+    }
+
+    /// How many records of `section` the report says it left out.
+    pub fn left_out_of(&self, section: u8) -> u64 {
+        self.left_out
+            .iter()
+            .filter(|l| l.section == section)
+            .map(|l| u64::from(l.count))
+            .sum()
+    }
 }
 
 /// Why a report was refused, on writing or on reading.
@@ -193,8 +268,8 @@ pub enum ReportError {
     BadReason { reason: u8 },
     /// Items not in strictly ascending order of section, then index.
     ItemsOutOfOrder,
-    /// Bytes after the items in a report of minor version 0, after the rows in minor 1, or after the
-    /// text sizes in minor 2.
+    /// Bytes after the items in a report of minor version 0, after the rows in minor 1, after the
+    /// text sizes in minor 2, after the aural entries in minor 3 or after what was left out in minor 4.
     TrailingBytes,
     /// A report of minor 1 or more with no room for its row count, a row count over the limit, or
     /// rows that do not fit the bytes.
@@ -210,6 +285,10 @@ pub enum ReportError {
     AuralTruncated,
     /// An aural entry whose outcome is neither shown nor not shown.
     BadAuralOutcome { outcome: u8 },
+    /// A report of minor 4 or more with no room for what it left out, a report that states it
+    /// without its aural entries, a section that is none of the three, a count of 0, or entries
+    /// not in strictly ascending order of section, then class.
+    BadLeftOut,
 }
 
 impl ReportError {
@@ -231,6 +310,7 @@ impl ReportError {
             ReportError::TextTruncated => "report_text_truncated",
             ReportError::AuralTruncated => "report_aural_truncated",
             ReportError::BadAuralOutcome { .. } => "report_bad_aural_outcome",
+            ReportError::BadLeftOut => "report_bad_left_out",
         }
     }
 }
@@ -285,6 +365,18 @@ pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
             last = Some(a.index);
         }
     }
+    let mut last: Option<(u8, u8)> = None;
+    for l in &report.left_out {
+        let at = (l.section, l.class);
+        if report.aural.is_none()
+            || !matches!(l.section, ITEM_ALERT | ITEM_STATUS | LEFT_OUT_AURAL)
+            || l.count == 0
+            || last.is_some_and(|before| before >= at)
+        {
+            return Err(ReportError::BadLeftOut);
+        }
+        last = Some(at);
+    }
     for row in &report.rows {
         if row.list != ROW_LIST_CONFLICT && row.list != ROW_LIST_TERRAIN {
             return Err(ReportError::BadRowList { list: row.list });
@@ -300,7 +392,9 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     let start = out.len();
     out.extend_from_slice(&REPORT_MAGIC);
     out.extend_from_slice(&REPORT_MAJOR.to_le_bytes());
-    let minor = if report.aural.is_some() {
+    let minor = if !report.left_out.is_empty() {
+        REPORT_MINOR_LEFT_OUT
+    } else if report.aural.is_some() {
         REPORT_MINOR_AURAL
     } else if report.text.is_some() {
         REPORT_MINOR_TEXT
@@ -319,6 +413,9 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     }
     if let Some(aural) = &report.aural {
         len += 2 + aural.len() * REPORT_AURAL_LEN;
+    }
+    if !report.left_out.is_empty() {
+        len += 2 + report.left_out.len() * REPORT_LEFT_OUT_LEN;
     }
     out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&report.display_seq.to_le_bytes());
@@ -364,6 +461,19 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
             out.push(a.outcome);
         }
     }
+    if !report.left_out.is_empty() {
+        // `check_report` holds the entries to one for each class, which fits a u16.
+        out.extend_from_slice(
+            &u16::try_from(report.left_out.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        for l in &report.left_out {
+            out.push(l.section);
+            out.push(l.class);
+            out.extend_from_slice(&l.count.to_le_bytes());
+        }
+    }
     debug_assert_eq!(out.len() - start, len);
     Ok(())
 }
@@ -403,6 +513,7 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
     out.rows_stated = false;
     out.text = None;
     out.aural = None;
+    out.left_out.clear();
     if bytes.len() < REPORT_HEADER_LEN {
         return Err(E::TooShort);
     }
@@ -510,6 +621,23 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
                 });
             }
             out.aural = Some(aural);
+        }
+        if minor >= REPORT_MINOR_LEFT_OUT {
+            let n = r.u16().ok_or(E::BadLeftOut)?;
+            for _ in 0..n {
+                let left = (|| {
+                    Some(ReportLeftOut {
+                        section: r.u8()?,
+                        class: r.u8()?,
+                        count: r.u32()?,
+                    })
+                })()
+                .ok_or(E::BadLeftOut)?;
+                out.left_out.push(left);
+            }
+            if r.at != bytes.len() && minor == REPORT_MINOR_LEFT_OUT {
+                return Err(E::TrailingBytes);
+            }
         }
     }
     check_report(out)

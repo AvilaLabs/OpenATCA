@@ -94,7 +94,11 @@ fn a_console_session_log_replays_from_its_file_with_identical_evidence() {
     // replay rebuilds the chain under the rules it was written under.
     let first: Vec<&str> = lines.lines().take(3).collect();
     assert!(first[0].contains("entry record rule 1"), "{}", first[0]);
-    assert!(first[1].contains("session rules 3"), "{}", first[1]);
+    let rules = format!(
+        "session rules {}",
+        oa_regional_session::session_rules::PRESENT
+    );
+    assert!(first[1].contains(&rules), "{}", first[1]);
     assert!(
         first[2].contains("audit chain Entry started"),
         "{}",

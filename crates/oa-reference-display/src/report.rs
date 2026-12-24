@@ -344,9 +344,42 @@ fn list_rows(out: &mut PresentationReport, scratch: &DisplayScratch) {
     }
 }
 
+/// How many required items of each urgency the report holds: the most urgent first, and of the
+/// urgency the room ends in the first in the frame's order. A place past what an item can name has
+/// no item.
+fn room_by_urgency(frame: &dif::PresentationFrame) -> [usize; dif::URGENCIES] {
+    let mut room = [0usize; dif::URGENCIES];
+    let places = usize::from(u16::MAX) + 1;
+    let alerts = frame.alerts.iter().take(places);
+    let alerts = alerts.map(|a| (a.flags, dif::alert_urgency(a)));
+    let statuses = frame.statuses.iter().take(places);
+    let statuses = statuses.map(|s| (s.flags, dif::URGENCY_STATUS));
+    for (flags, urgency) in alerts.chain(statuses) {
+        if let Some(n) = room.get_mut(urgency) {
+            *n += usize::from(flags & dif::FLAG_REQUIRED != 0);
+        }
+    }
+    let mut left = dif::REPORT_ITEMS_MAX;
+    for n in &mut room {
+        *n = left.min(*n);
+        left -= *n;
+    }
+    room
+}
+
+/// The place the item of the record at `index` names, taking one of the room of its urgency;
+/// `None` when the report has no room for it.
+fn item_place(room: &mut [usize; dif::URGENCIES], urgency: usize, index: usize) -> Option<u16> {
+    let place = u16::try_from(index).ok()?;
+    let left = room.get_mut(urgency)?;
+    *left = left.checked_sub(1)?;
+    Some(place)
+}
+
 /// Fills `out` with the report of the draw of `frame`: one item for each alert and each status the
 /// frame marks required, in the frame's order, each with what became of it on this display, and
-/// the rows of the lists it drew. The item and row buffers of `out` are reused.
+/// the rows of the lists it drew. Where the frame marks more than a report holds, the most urgent
+/// have items and the rest are counted as left out. The item and row buffers of `out` are reused.
 pub fn build_report(
     out: &mut PresentationReport,
     frame: &dif::PresentationFrame,
@@ -358,6 +391,8 @@ pub fn build_report(
     out.frame_digest = id.frame_digest;
     out.visible_ns = id.visible_ns;
     out.items.clear();
+    out.left_out.clear();
+    let mut room = room_by_urgency(frame);
     // The place of an alert among those of its net, for the nets whose items are matched in order.
     let mut ordinals = [0usize; 16];
     for (index, alert) in frame.alerts.iter().enumerate() {
@@ -369,12 +404,16 @@ pub fn build_report(
         if alert.flags & dif::FLAG_REQUIRED == 0 {
             continue;
         }
+        let Some(place) = item_place(&mut room, dif::alert_urgency(alert), index) else {
+            out.leave_out(dif::ITEM_ALERT, alert.net);
+            continue;
+        };
         let mut item = item_of(
             dif::ITEM_ALERT,
             alert_outcome(frame, placed, index, alert, ordinal),
         );
         item.class = alert.net;
-        item.index = u16::try_from(index).unwrap_or(u16::MAX);
+        item.index = place;
         item.key_a = alert.key_a;
         item.key_b = alert.key_b;
         out.items.push(item);
@@ -388,13 +427,17 @@ pub fn build_report(
         if status.flags & dif::FLAG_REQUIRED == 0 {
             continue;
         }
+        let Some(place) = item_place(&mut room, dif::URGENCY_STATUS, index) else {
+            out.leave_out(dif::ITEM_STATUS, status.kind);
+            continue;
+        };
         let mut item = item_of(
             dif::ITEM_STATUS,
             status_outcome(frame, placed, status, slot),
         );
         item.class = status.kind;
         item.subject = status.subject;
-        item.index = u16::try_from(index).unwrap_or(u16::MAX);
+        item.index = place;
         out.items.push(item);
     }
     list_rows(out, placed.scratch);
@@ -404,6 +447,7 @@ pub fn build_report(
 
 /// What the display showed of each event of the frame that sounds: its mark on the strip, or no
 /// mark where the row had no room or the display has no word for the kind. Stops are not entries.
+/// The events past the entries a report holds are counted as left out.
 fn aural_entries(
     out: &mut PresentationReport,
     frame: &dif::PresentationFrame,
@@ -415,7 +459,11 @@ fn aural_entries(
         if event.phase == dif::AURAL_STOP {
             continue;
         }
-        let index = u16::try_from(index).unwrap_or(u16::MAX);
+        let place = u16::try_from(index).ok();
+        let Some(index) = place.filter(|_| entries.len() < dif::REPORT_AURAL_MAX) else {
+            out.leave_out(dif::LEFT_OUT_AURAL, event.net);
+            continue;
+        };
         entries.push(dif::ReportAural {
             index,
             outcome: if scratch.aural_shown.contains(&index) {

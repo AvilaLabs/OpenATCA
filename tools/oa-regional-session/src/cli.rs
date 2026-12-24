@@ -2,6 +2,7 @@
 //! Each successful run is a new directory; COMPLETE is written last. Prefix reconstruction
 //! recomputes state and does not claim a live or distributed process checkpoint.
 
+use crate::frame_text::{bounded, FRAME_TEXT_BYTES};
 use crate::input::NormalizedEvent;
 use crate::input_log::LogInput;
 use crate::input_log_file::FileLog;
@@ -33,7 +34,6 @@ const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 // 512 MiB (from 256 on 17 Dec 2026, when the session's debug-assertions test executable passed
 // 256 MiB): the bound only limits how long the hash reads, since no image is kept.
 const MAX_EXECUTABLE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_FRAME_REPORT_BYTES: usize = 512 * 1024;
 const MAX_SESSION_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SESSION_SETTINGS_BYTES: usize = 64 * 1024;
 const RECORDED_HOUR_FRAME_COLUMNS: &str = "sequence\treceipt_ns\tsource_min_ns\tsource_max_ns\tinput_events\tsurveillance_events\tflight_events\troute_events\tweather_events\tadaptation_events\ttracks\ttracked_flight_rows\tcorrelated_flights\tknown_flight_views\tca_open\tca_closed\tmsaw_open\tmsaw_closed\tmsaw_episode_onsets\tstep_ns\trender_ns\tframe_sha256\tmsaw_markers\tavailable_flight_views_for_runtime_centre\tpositive_address_claims_for_runtime_centre\tmatched_observed_tracks\tunmatched_observed_tracks\tambiguous_observed_tracks\trefused_observed_track_lookups\ttargets_under_banner\tsafety_banner_hidden\tsafety_text_clipped\tdrawn_tracks\tfull_blocks\taltitude_only_blocks\tsymbol_only_targets\tmsaw_markers_omitted\tca_ground_excluded\tca_ground_closed\tmsaw_ground_excluded\tground_transitions_applied\tground_transitions_stale\tground_transitions_unmatched\tphase_candidates_dropped\n";
@@ -2997,10 +2997,8 @@ fn render_session_batch(
     }
     let name = format!("frame-{:04}.txt", frame.sequence);
     let legacy_evidence = if context.hour_rows.is_none() {
-        let evidence = format!("OA_REGIONAL_FRAME\t1\n{frame:#?}\n");
-        if evidence.len() > MAX_FRAME_REPORT_BYTES {
-            return Err("frame report byte budget exceeded".into());
-        }
+        let text = format_args!("OA_REGIONAL_FRAME\t1\n{frame:#?}\n");
+        let evidence = bounded(FRAME_TEXT_BYTES, text);
         write_new(&context.output.join(&name), evidence.as_bytes())?;
         Some(evidence)
     } else {
@@ -3021,12 +3019,15 @@ fn render_session_batch(
             recorded_hour_frame_row(&frame, &batch, step_ns, render_ns, &image_sha);
         rows.push_str(&row);
         add_hour_summary(&mut context.hour_summary, current);
-        Some(format!(
-            "{}tracker_stats\t{:?}\nmeasurement_rejections\t{}\nduplicate_rows_replaced\t{}\n",
-            recorded_hour_compact_frame_report(&row)?,
-            frame.surveillance.tracker_stats,
-            frame.surveillance.measurement_rejections,
-            frame.surveillance.duplicate_rows_replaced,
+        Some(bounded(
+            FRAME_TEXT_BYTES,
+            format_args!(
+                "{}tracker_stats\t{:?}\nmeasurement_rejections\t{}\nduplicate_rows_replaced\t{}\n",
+                recorded_hour_compact_frame_report(&row)?,
+                frame.surveillance.tracker_stats,
+                frame.surveillance.measurement_rejections,
+                frame.surveillance.duplicate_rows_replaced,
+            ),
         ))
     } else {
         None
@@ -3034,9 +3035,6 @@ fn render_session_batch(
     let evidence = compact_report
         .or(legacy_evidence)
         .ok_or("frame report selection is inconsistent")?;
-    if evidence.len() > MAX_FRAME_REPORT_BYTES {
-        return Err("frame report byte budget exceeded".into());
-    }
     if context.options.recorded_hour.is_some() {
         write_new(&context.output.join(&name), evidence.as_bytes())?;
     }
@@ -3951,7 +3949,7 @@ mod recorded_hour_tests {
             .to_string();
         let correlation = &frame.flight_correlation;
 
-        assert!(report.len() <= MAX_FRAME_REPORT_BYTES);
+        assert!(report.len() <= FRAME_TEXT_BYTES);
         assert!(report.contains(&format!("tracks\t{track_count}\n")));
         assert!(report.contains(&format!("correlated_flights\t{correlated_count}\n")));
         for (name, count) in [
@@ -4205,7 +4203,7 @@ mod recorded_hour_tests {
                 "compact report lacks {name}"
             );
         }
-        assert!(report.len() <= MAX_FRAME_REPORT_BYTES);
+        assert!(report.len() <= FRAME_TEXT_BYTES);
         // The hour summary carries the run totals and the newest cumulative counters.
         let mut total = RecordedHourSummary::default();
         add_hour_summary(&mut total, summary);

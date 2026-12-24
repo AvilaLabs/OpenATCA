@@ -171,19 +171,26 @@ fn report_form(recording: &Recording) -> Verdict {
 fn reported_required(recording: &Recording) -> Verdict {
     let mut b = Builder::new(
         "reported_required",
-        "every required alert and status of each frame is in its report, once",
+        "every required alert and status of each frame is in its report, once, or is counted there as left out of a full report",
     );
-    let (mut frames, mut items) = (0usize, 0usize);
+    let (mut frames, mut items, mut left_out) = (0usize, 0usize, 0u64);
     for a in answered(recording) {
         let Some(report) = &a.report else { continue };
         frames += 1;
+        let says = report.left_out_of(dif::ITEM_ALERT) + report.left_out_of(dif::ITEM_STATUS);
+        left_out += says;
+        if says > 0 {
+            if let Err(fault) = left_out_well(a.frame, report) {
+                b.fail(a.run, fault);
+            }
+        }
         for (section, index, class, ..) in required(a.frame) {
             items += 1;
             let found = report
                 .items
                 .iter()
                 .any(|i| i.section == section && usize::from(i.index) == index);
-            if !found {
+            if !found && says == 0 {
                 let what = if section == dif::ITEM_ALERT {
                     "alert of net"
                 } else {
@@ -200,9 +207,61 @@ fn reported_required(recording: &Recording) -> Verdict {
         return b.not_checkable("no frame was answered by a report that reads".into());
     }
     b.verdict(
-        format!("{items} required items in {frames} frames, each reported"),
-        "required items left out of the report",
+        format!(
+            "{items} required items in {frames} frames, each reported but {left_out} that full reports count as left out"
+        ),
+        "required items missing from a report, or left out of one that is not full, not by urgency or not as counted",
     )
+}
+
+/// Whether what `report` says it left out is what the rules allow (`PRESENTATION_REPORT.md`,
+/// section 2.5): the report is full, the items missing from it are as many of each net and kind as
+/// it says, and none of them is more urgent than one it holds.
+fn left_out_well(
+    frame: &dif::PresentationFrame,
+    report: &dif::PresentationReport,
+) -> Result<(), String> {
+    if report.items.len() < dif::REPORT_ITEMS_MAX {
+        return Err(format!(
+            "the report says it left items out and has room: it holds {} of {}",
+            report.items.len(),
+            dif::REPORT_ITEMS_MAX
+        ));
+    }
+    let urgency = |section: u8, index: usize| match section {
+        dif::ITEM_ALERT => frame.alerts.get(index).map_or(0, dif::alert_urgency),
+        _ => dif::URGENCY_STATUS,
+    };
+    let held = |section: u8, index: usize| {
+        report
+            .items
+            .binary_search_by_key(&(section, index), |i| (i.section, usize::from(i.index)))
+            .is_ok()
+    };
+    let mut missing = dif::PresentationReport::default();
+    let mut most_urgent = dif::URGENCIES;
+    for (section, index, class, ..) in required(frame) {
+        if !held(section, index) {
+            missing.leave_out(section, class);
+            most_urgent = most_urgent.min(urgency(section, index));
+        }
+    }
+    let says = report
+        .left_out
+        .iter()
+        .filter(|l| l.section != dif::LEFT_OUT_AURAL);
+    if !says.eq(missing.left_out.iter()) {
+        return Err("the items missing from the report are not as many of each net and kind as it says it left out".into());
+    }
+    let least_urgent = report
+        .items
+        .iter()
+        .map(|i| urgency(i.section, usize::from(i.index)))
+        .max();
+    if least_urgent.is_some_and(|held| held > most_urgent) {
+        return Err("the report left out an item more urgent than one it holds".into());
+    }
+    Ok(())
 }
 
 fn nothing_unsent(recording: &Recording) -> Verdict {
@@ -848,8 +907,28 @@ fn aural_presented(recording: &Recording) -> Verdict {
         };
         says = true;
         frames += 1;
+        events += sounding.len();
+        // Entries are the first in the frame's order; a full report counts the rest.
+        let sounding = match report.left_out_of(dif::LEFT_OUT_AURAL) {
+            0 => sounding,
+            n if entries.len() == dif::REPORT_AURAL_MAX
+                && n == sounding.len().saturating_sub(entries.len()) as u64 =>
+            {
+                sounding.into_iter().take(entries.len()).collect()
+            }
+            n => {
+                b.fail(
+                    a.run,
+                    format!(
+                        "the report says it left out {n} of {} sounding events and holds {}",
+                        sounding.len(),
+                        entries.len()
+                    ),
+                );
+                continue;
+            }
+        };
         for at in &sounding {
-            events += 1;
             match entries.iter().find(|e| usize::from(e.index) == *at) {
                 None => b.fail(
                     a.run,

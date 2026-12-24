@@ -570,3 +570,83 @@ fn a_training_status_is_a_banner_line_and_is_presented_with_the_banner_full_behi
     assert!(got[..lines].iter().all(|o| *o == YES));
     assert_eq!(got[lines], not(dif::REASON_LIST_FULL));
 }
+
+// Derivation: a report holds 1,024 items. Of 3 probe results (not required), 700 advisories, 400
+// cautions, 2 warnings, a terrain caution, a terrain warning, a level bust and 2 statuses the order
+// is the warnings, the terrain warning and the level bust (4), the cautions (401), then the
+// advisories, of which 1,024 - 405 = 619 fit, the first in the frame: 81 advisories and both
+// statuses are left out. Of 1,102 sounds the first 1,024 have entries.
+// REQ: OA-DIF-053
+#[test]
+fn a_report_that_is_full_holds_the_most_urgent_items_and_counts_the_rest() {
+    let mut f = frame();
+    let conflict = |key, grade| dif::AlertRecord {
+        grade,
+        ..alert(dif::NET_CONFLICT_ALERT, key)
+    };
+    let terrain = |key, state| dif::AlertRecord {
+        state,
+        ..alert(dif::NET_TERRAIN, key)
+    };
+    for key in 0..3 {
+        f.alerts.push(dif::AlertRecord {
+            flags: 0,
+            ..alert(dif::NET_CONFLICT_PROBE, key)
+        });
+    }
+    f.alerts.extend((0..700).map(|key| conflict(key, 1)));
+    f.alerts.extend((700..1_100).map(|key| conflict(key, 2)));
+    f.alerts.push(conflict(1_100, 3));
+    f.alerts.push(conflict(1_101, 3));
+    f.alerts.push(terrain(1_102, dif::MARK_CAUTION));
+    f.alerts.push(terrain(1_103, dif::MARK_WARNING));
+    f.alerts.push(alert(dif::NET_LEVEL_BUST, 1_104));
+    f.statuses.push(status(dif::STATUS_FROZEN, "A"));
+    f.statuses.push(status(dif::STATUS_FEED, "B"));
+    f.aural = vec![
+        dif::AuralEvent {
+            net: dif::NET_CONFLICT_ALERT,
+            ..dif::AuralEvent::default()
+        };
+        1_102
+    ];
+    let scratch = DisplayScratch::new(0, false);
+    let report = report_of(&f, &scratch, &[]);
+    assert_eq!(report.items.len(), dif::REPORT_ITEMS_MAX);
+    let held: Vec<usize> = report.items.iter().map(|i| usize::from(i.index)).collect();
+    let expected: Vec<usize> = (3..3 + 619).chain(703..1_108).collect();
+    assert_eq!(held, expected);
+    let left = |section, class, count| dif::ReportLeftOut {
+        section,
+        class,
+        count,
+    };
+    assert_eq!(
+        report.left_out,
+        [
+            left(dif::ITEM_ALERT, dif::NET_CONFLICT_ALERT, 81),
+            left(dif::ITEM_STATUS, dif::STATUS_FROZEN, 1),
+            left(dif::ITEM_STATUS, dif::STATUS_FEED, 1),
+            left(dif::LEFT_OUT_AURAL, dif::NET_CONFLICT_ALERT, 78),
+        ]
+    );
+    let entries = report.aural.expect("the entries");
+    assert!(entries.iter().map(|e| usize::from(e.index)).eq(0..1_024));
+    // One item fewer than the report holds, exactly as many, and one more.
+    f.aural.clear();
+    for (alerts, left_out) in [(1_019, 0), (1_022, 0), (1_023, 1)] {
+        f.alerts = (0..alerts).map(|key| conflict(key, 1)).collect();
+        let whole = report_of(&f, &scratch, &[]);
+        assert_eq!(whole.items.len(), 1_024.min(alerts as usize + 2));
+        assert_eq!(whole.left_out_of(dif::ITEM_STATUS), left_out, "{alerts}");
+        assert_eq!(whole.left_out.len() as u64, left_out);
+    }
+    // A place past what an item can name (a u16) has no item, and is counted.
+    f.alerts = (0..65_538).map(|key| conflict(key, 1)).collect();
+    f.alerts[65_535].grade = 3;
+    f.alerts[65_536].grade = 3;
+    let far = report_of(&f, &scratch, &[]);
+    assert_eq!(far.items.len(), dif::REPORT_ITEMS_MAX);
+    assert_eq!(far.items.last().unwrap().index, u16::MAX);
+    assert_eq!(far.left_out_of(dif::ITEM_ALERT), 65_538 - 1_024);
+}

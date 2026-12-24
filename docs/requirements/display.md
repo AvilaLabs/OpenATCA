@@ -2743,8 +2743,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-014** The engine marks as required every alert of every safety net but the conflict probe, whose results are a
   planning aid that is listed and not alarmed, and every status that reports a failure,
   a limit, a loss or a degraded function; the one status that is not required is the count of tracks not eligible for
-  reduced separation. The items of a report are the required items of its frame, each once, in the frame's order; the
-  engine refuses a report that lists others. Adding the report changes no byte of a frame that has no report status, and
+  reduced separation. The items of a report are the required items of its frame, each once, in the frame's order
+  (but for those a full report counts as left out, OA-DIF-053); the engine refuses a report that lists others. Adding the report changes no byte of a frame that has no report status, and
   no pixel or safety digest.
 - **OA-DIF-015** The reference display builds its report after each draw from what the draw placed, not from the frame:
   the list rows it drew and had places for, the targets on its map and their alert tags, the markers, ghosts and cues, the
@@ -2993,6 +2993,26 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 - **OA-DIF-052** Each text of the status is a row of the message table (743 to 746) and its number is found by the
   template of the row; no text of it fits two rows.
   - **Tests.** `tools/oa-regional-session/src/presentation_tests.rs` (`each_text_of_the_status_is_a_numbered_message_and_no_other`).
+
+- **OA-DIF-053** A display answers every frame with a report, however many items the frame requires. A report holds at most
+  1,024 items and 1,024 aural entries. When the frame requires more, the report holds the most urgent, in the frame's
+  order: warnings, lost protections and the alerts of nets without grades, then cautions, then advisories, then statuses,
+  and of the last grade that has room the first in the frame. A report of minor 4 states, after the aural entries of minor
+  3, how many it left out of each net, status kind and net of a sound; one that left nothing out is of minor 3 and keeps
+  its bytes. An entry with no aural entries before it, of another section, with a count of 0 or out of order is refused by a
+  named reason. The engine takes the report when its items and its counts together are the required items of the frame, and
+  refuses one that leaves items out and is not full. What was left out is counted, and all of it but the two statuses of
+  OA-DIF-017 and OA-DIF-018 raises REQUIRED NOT PRESENTED, under `NOT REPORTED`: nothing is known of it, so no grade excuses
+  it. The conformance kit has a frame of 1,103 required items (`crowded`) and fails a report that misses an item without
+  counting it, leaves one out with room to spare, counts wrongly or leaves out an item more urgent than one it holds.
+  The text file the console and the recorded run write of a frame is cut at its 512 KiB, with a last line that says so.
+  Neither limit ends an update.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-interface/tests/report.rs`; `crates/oa-reference-display/tests/report.rs`;
+    `crates/oa-display-kit/tests/left_out.rs`; `tools/oa-regional-session/src/operator_crowded_tests.rs`;
+    `tools/oa-regional-session/src/frame_text.rs`;
+    `tools/oa-display-kit-reference/tests/reference.rs`.
 
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
   the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's
