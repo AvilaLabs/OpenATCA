@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: '41 6 * * *'
   workflow_dispatch:
+    inputs:
+      node_simulation:
+        description: Also run the two node simulation jobs (45 minutes). A train leaves them out, because a seed alone does not stop a landing and the push to main runs them; a piece that changes the node asks for them
+        type: boolean
+        default: false
 concurrency:
   # Every landing is checked: runs on main never cancel each other.
   group: after-land-${{ github.sha }}-${{ github.event_name }}
@@ -744,6 +749,7 @@ jobs:
   # The toy engine, four shards of 3,200 seeds: the protocol alone.
   node-sim-toy:
     name: node simulation, toy engine (shard ${{ matrix.shard }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.node_simulation }}
     strategy:
       fail-fast: false
       matrix:
@@ -778,6 +784,7 @@ jobs:
   # which cargo's build directory gives it.
   node-sim-real:
     name: node simulation, regional engine
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.node_simulation }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

@@ -22,6 +22,11 @@ on:
         description: Also run the tests marked #[ignore] that match the filter
         type: boolean
         default: false
+      shards:
+        description: Split the tests over this many parallel jobs (each builds, then runs its share of the test names; clippy runs in the first only). 1 runs them as cargo does. For a package whose tests take long, such as oa-regional-session
+        type: choice
+        options: ['1', '4', '6']
+        default: '1'
       clippy:
         description: Also run clippy on the same packages with the flags of CI's check job, so any warning fails it except too_many_lines and too_many_arguments, which CI's baseline gate decides
         type: boolean
@@ -34,6 +39,12 @@ permissions:
   contents: read
 jobs:
   test:
+    # One job named "test" when there is one share; "test 0/4" and so on when the tests are split. The landing takes every one.
+    name: ${{ inputs.shards == '1' && 'test' || format('test {0}/{1}', matrix.shard, inputs.shards) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards == '6' && '[0,1,2,3,4,5]' || inputs.shards == '4' && '[0,1,2,3]' || '[0]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -59,6 +70,8 @@ jobs:
           FILTER: ${{ inputs.filter }}
           RELEASE: ${{ inputs.release }}
           IGNORED: ${{ inputs.ignored }}
+          SHARDS: ${{ inputs.shards }}
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           args=(--locked)
@@ -70,13 +83,27 @@ jobs:
           done
           extra=()
           [[ "$IGNORED" == true ]] && extra+=(--include-ignored)
-          if [[ -n "$FILTER" ]]; then
+          if [[ "$SHARDS" != 1 ]]; then
+            # Every test name of every test program of the packages (unit, integration and doc tests), sorted, and
+            # this job's share of them: each name in exactly one share. A name is run in every program that has it.
+            listed=(--list --format terse)
+            [[ -n "$FILTER" ]] && listed+=("$FILTER")
+            cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${listed[@]}" > all-tests.txt
+            sed -n 's/: test$//p' all-tests.txt | sort -u > names.txt
+            awk -v n="$SHARDS" -v i="$SHARD" '(NR - 1) % n == i' names.txt > share.txt
+            echo "share $SHARD of $SHARDS: $(wc -l < share.txt) of $(wc -l < names.txt) test names"
+            [[ -s names.txt ]] || { echo "no test listed"; exit 2; }
+            if [[ -s share.txt ]]; then
+              mapfile -t names < share.txt
+              cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" --exact "${names[@]}"
+            fi
+          elif [[ -n "$FILTER" ]]; then
             cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}" "$FILTER"
           else
             cargo +1.89.0 test "${args[@]}" "${pkgs[@]}" -- "${extra[@]}"
           fi
       - name: Clippy on the named packages
-        if: inputs.clippy
+        if: inputs.clippy && matrix.shard == 0
         env:
           CRATES: ${{ inputs.crates }}
         run: |
