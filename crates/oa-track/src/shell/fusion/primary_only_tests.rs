@@ -147,12 +147,14 @@ fn handed(height: bool, scans: i64) -> (Fusion, Vec<i64>) {
             -50_000.0 + 200.0 * (k * 12) as f64,
             30_000.0,
             k * SCAN,
-            k < scans,
+            true,
         );
         if !height {
             p.alt_ft = NONE_ALT;
         }
-        fusion_plots(&mut f, 0, &[p]);
+        if k < scans {
+            fusion_plots(&mut f, 0, &[p]);
+        }
         fusion_advance(&mut f, k * SCAN, &mut out);
     }
     fusion_finish(&mut f, 15 * SCAN, &mut out);
@@ -174,8 +176,27 @@ fn the_plots_no_track_took_are_handed_over_once_and_no_others() {
     assert_eq!(fusion_untaken_lost(&f), 0);
     fusion_clear_untaken(&mut f);
     assert!(fusion_untaken(&f).is_empty());
-    // Two plots make no track: the candidate's plots come when it can no longer make one.
+    // Two plots make no track: the candidate's plots come at the latest when the run ends.
     let (_, times) = handed(true, 2);
+    assert_eq!(times, [0, SCAN]);
+}
+
+// A candidate's plots are given back once a later plot shows that it can make no track.
+// REQ: OA-TRK-492
+#[test]
+fn a_candidate_that_makes_no_track_gives_its_plots_back_in_the_run() {
+    let mut f = fusion();
+    fusion_enable_primary_handoff(&mut f);
+    let mut out = output_new(1 << 18);
+    for k in [0, 1, 10] {
+        let mut p = plot_at(200.0 * (k * 12) as f64, 30_000.0, k * SCAN, k < 2);
+        if k >= 2 {
+            p.alt_ft = NONE_ALT;
+        }
+        fusion_plots(&mut f, 0, &[p]);
+        fusion_advance(&mut f, (k + 1) * SCAN, &mut out);
+    }
+    let times: Vec<i64> = fusion_untaken(&f).iter().map(|u| u.t_ns).collect();
     assert_eq!(times, [0, SCAN]);
 }
 

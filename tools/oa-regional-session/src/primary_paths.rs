@@ -219,7 +219,8 @@ mod tests {
         }
     }
 
-    // A plot that comes late, a candidate's given back among them, ends no path and breaks none.
+    // A plot that comes late, a candidate's given back among them, ends and breaks no path that
+    // stood: it starts one of its own, which the next plots end.
     // REQ: OA-TRK-492
     #[test]
     fn a_late_plot_neither_ends_nor_breaks_a_path() {
@@ -239,7 +240,8 @@ mod tests {
             (got[0].t_ns, got[0].vel_mps),
             (begun[0].t_ns, begun[0].vel_mps)
         );
-        assert_eq!(with.counts().ended, 0);
+        assert_eq!(with.counts().ended, 1);
+        assert_eq!(with.counts().started, clean.counts().started + 1);
     }
 
     // More plots of a radar's second than a call takes, and more paths than the pool holds, are

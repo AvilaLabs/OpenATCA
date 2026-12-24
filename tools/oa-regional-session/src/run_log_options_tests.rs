@@ -230,7 +230,7 @@ fn the_log_of_a_run_replays_with_any_two_of_the_options_that_log_a_record_at_the
     std::fs::create_dir_all(&base).unwrap();
     let mut failed = Vec::new();
     let sets = sets();
-    assert_eq!(sets.len(), 1 + 2 * 13 + 13 * 12 / 2);
+    assert_eq!(sets.len(), 1 + 2 * 14 + 14 * 13 / 2);
     for (n, on) in sets.iter().enumerate() {
         let dir: PathBuf = base.join(n.to_string());
         std::fs::create_dir(&dir).unwrap();

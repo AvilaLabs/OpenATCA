@@ -2521,7 +2521,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     took it and no candidate used it, or, for a plot a candidate used, 5 of its radar's periods on if the candidate
     has become no track. The session offers them after the fusion's step, a radar's second a call, in time order; a
     second whose plots come in two steps is two calls, so a plot of the first call takes a path before a cheaper one
-    of the second can. A late plot ends no path and joins none. The pool holds 49,152 paths, 12.9 MB at 544 radars.
+    of the second can. A late plot ends no path
+    and joins none; it starts one of its own, which the next plots end. The pool holds 49,152 paths, 12.9 MB at 544 radars.
     The counts are written to `primary-paths.tsv` and said in one line on the console when the run ends.
   - **Limits of a session.** A plot the fusion drops before its second is processed (over a queue, too old, a copy)
     is not handed over. At most 16,384 plots wait for the session and 8,192 on candidates; one over is counted, and
@@ -2541,7 +2542,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `the_same_plots_twice_begin_the_same_targets_bit_for_bit` (`core/primary/tests.rs`);
     `an_aircraft_with_no_transponder_begins_and_no_plot_of_a_tracked_one_is_offered` (`oa-ppb` `tests/primary.rs`);
     `the_plots_no_track_took_are_handed_over_once_and_no_others`,
-    `the_hand_over_is_empty_and_takes_no_bytes_until_it_is_turned_on`, `a_full_list_drops_the_plot_and_counts_it`
+    `the_hand_over_is_empty_and_takes_no_bytes_until_it_is_turned_on`, `a_full_list_drops_the_plot_and_counts_it`,
+    `a_candidate_that_makes_no_track_gives_its_plots_back_in_the_run`
     (`oa-track` `shell/fusion/`); `a_primary_only_aircraft_begins_one_target_live_replayed_and_taken_over`,
     `a_late_plot_neither_ends_nor_breaks_a_path`,
     `a_call_or_a_pool_that_is_full_counts_what_it_cannot_hold_and_goes_on` (`oa-regional-session`).
