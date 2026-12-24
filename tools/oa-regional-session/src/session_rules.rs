@@ -68,6 +68,28 @@ pub(crate) fn name_in_log(runtime: &mut RegionalRuntime, log: &mut FileLog) -> R
         .map(|_| ())
 }
 
+/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
+/// or the default under a minimum below 5 NM, so that every log written under such a minimum
+/// states them and a replay can tell a log from before the rule (OA-CA-070).
+pub(crate) fn set_session_separation(
+    runtime: &mut RegionalRuntime,
+    log: Option<&mut FileLog>,
+    given: Option<crate::separation_mode::SeparationSettings>,
+) -> Result<(), String> {
+    let Some(settings) = given
+        .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
+    else {
+        return Ok(());
+    };
+    match log {
+        Some(log) => {
+            log.apply_strict(runtime, &LogInput::SeparationSettings(settings))?;
+        }
+        None => crate::runtime::regional_set_separation(runtime, settings),
+    }
+    Ok(())
+}
+
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
 pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 4] {

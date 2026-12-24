@@ -61,7 +61,7 @@
     "tools/oa-regional-measure/src/whole_nas.rs": 3235,
     "tools/oa-regional-session/src/adsb_check.rs": 2318,
     "tools/oa-regional-session/src/alert_control.rs": 2865,
-    "tools/oa-regional-session/src/cli.rs": 5192,
+    "tools/oa-regional-session/src/cli.rs": 5180,
     "tools/oa-regional-session/src/commands.rs": 2587,
     "tools/oa-regional-session/src/entry_live_tests.rs": 4127,
     "tools/oa-regional-session/src/flight.rs": 3264,
@@ -72,11 +72,11 @@
     "tools/oa-regional-session/src/msaw_provider/cifp.rs": 2083,
     "tools/oa-regional-session/src/msaw_provider/floors.rs": 3959,
     "tools/oa-regional-session/src/nam_flight.rs": 2406,
-    "tools/oa-regional-session/src/operator.rs": 10236,
+    "tools/oa-regional-session/src/operator.rs": 10145,
     "tools/oa-regional-session/src/presentation.rs": 2697,
     "tools/oa-regional-session/src/probe_cycle.rs": 5219,
     "tools/oa-regional-session/src/route.rs": 2880,
-    "tools/oa-regional-session/src/runtime.rs": 13456,
+    "tools/oa-regional-session/src/runtime.rs": 13422,
     "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs": 3511,
     "tools/oa-regional-session/src/separation_mode.rs": 3050,
     "tools/oa-regional-session/src/surveillance.rs": 24282,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 990428
+  "rust_lines": 992146
 }

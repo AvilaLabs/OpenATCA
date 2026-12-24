@@ -574,6 +574,15 @@ fn inspect_resuming(
             verified_checkpoint: None,
             expected_checkpoint: Some(config.checkpoint),
         },
+        // A later program's record is not a break: this watcher cannot verify the chain.
+        Err(LogError::BrokenRecord {
+            error: AuditError::UnknownAction(_),
+            ..
+        }) => WatchSample {
+            status: WatchStatus::VerificationUnavailable,
+            verified_checkpoint: None,
+            expected_checkpoint: Some(config.checkpoint),
+        },
         Err(LogError::BrokenRecord { .. }) => WatchSample {
             status: WatchStatus::ChainBroken,
             verified_checkpoint: None,

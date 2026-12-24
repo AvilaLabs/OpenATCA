@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-787 texts, 713 of them failures or refusals: 234 already named a next action, 420 changed to name one (262 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+789 texts, 715 of them failures or refusals: 234 already named a next action, 422 changed to name one (264 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -225,8 +225,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-212 | `source category index; REPORT TO TECHNICIAN` | an internal category index is out of range | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-213 | `source sequence overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-214 | `take confirmation returned no result; REPORT TO TECHNICIAN` | a take confirmation gives no result (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-215 | `unexpected evidence for the controller registry; REPORT TO TECHNICIAN` | the input log answers the registry with other evidence | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-216 | `unexpected evidence for the sector config; REPORT TO TECHNICIAN` | the input log answers the sector config with other evidence | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
+| MSG-215 | `unexpected evidence for the controller registry; REPORT TO TECHNICIAN` | the input log answers the registry with other evidence | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_session.rs` |
+| MSG-216 | `unexpected evidence for the sector config; REPORT TO TECHNICIAN` | the input log answers the sector config with other evidence | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_session.rs` |
 | MSG-217 | `unexpected evidence {}; REPORT TO TECHNICIAN` | the input log answers an entry with other evidence | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-218 | `unknown, duplicated or misplaced option: {key}; correct the option and start again` | an option is not known, is repeated or is out of place | correct the option and start again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-219 | `{kind} requires a completed current frame; enter NEXT` | a sign-in, relief or sign-out is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
@@ -760,6 +760,8 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-829 | `audit file already holds records; keep it and give a new file; REPORT TO TECHNICIAN` | a run, a console or a restart is started on an audit file that another session wrote records to; the count, and the bytes of a last record cut short, follow | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
 | MSG-830 | `audit file has a record that does not verify; keep it as it is and give a new file; REPORT TO TECHNICIAN` | a record of the audit file a session is given is whole and wrong, or the damage is ahead of the last record; the number of the record follows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
 | MSG-831 | `audit file ended in a record cut short, now cut off; REPORT TO TECHNICIAN` | a crash ended the session before in the middle of a record; the bytes cut off, the file that keeps them and the number of the last whole record follow | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
+| MSG-835 | `the start of the session could not be recorded on its entry chain; REPORT TO TECHNICIAN` | the first record of the entry chain could not be written, so the session did not start | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/session_change.rs` |
+| MSG-836 | `SESSION END NOT RECORDED; REPORT TO TECHNICIAN` | the entry chain did not take the record of the end of the session, or did not answer; the close went on | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/session_change.rs` |
 | MSG-759 | `TRAINING REFUSES LIVE INPUT: {name}` | a training session was started with a live input source (an --input recording, or a --weather directory, whose real weather over simulated traffic would be read as real); the start is refused, the refusal is counted and nothing starts | correct the options and start again: a training session takes its scenario only | `tools/oa-regional-session/src/training.rs` |
 | MSG-753 | `WX ENROUTE MRMS {age} MIN OLD` | the en route weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn | none | `crates/oa-wx/src/notice.rs` |
 | MSG-754 | `WX TERMINAL MRMS {age} MIN OLD` | the terminal weather layer holds NOAA MRMS precipitation no older than its stale limit (6 minutes unless configured); the text gives its age in whole minutes, rounded down, and stands as long as the layer is drawn | none | `crates/oa-wx/src/notice.rs` |

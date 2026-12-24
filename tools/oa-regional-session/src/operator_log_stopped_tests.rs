@@ -87,7 +87,7 @@ fn session_with(name: &str, controls: bool) -> Session {
     let source = crate::cli::ModelSource::Synthetic;
     let (mut runner, _, _) = init_runner(&output, &source, batches, Some(&log)).unwrap();
     if controls {
-        accept_controls(&mut runner);
+        accept_controls(&mut runner, &log);
     }
     run_line(&mut runner, "NEXT");
     run_line(&mut runner, "NEXT");
@@ -374,8 +374,8 @@ fn an_entry_applied_after_the_stop_is_recorded_and_its_outcome_is_not_known() {
     fs::write(left.output.join("manifest.tsv"), &manifest).unwrap();
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
-        assert!(line.starts_with("outcome_not_logged\t1\t"), "{line}");
-        assert!(line.ends_with(&not_known(1)), "{line}");
+        assert!(line.starts_with("outcome_not_logged\t2\t"), "{line}");
+        assert!(line.ends_with(&not_known(2)), "{line}");
     }
     left.assert_no_bundle();
     // A refusal may be among entries that were lost, and the replay says that some were.
@@ -383,7 +383,7 @@ fn an_entry_applied_after_the_stop_is_recorded_and_its_outcome_is_not_known() {
     fs::write(left.output.join("manifest.tsv"), lost).unwrap();
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
-        let lost = format!("{}, entries were lost from the chain", not_known(1));
+        let lost = format!("{}, entries were lost from the chain", not_known(2));
         assert!(line.ends_with(&lost), "{line}");
     }
 }
@@ -406,8 +406,8 @@ fn an_entry_recorded_in_the_log_and_applied_after_the_stop_has_an_outcome_that_w
     let left = session.killed();
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
-        assert!(line.starts_with("outcome_not_logged\t1\t"), "{line}");
-        let said = format!("{}{NO_MANIFEST}", not_known(1));
+        assert!(line.starts_with("outcome_not_logged\t2\t"), "{line}");
+        let said = format!("{}{NO_MANIFEST}", not_known(2));
         assert!(line.ends_with(&said), "{line}");
         assert!(!text.contains("entry_chain_after_log"), "{text}");
     }
@@ -450,15 +450,16 @@ fn an_expired_take_whose_record_waits_at_the_stop_is_not_a_command_with_no_outco
     let (left, result) = session.quit();
     assert_eq!(result, Ok(()));
     for text in left.replays(BEFORE + 2) {
-        // The offer is record 1, the expired take 2 and the take that was sent 3.
+        // The start is record 1, the offer 2, the expired take 3 and the take that was sent 4.
         let line = line_of(&text, "");
-        assert!(line.starts_with("outcome_not_logged\t3\t"), "{line}");
+        assert!(line.starts_with("outcome_not_logged\t4\t"), "{line}");
         assert!(line.contains("TakeHandoff"), "{line}");
         assert!(
-            line.contains("\trecorded as 3, no refusal on the chain; "),
+            line.contains("\trecorded as 4, no refusal on the chain; "),
             "{line}"
         );
-        assert!(text.contains("\nentry_chain_after_log\t2\t"), "{text}");
+        // The expired take, the take that was sent and the end of the session.
+        assert!(text.contains("\nentry_chain_after_log\t3\t"), "{text}");
     }
 }
 
@@ -479,9 +480,9 @@ fn an_entry_refused_after_the_stop_is_told_from_the_entry_chain() {
     assert_eq!(result, Ok(()));
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
-        assert!(line.starts_with("outcome_not_logged\t1\t"), "{line}");
+        assert!(line.starts_with("outcome_not_logged\t2\t"), "{line}");
         assert!(
-            line.contains("\trecorded as 1 and refused as 2: "),
+            line.contains("\trecorded as 2 and refused as 3: "),
             "{line}"
         );
         assert!(line.contains("not recorded"), "{line}");
@@ -528,8 +529,8 @@ fn an_entry_across_the_stop_of_a_killed_session_has_an_outcome_that_was_not_logg
     let left = session.killed();
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
-        assert!(line.starts_with("outcome_not_logged\t1\t"), "{line}");
-        let said = format!("{}{NO_MANIFEST}", not_known(1));
+        assert!(line.starts_with("outcome_not_logged\t2\t"), "{line}");
+        let said = format!("{}{NO_MANIFEST}", not_known(2));
         assert!(line.ends_with(&said), "{line}");
         assert!(
             text.contains("\nentry_chain_after_log\t2\t00:01:10\n"),
@@ -846,7 +847,7 @@ fn a_flight_entry_sent_twice_in_one_step_is_not_said_to_be_refused() {
     for text in left.replays(BEFORE + 1) {
         let line = entry_of(&text);
         assert!(
-            line.contains("\tthe chain cannot tell which: its position, action, target and time are those of 2 command(s) of the log, records 1, refusals 2; "),
+            line.contains("\tthe chain cannot tell which: its position, action, target and time are those of 2 command(s) of the log, records 2, refusals 3; "),
             "{line}"
         );
     }

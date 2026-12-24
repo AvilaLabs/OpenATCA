@@ -145,7 +145,7 @@ fn ink(
 
 // Derivation: every command below is refused, so none changes the scope; the frames are those of a
 // run that typed none. Each refusal is answered word for word and is a record on the entry chain
-// (the chain holds 11 view records and the ACTOR, a setting of the scope, is not an entry). Range
+// (the chain holds the start, 11 view records and the ACTOR, a setting of the scope, is not an entry). Range
 // limits are 1 to 1000 NM; the latitude 95 and longitude -181 are no position on the globe; a
 // fix the adaptation lacks and an offset past 2,000 NM are refused by name; the viewing profile is
 // refused while text rows do not follow it, as at a run's start.
@@ -178,7 +178,7 @@ fn every_refused_view_command_is_answered_and_audited_and_moves_nothing() {
         "{}",
         rows[9]
     );
-    assert_eq!(rows[10], "RANGE UNIT 1 1 NM AUDIT 11");
+    assert_eq!(rows[10], "RANGE UNIT 1 1 NM AUDIT 12");
     assert_eq!(
         rows[11],
         "RANGE REFUSED: the range is already the least of 1 to 1000 NM"
@@ -214,8 +214,8 @@ fn a_view_command_needs_an_actor() {
     cleanup(&asked);
 }
 
-// Derivation: RANGE 90 is the first entry (AUDIT 1), CENTRE 41.5 -87.25 the second, FIXB the third
-// (41.0, -85.0, the synthetic adaptation's second fix), an offset of 10 NM north and 5.5 west
+// Derivation: RANGE 90 is the first entry (AUDIT 2, behind the session's start), CENTRE 41.5
+// -87.25 the second, FIXB the third (41.0, -85.0, the synthetic adaptation's second fix), an offset of 10 NM north and 5.5 west
 // the fourth, RANGE OUT the fifth (90 steps out to 100), RANGE IN the sixth (back to 90). The
 // frame drawn after them differs from the plain run's and from the frame before them.
 // REQ: OA-DSP-133
@@ -230,12 +230,12 @@ fn a_controller_sets_range_and_centre_and_the_next_frame_follows() {
     assert_eq!(
         rows,
         [
-            "RANGE UNIT 1 90 NM AUDIT 1",
-            "CENTRE UNIT 1 41.5000000 -87.2500000 AUDIT 2",
-            "CENTRE UNIT 1 41.0000000 -85.0000000 AUDIT 3",
-            "CENTRE UNIT 1 41.1663829 -85.1216066 AUDIT 4",
-            "RANGE UNIT 1 100 NM AUDIT 5",
-            "RANGE UNIT 1 80 NM AUDIT 6",
+            "RANGE UNIT 1 90 NM AUDIT 2",
+            "CENTRE UNIT 1 41.5000000 -87.2500000 AUDIT 3",
+            "CENTRE UNIT 1 41.0000000 -85.0000000 AUDIT 4",
+            "CENTRE UNIT 1 41.1663829 -85.1216066 AUDIT 5",
+            "RANGE UNIT 1 100 NM AUDIT 6",
+            "RANGE UNIT 1 80 NM AUDIT 7",
         ],
         "{rows:#?}"
     );

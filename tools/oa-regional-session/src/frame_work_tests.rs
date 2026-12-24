@@ -288,11 +288,12 @@ fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
     assert_eq!(encode_input(&LogInput::Node).unwrap(), (58, vec![]));
     assert_eq!(decode_input(58, &[]).unwrap(), LogInput::Node);
     assert!(decode_input(58, &[0]).is_err());
-    // Tag 57 is the record of the rules, and none past 58 is a record of this log.
+    // Tag 57 is the record of the rules, 59 is of what the session itself does, and none past it is
+    // a record of this log.
     let rules = LogInput::SessionRules { number: 1 };
     assert_eq!(decode_input(57, &[1, 0]).unwrap(), rules);
     assert_eq!(encode_input(&rules).unwrap(), (57, vec![1, 0]));
-    for tag in 59..=u8::MAX {
+    for tag in crate::session_change::KIND + 1..=u8::MAX {
         assert_eq!(
             decode_input(tag, &[]),
             Err(CodecError::UnknownTag("input", tag))

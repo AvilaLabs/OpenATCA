@@ -250,7 +250,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 // Entries made on the console with the deferral on are admitted, recorded on the chain by the
 // writer, taken by a flush, and applied, by the loop's own passes and nothing else; every one is
-// accepted, the chain holds one record each, and the log replays to the evidence the run wrote.
+// accepted, the chain holds the start and one record each, and the log replays to the evidence the
+// run wrote.
 // REQ: OA-REG-116
 #[test]
 fn entries_made_on_the_console_are_accepted_by_the_loop_and_the_log_replays() {
@@ -280,7 +281,7 @@ fn entries_made_on_the_console_are_accepted_by_the_loop_and_the_log_replays() {
     let checkpoint = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
     let mut records = 0;
     oa_audit_log::shell::read_records(&chain, checkpoint, &mut |_| records += 1).unwrap();
-    assert_eq!(records, 6, "one record for each entry");
+    assert_eq!(records, 7, "the start and one record for each entry");
     runner.finish_log().unwrap();
     let evidence = crate::input_log_file::evidence_path(&log);
     let replayed = replay_input_log_with_files(
@@ -317,7 +318,7 @@ fn logged_expired_takes(inputs: &[LogInput]) -> Vec<&'static str> {
 // Derivation: a take waits 5 s for its ENTER, so one at 5 s finds it expired. The console
 // waits for no record there, so with the entries deferred the record goes through the outbox, as an
 // input of its own; appended beside the outbox it would be refused and the take not recorded. The
-// offer, the expired take and the request after it are three records of the chain, in that order.
+// offer, the expired take and the request after it are on the chain behind the start, in that order.
 // REQ: OA-REG-116, OA-AUDIT-018
 #[test]
 fn a_take_left_to_expire_with_deferral_on_is_queued_recorded_and_replayed() {
@@ -363,8 +364,8 @@ fn a_take_left_to_expire_with_deferral_on_is_queued_recorded_and_replayed() {
     .unwrap();
     assert_eq!(
         results,
-        [false, true, false],
-        "offer, expired take, request"
+        [false, false, true, false],
+        "start, offer, expired take, request"
     );
     runner.finish_log().unwrap();
     assert_eq!(

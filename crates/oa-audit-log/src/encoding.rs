@@ -134,7 +134,7 @@ pub(super) fn decode_v2(bytes: &[u8]) -> Result<Record, AuditError> {
     let time_ns = read_u64(bytes, &mut pos)?;
     let principal = read_u64(bytes, &mut pos)?;
     let role = decode_role(read_u8(bytes, &mut pos)?)?;
-    let action = decode_action(read_u8(bytes, &mut pos)?)?;
+    let action_code = read_u8(bytes, &mut pos)?;
     let target_len = read_u8(bytes, &mut pos)?;
     if usize::from(target_len) > TARGET_CAPACITY {
         return Err(AuditError::InvalidChain);
@@ -170,6 +170,13 @@ pub(super) fn decode_v2(bytes: &[u8]) -> Result<Record, AuditError> {
     if pos != bytes.len() || u32::from_le_bytes(closing) as usize != bytes.len() {
         return Err(AuditError::InvalidChain);
     }
+    let action = match decode_action(action_code) {
+        Ok(action) => action,
+        // A whole record that hashes to its digest is of a later program, and is said to be; one
+        // that does not is broken like any other.
+        Err(_) if hashes_to(bytes, &digest) => return Err(AuditError::UnknownAction(action_code)),
+        Err(error) => return Err(error),
+    };
     let record = Record {
         sequence,
         event: Event {
@@ -189,6 +196,13 @@ pub(super) fn decode_v2(bytes: &[u8]) -> Result<Record, AuditError> {
         return Err(AuditError::InvalidChain);
     }
     Ok(record)
+}
+
+/// Whether `digest` is the hash of the V2 record `bytes`: of all before the digest and the closing
+/// length.
+fn hashes_to(bytes: &[u8], digest: &[u8; 32]) -> bool {
+    let hashed = bytes.len().checked_sub(32 + 4);
+    hashed.and_then(|end| bytes.get(..end)).map(sha256) == Some(*digest)
 }
 
 fn decode_role(code: u8) -> Result<Role, AuditError> {
@@ -214,6 +228,7 @@ fn decode_action(code: u8) -> Result<Action, AuditError> {
         10 => Action::AlertAcknowledge,
         11 => Action::ControllerEntry,
         12 => Action::ChainGap,
+        13 => Action::SessionChange,
         _ => return Err(AuditError::InvalidChain),
     })
 }

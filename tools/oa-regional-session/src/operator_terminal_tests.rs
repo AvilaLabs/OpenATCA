@@ -27,10 +27,10 @@ impl Keys for Queued {
     }
 }
 
-struct Console {
-    runner: SessionRunner,
-    output: PathBuf,
-    log: PathBuf,
+pub(super) struct Console {
+    pub(super) runner: SessionRunner,
+    pub(super) output: PathBuf,
+    pub(super) log: PathBuf,
     terminal: Terminal,
     keys: Queued,
     line: String,
@@ -39,7 +39,7 @@ struct Console {
 
 impl Console {
     /// A console with a frame shown, a flight selected and unit 1 as its actor.
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let name = format!("terminal-{name}");
         let log = std::env::temp_dir().join(format!("oa-{name}-{}.oalog", std::process::id()));
         let (mut runner, output) = runner_with(&name, &log, 20, true);
@@ -55,7 +55,7 @@ impl Console {
         }
     }
 
-    fn pass(&mut self, active: bool) -> Result<bool, String> {
+    pub(super) fn pass(&mut self, active: bool) -> Result<bool, String> {
         self.terminal.pass(
             &mut self.runner,
             &mut self.keys,
@@ -89,7 +89,7 @@ impl Console {
         row.split('\t').map(str::to_owned).collect()
     }
 
-    fn remove(self) {
+    pub(super) fn remove(self) {
         for file in [
             crate::input_log_file::evidence_path(&self.log),
             crate::log_stop::stop_path(&self.log),

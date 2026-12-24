@@ -185,19 +185,19 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
         mine,
         [
             "ACTOR 1: no controller is signed in at unit 1",
-            "SIGNIN UNIT 1 NONE TO ALPHA AUDIT 1",
+            "SIGNIN UNIT 1 NONE TO ALPHA AUDIT 2",
             "ACTOR 1",
             "SIGNIN REFUSED: unit 1 is held by ALPHA: use RELIEF",
             "SIGNIN REFUSED: ALPHA is already signed in at unit 1",
             "SIGNIN REFUSED: ZULU is not in the controller registry; use a name from the registry",
             "SIGNOUT REFUSED: no controller is signed in at unit 2",
-            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 6",
+            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 7",
             "ACTOR 1: no controller is signed in at unit 1",
         ],
         "{rows:#?}"
     );
-    // The refusals that reach the chain are audited too: the sign-in is entry 1, the four
-    // refusals 2 to 5 and the sign-out 6.
+    // The refusals that reach the chain are audited too: the start of the session is record
+    // 1, the sign-in 2, the four refusals 3 to 6 and the sign-out 7.
     let chain = entry_chain(&run);
     assert_eq!(chain.matches("SIGN-IN-V1").count(), 6, "{chain}");
     cleanup(&run);
@@ -205,7 +205,7 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
 
 // Derivation: ALPHA at unit 1 and BRAVO at unit 2. RELIEF 1 BRAVO is refused (BRAVO is at unit 2);
 // RELIEF 1 ALPHA is refused (already holds); RELIEF 1 CHARLIE hands the position over in one
-// record (entry 5 after the two sign-ins and the two refusals), ALPHA out and CHARLIE in. The sectors, which unit 1 holds, are listed before and after
+// record (record 6 after the start, the two sign-ins and the two refusals), ALPHA out and CHARLIE in. The sectors, which unit 1 holds, are listed before and after
 // and are the same lines: the relief moves no sector. RELIEF 2 BRAVO on a held-by-BRAVO position
 // is refused, and RELIEF 1 on an empty position is refused after a sign-out.
 // REQ: OA-FLT-066
@@ -235,8 +235,8 @@ fn a_relief_hands_the_position_over_in_one_record_and_loses_nothing_owned() {
         [
             "RELIEF REFUSED: BRAVO is already signed in at unit 2",
             "RELIEF REFUSED: ALPHA already holds unit 1",
-            "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 5 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
-            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 6",
+            "RELIEF 1 ALPHA TO CHARLIE OFFERED AUDIT 6 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 CHARLIE IN 300 S",
+            "ACCEPT RELIEF UNIT 1 ALPHA TO CHARLIE AUDIT 7",
             "RELIEF REFUSED: no controller is signed in at unit 1 to relieve; use SIGNIN",
         ],
         "{rows:#?}"
@@ -342,7 +342,7 @@ fn only_a_viewing_profile_is_named_as_not_applied_and_the_rest_is_live() {
     let rows = console_rows(&run.journal);
     assert!(
         rows.iter()
-            .any(|r| r == "SIGNIN UNIT 1 NONE TO BRAVO AUDIT 1 NOT APPLIED PROFILE"),
+            .any(|r| r == "SIGNIN UNIT 1 NONE TO BRAVO AUDIT 2 NOT APPLIED PROFILE"),
         "{rows:#?}"
     );
     assert!(entry_chain(&run).contains("not_applied\tPROFILE"));
@@ -546,7 +546,7 @@ fn a_relief_offer_shows_the_briefing_and_changes_nothing_until_accepted() {
     let text = rows.join("\n");
     assert!(
         text.contains(
-            "RELIEF 1 ALPHA TO BRAVO OFFERED AUDIT 2 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 BRAVO IN 300 S"
+            "RELIEF 1 ALPHA TO BRAVO OFFERED AUDIT 3 | READ: BRIEF 1 1 TO 28 | ACCEPT RELIEF 1 BRAVO IN 300 S"
         ),
         "{text}"
     );
@@ -653,7 +653,7 @@ fn a_sign_out_drops_an_open_offer_and_a_completed_relief_is_audited_after_the_of
         "{text}"
     );
     assert!(
-        text.contains("RELIEF UNIT 1 ALPHA TO BRAVO AUDIT 7"),
+        text.contains("RELIEF UNIT 1 ALPHA TO BRAVO AUDIT 8"),
         "{text}"
     );
     let chain = entry_chain(&run);
@@ -935,13 +935,17 @@ fn without_a_registry_the_log_and_the_journal_are_the_same_bytes_run_to_run() {
     let second = session(script, &ConsoleFiles::default()).unwrap();
     // A step record and a clock record carry clock readings, which differ run to run, and so does the
     // time a report says its frame became visible (8 bytes at 64, after the 8 of the frame number it
-    // answers); every other record is the same bytes, and those are the same size.
+    // answers), and the two readings of a session's start and end (59; 16 bytes at 17, after the change,
+    // the principal and the time). Every other record is the same bytes, and those are the same size.
     let shape = |run: &Run| {
         log_records(&run.log)
             .into_iter()
             .map(|(kind, mut body)| {
                 if kind == 41 {
                     body[64..72].fill(0);
+                }
+                if kind == 59 {
+                    body[17..33].fill(0);
                 }
                 if kind == 1 || kind == 8 {
                     (kind, vec![body.len() as u8])
@@ -957,10 +961,9 @@ fn without_a_registry_the_log_and_the_journal_are_the_same_bytes_run_to_run() {
         assert_eq!(x, y);
     }
     assert_eq!(a.lines().count(), b.lines().count());
-    assert_eq!(
-        fs::read(first.output.join("entry-audit.log")).ok(),
-        fs::read(second.output.join("entry-audit.log")).ok()
-    );
+    for run in [&first, &second] {
+        assert!(!entry_chain(run).contains("SIGN-IN-V1"));
+    }
     assert!(signin_records(&first.log).is_empty());
     for absent in ["RELIEFBRIEF", "SIGNIN\t"] {
         assert!(!first.journal.contains(absent), "{absent}");

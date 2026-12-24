@@ -127,7 +127,7 @@ pub(crate) fn landed_rows(
     if let Some((mut file, mut at)) = open_at(path, expected, slot.gap.length()) {
         let mut marked = false;
         while next < rows.len() {
-            let Some((record, reached)) = record_after(&mut file, at) else {
+            let Ok(Some((record, reached))) = record_after(&mut file, at) else {
                 break;
             };
             at = reached;
@@ -199,15 +199,21 @@ fn open_at(
 }
 
 /// Gives `visit` every record of the chain at `path`, in order, up to its end or a torn record.
-/// `None` when the chain cannot be read or does not hold `expected`; what was visited is then
-/// not to be used. A record's sequence says whether it is after `expected`.
+/// `Err` says why when the chain cannot be read, does not hold `expected`, or has a whole record of a
+/// later program; what was visited is then not to be used. A record's sequence says whether it is
+/// after `expected`.
 pub(crate) fn walk_chain(
     path: &std::path::Path,
     expected: oa_audit_core::Checkpoint,
     visit: &mut dyn FnMut(oa_audit_core::Record),
-) -> Option<()> {
+) -> Result<(), String> {
     use oa_audit_log::shell::{verify_from, Verified};
-    let (mut file, _) = oa_sealed::open_regular(path).ok()?;
+    let elsewhere = || "does not go on from where the log ends".to_owned();
+    let unknown = |error: &oa_audit_log::shell::LogError| {
+        oa_audit_log::sessions::unknown_kind(error)
+            .map(|text| format!("cannot be read to its end: {text}"))
+    };
+    let (mut file, _) = oa_sealed::open_regular(path).map_err(|_| elsewhere())?;
     let mut at = verify_from(
         &mut file,
         Verified::genesis(),
@@ -215,22 +221,31 @@ pub(crate) fn walk_chain(
         Some(expected.count),
         &mut |record| visit(record),
     )
-    .ok()?;
+    .map_err(|error| unknown(&error).unwrap_or_else(elsewhere))?;
     if at.checkpoint != expected {
-        return None;
+        return Err(elsewhere());
     }
-    while let Some((record, reached)) = record_after(&mut file, at) {
-        at = reached;
-        visit(record);
+    loop {
+        match record_after(&mut file, at) {
+            Ok(Some((record, reached))) => {
+                at = reached;
+                visit(record);
+            }
+            Ok(None) => return Ok(()),
+            // A torn record is where the chain ends; one of a later program is not.
+            Err(error) => return unknown(&error).map_or(Ok(()), Err),
+        }
     }
-    Some(())
 }
 
 /// The record after `at`, when it is whole and follows it, and the position after it.
 fn record_after(
     file: &mut std::fs::File,
     at: oa_audit_log::shell::Verified,
-) -> Option<(oa_audit_core::Record, oa_audit_log::shell::Verified)> {
+) -> Result<
+    Option<(oa_audit_core::Record, oa_audit_log::shell::Verified)>,
+    oa_audit_log::shell::LogError,
+> {
     let mut found = None;
     let reached = oa_audit_log::shell::verify_from(
         file,
@@ -241,9 +256,8 @@ fn record_after(
         },
         Some(1),
         &mut |record| found = Some(record),
-    )
-    .ok()?;
-    found.map(|record| (record, reached))
+    )?;
+    Ok(found.map(|record| (record, reached)))
 }
 
 /// Counts `count` entries, from `first_ns` to `last_ns`, that the outbox had no room for, in the
@@ -1005,14 +1019,14 @@ pub struct EntryRecord<'a> {
     pub monotonic_ns: u64,
 }
 
-fn clean(text: &str, max: usize) -> String {
+pub(crate) fn clean(text: &str, max: usize) -> String {
     text.chars()
         .take(max)
         .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
         out

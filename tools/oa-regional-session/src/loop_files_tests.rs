@@ -434,7 +434,7 @@ fn no_error_exit_drops_the_result_of_its_close() {
     // The close of an error keeps the log's error and the records' both.
     assert!(text.contains("all_errors([logged, records])"));
     assert_eq!(
-        text.matches("with_close_result(error, close_session(runner, None))")
+        text.matches("session::close_on_error(runner, error)")
             .count(),
         4
     );

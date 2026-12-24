@@ -1952,28 +1952,6 @@ fn admit_session_input<'a>(
     })
 }
 
-/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
-/// or the default under a minimum below 5 NM, so that every log written under such a minimum
-/// states them and a replay can tell a log from before the rule (OA-CA-070).
-pub(crate) fn set_session_separation(
-    runtime: &mut crate::runtime::RegionalRuntime,
-    log: Option<&mut FileLog>,
-    given: Option<crate::separation_mode::SeparationSettings>,
-) -> Result<(), String> {
-    let Some(settings) = given
-        .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
-    else {
-        return Ok(());
-    };
-    match log {
-        Some(log) => {
-            log.apply_strict(runtime, &LogInput::SeparationSettings(settings))?;
-        }
-        None => crate::runtime::regional_set_separation(runtime, settings),
-    }
-    Ok(())
-}
-
 fn load_session_auxiliary(
     request: &SessionRequest<'_>,
     runtime: &mut crate::runtime::RegionalRuntime,
@@ -2064,7 +2042,11 @@ fn load_session_auxiliary(
             None => crate::runtime::regional_set_position(runtime, &position)?,
         }
     }
-    set_session_separation(runtime, log.as_deref_mut(), request.options.separation)?;
+    crate::session_rules::set_session_separation(
+        runtime,
+        log.as_deref_mut(),
+        request.options.separation,
+    )?;
     let performance_data = request
         .performance
         .map(crate::performance::load_performance)
@@ -3493,11 +3475,18 @@ pub fn run_session_with_radar(
         log.as_mut(),
     )?;
     // After the digests of the files the run was given, which are the first records of its log.
-    if let Some(log) = log.as_mut() {
-        crate::input_log_audit::start(log, &mut setup.runtime)?;
-    }
+    let given = crate::session_change::RunGiven {
+        input: &input,
+        model: source,
+        terrain: safety,
+        terrain_sha256: auxiliary.safety_manifest_sha,
+        performance_sha256: auxiliary.performance_data.as_ref().map(|data| data.sha256),
+        options: &request.options,
+        first_ns: first_render_receipt_ns,
+    };
+    crate::session_change::start_run(&mut setup.runtime, log.as_mut(), &given)?;
     let output = initialize_session_output(&request, &setup, &admission, &auxiliary, budget)?;
-    let rendered = render_session_frames(
+    let finished = render_session_frames(
         &mut setup,
         admission,
         &auxiliary,
@@ -3505,8 +3494,14 @@ pub fn run_session_with_radar(
         options,
         output,
         log.as_mut(),
-    )?;
-    let finished = finish_session_output(&request, &mut setup, rendered, log.as_mut());
+    )
+    .and_then(|rendered| finish_session_output(&request, &mut setup, rendered, log.as_mut()));
+    crate::session_change::end_run(
+        &mut setup.runtime,
+        log.as_mut(),
+        first_render_receipt_ns,
+        finished.as_ref().err(),
+    );
     let summary = log.map(|mut log| {
         // No entry is left waiting for its record when the run ends.
         log.drain_entries(&mut setup.runtime);
@@ -3514,14 +3509,7 @@ pub fn run_session_with_radar(
         eprintln!("{}", summary.line());
         summary
     });
-    if let Some((path, _)) = crate::runtime::regional_entry_chain(&setup.runtime) {
-        let (_, lost) = crate::entry_audit::chain_gap(&path);
-        if lost > 0 {
-            eprintln!(
-                "entry audit chain: {lost} record(s) could not be written; REPORT TO TECHNICIAN"
-            );
-        }
-    }
+    crate::session_change::say_lost(&setup.runtime);
     let closed = request.input_log.zip(summary);
     finished.and_then(|manifest| publish_session_output(request.output, manifest, closed))
 }

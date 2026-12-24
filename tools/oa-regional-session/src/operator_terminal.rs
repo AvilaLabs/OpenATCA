@@ -2,6 +2,7 @@
 //! user's, and the idle limit, which counts only while it is the console's own (OA-REG-016).
 
 use super::*;
+use crate::session_change::{timed_field, Change};
 use oa_display_present::{InputDeviceError, InputSnapshot};
 
 /// What the loop needs of the input device while the terminal is away and at its return.
@@ -90,6 +91,15 @@ impl Terminal {
     fn leave(&mut self, runner: &mut SessionRunner, line: &mut String) -> Result<(), String> {
         let discarded_commands = runner.queue.len();
         let pending_bytes = line.len();
+        // While the ACTOR is still known.
+        runner.record_terminal(
+            Change::TerminalAway,
+            clock_stamp(self.start)?,
+            &timed_field(
+                "commands_dropped",
+                u64::try_from(discarded_commands).unwrap_or(u64::MAX),
+            ),
+        )?;
         runner.queue.clear();
         runner.selected = None;
         runner.actor = None;
@@ -161,6 +171,11 @@ impl Terminal {
             stamp.monotonic_ns,
             stamp.monotonic_ns.saturating_sub(left_ns)
         ))?;
+        runner.record_terminal(
+            Change::TerminalBack,
+            stamp,
+            &timed_field("away_ns", stamp.monotonic_ns.saturating_sub(left_ns)),
+        )?;
         self.discarded = 0;
         self.last_input = Instant::now();
         if runner.console_redraws.used() == redraws {

@@ -1,6 +1,8 @@
 //! Operated recorded-session console (shell, B1/B3/C6). Recorded source times remain replay
 //! cutoffs; command receipt times are the next recorded cutoff, never a live-clock assertion.
 
+#[path = "operator_session.rs"]
+mod session;
 #[path = "operator_terminal.rs"]
 mod terminal;
 
@@ -1466,6 +1468,8 @@ struct SessionRunner {
     stop_told: StopTold,
     /// The stop of the log as its close left it, and why its stop file is not there, if it is not.
     log_stopped: Option<(crate::log_stop::StopNote, Option<String>)>,
+    /// Why the session ended, for the record of its end; `None` while it runs.
+    ended: Option<String>,
 }
 
 /// How far the journal has got with a log that stopped.
@@ -2108,6 +2112,7 @@ impl SessionRunner {
                 self.close_unanswered.push(ENTRY_CHAIN_FILE);
             }
         }
+        self.record_end(gate.until);
         // A row that fails to show here (the presentation window is full at the close) is not an
         // error of the close: the entry is on the log and the chain either way.
         let _ = self.show_resolved();
@@ -2519,6 +2524,7 @@ impl SessionRunner {
                         stamp.wall_ms, stamp.monotonic_ns
                     ),
                 )?;
+                self.ended = Some(session::QUIT_ENTERED.into());
                 return Ok(true);
             }
         }
@@ -3446,25 +3452,6 @@ impl SessionRunner {
             && crate::runtime::regional_signin_holder(&self.runtime, unit).is_none()
     }
 
-    /// Logs the digest of the controller registry once at the start, so a replay given another
-    /// file is refused by name at the first record. Nothing without a registry: no byte is logged.
-    fn log_signin_config(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_signin_config_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        let command = crate::signin::SignInCommand {
-            principal: 0,
-            time_ns: 0,
-            request: crate::signin::SignInRequest::Config { sha256 },
-        };
-        match self.input(&LogInput::SignIn(command))?.outcome {
-            Outcome::SignIn(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
-            _ => {
-                Err("unexpected evidence for the controller registry; REPORT TO TECHNICIAN".into())
-            }
-        }
-    }
-
     /// A sign-in, sign-out or relief. It is dated by the session clock of the current frame and
     /// audited with the log's record of it. A controller's saved preferences go in with the
     /// command, so the log carries what the scope was given; the outgoing controller's are
@@ -3969,51 +3956,6 @@ impl SessionRunner {
             .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
     }
 
-    /// Logs the digest of the sector config once at the start, so a replay given another file is
-    /// refused by name at the first record. Nothing without sectors: no byte is logged.
-    fn log_sector_config(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_sector_config_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        let command = crate::sectors::SectorCommand {
-            principal: 0,
-            time_ns: 0,
-            request: crate::sectors::SectorRequest::Config { sha256 },
-        };
-        match self.input(&LogInput::Sector(command))?.outcome {
-            Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
-            _ => Err("unexpected evidence for the sector config; REPORT TO TECHNICIAN".into()),
-        }
-    }
-
-    /// Logs the digest of the code bank file once at the start, before any flight is seen, so a
-    /// replay given another file or none is refused by name. Nothing without a bank: no byte.
-    fn log_code_bank(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_code_bank_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
-    }
-
-    /// Logs the digest of the adapted terrain volume file once at the start, so a replay given
-    /// other volumes, or none, is refused by name. Nothing without a file: no byte.
-    fn log_terrain_volumes(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_terrain_volumes_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        self.strict(&LogInput::TerrainVolumes { sha256 })
-            .map(|_| ())
-    }
-
-    /// Logs the digest of the special use area file once at the start, so a replay given another
-    /// file or none is refused by name. Nothing without a file: no byte.
-    fn log_sua_file(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_sua_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        self.strict(&LogInput::SuaFile { sha256 }).map(|_| ())
-    }
-
     /// Turns weather on before the first cutoff and watches its directory (OA-WX-021). Nothing
     /// without the option: no byte.
     fn start_weather(
@@ -4032,16 +3974,6 @@ impl SessionRunner {
             wait,
         ));
         Ok(())
-    }
-
-    /// Logs the digest of the auto-acquisition area file once at the start, so a replay given
-    /// another file or none is refused by name. Nothing without a file: no byte.
-    fn log_acquisition_file(&mut self) -> Result<(), String> {
-        let Some(sha256) = crate::runtime::regional_acquisition_sha256(&self.runtime) else {
-            return Ok(());
-        };
-        self.strict(&LogInput::AcquisitionFile { sha256 })
-            .map(|_| ())
     }
 
     /// Logs and applies one scope setting; the reason when the session refused it.
@@ -4936,7 +4868,7 @@ fn start_entry_audit(
     output: &Path,
 ) -> Result<InputSide, String> {
     // The console has no option for them: the default is stated under a reduced minimum.
-    crate::cli::set_session_separation(runtime, log.as_deref_mut(), None)?;
+    crate::session_rules::set_session_separation(runtime, log.as_deref_mut(), None)?;
     start_entry_audit_at(runtime, log, &output.join(ENTRY_AUDIT_FILE))
 }
 
@@ -5030,6 +4962,8 @@ struct Loaded<'a> {
     defer_entries: bool,
     /// The session is a training session: its mode is the first record of its log (OA-TRN-001).
     training: bool,
+    /// What else it was started with, for the record of its start.
+    given: session::Given,
 }
 
 impl Loaded<'_> {
@@ -5226,16 +5160,21 @@ fn init_runner_with_holds(
     if let Some(log) = log.as_mut() {
         crate::input_log_audit::start(log, &mut runtime)?;
     }
+    if loaded.defer_entries && log.is_none() {
+        // Said before the chain has a start on it: this session has none.
+        return Err(
+            "a session that settles its entries needs an input log; REPORT TO TECHNICIAN".into(),
+        );
+    }
     let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
-    if loaded.defer_entries {
+    // Before the entries are deferred, so that it is on the chain, and the first record of it,
+    // before the session goes on: one that cannot record its start does not start.
+    let started = session::start_of(&runtime, model_source, holds, log.is_some(), &loaded);
+    crate::session_change::record_session_change(&mut runtime, log.as_mut(), started)
+        .map_err(|e| format!("{}: {e}", crate::session_change::START_NOT_RECORDED))?;
+    if let Some(log) = log.as_mut().filter(|_| loaded.defer_entries) {
         // Logged by the session itself and not a setting: there is no way to start a session whose
-        // loop settles entries without it. A session with no log cannot defer, so it does not start.
-        let Some(log) = log.as_mut() else {
-            return Err(
-                "a session that settles its entries needs an input log; REPORT TO TECHNICIAN"
-                    .into(),
-            );
-        };
+        // loop settles entries without it.
         log.apply_strict(&mut runtime, &LogInput::DeferEntries)?;
     }
     let archive = crate::archive_writer::Archive::new(output);
@@ -5299,6 +5238,7 @@ fn init_runner_with_holds(
         close_limit: CLOSE_LIMIT,
         stop_told: StopTold::Nothing,
         log_stopped: None,
+        ended: None,
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -5306,12 +5246,7 @@ fn init_runner_with_holds(
         later: Vec::new(),
         relief_pages: [Vec::new(), Vec::new()],
     };
-    runner.log_sector_config()?;
-    runner.log_code_bank()?;
-    runner.log_sua_file()?;
-    runner.log_acquisition_file()?;
-    runner.log_terrain_volumes()?;
-    runner.log_signin_config()?;
+    runner.log_files()?;
     Ok((runner, model_sha, executable_sha))
 }
 
@@ -6245,6 +6180,7 @@ pub fn run_script_session_with_files(
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
     let actions = parse_actions(&script_bytes).map_err(|e| format!("{}: {e}", script.display()))?;
+    let given = session::Given::of(files, &started, None);
     let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
         output,
         model_source,
@@ -6261,6 +6197,7 @@ pub fn run_script_session_with_files(
             scope: files.scope,
             defer_entries: false,
             training: started.trainer.is_some(),
+            given,
         },
     )?;
     runner.set_aside = started.set_aside;
@@ -6300,12 +6237,12 @@ pub fn run_script_session_with_files(
     if let Err(error) = result {
         // The same close as for any error: the entries, the log and the archive writer are waited
         // for within the limit and the journal is written, and no manifest.
-        return Err(with_close_result(error, close_session(runner, None)));
+        return Err(session::close_on_error(runner, error));
     }
     let inventory = finish_processor_inventory(&mut runner);
     if let Err(error) = inventory {
         // The log is closed as for any other error that ends the run.
-        return Err(with_close_result(error, close_session(runner, None)));
+        return Err(session::close_on_error(runner, error));
     }
     let identity = CloseIdentity::new(&runner, input_sha, model_sha, executable_sha, script_sha);
     close_session(runner, Some(identity)).1
@@ -6632,6 +6569,7 @@ pub fn run_device_session_with_files(
             return Err(error);
         }
     };
+    let given = session::Given::of(files, &started, Some(idle_limit_seconds));
     let init = init_runner_with_holds(
         output,
         model_source,
@@ -6648,6 +6586,7 @@ pub fn run_device_session_with_files(
             scope: Some(scope),
             defer_entries: true,
             training: started.trainer.is_some(),
+            given,
         },
     );
     let (mut runner, model_sha, executable_sha) = match init {
@@ -6943,7 +6882,7 @@ pub fn run_device_session_with_files(
     if let Err(error) = operation {
         // The close is the one every error makes: the entries, the log and the archive writer are
         // waited for within the limit and the journal is written, and no manifest.
-        let error = with_close_result(error, close_session(runner, None));
+        let error = session::close_on_error(runner, error);
         return match close_result {
             Ok(()) => Err(error),
             Err(close_error) => Err(format!("{error}; KMS cleanup failed ({close_error:?}); dedicated owner process must terminate; REPORT TO TECHNICIAN")),
@@ -6953,7 +6892,7 @@ pub fn run_device_session_with_files(
         .map_err(|e| format!("KMS close: {e:?}; dedicated owner process must terminate"))?;
     let inventory = finish_processor_inventory(&mut runner);
     if let Err(error) = inventory {
-        return Err(with_close_result(error, close_session(runner, None)));
+        return Err(session::close_on_error(runner, error));
     }
     let identity = CloseIdentity::new(
         &runner,
@@ -7066,8 +7005,7 @@ pub fn replay_input_log_with_files(
         terrain_volumes: terrain_volumes.as_ref(),
         signin: signin.as_ref(),
         scope: files.scope,
-        defer_entries: false,
-        training: false,
+        ..Loaded::default()
     };
     let runtime = replay_runtime(model_source, holds, loaded)?;
     crate::cli::replay_given_log(runtime, log, &crate::cli::MsawSource::Disabled, check)
@@ -7352,6 +7290,9 @@ mod archive_tests;
 #[path = "operator_hung_tests.rs"]
 mod hung_tests;
 
+#[cfg(test)]
+#[path = "operator_session_tests.rs"]
+mod session_tests;
 #[cfg(test)]
 #[path = "operator_start_records_tests.rs"]
 mod start_records_tests;
@@ -8580,21 +8521,10 @@ mod entry_console_tests {
         let (mut runner, output) = runner_with_rows("ca-suppress", 5_000_000_000, &conflict_rows());
         // The synthetic model ships no facility preset, which permits no suppression; an issued
         // package carries one. Give the runner a runtime on a preset that allows 120 s.
-        let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
         let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=false\n";
-        runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
-            model,
-            model_sha,
-            *b"ZAU1",
-            crate::surveillance::SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
-            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-            preset.as_bytes(),
-        )
-        .unwrap();
+        runner.runtime = super::log_limit_tests::runtime_on(preset);
+        // The new runtime starts the chain again, so the file of the one before it goes.
+        fs::remove_file(output.join(ENTRY_AUDIT_FILE)).unwrap();
         crate::runtime::regional_set_entry_audit(
             &mut runner.runtime,
             crate::alert_control::AlertControlAudit {
@@ -8675,21 +8605,10 @@ mod entry_console_tests {
     /// The control runner over `rows`, with the intruder alert on when `mci` (14 km, 1,000 ft).
     fn control_runner_on(name: &str, rows: &str, mci: bool) -> (SessionRunner, PathBuf) {
         let (mut runner, output) = runner_with_rows(name, 5_000_000_000, rows);
-        let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
         let preset = "OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,5556,1000\nmax_alert_suppression_ns=120000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=60000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
-        runner.runtime = crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
-            model,
-            model_sha,
-            *b"ZAU1",
-            crate::surveillance::SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            },
-            crate::runtime::OPERATOR_REGIONAL_RUN_PROFILE,
-            preset.as_bytes(),
-        )
-        .unwrap();
+        runner.runtime = super::log_limit_tests::runtime_on(preset);
+        // The new runtime starts the chain again, so the file of the one before it goes.
+        fs::remove_file(output.join(ENTRY_AUDIT_FILE)).unwrap();
         crate::runtime::regional_set_entry_audit(
             &mut runner.runtime,
             crate::alert_control::AlertControlAudit {
@@ -10043,6 +9962,7 @@ mod seventh_tests;
 #[cfg(test)]
 mod relief_page_tests {
     use super::*;
+    use oa_audit_core::Action as Audited;
 
     // Derivation: the pages are cut once, to leave room for the longest notice, so reading them
     // while the count of flights holding no code changes cannot move a boundary: the pages are
@@ -10080,12 +10000,18 @@ mod relief_page_tests {
         }
     }
 
-    /// An entry the chain could not take: a directory stands where the audit file belongs.
+    /// Entries the chain, which stands at `at`, could not take: its writes fail while they are made.
     #[allow(clippy::unwrap_used)]
-    fn lose_entries_then_free_the_path(audit: &std::path::Path, times: &[u64]) {
+    fn lose_entries(audit: &Path, at: oa_audit_core::Checkpoint, times: &[u64]) {
+        use oa_audit_log::shell::test_hooks;
         let (target, target_len) = oa_audit_core::target(b"ENTRY close").unwrap();
         let (details, details_len) = oa_audit_core::details(b"close").unwrap();
-        fs::create_dir(audit).unwrap();
+        // The write fails and the cut that takes it back does not, so the chain is whole.
+        let write_fails = |point| match point {
+            test_hooks::Point::AfterWrite => Err(std::io::Error::other("refused by the test")),
+            test_hooks::Point::Cut => Ok(()),
+        };
+        test_hooks::set(audit, std::sync::Arc::new(write_fails));
         for &time_ns in times {
             let event = oa_audit_core::Event {
                 principal: 1,
@@ -10097,11 +10023,9 @@ mod relief_page_tests {
                 details,
                 details_len,
             };
-            assert!(
-                crate::entry_audit::append_receipt(audit, oa_audit_core::genesis(), event).is_err()
-            );
+            assert!(crate::entry_audit::append_receipt(audit, at, event).is_err());
         }
-        fs::remove_dir(audit).unwrap();
+        test_hooks::clear(audit);
     }
 
     #[allow(clippy::unwrap_used)]
@@ -10120,34 +10044,26 @@ mod relief_page_tests {
         let (mut runner, output) =
             super::entry_console_tests::runner_with_rows("close-gap", 5_000_000_000, "");
         let audit = output.join(ENTRY_AUDIT_FILE);
-        crate::runtime::regional_set_entry_audit(
-            &mut runner.runtime,
-            crate::alert_control::AlertControlAudit {
-                audit_log: audit.clone(),
-                checkpoint: oa_audit_core::genesis(),
-                registry: crate::entry_audit::local_unit_registry().unwrap(),
-            },
-        );
-        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        let start = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        lose_entries(&audit, start, &[10, 20]);
         let manifest = closed_manifest(&mut runner);
         assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
         assert!(!manifest.contains("entry_audit_open_gap"), "{manifest}");
-        assert!(manifest.contains("\nentry_audit_final\t1\t"), "{manifest}");
+        assert!(manifest.contains("\nentry_audit_final\t2\t"), "{manifest}");
         assert_eq!(
             crate::runtime::regional_entry_checkpoint(&runner.runtime).map(|c| c.count),
-            Some(1),
+            Some(2),
             "the runtime carries the position the marker left"
         );
         assert!(manifest.contains("\nentry_audit\tentry-audit.log\t"));
         let mut actions = Vec::new();
-        let end = oa_audit_core::Checkpoint {
-            count: 1,
-            ..oa_audit_core::genesis()
-        };
-        let _ = oa_audit_log::shell::read_records(&audit, end, &mut |record| {
+        let end = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        oa_audit_log::shell::read_records(&audit, end, &mut |record| {
             actions.push(record.event.action);
-        });
-        assert_eq!(actions, [oa_audit_core::Action::ChainGap]);
+        })
+        .unwrap();
+        let marked = [Audited::SessionChange, Audited::ChainGap];
+        assert_eq!(actions, marked, "the start, then the marker");
         let _ = fs::remove_dir_all(output);
     }
 
@@ -10160,15 +10076,8 @@ mod relief_page_tests {
         let (mut runner, output) =
             super::entry_console_tests::runner_with_rows("close-open-gap", 5_000_000_000, "");
         let audit = output.join(ENTRY_AUDIT_FILE);
-        crate::runtime::regional_set_entry_audit(
-            &mut runner.runtime,
-            crate::alert_control::AlertControlAudit {
-                audit_log: audit.clone(),
-                checkpoint: oa_audit_core::genesis(),
-                registry: crate::entry_audit::local_unit_registry().unwrap(),
-            },
-        );
-        lose_entries_then_free_the_path(&audit, &[10, 20]);
+        let start = crate::runtime::regional_entry_checkpoint(&runner.runtime).unwrap();
+        lose_entries(&audit, start, &[10, 20]);
         // Another writer put a record on the chain: the session's checkpoint no longer matches.
         let (target, target_len) = oa_audit_core::target(b"OTHER").unwrap();
         let (details, details_len) = oa_audit_core::details(b"x").unwrap();
@@ -10182,7 +10091,7 @@ mod relief_page_tests {
             details,
             details_len,
         };
-        oa_audit_log::shell::append(&audit, oa_audit_core::genesis(), event).unwrap();
+        oa_audit_log::shell::append(&audit, start, event).unwrap();
         let manifest = closed_manifest(&mut runner);
         assert!(manifest.contains("\nentry_audit_lost\t2\n"), "{manifest}");
         assert!(

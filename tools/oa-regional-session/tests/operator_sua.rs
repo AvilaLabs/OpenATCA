@@ -225,8 +225,8 @@ fn without_the_file_nothing_is_drawn_and_the_command_is_refused() {
 
 // Derivation: the file carries both areas. R-3401A is continuous, so it starts active and is drawn
 // from the first frame; W-100 is part-time and starts unknown, so it is not. SUA W-100 ACTIVE is
-// the first entry (AUDIT 1), SUA R-3401A INACTIVE the second; after them the frame has W-100's
-// outline and not R-3401A's.
+// the first entry (AUDIT 2, behind the session's start), SUA R-3401A INACTIVE the second; after them
+// the frame has W-100's outline and not R-3401A's.
 // REQ: OA-DSP-136
 #[test]
 fn a_controller_sets_an_area_and_the_next_frame_follows() {
@@ -242,8 +242,8 @@ fn a_controller_sets_an_area_and_the_next_frame_follows() {
     assert_eq!(
         sua_rows(&moved.journal),
         [
-            "SUA UNIT 1 W-100 ACTIVE (WAS UNKNOWN) AUDIT 1",
-            "SUA UNIT 1 R-3401A INACTIVE (WAS ACTIVE) AUDIT 2 (OVERRIDES SOURCE)"
+            "SUA UNIT 1 W-100 ACTIVE (WAS UNKNOWN) AUDIT 2",
+            "SUA UNIT 1 R-3401A INACTIVE (WAS ACTIVE) AUDIT 3 (OVERRIDES SOURCE)"
         ]
     );
     let (a, b) = (frames(&plain.output), frames(&moved.output));
@@ -322,7 +322,7 @@ fn a_command_the_run_cannot_take_is_refused_in_words() {
             "SUA requires an ACTOR; enter ACTOR 1 or ACTOR 2",
             "SUA REFUSED: R-9999 is not an area this run carries",
             "SUA REFUSED: W-100 is not an area this run carries",
-            "SUA UNIT 1 R-3401A ACTIVE (WAS INACTIVE) AUDIT 3"
+            "SUA UNIT 1 R-3401A ACTIVE (WAS INACTIVE) AUDIT 4"
         ]
     );
     let chain = entry_chain(&run);

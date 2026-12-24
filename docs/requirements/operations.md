@@ -98,7 +98,7 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 - **OA-AUDIT-002** The registry allows `monitor` to verify records, `operate` to release quarantine
   items and submit vulnerability intake, and `configure` to issue adaptations, certify, flip or
   roll back migration output, and disposition vulnerability findings. `operate` and `configure`
-  may perform runway assignment, alert-acknowledgement and controller-entry actions. Higher roles may perform
+  may perform runway assignment, alert-acknowledgement, controller-entry and session-change actions. Higher roles may perform
   lower-level actions; a lower role is refused before
   the action commit. Principal IDs, role claims and timestamps are caller inputs; this registry
   provides no login, credential check, authenticated origin or authority validation.
@@ -253,6 +253,46 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     of the session to its end, over as many gaps as there were, and also a record that could not be made, which the
     chain never saw. The marker is written when the chain takes a record again, or at the close: until then the
     strip alone says that records are missing.
+- **OA-AUDIT-019** The entry chain says what the session itself did, in records of action 13 (`SessionChange`,
+  role `operate` or `configure`), told apart by their target.
+  - **`SESSION START`** is the first record of the chain. It says what the session was started on: the digest of
+    the issued package's manifest, or a bare snapshot or the synthetic model, with the digest of the adaptation
+    and of the input; training on or off; the terrain warning off, on synthetic data or on supplied data; the
+    weather, the input log, the idle limit, the hold limits and where the power is read from; the controller
+    registry, and that no session requires sign-in; and the digest of each other file and the values of each other
+    setting. What was not given is stated as not given. It is written before the entries are deferred, and a
+    session that cannot record its start does not start. `run` writes it when it has a chain (`--entry-audit`).
+  - **`SESSION END`** is the last record. It says why: `QUIT` or the Esc key, the end of a script or of the
+    input, the idle limit, or the error that ended the session. The close settles the entries first and then
+    waits for this record, inside the limit it always had (OA-REG-116). When the chain does not take it the close
+    says `SESSION END NOT RECORDED` on the terminal and in the journal and goes on.
+  - **`TERMINAL AWAY` and `TERMINAL BACK`** say that the console's terminal was left and taken back, and how long
+    it was away. The session does not wait for them; one that is lost is counted (OA-AUDIT-018).
+  - **Who started it.** The principal of the start is the user of the operating system whose process it is: the
+    real user id, with bit 63 set. The details say it as `operating system user 1000`, never as a controller's
+    name, with the effective user id when it differs and the login id, which `su` and `sudo` do not change. All
+    three are read from `/proc/self`, never from a variable such as `USER`, which anyone can set. What the system
+    does not say is stated as not known, the principal is then the console, and the session still starts.
+  - **Who did the rest.** The principal is the position set at the console and the details name the controller
+    signed in there, who need not have made the change. An end that nobody entered (the idle limit, an error, the
+    end of the script or of the input) and a change with no position set have the console itself as principal
+    (18446744073709551615), stated as such: no person is made up.
+  - **Ended or stopped.** A crash, or a close that was given up before its entries, writes no end. A chain with
+    a start and no end behind it is of a session that stopped without closing, or that still runs.
+    `oa-audit-verify` prints each of these records after its verdict and says when there is no end.
+  - **Size.** The size of a record does not depend on the clock or on how fast the session ran. The log holds the
+    clock readings as binary fields of a fixed width, as its other inputs do, and the chain writes them, the time
+    away and the count of commands dropped in 20 digits, with zeros in front.
+  - **Replay.** Each is an input of the log (kind 59) that holds the text of its record, so a replay writes the
+    same chain, byte for byte. The state of the terminal is no input of the engine; its record is logged all the
+    same, since without it every record behind it would have another hash. The start is first on the chain and
+    not in the log: there it comes after the records that name the rules (OA-REG-077, OA-REG-136). None of them changes a flight, an
+    alert or the picture. A log from before them has none, and replays to the chain it had.
+  - **A later program's record.** A whole record, its hash right, of an action this program does not know is
+    refused by name (its number, and that the program that wrote the chain or a later one reads it), by
+    `oa-audit-verify` and by the replay of a stopped log; the watch says the chain cannot be verified, not that
+    it is broken. A program from before this requirement refuses the chain as broken at the first record of action 13
+    (`InvalidChain`) and cannot name it.
 
 ## Release build (A1)
 

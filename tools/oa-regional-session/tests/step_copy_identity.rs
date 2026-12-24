@@ -403,9 +403,10 @@ fn cli_frame_lines_digest(name: &str, input_text: &str, extra: &[&str], records:
 // REQ: OA-REG-018
 #[test]
 fn cli_session_frame_digests_equal_the_copying_step() {
-    // Record 4 is the refusal of SECTOR1's altitude after its handoff; a refused entry prints none.
+    // Record 1 is the start of the run and 5 the refusal of SECTOR1's altitude after its handoff; a
+    // refused entry prints none.
     assert_eq!(
-        cli_frame_lines_digest("session", SESSION, &[], &[1, 2, 3, 5]),
+        cli_frame_lines_digest("session", SESSION, &[], &[2, 3, 4, 6]),
         CLI_SESSION_FRAME_LINES
     );
 }

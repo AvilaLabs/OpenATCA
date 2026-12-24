@@ -172,8 +172,9 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     fs::write(&script, text).unwrap();
     let free = console_run(&input, &script, None);
     let log = temp_path("fill-log");
-    // Room for a handful of records: the two rules, the chain start, a step or two, then the bound.
-    oa_regional_session::input_log_file::set_thread_limits(Some((8, u64::MAX)));
+    // Room for a handful of records: the two rules, the chain start, the start of the session, a step
+    // or two, then the bound.
+    oa_regional_session::input_log_file::set_thread_limits(Some((9, u64::MAX)));
     let logged = console_run(&input, &script, Some(&log));
     oa_regional_session::input_log_file::set_thread_limits(None);
     let evidence = PathBuf::from(format!("{}.evidence", log.display()));
@@ -183,7 +184,7 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
         .find(|line| line.starts_with("stopped\t"))
         .expect("the evidence file says where the log stopped");
     assert!(
-        stopped.starts_with("stopped\t8\tinput log full"),
+        stopped.starts_with("stopped\t9\tinput log full"),
         "{stopped}"
     );
     assert!(lines.lines().last().unwrap().starts_with("unlogged\t"));
@@ -212,7 +213,7 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     )
     .expect("the valid prefix matches the live evidence");
     assert!(
-        report.contains("replay matches live evidence: 8 records"),
+        report.contains("replay matches live evidence: 9 records"),
         "{report}"
     );
     assert!(report.ends_with("AND FOR NOTHING AFTER IT"), "{report}");

@@ -174,15 +174,23 @@ fn run_once(args: &[String]) -> Result<(), String> {
         .check(path)
         .map_err(|refusal| refusal.to_string())?;
     let mut matcher = shell::refusals::Matcher::new();
-    match shell::read_records(path, checkpoint, &mut |record| matcher.push(&record)) {
+    let mut sessions = oa_audit_log::sessions::Sessions::default();
+    match shell::read_records(path, checkpoint, &mut |record| {
+        matcher.push(&record);
+        sessions.push(&record);
+    }) {
         Ok(actual) => {
             println!(
                 "valid\t{}\t{}",
                 actual.count,
                 oa_sha256::to_hex(&actual.tail)
             );
-            // After the verdict, which it does not change: the commands recorded and then
-            // refused by a record behind them (OA-REG-116).
+            // After the verdict, which they do not change: what the session did itself
+            // (OA-AUDIT-019), and the commands recorded and then refused by a record behind them
+            // (OA-REG-116).
+            for line in sessions.lines() {
+                println!("{line}");
+            }
             for refused in matcher.refused() {
                 println!("{}", refused.line());
             }
@@ -564,6 +572,9 @@ fn nibble(byte: u8) -> Result<u8, String> {
 }
 
 fn format_log_error(error: &LogError) -> String {
+    if let Some(text) = oa_audit_log::sessions::unknown_kind(error) {
+        return text;
+    }
     match error {
         LogError::BrokenRecord {
             sequence,

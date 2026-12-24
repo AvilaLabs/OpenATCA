@@ -1,0 +1,261 @@
+//! The session's own start and end: what a console was started with, the digests its log opens with,
+//! and the records of its start, its end and its terminal on the entry chain (OA-AUDIT-019).
+
+use super::*;
+use crate::session_change::{digest, reason_field, Change, SessionChange, Started};
+
+/// Why a session that QUIT or the Esc key ended was ended.
+pub(super) const QUIT_ENTERED: &str = "QUIT entered";
+
+/// Why the end of a session is not on its chain.
+const CHAIN_SILENT: &str = "the entry chain did not answer";
+const CHAIN_REFUSED: &str = "the entry chain did not take it";
+
+/// What a console was started with, beside the files of [`Loaded`].
+#[derive(Clone, Copy, Default)]
+// A7.2: cold struct, size guard waived; one per run.
+pub(super) struct Given {
+    input_sha256: Option<[u8; 32]>,
+    /// The first receipt of the recording, or the start of the scenario.
+    first_ns: i64,
+    weather: Option<crate::weather::WeatherSetup>,
+    power_status: &'static str,
+    preferences: bool,
+    /// The idle limit of a session on a display.
+    idle_limit_seconds: Option<u64>,
+}
+
+impl Given {
+    pub(super) fn of(files: &ConsoleFiles<'_>, started: &StartInput, idle: Option<u64>) -> Self {
+        let scenario_ns = crate::training::START_MS.saturating_mul(1_000_000);
+        Self {
+            input_sha256: Some(started.sha256),
+            first_ns: started
+                .batches
+                .first()
+                .map_or(scenario_ns, |batch| batch.receipt_ns),
+            weather: files.weather.map(|(_, setup)| setup),
+            power_status: match (files.power_status, idle) {
+                (Some(_), _) => "the directory given",
+                (None, Some(_)) => "the machine's own",
+                (None, None) => "not read",
+            },
+            preferences: files.preferences.is_some(),
+            idle_limit_seconds: idle,
+        }
+    }
+}
+
+/// The record of the start of a console session.
+pub(super) fn start_of(
+    runtime: &RegionalRuntime,
+    model: &crate::cli::ModelSource,
+    holds: Option<oa_hold::Config>,
+    input_log: bool,
+    loaded: &Loaded<'_>,
+) -> SessionChange {
+    use crate::runtime as rt;
+    let given = loaded.given;
+    let started = Started {
+        program: "console",
+        model,
+        input_sha256: given.input_sha256,
+        training: loaded.training,
+        // The console has no option for it.
+        terrain_warning: "off".to_owned(),
+        weather: given.weather,
+        input_log,
+        idle_limit_seconds: given.idle_limit_seconds,
+        holds,
+        power_status: given.power_status,
+        given: vec![
+            (
+                "sector_config",
+                digest(rt::regional_sector_config_sha256(runtime)),
+            ),
+            ("code_bank", digest(rt::regional_code_bank_sha256(runtime))),
+            (
+                "special_use_areas",
+                digest(rt::regional_sua_sha256(runtime)),
+            ),
+            (
+                "acquisition_areas",
+                digest(rt::regional_acquisition_sha256(runtime)),
+            ),
+            (
+                "terrain_volumes",
+                digest(rt::regional_terrain_volumes_sha256(runtime)),
+            ),
+            (
+                "preferences",
+                if given.preferences { "given" } else { "none" }.to_owned(),
+            ),
+        ],
+    };
+    let fields = started.fields(runtime);
+    let user = crate::os_user::OsUser::of_this_process();
+    let stamp = crate::commands::read_stamp();
+    SessionChange::start(runtime, user, given.first_ns, stamp, &fields)
+}
+
+/// Closes a session that `error` ended: the end is recorded with it, and the close's own errors are
+/// added to it.
+pub(super) fn close_on_error(mut runner: SessionRunner, error: String) -> String {
+    runner.ended = Some(error.clone());
+    with_close_result(error, close_session(runner, None))
+}
+
+impl SessionRunner {
+    /// The record of `change` now, by the position set at the console.
+    fn change(&self, change: Change, stamp: ClockStamp, fields: &str) -> SessionChange {
+        let first = self.batches.first().map_or(0, |batch| batch.receipt_ns);
+        let at_ns = crate::runtime::regional_clock_ns(&self.runtime).unwrap_or(first);
+        let stamp = crate::entry_audit::Stamp {
+            wall_ms: stamp.wall_ms,
+            monotonic_ns: stamp.monotonic_ns,
+        };
+        SessionChange::new(change, &self.runtime, self.actor, at_ns, stamp, fields)
+    }
+
+    /// Records that the terminal was left or taken back. The session does not wait for it: a record
+    /// that is lost is counted on the strip.
+    pub(super) fn record_terminal(
+        &mut self,
+        change: Change,
+        stamp: ClockStamp,
+        fields: &str,
+    ) -> Result<(), String> {
+        let change = self.change(change, stamp, fields);
+        self.input(&LogInput::Audit(
+            crate::input_log_audit::AuditInput::Session(change),
+        ))
+        .map(|_| ())
+    }
+
+    /// Records the end of the session and waits until `until` for the record. The entries that
+    /// waited are settled before this, so it is the last record of the chain. A close that has no
+    /// record of the end says so, on the terminal and in the journal, and goes on.
+    pub(super) fn record_end(&mut self, until: Instant) {
+        let Err(reason) = self.end_recorded(until) else {
+            return;
+        };
+        let said = crate::session_change::END_NOT_RECORDED;
+        eprintln!("{said} ({reason})");
+        // The journal keeps room for its last rows; with none left the terminal has said it.
+        let row = format!("SESSION_END_NOT_RECORDED\t{reason}\n");
+        if let Err(full) = operator_journal_push(&mut self.journal, row) {
+            eprintln!("{said} (nor in the journal: {full})");
+        }
+    }
+
+    fn end_recorded(&mut self, until: Instant) -> Result<(), String> {
+        let lost = crate::runtime::regional_entries_unrecorded(&self.runtime);
+        let reason = self.ended.as_deref().unwrap_or("the end of the script");
+        let fields = reason_field(reason);
+        let mut end = self.change(Change::End, clock_stamp(self.wall_start)?, &fields);
+        if reason != QUIT_ENTERED {
+            // Nobody at the position ended it; the position that was set is in the details.
+            end.principal = oa_audit_core::CONSOLE_PRINCIPAL;
+        }
+        crate::session_change::record_session_change(&mut self.runtime, self.log.as_mut(), end)?;
+        // An entry chain that did not answer for the entries is not waited for again.
+        let answered = !self.close_unanswered.contains(&ENTRY_CHAIN_FILE);
+        let until = if answered { until } else { Instant::now() };
+        if let Some(log) = self.log.as_mut() {
+            if !log.drain_entries_until(&mut self.runtime, until) {
+                if answered {
+                    self.close_unanswered.push(ENTRY_CHAIN_FILE);
+                }
+                return Err(CHAIN_SILENT.into());
+            }
+        }
+        if crate::runtime::regional_entries_unrecorded(&self.runtime) > lost {
+            return Err(CHAIN_REFUSED.into());
+        }
+        Ok(())
+    }
+
+    /// Logs the digest of each file the session was given, before its first cutoff.
+    pub(super) fn log_files(&mut self) -> Result<(), String> {
+        self.log_sector_config()?;
+        self.log_code_bank()?;
+        self.log_sua_file()?;
+        self.log_acquisition_file()?;
+        self.log_terrain_volumes()?;
+        self.log_signin_config()
+    }
+
+    /// Logs the digest of the controller registry once at the start, so a replay given another
+    /// file is refused by name at the first record. Nothing without a registry: no byte is logged.
+    fn log_signin_config(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_signin_config_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        let command = crate::signin::SignInCommand {
+            principal: 0,
+            time_ns: 0,
+            request: crate::signin::SignInRequest::Config { sha256 },
+        };
+        match self.input(&LogInput::SignIn(command))?.outcome {
+            Outcome::SignIn(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
+            _ => {
+                Err("unexpected evidence for the controller registry; REPORT TO TECHNICIAN".into())
+            }
+        }
+    }
+
+    /// Logs the digest of the sector config once at the start, so a replay given another file is
+    /// refused by name at the first record. Nothing without sectors: no byte is logged.
+    fn log_sector_config(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_sector_config_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        let command = crate::sectors::SectorCommand {
+            principal: 0,
+            time_ns: 0,
+            request: crate::sectors::SectorRequest::Config { sha256 },
+        };
+        match self.input(&LogInput::Sector(command))?.outcome {
+            Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
+            _ => Err("unexpected evidence for the sector config; REPORT TO TECHNICIAN".into()),
+        }
+    }
+
+    /// Logs the digest of the code bank file once at the start, before any flight is seen, so a
+    /// replay given another file or none is refused by name. Nothing without a bank: no byte.
+    fn log_code_bank(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_code_bank_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::CodeBank { sha256 }).map(|_| ())
+    }
+
+    /// Logs the digest of the adapted terrain volume file once at the start, so a replay given
+    /// other volumes, or none, is refused by name. Nothing without a file: no byte.
+    fn log_terrain_volumes(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_terrain_volumes_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::TerrainVolumes { sha256 })
+            .map(|_| ())
+    }
+
+    /// Logs the digest of the special use area file once at the start, so a replay given another
+    /// file or none is refused by name. Nothing without a file: no byte.
+    fn log_sua_file(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_sua_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::SuaFile { sha256 }).map(|_| ())
+    }
+
+    /// Logs the digest of the auto-acquisition area file once at the start, so a replay given
+    /// another file or none is refused by name. Nothing without a file: no byte.
+    fn log_acquisition_file(&mut self) -> Result<(), String> {
+        let Some(sha256) = crate::runtime::regional_acquisition_sha256(&self.runtime) else {
+            return Ok(());
+        };
+        self.strict(&LogInput::AcquisitionFile { sha256 })
+            .map(|_| ())
+    }
+}

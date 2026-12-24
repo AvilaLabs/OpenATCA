@@ -2922,7 +2922,7 @@ id = "MSG-215"
 text = "unexpected evidence for the controller registry; REPORT TO TECHNICIAN"
 condition = "the input log answers the registry with other evidence"
 next_action = "REPORT TO TECHNICIAN"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_session.rs"
 failure = true
 in_text = false
 changed = true
@@ -2936,7 +2936,7 @@ id = "MSG-216"
 text = "unexpected evidence for the sector config; REPORT TO TECHNICIAN"
 condition = "the input log answers the sector config with other evidence"
 next_action = "REPORT TO TECHNICIAN"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_session.rs"
 failure = true
 in_text = false
 changed = true
@@ -10535,6 +10535,36 @@ no_action = false
 held = false
 technician = true
 why = "a crash came before, and the file with the cut bytes is to be kept with the chain"
+
+[[message]]
+id = "MSG-835"
+text = "the start of the session could not be recorded on its entry chain; REPORT TO TECHNICIAN"
+condition = "the first record of the entry chain could not be written, so the session did not start"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/session_change.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-836"
+text = "SESSION END NOT RECORDED; REPORT TO TECHNICIAN"
+condition = "the entry chain did not take the record of the end of the session, or did not answer; the close went on"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/session_change.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+terminal = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
 id = "MSG-759"

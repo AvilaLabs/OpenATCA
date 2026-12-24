@@ -105,7 +105,7 @@ fn bad(what: &'static str) -> CodecError {
     CodecError::BadValue(what)
 }
 
-fn put_text(enc: &mut Enc, text: &[u8]) -> Result<(), CodecError> {
+pub(crate) fn put_text(enc: &mut Enc, text: &[u8]) -> Result<(), CodecError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(bad("text length"));
     }
@@ -122,7 +122,7 @@ fn get_text(dec: &mut Dec<'_>) -> Result<Vec<u8>, CodecError> {
     Ok(dec.rest(len)?.to_vec())
 }
 
-fn get_string(dec: &mut Dec<'_>) -> Result<String, CodecError> {
+pub(crate) fn get_string(dec: &mut Dec<'_>) -> Result<String, CodecError> {
     String::from_utf8(get_text(dec)?).map_err(|_| bad("text"))
 }
 

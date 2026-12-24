@@ -4,13 +4,13 @@
   "classes": {
     "RECORDED": "The record is on the audit chain before the action takes effect, and an action whose record cannot be written does not take effect.",
     "RECORDED AFTER": "The action does not wait for its record, or the record tells of something that has already happened. A record that is lost is counted or told, never dropped in silence.",
-    "GAP": "The action has no audit record, or none that says who took it, or is not built. The reason says which.",
+    "GAP": "The action has no audit record, or one that leaves out who took it where that could be known, or is not built. The reason says which. Who cannot be known in two rows: console_leaves_its_terminal (the keys of a terminal switch never reach the program) and console_quit when no ACTOR is set.",
     "NOT NEEDED": "The action changes no flight, alert, protection or authority, or is not taken by a person here."
   },
   "fields": {
     "record": "where the record goes",
     "when": "before or after the effect, or none",
-    "named": "who the record names: a person, a position (the unit, not who sat at it) or nobody",
+    "named": "who the record names: a person, a position (the unit, not who sat at it), the operating system's user who started the program (a number, not a name), the console (the program itself, where nobody and no position is known) or nobody",
     "on_failure": "what happens when the record cannot be written",
     "test": "a test that shows it",
     "words": "console entries, by the source file of their grammar",
@@ -761,10 +761,10 @@
     },
     {
       "name": "console_quit",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "QUIT, or the Esc key, ends the session: the picture, the alerts and the entries of this console stop.",
-      "file": "tools/oa-regional-session/src/operator.rs",
-      "function": "ctl",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "function": "record_end",
       "words": {
         "console.rs": [
           "QUIT"
@@ -773,23 +773,31 @@
       "kinds": [
         "QUIT"
       ],
-      "record": "the operator journal (a QUIT line, the same for the word and the key), the end of the input log, and the COMPLETE file, which a session that was ended writes with the hash of its manifest; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The chain has no action for it and its record format needs a flight and a unit, which a QUIT does not have, so it is not a small change: it takes a new audit action with its role, a logged input, and a close that waits for the record. Until then the chain alone does not say whether a session was ended or stopped. The files beside it do: an ended one has the journal's QUIT line, a manifest and a COMPLETE file, and one that failed, was cut off or could not finish its close has no COMPLETE file. None of them says who ended it."
+      "record": "the entry chain, SESSION END with the reason (QUIT, or the error or the limit that ended it), the last record of the chain; also the operator journal, the manifest and COMPLETE",
+      "when": "after",
+      "named": "position, or the console when no ACTOR is set; and the controller signed in at the position",
+      "on_failure": "The close waits for the record within its own limit, then says SESSION END NOT RECORDED on the terminal and in the journal, and goes on.",
+      "reason": "The controller named is the one signed in at the position, who need not be the one who typed QUIT. A crash writes no end: a chain with a start and no end behind it is of a session that stopped without closing, or that still runs, and oa-audit-verify says so.",
+      "inputs": [
+        "Session"
+      ],
+      "actions": [
+        "SessionChange"
+      ],
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the_same_chain"
     },
     {
       "name": "console_leaves_its_terminal",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "The console's virtual terminal is left (a terminal switch): the picture goes off the screen, and the commands queued, the line being typed, the selected flight and the ACTOR are cleared.",
       "file": "tools/oa-regional-session/src/operator_terminal.rs",
       "function": "leave",
-      "record": "the operator journal, VT_RELEASE and VT_REACQUIRE, and the input log for the selection; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The record could name the position: the ACTOR, and with --controllers the controller signed in there, are known when the terminal is left. Who made the switch is not: it is made at the keyboard of the machine, outside the console's own grammar. The journal lines give the time, what was cleared and how long the terminal was away, not the ACTOR. The console steps on an entered NEXT only, so it steps no frame while the terminal is away; the entries that wait for their record are settled in their time, a write that fails is told, and the time away does not count for the idle limit. A record needs a new audit action, as for console_quit."
+      "record": "the entry chain, TERMINAL AWAY and TERMINAL BACK with the time away; also the operator journal",
+      "when": "after",
+      "named": "position, or the console when no ACTOR is set; the return names the console, for the ACTOR is cleared when the terminal is left",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the terminal is left all the same.",
+      "reason": "Who made the switch is not known: it is made at the keyboard of the machine, outside the console's own grammar. The record gives the ACTOR that was set and the controller signed in there. The console steps on an entered NEXT only, so it steps no frame while the terminal is away; the entries that wait for their record are settled in their time, a write that fails is told, and the time away does not count for the idle limit.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the_same_chain"
     },
     {
       "name": "host_and_feed_facts",
@@ -857,7 +865,7 @@
     },
     {
       "name": "training_mode",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console started with --training: simulated traffic, TRAINING on every frame.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "admit_training_start",
@@ -869,12 +877,12 @@
           "--training"
         ]
       },
-      "record": "settings.tsv (mode TRAINING) and the first record of the input log; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_training.rs::a_training_run_is_recorded_apart_from_a_live_one",
-      "reason": "Who started it is written nowhere. A training session keeps the entry chain as a live one does, and refuses a live recording."
+      "record": "the entry chain, SESSION START, training on or off",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
+      "reason": "The mode is also in settings.tsv and the first record of the input log. A training session keeps the entry chain as a live one does, and refuses a live recording. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "training_pilot_words",
@@ -898,7 +906,7 @@
     },
     {
       "name": "issued_package_activated",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console or run started on an issued adaptation package.",
       "file": "tools/oa-adapt/src/local_inventory.rs",
       "function": "verify_local_startup",
@@ -914,16 +922,28 @@
           "--processor-id"
         ]
       },
-      "record": "settings.tsv at the start says the package was verified by its pin; processor-report.tsv has the pin, the version and the digests when the session closes; not an audit chain",
-      "when": "after",
-      "named": "nobody",
-      "on_failure": "The session does not start if settings.tsv cannot be written. One that ends before its close leaves no pin.",
+      "record": "the entry chain, SESSION START, the digest of the package's manifest, the processor and the digest of the adaptation",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-adapt/src/local_inventory.rs::startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it",
-      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not), but who put it in force on this machine is written nowhere."
+      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not). Who put it in force on this machine is the row package_put_in_force. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
+    },
+    {
+      "name": "package_put_in_force",
+      "class": "GAP",
+      "what": "Who put an issued adaptation package in force on this machine: the person who chose it for a console or a run.",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "function": "start_of",
+      "record": "the package and the operating system's user who started the session on it are on the entry chain (issued_package_activated); that this user may put it in force is checked and written nowhere",
+      "when": "none",
+      "named": "nobody",
+      "on_failure": "Does not apply: no audit record is made.",
+      "reason": "No option names a person who may put a package in force, and none is checked against a registry: the user the chain names is an account of the machine. The package's own issue record names its issuer and approver, who need not be who started it."
     },
     {
       "name": "unissued_model",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console or run started on a bare snapshot file or the synthetic model, with no package.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "load_model",
@@ -937,15 +957,16 @@
           "--synthetic-model"
         ]
       },
-      "record": "settings.tsv says a supplied snapshot or the synthetic model, and the processor report says unissued; not an audit chain",
+      "record": "the entry chain, SESSION START, BARE SNAPSHOT or SYNTHETIC MODEL, no issue record, with the digest of the adaptation",
       "when": "before",
-      "named": "nobody",
-      "on_failure": "The session does not start if the settings cannot be written.",
-      "reason": "This is a way round the issue record: --snapshot takes any map file, with no pin, issuer or approver, and the frames do not say so (the bytes' digest is in the input log). OA-AUDIT-016 covers packages only."
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "reason": "This is a way round the issue record: --snapshot takes any map file, with no pin, issuer or approver, and the frames do not say so. OA-AUDIT-016 covers packages only. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not"
     },
     {
       "name": "console_without_sign_in",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console started without --controllers, so nobody signs in and every entry names a unit only.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "parse_args",
@@ -955,16 +976,16 @@
           "--preferences"
         ]
       },
-      "record": "the registry's digest in the input log when it is given; nothing when it is not",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_signin.rs::without_a_registry_sign_in_is_refused_and_nothing_else_moves",
-      "reason": "No start option makes sign-in required, and neither the frames nor the settings say it is off."
+      "record": "the entry chain, SESSION START, the digest of the controller registry and that sign-in is not required, or that there is no sign-in",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
+      "reason": "No start option makes sign-in required, and the frames do not say it is off. Of --preferences the record says only that a file was given: it changes as controllers sign out. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "terrain_warning_source",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "run started with terrain warning on supplied data, on synthetic data, or off when neither option is given.",
       "file": "tools/oa-regional-session/src/cli.rs",
       "function": "run_session_with_radar",
@@ -978,16 +999,16 @@
           "--synthetic-msaw"
         ]
       },
-      "record": "the settings of the run and the input log; not an audit chain",
+      "record": "the entry chain, SESSION START, the terrain warning off, on synthetic data, or on supplied data with the digest of its manifest",
       "when": "before",
-      "named": "nobody",
-      "on_failure": "The run does not start if the settings cannot be written.",
-      "test": "tools/oa-regional-session/tests/cli.rs::explicit_synthetic_msaw_evaluates_warning_and_closes_evidence",
-      "reason": "Leaving the option out switches a safety net off. The settings say UNAVAILABLE_NOT_CONFIGURED. Nobody is named and nothing is on an audit chain."
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/tests/input_log_session.rs::a_run_records_its_start_and_its_end_and_its_log_replays_to_the_same_chain",
+      "reason": "Leaving the option out switches a safety net off. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "site_files_and_limits",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "The files and limits a session is started with: areas, terrain volumes, codes, sectors, wake, dependent approaches, MCI, radar, route conformance, viewing position, the 3 NM separation settings.",
       "file": "tools/oa-regional-session/src/cli.rs",
       "function": "load_session_auxiliary",
@@ -1028,16 +1049,16 @@
           "--route-work-cap"
         ]
       },
-      "record": "a digest or the values in the input log, before the first cutoff; not an audit chain",
+      "record": "the entry chain, SESSION START, the digest of each file and the values of each setting, or none",
       "when": "before",
-      "named": "nobody",
-      "on_failure": "The session does not start if a file cannot be read.",
-      "test": "tools/oa-regional-session/tests/operator_sectors.rs::a_replay_given_another_sector_config_is_refused_by_name",
-      "reason": "Each can turn a warning or a check on or off by being given or left out. Nobody is named and nothing is on an audit chain. A replay given another file is refused by name."
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
+      "reason": "Each can turn a warning or a check on or off by being given or left out. A replay given another file is refused by name. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "weather_layer",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console or run started with --weather, which draws the weather of a directory's files, or without it, which draws none; --weather-mode says which layer.",
       "file": "tools/oa-regional-session/src/runtime.rs",
       "function": "regional_enable_weather",
@@ -1054,15 +1075,16 @@
           "--weather-mode"
         ]
       },
-      "record": "the settings in the input log, before the first cutoff; not an audit chain",
+      "record": "the entry chain, SESSION START, the settings of the layer, or none",
       "when": "before",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The controller sees weather or none by how the session was started. Nobody is named and nothing is on an audit chain."
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "reason": "The controller sees weather or none by how the session was started. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not"
     },
     {
       "name": "hold_limits",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "The hold limits a console is started with.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "hold_limits",
@@ -1072,16 +1094,16 @@
           "--hold-max-efc-ahead-s"
         ]
       },
-      "record": "none: neither the settings nor the input log has them",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_holds.rs::without_limits_every_hold_command_is_refused_and_the_scope_says_nothing_of_holds",
-      "reason": "Without them every hold command is refused. A replay must be given the same limits by hand, since nothing in the run says what they were."
+      "record": "the entry chain, SESSION START, both limits, or none",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
+      "reason": "Without them every hold command is refused. The input log does not hold them, so a replay is given them by hand, as the record says them. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "power_status_source",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "A console started with or without the directory that tells it the machine is on battery.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "parse_args",
@@ -1090,16 +1112,16 @@
           "--power-status"
         ]
       },
-      "record": "each change of power is in the input log; that the option was left out is not",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_power.rs::the_console_takes_the_power_status_directory_as_an_option",
-      "reason": "Without it the session never knows it is on battery and never sheds work."
+      "record": "the entry chain, SESSION START, whether power is read, from the directory given or the machine's own",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::the_start_says_what_was_given_and_what_was_not",
+      "reason": "Without it the session never knows it is on battery and never sheds work. Each change of power is in the input log. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "session_recording",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "The input log of a session: on when --input-log is given, off when it is not, and ended with the session.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "init_runner_with_holds",
@@ -1111,12 +1133,12 @@
           "--input-log"
         ]
       },
-      "record": "the log itself; that there is none is written nowhere",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "A log that stops is shown on the strip, INPUT LOG STOPPED n, and in the manifest; the session goes on.",
-      "test": "tools/oa-regional-session/tests/sector_failures.rs::a_failing_log_write_stops_the_log_and_not_the_session",
-      "reason": "A console on a display does not start without a log (its entries wait for their records); a scripted console and run may. Nobody is named and nothing is on an audit chain."
+      "record": "the entry chain, SESSION START, the input log on or off",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/tests/input_log_session.rs::a_run_records_its_start_and_its_end_and_its_log_replays_to_the_same_chain",
+      "reason": "A console on a display does not start without a log (its entries wait for their records); a scripted console and run may. A log that stops is shown on the strip, INPUT LOG STOPPED n, and in the manifest; the session goes on. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "paths_devices_and_replay",
@@ -1159,20 +1181,21 @@
     },
     {
       "name": "idle_limit",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "--idle, or the default when it is left out, ends a console on a display that has had no input for that long (1 to 300 seconds). Only time with the terminal the console's own counts, and it starts again when the terminal comes back.",
-      "file": "tools/oa-regional-session/src/operator.rs",
-      "function": "parse_idle",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "function": "close_on_error",
       "options": {
         "console": [
           "--idle"
         ]
       },
-      "record": "the error the console ends with; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "It takes the picture away with no one acting, and who chose the limit is written nowhere. The console ends with native console idle limit reached; start the console again."
+      "record": "the entry chain: SESSION START has the limit, and SESSION END has it as the reason when it ended the session",
+      "when": "after",
+      "named": "the operating system's user who started it at the start; the console at the end, which nobody entered",
+      "on_failure": "As for console_quit.",
+      "reason": "It takes the picture away with no one acting, so the record of the end names nobody but says which position was set. The console ends with native console idle limit reached; start the console again.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::an_error_is_the_reason_of_the_end_and_a_session_that_never_closed_has_none"
     },
     {
       "name": "quarantine_release",

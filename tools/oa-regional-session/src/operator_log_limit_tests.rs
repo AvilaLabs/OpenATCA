@@ -23,7 +23,7 @@ pub(super) fn accepting_runtime() -> crate::runtime::RegionalRuntime {
 }
 
 /// As [`accepting_runtime`], on another preset of the same facility.
-fn runtime_on(preset: &str) -> crate::runtime::RegionalRuntime {
+pub(super) fn runtime_on(preset: &str) -> crate::runtime::RegionalRuntime {
     let (model, model_sha, _) = load_model(&crate::cli::ModelSource::Synthetic).unwrap();
     crate::runtime::regional_new_with_ca_preset_and_profile_for_test(
         model,
@@ -100,15 +100,15 @@ pub(super) fn logged_runner_after(
         Some(log),
     )
     .unwrap();
+    if accepting {
+        accept_controls(&mut runner, log);
+    }
     // The records and digests of two runs are compared, whatever the load of the machine was in each.
     runner.frame_time_ns = Some(1_000_000);
     // The audit sync is run in the step, so a command's row is its result at once and the records
     // and digests the tests count do not depend on the speed of the disk (OA-REG-097).
     if beside {
         runner.log.as_mut().unwrap().sync_beside_step();
-    }
-    if accepting {
-        accept_controls(&mut runner);
     }
     for _ in 0..nexts {
         run_line(&mut runner, "NEXT");
@@ -117,16 +117,29 @@ pub(super) fn logged_runner_after(
 }
 
 /// Gives `runner` the runtime that takes a control command and the registry of who may give one,
-/// which goes through the log, as the console's own does, so a replay takes it from the log.
-pub(super) fn accept_controls(runner: &mut SessionRunner) {
+/// which goes through the log, as the console's own does, so a replay takes it from the log. The
+/// session starts again on it: a new log at `path`, and a chain with nothing on it yet.
+pub(super) fn accept_controls(runner: &mut SessionRunner, path: &Path) {
+    let _ = runner.log.take().unwrap().finish();
+    let audit = runner.output.join(ENTRY_AUDIT_FILE);
+    let evidence = crate::input_log_file::evidence_path(path);
+    // The durable line says that a log was closed, and the new one is not.
+    let durable = crate::input_log_file::durable_path(path);
+    for file in [path, &evidence, &durable, &audit] {
+        fs::remove_file(file).unwrap();
+    }
     runner.runtime = accepting_runtime();
+    let model_sha = regional_adaptation_sha256(&runner.runtime);
+    let mut log = console_log(path, model_sha, false).unwrap();
+    crate::input_log_audit::start(&mut log, &mut runner.runtime).unwrap();
+    log.side_mut().entry_audit_path = Some(audit);
     let registry =
         b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n51\toperate\n52\tmonitor\n53\tconfigure\n";
-    let audit = LogInput::SetAudit {
+    let registry = LogInput::SetAudit {
         registry: registry.to_vec(),
     };
-    let log = runner.log.as_mut().unwrap();
-    log.apply_strict(&mut runner.runtime, &audit).unwrap();
+    log.apply_strict(&mut runner.runtime, &registry).unwrap();
+    runner.log = Some(log);
 }
 
 pub(super) fn run_line(runner: &mut SessionRunner, line: &str) {
@@ -206,9 +219,9 @@ fn a_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_the_same_ev
     assert_eq!(summary.unlogged, 0);
     // 54 before the request record: the 14 more are the request of each of the 9 control lines and of
     // the 5 NEXT that advance the session first; the 4 more are the display's report of each frame
-    // those that took a step put on the screen; the last 2 are the rule its entry records follow and
-    // the rules of its traffic, which every live log names at its start.
-    assert_eq!(summary.records, 74);
+    // those that took a step put on the screen; the last 3 are the rule its entry records follow, the
+    // rules of its traffic, which every live log names at its start, and the start of the session.
+    assert_eq!(summary.records, 75);
     let replayed = replay_input_log(
         &log,
         &crate::cli::ModelSource::Synthetic,
@@ -572,7 +585,8 @@ fn a_log_started_under_a_reduced_minimum_states_its_settings_and_replays_without
         if console {
             start_entry_audit(&mut runtime, Some(&mut file), &std::env::temp_dir()).unwrap();
         } else {
-            crate::cli::set_session_separation(&mut runtime, Some(&mut file), None).unwrap();
+            crate::session_rules::set_session_separation(&mut runtime, Some(&mut file), None)
+                .unwrap();
         }
         assert_eq!(file.finish().stop, None);
         let replayed = crate::cli::replay_runtime_log(

@@ -83,6 +83,7 @@ fn session_and_replay(dir: &Path, on: &[&str]) -> Result<String, String> {
             scope: None,
             defer_entries: on.contains(&"defer"),
             training: on.contains(&"training"),
+            given: session::Given::default(),
         },
     )
     .map_err(|error| format!("the session: {error}"))?;

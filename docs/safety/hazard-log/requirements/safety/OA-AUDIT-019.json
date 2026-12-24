@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-019",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "Entries are judged by the settings they were made under. A chain that does not say what the session was started on, or that it ended, lets a reader take entries made in training, without sign-in or on another adaptation for what they were not, and a session that stopped for one that was closed."
+}

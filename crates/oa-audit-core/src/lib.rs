@@ -47,6 +47,36 @@ pub enum Action {
     /// first and last times when it could be written again. Any role may be recorded as the
     /// principal of the entry that resumed it.
     ChainGap = 12,
+    /// The session itself: its start, its end, its terminal left and taken back. The target says
+    /// which ([`SESSION_START`] and those after it).
+    SessionChange = 13,
+}
+
+/// The targets of a [`Action::SessionChange`] record. A chain with a start and no end behind it is
+/// of a session that stopped without closing, or that still runs.
+pub const SESSION_START: &str = "SESSION START";
+pub const SESSION_END: &str = "SESSION END";
+pub const TERMINAL_AWAY: &str = "TERMINAL AWAY";
+pub const TERMINAL_BACK: &str = "TERMINAL BACK";
+
+/// The principal of a [`Action::SessionChange`] record made with no position set: the program
+/// itself. It is no person and no position, and no registry needs to name it.
+pub const CONSOLE_PRINCIPAL: u64 = u64::MAX;
+
+/// Set in the principal of a [`SESSION_START`]: the rest is a user id of the operating system the
+/// program was started on, which is no controller's and no position's.
+const OS_USER: u64 = 1 << 63;
+
+/// The principal that names the operating system's user `id`.
+pub fn os_user_principal(id: u32) -> u64 {
+    OS_USER | u64::from(id)
+}
+
+/// The user id that `principal` names, when it names one.
+pub fn os_user(principal: u64) -> Option<u32> {
+    principal
+        .checked_sub(OS_USER)
+        .and_then(|id| u32::try_from(id).ok())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +150,9 @@ pub enum AuditError {
     /// on one poll still reports it.
     LogLimitReached,
     InvalidChain,
+    /// A whole record, with its hash right, of an action this program does not know: a later
+    /// program wrote it. The chain is not broken, and this program cannot verify it.
+    UnknownAction(u8),
 }
 
 pub const fn genesis() -> Checkpoint {
@@ -142,7 +175,8 @@ pub const fn authorize(role: Role, action: Action) -> Result<(), AuditError> {
         | Action::VulnerabilityIntake
         | Action::RunwayAssignment
         | Action::AlertAcknowledge
-        | Action::ControllerEntry => matches!(role, Role::Operate | Role::Configure),
+        | Action::ControllerEntry
+        | Action::SessionChange => matches!(role, Role::Operate | Role::Configure),
     };
     if allowed {
         Ok(())

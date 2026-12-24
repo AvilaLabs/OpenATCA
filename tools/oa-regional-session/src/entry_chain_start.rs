@@ -60,8 +60,7 @@ pub(crate) fn go_on(path: &Path, at: oa_audit_core::Checkpoint) {
 
 /// Whether the chain at `path` has the position `at`.
 fn holds(path: &Path, at: oa_audit_core::Checkpoint) -> bool {
-    at == oa_audit_core::genesis()
-        || crate::entry_audit::walk_chain(path, at, &mut |_| {}).is_some()
+    at == oa_audit_core::genesis() || crate::entry_audit::walk_chain(path, at, &mut |_| {}).is_ok()
 }
 
 /// Cuts the end of the chain at `path` off and says so.
@@ -78,8 +77,11 @@ fn cut(path: &Path) -> Result<String, String> {
     ))
 }
 
-/// Why the chain is not gone on with, by the record that is wrong where one is.
+/// Why the chain is not gone on with, by the record that is wrong, or of a later program, where one is.
 fn refusal(error: &LogError) -> String {
+    if let Some(later) = oa_audit_log::sessions::unknown_kind(error) {
+        return format!("{}: {later}", crate::entry_audit::AUDIT_CHAIN_UNREADABLE);
+    }
     match error {
         LogError::BrokenRecord { sequence, .. } => {
             format!("{CHAIN_DOES_NOT_VERIFY}: record {sequence}")

@@ -127,6 +127,7 @@ pub mod nas_route_stage;
 pub mod operator;
 mod operator_frames;
 mod operator_journal;
+mod os_user;
 pub mod performance;
 pub mod plan_confirm;
 #[cfg(test)]
@@ -166,6 +167,7 @@ pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
 pub mod separation_mode;
+pub mod session_change;
 pub mod session_rules;
 pub mod signin;
 #[cfg(test)]

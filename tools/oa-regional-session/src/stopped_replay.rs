@@ -142,7 +142,7 @@ fn read_chain(runtime: &RegionalRuntime, log: &Path, open: &Open) -> Result<Chai
         }
     });
     read.map(|()| Chain { found, behind })
-        .ok_or_else(|| format!("the {name} beside the log does not go on from where the log ends"))
+        .map_err(|why| format!("the {name} beside the log {why}"))
 }
 
 /// What was found so far for each waiting command whose key `is`.
@@ -381,7 +381,8 @@ pub(crate) fn told_by_the_files(
             behind.take(&record.event, of_command, Some(ends_ns));
         }
         reached |= record.digest == tail;
-    })?;
+    })
+    .ok()?;
     behind.stop(ends_ns)
 }
 

@@ -41,6 +41,7 @@ fn registry_action_matrix_keeps_added_actions_at_the_declared_levels() {
         Action::RunwayAssignment,
         Action::AlertAcknowledge,
         Action::ControllerEntry,
+        Action::SessionChange,
     ] {
         assert_eq!(
             authorize(Role::Monitor, action),
@@ -71,4 +72,16 @@ fn a_chain_gap_marker_may_be_recorded_under_any_role() {
         assert_eq!(validate_event(&event(Action::ChainGap, role)), Ok(()));
     }
     assert_eq!(Action::ChainGap as u8, 12);
+    assert_eq!(Action::SessionChange as u8, 13);
+}
+
+// REQ: OA-AUDIT-019
+#[test]
+fn a_user_of_the_operating_system_is_no_position_and_not_the_console() {
+    for id in [0, 1, 1000, u32::MAX] {
+        assert_eq!(os_user(os_user_principal(id)), Some(id));
+    }
+    for principal in [1, 2, u64::from(u32::MAX), CONSOLE_PRINCIPAL] {
+        assert_eq!(os_user(principal), None);
+    }
 }

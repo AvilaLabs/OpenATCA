@@ -273,7 +273,7 @@ fn an_area_file_gates_acquisition_and_is_part_of_the_replay() {
     .unwrap();
     let taken = rows(&run.journal, "TRACK UNIT 1");
     assert_eq!(taken.len(), 2, "{taken:?}");
-    assert_eq!(taken[0], "TRACK UNIT 1 AREA OTHER OFF AUDIT 1");
+    assert_eq!(taken[0], "TRACK UNIT 1 AREA OTHER OFF AUDIT 2");
     let refused = journal_lines(&run.journal, "REFUSAL");
     assert!(
         refused.iter().any(|l| l.contains("last area on")),

@@ -599,3 +599,87 @@ fn an_input_with_controller_entries_needs_an_entry_audit_chain_to_start() {
     )
     .expect("no entries, no chain needed");
 }
+
+// Derivation: a run with a chain opens it with what it was started on and closes it with why it
+// ended. The frames' evidence holds the end of the chain, so the replay that matches it wrote the
+// same records.
+// REQ: OA-AUDIT-019, OA-REG-077
+#[test]
+fn a_run_records_its_start_and_its_end_and_its_log_replays_to_the_same_chain() {
+    let bytes = input_with_a_controller_entry();
+    for terrain in [MsawSource::Synthetic, MsawSource::Disabled] {
+        let dir = temp("session-change");
+        let (log, chain) = (dir.join("input.oalog"), dir.join("entry.audit"));
+        run_session_with_radar(
+            SessionInput {
+                bytes: bytes.as_bytes(),
+                radar: None,
+                input_log: Some(&log),
+                entry_audit: Some(&chain),
+                weather: None,
+            },
+            &dir.join("out"),
+            &ModelSource::Synthetic,
+            &terrain,
+            None,
+            options(RegionalCliProfile::Default),
+            None,
+        )
+        .expect("the run");
+        let told = session_records(&chain);
+        assert_eq!(told.len(), 2, "a start and an end: {told:?}");
+        let ((first, start), (last, end)) = (&told[0], &told[1]);
+        assert_eq!(first, "SESSION START");
+        let warning = match terrain {
+            MsawSource::Synthetic => "terrain_warning\ton, SYNTHETIC DATA\n",
+            _ => "terrain_warning\toff\n",
+        };
+        let input = format!(
+            "input_sha256\t{}\n",
+            oa_sha256::to_hex(&oa_sha256::sha256(bytes.as_bytes()))
+        );
+        for part in ["program\trun\n", "input_log\ton\n", warning, &input] {
+            assert!(start.contains(part), "{part}: {start}");
+        }
+        assert_eq!(last, "SESSION END");
+        assert!(end.contains("reason\tthe end of the input\n"), "{end}");
+        let report = replay_input_log(
+            &log,
+            &ModelSource::Synthetic,
+            &terrain,
+            options(RegionalCliProfile::Default),
+            Some(&evidence_path(&log)),
+        )
+        .expect("the replay matches the live evidence");
+        assert!(report.contains("replay matches live evidence"), "{report}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The target and the details of each session record of the chain `path`.
+fn session_records(path: &std::path::Path) -> Vec<(String, String)> {
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let mut file = std::fs::File::open(path).unwrap();
+    let mut told = Vec::new();
+    let mut take = |record: oa_audit_core::Record| {
+        let event = record.event;
+        if event.action == oa_audit_core::Action::SessionChange {
+            told.push((
+                text(&event.target[..usize::from(event.target_len)]),
+                text(&event.details[..usize::from(event.details_len)]),
+            ));
+        }
+    };
+    // No checkpoint of a run is published, so the chain is read record by record to its end.
+    let mut at = oa_audit_log::shell::Verified::genesis();
+    loop {
+        let next = oa_audit_core::Checkpoint {
+            count: at.checkpoint.count + 1,
+            tail: [0; 32],
+        };
+        match oa_audit_log::shell::verify_from(&mut file, at, next, Some(1), &mut take) {
+            Ok(reached) => at = reached,
+            Err(_) => return told,
+        }
+    }
+}
