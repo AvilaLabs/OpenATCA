@@ -6217,11 +6217,8 @@ fn refuse_before_mutation(
     for event in &batch.events {
         let order = flight::flight_stage_order(&runtime.flights, &order_cursor, event);
         if is_phase_candidate(event) {
-            if let Err(error) =
-                surveillance::surveillance_stage_unbegun_event(&runtime.surveillance, event)
-            {
-                return Err(format!("surveillance adapter preflight: {error:?}"));
-            }
+            // Only a failed session is refused here: the step sets a refused report aside.
+            let _refused = surveillance::phase_stage(&runtime.surveillance, event)?;
         }
         if transaction_item(event) {
             // A refused item is quarantined by its source; some sources have no queue.
@@ -6240,8 +6237,8 @@ fn refuse_before_mutation(
             !is_phase_candidate(event)
                 || !matches!(
                     surveillance::phase_candidate_status(&runtime.surveillance, event),
-                    Ok(surveillance::PhaseCandidateStatus::Unmatched
-                        | surveillance::PhaseCandidateStatus::Stale)
+                    surveillance::PhaseCandidateStatus::Unmatched
+                        | surveillance::PhaseCandidateStatus::Stale
                 )
         });
     if begins {
@@ -6303,21 +6300,15 @@ fn execute(
     for event in &batch.events {
         let item_started = Instant::now();
         let phase_stage = if is_phase_candidate(event) {
-            Some(surveillance::surveillance_stage_unbegun_event(
-                &runtime.surveillance,
-                event,
-            ))
+            Some(surveillance::phase_stage(&runtime.surveillance, event)?)
         } else {
             None
         };
-        if let Some(Err(error)) = phase_stage {
-            return Err(format!("surveillance adapter preflight: {error:?}"));
-        }
         let (class, phase_status) =
             if matches!(event.kind, crate::input::EventKind::Position { .. }) {
                 (Some(CutoffClass::Measurement), None)
             } else if is_phase_candidate(event) {
-                match surveillance::phase_candidate_status(&runtime.surveillance, event)? {
+                match surveillance::phase_candidate_status(&runtime.surveillance, event) {
                     surveillance::PhaseCandidateStatus::Applicable => {
                         (Some(CutoffClass::Clear), None)
                     }
@@ -9331,6 +9322,7 @@ mod transaction_tests {
     mod final_monitor_tests;
     mod flight_doubt_tests;
     mod frame_buffer_runtime_tests;
+    mod ground_report_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
     mod pointout_tag_tests;

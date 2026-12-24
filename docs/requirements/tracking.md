@@ -1712,8 +1712,12 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   one; a position and speed from the ground report itself would need the report to carry them (not done). The held
   track's speed is therefore published as not provided (OA-TRK-453), not as the zero it is held at: an aircraft on its
   landing or take-off roll reports on the ground at 50 to 100 kt.
+  - **With the radar fusion** the track is held in each frame's advance while its address is on the ground
+    (`fusion_advance_with_ground`): after the reports and plots of the frame are applied and before the rows are made, so
+    a plot, or a late report that has the track filtered again, corrects its place and does not set it going. A
+    position later than the ground report ends the hold.
   - **Tests.** `oa-track` `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
-    (`a_ground_report_holds_the_airborne_track_of_its_address_still`).
+    (`a_ground_report_holds_the_airborne_track_of_its_address_still`) and `ground_tests.rs`.
 - **OA-TRK-455** A controller's track entry, or an auto-acquisition area file, never stops an aircraft's reports from
   being tracked, drawn or read by the nets that cover aircraft with no flight (row w4-34;
   `docs/design/TRACK_CONTROL.md`). Track control changes the association of a flight with a target, the

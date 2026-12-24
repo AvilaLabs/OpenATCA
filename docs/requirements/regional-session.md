@@ -93,6 +93,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     then becomes GROUND_UNKNOWN. An airborne position clears it.
   - **Ties.** A ground report and a position report at the same source time give GROUND_UNKNOWN,
     in either stream order.
+  - **First report.** An aircraft tracked but with no ground record yet is given one by its first ground report, as
+    airborne at the time of the newest ADS-B report its track took, so an older ground report is stale. With the
+    radar fusion that is the ordinary case: a track is confirmed in the frame's advance, after its reports were
+    offered. When the table of records is full, one for each track place, that report alone is set aside, counted by
+    its reason (`REASON_RESOURCE_LIMIT`), and the step goes on; so is any ground report the stage refuses.
   - **Contradiction.** A ground report above 250 kt is GROUND_UNKNOWN, counted in
     `adsb_ground_contradicted`.
   - **Safety nets.** Conflict alert and MSAW exclude only ON_GROUND aircraft. A GROUND_UNKNOWN

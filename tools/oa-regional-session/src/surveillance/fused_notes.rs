@@ -60,7 +60,7 @@ pub(super) fn note_fused_change(s: &mut Surveillance, change: TrackChange) -> Op
             return None;
         }
         TrackChange::ClockStepped { back: true } => {
-            clear_after_fused_step_back(s);
+            clear_after_time_step_back(s);
             return None;
         }
         TrackChange::Plotted { key, at_ns } => return Some((key, at_ns)),
@@ -117,18 +117,6 @@ fn note_plotted_altitudes(s: &mut Surveillance, plotted: &mut Vec<(u32, i64, i32
             note_baro_evidence(s, key, at_ns, alt_ft, None);
         }
     }
-}
-
-/// A step back of the fusion's clock drops what was kept by address, as
-/// [`clear_after_time_step_back`]. Each aircraft that has a ground record keeps one, begun again,
-/// since a ground report of a live track needs it.
-fn clear_after_fused_step_back(s: &mut Surveillance) {
-    let mut ground = core::mem::take(&mut s.ground_transitions);
-    clear_after_time_step_back(s);
-    for record in ground.values_mut() {
-        *record = GroundCausality::default();
-    }
-    s.ground_transitions = ground;
 }
 
 /// Barometric evidence for the radar-keyed tracks of the drain (OA-REG-098). An address-keyed

@@ -62,9 +62,23 @@ use std::collections::BTreeMap;
 mod key_rename;
 pub use key_rename::KeyRename;
 mod fused_notes;
+mod ground_records;
 mod publish;
 mod tracks;
+use crate::session::is_phase_candidate;
 use fused_notes::note_fused_frame;
+#[cfg(test)]
+pub(crate) use ground_records::fill_ground_records;
+use ground_records::{
+    apply_ground_event, apply_ground_unknown_event, ground_for_block, ground_records_full,
+    ground_state_for_msaw, ground_state_for_track, held_on_ground, prune_ground_to_live,
+    update_position_causality, CausalOrder, GroundCausality,
+};
+#[cfg(test)]
+use ground_records::{ground_resolution, GroundEvidence};
+pub(crate) use ground_records::{
+    phase_candidate_status, phase_stage, record_non_applicable_phase_count, PhaseCandidateStatus,
+};
 use tracks::Tracks;
 #[cfg(feature = "measure")]
 pub mod rate_rows;
@@ -1602,151 +1616,6 @@ fn settle_first_reports(s: &mut Surveillance, time_ns: i64, live: &[u32]) {
     s.first_reports_expired = s.first_reports_expired.saturating_add(expired);
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct CausalOrder {
-    // NormalizedEvent.sequence is shared by all POS/GROUND events in Surveillance source order.
-    source_ns: i64,
-    sequence: u64,
-}
-const _: () = assert!(core::mem::size_of::<CausalOrder>() == 16);
-
-/// What the latest ground evidence for an address says. Three inputs are kept apart: an airborne
-/// position (`Airborne`), a ground report (`OnGround`), and a tie or a contradicted ground report
-/// (`Unknown`). The default is `Airborne`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-enum GroundEvidence {
-    #[default]
-    Airborne,
-    OnGround,
-    Unknown,
-}
-
-/// One entry per live address: the latest causal order and what that evidence says. It replaces
-/// the prior eight-byte ground timestamp with a 24-byte value, adding at most 16 bytes per
-/// configured live-track slot. It is only ever cloned for a checkpoint, never written as bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct GroundCausality {
-    latest: CausalOrder,
-    state: GroundEvidence,
-}
-const _: () = assert!(core::mem::size_of::<GroundCausality>() == 24);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PhaseCandidateStatus {
-    Applicable,
-    Unmatched,
-    Stale,
-}
-
-/// Classifies phase evidence against the live tracker and its current causal key. This is the
-/// single consumer-side applicability decision used by cutoff admission.
-pub(crate) fn phase_candidate_status(
-    s: &Surveillance,
-    event: &NormalizedEvent,
-) -> Result<PhaseCandidateStatus, String> {
-    let address = event.identity.aircraft_address;
-    let live = tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address);
-    if !live {
-        return Ok(PhaseCandidateStatus::Unmatched);
-    }
-    let Some(evidence) = s.ground_transitions.get(&address) else {
-        return match event.kind {
-            EventKind::Ground => Err("matched track has no bounded ground-causality entry".into()),
-            EventKind::GroundUnknown => Ok(PhaseCandidateStatus::Unmatched),
-            _ => Err("phase classification received a non-phase event".into()),
-        };
-    };
-    let order = CausalOrder {
-        source_ns: event.source_ns,
-        sequence: event.sequence,
-    };
-    let reported = if matches!(event.kind, EventKind::Ground) {
-        GroundEvidence::OnGround
-    } else {
-        GroundEvidence::Unknown
-    };
-    Ok(if ground_resolution(evidence, order, reported).is_some() {
-        PhaseCandidateStatus::Applicable
-    } else {
-        PhaseCandidateStatus::Stale
-    })
-}
-
-pub(crate) fn record_non_applicable_phase_count(
-    s: &mut Surveillance,
-    status: PhaseCandidateStatus,
-    count: u64,
-) {
-    match status {
-        PhaseCandidateStatus::Applicable => {}
-        PhaseCandidateStatus::Unmatched => {
-            s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(count);
-        }
-        PhaseCandidateStatus::Stale => {
-            s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(count);
-        }
-    }
-}
-
-fn prune_ground_transitions(
-    ground: &mut BTreeMap<u32, GroundCausality>,
-    live: &BTreeMap<u32, i64>,
-) {
-    ground.retain(|address, _| live.contains_key(address));
-}
-
-/// True while the address's last ground report is under [`GROUND_EXPIRY_NS`] old at `now_ns`
-/// (a report stamped up to the allowed 2 s ahead of its receipt has a negative age and holds).
-fn ground_is_current(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_ns: i64) -> bool {
-    ground.get(&address).is_some_and(|evidence| {
-        evidence.state == GroundEvidence::OnGround
-            && now_ns.saturating_sub(evidence.latest.source_ns) < GROUND_EXPIRY_NS
-    })
-}
-
-/// The ground state a block shows, from `GroundCausality::state`. `OnGround` under
-/// [`GROUND_EXPIRY_NS`] old shows `OnGround`; an expired one shows `Unknown` (OA-REG-022).
-/// `Unknown` (a tie, or a contradicted ground report) shows `Unknown` and does not expire: only a
-/// later airborne position or ground report changes it. `Airborne` or no entry shows nothing.
-fn ground_for_block(
-    ground: &BTreeMap<u32, GroundCausality>,
-    address: u32,
-    now_ns: i64,
-) -> TrafficGround {
-    match ground.get(&address).map(|evidence| evidence.state) {
-        Some(GroundEvidence::OnGround) => {
-            if ground_is_current(ground, address, now_ns) {
-                TrafficGround::OnGround
-            } else {
-                TrafficGround::Unknown
-            }
-        }
-        Some(GroundEvidence::Unknown) => TrafficGround::Unknown,
-        Some(GroundEvidence::Airborne) | None => TrafficGround::NotReported,
-    }
-}
-
-fn ground_state_for_track(
-    ground: &BTreeMap<u32, GroundCausality>,
-    address: u32,
-    now_ns: i64,
-) -> u8 {
-    if ground_is_current(ground, address, now_ns) {
-        oa_ca::ON_GROUND
-    } else {
-        oa_ca::GROUND_UNKNOWN
-    }
-}
-
-fn ground_state_for_msaw(ground: &BTreeMap<u32, GroundCausality>, address: u32, now_ns: i64) -> u8 {
-    if ground_is_current(ground, address, now_ns) {
-        oa_msaw::ON_GROUND
-    } else {
-        oa_msaw::GROUND_UNKNOWN
-    }
-}
-
 /// The most the tracker's standard deviation of a rate it does not call known (above
 /// [`RATE_KNOWN_MAX_STD_FPS`]) may be for a range round the rate to be given, feet per second
 /// (OA-CA-087). Above it the rate stays unknown: 20 ft/s is the top of the bins of standard
@@ -1784,72 +1653,6 @@ pub fn tracker_rate_range(has_alt: bool, rate_fpm: f32, var_fps2: f32) -> (i16, 
         (Ok(c), Ok(h)) => (c, h),
         _ => NONE,
     }
-}
-
-/// What a report of state `reported` at `order` does to an address's ground evidence: the new
-/// latest order and state, or `None` when the report is stale. The later `(source time, sequence)`
-/// wins. Two reports at one source time with different states cannot be ordered by the stream:
-/// the result is `Unknown`, whichever came first.
-fn ground_resolution(
-    evidence: &GroundCausality,
-    order: CausalOrder,
-    reported: GroundEvidence,
-) -> Option<(CausalOrder, GroundEvidence)> {
-    if order.source_ns == evidence.latest.source_ns && reported != evidence.state {
-        return Some((order.max(evidence.latest), GroundEvidence::Unknown));
-    }
-    (order > evidence.latest).then_some((order, reported))
-}
-
-fn advance_if_newer(
-    s: &mut Surveillance,
-    address: u32,
-    order: CausalOrder,
-    reported: GroundEvidence,
-) -> bool {
-    let Some(evidence) = s.ground_transitions.get_mut(&address) else {
-        return false;
-    };
-    let Some((latest, state)) = ground_resolution(evidence, order, reported) else {
-        return false;
-    };
-    evidence.latest = latest;
-    evidence.state = state;
-    true
-}
-
-fn update_position_causality(
-    s: &mut Surveillance,
-    address: u32,
-    order: CausalOrder,
-) -> Result<(), String> {
-    if s.ground_transitions.contains_key(&address) {
-        advance_if_newer(s, address, order, GroundEvidence::Airborne);
-        return Ok(());
-    }
-    if !tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address) {
-        return Ok(());
-    }
-    if s.ground_transitions.len() >= s.profile.max_tracks {
-        let live: BTreeMap<_, _> = tracker_live_iter(s.trk())
-            .take(s.profile.max_tracks.saturating_add(1))
-            .collect();
-        if live.len() > s.profile.max_tracks {
-            return Err(ERR_IDENTITY_BUDGET.into());
-        }
-        prune_ground_transitions(&mut s.ground_transitions, &live);
-    }
-    if s.ground_transitions.len() >= s.profile.max_tracks {
-        return Err("ground causality capacity exhausted".into());
-    }
-    s.ground_transitions.insert(
-        address,
-        GroundCausality {
-            latest: order,
-            state: GroundEvidence::Airborne,
-        },
-    );
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4560,7 +4363,7 @@ pub fn surveillance_stage_event(
     surveillance_stage_event_at_cutoff(s, event, true)
 }
 
-pub(crate) fn surveillance_stage_unbegun_event(
+fn surveillance_stage_unbegun_event(
     s: &Surveillance,
     event: &NormalizedEvent,
 ) -> Result<(), SurveillanceStageError> {
@@ -4627,14 +4430,8 @@ fn surveillance_stage_event_at_cutoff(
     ) {
         return Err(SurveillanceStageError::InvalidPosition);
     }
-    if matches!(event.kind, EventKind::Ground) {
-        let address = event.identity.aircraft_address;
-        if !s.ground_transitions.contains_key(&address)
-            && s.ground_transitions.len() >= s.profile.max_tracks
-            && tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address)
-        {
-            return Err(SurveillanceStageError::GroundEvidenceCapacity);
-        }
+    if is_phase_candidate(event) && ground_records_full(s, event.identity.aircraft_address) {
+        return Err(SurveillanceStageError::GroundEvidenceCapacity);
     }
     if let EventKind::Position {
         latitude_e7,
@@ -5115,7 +4912,7 @@ pub fn surveillance_event_backed(
                     source_ns: event.source_ns,
                     sequence: event.sequence,
                 },
-            )?;
+            );
             note_separation_evidence(s, accuracy, &measurement, (before, after));
             if note_kind_outcome(s, accuracy, event, queued, (before, after)) {
                 s.measurement_rejections = s.measurement_rejections.saturating_add(1);
@@ -5144,7 +4941,7 @@ pub fn surveillance_event_backed(
                 note_feed_gap(s, event, last_before, after.applied > before.applied);
             }
         }
-        EventKind::Ground => apply_ground_event(s, event)?,
+        EventKind::Ground => apply_ground_event(s, event),
         EventKind::GroundUnknown => {
             // This report has valid source order but no geometry fit for the tracker. It may
             // replace older ground evidence with `Unknown` only; it is not a health or filter update.
@@ -5222,34 +5019,6 @@ fn accepted_ns(s: &Surveillance, offered_ns: i64) -> i64 {
     s.tracks.own().map_or(offered_ns, tracker_newest_update_ns)
 }
 
-fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) -> Result<(), String> {
-    let address = event.identity.aircraft_address;
-    let matched = tracker_live_iter(s.trk()).any(|(live_address, _)| live_address == address);
-    if !matched {
-        s.ground_transitions_unmatched = s.ground_transitions_unmatched.saturating_add(1);
-        return Ok(());
-    }
-    let order = CausalOrder {
-        source_ns: event.source_ns,
-        sequence: event.sequence,
-    };
-    if !s.ground_transitions.contains_key(&address) {
-        return Err("matched track has no bounded ground-causality entry".into());
-    }
-    if !advance_if_newer(s, address, order, GroundEvidence::OnGround) {
-        s.ground_transitions_stale = s.ground_transitions_stale.saturating_add(1);
-        return Ok(());
-    }
-    s.ground_transitions_applied = s.ground_transitions_applied.saturating_add(1);
-    // An airborne track whose address reports on the ground stops where the report finds it
-    // instead of carrying on at the speed it landed at (OA-TRK-454). Not with the radar fusion,
-    // whose tracks nothing holds.
-    if let Some(own) = s.tracks.own_mut() {
-        oa_track::tracker_hold_on_ground(own, address, event.source_ns);
-    }
-    Ok(())
-}
-
 /// Keeps the status an address sent if it is newer, in source time then sequence, than the one
 /// held. A status for an address the tracker holds no track of is kept too: the track may begin
 /// after it. At the capacity of one entry for each track the entries no message has renewed for
@@ -5304,15 +5073,6 @@ pub(crate) fn surveillance_adsb_emergency(
 /// The ADS-B emergency statuses refused for want of room since the start.
 pub fn surveillance_adsb_emergency_refused(s: &Surveillance) -> u64 {
     s.adsb_emergency_refused
-}
-
-fn apply_ground_unknown_event(s: &mut Surveillance, event: &NormalizedEvent) {
-    let address = event.identity.aircraft_address;
-    let order = CausalOrder {
-        source_ns: event.source_ns,
-        sequence: event.sequence,
-    };
-    advance_if_newer(s, address, order, GroundEvidence::Unknown);
 }
 
 /// Drops what was kept for the track of `address` when the tracker restarts its filter.
@@ -5535,14 +5295,6 @@ fn index_live_tracks(
         return Err(ERR_IDENTITY_BUDGET.into());
     }
     Ok(())
-}
-
-/// Forgets the ground transitions of aircraft that are not live.
-fn prune_ground_to_live(ground: &mut BTreeMap<u32, GroundCausality>, live: &[LiveRow]) {
-    ground.retain(|address, _| {
-        live.binary_search_by_key(address, |row| row.address)
-            .is_ok()
-    });
 }
 
 fn output_row(o: &TrackOutput, i: usize) -> Result<OutRow, String> {
@@ -5980,7 +5732,10 @@ fn prepare_current_frame_rows(
 fn advance_for_frame(s: &mut Surveillance, time_ns: i64) -> Result<(), String> {
     let advance_mark = stage_clock::enter(Stage::TrackerAdvance);
     match &mut s.tracks {
-        Tracks::Fused(radar) => radar.advance(time_ns, &mut s.drain),
+        Tracks::Fused(radar) => {
+            let held = held_on_ground(&s.ground_transitions, time_ns);
+            radar.advance(time_ns, held, &mut s.drain);
+        }
         Tracks::Own(own) => tracker_advance(own, time_ns, &mut s.drain),
     }
     stage_clock::leave(advance_mark);
@@ -10750,6 +10505,7 @@ mod tests {
     mod flood_raw_tests;
     mod frame_index_tests;
     mod furniture_tests;
+    mod ground_records_tests;
     mod identity_claims_tests;
     mod isr_block_tests;
     mod overlap_tests;
@@ -14385,7 +14141,7 @@ mod tests {
         surveillance_event(&mut s, &unmatched)?;
         assert_eq!(s.ground_transitions.len(), profile.max_tracks);
         assert!(!s.ground_transitions.contains_key(&0x100099));
-        prune_ground_transitions(&mut s.ground_transitions, &BTreeMap::new());
+        prune_ground_to_live(&mut s.ground_transitions, &[]);
         assert!(s.ground_transitions.is_empty());
         s.ground_transitions
             .insert(0x100003, GroundCausality::default());

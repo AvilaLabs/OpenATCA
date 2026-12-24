@@ -2362,28 +2362,6 @@ pub fn fusion_physical_sensor_id(f: &Fusion, radar: usize) -> Option<u16> {
     f.sites.get(radar).map(|site| site.sensor)
 }
 
-/// Processes every bucket that ended before `until_ns`, then runs the tracker to the end of
-/// the last of them (its fixed-rate rows, coasting and expiry), whether or not anything was
-/// pending: with every sensor quiet, time still passes for the tracks.
-pub fn fusion_advance(f: &mut Fusion, until_ns: i64, out: &mut TrackOutput) {
-    if !check_advance_time(&mut f.tracker, until_ns) {
-        return;
-    }
-    let complete = until_ns.div_euclid(f.cfg.bucket_ns);
-    process_pending(f, complete, out);
-    // Every bucket before `complete` is closed, whether or not it held an event: a plot timed
-    // inside one is late (OA-TRK-088).
-    f.done_bucket = f.done_bucket.max(complete.saturating_sub(1));
-    // Up to the last instant before the boundary, as a measurement at the boundary would: the
-    // tracker emits a tick at a measurement's own time only after applying it.
-    let boundary = complete.saturating_mul(f.cfg.bucket_ns);
-    // The first representable bucket can start below the valid negative clock limit.
-    let target = boundary.saturating_sub(1).max(-TIME_LIMIT_NS);
-    mark_adsb_silent(f, target);
-    tracker_advance(&mut f.tracker, target, out);
-    split_expire(f, target);
-}
-
 /// Marks the address-keyed tracks that have had no ADS-B report for [`ADSB_SILENT_NS`] as
 /// unconfirmed (OA-TRK-440); a report clears the mark where it is applied.
 fn mark_adsb_silent(f: &mut Fusion, now_ns: i64) {
@@ -14901,6 +14879,8 @@ mod tests {
     }
 }
 
+mod ground_hold;
+pub use ground_hold::{fusion_advance, fusion_advance_with_ground};
 mod check_events;
 pub use check_events::{
     fusion_check_events, fusion_check_events_bytes, fusion_check_events_lost,

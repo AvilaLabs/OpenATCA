@@ -32,13 +32,14 @@ use oa_scope_replay::adapt::registration_notice;
 use oa_track::applied::TrackChange;
 use oa_track::cat048::{cat048_to_plots, SensorPlot, SessionWindow};
 use oa_track::fusion::{
-    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance, fusion_applied,
-    fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions, fusion_clear_applied,
-    fusion_clear_check_events, fusion_config, fusion_enable_applied, fusion_enable_check_events,
-    fusion_last_adsb_ns, fusion_last_plot_ns, fusion_network_owned_bytes, fusion_new_network,
-    fusion_plots_for_sensor, fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt,
-    fusion_set_apply_drill, fusion_stats, fusion_tracker, fusion_tracker_config,
-    fusion_tracker_log_clear, AdoptRecord, CheckEvent, Fusion, FusionConfig,
+    fusion_adoptions, fusion_adsb, fusion_adsb_unaccounted, fusion_advance_with_ground,
+    fusion_applied, fusion_check_events, fusion_check_events_lost, fusion_clear_adoptions,
+    fusion_clear_applied, fusion_clear_check_events, fusion_config, fusion_enable_applied,
+    fusion_enable_check_events, fusion_last_adsb_ns, fusion_last_plot_ns,
+    fusion_network_owned_bytes, fusion_new_network, fusion_plots_for_sensor,
+    fusion_plots_unaccounted, fusion_registration, fusion_set_addr_adopt, fusion_set_apply_drill,
+    fusion_stats, fusion_tracker, fusion_tracker_config, fusion_tracker_log_clear, AdoptRecord,
+    CheckEvent, Fusion, FusionConfig,
 };
 use oa_track::radar::RadarSite;
 use oa_track::{Measurement, TrackOutput, Tracker, TrackerConfig};
@@ -540,9 +541,16 @@ impl SessionRadar {
     /// is advanced to the end of that second. A report that arrives after its second was processed
     /// is used at its own time while it is no older than the fusion's late bound (OA-TRK-088), so
     /// no delay is added to the picture. Plots timed after their receipt are refused in
-    /// [`Self::offer`], so nothing later than the frame is ever applied.
-    pub fn advance(&mut self, until_ns: i64, out: &mut TrackOutput) {
-        fusion_advance(&mut self.fusion, until_ns.saturating_add(BUCKET_NS), out);
+    /// [`Self::offer`], so nothing later than the frame is ever applied. `on_ground` is each address
+    /// on the ground at the frame and the time of its report: its track is held there.
+    pub fn advance(
+        &mut self,
+        until_ns: i64,
+        on_ground: impl Iterator<Item = (u32, i64)>,
+        out: &mut TrackOutput,
+    ) {
+        let end_ns = until_ns.saturating_add(BUCKET_NS);
+        fusion_advance_with_ground(&mut self.fusion, end_ns, on_ground, out);
         self.watch_losses(until_ns);
     }
 

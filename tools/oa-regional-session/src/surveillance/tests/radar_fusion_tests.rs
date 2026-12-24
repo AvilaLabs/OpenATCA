@@ -13,6 +13,7 @@ use oa_track::radar::{polar_of, radar_geom};
 use std::collections::BTreeSet;
 
 mod altitude_tests;
+mod ground_tests;
 mod late_sources_tests;
 
 /// Altitude evidence with no reported rate.
@@ -107,9 +108,8 @@ fn plot_row_from(
 }
 
 /// The plots of the two radars of `count` aircraft over `seconds`, in receipt order. Radar A
-/// scans on the 5 s grid from 1 s and B on the same instants from 6 s. Each aircraft is
-/// `(lat offset, lon offset, eastward)`. The times between seconds are left out: a plot received
-/// with its own time between two frames arrives after its second.
+/// scans on the 5 s grid from 1 s and B on the same instants from 6 s. Each aircraft is `(lat offset,
+/// lon offset, eastward)`. The times between seconds are left out: such a plot is received after its own.
 fn plots(
     sites: &RadarSites,
     seconds: i64,

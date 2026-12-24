@@ -166,22 +166,6 @@ fn no_class_i_or_ii_condition_poisons_the_session() {
         "this runtime transaction slice has no quarantine source mapping"
     );
 
-    // A phase candidate the surveillance stage refuses, behind an item that would have been applied.
-    let error = refused_then_continued(
-        runtime,
-        &first(),
-        &batch(
-            2,
-            vec![position(2, 1, 0xabc), {
-                let mut event = ground_unknown(2, 2, 0xabd);
-                event.identity.aircraft_address = 0;
-                event
-            }],
-        ),
-        &next,
-    );
-    assert_eq!(error, "surveillance adapter preflight: InvalidPosition");
-
     // A refused item whose source has no quarantine queue.
     let mut weather = position(2, 2, 0xabd);
     weather.source = SourceKind::Weather;
