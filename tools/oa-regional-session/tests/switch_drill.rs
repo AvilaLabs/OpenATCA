@@ -4,7 +4,8 @@
 //! The engine is this test binary run again with `OA_SWITCH_DIR` set. It runs the session runtime on
 //! the synthetic load with a flight plan, handoffs and a conflict-alert preset, logs to a real file
 //! as the console does, and prints one line a cutoff. The parent is the display and the judge: it
-//! compares what each engine shows with a run nobody interrupted.
+//! compares what each engine shows with a run nobody interrupted. An engine takes its seconds as fast as
+//! it can, so its log waits for the disk; it stands still where a test needs to know what the log holds.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,6 +15,7 @@
 
 use oa_display_interface::{silence_take, SilenceWatch, ACK_SUPPRESSED};
 use oa_regional_session::alert_control::{AlertControlCommand, AlertControlRequest};
+use oa_regional_session::durable_sync::Pacing;
 use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::host_faults::HostWatch;
 use oa_regional_session::input::parse_event_line;
@@ -83,6 +85,7 @@ fn engine_child() {
     let mut rt = runtime();
     let mut log = FileLog::create(&dir.join("log"), regional_adaptation_sha256(&rt)).unwrap();
     log.side_mut().entry_audit_path = Some(dir.join("chain"));
+    log.set_pacing(Pacing::Unpaced);
     let mut watch = HostWatch::new();
     let mut first = 1;
     if let Some(old) = std::env::var_os("OA_SWITCH_OLD") {
@@ -101,6 +104,8 @@ fn engine_child() {
             log.apply_strict(&mut rt, &input).unwrap();
         }
     }
+    let stand = env("OA_SWITCH_LIFE").map(|cutoffs| first + cutoffs - 1);
+    let stand = env("OA_SWITCH_STAND").or(stand);
     let origin = Instant::now();
     for second in first..=last {
         let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -170,9 +175,19 @@ fn engine_child() {
                 pair.addr_a, pair.addr_b, applied.outcome
             );
         }
-        std::thread::sleep(Duration::from_millis(u64::from(
-            env("OA_SWITCH_PACE").unwrap_or(0),
-        )));
+        if stand == Some(second) {
+            // All that is logged is in the file, and nothing follows it until the engine is killed (or
+            // the drill is gone, which ends the wait).
+            log.sync_beside_step();
+            println!("held\t{second}\t{:?}", log.stop());
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return;
+        }
+        if entry_at == Some(second) {
+            while !log.settle_due(&mut rt) {
+                log.wait_for_entries(&mut rt, Duration::from_millis(100));
+            }
+        }
         for (ticket, text) in log.take_resolutions() {
             println!("told\t{second}\t{ticket}\t{text}");
         }
@@ -205,6 +220,7 @@ impl Engine {
         command
             .args(["--exact", "engine_child", "--nocapture", "--test-threads=1"])
             .env("OA_SWITCH_DIR", dir)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if let Some(old) = old {
             command.env("OA_SWITCH_OLD", old.join("log"));
@@ -230,11 +246,26 @@ impl Engine {
                 .split('\t')
                 .map(str::to_owned)
                 .collect();
-            if ["resumed", "cutoff", "refused", "entry", "told", "finished"]
-                .contains(&cells[0].as_str())
+            if [
+                "resumed", "cutoff", "refused", "entry", "told", "held", "finished",
+            ]
+            .contains(&cells[0].as_str())
             {
                 return Some(cells);
             }
+        }
+    }
+
+    /// What the engine says until it stands still, its log whole in the file at `second`.
+    fn until_held(&mut self, second: u32) -> Vec<Vec<String>> {
+        let mut said = Vec::new();
+        loop {
+            let cells = self.next().expect("the engine stands still");
+            if cells[0] == "held" {
+                assert_eq!(cells[1..], [second.to_string(), "None".to_owned()]);
+                return said;
+            }
+            said.push(cells);
         }
     }
 }
@@ -286,7 +317,8 @@ fn uninterrupted(name: &str, last: u32) -> Vec<Shown> {
 }
 
 // Every switch is a SIGKILL three cutoffs into an engine's life and a new process that resumes its
-// log. The feed gives again what the log had not kept.
+// log. The feed gives again what the log had not kept. An engine stands still after its fourth cutoff, so
+// a display slow to kill it does not use up the run.
 #[test]
 fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed_is_given_again() {
     const SWITCHES: usize = 100;
@@ -296,7 +328,7 @@ fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed
     let states: BTreeSet<u8> = reference.iter().map(|s| s.handoff).collect();
     say!("reference\tcutoffs with an alert {with_alert} of {LAST}\thandoff states {states:?}");
     assert!(with_alert > 100 && states.len() > 1);
-    let last = [("OA_SWITCH_LAST", LAST)];
+    let last = [("OA_SWITCH_LAST", LAST), ("OA_SWITCH_LIFE", 4)];
     let mut dir = scratch("node-0");
     let mut engine = Engine::start(&dir, None, &last);
     let (mut silence, began) = (SilenceWatch::default(), Instant::now());
@@ -347,7 +379,8 @@ fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed
 }
 
 // The same switch with a feed that goes on by itself: the reports of the seconds the taking engine
-// spent on the rebuild are not in its log and nobody gives them again. It has a frame at every cutoff
+// spent on the rebuild are not in its log and nobody gives them again. The first engine is killed when its
+// log holds cutoff 60 and no later one, so the gap is as long as it says. It has a frame at every cutoff
 // after the gap, however long that was. Past 60 s the tracks are new ones: no alert is from before
 // the gap, and from ten seconds on every alert that is due is there.
 // REQ: OA-REG-035
@@ -360,12 +393,14 @@ fn a_switch_under_a_live_feed_goes_on_from_the_first_cutoff_after_the_gap() {
             scratch(&format!("live-a-{gap}")),
             scratch(&format!("live-b-{gap}")),
         );
-        let mut engine = Engine::start(&a, None, &[("OA_SWITCH_LAST", LAST)]);
-        while shown(&engine.next().unwrap()).is_none_or(|s| s.second < 60) {}
+        let settings = [("OA_SWITCH_LAST", LAST), ("OA_SWITCH_STAND", 60)];
+        let mut engine = Engine::start(&a, None, &settings);
+        engine.until_held(60);
         engine.0.kill().unwrap();
         engine.0.wait().unwrap();
         let settings = [("OA_SWITCH_LAST", LAST), ("OA_SWITCH_FIRST", 61 + gap)];
         let mut engine = Engine::start(&b, Some(&a), &settings);
+        let kept: u32 = engine.next().unwrap()[1].parse().unwrap();
         let (mut run, mut refused) = (Vec::new(), Vec::new());
         while let Some(cells) = engine.next() {
             run.extend(shown(&cells));
@@ -396,7 +431,7 @@ fn a_switch_under_a_live_feed_goes_on_from_the_first_cutoff_after_the_gap() {
             .filter(|s| s.picture != reference[s.second as usize - 1].picture);
         let differ: Vec<u32> = differ.map(|s| s.second).collect();
         say!(
-            "live feed\tgap {gap} s\tcutoffs whose picture differs {} (last {:?})\talert-seconds missing {missing} of {} alerts, not due {false_seconds} of {} alerts\talerts at the first frame {} against {}",
+            "live feed\tgap {gap} s\tcutoffs kept {kept}\tcutoffs whose picture differs {} (last {:?})\talert-seconds missing {missing} of {} alerts, not due {false_seconds} of {} alerts\talerts at the first frame {} against {}",
             differ.len(),
             differ.last(),
             late.len(),
@@ -404,6 +439,7 @@ fn a_switch_under_a_live_feed_goes_on_from_the_first_cutoff_after_the_gap() {
             run[0].alerts.len(),
             reference[run[0].second as usize - 1].alerts.len()
         );
+        assert_eq!(kept, 60);
         assert_eq!(run.len(), (LAST - 60 - gap) as usize);
         assert_eq!(missing_late, 0, "gap {gap} s: {late:?}");
         let said: Vec<u32> = run.iter().filter(|s| s.lost).map(|s| s.second).collect();
@@ -418,36 +454,32 @@ fn a_switch_under_a_live_feed_goes_on_from_the_first_cutoff_after_the_gap() {
     }
 }
 
-// A suppression of an open alert, entered at cutoff 40: the engine is killed at once, or after the
-// display has shown it.
+// A suppression of an open alert, entered at cutoff 40: the engine is killed while the entry waits for
+// its record, or after the display has shown it at the next cutoff and the log holds that cutoff.
 #[test]
 fn an_acknowledged_alert_over_a_switch() {
     for shown_first in [false, true] {
         let name = |n: &str| scratch(&format!("ack-{n}-{shown_first}"));
         let (a, b) = (name("a"), name("b"));
+        let stand = if shown_first { 41 } else { 40 };
         let settings = [
             ("OA_SWITCH_LAST", 60),
             ("OA_SWITCH_ENTRY", 40),
-            ("OA_SWITCH_PACE", 100),
+            ("OA_SWITCH_STAND", stand),
         ];
         let suppressed = |s: &Shown| -> usize {
             let mark = format!(":{ACK_SUPPRESSED}");
             s.alerts.iter().filter(|a| a.ends_with(&mark)).count()
         };
         let mut engine = Engine::start(&a, None, &settings);
-        loop {
-            let cells = engine.next().expect("the entry");
-            if cells[0] == "entry" {
+        let mut before = 0;
+        for cells in engine.until_held(stand) {
+            if cells[0] != "cutoff" {
                 say!("ack\tshown first {shown_first}\t{cells:?}");
-                if !shown_first {
-                    break;
-                }
-            } else if cells[0] == "told" {
-                say!("ack\tshown first {shown_first}\t{cells:?}");
-            } else if shown(&cells).is_some_and(|s| suppressed(&s) > 0) {
-                break;
             }
+            before += shown(&cells).map_or(0, |s| usize::from(suppressed(&s) > 0));
         }
+        assert_eq!(before, usize::from(shown_first));
         engine.0.kill().unwrap();
         engine.0.wait().unwrap();
         let mut engine = Engine::start(&b, Some(&a), &settings[..1]);
