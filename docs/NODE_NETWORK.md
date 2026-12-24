@@ -682,8 +682,8 @@ operator turns that on.
   node whose processor computes wrong on every cycle (section 6). The
   comparison itself is the state checker, and every failure replays from its seed. This is the
   method of FoundationDB's simulator and TigerBeetle's VOPR.
-  Plans that fail are known and open, one of them with no loss of power (OA-NOD-059, A and B). What passed below
-  is those seeds on the build of that day.
+  Plans that failed are known (OA-NOD-059): A, with no loss of power, is cured, and B, with battery and late
+  frames, is open. What passed below is those seeds on the build of that day.
   With the regional engine (`oa-node-sim run <first> <count> --engine real --recording <path>`) the recording is read
   once and shared by every node and seed. On 20 December 2026 seeds 22,000,000 to 22,000,239 passed every check: 240
   networks, 383,787 cutoffs given to the live lanes (46 refused, none of them in a comparison lane), 44,941 windows

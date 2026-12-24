@@ -56,6 +56,7 @@ mod refill;
 mod revise;
 mod search;
 pub mod store;
+mod summaries;
 pub mod types;
 mod unaudited;
 pub mod wire;
@@ -67,7 +68,7 @@ pub use audit::{
 pub use auth::Auth;
 pub use codec::{claim_bytes, header_bytes, header_of, summary_bytes};
 pub use engine::Engine;
-pub use index::{frame_claim, frame_window};
+pub use index::{frame_claim, frame_own_summary, frame_window};
 pub use search::{
     ANSWER_BURST_BYTES, ANSWER_REFILL_BYTES, PROBE_WINDOWS, SEARCH_AFTER_TICKS,
     SEARCH_HEADS_WINDOWS, SEARCH_SCAN_WINDOWS, SEARCH_STEP_TICKS, SEARCH_TIMEOUT_TICKS,
@@ -305,13 +306,11 @@ pub enum Bug {
     NameOnHalf,
     /// A restarted node is trusted at its eleventh match, one short of the twelve.
     TrustAfterEleven,
-    /// A restarted node counts its matches without the row: a window that does not match does
-    /// not set the count back.
+    /// A window that does not match does not set the count of a restarted node's matches back.
     MatchesNotInARow,
     /// The first comparison lane adopts no new window while a second lane replays.
     FirstLaneWaits,
-    /// A read of the log is of the whole log, a block after another, and not of the blocks asked
-    /// about.
+    /// A read of the log is of the whole log, block after block, not of the blocks asked about.
     WholeLogRead,
     /// A node audits nothing of what left its memory not compared with a peer.
     NoAudit,
@@ -319,6 +318,8 @@ pub enum Bug {
     BudgetStaysEmpty,
     /// Summaries of windows older than memory are charged to the bucket of those in memory.
     OneSummaryBucket,
+    /// No header is kept of a window that leaves memory: it is compared from the log only.
+    NoKept,
 }
 
 /// A set of planted bugs.
@@ -611,6 +612,8 @@ pub struct Machine<E: Engine> {
     refused_unsigned: u64,
     refused_bounds: u64,
     refused_ahead: u64,
+    /// The windows each peer was answered about in this tick.
+    answered: BTreeMap<usize, BTreeSet<u64>>,
     /// What the node's record holds at each window it adopted, from the first (`search.rs`).
     points: Vec<Point>,
     /// The search for the first window in which the node's record differs from a peer's, if one
@@ -778,6 +781,7 @@ impl<E: Engine> Machine<E> {
             refused_unsigned: 0,
             refused_bounds: 0,
             refused_ahead: 0,
+            answered: BTreeMap::new(),
             points: Vec::new(),
             search: None,
             search_wait: BTreeMap::new(),
@@ -1680,7 +1684,6 @@ impl<E: Engine> Machine<E> {
                     member: self.cfg.id,
                     summary: signed.summary.clone(),
                     tag: signed.tag,
-                    reply: false,
                 },
             );
         }
@@ -1969,8 +1972,7 @@ impl<E: Engine> Machine<E> {
                 member,
                 summary,
                 tag,
-                reply,
-            } => self.on_summary(from, member, Signed { summary, tag }, reply),
+            } => self.on_summary(from, member, Signed { summary, tag }),
             Message::Void {
                 member,
                 window,
@@ -1978,6 +1980,7 @@ impl<E: Engine> Machine<E> {
             } => self.on_void(from, member, window, proof),
             Message::Probe { windows } => self.on_probe(from, &windows),
             Message::Points { entries } => self.on_points(from, &entries),
+            Message::SummariesAsk { window, held } => self.on_summaries_ask(from, window, &held),
             Message::HeadsAsk { windows } => self.on_heads_ask(from, &windows),
             Message::Heads { entries } => self.on_heads(from, &entries),
             Message::DigestAsk { first, count } => self.on_digest_ask(from, first, count),
@@ -2340,7 +2343,7 @@ impl<E: Engine> Machine<E> {
         self.make_void(member, window, proof);
     }
 
-    fn on_summary(&mut self, from: usize, member: usize, signed: Signed, reply: bool) {
+    fn on_summary(&mut self, from: usize, member: usize, signed: Signed) {
         let window = signed.summary.window;
         if member >= self.cfg.members || member == self.cfg.id || !summary_ok(&signed.summary) {
             return;
@@ -2373,7 +2376,7 @@ impl<E: Engine> Machine<E> {
         }
         if let Some(proof) = self.voids.get(&(window, member)).cloned() {
             // The member is void here: the sender is told why.
-            if reply || member != from {
+            if member != from {
                 self.send(
                     from,
                     Message::Void {
@@ -2415,39 +2418,6 @@ impl<E: Engine> Machine<E> {
                     self.stale.insert(window);
                     self.stale_since.entry(window).or_insert(self.ticks);
                 }
-            }
-        }
-        if reply {
-            self.answer_window(from, window);
-        }
-    }
-
-    /// Sends a peer what the node holds of each member for a window: the proof against one that is
-    /// void, though the node holds no summary of it (the proof came first), or its summary.
-    fn answer_window(&mut self, to: usize, window: u64) {
-        for member in (0..self.cfg.members).filter(|m| *m != to) {
-            if !self.may_give(member, window) {
-                continue;
-            }
-            if let Some(proof) = self.voids.get(&(window, member)).cloned() {
-                self.send(
-                    to,
-                    Message::Void {
-                        member,
-                        window,
-                        proof,
-                    },
-                );
-            } else if let Some(signed) = self.summaries.get(&(window, member)).cloned() {
-                self.send(
-                    to,
-                    Message::Summary {
-                        member,
-                        summary: signed.summary,
-                        tag: signed.tag,
-                        reply: false,
-                    },
-                );
             }
         }
     }
@@ -2522,6 +2492,7 @@ impl<E: Engine> Machine<E> {
 
     fn tick(&mut self) {
         self.ticks += 1;
+        self.answered.clear();
         self.replayed_tick = 0;
         self.adopted_tick = 0;
         for budget in &mut self.claim_budget {
@@ -2620,23 +2591,7 @@ impl<E: Engine> Machine<E> {
         windows.sort_unstable();
         windows.dedup();
         for window in windows {
-            if !self.may_give(me, window) {
-                continue;
-            }
-            let Some(mine) = self.summaries.get(&(window, me)).cloned() else {
-                continue;
-            };
-            for to in self.peers() {
-                self.send(
-                    to,
-                    Message::Summary {
-                        member: me,
-                        summary: mine.summary.clone(),
-                        tag: mine.tag,
-                        reply: true,
-                    },
-                );
-            }
+            self.ask_for_summaries(window);
         }
     }
 

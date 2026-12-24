@@ -61,6 +61,9 @@ pub(super) struct LogAsks {
     wanted: BTreeMap<usize, BTreeSet<u64>>,
     /// The block on its way for a member that waits.
     spare: Option<u64>,
+    /// The signed headers of the summaries of windows that left memory (`keep_heads`), by window
+    /// and member: what a search compares when the log is not read for its peer.
+    pub(super) kept: BTreeMap<(u64, usize), SignedHeader>,
 }
 
 impl LogAsks {

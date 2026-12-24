@@ -30,6 +30,10 @@ use std::sync::{Arc, OnceLock};
 
 #[path = "machine/audits.rs"]
 mod audits;
+#[path = "machine/search_held.rs"]
+mod search_held;
+#[path = "machine/summaries.rs"]
+mod summaries;
 use audits::digest_ask;
 
 type M = Machine<ToyEngine>;
@@ -685,7 +689,7 @@ fn a_node_asked_about_windows_older_than_its_memory_reads_its_log_and_goes_back_
         asked.iter().any(|a| matches!(
             a,
             Action::Send {
-                message: Message::Summary { reply: true, .. },
+                message: Message::SummariesAsk { .. },
                 ..
             }
         )),
@@ -699,7 +703,6 @@ fn signed_summary(who: usize, summary: Summary) -> Message<ToyItem> {
         member: who,
         summary,
         tag,
-        reply: false,
     }
 }
 
@@ -823,7 +826,6 @@ fn a_summary_that_is_not_signed_by_the_member_it_names_is_dropped_and_counted() 
         member: 1,
         summary,
         tag: [0; 8],
-        reply: false,
     };
     for bug in [None, Some(Bug::TrustRelay)] {
         let bugs = bug.map_or(Bugs::none(), |b| Bugs::none().with(b));
@@ -1914,7 +1916,7 @@ fn a_node_told_that_a_peer_does_not_read_its_log_reads_its_own_for_that_peer_onl
 fn a_member_whose_read_brought_nothing_is_told_the_wait_and_told_again_when_it_asks() {
     // Derivation: the read for member 1 is at index 0 and brings nothing. Its session ends 60
     // ticks later, and the wait of 80 ticks begins, to 140: member 1 is told 80. Member 1 then asks for
-    // the headers of the first window, older than memory. The node looks at what is asked of its log
+    // the summaries of the first window, older than memory. The node looks at what is asked of its log
     // when `DEEP_COOLDOWN` (20 ticks) is over, at 80, and tells it the 60 ticks left. Every 10th tick of
     // the node (69, 79 ...) it says so unasked. Member 2 asked nothing and is told nothing.
     let (mut m, mut disk) = alone_with_two_windows();
@@ -1936,8 +1938,9 @@ fn a_member_whose_read_brought_nothing_is_told_the_wait_and_told_again_when_it_a
             if told.len() == 1 {
                 m.handle(Event::Message {
                     from: 1,
-                    message: Message::HeadsAsk {
-                        windows: vec![SCENARIO.first_window()],
+                    message: Message::SummariesAsk {
+                        window: SCENARIO.first_window(),
+                        held: Vec::new(),
                     },
                 });
             }
@@ -2354,7 +2357,7 @@ fn a_node_gives_its_own_summary_to_nobody_before_the_sync_that_makes_it_durable(
     // reports it still has. Two summaries of one window signed by one member are the proof that it
     // lies, so a first one that a peer holds would void an honest node for good. There are three ways
     // a summary leaves a node besides the sending that follows its sync: the ask of every tick for
-    // what the others hold (the node's own is in it), the answer to such an ask, and the answer to
+    // what the others hold (it names what the node holds, its own too), the answer to such an ask, and the answer to
     // an ask for headers, which is for windows the node has adopted: with the summaries of both
     // peers here it adopts the window before the sync of its own is done. None gives it while the
     // sync is not done, and each does after.
@@ -2374,18 +2377,16 @@ fn a_node_gives_its_own_summary_to_nobody_before_the_sync_that_makes_it_durable(
         settle(&mut m, &mut disk, actions);
     }
     let token = frozen.expect("the node froze its summary and asked for a sync");
-    let ask_of = |from: usize| {
-        let summary = summary_of(first, Vec::new());
-        let tag = authority().sign(from, &summary_bytes(&summary));
-        Event::Message {
-            from,
-            message: Message::Summary {
-                member: from,
-                summary,
-                tag,
-                reply: true,
-            },
-        }
+    let summary_from = |from: usize| Event::Message {
+        from,
+        message: signed_summary(from, summary_of(first, Vec::new())),
+    };
+    let ask = || Event::Message {
+        from: 1,
+        message: Message::SummariesAsk {
+            window: first,
+            held: Vec::new(),
+        },
     };
     let heads = || Event::Message {
         from: 1,
@@ -2393,7 +2394,14 @@ fn a_node_gives_its_own_summary_to_nobody_before_the_sync_that_makes_it_durable(
             windows: vec![first],
         },
     };
-    for event in [Event::Tick, ask_of(1), ask_of(2), Event::Tick, Event::Tick] {
+    for event in [
+        Event::Tick,
+        summary_from(1),
+        summary_from(2),
+        ask(),
+        Event::Tick,
+        Event::Tick,
+    ] {
         let actions = m.handle(event);
         assert!(!given_to_1(&actions, first).contains(&0), "{actions:?}");
     }
@@ -2402,7 +2410,7 @@ fn a_node_gives_its_own_summary_to_nobody_before_the_sync_that_makes_it_durable(
     assert_eq!(headers, BTreeSet::from([1, 2]));
     let done = m.handle(Event::DiskDone { token });
     assert!(given_to_1(&done, first).contains(&0), "sent when synced");
-    for event in [heads(), ask_of(1)] {
+    for event in [heads(), ask()] {
         let actions = m.handle(event);
         assert!(given_to_1(&actions, first).contains(&0), "{actions:?}");
     }
@@ -3366,7 +3374,6 @@ fn adopt_to(m: &mut M, disk: &mut Disk, next: u64, cutoff: &mut u64) {
                     member: 2,
                     summary,
                     tag,
-                    reply: false,
                 };
                 deliver(m, disk, 2, message);
             }
@@ -3568,8 +3575,8 @@ fn search_tick(m: &mut M, disk: &mut Disk, peers: &[(usize, Peer)]) -> (Vec<Aske
 #[test]
 fn a_node_that_is_asked_about_a_window_sends_the_proof_it_holds_though_it_never_held_a_summary() {
     // Derivation: node 0 of three is given the proof against member 1 for a window it has not
-    // adopted yet, before any summary of member 1 for it, so it holds none. Peer 2 sends its own
-    // summary of the window and asks for what the node holds. The answer has the proof: without it
+    // adopted yet, before any summary of member 1 for it, so it holds none. Peer 2, which has its
+    // own summary of the window, asks for what the node holds. The answer has the proof: without it
     // peer 2, which may hold one of the two summaries, would keep the member in the window while
     // this node has left it out, and ask again for as long as it runs.
     let (mut m, mut disk, _) = search_node(8);
@@ -3580,14 +3587,8 @@ fn a_node_that_is_asked_about_a_window_sends_the_proof_it_holds_though_it_never_
     );
     deliver(&mut m, &mut disk, 2, void_message(a, b, window));
     assert!(m.is_void(1, window) && !m.holds_summary(1, window));
-    let summary = summary_of(window, Vec::new());
-    let tag = authority().sign(2, &summary_bytes(&summary));
-    let ask = Message::Summary {
-        member: 2,
-        summary,
-        tag,
-        reply: true,
-    };
+    let held = vec![(2, Some(summary_of(window, Vec::new()).inputs))];
+    let ask = Message::SummariesAsk { window, held };
     let actions = deliver(&mut m, &mut disk, 2, ask);
     let sent = actions.iter().any(|action| {
         matches!(
@@ -3749,7 +3750,7 @@ fn differs_from_the_third_window() -> Peer {
 // REQ: OA-NOD-032
 #[test]
 fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_peer() {
-    // Derivation: node 0 of three keeps 6 windows and has adopted 30. The record of peer 1 differs
+    // Derivation: node 0 of three keeps 6 windows and has adopted 1,060. The record of peer 1 differs
     // from the third window on, whose headers are in the logs only, and peer 1 has said that it
     // does not read its log for `told` ticks. The search finds the window at tick 3 or 4 and is
     // put off: no header is asked for, no `Notice::Record` is said, and it does not begin
@@ -3760,10 +3761,10 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
     // for `SEARCH_TIMEOUT_TICKS` (100) and then blame peer 1.
     let first = SCENARIO.first_window();
     for told in [20u64, 200] {
-        let (mut m, mut disk, _) = search_node_compared(30);
+        let (mut m, mut disk, _) = search_node_compared(1_060);
         let honest = Peer::Diverged {
-            from: first + 26,
-            inputs: vec![first + 26],
+            from: first + 1_056,
+            inputs: vec![first + 1_056],
         };
         let peers = [(1, differs_from_the_third_window()), (2, honest)];
         deliver(&mut m, &mut disk, 1, Message::LogWait { ticks: told });
@@ -3775,7 +3776,7 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
                     let claim = claim_apart(&m, 1);
                     deliver(&mut m, &mut disk, 1, claim);
                 }
-                if !found.iter().any(|(w, _)| *w == first + 26) {
+                if !found.iter().any(|(w, _)| *w == first + 1_056) {
                     let claim = claim_apart(&m, 2);
                     deliver(&mut m, &mut disk, 2, claim);
                 }
@@ -3809,7 +3810,7 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
         );
         let at = |w: u64| found.iter().find(|(x, _)| *x == w).map(|(_, t)| *t);
         assert!(
-            at(first + 26).is_some_and(|t| t < 30),
+            at(first + 1_056).is_some_and(|t| t < 30),
             "told {told}: {found:?}"
         );
         assert!(
@@ -3822,7 +3823,7 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
 // REQ: OA-NOD-032
 #[test]
 fn a_peer_that_answers_and_then_puts_the_search_off_costs_what_one_that_answers_nonsense_does() {
-    // Derivation: node 0 of three keeps 6 windows and has adopted 30. Peer 1 shows another record in
+    // Derivation: node 0 of three keeps 6 windows and has adopted 1,060. Peer 1 shows another record in
     // a claim every 4 ticks, answers every probe with one that differs from the third window on, and
     // says each tick that it does not read its log for 4 more: the search is put off each time,
     // just before the headers. The wait doubles each time from `SEARCH_WAIT_TICKS` (80), as after
@@ -3831,7 +3832,7 @@ fn a_peer_that_answers_and_then_puts_the_search_off_costs_what_one_that_answers_
     // 534,528 bytes of OA-NOD-032 (29 whole searches of 18,432). A question is 8 bytes a window.
     // With the wait at the 4 ticks told it would be a search every few ticks; at 80 each time,
     // 1,080.
-    let (mut m, mut disk, _) = search_node_keeping(30, 6);
+    let (mut m, mut disk, _) = search_node_keeping(1_060, 6);
     let peers = [(1, differs_from_the_third_window())];
     let claim = claim_apart(&m, 1);
     let (mut begun, mut last, mut bytes) = (0u64, None, 0usize);
@@ -3861,19 +3862,15 @@ fn a_peer_that_answers_and_then_puts_the_search_off_costs_what_one_that_answers_
 fn a_search_put_off_waits_longer_each_time_whatever_else_the_node_revised_meanwhile() {
     // Derivation: as above, and in each search, after the probes are answered, the node takes in a late
     // empty summary of member 1 for a window in memory. The answers showed other reports in the
-    // windows found (the third and the 27th), and a revision of another window leaves them so: the wait
-    // doubles each time, 80, 160, 320 ticks. A node that took any revision for a reason to
+    // windows found (the third and the fourth), and a revision of another window leaves them so: the
+    // wait doubles each time, 80, 160, 320 ticks. A node that took any revision for a reason to
     // forget what the answers showed would search every 80 ticks for as long as it has late windows,
-    // which live traffic gives it all the time. A revision of the 27th itself does say the
-    // answers may be out of date: that time the wait is the one before, 80, 80, 160.
+    // which live traffic gives it all the time.
     let first = SCENARIO.first_window();
-    for (late, waits) in [
-        ([24, 25, 27], [80u64, 160, 320]),
-        ([24, 26, 27], [80, 80, 160]),
-    ] {
-        let (mut m, mut disk, _) = search_node_compared(30);
+    for (late, waits) in [([1_054, 1_055, 1_057], [80u64, 160, 320])] {
+        let (mut m, mut disk, _) = search_node_compared(1_060);
         let from = first + 2;
-        let inputs = vec![from, first + 26];
+        let inputs = vec![from, from + 1];
         let peers = [(1, Peer::Diverged { from, inputs })];
         let mut begun: Vec<u64> = Vec::new();
         for t in 0..700u64 {
@@ -4414,7 +4411,6 @@ fn a_peer_is_not_blamed_for_a_claim_of_a_window_that_left_memory() {
                         member: 2,
                         summary,
                         tag,
-                        reply: false,
                     };
                     deliver(&mut m, &mut disk, 2, message);
                 }

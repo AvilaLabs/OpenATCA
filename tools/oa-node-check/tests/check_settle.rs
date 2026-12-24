@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use oa_node_check::machine::store::{frame, frames};
-use oa_node_check::machine::{Bug, Bugs, Notice, TAG_ADOPT, TAG_REVISE};
+use oa_node_check::machine::{Bug, Bugs, Notice, TAG_ADOPT, TAG_REVISE, TICK_MS};
 use oa_node_check::sim::check::{
     check, check_i_later, check_r_later, settle_ms, Failure, REQUIRED_WINDOWS, SETTLE_END_MS,
 };
@@ -20,15 +20,21 @@ fn scenario(plan: &Plan) -> ToyScenario {
     }
 }
 
-/// The plan of a run gone on with to `SETTLE_END_MS`, and its record.
-fn gone_on_with(plan: &Plan) -> (Plan, Record) {
+/// A node that kept no header of the windows that left its memory, as for a window older than those
+/// it keeps them of: a difference there waits for a read of its log.
+fn log_only() -> Bugs {
+    Bugs::none().with(Bug::NoKept)
+}
+
+/// The plan of a run gone on with to `SETTLE_END_MS`, and its record, of nodes with `bugs`.
+fn gone_on_with(plan: &Plan, bugs: Bugs) -> (Plan, Record) {
     let scenario = scenario(plan);
     let mut longer = plan.clone();
     longer.faults.push(Fault::Memory {
         keep: plan.keep_windows(scenario.keep_windows()),
         run_ms: SETTLE_END_MS,
     });
-    let record = World::new(&scenario, &longer, Bugs::none()).run().unwrap();
+    let record = World::new(&scenario, &longer, bugs).run().unwrap();
     (longer, record)
 }
 
@@ -47,18 +53,21 @@ fn failed(failures: &[Failure], check: char) -> bool {
 // REQ: OA-NOD-020
 #[test]
 fn checks_i_and_n_give_the_nodes_the_time_of_a_wait_after_a_read_made_while_they_were_cut_off() {
-    // Derivation: node 3 reads its log at 49.5 s, in the cut-off, and holds it to 109.5 s, so the read brings
+    // Derivation: nodes that compare what left memory from their logs only (`log_only`); with the headers
+    // they keep, the same plans are settled inside the run and no time is asked for. Node 3 reads its log at 49.5 s, in the cut-off, and holds it to 109.5 s, so the read brings
     // nothing and its next for them is 80 s later, at 189.5 s. The windows the liar split are settled
-    // after that, in replays of all of them. In the first run a session of nodes 0 and 2 for the liar
-    // has just ended, and the records are the same at 298 s; in the second they are at 256 s. The time
+    // after that, in replays of all of them, after the end of the run. The time
     // is that of the wait and `settle_ms`: 189.5 s and 80 + 38 + 3 ticks, 10 s and 1 s in the first; in
     // the second another read made in the cut-off, at 58.0 s, brought nothing either, so 198.0 s and
     // 80 + 40 + 3 ticks and 11 s.
     assert_eq!(settle_ms(189_517, 2), 132_000);
     assert_eq!(settle_ms(198_020, 2), 134_000);
-    for (feed, asked_at) in [(35_708_045, 321_517), (35_708_107, 332_020)] {
+    for (feed, asked_at) in [(35_709_798, 321_531), (35_708_107, 332_020)] {
         let plan = cut_off(feed);
-        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        let kept = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(kept.failures.is_empty(), "{:?}", kept.failures);
+        assert_eq!(kept.stats.settle_later, 0);
+        let outcome = run_plan(&plan, log_only()).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
         let until = outcome.stats.settle_later;
         assert_eq!(outcome.stats.settled_later, (1, 0));
@@ -96,7 +105,7 @@ fn checks_i_and_n_give_the_nodes_the_time_of_a_wait_after_a_read_made_while_they
         assert!(!failed(&failures, 'i') && !failed(&failures, 'n'));
         assert_eq!(stats.settle_later, until);
         // A node that is apart when the time is over is found then.
-        let (longer, mut record) = gone_on_with(&plan);
+        let (longer, mut record) = gone_on_with(&plan, log_only());
         let asked = |record: &Record| check_i_later(&scenario(&plan), &longer, record, until);
         assert_eq!(asked(&record), (true, None));
         let window = scenario(&plan).first_window() + 24;
@@ -110,7 +119,7 @@ fn checks_i_and_n_give_the_nodes_the_time_of_a_wait_after_a_read_made_while_they
 // REQ: OA-NOD-020
 #[test]
 fn check_m_gives_the_nodes_the_time_of_such_a_wait_too() {
-    // Derivation: the cut-off of the test above, with node 1 flooding from 60 s on. In the first run
+    // Derivation: the cut-off and the nodes of the test above, with node 1 flooding from 60 s on. In the first run
     // the nodes are apart until 264 s, and in the second a window ready at 145 s is apart 17 s
     // later (`flood_lag_ms`), when node 3 still waits for its read, and the same at 250 s. With the flood from the start no node
     // waits, and the windows of the cut-off are the same at 165 s in the third run and 176 s in the
@@ -128,7 +137,7 @@ fn check_m_gives_the_nodes_the_time_of_such_a_wait_too() {
             from,
             to: WHOLE_RUN,
         });
-        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        let outcome = run_plan(&plan, log_only()).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
         let healing = outcome.stats.healing;
         assert!(healing.asked + healing.later > 0, "{healing:?}");
@@ -140,37 +149,42 @@ fn check_m_gives_the_nodes_the_time_of_such_a_wait_too() {
 // REQ: OA-NOD-020
 #[test]
 fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_before_the_read() {
-    // Derivation: in seed 31306605 node 3 asks for the blocks of its log at 140.0 s, goes back to a
-    // window older than its memory in the millisecond the last of them comes, and says `Deep` then. It
-    // reads again 80 s later, for member 2. Had the first been for member 2 as well, it brought
-    // something, so the second is no second one for nothing. With the same return a millisecond before
-    // the read was asked for, the read brought nothing, and the check fails.
-    let (node, read) = (3, 140_040);
-    let plan = Plan::generate(31_306_605).without(&[4, 5, 7]);
+    // Derivation: a record written from a run without a fault. Node 0 asks for the blocks of its log at
+    // 140.0 s, goes back to a window older than its memory in the millisecond before the last of them
+    // comes, and says `Deep` then. It reads again 80 s later, for the same member, less than the 126 s
+    // after which a read for nothing may be made again. The first brought something, so the second is no
+    // second one for nothing. With the same return a millisecond before the read was asked for, the read
+    // brought nothing, and the check fails.
+    let plan = Plan {
+        seed: 3,
+        members: 3,
+        faults: Vec::new(),
+    };
     let outcome = run_plan(&plan, Bugs::none()).unwrap();
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
-    let mut record = outcome.record;
-    let asked = record
-        .reads_asked
-        .iter()
-        .rfind(|(at, n)| *n == node && *at <= read);
-    let (asked, _) = *asked.unwrap();
-    for (at, n, notice) in &mut record.notices {
-        match notice {
-            Notice::Deep { asked_by, .. } if (*at, *n) == (read, node) => *asked_by = 1 << 2,
-            _ => {}
-        }
+    let first = scenario(&plan).first_window();
+    let read = |at: u64| {
+        let asked_by = 1 << 2;
+        (
+            at,
+            0,
+            Notice::Deep {
+                from: first,
+                asked_by,
+            },
+        )
+    };
+    for (back, fails) in [(140_039, false), (139_999, true)] {
+        let mut record = outcome.record.clone();
+        record.reads_asked = vec![(140_000, 0), (220_000, 0)];
+        record.notices.extend([
+            (back, 0, Notice::Gone { first }),
+            read(140_040),
+            read(220_040),
+        ]);
+        let (failures, _) = check(&scenario(&plan), &plan, &record);
+        assert_eq!(failed(&failures, 'l'), fails, "{back}: {failures:?}");
     }
-    let (failures, _) = check(&scenario(&plan), &plan, &record);
-    assert!(!failed(&failures, 'l'), "{failures:?}");
-    let gone = record.notices.iter_mut().find(|(at, n, notice)| {
-        *n == node && *at >= asked && matches!(notice, Notice::Gone { .. })
-    });
-    let gone = gone.unwrap();
-    assert!(gone.0 <= read, "gone back at {} ms", gone.0);
-    gone.0 = asked - 1;
-    let (failures, _) = check(&scenario(&plan), &plan, &record);
-    assert!(failed(&failures, 'l'), "{failures:?}");
 }
 
 /// The record with the frames of node 3's log that `gone` picks left out.
@@ -192,7 +206,7 @@ fn check_r_asks_for_the_same_record_and_not_only_for_the_same_sets() {
     // only and says so: when node 3 lacks a later window too, it names that one.
     let plan = Plan::generate(24_110_362).without(&[0, 2, 3, 5, 6, 7]);
     let first = scenario(&plan).first_window();
-    let (longer, record) = gone_on_with(&plan);
+    let (longer, record) = gone_on_with(&plan, Bugs::none());
     assert_eq!(check_r_later(first, &longer, &record), None);
     let mut other = record.clone();
     for ((node, _, w), published) in &mut other.published {
@@ -220,4 +234,63 @@ fn check_r_asks_for_the_same_record_and_not_only_for_the_same_sets() {
     assert!(failure
         .text
         .contains("hold different members or reports of window"));
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn check_i_counts_a_late_value_from_when_a_node_may_take_it_and_gives_its_checkpoint_a_tick() {
+    // Derivation: a record written from a run without a fault but the two summaries node 1 gives of
+    // each window. Another value of node 1 for the third window reaches nodes 0 and 2, long after the
+    // window left their memory; node 0 took it in at `held` and has not said a checkpoint with it yet.
+    // The nodes have `settle_ms` from the value on: 80 + 46 + 3 ticks, 10 s and 1 s after 223 s and
+    // 226 s alike. (1) Not taken in by the end, or (2) in the last tick, when the checkpoint waits for the
+    // sync, the check asks then. (3) Held for more than a tick, a checkpoint not sent fails. (4) A
+    // summary of more reports than a window holds came at 11 s and was refused: the time counts from its
+    // header, which came at 223 s. (5) Without the header, or (6) had the first been one to take,
+    // nothing came late, and the nodes are held to the end of the run.
+    let plan = Plan {
+        seed: 7,
+        members: 4,
+        faults: vec![Fault::TwoSummaries {
+            node: 1,
+            from: 5_000,
+            to: 40_000,
+        }],
+    };
+    let scenario = scenario(&plan);
+    let clean = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(clean.failures.is_empty(), "{:?}", clean.failures);
+    let window = scenario.first_window() + 2;
+    let in_time = END_MS - TICK_MS / 2;
+    for (came, refused, held, until) in [
+        (226_000, None, END_MS + 1, Some(366_000)),
+        (226_000, None, in_time, Some(366_000)),
+        (226_000, None, END_MS - TICK_MS - 1, None),
+        (11_000, Some(Some(223_030)), in_time, Some(363_030)),
+        (11_000, Some(None), in_time, None),
+        (11_000, None, in_time, None),
+    ] {
+        let mut record = clean.record.clone();
+        for node in [0, 2] {
+            let value = (1, window, [7; 32], 3, node);
+            record.arrivals.insert(value, came);
+            if let Some(taken) = refused {
+                record.over_cap.insert(value, taken);
+            }
+        }
+        let other = *record.held_sets[&(0, window + 1)].last().unwrap();
+        let sets = record.held_sets.get_mut(&(0, window)).unwrap();
+        let whole = sets.last().unwrap().1;
+        assert_ne!(other.1, whole);
+        *sets = vec![other, (held, whole)];
+        for ((node, ..), published) in &mut record.published {
+            for checkpoint in published.iter_mut().filter(|_| *node == 0) {
+                checkpoint.body.inputs = [9; 32];
+            }
+        }
+        let (failures, stats) = check(&scenario, &plan, &record);
+        let case = format!("came at {came}, {refused:?}, held at {held}");
+        assert_eq!(failed(&failures, 'i'), until.is_none(), "{case}");
+        assert_eq!(stats.settle_later, until.unwrap_or(0), "{case}");
+    }
 }

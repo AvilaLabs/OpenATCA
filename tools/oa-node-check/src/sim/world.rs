@@ -81,13 +81,15 @@ pub struct Pub {
 pub type Received = (usize, CheckpointBody, Cover, u64);
 
 /// A write a crash took off the disk: the node, the time of the crash, and the checkpoint of a
-/// member it held (member, lane, window, hash of the body), if it was one.
+/// member it held (member, lane, window, hash of the body) or the summary of the node's own (window,
+/// input hash), if it was one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived: one per write a crash took in a test run
 pub struct Dropped {
     pub node: usize,
     pub time: u64,
     pub claim: Option<(usize, LaneKind, u64, Hash)>,
+    pub summary: Option<(u64, Hash)>,
 }
 
 /// A checkpoint one node sent another.
@@ -465,6 +467,7 @@ fn trace_of<I>(message: &Message<I>) -> u64 {
         Message::ClaimAsk { window, .. } => window ^ 14,
         Message::ClaimGive { body, .. } => body.window.number ^ 15,
         Message::LogWait { ticks } => ticks ^ 16,
+        Message::SummariesAsk { window, .. } => window ^ 18,
     }
 }
 
@@ -935,6 +938,7 @@ impl<'a, S: Scenario> World<'a, S> {
                 node,
                 time: now,
                 claim,
+                summary: payload.and_then(|payload| crate::machine::frame_own_summary(payload)),
             });
         }
         self.hash.num(40 + node as u64);

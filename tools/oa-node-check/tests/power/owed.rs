@@ -28,7 +28,6 @@ fn no_reports(peer: usize, window: u64) -> Event<<ToyEngine as Engine>::Input, T
             member: peer,
             summary,
             tag,
-            reply: false,
         },
     }
 }

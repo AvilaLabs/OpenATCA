@@ -69,7 +69,6 @@ fn messages() -> Vec<Message<ToyItem>> {
             member: MAX_MEMBERS - 1,
             summary,
             tag,
-            reply: true,
         },
         void(Proof::Two {
             a: header,
@@ -134,13 +133,17 @@ fn messages() -> Vec<Message<ToyItem>> {
             window,
             items: vec![item],
         },
+        Message::SummariesAsk {
+            window,
+            held: vec![(1, Some(hash)), (2, None)],
+        },
     ]
 }
 
 // REQ: OA-NOD-066
 #[test]
 fn a_message_comes_back_from_its_bytes_and_no_part_or_change_of_length_is_a_message() {
-    // Derivation: the first byte is the kind, so the messages above are of the kinds 0 to 17 when each
+    // Derivation: the first byte is the kind, so the messages above are of the kinds 0 to 18 when each
     // is there. Every field is read in order and the last byte ends the last one, so a message cut short
     // anywhere lacks a field, and one with a byte more has bytes left.
     let messages = messages();
@@ -155,14 +158,14 @@ fn a_message_comes_back_from_its_bytes_and_no_part_or_change_of_length_is_a_mess
         assert_eq!(message_of::<ToyEngine>(&[&bytes[..], &[0]].concat()), None);
     }
     kinds.dedup();
-    assert_eq!(kinds, (0..=17).collect::<Vec<u8>>());
+    assert_eq!(kinds, (0..=18).collect::<Vec<u8>>());
 
     // A kind, a member, a lane or a yes and no that does not exist, and a list said to be longer than any
     // memory with nothing in it.
     let claims_ask = |member: u8, lane: u8| [&[13, member, lane][..], &[0; 40]].concat();
     assert!(message_of::<ToyEngine>(&claims_ask(63, 1)).is_some());
     for bytes in [
-        vec![18],
+        vec![19],
         claims_ask(64, 1),
         claims_ask(63, 2),
         vec![0, 1, 2],

@@ -214,7 +214,6 @@ fn summary(member: usize, window: u64, leaves: u32) -> Message<EventLeaf> {
         member,
         summary,
         tag,
-        reply: true,
     }
 }
 

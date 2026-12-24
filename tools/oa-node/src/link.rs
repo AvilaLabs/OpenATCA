@@ -5,8 +5,8 @@
 //! for each peer do the rest: one connects, reads and decodes, one writes. What a peer can cost:
 //!
 //! - **Slow:** its own queue. Over [`OUT_MAX`] the oldest message goes, and is counted.
-//! - **Signing large summaries whose reports it never gives:** half of a link. The other nodes ask each
-//!   other for them again each second, and each answer is up to 1 MiB for a window. So a node sends its
+//! - **Signing large summaries whose reports it never gives:** half of a link. The other nodes
+//!   pass them on, up to 1 MiB for a window, to whoever says it lacks them. So a node sends its
 //!   own words first, and the summaries it passes on after them, a member's in turn, each one that waits
 //!   once, and no more than half of what the peer reads.
 //! - **Hanging:** the socket is closed when it takes nothing, or stops inside a message, for [`STALL`].

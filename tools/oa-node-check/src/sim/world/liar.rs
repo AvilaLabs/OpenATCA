@@ -104,7 +104,6 @@ impl<S: Scenario> World<'_, S> {
                 member,
                 summary,
                 tag,
-                reply,
             } if member == from => {
                 let window = summary.window;
                 let mut leaves = summary.leaves.clone();
@@ -122,7 +121,6 @@ impl<S: Scenario> World<'_, S> {
                         member,
                         summary,
                         tag,
-                        reply,
                     });
                 }
                 if kinds & 1 != 0 && to % 2 == 1 {
@@ -151,7 +149,6 @@ impl<S: Scenario> World<'_, S> {
                     member,
                     summary,
                     tag,
-                    reply,
                 };
                 if kinds & 8 != 0 && self.lying(from, Lie::Drip) {
                     // A second summary of the window, kept back and not given however it is
@@ -168,7 +165,6 @@ impl<S: Scenario> World<'_, S> {
                                 member,
                                 summary: second,
                                 tag,
-                                reply: false,
                             });
                     }
                 }
@@ -447,7 +443,6 @@ impl<S: Scenario> World<'_, S> {
                         member: liar,
                         summary,
                         tag,
-                        reply: false,
                     },
                 );
             }
@@ -515,7 +510,6 @@ impl<S: Scenario> World<'_, S> {
                     member: victim,
                     summary,
                     tag,
-                    reply: false,
                 },
             );
             if let Some((_, p)) = &relay {
@@ -583,7 +577,6 @@ impl<S: Scenario> World<'_, S> {
                         member: liar,
                         summary,
                         tag,
-                        reply: false,
                     },
                 );
             }
@@ -603,7 +596,6 @@ impl<S: Scenario> World<'_, S> {
                     member: liar,
                     summary,
                     tag,
-                    reply: false,
                 },
             );
             let many: Vec<Hash> = (0..FLOOD_LEAVES)
@@ -618,7 +610,6 @@ impl<S: Scenario> World<'_, S> {
                     member: liar,
                     summary,
                     tag,
-                    reply: false,
                 },
             );
             if let Some((_, p)) = &own {

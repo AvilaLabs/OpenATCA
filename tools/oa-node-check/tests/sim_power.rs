@@ -497,16 +497,28 @@ fn a_node_restarted_after_a_return_publishes_the_skipped_windows_in_order() {
     });
     let outcome = run(&plan);
     assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    // It was still catching up when it crashed, and began again.
+    let notices = outcome.record.notices.iter();
+    let of_node = notices.filter(|(at, node, _)| *node == NODE && *at <= 81_000);
+    let said: Vec<_> = of_node.map(|(at, _, notice)| (*at, notice)).collect();
+    let begun = said
+        .iter()
+        .filter(|(_, n)| matches!(n, Notice::CatchingUp { .. }));
+    assert_eq!(
+        begun.map(|(at, _)| *at).collect::<Vec<_>>(),
+        [75_000, 81_000]
+    );
+    assert!(said.iter().all(|(_, n)| **n != Notice::CaughtUp));
 }
 
 // REQ: OA-NOD-051
 #[test]
 fn catching_up_keeps_to_the_replay_rate_so_that_current_windows_are_not_held_back() {
-    // Derivation: seeds 217 and 293 with node 0 on battery from 20 s to 110 s. A replay goes on
+    // Derivation: seeds 142 and 153 with node 0 on battery from 20 s to 110 s. A replay goes on
     // while it catches up, and check (o) holds the windows that become ready meanwhile to
     // `PROMPT_MS` past the time they could be adopted. The node asks for the reports of the
     // skipped windows ahead, so that a round trip for each does not slow the catch-up.
-    for seed in [217u64, 293] {
+    for seed in [142u64, 153] {
         let plan = Plan::generate(seed).with(Fault::Power {
             node: 0,
             from: 20_000,
@@ -518,6 +530,15 @@ fn catching_up_keeps_to_the_replay_rate_so_that_current_windows_are_not_held_bac
             "{seed}: {:?}",
             outcome.failures
         );
+        let notices = outcome.record.notices.iter();
+        let said: Vec<_> = notices.filter(|(_, node, _)| *node == 0).collect();
+        let up = |n: &Notice| matches!(n, Notice::CatchUp { .. });
+        let first = said.iter().position(|(_, _, n)| up(n)).unwrap();
+        let last = said.iter().rposition(|(_, _, n)| up(n)).unwrap();
+        let replays = said[first..last]
+            .iter()
+            .filter(|(_, _, n)| matches!(n, Notice::Replay { .. }));
+        assert!(replays.count() > 0, "{seed}: no replay while it caught up");
     }
 }
 
@@ -764,8 +785,8 @@ fn a_node_on_battery_for_two_hours_and_again_while_it_catches_up_passes_every_ch
     // take more than their buckets of answered bytes hold, and check (s) allows what that costs
     // (`answers_wait_ms`): with every audit of node 1 said at the end of the run instead it fails.
     // Most of what node 1 reads of its log is claims for the audits, 21 MB, and check (p) puts them
-    // against what the audits allow: had it read as much for its two sessions, or for no audit, the
-    // check would fail.
+    // against what the audits allow: had it read as much for its sessions, or for no audit, the check
+    // would fail.
     let memory = Fault::Memory {
         keep: 64,
         run_ms: 16_200_000,
@@ -808,7 +829,7 @@ fn a_node_on_battery_for_two_hours_and_again_while_it_catches_up_passes_every_ch
     assert!(fails(&outcome, 'p', "bytes of claims"));
     outcome.record.claims_due = due;
     outcome.record.audit[NODE].read_bytes = 0;
-    assert!(fails(&outcome, 'p', "in 2 sessions"));
+    assert!(fails(&outcome, 'p', "bytes of its log in"));
 }
 
 /// The kinds of faults that keep two nodes from comparing, joined two and two, in a network of four

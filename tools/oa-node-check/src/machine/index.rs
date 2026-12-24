@@ -108,3 +108,13 @@ pub fn frame_claim(payload: &[u8]) -> Option<(usize, LaneKind, u64, Hash)> {
     let body = get_body(&mut r)?;
     Some((member, lane, body.window.number, body_hash(&body)))
 }
+
+/// The window and input hash of the node's own summary that a frame of the log holds, if it holds one.
+pub fn frame_own_summary(payload: &[u8]) -> Option<(u64, Hash)> {
+    let mut r = Reader::new(payload);
+    if r.u8()? != TAG_SUMMARY {
+        return None;
+    }
+    let summary = get_summary(&mut r)?;
+    Some((summary.window, summary.inputs))
+}

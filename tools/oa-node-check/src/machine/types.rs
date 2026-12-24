@@ -758,13 +758,17 @@ pub enum Message<T> {
         tag: Tag,
         reply: bool,
     },
-    /// The frozen summary of `member` for a window: its input hash and leaf hashes. `reply` asks
-    /// for every summary of the window the receiver holds.
+    /// The frozen summary of `member` for a window: its input hash and leaf hashes.
     Summary {
         member: usize,
         summary: Summary,
         tag: Tag,
-        reply: bool,
+    },
+    /// A request for what the receiver holds of a window and the sender does not. `held` is what the
+    /// sender has: the input hash of a member's summary, or nothing for one that is void.
+    SummariesAsk {
+        window: u64,
+        held: Vec<(usize, Option<Hash>)>,
     },
     /// The proof that `member` is void for `window`.
     Void {

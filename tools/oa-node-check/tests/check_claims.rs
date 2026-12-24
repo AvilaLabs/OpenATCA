@@ -1,5 +1,4 @@
-//! Checks (b) and (i) of the simulator: whose claims a split is counted of, and when a checkpoint that
-//! is still to be sent is asked for.
+//! Check (b) of the simulator: whose claims a split is counted of.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -12,7 +11,7 @@ use oa_node_check::sim::check::{check, Failure};
 use oa_node_check::sim::plan::{Fault, Plan};
 use oa_node_check::sim::run::{run_plan, Outcome};
 use oa_node_check::sim::toy::ToyScenario;
-use oa_node_check::sim::world::{Record, Scenario, END_MS};
+use oa_node_check::sim::world::{Record, Scenario};
 
 fn run(plan: &Plan) -> (ToyScenario, Outcome) {
     let scenario = ToyScenario {
@@ -94,29 +93,4 @@ fn a_claim_a_node_lost_or_refused_as_too_far_ahead_is_not_one_it_counts() {
         let counted = |f: &Failure| f.check == 'b' && f.text.contains("counts.rs");
         assert!(failures.iter().any(counted), "seed {seed}: {failures:?}");
     }
-}
-
-// REQ: OA-NOD-020
-#[test]
-fn check_i_gives_a_checkpoint_of_a_late_value_the_tick_it_takes_to_send() {
-    // Derivation: node 1 floods. Its second value of the seventh window comes to the others at 226 s in
-    // a form they may take, long after the window left their memory, and node 0 ends the replay that
-    // takes it in with the run, at 250 s: its log holds what the others hold, and its checkpoint waits
-    // for the sync. The bound of the value is not over, so the check asks in the run gone on with.
-    // Had the log held it for a tick and more, a checkpoint not sent would fail.
-    let plan = Plan::generate(34_111_920).without(&[0, 1, 2, 7, 8]);
-    let (scenario, outcome) = run(&plan);
-    assert_eq!(outcome.stats.settled_later, (1, 0));
-    let window = scenario.first_window() + 6;
-    let failed = |record: &Record| {
-        let (failures, _) = check(&scenario, &plan, record);
-        failures.iter().any(|f| f.check == 'i')
-    };
-    assert!(!failed(&outcome.record));
-    let mut early = outcome.record;
-    let changed = early.held_sets.get_mut(&(0, window)).unwrap();
-    let last = changed.last_mut().unwrap();
-    assert!(last.0 + TICK_MS > END_MS, "{}", last.0);
-    last.0 = END_MS - TICK_MS - 1;
-    assert!(failed(&early));
 }

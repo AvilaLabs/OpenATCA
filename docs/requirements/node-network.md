@@ -117,7 +117,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   timer, publish a notice), with no thread, clock, file or socket. What a peer relies on (a checkpoint, a frozen
   summary of the reports a node holds for a window) is written to the log and synced before it is sent, so a node
   that restarts never publishes a second, different checkpoint for a window it has sent. That holds for every way a
-  summary leaves the node: the ask it makes of every tick carries its own summary, and an answer to an ask for a
+  summary leaves the node: the ask it makes of every tick names its own summary, and an answer to an ask for a
   window or for headers does, and none of them gives it before its sync (seed 21,211,889: an ask 173 ms before a crash
   gave one, the crash took it, the node froze another after its restart, and the two were the proof that made an
   honest node void for the window at every other for good). The same holds for what a node reads back at a restart: a
@@ -300,7 +300,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   healthy nodes, which are those the plan does not corrupt, make lie or kill, and a compute fault at a healthy-disk
   node is still named within the stated bound. Checkpoints of different member sets are never compared as one.
   Tests: `tests/sim.rs`, `tests/check_settle.rs`.
-- **OA-NOD-021** Each of twenty-four planted bugs in the machine, behind a switch used only by tests (publishing before the
+- **OA-NOD-021** Each of twenty-five planted bugs in the machine, behind a switch used only by tests (publishing before the
   sync, trusting after one match, accepting a fetched report without checking its hash, choosing a side in an even
   split, peer data reaching the live lane, not relaying a peer's checkpoint, never naming a node, never revising a
   window for a summary that came late, a revision that drops a member, comparing checkpoints of different member sets
@@ -311,12 +311,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   counting its twelve matches without the row, a replay that makes the first lane wait, a read of the whole log
   for a session, not auditing a peer heard again after a silence longer than the memory, never filling the byte budget
   of a member again once it ran out, charging the summaries of windows older than memory to the bucket of those in
-  memory), is found by the checker
+  memory, keeping no header of a window that leaves memory), is found by the checker
   within a stated number of seeds (4, 33, 115, 1, 16, 87, 1, 2, 64, 80 and 2 for the eleven before the last two, from the
   plans of those seeds; the seed of `no-replay-budget` was 80 before the replay went on in slices; `no-audit` is
-  found by check (q) at seed 7,000,302 of the sweep from 7,000,000 and by none of seeds 0 to 6,399, whose plans
-  do not cut two healthy nodes off from each other for longer than the memory with a member that equivocates;
-  `one-summary-bucket` by check (m) in a written plan of a cut-off and a flood; `budget-stays-empty` by a test of the machine and by no seed,
+  found by check (q) in a written plan that cuts two healthy nodes off from each other for longer than the memory with
+  a member that equivocates (the L11 plan), and by none of seeds 7,000,300 to 7,010,874;
+  `one-summary-bucket` by check (m) in a written plan of a cut-off and a flood; `no-kept` by check (m) in the written plan A of OA-NOD-059 (`tests/sim/events.rs`); `budget-stays-empty` by a test of the machine and by no seed,
   since with a bucket for old windows no member runs out of one in the 1,595 plans with a flood and a cut-off of
   seeds 31,000,000 to 31,089,999, and by check (m) at seed 23,109,341 with `one-summary-bucket` beside it),
   and the same seeds pass without it.
@@ -397,7 +397,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   said once and when asked only, among 8.7 million messages, with 1,006 log reads for 1,005. A read alone is still
   possible in the up to 10 ticks before the wait is said again, and while the repeats are lost too. A told wait only
   ever puts a read off, by `DEEP_BACKOFF_MAX` at most, so it adds no read to those of L7. A search
-  whose next windows are in the log only is put off to the same time (OA-NOD-032), and an audit too (OA-NOD-043).
+  whose next windows are in the log only, and older than the windows whose headers a node keeps, is put off to the same
+  time (OA-NOD-032), and an audit too (OA-NOD-043).
 
   A wait keeps a member from causing a read, and not from being served by one. In a session that another member or a
   proof caused, a member that waits is served from the places the others leave: a block that its questions or its
@@ -587,9 +588,9 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   value of its own for the window or any before it reached them, while it floods (check (m),
   `a_member_that_floods_valid_summaries_does_not_keep_honest_nodes_apart` and
   `a_flood_of_valid_summaries_in_a_run_that_keeps_forty_windows_does_not_keep_nodes_apart`), or, with a whole memory
-  of summaries at once, for longer than one revision of the memory (L9; not so in A of OA-NOD-059); leave two honest
+  of summaries at once, for longer than one revision of the memory (L9; it was not so in plan A of OA-NOD-059, which passes since the nodes keep the headers of OA-NOD-032); leave two honest
   nodes that hold the same members in every window with records that differ for good, whatever the age of the window
-  the two summaries it signed are in, but for A of OA-NOD-059, an open fault in which it does (the search of
+  the two summaries it signed are in, up to the limits of OA-NOD-032; in plan A of OA-NOD-059 it did, until a node kept the headers of the windows that leave its memory (the search of
   OA-NOD-032, check (n) in 12,800 seeds, and
   `two_summaries_held_on_the_two_sides_of_a_cut_off_longer_than_the_memory_are_found_after_it_heals` with 6 and 64
   windows kept); stop comparison or naming for good, which follows from those bounds; make a node keep or write
@@ -751,9 +752,21 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   at the rate of OA-NOD-023 for revisions (a node that made a proof of a window older than memory reads its own log
   for it without being asked, and the windows it owes are struck off, member by member, by the revision that makes
   the member void in them, so a revision of another window leaves them owed and a proof whose window left memory
-  before a revision took it in is owed too; a copy of a proof it has already gone back for, whenever it comes, asks for nothing). A window older than memory has its headers
+  before a revision took it in is owed too; a copy of a proof it has already gone back for, whenever it comes, asks for nothing). A window older than memory has its summaries
   in the log only: both nodes read it, as for any question about a window older than memory (OA-NOD-023), and the
-  blame for a read made for nothing is the one that exists. (4) If the headers are all the same, the record of one of
+  blame for a read made for nothing is the one that exists. A node does not read its log for a peer during that
+  peer's wait (80 ticks after a read that brought nothing, doubling to an hour), and an honest peer is in that wait
+  for honest reasons: a read made for it while a link lost messages brings nothing. So a node keeps the signed header
+  of every summary whose window leaves its memory, for the last `HEADS_KEPT_WINDOWS` (1,024) windows, in memory, by
+  window and member (56 bytes each: 229,376 bytes with 4 members, 3,670,016 with 64). They are the headers of every
+  summary its log holds of those windows: a summary comes into memory when it is taken and when the whole log is read
+  at a start, and leaves memory only where its header is kept first; so what two nodes find by them is what they would
+  find by their logs.
+  While it does not read its log for the peer of a search it compares those: it asks for the headers of the windows it
+  kept, and a node asked by a peer it does not read for answers from the headers it kept (of a member that is void in
+  the window too: the peer makes the proof itself if its header is another). The two headers are the proof whichever store they came from, and each node then reads its log for
+  the proof by itself, which waits for nobody. So the wait of one honest node for another does not hold a difference
+  between them, and a peer that lies makes the node read nothing by a search over kept headers. (4) If the headers are all the same, the record of one of
   the two is not what its summaries make (the peer's fault, or a corrupted record of the node's own): it is said
   (`Notice::Record`), and the peer is not searched with again until it has waited `SEARCH_WAIT_TICKS` (80), doubling
   up to `DEEP_BACKOFF_MAX` (an hour), as for a read of the log for nothing. Only a claim of a window in memory
@@ -776,8 +789,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   proof and its claim reach the node (asked three times in one tick, an honest peer was blamed, seed 24,008,966).
   A peer is blamed only while both the claim the search was for and its newest claim of a window in memory show another
   record: a newest claim that agrees with the node's agrees in every window before it, whatever an older one showed, and
-  one that differs for a later window says nothing of the window asked about (seed 26,006,358). A search whose next headers are in the log only, while the
-  node does not read its log for that peer (a wait of its own or one the peer told, `LogWait`), is put off: it says
+  one that differs for a later window says nothing of the window asked about (seed 26,006,358). A search whose next headers are in the log only and not
+  among those kept, while the
+  node does not read its log for that peer (a wait of its own or one the peer told, `LogWait`), first asks about the
+  windows found whose headers it has at hand, those in memory and those kept, before the others: asked in the order of
+  the windows, a window in memory waited behind an older one and left memory too, and then the next (13 windows in the
+  plan A of OA-NOD-059). If it made a proof with those it ends as a search that found something, and the next one is
+  for what is left. Otherwise it is put off: it says
   nothing of the peer, lets others be searched with, and begins again when that wait is over and at least
   `SEARCH_WAIT_TICKS` later. It counts as a search that found nothing, doubling the peer's wait, unless a revision
   changed one of the windows found since: what the peer answered about those may then be out of date. A revision of
@@ -797,18 +815,34 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   then every 3,600 ticks), 534,528 bytes sent, if it goes on without a pause. The wait of a search is forgotten an hour
   after it ends, so a peer that stops after four searches until then causes four in 4,800 ticks: 72 a day at most,
   1,327,104 bytes sent. No other peer's search is slower for it. Cost kept in
-  memory: 72 bytes a window, kept for every window of the run, as the log keeps them.
+  memory: 72 bytes a window, kept for every window of the run, as the log keeps them, and the headers of the last 1,024
+  windows above.
+  Bound between two honest nodes that can talk, hold the same members in every window and differ in windows no more
+  than 1,024 back: each holds the proof of every such window within 4 ticks (a claim that shows the difference),
+  `SEARCH_AFTER_TICKS` (3), 2 ticks for each question (3 to narrow, one for each 64 windows scanned, one for each block
+  with a window that differs: 5 for one window, 36 at most) and `SEARCH_TIMEOUT_TICKS` (100) for each other peer whose
+  record differs, counted from the later of the network being whole and the node being settled; and the wait the peer
+  is in for searches that ended without a proof, which is none when there was no such search in the last hour, 80 ticks
+  after one and twice as long after each more, 3,600 at most. An honest peer is in it when an ask for headers stayed
+  unanswered for 100 ticks while the peer was heard (a link that loses nearly all it carries), or when its answers did
+  not fit three times; it is the wait that bounds what a peer that lies can cost, so it cannot be left out. The bound
+  is therefore 7 ticks, the questions and the other peers after a loss that ended no search so, and an hour more at
+  most whatever the loss. No wait for a read of the log is part of it. Then each goes back
+  over the windows by its own read, within `settle_ms`. Limits: a window more than 1,024 back (85 minutes at a node) is
+  compared from the logs as before, after the wait; a search scans 1,024 windows from the first that differs, so a
+  difference further on than that waits for the first; the headers an audit asks for (OA-NOD-043) are compared only
+  from what the node holds, and its ask is put off as before.
   Bound: from the heal of a cut-off, the first window is found in a second or two (the claims of the two sides cross,
   3 ticks, a question and its answer) and the nodes hold one record for every window within `heal_bound_ms`, the bound
-  check (n) holds a run to (A of OA-NOD-059 is a plan that fails it, open): `ADOPT_BOUND_MS` (60 s) plus one tick for each `replay` windows the run had
+  check (n) holds a run to (plan A of OA-NOD-059 failed it while a search waited for a read of the log, and passes with the kept headers above): `ADOPT_BOUND_MS` (60 s) plus one tick for each `replay` windows the run had
   made up to the last fault (a window is 5 s; for the toy `replay` is 2 a tick), and the times below are well inside it:
   measured with 6 windows kept and a cut-off of 60 s (the first window void 4.1 s after it, the 15th and last 12.1 s)
   and with 64 kept and a cut-off of 380 s (the first void 1.1 s after it, the 79th and last 37.1 s: the revision of 80
-  windows at 2 a tick). Planted bug `no-old-search`: the search ends where the window it found is older than memory
+  windows at 2 a tick). Planted bug `no-kept`: no header is kept, and plan A of OA-NOD-059 fails check (m). Planted bug `no-old-search`: the search ends where the window it found is older than memory
   (found at seed 87, check (n); the same seed passes without it). TLA+: `docs/tla/NodeSearch.tla` models a node that
   forgets a window and holds one of two summaries; with the search every state ends with equal records, without it
   (`NodeSearch_NoSearch`) and with the search only inside memory (`NodeSearch_NoOldSearch`) TLC reaches a deadlock with
-  records that differ for good. Tests: `tests/machine.rs`, `tests/sim.rs`.
+  records that differ for good. Tests: `tests/machine.rs`, `tests/machine/search_held.rs`, `tests/sim.rs`, `tests/sim/events.rs`.
 - **OA-NOD-033** The simulator runs the regional engine as well as the toy (`RealEngine`, `src/sim/real.rs`), with the
   same plans, generator and checks: the live lane is a `Node`, the comparison lane a `Lane`, an input is one cutoff
   of the committed excerpt as the input log's own codec writes it (the one accessor added to `oa-regional-session` is
@@ -1079,15 +1113,28 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   each window that left a healthy node's memory was compared with each member, or audited, or is owed and said to be, or
   was said never to be compared for a reason that holds; and no node said it caught up before all of them were, with
   every window in memory but the newest compared on the same reports.
-  Open faults, with the toy engine and 6 windows kept, to be cured before a node serves anyone:
-  (A) two honest nodes end with different records (checks (m), (i) and (n)) when one member floods, two crash and one
+  Faults found with the toy engine and 6 windows kept:
+  (A, cured by OA-NOD-032's kept headers) two honest nodes ended with different records (checks (m), (i) and (n)) when one member floods, two crash and one
   of those loses 407 of 1,000 messages for 36 s, with no loss of power and no late frame: seed 21006502 without its
-  faults 5 and 6, at 4 of the 201 times tried for the crash of the third node, from 58.6 to 78.6 s;
-  (B) 29 of 1,500 runs with battery from 40 to 100 s and late frames from 103 to 170 s: a healthy node says that the
-  record of a healthy peer is not what its summaries make (`Notice::Record`, check (a)), 7; the node back from battery
-  is not trusted by the end (check (f)), 11; healthy nodes end with different members' reports or checkpoints in a window
-  (check (i)), 3; healthy nodes do not agree in time under a flood (check (m)), 3; a window is adopted later than the
-  replay allows (check (o)), 5.
+  faults 5 and 6, at 4 of the 201 times tried for the crash of the third node, from 58.6 to 78.6 s, and at 7 over the
+  builds tried. A read of the log made in the loss brought nothing, each of the two then did not read for the other for
+  140 s, and the search for a window that had left memory waited for that. All 201 times pass now
+  (`tests/sim/events.rs` has the seven);
+  (D, cured by the same) beside a member that gives two summaries of every window and waits for claims of windows it
+  lacks (seed 37009319 without its faults 0, 2, 3, 4, 5, 6, 9 and 11), two healthy nodes ended with different
+  checkpoints (check (i)) with the feeds of 89 of the 600 seeds after it while no header was kept, and of none with
+  them (the same file has five);
+  (B, open, to be cured before a node serves anyone) 20 of 29 runs that failed among 1,500 with battery from 40 to 100 s and late frames from 103 to 170 s at node 1,
+  none of them for the cause of A (the same 20 fail with and without the kept headers). (a), 5: the node back from
+  battery takes the proof against a member for a window older than its memory and does not go back over the window
+  while its frames are late; its search with a healthy peer is answered with the proof it holds, finds nothing new,
+  and it says the peer's record is not what its summaries make (`Notice::Record`). (f), 9: the node, which also
+  crashed and restarted, catches up 23 to 27 windows from 170 s, loses the matches it had during the catch-up and has
+  8 to 11 of the 12 it needs when the feed ends at 220 s; in two of them it is still behind then and check (i) fails
+  too. (o), 5: a new window is adopted 4.0 to 7 s after the node had every summary while it adopts the windows it
+  skipped, where 4 s are allowed; a member floods in each. (i), 1: two healthy nodes hold different members in the
+  newest window at the end, with the node on battery giving partial reports. The causes are read from the runs' notices
+  and not followed into the code.
   Tests: `tests/power.rs`, `tests/sim_power.rs`.
 - **OA-NOD-060** A window adopted while the node catches up names as missing only members not heard since its return.
   Tests: `tests/power.rs`.
@@ -1140,8 +1187,8 @@ a test program: nothing is signed, its links are Unix sockets on one machine, an
   it: 8 MiB wait at most (`OUT_MAX`), then the oldest message goes; what is for a peer that is not connected is not
   sent; both are counted in the status line, and the state machine asks again for what it lacks. The node's own words go
   first. The summaries it passes on of other members come after them, a member's in turn, one that waits already not
-  again, and at most half of what the peer reads: a member that signs large summaries and never gives their reports is
-  asked after each second, and each answer to that is up to 1 MiB for a window. From it: 1 MiB is read for
+  again, and at most half of what the peer reads: a member may sign a summary of 1 MiB for each window, and the
+  others pass it on (OA-NOD-070). From it: 1 MiB is read for
   each second of the recording (`IN_RATE`) and 4 MiB wait (`IN_MAX`). The disk, the timer and the feed go before any peer, and then one message
   of each peer in turn. A connection is closed, and the reason said, when the peer sends what is no message or one over
   1 MiB and 64 KiB (`MAX_FRAME`), stops inside a message for 5 s, or takes nothing for 5 s (`STALL`). The next one is
@@ -1161,3 +1208,10 @@ a test program: nothing is signed, its links are Unix sockets on one machine, an
   Limit: it does not start at a checkpoint. The longer the network has run, the longer it takes and the more its peers read
   of their logs. A start from a saved state at a checkpoint is not built.
   Tests: `tests/sim_join.rs`, `tests/network.rs`.
+- **OA-NOD-070** A node asks each second for the summaries of the windows it lacks a member in, and says what it holds: the
+  input hash of each member's summary, or that it has the proof against the member. The answer has what the asker does not
+  say it holds: another summary of the same member, one it lacks, or the proof. So two nodes that hold the same send each
+  other no summary again, however long a member's reports stay away (a member may sign 32,768 leaves, 1 MiB, for a window
+  and never give them), and two that hold different ones still find it. A peer is answered about a window once a tick and
+  about 18 windows at most, which is what a node asks in one, so one that says it holds nothing gets no more.
+  Tests: `tests/machine/summaries.rs`, `tests/wire.rs`.

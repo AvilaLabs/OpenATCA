@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-070",
+  "function": "node_summaries_ask",
+  "rationale": "This is a rule of the offline test node; it bounds what nodes send each other and changes nothing a controller is shown.",
+  "register_clause": "A node is given only the summaries of a window that it does not say it holds, and is answered about a stated number of windows a tick, so one member cannot make the others send its summaries to each other without end."
+}

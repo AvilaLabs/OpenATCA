@@ -28,8 +28,12 @@
 //!    the member's tag on both are the proof that it signed two summaries (`Proof::Two`): the
 //!    member is made void for the window (`make_void`), the proof is logged and passed on, and
 //!    the node goes back over the window by the deep path. A window older than memory has its
-//!    headers only in the log, so each of the two reads its log, once, as for any question about
-//!    a window older than memory (`LogAsks`).
+//!    summaries only in the log, so each of the two reads its log, once, as for any question about
+//!    a window older than memory (`LogAsks`). A node that does not read its log for the other (a
+//!    read for it brought nothing, and it waits) compares the signed headers it kept of the last
+//!    [`HEADS_KEPT_WINDOWS`] windows that left memory instead, and the other answers from those
+//!    it kept: the two headers are the proof, and only the proof has a node read its log, for
+//!    itself. So the wait of one peer does not hold a difference between two honest nodes.
 //! 4. **Nothing found.** If the headers are all the same the record of one of them is not what its
 //!    summaries make (a corrupted record, or a peer that lies about its own): that is a
 //!    [`Notice::Record`], and the peer waits from [`SEARCH_WAIT_TICKS`] doubling up to an hour
@@ -79,6 +83,11 @@ pub(super) const HEADER_ENTRY_BYTES: usize = 56;
 /// Ticks after the last answer of headers that the node waits for proofs a peer sent beside them,
 /// before it says whether the search found anything.
 const SETTLE_TICKS: u64 = 3;
+/// Windows back from the newest whose signed headers a node keeps once the windows have left its
+/// memory, 56 bytes for each member and window: as many as a search scans, and more than the
+/// longest wait of a search (`DEEP_BACKOFF_MAX` ticks, 720 windows) lets pass, so what a search
+/// was put off behind is still kept when it is taken up again.
+pub(super) const HEADS_KEPT_WINDOWS: u64 = SEARCH_SCAN_WINDOWS;
 
 /// What a search is at.
 // A7.2: cold enum, size guard waived: one per search
@@ -167,15 +176,70 @@ impl<E: Engine> Machine<E> {
         };
         match &search.step {
             Step::Heads { found, at } => {
-                let missing: Vec<u64> = self
-                    .heads_batch(found, *at)
-                    .into_iter()
+                let batch = self.search_batch(search.peer, found, *at);
+                let missing: Vec<u64> = batch
+                    .iter()
+                    .copied()
                     .filter(|w| *w < self.normal_horizon() && !self.holds(*w))
                     .collect();
-                (!missing.is_empty()).then_some((search.peer, missing))
+                let read = !missing.is_empty() && !self.heads_ready(search.peer, &batch);
+                read.then_some((search.peer, missing))
             }
             _ => None,
         }
+    }
+
+    /// Keeps the signed headers of the summaries in memory of windows older than memory, for the
+    /// last [`HEADS_KEPT_WINDOWS`] windows: at every [`Self::prune`], before the summaries go.
+    pub(super) fn keep_heads(&mut self) {
+        let from = self.next.saturating_sub(HEADS_KEPT_WINDOWS);
+        self.log_asks.kept.retain(|(w, _), _| *w >= from);
+        if from >= self.kept_from {
+            return;
+        }
+        let old = self.summaries.range((from, 0)..(self.kept_from, 0));
+        let heads: Vec<_> = old.map(|(k, s)| (*k, signed_header(s))).collect();
+        self.log_asks.kept.extend(heads);
+    }
+
+    /// Whether the node has the signed headers of a window without a read of its log: it holds
+    /// the window, or the window is one of the last [`HEADS_KEPT_WINDOWS`]. Those are the headers
+    /// of every summary its log holds of the window: a summary comes into memory when it is taken
+    /// and when the log is read at a start, and leaves it only in [`Self::prune`].
+    fn has_heads(&self, window: u64) -> bool {
+        let kept = !self.cfg.bugs.has(Bug::NoKept)
+            && window.saturating_add(HEADS_KEPT_WINDOWS) >= self.next;
+        self.holds(window) || kept
+    }
+
+    /// The signed header the node has of a member for a window: of the summary in memory, or the
+    /// one kept when the window left it.
+    fn head_of(&self, window: u64, member: usize) -> Option<SignedHeader> {
+        let held = self.summaries.get(&(window, member)).map(signed_header);
+        held.or_else(|| self.log_asks.kept.get(&(window, member)).copied())
+    }
+
+    /// The signed headers kept of a window that left memory, of a member that is void in it too:
+    /// its proof is in the log, and a peer that holds another header of it makes the proof itself.
+    fn kept_heads(&self, window: u64) -> Vec<(usize, SignedHeader)> {
+        (0..self.cfg.members)
+            .filter(|m| self.may_give(*m, window))
+            .filter_map(|m| self.head_of(window, m).map(|head| (m, head)))
+            .collect()
+    }
+
+    /// The tick until which the node does not read its log for `peer` (`deep_backoff`, which the
+    /// peer's own wait is part of), while that is so.
+    pub(super) fn log_shut(&self, peer: usize) -> Option<u64> {
+        let until = self.deep_backoff.get(&peer).map(|(_, until)| *until);
+        until.filter(|until| *until > self.ticks)
+    }
+
+    /// Whether the node can compare the headers of `windows` with `peer` now: it holds them all,
+    /// or it does not read its log for that peer and has kept the headers of them all.
+    fn heads_ready(&self, peer: usize, windows: &[u64]) -> bool {
+        windows.iter().all(|w| self.holds(*w))
+            || self.log_shut(peer).is_some() && windows.iter().all(|w| self.has_heads(*w))
     }
 
     /// The checkpoint of a peer shows a record that differs from the node's own in `window` while
@@ -255,7 +319,9 @@ impl<E: Engine> Machine<E> {
                 return;
             }
             if let Some(until) = self.search_closed(&search) {
-                self.search_put_off(&search, until);
+                if !self.search_first_ready() {
+                    self.search_put_off(&search, until);
+                }
                 return;
             }
             if search.revisions != self.revisions && !matches!(search.step, Step::Heads { .. }) {
@@ -290,22 +356,49 @@ impl<E: Engine> Machine<E> {
     }
 
     /// The tick before which the headers a search is to ask for cannot be compared: they are older
-    /// than memory, the node does not hold them, and it reads its log for that peer only then
-    /// (`deep_backoff`, which the peer's own wait is part of).
+    /// than memory, the node holds them no more and has not kept them, and it reads its log for
+    /// that peer only then (`log_shut`).
     fn search_closed(&self, search: &Search) -> Option<u64> {
-        match &search.step {
-            Step::Heads { found, at } => self.heads_closed(search.peer, found, *at),
-            _ => None,
-        }
+        let Step::Heads { found, at } = &search.step else {
+            return None;
+        };
+        let batch = self.search_batch(search.peer, found, *at);
+        let shut = self.log_shut(search.peer);
+        shut.filter(|_| !self.heads_ready(search.peer, &batch))
     }
 
-    /// The same of the headers of `found` from `at` on, for a search or an audit with `peer`.
+    /// The same of the headers of `found` from `at` on for an audit with `peer`, which compares
+    /// only what it holds.
     pub(super) fn heads_closed(&self, peer: usize, found: &[u64], at: usize) -> Option<u64> {
         let held = self.heads_batch(found, at).iter().all(|w| self.holds(*w));
-        self.deep_backoff
-            .get(&peer)
-            .map(|(_, until)| *until)
-            .filter(|until| !held && *until > self.ticks)
+        self.log_shut(peer).filter(|_| !held)
+    }
+
+    /// With the log shut for the peer and the next headers in it only: puts the windows whose
+    /// headers the node can compare now, those in memory and those it kept, before the others,
+    /// and asks about them. A window in memory that waited behind an older one left memory too,
+    /// and then the next. False if there is none.
+    fn search_first_ready(&mut self) -> bool {
+        let Some(mut search) = self.search.take() else {
+            return false;
+        };
+        let mut ready = false;
+        if let Step::Heads { found, at } = &mut search.step {
+            let rest = found.split_off((*at).min(found.len()));
+            let (now, later): (Vec<u64>, Vec<u64>) =
+                rest.into_iter().partition(|w| self.has_heads(*w));
+            ready = !now.is_empty();
+            found.extend(now);
+            found.extend(later);
+        }
+        if ready {
+            search.asked.clear();
+        }
+        self.search = Some(search);
+        if ready {
+            self.search_send();
+        }
+        ready
     }
 
     /// One of the two does not read its log for the other before `until`: the search is put off to
@@ -314,8 +407,13 @@ impl<E: Engine> Machine<E> {
     /// that found nothing, or a peer could answer and put off for as long as it liked: its own
     /// answers showed other reports in the windows found. Only a revision of one of those windows
     /// says the answers may be out of date; one of any other window, which live traffic makes all the
-    /// time, says nothing of them.
+    /// time, says nothing of them. A search that made a proof with the windows it could compare
+    /// before it came to these found something: it ends so, and the next one is for what is left.
     fn search_put_off(&mut self, search: &Search, until: u64) {
+        if self.proofs_made > search.proofs {
+            self.end_search(search.peer, true, None);
+            return;
+        }
         self.search = None;
         self.mismatch.remove(&search.peer);
         let level = self
@@ -448,6 +546,20 @@ impl<E: Engine> Machine<E> {
             .collect()
     }
 
+    /// The windows of the next ask of a search with `peer`: `heads_batch`, and with the log shut for
+    /// the peer only as far as they are alike in whether the node has their headers without it, so
+    /// that those it can compare do not wait for those it cannot.
+    fn search_batch(&self, peer: usize, found: &[u64], at: usize) -> Vec<u64> {
+        let mut batch = self.heads_batch(found, at);
+        if self.log_shut(peer).is_some() {
+            let has = batch.first().is_some_and(|w| self.has_heads(*w));
+            let alike = batch.iter().take_while(|w| self.has_heads(**w) == has);
+            let alike = alike.count();
+            batch.truncate(alike);
+        }
+        batch
+    }
+
     /// Asks the peer the question the search is at.
     fn search_send(&mut self) {
         let Some(mut search) = self.search.take() else {
@@ -469,11 +581,11 @@ impl<E: Engine> Machine<E> {
                 })
             }
             Step::Heads { found, at } => {
-                search.asked = self.heads_batch(&found, at);
-                let held = search.asked.iter().all(|w| self.holds(*w));
+                search.asked = self.search_batch(peer, &found, at);
+                let ready = self.heads_ready(peer, &search.asked);
                 // The headers of a window older than memory are in the log: the node waits for
                 // its own read, which `deep_step` makes because the search wants it.
-                held.then(|| Message::HeadsAsk {
+                ready.then(|| Message::HeadsAsk {
                     windows: search.asked.clone(),
                 })
             }
@@ -738,7 +850,10 @@ impl<E: Engine> Machine<E> {
             .copied()
             .filter(|w| *w >= self.cfg.first_window && *w < self.next)
             .collect();
-        if windows.iter().any(|w| !self.holds(*w)) {
+        // A peer the node does not read its log for is given the headers kept of the windows that
+        // left memory: they need no read, and a difference in them is a proof for both.
+        let kept = self.log_shut(from).is_some() && windows.iter().all(|w| self.has_heads(*w));
+        if !kept && windows.iter().any(|w| !self.holds(*w)) {
             // The headers of a window older than memory are in the log: the node reads it, once,
             // as for any question about a window older than memory, and the peer asks again.
             let missing: Vec<u64> = windows
@@ -752,6 +867,10 @@ impl<E: Engine> Machine<E> {
         let mut entries: Vec<(usize, SignedHeader)> = Vec::new();
         let mut voids: Vec<(usize, u64, Proof<E::Item>)> = Vec::new();
         for window in windows {
+            if !self.holds(window) {
+                entries.extend(self.kept_heads(window));
+                continue;
+            }
             for ((_, member), signed) in self.summaries.range((window, 0)..=(window, usize::MAX)) {
                 if !self.may_give(*member, window) {
                     continue;
@@ -791,7 +910,7 @@ impl<E: Engine> Machine<E> {
             {
                 continue;
             }
-            let Some(mine) = self.summaries.get(&(window, *member)).map(signed_header) else {
+            let Some(mine) = self.head_of(window, *member) else {
                 continue;
             };
             if mine.header != signed.header && !self.cfg.bugs.has(Bug::FirstSummaryWins) {
@@ -829,7 +948,7 @@ impl<E: Engine> Machine<E> {
             return;
         }
         let asked = std::mem::take(&mut search.asked);
-        if !asked.iter().all(|w| self.holds(*w)) {
+        if !self.heads_ready(from, &asked) {
             // The node's own headers are not in memory: it reads its log first (`search_wants_log`).
             search.asked = asked;
             self.search = Some(search);

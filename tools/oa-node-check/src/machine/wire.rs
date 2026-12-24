@@ -87,10 +87,8 @@ fn put_message<E: Engine>(w: &mut Writer, message: &Message<E::Item>) {
             member,
             summary,
             tag,
-            reply,
         } => {
             put_member(w.u8(2), *member);
-            w.u8(u8::from(*reply));
             put_summary(w, summary);
             put_tag(w, tag);
         }
@@ -170,6 +168,15 @@ fn put_message<E: Engine>(w: &mut Writer, message: &Message<E::Item>) {
         Message::Report { window, items } => put_list(w.u8(17).u64(*window), items, |w, item| {
             w.bytes(&E::encode_item(item));
         }),
+        Message::SummariesAsk { window, held } => {
+            put_list(w.u8(18).u64(*window), held, |w, (member, inputs)| {
+                put_member(w, *member);
+                w.u8(u8::from(inputs.is_some()));
+                if let Some(inputs) = inputs {
+                    w.hash(inputs);
+                }
+            });
+        }
     }
 }
 
@@ -195,15 +202,11 @@ fn get_message<E: Engine>(r: &mut Reader) -> Option<Message<E::Item>> {
                 reply,
             }
         }
-        2 => {
-            let (member, reply) = (get_member(r)?, get_bool(r)?);
-            Message::Summary {
-                member,
-                summary: get_summary(r)?,
-                tag: get_tag(r)?,
-                reply,
-            }
-        }
+        2 => Message::Summary {
+            member: get_member(r)?,
+            summary: get_summary(r)?,
+            tag: get_tag(r)?,
+        },
         3 => {
             let (member, window, proof) = get_proof::<E>(r)?;
             if member >= MAX_MEMBERS {
@@ -284,6 +287,14 @@ fn get_message<E: Engine>(r: &mut Reader) -> Option<Message<E::Item>> {
         17 => Message::Report {
             window: r.u64()?,
             items: get_list(r, |r| E::decode_item(r.bytes()?))?,
+        },
+        18 => Message::SummariesAsk {
+            window: r.u64()?,
+            held: get_list(r, |r| {
+                let member = get_member(r)?;
+                let inputs = if get_bool(r)? { Some(r.hash()?) } else { None };
+                Some((member, inputs))
+            })?,
         },
         _ => return None,
     })

@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use oa_node_check::machine::{
-    summary_bytes, summary_of, Action, Auth, Bugs, Config, Engine, Event, File, Machine, Message,
-    Notice, REPLAY_BLOCKS, SESSION_BLOCKS,
+    summary_bytes, summary_of, Action, Auth, Bug, Bugs, Config, Engine, Event, File, Machine,
+    Message, Notice, REPLAY_BLOCKS, SESSION_BLOCKS,
 };
 use oa_node_check::sim::auth::SimAuth;
 use oa_node_check::sim::plan::{Fault, Plan, WHOLE_RUN};
@@ -28,7 +28,9 @@ struct Node {
 }
 
 impl Node {
-    /// It keeps 2 windows (blocks of 2) and has adopted those of 300 s alone.
+    /// It keeps 2 windows (blocks of 2) and has adopted those of 300 s alone. It keeps no header of a
+    /// window that left memory (`Bug::NoKept`), so that a question for headers is one for its log, as
+    /// it is for a window older than those a node keeps them of.
     fn alone() -> Self {
         let cfg = Config {
             id: 0,
@@ -36,7 +38,7 @@ impl Node {
             first_window: SCENARIO.first_window(),
             shadow_required: SHADOW_MATCHES,
             keep_windows: 2,
-            bugs: Bugs::none(),
+            bugs: Bugs::none().with(Bug::NoKept),
         };
         let auth = Arc::new(SimAuth::new(7));
         let m = Machine::new(cfg, SCENARIO.engine(0).unwrap(), auth.clone()).unwrap();
@@ -181,11 +183,26 @@ fn healthy_nodes_agree_when_the_logs_are_opened_for_a_member_that_forges() {
     // also show windows it does not have, and it waits for that. Read for like those of the members that
     // do not wait, its claims keep the two healthy nodes apart to 500 s (check (r)).
     let mut empty_read = Plan::generate(35_708_088).without(&[0, 2, 6, 7, 9, 12, 13, 14]);
-    empty_read.seed = 35_708_095;
+    empty_read.seed = 35_708_096;
     let false_claims = Plan::generate(37_009_319).without(&[0, 2, 3, 4, 5, 6, 9, 11]);
-    for plan in [empty_read, false_claims] {
+    // The forger, the end of the cut-off, the two that read for the forger after it, and how often.
+    for (plan, (forger, end), others, times) in [
+        (empty_read, (1, 110_500), [0, 2], 1),
+        (false_claims, (2, 0), [0, 1], 2),
+    ] {
         let outcome = run_plan(&plan, Bugs::none()).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.stats.healed_ms, 0);
+        for node in others {
+            let notices = outcome.record.notices.iter();
+            let reads = notices.filter(|(at, n, notice)| match notice {
+                Notice::Deep { asked_by, .. } => {
+                    (*n, asked_by >> forger & 1) == (node, 1) && *at > end
+                }
+                _ => false,
+            });
+            assert!(reads.count() >= times, "n{node} did not read for n{forger}");
+        }
     }
 }
 
@@ -323,7 +340,6 @@ fn a_replay_does_not_wait_for_a_block_it_has_passed() {
         member: 1,
         summary,
         tag,
-        reply: false,
     }));
     let items = vec![item];
     node.give(from_1(Message::Report { window, items }));

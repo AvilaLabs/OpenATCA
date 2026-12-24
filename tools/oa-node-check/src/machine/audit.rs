@@ -471,6 +471,8 @@ impl<E: Engine> Machine<E> {
     /// Counts the windows that left memory into the digests of their blocks, in order. A block's
     /// digests are made when its last window is counted.
     pub(super) fn feed_digests(&mut self) {
+        // The headers of those windows are kept as they go (OA-NOD-032).
+        self.keep_heads();
         let normal = self.normal_horizon();
         let size = self.cfg.keep_windows.max(1);
         let me = self.cfg.id;
