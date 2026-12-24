@@ -95,6 +95,14 @@ pub(super) fn runner_with(
     }
     run_line(&mut runner, "SELECT ABC101");
     run_line(&mut runner, "ACTOR 1");
+    // The row of ACTOR says RECORDING until its record is on the disk; a test starts after that,
+    // so the row and the picture it is in are the same however slow the disk was.
+    let began = Instant::now();
+    while !runner.recording.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(10), "{name}: ACTOR");
+        runner.poll_recordings().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     if defer {
         runner.input(&LogInput::DeferEntries).unwrap();
     }
