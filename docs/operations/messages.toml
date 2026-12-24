@@ -10674,7 +10674,7 @@ held = false
 technician = false
 
 [[label]]
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_session.rs"
 text = "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)"
 why = "the name of the refused source in the row TRAINING REFUSES LIVE INPUT, with why it is refused"
 
@@ -11247,3 +11247,70 @@ why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
 source = "crates/oa-ifc/src/notice.rs"
 text = "SECTOR NOT HELD"
 why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
+
+[[message]]
+id = "MSG-860"
+text = "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again"
+condition = "the option's value is not two facilities, each with a designator of four characters and a feed code"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-861"
+text = "--simulated-neighbour needs --input-log: a frame goes out only once its record is on disk"
+condition = "a script is given a simulated neighbour and no input log"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-862"
+text = "--simulated-neighbour is for a script or a training session: its traffic is not real; leave it out"
+condition = "a live session at a display is given a simulated neighbour"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-863"
+text = "--replay-log takes the neighbour from the log, not --simulated-neighbour; leave it out"
+condition = "a replay is given a simulated neighbour"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_neighbour.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[label]]
+source = "tools/oa-regional-session/src/operator_session.rs"
+text = "QUIT entered"
+why = "why a session ended, in the record of its end"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator_session.rs"
+text = "the entry chain did not answer"
+why = "why the end of a session is not on its chain, said after the line that says so"
+
+[[label]]
+source = "tools/oa-regional-session/src/operator_session.rs"
+text = "the entry chain did not take it"
+why = "why the end of a session is not on its chain, said after the line that says so"

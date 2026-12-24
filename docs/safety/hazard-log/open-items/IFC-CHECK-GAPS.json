@@ -1,6 +1,0 @@
-{
-  "type": "UNMET",
-  "id": "IFC-CHECK-GAPS",
-  "revisit": true,
-  "detail": "How many statements a neighbouring facility may send in a second (OA-IFC-032) has no limit, and each makes one pass over the flight table. A tick makes one pass, however many checks there are, measured with the table full and eight neighbours. The session does not run the exchange yet. Next: limit the statements taken from one neighbour in a second, before the bridge runs inside the session. Mitigates HZ-COORDINATION-001 when closed."
-}

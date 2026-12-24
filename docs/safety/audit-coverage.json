@@ -885,6 +885,27 @@
       "reason": "The person is at the other facility and its system records them. No program of this repository opens such a link today; the adapters and the replay use it. A program that does needs its own row."
     },
     {
+      "name": "simulated_neighbour",
+      "class": "RECORDED",
+      "what": "A console started with --simulated-neighbour, in a script or a training session: a simulated facility offers handoffs and point-outs and answers ours.",
+      "file": "tools/oa-regional-session/src/operator_neighbour.rs",
+      "function": "start_neighbour",
+      "inputs": [
+        "Neighbour"
+      ],
+      "options": {
+        "console": [
+          "--simulated-neighbour"
+        ]
+      },
+      "record": "the entry chain, SESSION START, that it was given; the facilities, each frame received and each link are in the input log",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/tests/operator_neighbour.rs::a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays",
+      "reason": "A live session at a display refuses the option. What the neighbour does is no action of a person here: it is logged and a replay repeats it. No entry of our controller goes to a neighbour yet; one that does is a row of its own."
+    },
+    {
       "name": "chain_setup",
       "class": "NOT NEEDED",
       "what": "The session starts its chain, says that entries wait for their records, and says which rule its log follows for entry records and which rules it judges traffic by.",
@@ -910,7 +931,7 @@
       "name": "training_mode",
       "class": "RECORDED",
       "what": "A console started with --training: simulated traffic, TRAINING on every frame.",
-      "file": "tools/oa-regional-session/src/operator.rs",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
       "function": "admit_training_start",
       "inputs": [
         "Training"

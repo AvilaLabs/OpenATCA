@@ -219,6 +219,10 @@ pub(crate) fn begin_own_run(
     let now = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0));
+    // The old engine's links to the neighbours went with it.
+    if let Some(input) = crate::interfacility::logged::own_run(log.side_mut(), runtime, now) {
+        log.apply_strict(runtime, &input)?;
+    }
     log.apply_strict(
         runtime,
         &LogInput::HostNotice {

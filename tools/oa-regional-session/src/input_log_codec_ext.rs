@@ -6,6 +6,7 @@ use crate::alert_control::{AlertControlCommand, AlertControlKind, AlertControlRe
 use crate::emergency_marks::{Detail, DetailField, DetailText, TypeName};
 use crate::holds::{HoldCommand, HoldFields, HoldRequest};
 use crate::input::InputError;
+use crate::input_log::LogInput;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use crate::liveview::{ViewCommand, ViewRequest};
 use crate::sectors::{SectorCommand, SectorRequest};
@@ -1152,4 +1153,48 @@ pub fn decode_input_error(dec: &mut Dec<'_>) -> Result<InputError, CodecError> {
         .get(usize::from(tag))
         .copied()
         .ok_or(CodecError::UnknownTag("input error", tag))
+}
+
+/// The weather records (OA-WX-021): kind 51 the settings, kind 52 one file, kind 53 a trouble.
+pub(crate) fn decode_weather(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
+    if kind == 51 {
+        return Ok(LogInput::WeatherSetup(crate::weather::WeatherSetup {
+            mode: match dec.u8()? {
+                1 => oa_wx::Mode::EnRoute,
+                2 => oa_wx::Mode::Terminal,
+                _ => return Err(CodecError::BadValue("weather mode")),
+            },
+            stale_s: dec.u32()?,
+            max_cells: dec.u32()?,
+        }));
+    }
+    if kind == 53 {
+        let trouble = dec.u8()?;
+        let trouble = oa_wx::Trouble::ALL
+            .into_iter()
+            .find(|t| *t as u8 == trouble)
+            .ok_or(CodecError::BadValue("weather trouble"))?;
+        let on = flag(dec)?;
+        return Ok(LogInput::WeatherTrouble { trouble, on });
+    }
+    let size = dec.u64()?;
+    let sha256 = dec
+        .rest(32)?
+        .try_into()
+        .map_err(|_| CodecError::BadValue("weather digest"))?;
+    let stored = flag(dec)?;
+    Ok(LogInput::WeatherFile(crate::weather::WeatherFile {
+        size,
+        sha256,
+        stored,
+    }))
+}
+
+/// A byte that is 0 or 1.
+fn flag(dec: &mut Dec<'_>) -> Result<bool, CodecError> {
+    match dec.u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(CodecError::BadValue("weather flag")),
+    }
 }

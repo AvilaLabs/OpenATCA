@@ -84,7 +84,8 @@
     "OA-IFC-030",
     "OA-IFC-031",
     "OA-IFC-032",
-    "OA-IFC-033"
+    "OA-IFC-033",
+    "OA-IFC-034"
   ],
   "source_refs": [
     {
@@ -1325,6 +1326,21 @@
       "requirement_id": "OA-IFC-033",
       "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
       "test_name": "a_point_out_is_cancelled_though_the_owner_was_written_in_another_code_since"
+    },
+    {
+      "requirement_id": "OA-IFC-034",
+      "file": "tools/oa-regional-session/tests/interfacility_session.rs",
+      "test_name": "a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte"
+    },
+    {
+      "requirement_id": "OA-IFC-034",
+      "file": "tools/oa-regional-session/tests/interfacility_session.rs",
+      "test_name": "an_exchange_taken_over_by_a_standby_has_no_link_of_the_engine_before"
+    },
+    {
+      "requirement_id": "OA-IFC-034",
+      "file": "tools/oa-regional-session/tests/operator_neighbour.rs",
+      "test_name": "a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays"
     },
     {
       "requirement_id": "OA-IFC-001",

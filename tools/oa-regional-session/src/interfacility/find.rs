@@ -4,8 +4,8 @@
 
 use super::{flight_id_of, Interfacility};
 use crate::flight::{flight_live_records, flight_record, FlightDriver};
-use oa_flight::{flight_is_live, key_gufi, FlightKey, KEY_GUFI};
-use oa_ifc::{FlightId, LinkState, Unit};
+use oa_flight::{flight_is_live, key_gufi, FlightKey, PoSubject, KEY_GUFI};
+use oa_ifc::{Body, FlightId, LinkState, Unit};
 
 /// Where a flight a neighbour names is in our table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +79,38 @@ impl Interfacility {
             }
         }
         search.found()
+    }
+
+    /// Binds the flight an offer or a point-out request asks about, where it is not bound yet and the
+    /// table has it under the whole of the identity. Any other frame binds nothing.
+    pub(super) fn bind_asked(&mut self, flights: &FlightDriver, centre: [u8; 4], frame: &[u8]) {
+        let Ok(message) = oa_ifc::decode(frame) else {
+            return;
+        };
+        let (Body::HandoffInitiate { flight, .. } | Body::PointOutRequest { flight, .. }) =
+            message.body
+        else {
+            return;
+        };
+        let Found::Here(key) = self.find(flights, (0, flight)) else {
+            return;
+        };
+        if self.is_bound(&key) {
+            return;
+        }
+        let Some(f) = flight_record(flights, &key) else {
+            return;
+        };
+        let views = f.views.get(..usize::from(f.n_views)).unwrap_or(&[]);
+        let view = views.iter().find(|v| v.centre == centre).or(views.first());
+        let subject = PoSubject {
+            gufi: f.key.gufi,
+            address: f.address,
+            centre: view.map_or(centre, |v| v.centre),
+            plan_id: view.map_or([0; 12], |v| v.plan_id),
+        };
+        // With no room the flight stays not bound, and the request is refused and counted.
+        let _ = self.bind(flights, key, subject);
     }
 
     /// The same for every check that a tick states and that is not bound, by neighbour and place, in

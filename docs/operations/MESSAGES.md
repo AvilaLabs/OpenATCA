@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-798 texts, 723 of them failures or refusals: 238 already named a next action, 426 changed to name one (268 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+802 texts, 727 of them failures or refusals: 242 already named a next action, 426 changed to name one (268 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -807,3 +807,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-770 | `{what} {flight} TO {peer}: NEIGHBOUR HOLDS A DIFFERENT PICTURE - COORDINATE BY VOICE` | a neighbour acknowledged an exchange but stated a state, or a sector, other than the one sent | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-843 | `records of the audit file before this session may be missing here; REPORT TO TECHNICIAN` | an engine that takes over could not read the audit file of the one before, or could not write its own; why follows. An entry refused as not recorded may be on the old file | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
 | MSG-844 | `records of the old audit file are of entries not in its log and not in force; REPORT TO TECHNICIAN` | an engine that takes over finds records on the audit file of the one before that the old input log knows nothing of; their count is ahead of the text | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
+| MSG-860 | `--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again` | the option's value is not two facilities, each with a designator of four characters and a feed code | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
+| MSG-861 | `--simulated-neighbour needs --input-log: a frame goes out only once its record is on disk` | a script is given a simulated neighbour and no input log | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
+| MSG-862 | `--simulated-neighbour is for a script or a training session: its traffic is not real; leave it out` | a live session at a display is given a simulated neighbour | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |
+| MSG-863 | `--replay-log takes the neighbour from the log, not --simulated-neighbour; leave it out` | a replay is given a simulated neighbour | the text says what to do | `tools/oa-regional-session/src/operator_neighbour.rs` |

@@ -36,6 +36,7 @@ use crate::stage_clock::{self, Stage};
 
 mod hold_entries;
 mod host_power;
+mod neighbours;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
@@ -47,6 +48,8 @@ pub use hold_entries::{
     regional_hold_version,
 };
 pub use host_power::{regional_set_node, regional_set_power};
+pub use neighbours::regional_set_peer_links;
+pub(crate) use neighbours::with_flights;
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
@@ -7753,21 +7756,6 @@ pub fn regional_set_radar(
         markers,
         now_ns,
     );
-}
-
-/// Tells the session which neighbours' links are lost (`oa_regional_session::interfacility`), so
-/// that the next frame names each in a required status of the presentation and on the track-loss
-/// row (OA-DSP-197 to OA-DSP-199). A link that has come back is left out of the list.
-pub fn regional_set_peer_links(
-    runtime: &mut RegionalRuntime,
-    links: &[crate::interfacility::PeerLink],
-) {
-    let lost: Vec<[u8; 4]> = links
-        .iter()
-        .filter(|link| link.lost)
-        .map(|link| link.name)
-        .collect();
-    surveillance::surveillance_set_peer_links(&mut runtime.surveillance, &lost);
 }
 
 /// Gives the 3 NM separation mode the facility's adaptation: radar-based or track-based display

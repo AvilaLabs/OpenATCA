@@ -39,20 +39,25 @@
 //! The table's answer is the answer: an operation it refuses, by its adapter or by the table
 //! itself, is counted, told to our controller and never acknowledged to the neighbour as done.
 //!
-//! Interfacility messages are not in the input log: a replay does not reproduce a link. No
-//! transport is connected and the session does not drive the bridge yet. Both are in
-//! `docs/requirements/interfacility.md` as what is missing.
+//! In a session every call of the bridge is an input of the log ([`logged`]), and frames come and go
+//! by the queues of [`Edge`]. No transport is connected.
 
 mod check;
 mod clock;
+mod edge;
 mod find;
+pub mod logged;
 mod notices;
+mod own_run;
 mod plan;
 mod point_out;
 mod units;
 
 use self::check::Check;
+pub use self::edge::{Edge, MAX_FRAMES_A_STEP, MAX_WAITING};
+pub use self::logged::{NeighbourInput, Neighbours};
 pub use self::notices::{ControllerNotice, MAX_NOTICES};
+pub use self::own_run::PeerLink;
 pub use self::plan::Crossing;
 use self::point_out::End;
 pub use self::units::{unit8, ConfigError, Facility, FeedCode};
@@ -209,6 +214,8 @@ struct Neighbour {
     withdrawn: Vec<(u16, i64)>,
     /// The statements made to it by this start.
     stated: u32,
+    /// Its link went with the engine before this one, and nobody has closed it since.
+    dropped: bool,
 }
 
 /// What the bridge counted besides the links' own counters.
@@ -224,13 +231,6 @@ pub struct IfcCounters {
     pub plans_refused: u64,
     /// A message about a flight another neighbour holds, refused.
     pub not_holder: u64,
-}
-
-/// A neighbour's link as the banner shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PeerLink {
-    pub name: Unit,
-    pub lost: bool,
 }
 
 /// The exchange of one facility with its neighbours.
@@ -319,6 +319,7 @@ impl Interfacility {
             up_ms: 0,
             withdrawn: Vec::new(),
             stated: 0,
+            dropped: false,
         });
         for at in 0..self.bound.len() {
             if let Some(bound) = self.bound.get(at).copied() {
@@ -347,18 +348,6 @@ impl Interfacility {
             .iter()
             .map(|n| n.link.counters.coordination_peer_state_differs)
             .sum()
-    }
-
-    /// Every neighbour's link, as the banner shows it: lost or not. A link that has not come up
-    /// yet and is still asking is not lost; one that is no longer answering is.
-    pub fn peer_links(&self) -> Vec<PeerLink> {
-        self.neighbours
-            .iter()
-            .map(|n| PeerLink {
-                name: n.name,
-                lost: n.link.state() == LinkState::Lost,
-            })
-            .collect()
     }
 
     /// Binds a flight of the table and the point-out subject the caller maps it to. The flight a
@@ -705,6 +694,7 @@ impl Interfacility {
             .get_mut(neighbour)
             .ok_or(IfcError::NoNeighbour)?;
         n.link.close(&mut out);
+        n.dropped = false;
         self.flush(neighbour, &out, Some(&mut *flights));
         self.link_lost(neighbour, flights);
         Ok(())

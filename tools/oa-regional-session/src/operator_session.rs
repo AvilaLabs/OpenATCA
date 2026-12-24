@@ -25,6 +25,7 @@ pub(super) struct Given {
     /// The idle limit of a session on a display.
     idle_limit_seconds: Option<u64>,
     no_sign_in: bool,
+    simulated_neighbour: bool,
 }
 
 impl Given {
@@ -45,6 +46,7 @@ impl Given {
             preferences: files.preferences.is_some(),
             idle_limit_seconds: idle,
             no_sign_in: files.no_sign_in,
+            simulated_neighbour: files.simulated_neighbour.is_some(),
         }
     }
 }
@@ -59,7 +61,7 @@ pub(super) fn start_of(
 ) -> SessionChange {
     use crate::runtime as rt;
     let given = loaded.given;
-    let started = Started {
+    let mut started = Started {
         program: "console",
         model,
         input_sha256: given.input_sha256,
@@ -96,6 +98,12 @@ pub(super) fn start_of(
             ),
         ],
     };
+    // The facilities are in the input log, which such a session always has.
+    if given.simulated_neighbour {
+        started
+            .given
+            .push(("simulated_neighbour", "given".to_owned()));
+    }
     let fields = started.fields(runtime);
     let user = oa_audit_log::offline::OsUser::of_this_process();
     let stamp = crate::commands::read_stamp();
@@ -114,6 +122,48 @@ pub(super) fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
         ),
         _ => Ok(()),
     }
+}
+
+/// How the weather directory is named when training refuses it, with why.
+pub(crate) const TRAINING_WEATHER: &str =
+    "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)";
+
+/// A training session takes simulated input only and writes nothing a live session reads: any
+/// `--input` is a live source, so is `--weather`, whose files are real weather that would make the
+/// simulated traffic under it read as real, and `--preferences` is a file the live sessions share,
+/// each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
+pub(super) fn admit_training_start(
+    input: Option<&Path>,
+    weather: bool,
+    preferences: Option<&Path>,
+) -> Result<(), String> {
+    let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
+    let input_name = input.map(|p| format!("--input {}", p.display()));
+    let mut links = vec![crate::training::Link::Input {
+        source: crate::training::InputSource::Simulated,
+        name: "--training",
+    }];
+    if let Some(name) = &input_name {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name,
+        });
+    }
+    if weather {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name: TRAINING_WEATHER,
+        });
+    }
+    if let Some(name) = &preferences_name {
+        links.push(crate::training::Link::Output {
+            to: crate::training::OutputTo::Live,
+            name,
+        });
+    }
+    crate::training::LinkGuard::new(crate::training::SessionMode::Training)
+        .admit_all(&links)
+        .map_err(|refused| crate::training::refusals_text(&refused))
 }
 
 /// Closes a session that `error` ended: the end is recorded with it, and the close's own errors are

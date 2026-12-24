@@ -9,7 +9,7 @@ flight table and the point-out book).
 tied to row x-08 of the plan: until they are in hand, the wire form, the mnemonics and every field marked UNSOURCED below are
 ours, and what the simulated neighbour answers shows only that the layer agrees with itself, not that it meets ERAM or STARS.
 
-No transport is connected and the session does not drive the bridge yet.
+No transport is connected. A session drives the bridge only with a simulated neighbour, by an option (OA-IFC-034).
 The public document read for the shape of the exchange is the NAM Common Coordination ICD, NAS-IC-21009205 Rev G (the ERAM to
 non-US ACC interface), whose own text refers to ICAO Doc 9694 for the AIDC messages it follows. ICAO Doc 4444, Doc 9694 and
 Doc 10037 (AIDC) and the EUROCONTROL OLDI specification were looked for on disk and are not held here, no copy was fetched,
@@ -19,8 +19,8 @@ and 13-1-15 and JO 7210.3 12-6-1c; the ERAM to non-US ICD NAS-IC-82422100 3.2.2.
 **Not built, as missing from this row.** The handoff track update (the RTU of the NAM document), the procedural transfer of
 control and its acceptance (TOC, AOC), the free text of a point-out (Field 31 c), a transport (the link is a state machine
 the caller feeds bytes and the time; nothing opens a socket), plan transfer on the receiving side (a plan a neighbour sends
-is refused, OA-IFC-022), and the interfacility messages in the input log (the bridge
-works on a flight table beside the session, not through its entries, so a replay does not reproduce a link). The display interface has no status for a controller notice of an exchange that did not complete:
+is refused, OA-IFC-022), and the entries of our controller toward a neighbour (a session takes what a neighbour asks and
+answers it, OA-IFC-034; no entry of the console offers it a flight yet). The display interface has no status for a controller notice of an exchange that did not complete:
 the notices are returned to the shell by `take_notices` and are not yet a status of the frame.
 
 **Our limits and times, in one place.** Every value below that is not a quoted figure is ours and is marked so where it is
@@ -330,16 +330,14 @@ standing check, OA-IFC-032.
   type or no single assigned altitude in whole hundreds of feet is refused and nothing is sent; a plan the neighbour refuses or
   does not answer is told. A flight plan a neighbour sends is not put in the table: plan transfer is not built on the receiving side, so the
   plan is refused as `NotAccepting`, never acknowledged as held, counted, and told once to our controller. No transport is
-  connected and the session does not drive the bridge yet. The most that is held is 8 neighbours, 64 bound flights and 32 open exchanges for each neighbour (ours).
+  connected. The most that is held is 8 neighbours, 64 bound flights and 32 open exchanges for each neighbour (ours).
   - **Source.** JO 7110.65BB 5-4-5 and 5-4-6 (a handoff is initiated, accepted and, when it fails, coordinated by voice);
     the use of doubt, the ownership line and the NAM adapters' rule that the caller maps the exact flight are this
     repository's own (OA-FLT-045, OA-A7-006).
   - **Our own choice.** Doubt on a handoff whose outcome is unknown; the table follows the neighbour's answer except for the
     offer; taking control (`Take`) is not done by the exchange.
   - **Residual risk.** A plan is sent when the controller enters it, never by itself, and an amendment after it is not sent;
-    an interim altitude in force is not in it. Interfacility messages and the list of lost links given to the session are not in the input log: a
-    replay does not give the frames of a run with a neighbour, and this requirement claims none. A facility rebuilt from its
-    log has not these handoffs. A plan a neighbour sends reaches our flight data by no path of this exchange.
+    an interim altitude in force is not in it. What a session logs of the exchange is OA-IFC-034. A plan a neighbour sends reaches our flight data by no path of this exchange.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility.rs`
     (`a_neighbour_that_states_another_picture_is_counted_and_the_handoff_is_in_doubt`,
@@ -627,8 +625,6 @@ standing check, OA-IFC-032.
     it has agreed that we do not hold it is not found. A facility that restarts does not know of the flights that ended before it.
     A neighbour that holds a flight that ended here with no owner, and heard of one, states that it was let go of, which is told as a difference.
     A caller that is always more than 10 seconds late has every time here longer by as much.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before this is closed). A tick and
-    a frame each look through the table once, but how many statements a neighbour may send in a second has no limit.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
     (`two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flight`,
@@ -703,3 +699,38 @@ standing check, OA-IFC-032.
     `a_flight_the_feed_owns_is_handed_over_and_back_with_nothing_told`,
     `an_owner_no_code_is_configured_for_is_another_facility_and_not_none`,
     `a_point_out_is_cancelled_though_the_owner_was_written_in_another_code_since`).
+
+- **OA-IFC-034** In a session the exchange with the neighbours is an input of the log (record kind 61): the facilities and the
+  number of the start, each link asked to open or closed, each frame received, the time given to the bridge, and another
+  engine taking over. Each is logged before the bridge acts on it, and the bridge writes the session's own flight table and
+  point-out book. The evidence of each record holds the digest of the frames it wants sent and of the notices for our
+  controller, so a replay of the log makes the same flights, notices and frames, byte for byte, and `--check-evidence`
+  compares them. A frame is given to the wire only when the record it came from is on disk. In a cutoff the step comes first,
+  then at most 128 frames that have arrived, one from each neighbour in turn, then the time; 256 frames of a neighbour wait at
+  the most, and one more is dropped and counted (all ours). An offer or a point-out request for a flight not bound yet is looked for in the table by
+  its whole identity and binds it. When another engine takes over, its number is new, each link is new, what was open is ended, told and in doubt as for a
+  lost link, and the checks and the marks stay; each link is shown as lost till it is up again. A restart from the log, a standby's
+  too, logs this before its first cutoff. With no neighbour configured there is no record and no bridge. A scripted session and a
+  training session of the console take a simulated neighbour with `--simulated-neighbour OURS=CODE,THEIRS=CODE`; a live
+  session at a display refuses it, and so do a script with no input log and a replay, which has the neighbour in its log.
+  - **Source.** Ours. The order log, then act is that of every input of the session (OA-REG-116 for the entries).
+  - **Our own choice.** The frames come after the step of their cutoff, for the flight table refuses an event older than the
+    last it took; what a frame changed is in the picture of the next cutoff. A dropped frame is not asked for: an exchange is sent
+    again (OA-IFC-012) and a statement is made again (OA-IFC-032).
+  - **Measured** (release, on a machine of the CI, 8,192 flights and 8 neighbours). With 128 checks in doubt for each neighbour, the 128
+    costliest frames of a second took 68 ms and a tick 17 ms, the longest of 60 seconds; a cutoff takes no more than that.
+    With every neighbour asking about flights we do not hold, the longest of 40 full cutoffs took 31 ms, the log's evidence included.
+  - **Residual risk.** No entry of our controller goes to a neighbour yet. A standby that takes
+    a session over (OA-REG-138) does not ask the links to open: they stay shown as lost, and the exchange stops there. A log that stops, for a full disk say, lets no more frames out: the links are lost and told. The notices
+    of a console are in its journal, not in the frame.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_session.rs`
+    (`a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte`,
+    `an_exchange_taken_over_by_a_standby_has_no_link_of_the_engine_before`,
+    `an_input_of_the_exchange_is_refused_in_a_session_with_no_neighbour`,
+    `a_neighbour_that_floods_the_exchange_takes_no_turn_of_another_and_a_cutoff_takes_a_stated_number`,
+    `a_frame_of_the_exchange_goes_out_only_when_its_record_is_on_disk`,
+    `each_input_of_the_exchange_is_read_back_as_it_was_logged`);
+    `tools/oa-regional-session/tests/operator_neighbour.rs`
+    (`a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays`,
+    `a_simulated_exchange_is_refused_at_a_display_without_a_log_and_in_a_replay`).
