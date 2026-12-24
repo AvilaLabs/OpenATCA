@@ -269,8 +269,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   the most bytes any block of its final log takes and `F` its largest frame: a session holds at most
   `SESSION_BLOCKS` times `B`, a replay at most `REPLAY_BLOCKS` times `B`, and the records of a revision not yet
   exchanged at most `F` for each window it replayed; it reads at most `SESSION_READS * B` (44 blocks, OA-NOD-037)
-  for each session it held (and one more), and for each replay `B` for each `keep` windows of it and two more. The log read to start is
-  not counted: all of it is in memory until the first pruning. The planted bug `whole-log-read` is found by it;
+  for each session it held (and one more), and for each replay `B` for each `keep` windows of it and two more. The log
+  read to start is not counted: all of it is in memory until the first pruning. `B` has none of the claims of the
+  members, which a node reads for audits only, and those have a bound of their own. An audit goes over the blocks that
+  the peer gave digests of and the node has digests of, one after another (`Stage::Claims`), and reads the node's own
+  claims of each once at most (OA-NOD-042). A question of a peer for the heads of a block, or for one claim of it, costs
+  one read of the claims of that block at most (`start_claim_read`, OA-NOD-044). So the claims read are at most the
+  bytes of claims in the final log of the blocks of each answer of digests the node was given, and of the block of
+  each such question. No audit reads all the claims of the log unless every block differs. The planted bug
+  `whole-log-read` is found by (p);
   (q) a member that gave two healthy nodes different claims of one window, with the same cover, while the nodes could
   not talk until the window had left both memories, is said to have equivocated by a healthy node within
   `audit_bound_ms` of two of them being able to talk for 10 s again (OA-NOD-046). A cut-off that lasts to the end of
@@ -377,7 +384,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   500 s, in 5 at 650 s and in none at 700 s. So a node says how many ticks more it does not read for a peer (`LogWait`), when a
   read for that peer brought nothing and again when the peer asks for a window older than memory in the wait, and
   a node told so does not read for that peer before then either: both wait for the later of the two waits and read
-  together. It only ever puts a read off, by `DEEP_BACKOFF_MAX` at most, so it adds no read to those of L7. A search
+  together. Said once, it could be lost in the disturbance that made the read empty, and the peer then read alone and
+  doubled its wait. So while its log is shut the node says it again every 10 ticks to each peer whose wait runs. With
+  the log open, or a read on its way, it says nothing: the peer may be served then. A told end of a wait that is at
+  most 2 ticks later than the own one leaves that as it is, since the ticks of two nodes lie up to one apart and a
+  message takes one, and the two would otherwise put the end off for one another for good. The message is one number
+  of 8 bytes: 69,120 bytes a day to one peer at most. Over 600 seeds of the toy it was sent 9,137 times, and 3,245 when
+  said once and when asked only, among 8.7 million messages, with 1,006 log reads for 1,005. A read alone is still
+  possible in the up to 10 ticks before the wait is said again, and while the repeats are lost too. A told wait only
+  ever puts a read off, by `DEEP_BACKOFF_MAX` at most, so it adds no read to those of L7. A search
   whose next windows are in the log only is put off to the same time (OA-NOD-032), and an audit too (OA-NOD-043).
 
   A wait keeps a member from causing a read, and not from being served by one. In a session that another member or a

@@ -13,6 +13,7 @@ use crate::machine::{
 };
 use oa_record::{CheckpointBody, Hash, SHADOW_MATCHES};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 
 mod liar;
@@ -199,6 +200,9 @@ pub struct Record {
     /// the first time its digests came and were the node's, or the heads of its claims came after
     /// digests that were not.
     pub answered: BTreeMap<(usize, usize, u64), u64>,
+    /// The blocks whose claims in its log each node may read once for an audit: those a peer gave it
+    /// the digests of, and the one of each question about claims it was given.
+    pub claims_due: Vec<(usize, Range<u64>)>,
     /// The seconds in which each node was given a message of a member: (node, member, second).
     pub heard: BTreeSet<(usize, usize, u64)>,
     /// The first window each node says at the end it owes an audit of, for each member.
@@ -1034,6 +1038,7 @@ impl<'a, S: Scenario> World<'a, S> {
         if self.liar == Some(to) {
             self.answer_for_liar(to, from, &message);
         }
+        self.note_claims_due(to, &message);
         let given = self.note_given(to, from, &message);
         self.dispatch(to, Event::Message { from, message });
         if let Some((body, claim)) = given {
@@ -1066,6 +1071,24 @@ impl<'a, S: Scenario> World<'a, S> {
                 ));
             }
         }
+    }
+
+    /// Notes the blocks whose claims a node may read for a message of an audit that it is given.
+    fn note_claims_due(&mut self, to: usize, message: &Message<It<S>>) {
+        let keep = self.plan.keep_windows(self.scenario.keep_windows()).max(1);
+        let one = |block: u64| block..block.saturating_add(1);
+        let due = match message {
+            Message::Digests { first, entries } => {
+                (to, *first..first.saturating_add(entries.len() as u64))
+            }
+            Message::ClaimsAsk { block } => (to, one(*block)),
+            Message::ClaimAsk { window, .. } => {
+                let windows = window.saturating_sub(self.scenario.first_window());
+                (to, one(windows / keep))
+            }
+            _ => return,
+        };
+        self.record.claims_due.push(due);
     }
 
     /// Notes what a message that reaches a node shows of the comparison of the two, before the node

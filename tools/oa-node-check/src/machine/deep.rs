@@ -45,6 +45,14 @@
 use super::audit::AUDIT_HOLD_TICKS;
 use super::*;
 
+/// How often a node with its log shut tells a peer again that it does not read for it.
+const WAIT_AGAIN_TICKS: u64 = 10;
+
+/// How much later than its own a told end of a wait may be and leave the own end as it is: a tick on
+/// the way, and one by which the ticks of two nodes lie apart. Each is told the end the other took from
+/// it, so without this the two would put it off for one another for good.
+const TOLD_SLACK_TICKS: u64 = 2;
+
 /// What peers asked of the log.
 #[derive(Default)]
 // A7.2: cold struct, size guard waived: one per node
@@ -113,6 +121,7 @@ impl<E: Engine> Machine<E> {
 
     /// Reads the blocks of the log that are wanted, and drops them again when their time is up.
     pub(super) fn deep_step(&mut self) {
+        self.repeat_waits();
         self.owed_from = (!self.owed.is_empty()).then(|| self.owed_from.unwrap_or(self.ticks));
         if self.deep.is_some_and(|until| self.ticks >= until) {
             self.deep = None;
@@ -210,18 +219,37 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// While the log is shut, tells each peer whose wait runs how long it runs still, every
+    /// `WAIT_AGAIN_TICKS`: the message said once may be lost, and the peer then reads alone. With the
+    /// log open, or a read on its way, the peer may be served and is not told to stay away.
+    fn repeat_waits(&mut self) {
+        let now = self.ticks;
+        if self.deep.is_some() || self.deep_reading || !now.is_multiple_of(WAIT_AGAIN_TICKS) {
+            return;
+        }
+        let running = |(p, (wait, until)): (&usize, &(u64, u64))| {
+            (*wait != 0 && *until > now).then(|| (*p, until - now))
+        };
+        let waits: Vec<(usize, u64)> = self.deep_backoff.iter().filter_map(running).collect();
+        for (peer, ticks) in waits {
+            self.send(peer, Message::LogWait { ticks });
+        }
+    }
+
     /// A peer does not read its log for this node for `ticks` more: this node does not read its
     /// own for that peer before then either. What two nodes lack of each other in windows older
     /// than memory is settled only while both hold them, for [`super::DEEP_TICKS`] after a read
     /// of each. A read of one with the log of the other shut brings nothing and doubles the wait of
     /// the one that made it, so two honest nodes whose reads once fell apart (a link that lost
     /// messages, a restart) would wait for one another in turn, for good. Told of each other's
-    /// waits, both wait for the later of the two and read together. A peer can only put off the
-    /// reads that would be made for it, by an hour at most.
+    /// waits, both wait for the later of the two and read together, within `TOLD_SLACK_TICKS`. A
+    /// peer can only put off the reads that would be made for it, by an hour at most.
     pub(super) fn on_log_wait(&mut self, from: usize, ticks: u64) {
         let until = self.ticks.saturating_add(ticks.min(DEEP_BACKOFF_MAX));
         let entry = self.deep_backoff.entry(from).or_insert((0, until));
-        entry.1 = entry.1.max(until);
+        if until > entry.1.saturating_add(TOLD_SLACK_TICKS) {
+            entry.1 = until;
+        }
     }
 
     /// While a session holds blocks, one more block that is wanted is read into it: the session

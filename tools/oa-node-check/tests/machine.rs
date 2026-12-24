@@ -1913,10 +1913,10 @@ fn a_node_told_that_a_peer_does_not_read_its_log_reads_its_own_for_that_peer_onl
 #[test]
 fn a_member_whose_read_brought_nothing_is_told_the_wait_and_told_again_when_it_asks() {
     // Derivation: the read for member 1 is at index 0 and brings nothing. Its session ends 60
-    // ticks later, and the wait of 80 ticks begins: member 1 is told 80. Member 1 then asks for the
-    // headers of the first window, older than memory. The node looks at what is asked of its log
-    // when `DEEP_COOLDOWN` (20 ticks) is over, and tells it the 60 ticks left. Member 2 asked
-    // nothing and is told nothing.
+    // ticks later, and the wait of 80 ticks begins, to 140: member 1 is told 80. Member 1 then asks for
+    // the headers of the first window, older than memory. The node looks at what is asked of its log
+    // when `DEEP_COOLDOWN` (20 ticks) is over, at 80, and tells it the 60 ticks left. Every 10th tick of
+    // the node (69, 79 ...) it says so unasked. Member 2 asked nothing and is told nothing.
     let (mut m, mut disk) = alone_with_two_windows();
     m.handle(Event::Message {
         from: 1,
@@ -1924,7 +1924,7 @@ fn a_member_whose_read_brought_nothing_is_told_the_wait_and_told_again_when_it_a
     });
     let mut told = Vec::new();
     let mut read_at = None;
-    for t in 0..100u64 {
+    for t in 0..85u64 {
         let actions = tick(&mut m, &mut disk);
         if reads_log(&actions) {
             read_at.get_or_insert(t);
@@ -1943,7 +1943,7 @@ fn a_member_whose_read_brought_nothing_is_told_the_wait_and_told_again_when_it_a
             }
         }
     }
-    assert_eq!(told, vec![(60, 80), (80, 60)]);
+    assert_eq!(told, [(60, 80), (69, 71), (79, 61), (80, 60)]);
 }
 
 /// A claim of member 1 for the node's newest window whose cover holds member 1 in every window.
@@ -3824,12 +3824,12 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
 fn a_peer_that_answers_and_then_puts_the_search_off_costs_what_one_that_answers_nonsense_does() {
     // Derivation: node 0 of three keeps 6 windows and has adopted 30. Peer 1 shows another record in
     // a claim every 4 ticks, answers every probe with one that differs from the third window on, and
-    // says each tick that it does not read its log for 2 more: the search is put off each time,
+    // says each tick that it does not read its log for 4 more: the search is put off each time,
     // just before the headers. The wait doubles each time from `SEARCH_WAIT_TICKS` (80), as after
     // a search that found nothing, to 3,600 ticks: searches at 0, 80, 240, 560, 1,200, 2,480,
     // 5,040 from the first and then every 3,600 (22 more by 86,400), 29 in a day, and no more than the
     // 534,528 bytes of OA-NOD-032 (29 whole searches of 18,432). A question is 8 bytes a window.
-    // With the wait at the 2 ticks told it would be a search every few ticks; at 80 each time,
+    // With the wait at the 4 ticks told it would be a search every few ticks; at 80 each time,
     // 1,080.
     let (mut m, mut disk, _) = search_node_keeping(30, 6);
     let peers = [(1, differs_from_the_third_window())];
@@ -3839,7 +3839,7 @@ fn a_peer_that_answers_and_then_puts_the_search_off_costs_what_one_that_answers_
         if t % 4 == 0 {
             deliver(&mut m, &mut disk, 1, claim.clone());
         }
-        deliver(&mut m, &mut disk, 1, Message::LogWait { ticks: 2 });
+        deliver(&mut m, &mut disk, 1, Message::LogWait { ticks: 4 });
         let (asked, _) = search_tick(&mut m, &mut disk, &peers);
         for (_, kind, windows) in &asked {
             assert_eq!(*kind, "probe", "at {t}");
@@ -3881,7 +3881,7 @@ fn a_search_put_off_waits_longer_each_time_whatever_else_the_node_revised_meanwh
                 let claim = claim_apart(&m, 1);
                 deliver(&mut m, &mut disk, 1, claim);
             }
-            deliver(&mut m, &mut disk, 1, Message::LogWait { ticks: 2 });
+            deliver(&mut m, &mut disk, 1, Message::LogWait { ticks: 4 });
             let (asked, _) = search_tick(&mut m, &mut disk, &peers);
             if asked.is_empty() || begun.last().is_some_and(|b| t <= b + SEARCH_STEP_TICKS) {
                 continue;

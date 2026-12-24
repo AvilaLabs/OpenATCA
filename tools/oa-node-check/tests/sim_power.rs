@@ -763,6 +763,9 @@ fn a_node_on_battery_for_two_hours_and_again_while_it_catches_up_passes_every_ch
     // window skipped is audited with each peer, and the log then owes no audit. The peers' answers
     // take more than their buckets of answered bytes hold, and check (s) allows what that costs
     // (`answers_wait_ms`): with every audit of node 1 said at the end of the run instead it fails.
+    // Most of what node 1 reads of its log is claims for the audits, 21 MB, and check (p) puts them
+    // against what the audits allow: had it read as much for its two sessions, or for no audit, the
+    // check would fail.
     let memory = Fault::Memory {
         keep: 64,
         run_ms: 16_200_000,
@@ -795,8 +798,17 @@ fn a_node_on_battery_for_two_hours_and_again_while_it_catches_up_passes_every_ch
         }
     }
     let scenario = ToyScenario { seed: 21, crowd: 0 };
-    let late = check(&scenario, &plan, &outcome.record).0;
-    assert!(late.iter().any(|f| f.check == 's'));
+    let fails = |outcome: &Outcome, name: char, of: &str| {
+        let found = check(&scenario, &plan, &outcome.record).0;
+        found.iter().any(|f| f.check == name && f.text.contains(of))
+    };
+    assert!(fails(&outcome, 's', ""));
+    assert!(!fails(&outcome, 'p', ""));
+    let due = std::mem::take(&mut outcome.record.claims_due);
+    assert!(fails(&outcome, 'p', "bytes of claims"));
+    outcome.record.claims_due = due;
+    outcome.record.audit[NODE].read_bytes = 0;
+    assert!(fails(&outcome, 'p', "in 2 sessions"));
 }
 
 /// The kinds of faults that keep two nodes from comparing, joined two and two, in a network of four

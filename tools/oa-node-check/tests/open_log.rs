@@ -1,11 +1,11 @@
 //! What a node does for a member that waits, while its log is open for another (OA-NOD-023).
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use oa_node_check::machine::{
     Action, Bugs, Config, Engine, Event, File, Machine, Message, Notice, SESSION_BLOCKS,
 };
 use oa_node_check::sim::auth::SimAuth;
-use oa_node_check::sim::plan::Plan;
+use oa_node_check::sim::plan::{Fault, Plan, WHOLE_RUN};
 use oa_node_check::sim::run::run_plan;
 use oa_node_check::sim::toy::{ToyEngine, ToyItem, ToyScenario, EPOCH_MS};
 use oa_node_check::sim::world::Scenario;
@@ -174,5 +174,84 @@ fn healthy_nodes_agree_when_the_logs_are_opened_for_a_member_that_forges() {
     for plan in [empty_read, false_claims] {
         let outcome = run_plan(&plan, Bugs::none()).unwrap();
         assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_node_tells_a_member_that_waits_how_long_again_and_again_and_only_while_its_log_is_shut() {
+    // Derivation: member 1's question opens the log at the first tick (0) and the read brings nothing, so at
+    // 60, when the log is shut, its wait of 80 ticks begins, to 140. It is told that then and in every
+    // 10th tick after, always the same end. At 100 member 2 opens the log, to 160: member 1 may be
+    // served now, and is told nothing.
+    let mut node = Node::alone();
+    node.asks(1, 20);
+    let mut told: Vec<(u64, u64)> = Vec::new();
+    for t in 0..150 {
+        if t == 100 {
+            node.asks(2, 0);
+        }
+        node.did.clear();
+        node.give(Event::Tick);
+        told.extend(node.did.iter().filter_map(|a| match a {
+            Action::Send {
+                to: 1,
+                message: Message::LogWait { ticks },
+            } => Some((t, *ticks)),
+            _ => None,
+        }));
+    }
+    assert_eq!(told.first(), Some(&(60, 80)));
+    assert!(told.iter().all(|(t, ticks)| t + ticks == 140), "{told:?}");
+    assert!(told.windows(2).all(|w| w[1].0 <= w[0].0 + 10), "{told:?}");
+    let last = told.last().unwrap().0;
+    assert!((90..=100).contains(&last), "{told:?}");
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn a_told_end_of_a_wait_moves_the_own_end_only_when_it_is_more_than_two_ticks_later() {
+    // Derivation: told a wait of 30 ticks by member 1, the node reads for it at the 30th tick (29). Two nodes
+    // tell each other the end again and again, each as its own ticks count it: an end told every
+    // tick that lies 2 later leaves the read there, and one that lies 3 later moves it by 3.
+    for (later, read_at) in [(2, 29), (3, 32)] {
+        let mut node = Node::alone();
+        let told = |ticks| Event::Message {
+            from: 1,
+            message: Message::LogWait { ticks },
+        };
+        node.give(told(30));
+        let opened = (0..60).find(|t| {
+            node.give(told((30 + later) - *t));
+            node.asks(1, 20);
+            node.give(Event::Tick);
+            node.sessions() == 1
+        });
+        assert_eq!(opened, Some(read_at), "{later} later");
+    }
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn healthy_nodes_read_their_logs_together_when_the_message_that_told_a_wait_was_lost() {
+    // Derivation: in the first two plans a node told another its wait once, in a cut-off, so the
+    // other read alone, its wait doubled, and they were apart until 350 s. Told again every 10 ticks
+    // they read together and agree in the run. In the third a member that floods goes on splitting new
+    // windows, and nodes that read apart publish no checkpoint that is the same by the time of (i).
+    let mut flooded = Plan::generate(35_708_088).without(&[0, 2, 6, 7, 9, 12, 13, 14]);
+    flooded.seed = 35_708_466;
+    flooded.faults.push(Fault::Flood {
+        node: 1,
+        from: 60_000,
+        to: WHOLE_RUN,
+    });
+    for plan in [
+        Plan::generate(34_012_459).without(&[3, 7]),
+        Plan::generate(37_510_297).without(&[0, 1, 4, 5, 6]),
+        flooded,
+    ] {
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.stats.healed_ms, 0);
     }
 }
