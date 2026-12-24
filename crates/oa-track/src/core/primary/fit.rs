@@ -65,7 +65,7 @@ impl Spot {
 
 /// The range variance, the cross-range variance and the unit vector of a place.
 pub(super) fn errors(x: f64, y: f64) -> (f64, f64, f64, f64) {
-    let r = oa_math::hypot(x, y).max(1.0);
+    let r = oa_math::max_f64(oa_math::hypot(x, y), 1.0);
     let cross = r * SIGMA_AZ_DEG.to_radians();
     (SIGMA_RANGE_M * SIGMA_RANGE_M, cross * cross, x / r, y / r)
 }
@@ -82,7 +82,7 @@ pub(super) fn secs(ns: i64) -> f64 {
 }
 
 pub(super) fn t_ms(t_ns: i64) -> u32 {
-    t_ns.div_euclid(1_000_000) as u32
+    i64::div_euclid(t_ns, 1_000_000) as u32
 }
 
 /// A path's filter: position, velocity and the three blocks of their covariance.
@@ -121,7 +121,7 @@ impl Filter {
     /// The filter of the two plots that give a path its course.
     fn start(from: (f64, f64), to: (f64, f64), h: f64) -> Filter {
         let [xx, _, _, yy] = plot_cov(to.0, to.1);
-        let r = xx.max(yy);
+        let r = oa_math::max_f64(xx, yy);
         let diag = |v: f64| [v, 0.0, 0.0, v];
         Filter {
             pos: to,
@@ -192,7 +192,7 @@ pub(super) fn cost_of(p: &Path, spot: &Spot, period_ns: i64) -> Option<f64> {
     }
     if p.count < 2 {
         let ([a, _, _, b], [c, _, _, d]) = (plot_cov(spot.x, spot.y), plot_cov(lx, ly));
-        let sigma = (a + c).max(b + d).sqrt();
+        let sigma = oa_ieee::sqrt(oa_math::max_f64(a + c, b + d));
         let fast = dist > SPEED_MAX_MPS * h + LONE_SIGMAS * sigma;
         return (!fast).then(|| LONE_COST + dist / (SPEED_MAX_MPS * h));
     }

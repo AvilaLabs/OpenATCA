@@ -206,6 +206,23 @@ struct Radar {
     samples: Samples,
 }
 
+/// Sizes of what the pool holds, asserted, so that the pool's bytes are the same figure anywhere.
+const PATH_BYTES: usize = 208;
+const RADAR_BYTES: usize = 48;
+const SAMPLE_BYTES: usize = 16;
+const SPOT_BYTES: usize = 32;
+const CAND_BYTES: usize = 24;
+const OUTCOME_BYTES: usize = 32;
+/// A slot's number, and a velocity in the drift's working space.
+const SLOT_BYTES: usize = 4;
+const VALUE_BYTES: usize = 8;
+const _: () = assert!(core::mem::size_of::<Path>() == PATH_BYTES);
+const _: () = assert!(core::mem::size_of::<Radar>() == RADAR_BYTES);
+const _: () = assert!(core::mem::size_of::<Sample>() == SAMPLE_BYTES);
+const _: () = assert!(core::mem::size_of::<Spot>() == SPOT_BYTES);
+const _: () = assert!(core::mem::size_of::<Cand>() == CAND_BYTES);
+const _: () = assert!(core::mem::size_of::<Outcome>() == OUTCOME_BYTES);
+
 /// The paths of every radar, in one pool.
 #[derive(Debug)]
 pub struct PrimaryPaths {
@@ -266,16 +283,13 @@ impl PrimaryPaths {
 
     /// Bytes the pool holds, all of them taken by `new`.
     pub fn bytes(&self) -> usize {
-        use core::mem::size_of;
-        let samples = DRIFT_SAMPLES_MAX * size_of::<Sample>() + size_of::<Radar>();
-        let a_plot = size_of::<Spot>()
-            + PATHS_PER_PLOT * size_of::<Cand>()
-            + size_of::<Outcome>()
-            + size_of::<u32>();
-        self.slots.len() * (size_of::<Path>() + size_of::<u32>())
-            + self.radars.len() * samples
+        let a_radar = RADAR_BYTES + DRIFT_SAMPLES_MAX * SAMPLE_BYTES;
+        let a_path = PATH_BYTES + SLOT_BYTES;
+        let a_plot = SPOT_BYTES + PATHS_PER_PLOT * CAND_BYTES + OUTCOME_BYTES + SLOT_BYTES;
+        self.slots.len() * a_path
+            + self.radars.len() * a_radar
             + self.plots_max * a_plot
-            + 2 * DRIFT_SAMPLES_MAX * size_of::<f64>()
+            + 2 * DRIFT_SAMPLES_MAX * VALUE_BYTES
     }
 
     /// Takes a radar's plots of up to a second, in time order. The answer has one outcome a plot,
