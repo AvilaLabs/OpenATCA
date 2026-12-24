@@ -3,7 +3,8 @@
     dead_code,
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::panic
 )]
 
 use std::io::{BufRead, BufReader, Lines, Write};
@@ -137,11 +138,17 @@ impl Session {
 
     /// Reads on until a line of which `found` gives something.
     pub fn until<T>(&mut self, mut found: impl FnMut(&[&str]) -> Option<T>) -> T {
+        let mut said = Vec::new();
         loop {
-            let line = self.supervisor.lines.next().expect("the session goes on");
+            let line = self.supervisor.lines.next();
+            // What it said other than its frames tells why it ended.
+            let line = line.unwrap_or_else(|| panic!("the session goes on: {said:#?}"));
             let line = line.unwrap();
             self.note(&line);
             let cells: Vec<&str> = line.split('\t').collect();
+            if !matches!(cells[..], [_, "frame" | "follows", ..]) {
+                said.push(line.clone());
+            }
             if let Some(found) = found(&cells) {
                 return found;
             }

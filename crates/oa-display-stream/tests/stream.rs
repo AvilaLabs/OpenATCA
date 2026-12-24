@@ -212,7 +212,8 @@ fn a_slow_display_loses_its_own_frames_and_is_told_how_many_and_the_others_lose_
                 break;
             }
         }
-        n
+        // It stays connected, or the server would forget its counts before they are read.
+        (n, fast)
     });
     // 200 frames of 256 KiB offered at once: far more than a socket buffer and a queue of 3 hold
     // for a display that reads none of them.
@@ -226,7 +227,8 @@ fn a_slow_display_loses_its_own_frames_and_is_told_how_many_and_the_others_lose_
             .recv_timeout(Duration::from_secs(20))
             .expect("the fast display took the frame");
     }
-    assert_eq!(fast_thread.join().unwrap(), 200);
+    let (had, _fast) = fast_thread.join().unwrap();
+    assert_eq!(had, 200);
     let stats = server.stats();
     // The displays are told apart by the position each said it was.
     let f = *stats.iter().find(|s| s.position == 1).unwrap();
