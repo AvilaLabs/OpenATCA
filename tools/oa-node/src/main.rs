@@ -63,7 +63,8 @@ fn run(args: &[String]) -> Result<(), String> {
         &identity(&settings, first_window(&recording)?),
     )?;
     let past = Past {
-        fresh: folder.fresh,
+        // A node that joins is not the first of its network: it shows what it computes before it counts.
+        fresh: folder.fresh && !settings.joins,
         log: folder.log,
         marks: folder.marks,
         lines: folder.lines,

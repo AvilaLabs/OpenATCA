@@ -42,6 +42,7 @@ fn a_file_of_settings_is_taken_whole_or_refused_by_name() {
         input_log: PathBuf::from("/i"),
         time_zero_ms: 5,
         rate: 1,
+        joins: false,
         network: None,
     };
     assert_eq!(settings, want);
@@ -57,7 +58,8 @@ fn a_file_of_settings_is_taken_whole_or_refused_by_name() {
         ("members = 3", "members = many", "not a number"),
         ("directory = /n", "directory = n", "give the whole path"),
         ("start = new", "", "start is missing"),
-        ("start = new", "start = join", "only `new` is built"),
+        ("start = new", "start = join", "it needs its peers"),
+        ("start = new", "start = old", "it is `new` or `join`"),
         ("start = new", "start = checkpoint", "is not built"),
         ("# a node", "network = on", "no peer is given"),
         ("# a node", "peer = 1 listen", "not another member"),
@@ -205,6 +207,7 @@ fn host(name: &str, disk: Disk) -> Host {
         input_log: log,
         time_zero_ms: 0,
         rate: 1,
+        joins: false,
         network: None,
     };
     let clock = Clock {

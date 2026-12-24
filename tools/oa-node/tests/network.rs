@@ -84,10 +84,16 @@ fn two_nodes_agree_in_every_window_past_a_cut_off_and_a_kill() {
     let held = Arc::new(AtomicBool::new(false));
     forward(&dir.path("cut.sock"), one.join("peer-1.sock"), &held);
     let far = format!(
-        "network = on\npeer = 0 dial {}\n",
+        "start = new\nnetwork = on\npeer = 0 dial {}\n",
         dir.path("cut.sock").display()
     );
-    let first = settings(&dir, "n0", (0, 2), zero, "network = on\npeer = 1 listen\n");
+    let first = settings(
+        &dir,
+        "n0",
+        (0, 2),
+        zero,
+        "start = new\nnetwork = on\npeer = 1 listen\n",
+    );
     let second = settings(&dir, "n1", (1, 2), zero, &far);
     let outs = [dir.path("0.txt"), dir.path("1.txt"), dir.path("again.txt")];
     let _first = node(&first, &outs[0]);
@@ -124,6 +130,58 @@ fn two_nodes_agree_in_every_window_past_a_cut_off_and_a_kill() {
     assert!(text(&outs[0]).contains("LINK TO NODE 1 CLOSED"));
     assert!(text(&outs[2]).contains("NODE RESTARTED AND NOT YET TRUSTED"));
     assert!(!text(&outs[2]).contains("NODE IN SERVICE"));
+    for out in &outs {
+        let said = text(out);
+        assert!(!said.contains("THE NODE FOUND"), "{said}");
+    }
+}
+
+// REQ: OA-NOD-069
+#[test]
+fn a_third_node_that_joins_late_is_trusted_after_twelve_matches_with_every_window() {
+    // Derivation: two nodes have ten windows when the third starts with no log. It takes the record from
+    // them and computes each window itself, so each has the committed checkpoint, from the first window
+    // on. It is in service after 12 matches (`SHADOW_MATCHES`) and says so after it said 11.
+    let dir = Fresh::new("join");
+    let zero = begins_in(&dir, 5);
+    let folders = ["n0", "n1", "n2"].map(|name| dir.path(name));
+    let outs = ["0.txt", "1.txt", "2.txt"].map(|name| dir.path(name));
+    let dial = |to: usize, me: usize| {
+        let socket = folders[to].join(format!("peer-{me}.sock"));
+        format!("peer = {to} dial {}\n", socket.display())
+    };
+    let peers = [
+        "start = new\nnetwork = on\npeer = 1 listen\npeer = 2 listen\n".to_owned(),
+        format!("start = new\nnetwork = on\npeer = 2 listen\n{}", dial(0, 1)),
+        format!("start = join\nnetwork = on\n{}{}", dial(0, 2), dial(1, 2)),
+    ];
+    let start = |at: usize| {
+        let file = settings(&dir, &format!("n{at}"), (at, 3), zero, &peers[at]);
+        node(&file, &outs[at])
+    };
+    let (_first, _second) = (start(0), start(1));
+    wait_for("ten windows", &outs[1], || {
+        folders[..2].iter().all(|f| last_lines(f).len() >= 10)
+    });
+    let _third = start(2);
+    wait_for("trust", &outs[2], || {
+        text(&outs[2]).contains("NODE IN SERVICE")
+    });
+    let said = text(&outs[2]);
+    let (before, _) = said.split_once("NODE IN SERVICE").unwrap();
+    assert!(
+        before.contains("REPLAYED FROM THE FIRST WINDOW, NOT FROM A CHECKPOINT"),
+        "{said}"
+    );
+    assert!(
+        before.contains("NOT YET TRUSTED: 11 RESULTS IN A ROW MATCH PEERS"),
+        "{said}"
+    );
+    let committed = golden("comparison");
+    wait_for("the committed checkpoints", &outs[2], || {
+        let mut all = folders.iter().map(|f| last_lines(f));
+        all.all(|last| last.into_values().collect::<Vec<_>>() == committed)
+    });
     for out in &outs {
         let said = text(out);
         assert!(!said.contains("THE NODE FOUND"), "{said}");
@@ -185,10 +243,13 @@ fn a_peer_that_floods_hangs_or_sends_rubbish_is_dropped_and_takes_no_turn_of_the
     let dir = Fresh::new("hostile");
     let zero = begins_in(&dir, 5);
     let (one, two) = (dir.path("n0"), dir.path("n1"));
-    let three = "network = on\npeer = 1 listen\npeer = 2 listen\npeer = 3 listen\n";
+    let three = "start = new\nnetwork = on\npeer = 1 listen\npeer = 2 listen\npeer = 3 listen\n";
     let first = settings(&dir, "n0", (0, 4), zero, three);
     let near = one.join("peer-1.sock");
-    let peer = format!("network = on\npeer = 0 dial {}\n", near.display());
+    let peer = format!(
+        "start = new\nnetwork = on\npeer = 0 dial {}\n",
+        near.display()
+    );
     let second = settings(&dir, "n1", (1, 4), zero, &peer);
     let outs = [dir.path("0.txt"), dir.path("1.txt")];
     let _first = node(&first, &outs[0]);

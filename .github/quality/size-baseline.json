@@ -18,7 +18,7 @@
     "crates/oa-display/tests/scene.rs": 3181,
     "crates/oa-display/tests/traffic.rs": 4825,
     "crates/oa-feed/src/shell/record.rs": 2693,
-    "crates/oa-feed/src/shell/tests.rs": 3304,
+    "crates/oa-feed/src/shell/tests.rs": 3303,
     "crates/oa-flight/src/trajectory.rs": 2866,
     "crates/oa-flight/tests/flight.rs": 2173,
     "crates/oa-iwxxm/src/decode.rs": 2774,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 997055
+  "rust_lines": 997448
 }

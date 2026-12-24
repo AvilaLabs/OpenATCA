@@ -553,7 +553,7 @@ the first live feed. A test counts the reports later than `LATE_NS` on the commi
 
 ## 6d. The node as a program
 
-`oa-node run FILE` (`tools/oa-node`, OA-NOD-061 to 068) runs the state machine and the regional engine of section 6b
+`oa-node run FILE` (`tools/oa-node`, OA-NOD-061 to 069) runs the state machine and the regional engine of section 6b
 outside the simulator, on the committed excerpt, with a real disk, a real clock and links to its peers. It is a test program. Its
 traffic is a recording and nothing is signed, and each line of its standard output says so.
 
@@ -569,6 +569,8 @@ traffic is a recording and nothing is signed, and each line of its standard outp
   matched those of two peers that agree (section 6). With two members that never comes: a real network has three or more.
 - **A full, failing or hanging disk** stops what the node writes out: no checkpoint is written out that is
   not on the disk (OA-NOD-063).
+- **A node that joins late** (`start = join`) has no log. It takes the record from its peers, replays it from the first
+  window and counts after 12 matches (OA-NOD-069).
 - **Not built.** Links between machines; signatures, whose place is held by marks that
   prove nothing about who made them; and **a start from a saved state at a checkpoint**. `start = checkpoint` keeps that
   place and is refused. A node's record begins at the first window and a start replays all of its log, so a start takes

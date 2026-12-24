@@ -23,7 +23,7 @@ fn alone(dir: &Fresh, starts_in_s: i64) -> PathBuf {
         "node",
         (0, 2),
         zero,
-        "network = off\npeer = 1 listen\n",
+        "start = new\nnetwork = off\npeer = 1 listen\n",
     )
 }
 
