@@ -28,8 +28,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use oa_dof::Dof;
-#[cfg(test)]
-use oa_msaw::{corridor_hit_for, corridor_hit_ft};
 use oa_msaw::{
     Corridor, FloorSample, MsawConfig, NearScratch, SamplePoint, CK_APPROACH, CK_DEPARTURE,
     FLOOR_NONE,
@@ -1472,9 +1470,7 @@ impl Floors {
     /// budget: the tiles loaded so far plus those of the box not yet loaded (a tile refused as void
     /// or unreadable, or that the directory lacks, holds no slot). The box's tiles are
     /// distinct and few (under ten degrees a side), so they are counted as they are visited and
-    /// nothing is allocated. The old code stopped counting once the box held more tiles than the
-    /// budget; that cannot change the answer (the tiles counted by then are, with those tried,
-    /// already more than the budget), so nothing stops here.
+    /// nothing is allocated.
     fn tile_budget_refuses(
         &self,
         limits: TerrainServiceLimits,
@@ -2539,72 +2535,43 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         }
     }
 
-    /// `covers` as it was: the five points looked up one after the other.
-    fn covers_old(ix: &ObstacleIndex, lat: f64, lon: f64, radius_m: f64) -> bool {
-        let Some(cells) = &ix.coverage else {
-            return true;
-        };
-        let cos = lat.to_radians().cos().max(0.01);
-        let (dlat, dlon) = (
-            radius_m / M_PER_DEG_LAT_MIN,
-            radius_m / (M_PER_DEG_LAT_MIN * cos),
-        );
-        [
-            (-1.0, -1.0),
-            (-1.0, 1.0),
-            (1.0, -1.0),
-            (1.0, 1.0),
-            (0.0, 0.0),
-        ]
-        .iter()
-        .all(|&(a, b)| {
-            cells.contains(&(
-                cell_of(lat + a * dlat, COVER_CELL_DEG),
-                cell_of(lon + b * dlon, COVER_CELL_DEG),
-            ))
-        })
-    }
-
+    // Derivation: (40.0, -88.0) is the corner of four cells of 0.5 degree, so a circle there has a
+    // corner of its box in each. At 60.25 N a degree of longitude is 54.9 km: from -87.74 the cell's
+    // edge at -87.5 is 13.2 km away, the one at -88.0 14.3 km, and those in latitude 27.6 km.
     // Mutation killed: a corner left unchecked because another fell in the same cell, or a cell
-    // taken for held that was not. Both sides of every cell edge are asked, at many radii.
+    // taken for held that was not.
     // REQ: OA-REG-099
     #[test]
-    fn the_coverage_check_equals_the_five_lookups_it_replaces() {
-        let mut r = Rng(0x00c0_ffee);
+    fn a_circle_is_covered_only_when_the_cells_of_its_centre_and_four_corners_are_held() {
         let mut ix = ObstacleIndex::default();
-        assert!(ix.covers(40.0, -88.0, 100.0) && covers_old(&ix, 40.0, -88.0, 100.0));
-        let mut cells = CellSet::default();
-        for a in 78..84 {
-            for b in -180..-174 {
-                if r.unit() < 0.7 {
-                    cells.insert((a, b));
-                }
+        assert!(ix.covers(40.0, -88.0, 100.0), "no extent was given");
+        let mut covered = |held: &[(i32, i32)], lat: f64, lon: f64, radius_m: f64| {
+            let mut cells = CellSet::default();
+            for c in held {
+                cells.insert(*c);
             }
+            ix.coverage = Some(cells);
+            ix.covers(lat, lon, radius_m)
+        };
+        let four = [(79, -177), (79, -176), (80, -177), (80, -176)];
+        assert!(covered(&four, 40.0, -88.0, 1_000.0));
+        for missing in four {
+            let three: Vec<_> = four.into_iter().filter(|c| *c != missing).collect();
+            assert!(!covered(&three, 40.0, -88.0, 1_000.0), "{missing:?}");
         }
-        ix.coverage = Some(cells);
-        let (mut yes, mut no) = (0, 0);
-        for _ in 0..20_000 {
-            // Points about the cell edges of 0.5 degree, and radii from none to several cells.
-            let edge_lat = f64::from(r.pick(8) as i32 + 78) * COVER_CELL_DEG;
-            let edge_lon = f64::from(r.pick(8) as i32 - 180) * COVER_CELL_DEG;
-            let (lat, lon) = (
-                edge_lat + r.range(-0.01, 0.01) * [0.0, 1.0, 20.0][r.pick(3)],
-                edge_lon + r.range(-0.01, 0.01) * [0.0, 1.0, 20.0][r.pick(3)],
-            );
-            let radius = [0.0, 10.0, 500.0, 5_000.0, 40_000.0, 90_000.0][r.pick(6)];
-            let got = ix.covers(lat, lon, radius);
-            assert_eq!(
-                got,
-                covers_old(&ix, lat, lon, radius),
-                "{lat} {lon} {radius}"
-            );
-            if got {
-                yes += 1;
-            } else {
-                no += 1;
-            }
-        }
-        assert!(yes > 500 && no > 500, "{yes} {no}");
+        // The centre alone, and a circle well inside one cell.
+        assert!(covered(&[(80, -176)], 40.0, -88.0, 0.0));
+        assert!(covered(&[(80, -176)], 40.25, -87.75, 1_000.0));
+        assert!(!covered(&[], 40.25, -87.75, 1_000.0));
+        // The radius is wider in longitude than in latitude.
+        assert!(covered(&[(120, -176)], 60.25, -87.74, 12_500.0));
+        assert!(!covered(&[(120, -176)], 60.25, -87.74, 14_000.0));
+        assert!(covered(
+            &[(120, -176), (120, -175)],
+            60.25,
+            -87.74,
+            14_000.0
+        ));
     }
 
     // REQ: OA-REG-099
@@ -2623,32 +2590,8 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    // ---- Terrain-warning lookups: the old code is the oracle of the new. ----
-
-    /// The old `apt_at`: the reach recomputed on every call.
-    fn apt_at_old(f: &Floors, clat: f64, clon: f64, radius_m: f64) -> (i32, i32) {
-        const M: f64 = 111_194.926_644_558_74;
-        let mut best: Option<(i32, i32)> = None;
-        let reach = f.airports.iter().map(|a| a.radius_m).fold(0.0, f64::max) / M;
-        let from = f.airports.partition_point(|a| a.lat < clat - reach);
-        let to = f.airports.partition_point(|a| a.lat <= clat + reach);
-        for a in f.airports.get(from..to).unwrap_or(&[]) {
-            let (dy, dx) = (
-                (a.lat - clat) * M,
-                lon_diff_deg(a.lon, clon) * M * a.lat.to_radians().cos(),
-            );
-            if (dx * dx + dy * dy).sqrt() + radius_m <= a.radius_m {
-                best = Some(match best {
-                    None => (a.clearance_ft, a.ceiling_ft),
-                    Some((c0, k0)) => (c0.min(a.clearance_ft), k0.min(a.ceiling_ft)),
-                });
-            }
-        }
-        best.unwrap_or((FLOOR_NONE, FLOOR_NONE))
-    }
-
-    /// The old `gtm_at`: every area, in order.
-    fn gtm_at_old(f: &Floors, clat: f64, clon: f64, radius_m: f64) -> i32 {
+    /// The reference of `gtm_at`: every area, in order, without the grid.
+    fn gtm_at_scan(f: &Floors, clat: f64, clon: f64, radius_m: f64) -> i32 {
         let mut best = FLOOR_NONE;
         for (a, ft) in &f.areas {
             if *ft > best && a.overlaps(clat, clon, radius_m) {
@@ -2656,32 +2599,6 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             }
         }
         best
-    }
-
-    /// The tile budget check with its `BTreeSet` (the rule: only loaded tiles count).
-    fn tile_budget_refuses_old(
-        f: &Floors,
-        limits: TerrainServiceLimits,
-        (i0, i1, j0, j1): (i32, i32, i32, i32),
-    ) -> bool {
-        let per_deg = CELLS_PER_DEG as i32;
-        let (la0, la1) = (i0.div_euclid(per_deg), i1.div_euclid(per_deg));
-        let (lo0, lo1) = (j0.div_euclid(per_deg), j1.div_euclid(per_deg));
-        let mut candidates = BTreeSet::new();
-        for la in la0..=la1 {
-            for lo in lo0..=lo1 {
-                candidates.insert((la, lo));
-                if candidates.len() > limits.max_tiles.saturating_add(1) {
-                    break;
-                }
-            }
-            if candidates.len() > limits.max_tiles.saturating_add(1) {
-                break;
-            }
-        }
-        // Only tiles that loaded hold a slot: a refused or absent one does not.
-        let new_needed = candidates.iter().filter(|c| !f.loaded.contains(c)).count();
-        f.loaded.len().saturating_add(new_needed) > limits.max_tiles
     }
 
     /// A fixed-seed generator (splitmix64).
@@ -3165,7 +3082,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             for (la, lo, rad) in cases {
                 assert_eq!(
                     f.gtm_at(la, lo, rad),
-                    gtm_at_old(&f, la, lo, rad),
+                    gtm_at_scan(&f, la, lo, rad),
                     "{count} areas, at {la} {lo} radius {rad}"
                 );
             }
@@ -3188,7 +3105,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                 (0.5, f64::INFINITY),
                 (1e9, 0.0),
             ] {
-                assert_eq!(f.gtm_at(la, lo, rad), gtm_at_old(&f, la, lo, rad));
+                assert_eq!(f.gtm_at(la, lo, rad), gtm_at_scan(&f, la, lo, rad));
             }
         }
         // Exact values: inside, on the edge, a hair outside, far.
@@ -3242,7 +3159,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         for _ in 0..500 {
             let (la, lo) = centre(&mut r);
             let rad = random_radius(&mut r);
-            assert_eq!(c.gtm_at(la, lo, rad), gtm_at_old(&f, la, lo, rad));
+            assert_eq!(c.gtm_at(la, lo, rad), gtm_at_scan(&f, la, lo, rad));
         }
     }
 
@@ -3264,47 +3181,22 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
 
     // REQ: OA-REG-099
     #[test]
-    fn the_stored_airport_reach_equals_the_old_lookup_and_follows_the_airports() {
-        let mut r = Rng(0xA1B2);
+    fn an_airport_area_holds_the_whole_circle_and_the_stored_reach_follows_the_airports() {
         let mut f = Floors::new(None, None, None);
         assert_eq!(f.apt_at(1.0, 1.0, 0.0), (FLOOR_NONE, FLOOR_NONE));
-        for round in 0..4 {
-            let n = [3usize, 30, 500, 1][round];
-            let mut ports: Vec<AirportArea> = (0..n)
-                .map(|_| {
-                    let (la, lo) = centre(&mut r);
-                    airport(
-                        la,
-                        lo,
-                        r.range(100.0, 80_000.0),
-                        r.pick(900) as i32,
-                        r.pick(9_000) as i32,
-                    )
-                })
-                .collect();
-            ports.sort_by(|a, b| a.lat.total_cmp(&b.lat));
-            let biggest = ports.iter().map(|a| a.radius_m).fold(0.0, f64::max);
-            f.set_airports(ports);
-            assert_eq!(f.airport_reach_deg, biggest / METRES_PER_DEG);
-            let mut cases = Vec::new();
-            for a in &f.airports {
-                cases.push((a.lat, a.lon, 0.0));
-                cases.push((a.lat, a.lon, a.radius_m));
-                cases.push((a.lat, a.lon, a.radius_m + 1e-6));
-                cases.push((a.lat + a.radius_m / METRES_PER_DEG, a.lon, 0.0));
-            }
-            for _ in 0..6_000 {
-                let (la, lo) = centre(&mut r);
-                cases.push((la, lo, random_radius(&mut r)));
-            }
-            for (la, lo, rad) in cases {
-                assert_eq!(
-                    f.apt_at(la, lo, rad),
-                    apt_at_old(&f, la, lo, rad),
-                    "{la} {lo} {rad}"
-                );
-            }
-        }
+        // The whole circle is held, to its edge. A degree of longitude at the equator is 111.2 km:
+        // 0.002 degrees across 180 are 222 m.
+        f.set_airports(vec![airport(0.0, 179.999, 1_000.0, 50, 2_000)]);
+        assert_eq!(f.apt_at(0.0, 179.999, 1_000.0), (50, 2_000));
+        assert_eq!(f.apt_at(0.0, 179.999, 1_000.1), (FLOOR_NONE, FLOOR_NONE));
+        assert_eq!(f.apt_at(0.0, -179.999, 777.0), (50, 2_000));
+        assert_eq!(f.apt_at(0.0, -179.999, 778.0), (FLOOR_NONE, FLOOR_NONE));
+        // Where two hold it, the lower clearance and the lower ceiling, each from its own airport.
+        f.set_airports(vec![
+            airport(10.0, 10.0, 5_000.0, 50, 3_000),
+            airport(10.01, 10.0, 5_000.0, 70, 2_000),
+        ]);
+        assert_eq!(f.apt_at(10.0, 10.0, 0.0), (50, 2_000));
         // A reach that follows the change: the second set holds a larger airport and the first
         // is replaced, not added to.
         f.set_airports(vec![airport(10.0, 10.0, 1_000.0, 50, 2_000)]);
@@ -3328,61 +3220,40 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         assert_eq!(c.apt_at(10.0, 10.0, 0.0), (50, 2_000));
     }
 
+    // Derivation: only a loaded tile holds a slot. Of the four tiles about (0, 0) one is loaded, one
+    // was absent and one refused, so a query over them needs 1 loaded + 3 new = 4 slots.
     // REQ: OA-MSAW-058
     #[test]
-    fn the_tile_budget_check_equals_the_old_set_based_one() {
-        let mut r = Rng(0x71_1E5);
+    fn the_tile_budget_counts_the_loaded_tiles_and_the_new_ones_of_the_box() {
         let per_deg = CELLS_PER_DEG as i32;
-        for _ in 0..4_000 {
-            let mut f = Floors::new(None, None, None);
-            for set in [0, 1, 2] {
-                for _ in 0..r.pick(6) {
-                    let c = (r.pick(8) as i32 - 4, r.pick(8) as i32 - 4);
-                    match set {
-                        0 => f.loaded.insert(c),
-                        1 => f.absent.insert(c),
-                        _ => f.refused.insert(c),
-                    };
-                }
-            }
+        let mut f = Floors::new(None, None, None);
+        f.loaded.insert((0, 0));
+        f.absent.insert((0, -1));
+        f.refused.insert((-1, 0));
+        let four = (-1, 0, -1, 0);
+        for (b, slots) in [
+            (four, 4),
+            // The loaded tile alone, to its last cell, and one cell past it.
+            ((0, per_deg - 1, 0, per_deg - 1), 1),
+            ((0, per_deg, 0, per_deg - 1), 2),
+            ((0, per_deg - 1, 0, per_deg), 2),
+            // One tile elsewhere.
+            ((-1, -1, -1, -1), 2),
+        ] {
             let mut l = limits();
-            l.max_tiles = [0, 1, 3, 6, 12, usize::MAX][r.pick(6)];
-            let (la, lo) = (r.pick(8) as i32 - 4, r.pick(8) as i32 - 4);
-            let (h, w) = (r.pick(5) as i32, r.pick(5) as i32);
-            let b = (
-                la * per_deg + r.pick(per_deg as usize) as i32,
-                (la + h) * per_deg + r.pick(per_deg as usize) as i32,
-                lo * per_deg + r.pick(per_deg as usize) as i32,
-                (lo + w) * per_deg + r.pick(per_deg as usize) as i32,
-            );
-            assert_eq!(
-                f.tile_budget_refuses(l, b),
-                tile_budget_refuses_old(&f, l, b),
-                "{b:?} {} {:?} {:?} {:?}",
-                l.max_tiles,
-                f.loaded,
-                f.absent,
-                f.refused
-            );
+            l.max_tiles = slots;
+            assert!(!f.tile_budget_refuses(l, b), "{b:?}");
+            l.max_tiles = slots - 1;
+            assert!(f.tile_budget_refuses(l, b), "{b:?}");
         }
     }
 
-    /// Times old against new per point; `cargo test --release -- --ignored lookup_timing --nocapture`.
+    /// Times the scan of the areas against their grid per point; `cargo test --release -- --ignored lookup_timing --nocapture`.
     #[test]
     #[ignore]
     fn lookup_timing() {
         use std::hint::black_box;
         let mut r = Rng(99);
-        let ports = |r: &mut Rng, n: usize| {
-            let mut p: Vec<AirportArea> = (0..n)
-                .map(|_| {
-                    let (la, lo) = (r.range(25.0, 49.0), r.range(-125.0, -67.0));
-                    airport(la, lo, r.range(2_000.0, 40_000.0), 200, 4_000)
-                })
-                .collect();
-            p.sort_by(|a, b| a.lat.total_cmp(&b.lat));
-            p
-        };
         for n_areas in [100usize, 1_000] {
             let areas: Vec<(Area, i32)> = (0..n_areas)
                 .map(|_| {
@@ -3400,8 +3271,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
                     (a, 100 + r.pick(3_000) as i32)
                 })
                 .collect();
-            let mut f = floors_with(areas);
-            f.set_airports(ports(&mut r, 500));
+            let f = floors_with(areas);
             let q: Vec<(f64, f64, f64)> = (0..20_000)
                 .map(|_| {
                     (
@@ -3414,25 +3284,21 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             let t = Instant::now();
             let mut acc = 0i64;
             for &(la, lo, rad) in &q {
-                acc += i64::from(gtm_at_old(&f, la, lo, rad));
-                let a = apt_at_old(&f, la, lo, rad);
-                acc += i64::from(a.0) + i64::from(a.1);
+                acc += i64::from(gtm_at_scan(&f, la, lo, rad));
             }
-            let old = t.elapsed();
+            let scan = t.elapsed();
             let t = Instant::now();
             let mut acc2 = 0i64;
             for &(la, lo, rad) in &q {
                 acc2 += i64::from(f.gtm_at(la, lo, rad));
-                let a = f.apt_at(la, lo, rad);
-                acc2 += i64::from(a.0) + i64::from(a.1);
             }
-            let new = t.elapsed();
+            let grid = t.elapsed();
             assert_eq!(black_box(acc), black_box(acc2));
             let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / q.len() as f64;
             println!(
-                "{n_areas} areas, 500 airports: old {:.3} us/point, new {:.3} us/point",
-                per(old),
-                per(new)
+                "{n_areas} areas: scan {:.3} us/point, grid {:.3} us/point",
+                per(scan),
+                per(grid)
             );
         }
         // Per-cell hashing: SipHash lookups against the whole obstacle lookup.
@@ -3481,48 +3347,6 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             hashing.as_secs_f64() * 1e6 / q.len() as f64,
             100.0 * hashing.as_secs_f64() / whole.as_secs_f64()
         );
-    }
-
-    /// The old `obstacle_top`: the corridors that count held as references in a fresh `Vec`.
-    fn obstacle_top_old(f: &Floors, lat: f64, lon: f64, radius_m: f64, track_deg: i16) -> i32 {
-        let Some(ix) = f.obstacles.as_ref() else {
-            return FLOOR_NONE;
-        };
-        let (Some(cfg), Some(cidx)) = (f.corridors.as_deref(), f.cidx.as_ref()) else {
-            return ix.highest_within(lat, lon, radius_m);
-        };
-        let (la, lo) = ((lat * 1e7).round() as i32, (lon * 1e7).round() as i32);
-        let mut holding: Vec<&Corridor> = Vec::new();
-        for k in cidx.near(la, lo, radius_m) {
-            let Some(c) = cfg.corridors.get(usize::from(k)) else {
-                continue;
-            };
-            if c.kind == CK_DEPARTURE {
-                if reaches(c, lat, lon, radius_m) {
-                    return ix.highest_within(lat, lon, radius_m);
-                }
-            } else if corridor_hit_for(c, la, lo, radius_m, track_deg, cfg).is_some() {
-                holding.push(c);
-            }
-        }
-        if holding.is_empty() {
-            return ix.highest_within(lat, lon, radius_m);
-        }
-        let rise_ft = holding
-            .iter()
-            .filter(|c| c.kind == CK_APPROACH)
-            .map(|c| oa_math::tan(c.path_angle_deg.to_radians()) * radius_m / 0.3048)
-            .fold(0.0, f64::max);
-        if rise_ft > f64::from(cfg.approach_allowance_ft) {
-            return ix.highest_within(lat, lon, radius_m);
-        }
-        ix.highest_where(lat, lon, radius_m, &|ola, olo, top| {
-            let surface = holding
-                .iter()
-                .filter_map(|c| corridor_hit_ft(c, ola, olo, 0.0, cfg).and_then(|h| h.surface_ft))
-                .max();
-            surface.is_none_or(|s| top > s)
-        })
     }
 
     fn corridor(kind: u8, lat: f64, lon: f64, bearing: f64) -> Corridor {
@@ -3609,12 +3433,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
         let mut f = obstacle_floors(&[(la5, lo5, 400), (la5, lo5b, 900)], &cfg);
         let mut holding = Holding::default();
         let mut top = |f: &Floors, lat: f64, lon: f64, rad: f64, trk: i16| {
-            let (new, old) = (
-                f.obstacle_top(lat, lon, rad, trk, &mut holding),
-                obstacle_top_old(f, lat, lon, rad, trk),
-            );
-            assert_eq!(new, old, "{lat} {lon} {rad} {trk}");
-            new
+            f.obstacle_top(lat, lon, rad, trk, &mut holding)
         };
         // Only the 400 ft obstacle: under the surface, so left out.
         assert_eq!(top(&f, la5, lo5, 20.0, 270), FLOOR_NONE);
@@ -3633,45 +3452,23 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
             top(&f, la, lo, 1_700.0, 270)
         };
         assert_eq!(narrow, 900);
-        // The count of corridors that hold stays in the scratch, not across calls.
-        assert!(holding.held.is_empty() || holding.held.len() == 1);
-    }
-
-    // REQ: OA-MSAW-058
-    #[test]
-    fn the_obstacle_top_with_corridors_equals_the_old_lookup() {
-        let mut r = Rng(0x0B57);
-        let cfg = msaw_config(vec![
-            corridor(CK_APPROACH, 30.0, -88.0, 90.0),
-            corridor(CK_APPROACH, 30.05, -88.0, 100.0),
-            corridor(CK_DEPARTURE, 29.9, -88.0, 270.0),
-            corridor(1, 30.0, -88.0, 90.0),
-        ]);
-        let obstacles: Vec<(f64, f64, i32)> = (0..400)
-            .map(|_| {
-                (
-                    r.range(29.8, 30.2),
-                    r.range(-88.3, -87.7),
-                    r.pick(2_000) as i32,
-                )
-            })
-            .collect();
-        let f = obstacle_floors(&obstacles, &cfg);
-        let mut holding = Holding::default();
-        let mut distinct = std::collections::BTreeSet::new();
-        for _ in 0..6_000 {
-            let (la, lo) = (r.range(29.8, 30.2), r.range(-88.3, -87.7));
-            let rad = [10.0, 100.0, 1_000.0, 1_700.0, 2_500.0][r.pick(5)];
-            let trk = [270i16, 280, 90, 0, -1][r.pick(5)];
-            let new = f.obstacle_top(la, lo, rad, trk, &mut holding);
-            assert_eq!(
-                new,
-                obstacle_top_old(&f, la, lo, rad, trk),
-                "{la} {lo} {rad} {trk}"
-            );
-            distinct.insert(new);
-        }
-        assert!(distinct.len() > 20, "{}", distinct.len());
+        // Of two approaches that hold the circle the higher surface stands: 1,560 ft at 5 km, over
+        // the 900 ft obstacle that the lower one leaves in.
+        let approach = corridor(CK_APPROACH, 30.0, -88.0, 90.0);
+        let mut raised = approach;
+        raised.thr_elev_ft = 1_000;
+        assert_eq!(top(&f, la5, lo5b, 20.0, 270), 900);
+        f.set_corridors(&msaw_config(vec![approach, raised]));
+        assert_eq!(top(&f, la5, lo5b, 20.0, 270), FLOOR_NONE);
+        // A departure corridor has no surface: where it holds too, every obstacle counts.
+        f.set_corridors(&msaw_config(vec![
+            approach,
+            raised,
+            corridor(CK_DEPARTURE, 30.0, -88.0, 90.0),
+        ]));
+        assert_eq!(top(&f, la5, lo5b, 20.0, 270), 900);
+        // The scratch holds the approaches of the last call only.
+        assert_eq!(holding.held, [0, 1]);
     }
 
     // REQ: OA-MSAW-058

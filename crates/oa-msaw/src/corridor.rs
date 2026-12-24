@@ -60,11 +60,6 @@ impl NearScratch {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// The corridors the last query found, in the order found.
-    pub fn found(&self) -> &[u16] {
-        &self.found
-    }
 }
 
 impl CorridorIndex {
@@ -361,40 +356,6 @@ mod tests {
     use crate::calc::{corridor_hit_for, corridor_hit_ft};
     use alloc::vec;
 
-    /// The old `near`: a fresh list, each corridor found tested against it by search.
-    fn near_old(ix: &CorridorIndex, lat_e7: i32, lon_e7: i32, radius_m: f64) -> Vec<u16> {
-        let dlat = radius_m / M_PER_DEG * 1.0e7 + MARGIN_E7;
-        let cos_lat =
-            oa_math::max_f64(oa_math::cos(f64::from(lat_e7) * 1.0e-7 * RAD_PER_DEG), 0.05);
-        let dlon = radius_m / (M_PER_DEG * cos_lat) * 1.0e7 + MARGIN_E7;
-        let cell = |v: f64| {
-            oa_math::clamp_f64(oa_ieee::floor(v / f64::from(CELL_E7)), -2.0e3, 2.0e3) as i32
-        };
-        let (a0, a1) = (
-            cell(f64::from(lat_e7) - dlat),
-            cell(f64::from(lat_e7) + dlat),
-        );
-        let (b0, b1) = (
-            cell(f64::from(lon_e7) - dlon),
-            cell(f64::from(lon_e7) + dlon),
-        );
-        let mut out: Vec<u16> = Vec::new();
-        for a in a0..=a1 {
-            for b in b0..=b1 {
-                let from = ix.entries.partition_point(|&(x, y, _)| (x, y) < (a, b));
-                for &(x, y, k) in ix.entries.get(from..).unwrap_or(&[]) {
-                    if (x, y) != (a, b) {
-                        break;
-                    }
-                    if !out.contains(&k) {
-                        out.push(k);
-                    }
-                }
-            }
-        }
-        out
-    }
-
     fn index_of(corridors: Vec<crate::types::Corridor>) -> (MsawConfig, CorridorIndex) {
         let mut cfg = config();
         cfg.corridors = corridors.into_boxed_slice();
@@ -485,32 +446,6 @@ mod tests {
 
     // REQ: OA-MSAW-054
     #[test]
-    fn the_scratch_lookup_finds_the_corridors_the_old_lookup_did_in_the_same_order() {
-        let mut r = Rng(0x00C0_FFEE);
-        let mut scratch = NearScratch::new();
-        let mut longest = 0;
-        let mut cases = 0;
-        for round in 0..40 {
-            let (_cfg, ix) = index_of(crowded(&mut r, [1, 3, 12, 60][round % 4]));
-            for _ in 0..300 {
-                let la = 400_000_000 + r.pick(70_000_000) as i32 - 5_000_000;
-                let lo = -900_000_000 + r.pick(70_000_000) as i32 - 5_000_000;
-                let rad = [0.0, 100.0, 5_000.0, 40_000.0, 150_000.0][r.pick(5) as usize];
-                let old = near_old(&ix, la, lo, rad);
-                longest = longest.max(old.len());
-                assert_eq!(ix.near_into(la, lo, rad, &mut scratch), &old[..]);
-                assert_eq!(scratch.found(), &old[..]);
-                assert_eq!(ix.near(la, lo, rad), old);
-                cases += 1;
-            }
-        }
-        assert!(cases >= 12_000);
-        // Some queries found several corridors, each met from more than one cell.
-        assert!(longest >= 5, "{longest}");
-    }
-
-    // REQ: OA-MSAW-054
-    #[test]
     fn a_corridor_met_in_several_cells_is_listed_once_and_a_scratch_is_reusable() {
         let mut r = Rng(5);
         let mut c = random_corridor(&mut r);
@@ -591,7 +526,7 @@ mod tests {
 
     // REQ: OA-MSAW-054
     #[test]
-    fn the_index_hits_equal_the_old_hits_and_a_checkpoint_keeps_them() {
+    fn the_index_hits_equal_those_of_the_corridor_alone_and_a_checkpoint_keeps_them() {
         let mut r = Rng(0xFEED_0054);
         let (cfg, ix) = index_of(crowded(&mut r, 40));
         let copy = ix.checkpoint().expect("the copy fits");
@@ -622,43 +557,6 @@ mod tests {
         assert_eq!(ix.hit_for(&cfg, 40, 0, 0, 0.0, 0), None);
         assert_eq!(copy.geoms.len(), ix.geoms.len());
         assert_eq!(copy.geoms, ix.geoms);
-    }
-
-    /// `cargo test --release -p oa-msaw near_timing -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn near_timing() {
-        let mut r = Rng(77);
-        let (_cfg, ix) = index_of(crowded(&mut r, 300));
-        let q: Vec<(i32, i32, f64)> = (0..20_000)
-            .map(|_| {
-                (
-                    400_000_000 + r.pick(60_000_000) as i32,
-                    -900_000_000 + r.pick(60_000_000) as i32,
-                    [100.0, 3_000.0, 20_000.0][r.pick(3) as usize],
-                )
-            })
-            .collect();
-        let (mut old_ns, mut new_ns, mut sum) = (u128::MAX, u128::MAX, 0usize);
-        let mut s = NearScratch::new();
-        for _ in 0..15 {
-            let t = std::time::Instant::now();
-            for &(la, lo, rad) in &q {
-                sum += near_old(&ix, la, lo, rad).len();
-            }
-            old_ns = old_ns.min(t.elapsed().as_nanos());
-            let t = std::time::Instant::now();
-            for &(la, lo, rad) in &q {
-                sum += ix.near_into(la, lo, rad, &mut s).len();
-            }
-            new_ns = new_ns.min(t.elapsed().as_nanos());
-        }
-        std::println!(
-            "near: old {} ns/call, new {} ns/call (300 corridors, {} entries, {sum})",
-            old_ns / q.len() as u128,
-            new_ns / q.len() as u128,
-            ix.len()
-        );
     }
 
     // REQ: OA-MSAW-054

@@ -923,74 +923,6 @@ pub(crate) mod geom_tests {
     use super::*;
     use alloc::boxed::Box;
 
-    /// The old `corridor_hit_ft`: every trig value and root taken on each call.
-    fn corridor_hit_ft_old(
-        c: &Corridor,
-        lat_e7: i32,
-        lon_e7: i32,
-        radius_m: f64,
-        cfg: &MsawConfig,
-    ) -> Option<CorridorHit> {
-        let thr_lat = f64::from(c.thr_lat_e7) * 1.0e-7;
-        let cos_lat = oa_math::cos(thr_lat * RAD_PER_DEG);
-        let (sin_b, cos_b) = oa_math::sin_cos(c.out_bearing_deg * RAD_PER_DEG);
-        let dy = f64::from(lat_e7.saturating_sub(c.thr_lat_e7)) * 1.0e-7 * M_PER_DEG;
-        let dx = lon_diff_e7(lon_e7, c.thr_lon_e7) * 1.0e-7 * M_PER_DEG * cos_lat;
-        let along = dx * sin_b + dy * cos_b;
-        let across = dx * cos_b - dy * sin_b;
-        let cross = if across < 0.0 { -across } else { across };
-        if !(along.is_finite() && cross.is_finite() && radius_m >= 0.0) {
-            return None;
-        }
-        if along < radius_m || c.length_m - along < radius_m {
-            return None;
-        }
-        let k = (c.far_half_width_m - c.near_half_width_m) / c.length_m;
-        let half = c.near_half_width_m + k * along;
-        let side = (half - cross) / oa_ieee::sqrt(1.0 + k * k);
-        if side.is_nan() || side < radius_m {
-            return None;
-        }
-        Some(match c.kind {
-            CK_DEPARTURE => CorridorHit {
-                surface_ft: None,
-                clearance_ft: cfg.departure_min_clearance_ft,
-                kinds: KB_DEPARTURE,
-            },
-            // The runway strip: an aircraft on final is necessarily close to the ground, so no
-            // clearance is added over terrain or obstacles and the surface is the runway elevation
-            // less the allowance. A landing is judged on the point (see [`runway_elev_at`]), not here.
-            CK_RUNWAY => CorridorHit {
-                surface_ft: Some(c.thr_elev_ft.saturating_sub(cfg.approach_allowance_ft)),
-                clearance_ft: 0,
-                kinds: KB_RUNWAY,
-            },
-            _ => {
-                // The procedure's own path: the threshold crossing height over the threshold elevation,
-                // rising at the published angle, less the allowance, at the centre of the circle (the allowance
-                // is the margin for the along-track uncertainty).
-                let slope = oa_math::tan(c.path_angle_deg * RAD_PER_DEG);
-                let path = f64::from(c.thr_elev_ft) + f64::from(c.tch_ft) + slope * along / FT_M
-                    - f64::from(cfg.approach_allowance_ft);
-                let surface = alt_ceil_ft(path);
-                if along + radius_m <= FINAL_ZONE_M {
-                    // The last 1 NM of the box: no clearance over terrain or obstacles.
-                    CorridorHit {
-                        surface_ft: Some(surface),
-                        clearance_ft: 0,
-                        kinds: KB_APPROACH,
-                    }
-                } else {
-                    CorridorHit {
-                        surface_ft: Some(surface),
-                        clearance_ft: cfg.approach_min_clearance_ft,
-                        kinds: KB_APPROACH,
-                    }
-                }
-            }
-        })
-    }
-
     pub(crate) struct Rng(pub u64);
     impl Rng {
         pub(crate) fn next(&mut self) -> u64 {
@@ -1079,95 +1011,123 @@ pub(crate) mod geom_tests {
         }
     }
 
-    // REQ: OA-MSAW-054
-    #[test]
-    fn the_corridor_hit_from_stored_values_is_bit_identical_to_the_old_one() {
-        let mut r = Rng(0xC0DE_0054);
-        let mut cfg = config();
-        let (mut some, mut none) = (0u32, 0u32);
-        for _ in 0..4_000 {
-            let c = random_corridor(&mut r);
-            let g = CorridorGeom::of(&c);
-            // Points in, near and far from the corridor, with circles of every size.
-            for _ in 0..6 {
-                let along = r.range(-2_000.0, c.length_m.max(1.0) + 2_000.0);
-                let across = r.range(-1.5, 1.5) * c.far_half_width_m.abs().max(30.0);
-                let b = c.out_bearing_deg.to_radians();
-                let cos = (f64::from(c.thr_lat_e7) * 1.0e-7).to_radians().cos();
-                let (sb, cb) = b.sin_cos();
-                let (dx, dy) = (along * sb + across * cb, along * cb - across * sb);
-                let la = c.thr_lat_e7.saturating_add((dy / M_PER_DEG * 1.0e7) as i32);
-                let lo = c
-                    .thr_lon_e7
-                    .saturating_add((dx / (M_PER_DEG * cos) * 1.0e7) as i32);
-                let rad = [0.0, 1.0, 50.0, 400.0, 3_000.0, -1.0, f64::NAN][r.pick(7) as usize];
-                cfg.capture_heading_deg = [10.0, 30.0, 180.0][r.pick(3) as usize];
-                cfg.approach_allowance_ft = r.pick(300) as i32;
-                let track = r.pick(361) as i16 - 1;
-                let old = corridor_hit_ft_old(&c, la, lo, rad, &cfg);
-                assert_eq!(corridor_hit_geom(&c, &g, la, lo, rad, &cfg), old);
-                assert_eq!(corridor_hit_ft(&c, la, lo, rad, &cfg), old);
-                let old_for = if aligned(&c, track, cfg.capture_heading_deg) {
-                    old
-                } else {
-                    None
-                };
-                assert_eq!(
-                    corridor_hit_for_geom(&c, &g, la, lo, rad, track, &cfg),
-                    old_for
-                );
-                assert_eq!(corridor_hit_for(&c, la, lo, rad, track, &cfg), old_for);
-                if old.is_some() {
-                    some += 1
-                } else {
-                    none += 1
-                }
-            }
+    /// A corridor from (0, 0), 10 km long and 300 m to 1,300 m either side: k = 0.1.
+    fn hand_corridor(kind: u8, out_bearing_deg: f64) -> Corridor {
+        Corridor {
+            kind,
+            thr_lat_e7: 0,
+            thr_lon_e7: 0,
+            out_bearing_deg,
+            length_m: 10_000.0,
+            near_half_width_m: 300.0,
+            far_half_width_m: 1_300.0,
+            thr_elev_ft: 100,
+            faf_alt_ft: 0,
+            land_from_m: 0.0,
+            pave_half_m: 0.0,
+            far_elev_ft: 0,
+            path_angle_deg: 45.0,
+            tch_ft: 50,
         }
-        // Both answers were common, so the comparison was not of nothing with nothing.
-        assert!(some > 1_000 && none > 1_000, "{some} {none}");
     }
 
-    /// `cargo test --release -p oa-msaw hit_timing -- --ignored --nocapture`
+    // Derivation: at 5,000 m out the half-width is 300 + 0.1 * 5,000 = 800 m. A point 200 m off the
+    // centreline is (800 - 200) / sqrt(1.01) = 597.0 m from the side, 5,000 m from either end. The
+    // path at 45 degrees is 100 + 50 + 5,000 / 0.3048 = 16,554.2 ft, less the allowance of 100:
+    // 16,455 rounded up. With the threshold at 60 N a metre east is twice the longitude.
+    // REQ: OA-MSAW-054
     #[test]
-    #[ignore]
-    fn hit_timing() {
-        let mut r = Rng(78);
-        let cfg = config();
-        let cs: Vec<Corridor> = (0..64).map(|_| random_corridor(&mut r)).collect();
-        let gs: Vec<CorridorGeom> = cs.iter().map(CorridorGeom::of).collect();
-        let q: Vec<(usize, i32, i32)> = (0..20_000)
-            .map(|_| {
-                let k = r.pick(64) as usize;
-                (
-                    k,
-                    cs[k]
-                        .thr_lat_e7
-                        .saturating_add(r.pick(400_000) as i32 - 200_000),
-                    cs[k]
-                        .thr_lon_e7
-                        .saturating_add(r.pick(400_000) as i32 - 200_000),
-                )
+    fn a_corridor_hit_is_the_hand_worked_one_at_every_edge_and_for_every_kind() {
+        let mut cfg = config();
+        cfg.approach_min_clearance_ft = 80;
+        cfg.departure_min_clearance_ft = 70;
+        let e7 = |m: f64| (m / M_PER_DEG * 1.0e7).round() as i32;
+        let hit = |c: &Corridor, la: i32, lo: i32, rad: f64| {
+            let got = corridor_hit_ft(c, la, lo, rad, &cfg);
+            assert_eq!(
+                corridor_hit_geom(c, &CorridorGeom::of(c), la, lo, rad, &cfg),
+                got
+            );
+            got
+        };
+        let approach = |surface: i32, clearance_ft: i32| {
+            Some(CorridorHit {
+                surface_ft: Some(surface),
+                clearance_ft,
+                kinds: KB_APPROACH,
             })
-            .collect();
-        let (mut old_ns, mut new_ns, mut n) = (u128::MAX, u128::MAX, 0usize);
-        for _ in 0..25 {
-            let t = std::time::Instant::now();
-            for &(k, la, lo) in &q {
-                n += usize::from(corridor_hit_ft_old(&cs[k], la, lo, 300.0, &cfg).is_some());
-            }
-            old_ns = old_ns.min(t.elapsed().as_nanos());
-            let t = std::time::Instant::now();
-            for &(k, la, lo) in &q {
-                n += usize::from(corridor_hit_geom(&cs[k], &gs[k], la, lo, 300.0, &cfg).is_some());
-            }
-            new_ns = new_ns.min(t.elapsed().as_nanos());
+        };
+        let c = hand_corridor(CK_APPROACH, 90.0);
+        // The side, either side of the centreline.
+        for side in [200.0, -200.0] {
+            assert_eq!(
+                hit(&c, e7(side), e7(5_000.0), 596.5),
+                approach(16_455, 80),
+                "{side}"
+            );
+            assert_eq!(hit(&c, e7(side), e7(5_000.0), 597.5), None, "{side}");
         }
-        std::println!(
-            "corridor_hit: old {} ns/call, new {} ns/call ({n})",
-            old_ns / q.len() as u128,
-            new_ns / q.len() as u128
+        // Both ends, in a corridor wide enough that the sides are far.
+        let mut wide = c;
+        (wide.near_half_width_m, wide.far_half_width_m) = (3_000.0, 3_000.0);
+        for along in [500.0, 9_500.0] {
+            assert!(hit(&wide, 0, e7(along), 499.5).is_some(), "{along}");
+            assert_eq!(hit(&wide, 0, e7(along), 500.5), None, "{along}");
+        }
+        assert_eq!(hit(&wide, 0, e7(-10.0), 0.0), None);
+        assert_eq!(hit(&wide, 0, e7(10_010.0), 0.0), None);
+        // A radius that is no radius.
+        assert_eq!(hit(&c, 0, e7(5_000.0), -1.0), None);
+        assert_eq!(hit(&c, 0, e7(5_000.0), f64::NAN), None);
+        // The last 1,852 m: the path is 150 + 1,000 / 0.3048 - 100 = 3,330.8 ft, with no clearance
+        // until the circle reaches past them.
+        assert_eq!(hit(&wide, 0, e7(1_000.0), 851.5), approach(3_331, 0));
+        assert_eq!(hit(&wide, 0, e7(1_000.0), 852.5), approach(3_331, 80));
+        // The other kinds.
+        assert_eq!(
+            hit(&hand_corridor(CK_DEPARTURE, 90.0), 0, e7(5_000.0), 10.0),
+            Some(CorridorHit {
+                surface_ft: None,
+                clearance_ft: 70,
+                kinds: KB_DEPARTURE,
+            })
         );
+        assert_eq!(
+            hit(&hand_corridor(CK_RUNWAY, 90.0), 0, e7(5_000.0), 10.0),
+            Some(CorridorHit {
+                surface_ft: Some(0),
+                clearance_ft: 0,
+                kinds: KB_RUNWAY,
+            })
+        );
+        // Northward from 60 N: 200 m east is 400 m of longitude at the equator.
+        let mut north = hand_corridor(CK_APPROACH, 0.0);
+        north.thr_lat_e7 = 600_000_000;
+        let la = 600_000_000 + e7(5_000.0);
+        assert_eq!(hit(&north, la, e7(400.0), 596.5), approach(16_455, 80));
+        assert_eq!(hit(&north, la, e7(400.0), 597.5), None);
+        // A track is held only when it flies in: 270 inbound, within 30 degrees.
+        let g = CorridorGeom::of(&c);
+        for (track, held) in [
+            (270, true),
+            (240, true),
+            (239, false),
+            (90, false),
+            (-1, false),
+        ] {
+            let want = if held { approach(16_455, 80) } else { None };
+            let lo = e7(5_000.0);
+            assert_eq!(
+                corridor_hit_for(&c, 0, lo, 10.0, track, &cfg),
+                want,
+                "{track}"
+            );
+            assert_eq!(
+                corridor_hit_for_geom(&c, &g, 0, lo, 10.0, track, &cfg),
+                want,
+                "{track}"
+            );
+        }
     }
 }
 
