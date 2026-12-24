@@ -74,6 +74,8 @@ SOURCES = {
     "crates/oa-net-state/src/net.rs": ("arm",),
     S + "surveillance.rs": ("msaw_word", "raw_notice"),
     S + "presentation.rs": ("const",),
+    S + "presentation_neighbours.rs": ("const",),
+    S + "interfacility/strip.rs": ("const",),
     "crates/oa-reference-display/src/setup.rs": ("const",),
     "tools/oa-dis-adapter/src/status.rs": ("const",),
     "crates/oa-display-interface/src/silence.rs": ("const",),

@@ -230,7 +230,7 @@ fn alert_outcome(
 
 /// True for a status kind this display does not know: one past the newest it was written for.
 pub(crate) const fn unknown_kind(kind: u8) -> bool {
-    kind > dif::STATUS_ENTRY_NOT_AUDITED
+    kind > dif::STATUS_NEIGHBOUR_NOTICE
 }
 
 /// How a status was shown: a banner kind (the two statuses of a display that does not present

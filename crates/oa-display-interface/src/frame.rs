@@ -504,6 +504,10 @@ pub const STATUS_LINK_LOST: u8 = 29;
 /// the count since the session began. Written only while the count is not zero, so a frame from a
 /// session that lost none is the bytes it always was.
 pub const STATUS_ENTRY_NOT_AUDITED: u8 = 30;
+/// What the exchange with a neighbouring facility has for the controller, two minutes from when it
+/// came (OA-IFC-036): the newest four, `subject` counting them from 0, or the newest three and how
+/// many more. Written only while one stands.
+pub const STATUS_NEIGHBOUR_NOTICE: u8 = 31;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;

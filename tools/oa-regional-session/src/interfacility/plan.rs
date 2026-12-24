@@ -1,11 +1,12 @@
-//! The flight plan: ours sent to a neighbour, and one a neighbour sends, which is refused.
+//! The flight plan: ours sent to a neighbour, and one a neighbour sends, which confirms a flight we hold.
 
-use super::{IfcError, Interfacility};
+use super::find::Found;
+use super::{ack, IfcError, Interfacility};
 use crate::flight::{flight_record, FlightDriver};
 use oa_flight::{Alt, FlightKey, ALT_SIMPLE};
 use oa_ifc::message::Route;
 use oa_ifc::notice::{NOT_ENTERED, PLAN_NOT_TAKEN};
-use oa_ifc::{Answer, Body, Kind, Message, RejectReason};
+use oa_ifc::{AckState, Answer, Body, Kind, Message, RejectReason};
 
 /// Where and when a flight crosses into the neighbour's airspace, and the route it is on: what the
 /// flight table does not hold of a plan.
@@ -51,15 +52,25 @@ impl Interfacility {
         self.send(neighbour, None, body, flights).map(|_| ())
     }
 
-    /// A flight plan from a neighbour: nothing here puts it in the flight table, so it is not
-    /// acknowledged as held. It is refused, and our controller told.
-    pub(super) fn plan_sent(&mut self, neighbour: usize, message: &Message) -> Answer {
+    /// A flight plan from a neighbour. A flight the table has under the whole of the identity is
+    /// acknowledged as held, and nothing of it is changed. Any other is refused, for nothing here
+    /// puts a flight in the table, and our controller is told.
+    pub(super) fn plan_sent(
+        &mut self,
+        neighbour: usize,
+        message: &Message,
+        flights: &FlightDriver,
+    ) -> Answer {
+        let flight = message.body.flight();
+        if flight.is_some_and(|id| matches!(self.find(flights, (0, id)), Found::Here(_))) {
+            return ack(AckState::PlanHeld, None);
+        }
         self.counters.plans_refused = self.counters.plans_refused.saturating_add(1);
-        if let Some(flight) = message.body.flight() {
+        if let Some(flight) = flight {
             let peer = self.peer(neighbour);
             self.tell(peer, (Kind::Plan, true), &flight, PLAN_NOT_TAKEN);
         }
-        Answer::Reject(RejectReason::NotAccepting)
+        Answer::Reject(RejectReason::UnknownFlight)
     }
 }
 

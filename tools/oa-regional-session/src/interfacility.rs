@@ -52,6 +52,7 @@ mod notices;
 mod own_run;
 mod plan;
 mod point_out;
+pub mod strip;
 mod units;
 
 use self::check::Check;
@@ -229,7 +230,7 @@ pub struct IfcCounters {
     /// A change of the table or the book that was refused, whatever asked for it.
     pub refused_by_table: u64,
     pub applied: u64,
-    /// A flight plan a neighbour sent, refused.
+    /// A flight plan a neighbour sent of a flight we do not hold, refused.
     pub plans_refused: u64,
     /// A message about a flight another neighbour holds, refused.
     pub not_holder: u64,
@@ -1278,7 +1279,7 @@ impl Interfacility {
         let number = message.header.number;
         let asked = self.flight_asked(neighbour, message);
         let answer = match asked {
-            _ if message.body.kind() == Kind::Plan => self.plan_sent(neighbour, message),
+            _ if message.body.kind() == Kind::Plan => self.plan_sent(neighbour, message, flights),
             // A confirmation or a failure acts on the handoff it names and on nothing else.
             Some(bound)
                 if !matches!(

@@ -19,8 +19,7 @@ and 13-1-15 and JO 7210.3 12-6-1c; the ERAM to non-US ICD NAS-IC-82422100 3.2.2.
 **Not built, as missing from this row.** The handoff track update (the RTU of the NAM document), the procedural transfer of
 control and its acceptance (TOC, AOC), the free text of a point-out (Field 31 c), a transport (the link is a state machine
 the caller feeds bytes and the time; nothing opens a socket), plan transfer on the receiving side (a plan a neighbour sends
-is refused, OA-IFC-022), and an entry of our controller that sends a plan (OA-IFC-035 has the others). The display interface has no status for a controller notice of an exchange that did not complete:
-the notices are returned to the shell by `take_notices` and are not yet a status of the frame.
+only confirms a flight we hold, OA-IFC-022), and an entry of our controller that sends a plan (OA-IFC-035 has the others).
 
 **Our limits and times, in one place.** Every value below that is not a quoted figure is ours and is marked so where it is
 stated: two retries, OA-IFC-012; probe and open times, OA-IFC-008 and OA-IFC-009; the 32-place tables of the link,
@@ -306,8 +305,7 @@ standing check, OA-IFC-032.
   - **Source.** JO 7110.65BB 5-4-5 (transferring handoff), 5-4-6 (receiving) and 5-4-7 (point out) give verbal coordination
     as what a controller falls back on: "EN ROUTE: Automated approval may be utilized in lieu of verbal approval. If the
     receiving controller takes no action, revert to verbal procedures." The words are ours.
-  - **Residual risk.** The notice is returned to the shell and is not a status of the presentation frame, so a display shows it
-    only if the shell hands it on (hole: the display interface has no status for it).
+  - **Residual risk.** A session shows it by OA-IFC-036; a program that uses the bridge without a session shows nothing by itself.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/sim.rs` (`the_controller_reads_what_did_not_complete_and_is_sent_to_voice`,
     `every_reason_has_its_own_words_and_no_notice_is_longer_than_the_room_for_it`).
@@ -327,8 +325,9 @@ standing check, OA-IFC-032.
   doubt. Our controller sends the plan of a flight we hold: the flight, its type and its assigned altitude are the table's,
   the boundary fix, the estimate there and the route are given with the entry, for the table holds none of them. One with no
   type or no single assigned altitude in whole hundreds of feet is refused and nothing is sent; a plan the neighbour refuses or
-  does not answer is told. A flight plan a neighbour sends is not put in the table: plan transfer is not built on the receiving side, so the
-  plan is refused as `NotAccepting`, never acknowledged as held, counted, and told once to our controller. No transport is
+  does not answer is told. A flight plan a neighbour sends is acknowledged as held when the table has the flight under the whole of its
+  identity, and changes nothing of it. Any other is refused as `UnknownFlight`, counted, and told once to our controller: no plan puts a
+  flight in the table. No transport is
   connected. The most that is held is 8 neighbours, 64 bound flights and 32 open exchanges for each neighbour (ours).
   - **Source.** JO 7110.65BB 5-4-5 and 5-4-6 (a handoff is initiated, accepted and, when it fails, coordinated by voice);
     the use of doubt, the ownership line and the NAM adapters' rule that the caller maps the exact flight are this
@@ -336,7 +335,8 @@ standing check, OA-IFC-032.
   - **Our own choice.** Doubt on a handoff whose outcome is unknown; the table follows the neighbour's answer except for the
     offer; taking control (`Take`) is not done by the exchange.
   - **Residual risk.** A plan is sent when the controller enters it, never by itself, and an amendment after it is not sent;
-    an interim altitude in force is not in it. What a session logs of the exchange is OA-IFC-034. A plan a neighbour sends reaches our flight data by no path of this exchange.
+    an interim altitude in force is not in it. What a session logs of the exchange is OA-IFC-034. What a neighbour's plan says of a flight we hold (type,
+    altitude, estimate, route) is not compared with ours: a difference is not told.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility.rs`
     (`a_neighbour_that_states_another_picture_is_counted_and_the_handoff_is_in_doubt`,
@@ -345,7 +345,7 @@ standing check, OA-IFC-032.
     `a_plan_the_neighbour_refuses_is_told_to_the_controller`,
     `a_plan_that_cannot_be_stated_in_full_is_not_sent`);
     `tools/oa-regional-session/tests/interfacility_findings.rs`
-    (`a_flight_plan_from_a_neighbour_is_refused_and_told`, `an_incoming_handoff_is_said_to_come_from_the_neighbour`).
+    (`a_flight_plan_from_a_neighbour_confirms_a_flight_we_hold_and_no_other`, `an_incoming_handoff_is_said_to_come_from_the_neighbour`).
 
 ## A lost link
 
@@ -531,7 +531,7 @@ standing check, OA-IFC-032.
   neighbour's share its oldest is dropped, the next taking begins with the count of those dropped, and the doubt marks stay.
   A telling of the standing check never pushes out a notice, and one that is pushed out is not lost: it is made again (OA-IFC-032).
   - **Source.** Ours.
-  - **Residual risk.** A notice is returned to the shell and is not a status of the frame (OA-IFC-021). While a stepped-back
+  - **Residual risk.** While a stepped-back
     clock is being caught up a time-out takes up to twice its time: after a step of 30 seconds, for the next 60. A handoff
     another source cancels and offers again to the same unit between two calls of the bridge, while the first was open, looks
     the same as before and is carried on as the first.
@@ -720,8 +720,7 @@ standing check, OA-IFC-032.
     costliest frames of a second took 68 ms and a tick 17 ms, the longest of 60 seconds; a cutoff takes no more than that.
     With every neighbour asking about flights we do not hold, the longest of 40 full cutoffs took 31 ms, the log's evidence included.
   - **Residual risk.** A standby that takes
-    a session over (OA-REG-138) does not ask the links to open: they stay shown as lost, and the exchange stops there. A log that stops, for a full disk say, lets no more frames out: the links are lost and told. The notices
-    of a console are in its journal, not in the frame.
+    a session over (OA-REG-138) does not ask the links to open: they stay shown as lost, and the exchange stops there. A log that stops, for a full disk say, lets no more frames out: the links are lost and told.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility_session.rs`
     (`a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte`,
@@ -745,14 +744,39 @@ standing check, OA-IFC-032.
   recorded. A flight that a position has is offered, pointed out and taken back by that position only. The flights of our positions are
   our facility's. A handoff and a point-out carry the place and the reported altitude the controller's frame had; with no reported
   altitude they are refused. An accept is shown as pending till the owner answers (OA-IFC-016).
+  An entry that waits when its engine dies is refused by the engine that goes on, or tried and refused for the lost link, and
+  is never made a second time (OA-REG-139).
   - **Source.** Ours; that an entry is recorded before it takes effect is OA-REG-116.
   - **Our own choice.** The words, and that a flight the feed gives to our facility and to no position may be entered by any position.
   - **Residual risk.** A handoff a neighbour gives us is our facility's and no position's: which position has it is not kept. No entry
-    sends a plan. An entry goes out a second or two after it is made, as the exchange has a turn each cutoff.
+    sends a plan. An entry goes out a second or two after it is made, as the exchange has a turn each cutoff. A refusal the console or a display is shown at once
+    has a second record, the console's own refusal record, beside the `NBR-V1` one. An entry that waited when its engine
+    died is refused in the log and on the chain, and no frame of the engine that goes on says so, as of every entry that waits.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility_session.rs`
     (`an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain`,
     `an_entry_that_can_no_longer_be_made_when_its_record_is_written_is_refused`,
-    `an_entry_to_a_neighbour_that_cannot_be_made_is_refused_and_recorded`);
+    `an_entry_to_a_neighbour_that_cannot_be_made_is_refused_and_recorded`,
+    `a_second_entry_to_a_neighbour_waits_behind_the_first`); `tools/oa-regional-session/src/operator_served_tests.rs`
+    (`a_display_hands_a_flight_to_the_neighbour`,
+    `a_standby_makes_no_entry_to_a_neighbour_that_waited_and_records_that`);
     `tools/oa-regional-session/tests/operator_neighbour.rs`
     (`a_controller_of_the_console_hands_a_flight_to_the_neighbour`).
+
+- **OA-IFC-036** What the exchange has for the controller (OA-IFC-021, OA-IFC-032) is a required status of the presentation
+  frame, kind 31, from the first frame after it came until it is two minutes old (`NOTICE_STANDS_NS`). The newest four are
+  written, newest first; when more stand, the newest three and how many more there are (message 866). They are the last statuses
+  of the frame, so they take no banner line from a lost feed or a frozen picture. They are made by the logged input, so a
+  replay has the same frames. The reference display draws each as a banner line.
+  - **Source.** JO 7110.65BB 5-4-5 and 5-4-7: the controller goes to voice when the automated coordination does not stand,
+    which takes being told.
+  - **Our own choice.** The two minutes, the four places and that no entry clears one.
+  - **Residual risk.** A controller who does not look for two minutes misses the words; the flight's own `HANDOFF ?` stays until
+    it is settled (OA-IFC-031), but an ended point-out or a refused plan leaves no mark. Every position reads the notices of all.
+    Past 999 standing notices the count stays at its most.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/src/interfacility/strip.rs`
+    (`the_newest_notices_stand_for_two_minutes_and_the_rest_are_counted`,
+    `a_flood_of_notices_keeps_the_newest_in_the_room_there_is`);
+    `tools/oa-regional-session/tests/interfacility_session.rs`
+    (`a_handoff_the_lost_link_ended_is_told_on_the_frame_for_two_minutes`).

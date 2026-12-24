@@ -6,6 +6,7 @@
 mod facility;
 use facility::facility;
 
+use oa_display_interface as dif;
 use oa_ifc::sim::{Decision, Sim, SimConfig};
 use oa_ifc::{FlightId, Kind, LinkState, Place, Target, WIRE_MAX};
 use oa_regional_session::entry_audit::{local_unit_registry_text, Stamp};
@@ -221,6 +222,19 @@ impl World {
         held.bridge().peer_links()[0].lost
     }
 
+    /// The notices of the exchange in the last frame, each numbered and required.
+    fn notices_shown(&self) -> Vec<String> {
+        let frame = self.session.runtime.presentation_frame().expect("a frame");
+        let of_kind = |s: &&dif::StatusRecord| s.kind == dif::STATUS_NEIGHBOUR_NOTICE;
+        let shown = frame.statuses.iter().filter(of_kind);
+        shown
+            .map(|s| {
+                assert!(s.msg != 0 && s.flags & dif::FLAG_REQUIRED != 0, "{s:?}");
+                s.text.as_str().to_owned()
+            })
+            .collect()
+    }
+
     /// Starts the entry chain; with `deferred` an entry waits for its record.
     fn chain(&mut self, deferred: bool) {
         self.session.side_mut().entry_audit_path = Some(chain_file());
@@ -374,6 +388,36 @@ fn a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte() {
     assert!(sent.len() > 10, "{}", sent.len());
 }
 
+// The link is cut with an offer open. What became of the offer is in the frames, as it was told, for
+// two minutes and no longer.
+// REQ: OA-IFC-036
+#[test]
+fn a_handoff_the_lost_link_ended_is_told_on_the_frame_for_two_minutes() {
+    let mut world = World::new();
+    world.seconds(4);
+    world.offered_to_us();
+    world.seconds(4);
+    assert!(world.told.is_empty(), "{:?}", world.told);
+    assert!(world.notices_shown().is_empty());
+    world.sim.set_cut(true);
+    while world.told.is_empty() {
+        assert!(world.second < 60, "never told");
+        world.second();
+    }
+    assert!(world.told[0].starts_with("HANDOFF DLH499 FROM KZDC"));
+    assert!(world.notices_shown().is_empty(), "told after the frame");
+    let mut told = world.told.clone();
+    told.reverse();
+    // Told at second n, it is in the frames of n + 1 to n + 119.
+    for _ in 1..120 {
+        world.second();
+        assert_eq!(world.notices_shown(), told, "second {}", world.second);
+    }
+    world.second();
+    assert!(world.notices_shown().is_empty());
+    assert_eq!(world.told.len(), told.len(), "nothing more was told");
+}
+
 /// Goes on with the session of the log `from` in the new log `to`, and ends it there.
 fn go_on(from: &std::path::Path, to: &std::path::Path) {
     let mut runtime = runtime();
@@ -512,6 +556,44 @@ fn an_entry_that_can_no_longer_be_made_when_its_record_is_written_is_refused() {
     });
     world.seconds(2);
     assert_eq!(world.sent_of(Kind::HandoffInitiate), 0);
+}
+
+// A second entry, made while the first waits, waits behind it: neither is sent before its own record, and
+// then each is, in their order. The log makes the same again.
+// REQ: OA-IFC-035
+#[test]
+fn a_second_entry_to_a_neighbour_waits_behind_the_first() {
+    let mut world = World::new();
+    world.chain(true);
+    world.seconds(4);
+    world.offered_to_us();
+    world.seconds(2);
+    let kinds = [Kind::HandoffAccept, Kind::HandoffInitiate];
+    let entries = [
+        (NeighbourOp::Accept, false),
+        (NeighbourOp::Handoff(*b"11"), true),
+    ];
+    let tickets = entries.map(|(op, ours)| {
+        let Outcome::EntryWaiting(ticket) = world.enter(op, ours) else {
+            panic!("{:?}", world.evidence.last());
+        };
+        ticket
+    });
+    for (made, ticket) in tickets.into_iter().enumerate() {
+        world.seconds(2);
+        for (at, kind) in kinds.into_iter().enumerate() {
+            assert_eq!(world.sent_of(kind), usize::from(at < made), "{kind:?}");
+        }
+        world.input(&LogInput::ChainFlush {
+            records: 1,
+            lost: 0,
+        });
+        world.input(&LogInput::EntryApply { ticket });
+    }
+    world.seconds(2);
+    assert_eq!(kinds.map(|kind| world.sent_of(kind)), [1, 1]);
+    let log = world.session.into_log().into_inner();
+    assert_eq!(again(&log), (world.evidence, world.sent));
 }
 
 // Each entry that cannot be made says why, is on the chain as refused, and sends nothing.

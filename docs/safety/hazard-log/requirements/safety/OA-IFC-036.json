@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-036",
+  "function": "interfacility_controller_notices",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A handoff or a point-out that did not complete and is told in no picture leaves the controller sure that the neighbour has been told of the flight."
+}

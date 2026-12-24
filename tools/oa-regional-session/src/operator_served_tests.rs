@@ -3,6 +3,7 @@
 use super::super::loop_tests::long_recording;
 use super::*;
 use crate::entry_request::parse_request;
+use crate::interfacility::NeighbourInput;
 use crate::runtime::{regional_replay_weather, regional_signin_holder};
 use crate::standby::{stand_by_console, Own, LOG_FILE};
 use oa_display_interface::{
@@ -26,7 +27,11 @@ fn new_dir(name: &str) -> PathBuf {
 
 /// The cutoffs of two flights that report each second, ABC101 one of position 1.
 fn cutoffs(seconds: u64) -> Vec<ReceiptBatch> {
-    let recording = parse_recording(long_recording(seconds).as_bytes()).unwrap();
+    batches(&long_recording(seconds))
+}
+
+fn batches(recording: &str) -> Vec<ReceiptBatch> {
+    let recording = parse_recording(recording.as_bytes()).unwrap();
     let batch = |it: RecordedBatch| ReceiptBatch {
         receipt_ns: it.receipt_ns,
         source_clock_regressions: it.source_clock_regressions,
@@ -429,4 +434,141 @@ fn a_refused_command_is_never_told_to_its_display_as_accepted() {
     }
     session.served.close().unwrap();
     let _ = fs::remove_dir_all(dir);
+}
+
+/// A served session with the simulated neighbour, ABC101 a flight the link can name, the link up and
+/// ABC101 selected by position 1.
+fn with_neighbour(dir: &Path) -> Session {
+    let mut session = Session::new(dir, None);
+    let named = "IDENTITY\tABC101\tKAAA\tKBBB\n";
+    let beacon =
+        "v1\t1000000000\t1000000000\t10\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\t\
+                  FLIGHT\tBEACON\t4123\n";
+    let text = long_recording(40).replace(named, &format!("{named}{beacon}"));
+    session.feed = batches(&text).into_iter();
+    let neighbour = Some("KZMP=ZMP,KZDC=ZDC");
+    session.served.runner.start_neighbour(neighbour).unwrap();
+    for _ in 0..6 {
+        session.cutoff(&[]);
+    }
+    session.cutoff(&[(7, 700, "ACTOR 1")]);
+    session.cutoff(&[(7, 701, "SELECT ABC101")]);
+    session
+}
+
+/// How many records of the chain at `path` are of an entry to a neighbour.
+fn neighbour_records(path: &Path) -> usize {
+    let chain = oa_sealed::read(path).unwrap();
+    String::from_utf8_lossy(&chain).matches("NBR-V1").count()
+}
+
+// Derivation: display 7 hands ABC101 to KZDC with request 150. Its record is on the chain before the cutoff's
+// step, so the frame tells the display it is accepted, and the chain has the one record of it.
+// REQ: OA-IFC-035
+#[test]
+fn a_display_hands_a_flight_to_the_neighbour() {
+    let dir = new_dir("handoff");
+    let mut session = with_neighbour(&dir);
+    let results = session.cutoff(&[(7, 702, "NBR KZDC HANDOFF 11")]);
+    assert_eq!(state(&results, 702), Some(ENTRY_ACCEPTED), "{results:?}");
+    session.served.close().unwrap();
+    assert_eq!(neighbour_records(&dir.join(ENTRY_AUDIT_FILE)), 1);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The log `bytes` up to the record of the entry to a neighbour, or with `flushed` to the record that
+/// says its audit record is on the chain.
+fn cut_at_the_entry(bytes: &[u8], flushed: bool) -> &[u8] {
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut reader = crate::input_log::StreamReader::new(bytes, &adaptation).unwrap();
+    let mut entered = false;
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        entered |= matches!(input, LogInput::Neighbour(NeighbourInput::Entry(_)));
+        if entered && (!flushed || matches!(input, LogInput::ChainFlush { .. })) {
+            break;
+        }
+    }
+    &bytes[..usize::try_from(reader.consumed_bytes()).unwrap()]
+}
+
+/// What the log at `path` has from the entry to a neighbour on: how often it was entered, how often it was
+/// let take effect, and the reasons it was refused with.
+fn of_the_entry(path: &Path) -> (usize, usize, Vec<String>) {
+    let bytes = oa_sealed::read(path).unwrap();
+    let adaptation = crate::runtime::regional_adaptation_sha256(&runtime());
+    let mut reader = crate::input_log::StreamReader::new(&bytes[..], &adaptation).unwrap();
+    let (mut entered, mut applied, mut refused) = (0, 0, Vec::new());
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        match input {
+            LogInput::Neighbour(NeighbourInput::Entry(_)) => entered += 1,
+            LogInput::EntryApply { .. } if entered > 0 => applied += 1,
+            LogInput::EntryRefuse { reason, .. } if entered > 0 => refused.push(reason),
+            _ => {}
+        }
+    }
+    (entered, applied, refused)
+}
+
+// Derivation: the engine dies with a handoff to the neighbour waiting, either before its log says the record
+// is on the chain or just after. The standby refuses it in the first case, as a restart does, and in the
+// second lets it take effect, which finds the old engine's link gone and refuses it behind its record.
+// Either way the log has the entry once, and the chain has it as asked and then as refused.
+// REQ: OA-IFC-035, OA-REG-139
+#[test]
+fn a_standby_makes_no_entry_to_a_neighbour_that_waited_and_records_that() {
+    for flushed in [false, true] {
+        let dir = new_dir(if flushed {
+            "nbr-flushed"
+        } else {
+            "nbr-waiting"
+        });
+        let old = dir.join("old");
+        fs::create_dir(&old).unwrap();
+        let mut session = with_neighbour(&old);
+        session.cutoff(&[(7, 702, "NBR KZDC HANDOFF 11")]);
+        session.cutoff(&[]);
+        session.served.close().unwrap();
+        let died = dir.join("died");
+        fs::create_dir(&died).unwrap();
+        let whole = oa_sealed::read(old.join(LOG_FILE)).unwrap();
+        let log = died.join(LOG_FILE);
+        fs::write(&log, cut_at_the_entry(&whole, flushed)).unwrap();
+        let old_chain = died.join(ENTRY_AUDIT_FILE);
+        let chain = oa_sealed::read(old.join(ENTRY_AUDIT_FILE)).unwrap();
+        fs::write(&old_chain, chain).unwrap();
+        drop(crate::log_lock::hold(&log).unwrap());
+
+        let (heard, feed) = std::sync::mpsc::channel();
+        for batch in session.feed.take(3) {
+            heard.send(batch).unwrap();
+        }
+        drop(heard);
+        let own = Own {
+            feed,
+            at: &mut |_| (),
+            ordered: &AtomicBool::new(false),
+            closed: &AtomicBool::new(false),
+            taken: &mut || (),
+            shown: &mut |_, _| {
+                std::thread::sleep(Duration::from_millis(100));
+            },
+            old_chain: Some(&old_chain),
+            cover: &|| None,
+        };
+        let own_dir = dir.join("standby");
+        let ended = crate::standby::stand_by(runtime(), &log, &own_dir, Some(own)).unwrap();
+        assert!(ended.in_step(), "{}", ended.text());
+        let (entered, applied, refused) = of_the_entry(&own_dir.join(LOG_FILE));
+        let restarted = "the session restarted before the entry was recorded";
+        if flushed {
+            assert_eq!((entered, applied, refused), (1, 1, vec![]));
+        } else {
+            assert_eq!(
+                (entered, applied, refused),
+                (1, 0, vec![restarted.to_owned()])
+            );
+        }
+        assert_eq!(neighbour_records(&own_dir.join("entry.audit")), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

@@ -54,6 +54,7 @@ pub use hold_entries::{
 pub use host_power::{regional_set_node, regional_set_power};
 use key_reclaim::reclaim_retired_flight_keys;
 use neighbours::regional_neighbour_with;
+pub(crate) use neighbours::tell_neighbour_notices;
 pub(crate) use neighbours::{
     place_of, regional_callsign, regional_neighbour_entry, start_neighbours, with_neighbours,
 };

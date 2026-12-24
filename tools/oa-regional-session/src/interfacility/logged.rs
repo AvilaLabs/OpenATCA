@@ -212,7 +212,7 @@ pub(crate) fn apply(runtime: &mut RegionalRuntime, input: &NeighbourInput) -> Ap
         }
         _ => {}
     }
-    let Some((done, links)) = with_neighbours(runtime, |held, flights, centre| {
+    let Some((done, links, notices)) = with_neighbours(runtime, |held, flights, centre| {
         let lost = held.bridge.peer_links();
         let done = act(&mut held.bridge, input, flights, centre);
         held.sent = held.bridge.take_outbound();
@@ -227,13 +227,15 @@ pub(crate) fn apply(runtime: &mut RegionalRuntime, input: &NeighbourInput) -> Ap
             )
         });
         let links = held.bridge.peer_links();
-        (done, (links != lost).then_some(links))
+        let links = (links != lost).then_some(links);
+        (done, links, held.notices.clone())
     }) else {
         return done_evidence(Err(NOT_STARTED.into()));
     };
     if let Some(links) = links {
         crate::runtime::regional_set_peer_links(runtime, &links);
     }
+    crate::runtime::tell_neighbour_notices(runtime, &notices);
     done_evidence(done)
 }
 

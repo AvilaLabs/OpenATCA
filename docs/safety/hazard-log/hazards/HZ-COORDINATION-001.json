@@ -86,7 +86,8 @@
     "OA-IFC-032",
     "OA-IFC-033",
     "OA-IFC-034",
-    "OA-IFC-035"
+    "OA-IFC-035",
+    "OA-IFC-036"
   ],
   "source_refs": [
     {
@@ -966,7 +967,7 @@
     {
       "requirement_id": "OA-IFC-022",
       "file": "tools/oa-regional-session/tests/interfacility_findings.rs",
-      "test_name": "a_flight_plan_from_a_neighbour_is_refused_and_told"
+      "test_name": "a_flight_plan_from_a_neighbour_confirms_a_flight_we_hold_and_no_other"
     },
     {
       "requirement_id": "OA-IFC-022",
@@ -1352,6 +1353,11 @@
       "requirement_id": "OA-IFC-035",
       "file": "tools/oa-regional-session/tests/operator_neighbour.rs",
       "test_name": "a_controller_of_the_console_hands_a_flight_to_the_neighbour"
+    },
+    {
+      "requirement_id": "OA-IFC-036",
+      "file": "tools/oa-regional-session/tests/interfacility_session.rs",
+      "test_name": "a_handoff_the_lost_link_ended_is_told_on_the_frame_for_two_minutes"
     },
     {
       "requirement_id": "OA-IFC-001",

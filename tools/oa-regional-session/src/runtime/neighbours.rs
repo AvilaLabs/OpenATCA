@@ -7,7 +7,7 @@ use crate::entry_pending::PendingEntries;
 use crate::flight::{flight_record, FlightDriver};
 use crate::interfacility::logged::NOT_STARTED;
 use crate::interfacility::neighbour_entry::{event, role};
-use crate::interfacility::{IfcError, NeighbourCommand, Neighbours};
+use crate::interfacility::{ControllerNotice, IfcError, NeighbourCommand, Neighbours};
 use crate::surveillance;
 use crate::{alert_control::AlertControlAudit, commands::HeldCommand};
 use oa_ifc::Place;
@@ -40,12 +40,17 @@ pub fn regional_set_peer_links(
     runtime: &mut RegionalRuntime,
     links: &[crate::interfacility::PeerLink],
 ) {
-    let lost: Vec<[u8; 4]> = links
+    let lost = links
         .iter()
         .filter(|link| link.lost)
         .map(|link| link.name)
         .collect();
-    surveillance::surveillance_set_peer_links(&mut runtime.surveillance, &lost);
+    surveillance::surveillance_neighbours_mut(&mut runtime.surveillance).lost = lost;
+}
+
+/// Gives the frame what the exchange has for the controller (OA-IFC-036).
+pub(crate) fn tell_neighbour_notices(runtime: &mut RegionalRuntime, notices: &[ControllerNotice]) {
+    surveillance::surveillance_neighbours_mut(&mut runtime.surveillance).tell(notices);
 }
 
 /// The callsign of a flight, for an entry to a neighbour about it.

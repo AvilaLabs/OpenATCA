@@ -404,7 +404,8 @@ pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
         | dif::STATUS_SHED
         | dif::STATUS_TRAINING
         | dif::STATUS_EMERGENCY_NOT_PASSED
-        | dif::STATUS_EMERGENCY_CHECK => PictureLineKind::Feed,
+        | dif::STATUS_EMERGENCY_CHECK
+        | dif::STATUS_NEIGHBOUR_NOTICE => PictureLineKind::Feed,
         dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
             PictureLineKind::NotPresenting
         }
@@ -1428,7 +1429,8 @@ mod tests {
     fn the_text_of_a_status_kind_the_display_does_not_know_is_a_banner_line() {
         let mut frame = dif::PresentationFrame::default();
         for (kind, text) in [
-            (dif::STATUS_ENTRY_NOT_AUDITED + 1, "ONE KIND NEWER"),
+            (dif::STATUS_NEIGHBOUR_NOTICE, "HANDOFF NOTICE"),
+            (dif::STATUS_NEIGHBOUR_NOTICE + 1, "ONE KIND NEWER"),
             (dif::STATUS_MODE, "MODE"),
             (u8::MAX, "SOMETHING NEW"),
         ] {
@@ -1441,7 +1443,7 @@ mod tests {
         }
         let (lines, count, _) = banner_lines(&frame);
         let drawn: Vec<&str> = lines.iter().take(count).map(|l| l.text).collect();
-        assert_eq!(drawn, ["ONE KIND NEWER", "SOMETHING NEW"]);
+        assert_eq!(drawn, ["HANDOFF NOTICE", "ONE KIND NEWER", "SOMETHING NEW"]);
     }
 
     // Mutation killed: take the lost-link status for one the display does not know, which would

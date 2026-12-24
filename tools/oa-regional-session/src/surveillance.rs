@@ -4,6 +4,7 @@
 use crate::block_grid::{BlockGrid, BLOCK_GRID_TEXT_ENTRIES};
 use crate::block_marks::SceneMarks;
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
+use crate::interfacility::strip::NeighbourStrip;
 use crate::radar_fusion::{OfferedCallsign, SameTime};
 use crate::raw_fallback::{Offer, RawFrameStats};
 use crate::stage_clock::{self, Stage};
@@ -771,9 +772,9 @@ pub struct Surveillance {
     notice_log_on_disk: Option<i64>,
     /// Seconds the input log is behind the step, while raised.
     notice_log_behind: Option<u32>,
-    /// The neighbouring facilities whose link is lost, as the interfacility exchange last gave
-    /// them (OA-DSP-197).
-    links_lost: Vec<[u8; 4]>,
+    /// The neighbouring facilities whose link is lost, and what the exchange with them has for the
+    /// controller (OA-DSP-197, OA-IFC-036).
+    neighbours: NeighbourStrip,
     /// Test fault injection: addresses whose frame-time rows are discarded, as a tracker that
     /// lost a row would leave them.
     #[cfg(test)]
@@ -1511,7 +1512,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_entry_unrecorded: source.notice_entry_unrecorded,
         notice_log_on_disk: source.notice_log_on_disk,
         notice_log_behind: source.notice_log_behind,
-        links_lost: source.links_lost.clone(),
+        neighbours: source.neighbours.clone(),
         #[cfg(test)]
         test_hidden_rows: source.test_hidden_rows.clone(),
         #[cfg(test)]
@@ -3058,7 +3059,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_entry_unrecorded: 0,
         notice_log_on_disk: None,
         notice_log_behind: None,
-        links_lost: Vec::new(),
+        neighbours: NeighbourStrip::default(),
         #[cfg(test)]
         test_hidden_rows: Vec::new(),
         #[cfg(test)]
@@ -7778,16 +7779,13 @@ pub(crate) fn surveillance_inhibits(s: &Surveillance) -> &InhibitTable {
     &s.inhibits
 }
 
-/// Tells the session which neighbours' links are lost, by name; the next frame says so. The list
-/// replaces the last one. Not a frame.
-pub(crate) fn surveillance_set_peer_links(s: &mut Surveillance, lost: &[[u8; 4]]) {
-    s.links_lost.clear();
-    s.links_lost.extend_from_slice(lost);
+/// What the next frame says of the neighbours; changing it is not a frame.
+pub(crate) fn surveillance_neighbours_mut(s: &mut Surveillance) -> &mut NeighbourStrip {
+    &mut s.neighbours
 }
 
-/// The neighbours whose link is lost.
-pub(crate) fn surveillance_lost_links(s: &Surveillance) -> &[[u8; 4]] {
-    &s.links_lost
+pub(crate) fn surveillance_neighbours(s: &Surveillance) -> &NeighbourStrip {
+    &s.neighbours
 }
 
 /// What the strip says that is not an alert, as the facts the session holds: the log stopped, the

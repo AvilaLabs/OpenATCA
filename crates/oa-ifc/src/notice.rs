@@ -40,8 +40,8 @@ pub const NOT_KNOWN: &str = " NOT KNOWN AFTER RESTART - COORDINATE BY VOICE";
 pub const CHANGED_HERE: &str = " ENDED, FLIGHT DATA CHANGED - COORDINATE BY VOICE";
 /// The first notice handed out after some were dropped is their count and this (MSG-821).
 pub const NOTICES_LOST: &str = " EARLIER NOTICES LOST - CHECK HANDOFFS AND POINT OUTS";
-/// A notice ends here when a neighbour sent a flight plan, which is not taken (MSG-822).
-pub const PLAN_NOT_TAKEN: &str = " NOT TAKEN, PLANS NOT ACCEPTED - COORDINATE BY VOICE";
+/// A notice ends here when a neighbour sent the plan of a flight we do not hold (MSG-822).
+pub const PLAN_NOT_TAKEN: &str = " NOT TAKEN, FLIGHT NOT HELD HERE - COORDINATE BY VOICE";
 
 /// A notice of the standing check has this between the neighbour and what it states (MSG-823).
 pub const NEIGHBOUR_SAYS: &str = " SAYS ";

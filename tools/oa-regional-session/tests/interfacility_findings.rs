@@ -1047,45 +1047,56 @@ fn a_handoff_we_are_no_end_of_is_left_alone() {
     }
 }
 
-// A plan is refused, not acknowledged as held: nothing puts it in the flight table.
+// A plan confirms a flight the table has under the whole of the identity, and changes nothing of it.
+// With another code it is no flight of ours: refused, and told.
 // REQ: OA-IFC-022
 #[test]
-fn a_flight_plan_from_a_neighbour_is_refused_and_told() {
-    let mut world = World::pair();
-    world.offer(THEM, 0).expect("offered");
-    // The offer's frame, with a plan for a body.
-    let frame = world.wire[US][THEM].pop_front().expect("the offer");
-    let plan = changed(&frame, |body| {
-        if let Body::HandoffInitiate { flight, .. } = *body {
-            *body = Body::Plan {
-                flight,
-                aircraft: *b"B738",
-                boundary_fix: *b"DLL\0\0",
-                estimate_min: 600,
-                level_100ft: 350,
-                route: oa_ifc::message::Route::new(b"KMSP..DLL..KBWI").expect("a route"),
-            };
-        }
-    });
-    let mut message = oa_ifc::decode(&plan).expect("a plan");
-    message.header.reference = None;
-    let mut bytes = [0u8; WIRE_MAX];
-    let n = oa_ifc::encode(&message, &mut bytes).expect("still valid");
-    world.give(US, THEM, &bytes[..n]);
-    let answer = oa_ifc::decode(world.wire[THEM][US].back().expect("an answer")).expect("ours");
-    assert!(
-        matches!(
-            answer.body,
-            Body::Reject {
-                reason: oa_ifc::RejectReason::NotAccepting,
-                ..
+fn a_flight_plan_from_a_neighbour_confirms_a_flight_we_hold_and_no_other() {
+    for held in [true, false] {
+        let mut world = World::pair();
+        world.offer(THEM, 0).expect("offered");
+        // The offer's frame, with a plan for a body.
+        let frame = world.wire[US][THEM].pop_front().expect("the offer");
+        let plan = changed(&frame, |body| {
+            if let Body::HandoffInitiate { flight, .. } = *body {
+                let code = flight.code ^ u16::from(!held);
+                *body = Body::Plan {
+                    flight: oa_ifc::FlightId { code, ..flight },
+                    aircraft: *b"B738",
+                    boundary_fix: *b"DLL\0\0",
+                    estimate_min: 600,
+                    level_100ft: 350,
+                    route: oa_ifc::message::Route::new(b"KMSP..DLL..KBWI").expect("a route"),
+                };
             }
-        ),
-        "{:?}",
-        answer.body
-    );
-    assert_eq!(world.sides[THEM].ifc.counters.plans_refused, 1);
-    assert_eq!(count(&world, THEM, "PLAN AB000 FROM KZMP NOT TAKEN"), 1);
+        });
+        let mut message = oa_ifc::decode(&plan).expect("a plan");
+        message.header.reference = None;
+        let mut bytes = [0u8; WIRE_MAX];
+        let n = oa_ifc::encode(&message, &mut bytes).expect("still valid");
+        let of_table = |world: &mut World| {
+            flight_view_for_gufi(
+                &mut world.sides[THEM].flights,
+                gufi(0),
+                UNITS[THEM],
+                i64::MAX,
+            )
+        };
+        let before = format!("{:?}", of_table(&mut world));
+        world.give(US, THEM, &bytes[..n]);
+        let answer = oa_ifc::decode(world.wire[THEM][US].back().expect("an answer")).expect("ours");
+        let as_wanted = match answer.body {
+            Body::Ack { state, .. } => held && state == oa_ifc::AckState::PlanHeld,
+            Body::Reject { reason, .. } => !held && reason == oa_ifc::RejectReason::UnknownFlight,
+            _ => false,
+        };
+        assert!(as_wanted, "{held}: {:?}", answer.body);
+        let refused = u64::from(!held);
+        assert_eq!(world.sides[THEM].ifc.counters.plans_refused, refused);
+        let told = count(&world, THEM, "PLAN AB000 FROM KZMP NOT TAKEN");
+        assert_eq!(told, usize::from(!held));
+        assert_eq!(format!("{:?}", of_table(&mut world)), before);
+    }
 }
 
 /// Writes a source event of the side at the bridge's own clock; whether it was taken.
