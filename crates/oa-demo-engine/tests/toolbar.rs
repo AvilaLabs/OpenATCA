@@ -8,7 +8,10 @@
     clippy::indexing_slicing
 )]
 
-use oa_demo_engine::web::{replay_digests, Assets};
+mod common;
+use common::*;
+
+use oa_demo_engine::web::replay_digests;
 use oa_demo_engine::WebDemo;
 use oa_display::core::eram::{palette_of, Look};
 use oa_display::core::palette;
@@ -16,69 +19,12 @@ use oa_display::core::profile::dim_colour;
 use oa_display::core::toolbar::{Control, Group, Item, Mode, View, MAPS};
 use std::time::Instant;
 
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
-const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
-const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// The conflict scenario at LOW SE, and free play at LOW NW.
 const CONFLICT: u32 = 1 + 2 * 4;
 const FREE: u32 = 4;
 /// The header band above the toolbar, pixels, and the frame's side.
 const HEADER_PX: i32 = 120;
 const FRAME_PX: usize = 960;
-
-fn unhex(text: &str) -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
-
-struct Owned {
-    cut: Vec<u8>,
-    sector: Vec<u8>,
-    terrain: Vec<u8>,
-}
-
-impl Owned {
-    fn new() -> Self {
-        Self {
-            cut: std::fs::read(CUT_PATH).unwrap(),
-            sector: std::fs::read(SECTOR_PATH).unwrap(),
-            terrain: std::fs::read(TERRAIN_PATH).unwrap(),
-        }
-    }
-
-    fn assets(&self) -> Assets<'_> {
-        Assets {
-            cut: &self.cut,
-            cut_sha256: unhex(CUT_SHA256),
-            sector: &self.sector,
-            sector_sha256: unhex(SECTOR_SHA256),
-            terrain: &self.terrain,
-            terrain_sha256: unhex(TERRAIN_SHA256),
-        }
-    }
-}
-
-/// The page's own stack is large; the tests give the engine room as the page does.
-fn with_room(body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(body)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-fn step(demo: &mut WebDemo, seconds: usize) {
-    for _ in 0..seconds {
-        assert!(!demo.step().unwrap());
-    }
-}
 
 /// A choice run for `seconds`, the toolbar opened as the page opens it.
 fn demo(owned: &Owned, choice: u32, seconds: usize) -> WebDemo {
@@ -102,24 +48,6 @@ fn conflict(owned: &Owned) -> WebDemo {
     step(&mut demo, 3);
     demo.render().unwrap();
     demo
-}
-
-fn key_of(ch: u8) -> (u32, u32) {
-    match ch {
-        b'A'..=b'Z' => (0x04 + u32::from(ch - b'A'), 0),
-        b'a'..=b'z' => (0x04 + u32::from(ch - b'a'), 0),
-        b'1'..=b'9' => (0x1e + u32::from(ch - b'1'), 0),
-        b'0' => (0x27, 0),
-        b' ' => (0x2c, 0),
-        _ => panic!("no key for {ch}"),
-    }
-}
-
-fn type_text(demo: &mut WebDemo, text: &str) {
-    for ch in text.bytes() {
-        let (usage, modifiers) = key_of(ch);
-        demo.key(usage, modifiers).unwrap();
-    }
 }
 
 /// A line typed and entered, and the frame drawn after it.
@@ -146,11 +74,6 @@ fn point(demo: &mut WebDemo, control: Control) {
 /// What a control would type now.
 fn line_of(demo: &WebDemo, control: Control) -> String {
     control.line(&demo.toolbar_state(), demo.range_nm())
-}
-
-fn rgba_of(entry: u8) -> [u8; 4] {
-    let c = palette_of(Look::Eram)[usize::from(entry)];
-    [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]
 }
 
 fn rgba_dim(entry: u8, percent: u8) -> [u8; 4] {

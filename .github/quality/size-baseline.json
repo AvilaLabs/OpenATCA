@@ -17,13 +17,13 @@
     "crates/oa-display/tests/safety.rs": 2765,
     "crates/oa-display/tests/scene.rs": 3181,
     "crates/oa-display/tests/traffic.rs": 4825,
-    "crates/oa-feed/src/shell/record.rs": 2708,
+    "crates/oa-feed/src/shell/record.rs": 2693,
     "crates/oa-feed/src/shell/tests.rs": 3304,
     "crates/oa-flight/src/trajectory.rs": 2866,
     "crates/oa-flight/tests/flight.rs": 2173,
     "crates/oa-iwxxm/src/decode.rs": 2774,
     "crates/oa-migration-switch/src/lib.rs": 2826,
-    "crates/oa-msaw/tests/msaw.rs": 4278,
+    "crates/oa-msaw/tests/msaw.rs": 4158,
     "crates/oa-net-state/src/inhibit.rs": 2871,
     "crates/oa-notam/src/decode.rs": 2123,
     "crates/oa-reference-display/src/declutter.rs": 3318,
@@ -45,7 +45,7 @@
     "crates/oa-track/tests/network_capacity.rs": 2569,
     "crates/oa-wx/src/tests.rs": 2723,
     "crates/openatca-core-ffi/src/ffi.rs": 3104,
-    "tools/oa-adapt/src/manifest.rs": 2799,
+    "tools/oa-adapt/src/manifest.rs": 2795,
     "tools/oa-certification/src/lib.rs": 4355,
     "tools/oa-fresh-day/src/shadow.rs": 2485,
     "tools/oa-node-check/src/machine/mod.rs": 3117,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 986798
+  "rust_lines": 985593
 }

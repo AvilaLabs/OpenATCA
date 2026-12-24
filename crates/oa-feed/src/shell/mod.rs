@@ -8,4 +8,11 @@ pub mod replay;
 pub mod stream;
 pub mod summary;
 #[cfg(test)]
+mod test_scratch {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../oa-sealed/src/test_support/scratch.rs"
+    ));
+}
+#[cfg(test)]
 mod tests;

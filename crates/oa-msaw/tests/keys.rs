@@ -8,57 +8,12 @@
     clippy::panic
 )]
 
+mod common;
+use common::*;
+
 use oa_msaw::keys::MSAW_KEYS;
 use oa_msaw::*;
 use oa_safety::keys::{Bound, KeyDoc};
-
-const S: i64 = 1_000_000_000;
-
-fn cfg() -> MsawConfig {
-    MsawConfig {
-        max_tracks: 64,
-        max_open: 8,
-        track_budget: 32,
-        look_ahead_s: 60.0,
-        warning_s: 20.0,
-        samples: 13,
-        hysteresis_ns: 5 * S,
-        terrain_clearance_ft: 500,
-        obstacle_clearance_ft: 500,
-        max_speed_mps: 400.0,
-        wide_degrade_share: 0.5,
-        approach_allowance_ft: 300,
-        approach_min_clearance_ft: 100,
-        departure_min_clearance_ft: 100,
-        velocity_uncertainty_mps: 5.0,
-        max_altitude_age_s: 12.0,
-        stale_hold_s: 30.0,
-        altitude_loss_degrade_share: 0.5,
-        terminal_lookahead_s: 15.0,
-        capture_heading_deg: 30.0,
-        corridors: Box::default(),
-    }
-}
-
-/// A corridor every geometry check accepts.
-fn corridor() -> Corridor {
-    Corridor {
-        kind: CK_APPROACH,
-        thr_lat_e7: 0,
-        thr_lon_e7: 0,
-        out_bearing_deg: 0.0,
-        length_m: 1.0,
-        near_half_width_m: 1.0,
-        far_half_width_m: 1.0,
-        thr_elev_ft: 0,
-        faf_alt_ft: 0,
-        land_from_m: 0.0,
-        pave_half_m: 0.0,
-        far_elev_ft: 0,
-        path_angle_deg: 3.0,
-        tch_ft: 50,
-    }
-}
 
 /// Sets the field a key names to `v`; false for a key with no single field of that name.
 fn set(c: &mut MsawConfig, name: &str, v: f64) -> bool {
@@ -204,7 +159,7 @@ fn the_derived_and_listed_rows_are_the_ranges_msaw_check_enforces() {
     assert_eq!(points(1 << 20, 17), Err("max_tracks times samples"));
     let corridors = |n: usize| {
         let mut c = cfg();
-        c.corridors = vec![corridor(); n].into_boxed_slice();
+        c.corridors = vec![blank_corridor(); n].into_boxed_slice();
         msaw_check(&c)
     };
     assert_eq!(corridors(0), Ok(()));

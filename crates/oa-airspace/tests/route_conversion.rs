@@ -1,51 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use oa_airspace::core::model::{self, AirwayLegIx, LegIx, PointIx, RouteIx, Span, StrIx};
-use oa_airspace::core::model::{Meta, Model};
+#[path = "common/route_model.rs"]
+mod route_model;
+use route_model::*;
+
+use oa_airspace::core::model::{self, AirwayLegIx, LegIx, Model, PointIx, RouteIx, Span, StrIx};
 use oa_airspace::core::route::{
     convert_route as core_convert_route, empty_converted_route, ConvertedRoute, FixIdentity, Label,
     RouteFailure, RoutePlan, RouteReport, RouteStep, IDENT_BYTES, MAX_ROUTE_POINTS,
     MAX_ROUTE_STEPS, MAX_ROUTE_WORK, REGION_BYTES, SCOPE_BYTES,
 };
-
-fn model() -> Model {
-    Model {
-        meta: Meta {
-            nasr_effective: 20261101,
-            cifp_cycle: 2611,
-            artcc: "TEST".into(),
-            buffer_m: 0,
-            nasr_sha256: [0; 32],
-            cifp_sha256: [0; 32],
-        },
-        strings: model::StrTable::default(),
-        points: model::Points::default(),
-        vertices: Vec::new(),
-        boundaries: model::Boundaries::default(),
-        segments: model::Segments::default(),
-        airways: model::Airways::default(),
-        airway_legs: model::AirwayLegs::default(),
-        procs: model::Procs::default(),
-        routes: model::Routes::default(),
-        legs: model::Legs::default(),
-        preferred_route_state: model::preferred_route_state::UNAVAILABLE,
-        preferred_routes: model::PreferredRoutes::default(),
-        preferred_route_segments: model::PreferredRouteSegments::default(),
-        mora: model::Mora::default(),
-        unresolved: model::Unresolved::default(),
-        disagreements: model::Disagreements::default(),
-        cycle_override: None,
-    }
-}
-
-fn intern(m: &mut Model, value: &str) -> StrIx {
-    let raw = u32::try_from(m.strings.offsets.len() - 1).unwrap();
-    m.strings.text.push_str(value);
-    m.strings
-        .offsets
-        .push(u32::try_from(m.strings.text.len()).unwrap());
-    StrIx::new(raw)
-}
 
 fn point(
     m: &mut Model,
@@ -81,16 +45,6 @@ fn point(
     PointIx::new(index)
 }
 
-fn label<const N: usize>(s: &str) -> Label<N> {
-    assert!(s.len() <= N);
-    let mut bytes = [0; N];
-    bytes[..s.len()].copy_from_slice(s.as_bytes());
-    Label {
-        bytes,
-        len: s.len() as u8,
-    }
-}
-
 fn identity(ident: &str, region: &str, scope: &str) -> FixIdentity {
     FixIdentity {
         ident: label::<IDENT_BYTES>(ident),
@@ -124,7 +78,7 @@ fn convert(m: &Model, plan: &RoutePlan) -> Run {
 // REQ: OA-RTE-001
 #[test]
 fn direct_fix_is_full_identity_and_dct_is_explicit() {
-    let mut m = model();
+    let mut m = fixture();
     let a = point(&mut m, "FIXA", "K1", "", model::point_kind::FIX, 100, 200);
     let _same_elsewhere = point(&mut m, "FIXA", "K2", "", model::point_kind::FIX, 100, 200);
     let _b = point(&mut m, "FIXB", "K1", "", model::point_kind::FIX, 300, 400);
@@ -147,7 +101,7 @@ fn direct_fix_is_full_identity_and_dct_is_explicit() {
 // REQ: OA-RTE-002
 #[test]
 fn duplicate_full_identities_are_ambiguous() {
-    let mut m = model();
+    let mut m = fixture();
     point(&mut m, "DUP", "K1", "", model::point_kind::FIX, 0, 0);
     point(&mut m, "DUP", "K1", "", model::point_kind::FIX, 1, 1);
     let result = convert(&m, &plan(RouteStep::Fix(identity("DUP", "K1", ""))));
@@ -159,7 +113,7 @@ fn duplicate_full_identities_are_ambiguous() {
 // REQ: OA-RTE-003
 #[test]
 fn airway_expands_only_contiguous_legs_and_keeps_mea() {
-    let mut m = model();
+    let mut m = fixture();
     let a = point(&mut m, "A", "K1", "", model::point_kind::FIX, 0, 0);
     let b = point(&mut m, "B", "K1", "", model::point_kind::FIX, 100, 100);
     let c = point(&mut m, "C", "K1", "", model::point_kind::FIX, 200, 200);
@@ -221,7 +175,7 @@ fn airway_expands_only_contiguous_legs_and_keeps_mea() {
 /// Airway J12 of the fixes A, B, C (legs A to B and B to C), each leg with the given MEA, opposite
 /// MEA, GPS MEA and the directions of the MEA and the GPS MEA, and no gap flag.
 fn j12(mea: [i32; 2], opposite: [i32; 2], gps: [i32; 2], mea_dir: u8, gps_dir: u8) -> Model {
-    let mut m = model();
+    let mut m = fixture();
     let a = point(&mut m, "A", "K1", "", model::point_kind::FIX, 0, 0);
     let b = point(&mut m, "B", "K1", "", model::point_kind::FIX, 100, 100);
     let c = point(&mut m, "C", "K1", "", model::point_kind::FIX, 200, 200);
@@ -417,7 +371,7 @@ fn an_airway_is_flown_against_its_coded_order_with_the_altitudes_that_hold_that_
 // REQ: OA-RTE-004
 #[test]
 fn cifp_if_tf_transition_preserves_constraints_and_identity() {
-    let mut m = model();
+    let mut m = fixture();
     let apt = point(&mut m, "KAAA", "K1", "", model::point_kind::AIRPORT, 10, 20);
     let ifix = point(
         &mut m,
@@ -544,7 +498,7 @@ fn cifp_if_tf_transition_preserves_constraints_and_identity() {
 // REQ: OA-RTE-005
 #[test]
 fn malformed_columns_work_and_step_limits_refuse_atomically() {
-    let mut m = model();
+    let mut m = fixture();
     point(&mut m, "A", "K1", "", model::point_kind::FIX, 0, 0);
     let step = RouteStep::Fix(identity("A", "K1", ""));
     m.points.lon.clear();
@@ -552,7 +506,7 @@ fn malformed_columns_work_and_step_limits_refuse_atomically() {
     assert_eq!(malformed.report.failure, RouteFailure::MalformedModel);
     assert_eq!(malformed.route.len, 0);
 
-    let mut m = model();
+    let mut m = fixture();
     m.airways
         .designator
         .resize(MAX_ROUTE_WORK as usize + 1, StrIx::NONE);
@@ -590,7 +544,7 @@ fn malformed_columns_work_and_step_limits_refuse_atomically() {
 // REQ: OA-RTE-002
 #[test]
 fn unsorted_duplicate_keys_are_never_hidden_by_lookup_order() {
-    let mut m = model();
+    let mut m = fixture();
     point(&mut m, "A", "K1", "", model::point_kind::FIX, 0, 0);
     point(&mut m, "B", "K1", "", model::point_kind::FIX, 1, 1);
     point(&mut m, "A", "K1", "", model::point_kind::FIX, 2, 2);
@@ -610,7 +564,7 @@ fn coordinate(ident: Label<IDENT_BYTES>, lat_e7: i32, lon_e7: i32) -> RouteStep 
 // REQ: OA-RTE-001
 #[test]
 fn a_coordinate_point_joins_the_previous_point_and_each_invalid_input_alone_refuses_it() {
-    let m = model();
+    let m = fixture();
     let mut steps = [coordinate(label("C1"), 100, 200); MAX_ROUTE_STEPS];
     steps[1] = coordinate(label("C2"), -900_000_000, 1_800_000_000);
     let ok = convert(&m, &RoutePlan { steps, len: 2 });

@@ -7,22 +7,13 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+use common::*;
+
 use oa_demo_engine::*;
 
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
 /// UAL1305, southbound through the sector at 9,000 ft in the recorded hour.
 const UAL1305: u32 = 0xA5_DCDE;
-
-fn unhex(text: &str) -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
 
 fn sha(bytes: &[u8]) -> [u8; 32] {
     oa_sha256::core::sha256::sha256(bytes)

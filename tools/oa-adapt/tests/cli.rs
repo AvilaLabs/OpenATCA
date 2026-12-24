@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+#[path = "../../../crates/oa-airspace/tests/common/mod.rs"]
 mod common;
 
 use common::*;

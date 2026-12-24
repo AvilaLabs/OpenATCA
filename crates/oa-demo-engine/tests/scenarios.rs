@@ -9,6 +9,9 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+use common::*;
+
 use oa_demo_engine::*;
 use oa_pilot_sim::RESPONSE_DELAY_MS;
 
@@ -16,10 +19,6 @@ use oa_pilot_sim::RESPONSE_DELAY_MS;
 const STEP_MS: u64 = 1_000;
 use std::collections::BTreeSet;
 
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// Unix nanoseconds of 21:00:00Z on 17 November 2026, the start of the hour.
 const EPOCH_NS: i64 = 1_794_949_200_000_000_000;
 /// The hysteresis of the conflict alert, seconds (`demo_ca_config`: 5 s).
@@ -37,13 +36,6 @@ const UAL1604: u32 = 0xAD_22E1;
 fn load_at(position: SectorPosition) -> DemoEngine {
     let cut = std::fs::read(CUT_PATH).unwrap();
     let sector = std::fs::read(SECTOR_PATH).unwrap();
-    let unhex = |text: &str| {
-        let mut want = [0u8; 32];
-        for (n, b) in want.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
-        }
-        want
-    };
     from_demo_assets_at(
         &cut,
         unhex(CUT_SHA256),

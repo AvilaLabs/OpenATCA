@@ -9,15 +9,12 @@
     clippy::indexing_slicing
 )]
 
-use oa_demo_engine::web::{position_of, replay_digests, scenario_of, Assets};
+mod common;
+use common::*;
+
+use oa_demo_engine::web::{position_of, replay_digests, scenario_of};
 use oa_demo_engine::{from_demo_assets_at, Drill, InputLog, Session, WebDemo, SCOPE_FRAME_PX};
 
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
-const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
-const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// The conflict scenario at LOW SE, where the page puts it, and the seconds from its start to an open alert.
 const CODE: u32 = 1 + 2 * 4;
 const TO_ALERT: usize = 185;
@@ -26,47 +23,6 @@ const TRACKER: u32 = 2;
 const CA: u32 = 3;
 const RAW_BANNER: &str = "TRACKING FAILED - RAW POSITIONS ONLY";
 const CA_DOWN: &str = "CA UNAVAILABLE - REPORT TO TECHNICIAN, 0 ALERTS";
-
-fn unhex(text: &str) -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
-
-struct Owned {
-    cut: Vec<u8>,
-    sector: Vec<u8>,
-    terrain: Vec<u8>,
-}
-
-impl Owned {
-    fn new() -> Self {
-        Self {
-            cut: std::fs::read(CUT_PATH).unwrap(),
-            sector: std::fs::read(SECTOR_PATH).unwrap(),
-            terrain: std::fs::read(TERRAIN_PATH).unwrap(),
-        }
-    }
-
-    fn assets(&self) -> Assets<'_> {
-        Assets {
-            cut: &self.cut,
-            cut_sha256: unhex(CUT_SHA256),
-            sector: &self.sector,
-            sector_sha256: unhex(SECTOR_SHA256),
-            terrain: &self.terrain,
-            terrain_sha256: unhex(TERRAIN_SHA256),
-        }
-    }
-}
-
-fn step(demo: &mut WebDemo, seconds: usize) {
-    for _ in 0..seconds {
-        assert!(!demo.step().unwrap());
-    }
-}
 
 /// The rows of the frame about the nets, the drills and the status line, in the order they were drawn.
 fn notices(demo: &mut WebDemo) -> Vec<String> {
@@ -92,16 +48,6 @@ fn notices(demo: &mut WebDemo) -> Vec<String> {
                 .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
         })
         .collect()
-}
-
-/// Runs a test body on a thread with room for the engine, which a debug build moves about the stack a few times.
-fn with_room(body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(body)
-        .unwrap()
-        .join()
-        .unwrap();
 }
 
 fn session_for(owned: &Owned, code: u32) -> Session {

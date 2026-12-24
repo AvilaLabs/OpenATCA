@@ -8,57 +8,14 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+use common::*;
+
 use oa_demo_engine::web::{
     brief, reference_log, replay_digests, scenario_of, title, Assets, FREE_BRIEF, FREE_LOG_END_MS,
     FREE_TITLE,
 };
 use oa_demo_engine::{InputLog, Session, WebDemo, SCENARIOS};
-
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
-const TERRAIN_PATH: &str = "../../validation/demo-cut/denver-terrain-1.oadt";
-const TERRAIN_SHA256: &str = "ad02addf04f73015402826ba663c84f34f62cd7a1fbc737b6f964c1cae494648";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
-
-fn unhex(text: &str) -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&text[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
-
-/// The page's assets, owned: the cut and the sector with their hashes.
-struct Owned {
-    cut: Vec<u8>,
-    sector: Vec<u8>,
-    terrain: Vec<u8>,
-}
-
-impl Owned {
-    fn assets(&self) -> Assets<'_> {
-        Assets {
-            cut: &self.cut,
-            cut_sha256: unhex(CUT_SHA256),
-            sector: &self.sector,
-            sector_sha256: unhex(SECTOR_SHA256),
-            terrain: &self.terrain,
-            terrain_sha256: unhex(TERRAIN_SHA256),
-        }
-    }
-}
-
-fn cut() -> (Owned, ()) {
-    (
-        Owned {
-            cut: std::fs::read(CUT_PATH).unwrap(),
-            sector: std::fs::read(SECTOR_PATH).unwrap(),
-            terrain: std::fs::read(TERRAIN_PATH).unwrap(),
-        },
-        (),
-    )
-}
 
 fn key(demo: &mut WebDemo, text: &str) {
     for ch in text.bytes() {
@@ -92,7 +49,7 @@ fn the_page_choices_are_free_play_and_the_three_scenarios_in_order() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_typed_line_is_entered_and_logged_and_a_click_on_nothing_is_not() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let mut demo = WebDemo::new(&bytes.assets(), 1).unwrap();
     assert_eq!(demo.now_ms(), SCENARIOS[0].start_ms());
     assert_eq!(demo.end_ms(), SCENARIOS[0].end_ms());
@@ -125,7 +82,7 @@ fn a_typed_line_is_entered_and_logged_and_a_click_on_nothing_is_not() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let engine = {
         let a = bytes.assets();
         let mut engine =
@@ -168,7 +125,7 @@ fn a_click_on_an_aircraft_selects_it_through_a_logged_entry_and_keeps_typed_text
 /// The scope after 30 s of free play, drawn by the page's own path.
 #[inline(never)]
 fn page_pixels() -> Vec<u8> {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let mut demo = WebDemo::new(&bytes.assets(), 0).unwrap();
     for _ in 0..30 {
         demo.step().unwrap();
@@ -179,7 +136,7 @@ fn page_pixels() -> Vec<u8> {
 /// The same scope drawn by a session with its frame hash on, as pixels and as its digest.
 #[inline(never)]
 fn hashed_session_scope() -> (Vec<u8>, [u8; 32]) {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let engine = {
         let a = bytes.assets();
         let mut engine =
@@ -216,7 +173,7 @@ fn the_scope_comes_out_as_opaque_rgba_of_the_frame_the_engine_drew() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_session_with_its_frame_hash_off_draws_the_same_pixels_and_a_zero_digest() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let engine = {
         let a = bytes.assets();
         oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
@@ -236,7 +193,7 @@ fn a_session_with_its_frame_hash_off_draws_the_same_pixels_and_a_zero_digest() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_frame_buffer_of_the_wrong_length_is_refused() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let engine = {
         let a = bytes.assets();
         oa_demo_engine::from_demo_assets(a.cut, a.cut_sha256, a.sector, a.sector_sha256)
@@ -256,7 +213,7 @@ fn a_frame_buffer_of_the_wrong_length_is_refused() {
 // REQ: OA-DEMO-009
 #[test]
 fn a_session_stops_at_its_end_and_free_play_at_the_end_of_the_hour() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let mut demo = WebDemo::new(&bytes.assets(), 3).unwrap();
     let steps = (SCENARIOS[2].end_ms() - SCENARIOS[2].start_ms()) / 1_000;
     for _ in 0..steps {
@@ -292,7 +249,7 @@ fn a_session_stops_at_its_end_and_free_play_at_the_end_of_the_hour() {
 // REQ: OA-DEMO-009
 #[test]
 fn the_reference_log_of_each_choice_holds_its_entries_to_its_end_and_replays_to_the_same_digests() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let free = reference_log(&bytes.assets(), 0).unwrap();
     assert_eq!(free.end_ms, FREE_LOG_END_MS);
     let first: Vec<_> = SCENARIOS[0]
@@ -326,7 +283,7 @@ fn the_reference_log_of_each_choice_holds_its_entries_to_its_end_and_replays_to_
 // REQ: OA-DEMO-009
 #[test]
 fn a_replay_refuses_an_interval_that_is_not_whole_seconds() {
-    let (bytes, ()) = cut();
+    let bytes = Owned::new();
     let log = InputLog {
         entries: vec![],
         end_ms: 0,

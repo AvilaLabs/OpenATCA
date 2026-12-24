@@ -12,24 +12,11 @@ use oa_adapt::route_cli::run_route;
 use oa_airspace::model::{empty_model, Meta, Model};
 use oa_airspace::snapshot::encode;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A root no other test of this process uses: tests run in parallel and two can read the same clock
-/// nanosecond, so a per-process counter keeps the names apart.
-fn fresh_root() -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("test clock after epoch")
-        .as_nanos();
-    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "oa-adapt-g2-{}-{nonce}-{serial}",
-        std::process::id()
-    ))
-}
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/oa-sealed/src/test_support/scratch.rs"
+));
 
 fn synthetic_model() -> Model {
     empty_model(Meta {
@@ -47,7 +34,7 @@ fn synthetic_model() -> Model {
 fn pinned_package_is_checked_before_route_conversion_and_uses_exact_loaded_bytes() {
     let model = synthetic_model();
     let snapshot = encode(&model).expect("fixture snapshot");
-    let root = fresh_root();
+    let root = scratch_path("oa-adapt-g2");
     let pin = write_new_package(&root, &snapshot, "synthetic-1", "ZAU", "TEST-REQ")
         .expect("package write");
     let verified = verify_current(&root, pin).expect("package verification");
@@ -90,7 +77,7 @@ fn pinned_package_is_checked_before_route_conversion_and_uses_exact_loaded_bytes
 fn incompatible_or_extra_package_paths_refuse_before_route_output() {
     let model = synthetic_model();
     let snapshot = encode(&model).expect("fixture snapshot");
-    let root = fresh_root();
+    let root = scratch_path("oa-adapt-g2");
     let pin = write_new_package(&root, &snapshot, "synthetic-1", "ZAU", "TEST-REQ")
         .expect("package write");
     fs::write(root.join("unreferenced.bin"), b"extra").expect("write synthetic extra");
@@ -113,7 +100,7 @@ fn incompatible_or_extra_package_paths_refuse_before_route_output() {
 #[test]
 fn package_command_reads_back_before_reporting_the_activation_pin() {
     let snapshot = oa_airspace::snapshot::encode(&synthetic_model()).expect("synthetic snapshot");
-    let scratch = fresh_root();
+    let scratch = scratch_path("oa-adapt-g2");
     fs::create_dir(&scratch).expect("synthetic scratch directory");
     let snapshot_path = scratch.join("snapshot.synthetic");
     let package_root = scratch.join(format!(

@@ -1771,7 +1771,6 @@ pub(crate) mod tests {
     use super::*;
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Where a test makes the write of a package fail, on its own thread.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2071,8 +2070,6 @@ pub(crate) mod tests {
         assert_eq!(V5_CA_PRESET & V5_PVER_CATALOG, 0);
     }
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
     fn sample() -> (Model, Vec<u8>) {
         let model = empty_model(Meta {
             nasr_effective: 20_261_029,
@@ -2087,8 +2084,7 @@ pub(crate) mod tests {
     }
 
     fn temp_root(label: &str) -> PathBuf {
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("oa-g2-{label}-{}-{serial}", std::process::id()))
+        crate::test_scratch::scratch_path(&format!("oa-g2-{label}"))
     }
 
     fn make_package() -> (PathBuf, Digest) {

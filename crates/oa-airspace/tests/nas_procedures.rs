@@ -5,64 +5,14 @@
     clippy::panic
 )]
 
-use oa_airspace::core::model::{self, LegIx, Meta, RouteIx, Span, StrIx};
+#[path = "common/route_model.rs"]
+mod route_model;
+use route_model::*;
+
+use oa_airspace::core::model::{self, LegIx, Model, RouteIx, Span, StrIx};
 use oa_airspace::shell::nas_route::{resolve_nas_route, NasRouteReason};
 use oa_airspace::shell::route_parse::Item15Reject;
 
-fn fixture() -> Model {
-    Model {
-        meta: Meta {
-            nasr_effective: 20261101,
-            cifp_cycle: 2611,
-            artcc: "TEST".into(),
-            buffer_m: 0,
-            nasr_sha256: [0; 32],
-            cifp_sha256: [0; 32],
-        },
-        strings: model::StrTable::default(),
-        points: model::Points::default(),
-        vertices: Vec::new(),
-        boundaries: model::Boundaries::default(),
-        segments: model::Segments::default(),
-        airways: model::Airways::default(),
-        airway_legs: model::AirwayLegs::default(),
-        procs: model::Procs::default(),
-        routes: model::Routes::default(),
-        legs: model::Legs::default(),
-        preferred_route_state: model::preferred_route_state::UNAVAILABLE,
-        preferred_routes: model::PreferredRoutes::default(),
-        preferred_route_segments: model::PreferredRouteSegments::default(),
-        mora: model::Mora::default(),
-        unresolved: model::Unresolved::default(),
-        disagreements: model::Disagreements::default(),
-        cycle_override: None,
-    }
-}
-use model::Model;
-
-fn intern(m: &mut Model, value: &str) -> StrIx {
-    let raw = u32::try_from(m.strings.offsets.len() - 1).unwrap();
-    m.strings.text.push_str(value);
-    m.strings
-        .offsets
-        .push(u32::try_from(m.strings.text.len()).unwrap());
-    StrIx::new(raw)
-}
-fn point(m: &mut Model, ident: &str, region: &str, kind: u8, lat: i32, lon: i32) -> model::PointIx {
-    let ix = u32::try_from(m.points.kind.len()).unwrap();
-    m.points.kind.push(kind);
-    m.points.lat.push(lat);
-    m.points.lon.push(lon);
-    m.points.elev_ft.push(model::ELEV_NONE);
-    let ident_ix = intern(m, ident);
-    let region_ix = intern(m, region);
-    m.points.ident.push(ident_ix);
-    m.points.alt_ident.push(StrIx::NONE);
-    m.points.region.push(region_ix);
-    m.points.scope.push(StrIx::NONE);
-    m.points.name.push(StrIx::NONE);
-    model::PointIx::new(ix)
-}
 // ARINC 424 path terminator codes of the model (`model::path_term::NAMES`, one-based).
 const CF: u8 = 4;
 const DF: u8 = 7;

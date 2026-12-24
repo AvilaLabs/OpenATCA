@@ -274,13 +274,9 @@ mod tests {
     use oa_sha256::sha256;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn fresh_root(label: &str) -> PathBuf {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("oa-g2-local-{label}-{}-{id}", std::process::id()))
+        crate::test_scratch::scratch_path(&format!("oa-g2-local-{label}"))
     }
 
     fn sample(buffer_m: u32) -> Vec<u8> {

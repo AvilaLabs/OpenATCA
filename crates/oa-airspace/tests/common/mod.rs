@@ -1,5 +1,6 @@
 //! Shared test support: the committed fixture files, a stored-ZIP writer, and builders that turn
-//! the fixtures into the two input archives and a model. Not every test file uses every item.
+//! the fixtures into the two input archives and a model. The tests of `oa-adapt` include this file too,
+//! so it finds the fixtures from either crate. Not every test file uses every item.
 #![allow(dead_code)]
 #![allow(
     clippy::unwrap_used,
@@ -17,9 +18,7 @@ pub const NASR_NAME: &str = "NASR_CSV_FIXTURE.zip";
 pub const CIFP_NAME: &str = "CIFP_FIXTURE.zip";
 
 pub fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/oa-airspace/tests/fixtures")
 }
 
 /// The fixture NASR files as (name, bytes), in a fixed order.

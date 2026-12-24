@@ -855,11 +855,9 @@ mod tests {
     use crate::manifest::{
         issue_new_package, parse_pin, verify_current, write_new_package, ChangeClass, VerifyError,
     };
+    use crate::test_scratch::scratch_path;
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     /// What an issue of version 2 of a package needs, in the directory `root`, and the arguments of
     /// the command: 103 may issue and 105 may not, the package goes to `candidate`, and the chain is
@@ -871,11 +869,7 @@ mod tests {
     }
 
     fn issue_fixture() -> IssueFixture {
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "oa-adapt-cli-issue-{}-{serial}",
-            std::process::id()
-        ));
+        let root = scratch_path("oa-adapt-cli-issue");
         std::fs::create_dir(&root).expect("create synthetic test directory");
         let snapshot = encode(&empty_model(Meta {
             nasr_effective: 20_261_029,

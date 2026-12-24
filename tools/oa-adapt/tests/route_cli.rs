@@ -6,6 +6,7 @@
     clippy::panic
 )]
 
+#[path = "../../../crates/oa-airspace/tests/common/mod.rs"]
 mod common;
 
 use oa_adapt::route_cli::{parse_route_steps, run_route, ParseReason, MAX_ROUTE_TEXT_BYTES};

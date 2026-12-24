@@ -598,9 +598,6 @@ mod tests {
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use oa_sha256::sha256;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     struct Case {
         root: PathBuf,
@@ -613,11 +610,7 @@ mod tests {
     }
 
     fn fresh_root(label: &str) -> PathBuf {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "oa-adapt-fleet-{label}-{}-{id}",
-            std::process::id()
-        ))
+        crate::test_scratch::scratch_path(&format!("oa-adapt-fleet-{label}"))
     }
 
     fn snapshot(buffer_m: u32) -> Vec<u8> {

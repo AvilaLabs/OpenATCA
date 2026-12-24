@@ -14,13 +14,12 @@
     clippy::cast_possible_truncation
 )]
 
+mod common;
+use common::*;
+
 use oa_demo_engine::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const CUT_PATH: &str = "../../validation/demo-cut/denver-evaluation-sector-1.oadc";
-const SECTOR_PATH: &str = "../../validation/demo-cut/denver-sector-1.oads";
-const SECTOR_SHA256: &str = "ea0f05f29b7ad659dd2fbed968e4b55921fecfb9837894179bad65f101505bcf";
-const CUT_SHA256: &str = "5b300d10eaae2abfd72f5170642c8e1306e6a1a99bc44d31c9fd1a7df8f76209";
 /// Unix nanoseconds of 21:00:00Z on 17 November 2026, the start of the hour.
 const EPOCH_NS: i64 = 1_794_949_200_000_000_000;
 const HOUR_S: usize = 3_600;
@@ -40,22 +39,6 @@ const HYSTERESIS_S: i64 = 5;
 const LATE_S: i64 = 60;
 
 type Pair = (u32, u32);
-
-fn sha() -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&CUT_SHA256[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
-
-fn sector_sha() -> [u8; 32] {
-    let mut want = [0u8; 32];
-    for (n, b) in want.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&SECTOR_SHA256[n * 2..n * 2 + 2], 16).unwrap();
-    }
-    want
-}
 
 fn sector_bytes() -> Vec<u8> {
     std::fs::read(SECTOR_PATH).unwrap()
@@ -110,7 +93,7 @@ impl Truth {
 }
 
 fn truth() -> Truth {
-    let (reports, identities) = demo_cut_traffic(&cut_bytes(), sha()).unwrap();
+    let (reports, identities) = demo_cut_traffic(&cut_bytes(), unhex(CUT_SHA256)).unwrap();
     let mut slots: BTreeMap<u16, Vec<(i64, u32)>> = BTreeMap::new();
     let mut ids = identities;
     ids.sort_by_key(|i| (i.index, i.from_ms));
@@ -243,9 +226,9 @@ fn watch(truth: &Truth, mut session: Session, inputs: &[Input], to_ms: u64) -> V
 fn free_play(truth: &Truth, look_ahead_ns: Option<i64>) -> Vec<Seen> {
     let (engine, _) = from_demo_assets_with_look_ahead(
         &cut_bytes(),
-        sha(),
+        unhex(CUT_SHA256),
         &sector_bytes(),
-        sector_sha(),
+        unhex(SECTOR_SHA256),
         look_ahead_ns,
     )
     .unwrap();
@@ -397,9 +380,9 @@ fn print_the_table() {
         for la in values() {
             let (engine, _) = from_demo_assets_with_look_ahead(
                 &cut_bytes(),
-                sha(),
+                unhex(CUT_SHA256),
                 &sector_bytes(),
-                sector_sha(),
+                unhex(SECTOR_SHA256),
                 Some(la * 1_000_000_000),
             )
             .unwrap();

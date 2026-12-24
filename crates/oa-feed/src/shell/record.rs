@@ -1730,19 +1730,13 @@ pub fn format_recording(feed: &str, r: &Recorder) -> String {
 #[allow(clippy::expect_used)]
 mod directory_limit_tests {
     use super::{existing_recording_bytes, recording_name_watermark};
+    use crate::shell::test_scratch::scratch_path;
     use std::fs;
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn temp_dir() -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "oa-feed-directory-limit-{}-{serial}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
+        let path = scratch_path("oa-feed-directory-limit");
         fs::create_dir_all(&path).expect("create temporary directory");
         path
     }
@@ -1805,12 +1799,12 @@ mod closed_segment_sync_tests {
         remove_expired_owned, utc_stamp, DirectorySyncer, Format, Outcome, Recorder,
         RetentionPolicy, SyncingOpener, SyncingWriter, MIN_RETENTION_SECS,
     };
+    use crate::shell::test_scratch::scratch_path;
     use std::fs;
     use std::io::{self, Write};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -1884,13 +1878,7 @@ mod closed_segment_sync_tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "oa-feed-sync-{name}-{}-{serial}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
+        let path = scratch_path(&format!("oa-feed-sync-{name}"));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -2369,16 +2357,13 @@ mod i3_retention_tests {
         retention_storage_budget_bytes, utc_stamp, write_ownership_marker, Format, Outcome,
         Recorder, RecordingSegmentStatus, RetentionPolicy, MIN_RETENTION_SECS,
     };
+    use crate::shell::test_scratch::scratch_path;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir() -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("oa-feed-i3-{}-{serial}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
+        let path = scratch_path("oa-feed-i3");
         fs::create_dir_all(&path).expect("create temporary directory");
         path
     }

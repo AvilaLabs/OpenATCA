@@ -1120,6 +1120,11 @@ mod tests {
         FrameWorkRefusal, MAX_FRAME_LEN, TRAILER_LEN,
     };
 
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../oa-sealed/src/test_support/scratch.rs"
+    ));
+
     fn fresh() -> FrameWorkBudget {
         FrameWorkBudget::for_capacity(MAX_FRAME_LEN * 2)
     }
@@ -1135,13 +1140,7 @@ mod tests {
     // REQ: OA-FEED-197
     #[test]
     fn stop_on_recording_failure_stops_draining_and_counts_the_cap_frame() {
-        let directory = std::env::temp_dir().join(format!(
-            "oa-feed-stop-cap-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |value| value.as_nanos())
-        ));
+        let directory = scratch_path("oa-feed-stop-cap");
         std::fs::create_dir(&directory).expect("temporary recording directory");
         let mut recorder = Some(
             Recorder::open(&directory, "feed", 4096, 1, Format::Raw)
