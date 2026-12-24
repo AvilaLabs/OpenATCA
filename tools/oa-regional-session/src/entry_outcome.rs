@@ -15,6 +15,9 @@ use oa_audit_core::Event;
 use oa_audit_log::shell::refusals::{outcome_of, Outcome};
 use std::collections::VecDeque;
 
+mod state;
+pub(crate) use state::{unapplied_decode, unapplied_encode};
+
 /// The most commands refused after their record that the list keeps, the oldest dropped past it,
 /// with the count of those dropped. The entry table holds at most 64 entries at a time; 256 is
 /// four tables' worth, more than a controller's shift of refusals at the rate the limit of an

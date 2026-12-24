@@ -1,6 +1,7 @@
 //! The runtime's flight data as bytes (OA-REG-152): the flight driver, the route store, the counts
-//! of the NAS route texts, and what the runtime itself keeps of flights. A session that holds flight
-//! data of a kind not written yet is refused by its name, so that nothing is left out in silence.
+//! of the NAS route texts, and what the runtime itself keeps of flights and of controller entries
+//! (`entry_state`). A session that holds data of a kind not written yet is refused by its name, so
+//! that nothing is left out in silence.
 
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use oa_flight::{flight_key_decode, flight_key_encode};
@@ -11,6 +12,10 @@ use crate::route::state::{
     nas_counts_decode, nas_counts_encode, route_store_decode, route_store_encode,
 };
 use crate::state_column::{column_decode, column_encode};
+use entry_state::{entry_state_decode, entry_state_encode, waiting_encode};
+
+#[path = "entry_state.rs"]
+mod entry_state;
 
 #[derive(Clone, Copy)]
 pub(super) struct KnownFlight {
@@ -73,11 +78,20 @@ pub(crate) fn flight_state_encode(
         nam_flights,
         centre,
         frame_sequence,
-        pending_entries,
+        // Controller entries: `entry_state`.
+        pending_entries: _,
+        signin: _,
+        interaction: _,
+        views: _,
+        observed: _,
+        entries_unrecorded: _,
+        entries_acknowledged: _,
+        selected_mode: _,
+        last_automation: _,
+        entry_stamp: _,
         neighbours,
         holds,
         sectors,
-        signin,
         code_bank_sha256,
         next_generation,
         profile,
@@ -109,18 +123,12 @@ pub(crate) fn flight_state_encode(
         // Not flight data, and not written by this part.
         failed: _,
         quarantine_queue: _,
-        interaction: _,
         entry_audit: _,
-        entry_stamp: _,
         log_stopped: _,
-        entries_unrecorded: _,
-        entries_acknowledged: _,
         log_on_disk: _,
         log_behind: _,
         host_faults: _,
         console_text: _,
-        selected_mode: _,
-        last_automation: _,
         probe_pairs_not_evaluated: _,
         phase_candidate_totals: _,
         last_cutoff_audit: _,
@@ -130,8 +138,6 @@ pub(crate) fn flight_state_encode(
         pending_row_first: _,
         pending_row_count: _,
         // Built again by the next frame.
-        views: _,
-        observed: _,
         frame_buffers: _,
         #[cfg(test)]
             test_fail_view_build: _,
@@ -143,8 +149,6 @@ pub(crate) fn flight_state_encode(
     for (has, name) in [
         (holds.is_some(), "holds"),
         (sectors.is_some(), "sectors"),
-        (signin.is_some(), "sign-ins"),
-        (pending_entries.is_some(), "waiting entries"),
         (neighbours.is_some(), "neighbours"),
         (!nam_flights.holds_nothing(), "NAM peer session"),
     ] {
@@ -152,6 +156,7 @@ pub(crate) fn flight_state_encode(
             return Err(name);
         }
     }
+    let waiting = waiting_encode(runtime)?;
     enc.raw(centre);
     enc.usize(profile.max_flights);
     enc.bool(code_bank_sha256.is_some());
@@ -180,6 +185,7 @@ pub(crate) fn flight_state_encode(
         enc.bool(gone_in_frame.is_some());
         enc.u64(gone_in_frame.unwrap_or(0));
     }
+    entry_state_encode(runtime, waiting, enc);
     Ok(())
 }
 
@@ -237,7 +243,7 @@ pub(crate) fn flight_state_decode(
     } else {
         None
     };
-    Ok(())
+    entry_state_decode(runtime, dec)
 }
 
 #[cfg(test)]

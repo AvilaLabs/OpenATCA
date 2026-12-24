@@ -17,6 +17,9 @@
 use crate::core::text::{name_text, parse_name};
 use core::fmt::Write;
 
+mod state;
+pub use state::{preferences_decode, preferences_encode, signin_decode, signin_encode};
+
 /// The reason every command gets when the run gave no controller registry.
 pub const NOT_CONFIGURED: &str = "sign-in not configured; start with a controller registry";
 

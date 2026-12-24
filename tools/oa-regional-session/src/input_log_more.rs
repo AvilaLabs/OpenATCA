@@ -126,7 +126,7 @@ pub(crate) fn get_string(dec: &mut Dec<'_>) -> Result<String, CodecError> {
     String::from_utf8(get_text(dec)?).map_err(|_| bad("text"))
 }
 
-fn put_prior(enc: &mut Enc, prior: Option<Prior>) {
+pub(crate) fn put_prior(enc: &mut Enc, prior: Option<Prior>) {
     match prior {
         None => enc.u8(0),
         Some(Prior::None) => enc.u8(1),
@@ -142,7 +142,7 @@ fn put_prior(enc: &mut Enc, prior: Option<Prior>) {
     }
 }
 
-fn get_prior(dec: &mut Dec<'_>) -> Result<Option<Prior>, CodecError> {
+pub(crate) fn get_prior(dec: &mut Dec<'_>) -> Result<Option<Prior>, CodecError> {
     let tag = dec.u8()?;
     Ok(match tag {
         0 => None,

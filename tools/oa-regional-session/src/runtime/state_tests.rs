@@ -4,8 +4,8 @@
 use super::*;
 use crate::runtime::{
     regional_code_readout, regional_enable_code_bank, regional_enable_holds,
-    regional_enable_sectors, regional_enable_signin, regional_new_with_profile, regional_step,
-    RegionalFrame, DEFAULT_REGIONAL_RUN_PROFILE,
+    regional_enable_sectors, regional_new_with_profile, regional_step, RegionalFrame,
+    DEFAULT_REGIONAL_RUN_PROFILE,
 };
 use crate::surveillance::SurveillanceConfig;
 use crate::ReceiptBatch;
@@ -335,7 +335,7 @@ type Give = fn(&mut RegionalRuntime);
 // REQ: OA-REG-152
 #[test]
 fn a_session_with_a_part_not_yet_written_is_refused_by_its_name() {
-    let parts: [(&str, Give); 6] = [
+    let parts: [(&str, Give); 4] = [
         ("holds", |r| {
             let limits = oa_hold::Config {
                 efc_warn_ns: 600 * S,
@@ -347,13 +347,6 @@ fn a_session_with_a_part_not_yet_written_is_refused_by_its_name() {
             let text = b"sector SECTOR1\nposition POSA\nassign SECTOR1 POSA\n";
             let sectors = crate::sectors::parse_config(text).unwrap();
             regional_enable_sectors(r, &sectors).unwrap();
-        }),
-        ("sign-ins", |r| {
-            let registry = crate::signin::parse_registry(b"controller ALPHA\n").unwrap();
-            regional_enable_signin(r, &registry).unwrap();
-        }),
-        ("waiting entries", |r| {
-            r.pending_entries = Some(crate::commands::PendingEntries::new());
         }),
         ("neighbours", |r| {
             let own = crate::interfacility::Facility::new(*b"KZAU", &["ZAU"]).unwrap();

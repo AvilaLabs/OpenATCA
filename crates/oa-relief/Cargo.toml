@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 # Workspace crate, not an outside dependency (RULESET F1); the digest of a briefing.
 oa-sha256 = { path = "../oa-sha256" }
+# The state of sign-in is written and read with the fixed fields of the input log.
+oa-field-codec = { path = "../oa-field-codec" }
 
 [package.metadata.openatca]
 class = "split"

@@ -136,6 +136,7 @@ name = "oa-display"
 version = "0.0.1"
 dependencies = [
  "oa-airspace",
+ "oa-field-codec",
  "oa-geo",
  "oa-ieee",
  "oa-math",
@@ -437,6 +438,7 @@ dependencies = [
 name = "oa-relief"
 version = "0.0.1"
 dependencies = [
+ "oa-field-codec",
  "oa-sha256",
 ]
 

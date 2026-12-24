@@ -9,6 +9,9 @@ use crate::core::profile::follow_size;
 use crate::core::project::Projection;
 use crate::core::text::{text_new, text_push_dec, text_push_hex, text_push_str, text_str};
 
+mod state;
+pub use state::{interaction_decode, interaction_encode};
+
 /// Maximum current target rows inspected by one interaction operation (C7). Sizing: one row per
 /// track, so it must reach the largest offline track capacity (12,288, 1.23 times the 10,000
 /// simultaneous tracks of CAP gate J1c). One operation scans the rows once (`locate`): at the

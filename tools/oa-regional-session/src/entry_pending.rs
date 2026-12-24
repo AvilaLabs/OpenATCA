@@ -17,6 +17,9 @@ use crate::input::{NormalizedEvent, OperatorCommand};
 use oa_audit_core::{Action, Checkpoint, Event, Role};
 use oa_display::interaction::{self as ui, Intent, Prior};
 
+mod state;
+pub(crate) use state::{pending_decode, pending_encode};
+
 /// Entries that may wait at once. At most one waits per flight, and an entry waits at most
 /// [`ENTRY_RECORD_LIMIT_NS`], five seconds. A facility holds fewer than 64 positions in use at
 /// once and a position makes about one entry a second, so 64 entries stand at once only when
@@ -306,6 +309,19 @@ enum Details {
 }
 
 impl Details {
+    /// `text` in the row's own storage, or in a box when it is longer.
+    fn of(text: &[u8]) -> Self {
+        let mut bytes = [0u8; ROW_DETAILS_MAX];
+        let len = u16::try_from(text.len()).ok();
+        match (len, bytes.get_mut(..text.len())) {
+            (Some(len), Some(to)) => {
+                to.copy_from_slice(text);
+                Self::Inline { len, bytes }
+            }
+            _ => Self::Long(Box::from(text)),
+        }
+    }
+
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Inline { len, bytes } => bytes.get(..usize::from(*len)).unwrap_or(&[]),
@@ -352,18 +368,7 @@ impl Queued {
         let Some(text) = event.details.get(..details_len) else {
             return Err("entry record does not fit the outbox; REPORT TO TECHNICIAN".into());
         };
-        let details = if details_len > ROW_DETAILS_MAX {
-            Details::Long(Box::from(text))
-        } else {
-            let mut bytes = [0u8; ROW_DETAILS_MAX];
-            if let Some(to) = bytes.get_mut(..details_len) {
-                to.copy_from_slice(text);
-            }
-            Details::Inline {
-                len: event.details_len,
-                bytes,
-            }
-        };
+        let details = Details::of(text);
         let mut target = [0u8; oa_audit_core::TARGET_CAPACITY];
         target.copy_from_slice(&event.target);
         Ok(Self {

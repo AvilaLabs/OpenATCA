@@ -14,6 +14,8 @@ oa-geo = { path = "../oa-geo" }
 oa-math = { path = "../oa-math" }
 oa-ieee = { path = "../oa-ieee" }
 oa-sha256 = { path = "../oa-sha256" }
+# The interaction state is written and read with the fixed fields of the input log.
+oa-field-codec = { path = "../oa-field-codec" }
 oa-airspace = { path = "../oa-airspace" }
 # The state of the safety nets the banner draws; the crate has no dependency of its own.
 oa-net-state = { path = "../oa-net-state" }

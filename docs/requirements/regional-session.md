@@ -1181,24 +1181,39 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     model as the store holds it; the counts of the NAS route texts; the known flight keys, the flights a full
     table did not take with when each was last refused, the display generation, the frame number, the stale offer and
     the flight the ownership line follows. Every type is taken apart with no `..`.
+  - **Written of controller entries.** Who is signed in at each position, the reliefs offered and the position's own
+    scope settings; in a session that defers its entry records, the entries that wait, the records queued for the chain,
+    the tickets, the notices, the losses counted, what has not yet been shown and the commands refused after their
+    record; the operator's selection, queue, undo record and pending take; the rows an entry is checked against (the
+    last frame's controller views and observed tracks); the counts of records lost and acknowledged; the automation
+    mode; the profile a sign-in or view command changed; the clock readings for the next entry record. The reader's
+    run has the same controller registry and has deferred its entries as the writer's had, so that a waiting entry is
+    answered once.
   - **Not written.** What the run gives again: the configuration, the adaptation, the codes the bank's file allows, the
     route names and variations of the adaptation. The three indexes of the flight table are rebuilt from the flights,
     and the table must pass its own audit.
-  - **Refused at writing**, by name, with nothing written: a session with holds, sectors, sign-ins, a table of waiting
-    entries, neighbours, or anything received from a NAM peer. They are not written yet.
+  - **Refused at writing**, by name, with nothing written: a session with holds, sectors, neighbours (or an entry to a
+    neighbour that waits), or anything received from a NAM peer. They are not written yet.
   - **Refused at reading**, by field name: a configuration, centre, code bank or adaptation snapshot that is not the
     reader's, a count over its table, a slot twice on the free stack, two flights with one key, a table that fails its
-    audit, a code held twice or not in the bank, and bytes that end inside a field.
+    audit, a code held twice or not in the bank, a registry that is not the reader's, a holder the registry does not
+    name or who holds two positions, waiting entries out of ticket order, a table or outbox over its bound, and bytes
+    that end inside a field.
   - **Caller.** `regional-scale-load --recovery` writes the flight data of the run after its last cutoff, reads it into
     a new runtime and writes it again, and reports `flight_state_bytes` and `flight_state_ms`. Two encodings that differ
     are a mismatch and exit 1.
   - **Limits.** Nothing is put on disk and nothing resumes from these bytes. The bytes carry no version or digest of
     their own, so the file that holds them has to check both. A NAM peer session that has been configured and has
-    received nothing is not seen by this writer, which reads the runtime alone.
-  - **Not written yet.** These bytes are not the whole session. Surveillance, the alerts, the controller's selection,
-    the strip's counts of entries and input faults, the quarantine queue and the training mode are not in them.
+    received nothing is not seen by this writer, which reads the runtime alone. The entry chain's position and digest
+    are not in the bytes: the file that holds them has to carry them, and the reader's chain has to be at them. The
+    scope's brightness, range and profile are the surveillance's and are not set by these bytes.
+  - **Not written yet.** These bytes are not the whole session. Surveillance, the alerts, the counts of input faults,
+    the rows set aside, the quarantine queue, the probe's counts, the host's notices and the training mode are not in
+    them.
   - **Source.** Ours.
   - **Tests.** `crates/oa-flight/src/state_tests.rs`, `tools/oa-regional-session/src/runtime/state_tests.rs`,
+    `src/runtime/entry_state_tests.rs`, `src/entry_pending/state_tests.rs`,
+    `crates/oa-relief/src/core/signin/state_tests.rs`, `crates/oa-display/src/core/interaction/state_tests.rs`,
     `src/scale_recovery_tests.rs`.
 - **OA-REG-153** The state of the alert nets that are written is read back as nets that raise in every later cycle the
   alerts, events and counts the written ones raise. It is the second part of a session state.
