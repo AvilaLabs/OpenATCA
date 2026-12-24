@@ -1,17 +1,18 @@
 //! The record of what the fusion applied to its tracks, for the 3 NM separation mode
-//! (OA-CA-090, OA-CA-092).
+//! (OA-CA-090, OA-CA-092) and for what a session keeps of an aircraft's altitude and callsign
+//! (OA-REG-098).
 //!
 //! Off unless [`fusion_enable_applied`] is called, and then it only reads the tracker's counters
 //! round each report the fusion gives the tracker: it changes no decision, no counter and no
 //! output row. The changes are appended in the order they happen to a table reserved once; a
-//! caller drains it after each advance. A change that does not fit is counted, and the caller must
-//! then take nothing it holds as still true.
+//! caller drains it after each advance. A change that does not fit is counted, and each caller
+//! says what that means for it: the separation mode and the callsigns take nothing they hold as
+//! still true; the session's altitudes stand on purpose, since without them no aircraft would have
+//! a terrain warning, and the loss is counted there.
 
 use super::*;
-use crate::applied::{
-    has_barometric_altitude, report_effect, AppliedReport, AppliedSource, TrackChange,
-};
-use crate::types::{TrackerStats, M_LOW_QUALITY};
+use crate::applied::{report_effect, AppliedReport, AppliedSource, ReportedAltitude, TrackChange};
+use crate::types::{TrackerStats, M_LOW_QUALITY, NONE_I32};
 
 /// The table and its loss count. A7.2: cold struct (one per fusion that has the record on).
 #[derive(Debug)]
@@ -86,12 +87,17 @@ pub(super) fn note(
         return;
     };
     let effect = report_effect(&before, tracker_stats(&f.tracker));
+    let (key, at_ns) = (m.addr, m.toa_ns);
     if effect.stepped {
-        push(f, TrackChange::ClockStepped);
+        let back = effect.stepped_back;
+        push(f, TrackChange::ClockStepped { back });
     }
-    if effect.began {
-        note_began(f, m.addr, m.toa_ns);
+    if effect.moved {
+        push(f, TrackChange::Moved { key, at_ns });
+    } else if effect.began {
+        note_began(f, key, at_ns);
     }
+    let adsb = matches!(source, Some(AppliedSource::Adsb(_)));
     if let (true, Some(source)) = (effect.applied, source) {
         push(
             f,
@@ -102,9 +108,29 @@ pub(super) fn note(
                 lat_e7: m.lat_e7,
                 lon_e7: m.lon_e7,
                 low_quality: m.flags & M_LOW_QUALITY != 0,
-                has_alt: has_barometric_altitude(m),
+                altitude: ReportedAltitude::of(m),
             }),
         );
+    } else if adsb && effect.taken {
+        let mut altitude = ReportedAltitude::of(m);
+        if effect.altitude_refused {
+            altitude.alt_ft = NONE_I32;
+        }
+        push(
+            f,
+            TrackChange::Taken {
+                key,
+                at_ns,
+                altitude,
+            },
+        );
+    } else if !adsb
+        && effect.taken
+        && !effect.altitude_refused
+        && key < KEY_RADAR_BASE
+        && ReportedAltitude::of(m).alt_ft != NONE_I32
+    {
+        push(f, TrackChange::Plotted { key, at_ns });
     }
 }
 
@@ -112,3 +138,7 @@ pub(super) fn note(
 pub(super) fn note_began(f: &mut Fusion, key: u32, at_ns: i64) {
     push(f, TrackChange::Began { key, at_ns });
 }
+
+#[cfg(test)]
+#[path = "applied_log_tests.rs"]
+mod tests;

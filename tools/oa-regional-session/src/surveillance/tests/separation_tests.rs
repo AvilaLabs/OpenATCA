@@ -641,7 +641,7 @@ fn a_lost_radar_a_losing_source_a_registration_notice_and_the_isr_count_are_all_
             };
             surveillance_event(&mut s, &event).unwrap();
         }
-        let radar = s.fusion.as_mut().unwrap();
+        let radar = s.tracks.radar_mut().unwrap();
         radar.test_notices = vec![oa_display::core::safety::FeedStatus {
             name: *b"B\0\0\0\0\0\0\0",
             state: FeedState::RegistrationSuspect { events: 1 },

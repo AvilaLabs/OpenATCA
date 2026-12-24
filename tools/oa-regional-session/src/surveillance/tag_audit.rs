@@ -1144,7 +1144,7 @@ pub fn drawn_blocks(s: &Surveillance) -> Option<(Vec<Drawn>, Vec<Leader>)> {
             flags: targets.flags.get(i).copied().unwrap_or(0),
             meas_age_s: targets.meas_age_s.get(i).copied().unwrap_or(0),
             r95_m: targets.r95_m.get(i).copied().unwrap_or(0.0),
-            track_ns: tracker_last_update_ns(&s.tracker, address).unwrap_or(i64::MAX),
+            track_ns: tracker_last_update_ns(s.trk(), address).unwrap_or(i64::MAX),
             alerted: block_alert(&s.scope.spans, i),
             altitude: altitude_drawn(
                 targets.alt_ft.get(i).copied(),

@@ -119,7 +119,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   no lifetime count stops it: it holds the addresses of the last 600 s and so stays flat however many
   addresses the session sees. Every address that expires is counted, and the count is written at
   close to the manifest as `baro_evidence_expired`. `baro_table_full` stays in the frame and is
-  always 0.
+  0 but for the changes the record of a session with radar had no room for (OA-REG-098).
 - **OA-REG-029** Every SFDPS count of the adapter reaches the import aggregate and the import report;
   a test destructures both structures so a new count cannot be left out.
 - **OA-REG-030** A gap over 60 s between receipt groups is a feed outage, counted per feed
@@ -688,7 +688,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `radar_use COUNTED_NOT_TRACKED`.
   - **Tracks.** An ADS-B report goes to the fusion and an aircraft seen by ADS-B and radar is one track under its
     address. An aircraft seen by radar alone is one track under a radar key (`KEY_RADAR_BASE`, 0x40000000, above every
-    address). The session's tracker becomes a one-track stub and its tables are released. The fusion applies the inputs
+    address). The session then has no tracker of its own to ask (`Tracks`). The fusion applies the inputs
     of a one-second bucket when the bucket is complete, so each frame advances it to the end of its own second. A report
     that arrives after its second (a radar plot takes 0.3 to 2.5 s) is used at its own time while it is no more than 10
     s old (OA-TRK-088), so the picture is not delayed; a plot timed after its own receipt is refused (counted, not
@@ -810,6 +810,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     applied more than the fusion's record of it holds (32,768) no callsign held stands. With no report the callsign is kept for the
     time a track without one is (60 s), though the radars go on with the track. So a flight plan is matched to its
     aircraft, and a conflict or lost-track line names it, as they are without radar.
+  - **Altitude.** The altitude, the reported rate and the assigned level left that are kept for an address-keyed track
+    are read after each advance from what the fusion applied to it.
+    - *Reports.* An ADS-B report gives its altitude and rate when the track took it and the filter did not refuse the
+      altitude. A report older than the one held changes nothing and forgets nothing, unlike in a session without
+      radar, where it starts the memory again: a second source that runs behind would hide a level left. When such a
+      report is put in its place and the filter, run again from there, refuses a later one it had taken, what that
+      later one said still stands until the next report.
+    - *Plots.* When the track has applied no ADS-B report, or none gave an altitude, for 5 s, a plot whose altitude the
+      filter took gives the track's altitude at the plot's time, with no reported rate, whether or not the plot names
+      the aircraft. So an aircraft whose ADS-B positions are refused, or that has none, keeps its terrain warning. The
+      altitude of a refused position is not used: it can be another aircraft's.
+    - *Forgetting.* A filter started again and a key given to another filter forget what was kept. An address that a
+      radar track takes then has what was kept of the radar track, its altitude included. A step back of the
+      fusion's clock clears what is kept by address; the fusion refuses the late reports that would make one, so none
+      is expected.
+    - *Full record.* The record holds 32,768 changes a frame, 40 bytes each, 1,310,720 bytes in all, with radar only.
+      What does not fit is counted in `baro_table_full` and what was kept stands, so that no aircraft loses its terrain
+      warning for it. A restart can be among it: the level memory and the fast rate of the earlier aircraft then stay,
+      and a rate read from the altitudes of the two can be false, for up to 10 s of new reports.
+    - *Limit.* The conflict alert and the terrain warning take a track as between reports only when its row says so, and
+      not from 3 s after its last report as they do without radar.
   - **Sensor profile.** `MSSR_EUROCONTROL_1997`, one for every site, since the site table carries no errors: range
     sigma 70 m and azimuth sigma 0.08 degree (EUROCONTROL 1997 MSSR standard as quoted in NLR-CR-2004-472 section 7.1
     Table 4, the row `oa-sensorsim` cites), Mode C altitude quantum 100 ft (NLR-CR-2004-472 section 3), range
@@ -1132,7 +1153,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     | Conflict alert candidate pairs | the profile's pairs | the nearest are kept, the rest dropped | `candidates_dropped` |
     | Conflict alert open alerts | 32,768 | the alert is not opened, unless an alert only held can give its place (OA-CA-076, `open_evicted`) | `open_dropped` |
     | Conflict alert log, altitude-loss log | open alerts, tracks | the entry is dropped | `overflow` |
-    | Barometric evidence | no limit (expiry at 600 s) | nothing is refused | `baro_table_full` (always 0) |
+    | Barometric evidence | no limit (expiry at 600 s) | nothing is refused | `baro_table_full` (0 but for the full record of a session with radar, OA-REG-098) |
     | Fast reported rates (OA-CA-064) | 1,000,000 | the aircraft has the default bound | `fast_rates_table_full` |
     | First reports | the profile's tracks | the report is not kept | `first_reports_overflow` |
     | Terrain warning open alerts | `max_open` | the alert is logged at once and dropped from the table | `open_full` |

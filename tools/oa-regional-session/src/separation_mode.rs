@@ -39,7 +39,7 @@ use oa_ca::{CaConfig, CaTrack};
 use oa_display::core::safety::{FeedState, FeedStatus};
 use oa_display::core::text::{text_new, text_push_str, TextBuf};
 use oa_geo::{wgs84, LatLon};
-use oa_track::applied::{AppliedReport, AppliedSource, TrackChange};
+use oa_track::applied::{AppliedReport, AppliedSource, ReportedAltitude, TrackChange};
 use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::params::{ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS};
 use oa_track::source_contract::ReportKind;
@@ -832,9 +832,8 @@ impl SeparationMode {
                     lat_e7: p.lat_e7,
                     lon_e7: p.lon_e7,
                     low_quality: false,
-                    // No tracker takes the plot here, so it says nothing of how old the track's
-                    // altitude is.
-                    has_alt: false,
+                    // No tracker takes the plot here: the track's altitude is no younger for it.
+                    altitude: ReportedAltitude::NONE,
                 }));
             }
         }
@@ -867,9 +866,11 @@ impl SeparationMode {
         }
         match change {
             TrackChange::Began { key, at_ns } => self.began(key, at_ns),
-            TrackChange::ClockStepped => self.clear(),
+            TrackChange::Moved { key, at_ns } => self.began(key, at_ns),
+            TrackChange::ClockStepped { .. } => self.clear(),
+            TrackChange::Plotted { .. } | TrackChange::Taken { .. } => {}
             TrackChange::Applied(report) => {
-                if report.has_alt {
+                if report.altitude.alt_ft != oa_track::NONE_I32 {
                     self.note_altitude(report.key, report.at_ns);
                 }
                 match report.source {
@@ -888,8 +889,7 @@ impl SeparationMode {
         }
     }
 
-    /// The filter of `key` took an altitude timed `at_ns`, from a report of any kind: it is the
-    /// track's altitude whose age is read.
+    /// The filter of `key` took an altitude timed `at_ns`, whose age is read, from any report.
     fn note_altitude(&mut self, key: u32, at_ns: i64) {
         if let Some(record) = self.record(key) {
             if at_ns >= record.since_ns {
@@ -1429,7 +1429,7 @@ mod tests {
             lat_e7: 0,
             lon_e7: 0,
             low_quality: low,
-            has_alt: true,
+            altitude: ReportedAltitude::feet(5_000),
         }));
     }
 
@@ -2039,7 +2039,7 @@ mod tests {
                 lat_e7: plot(1, at_ns).lat_e7,
                 lon_e7: plot(1, at_ns).lon_e7,
                 low_quality: false,
-                has_alt: false,
+                altitude: ReportedAltitude::NONE,
             }));
         };
         let mut m = mode();
@@ -2825,7 +2825,7 @@ mod tests {
             m.verdict(&row(KEY_RADAR_BASE, 0.1, 0.1, 10_000.0)),
             Verdict::Isr
         );
-        m.apply(TrackChange::ClockStepped);
+        m.apply(TrackChange::ClockStepped { back: true });
         assert!(m.adsb.is_empty() && m.last.is_empty());
         m.advance(50 * S);
         assert_eq!(m.now_ns, 50 * S, "the clock follows the tracker's step");
@@ -2965,7 +2965,7 @@ mod tests {
                 lat_e7: 0,
                 lon_e7: 0,
                 low_quality: false,
-                has_alt: false,
+                altitude: ReportedAltitude::NONE,
             }));
             assert_eq!(eligible_now(&m), t <= 110, "{t}");
         }

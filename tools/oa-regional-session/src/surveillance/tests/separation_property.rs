@@ -1164,7 +1164,7 @@ fn step_clock(
     followed: &mut [Followed],
 ) {
     s.separation
-        .apply(oa_track::applied::TrackChange::ClockStepped);
+        .apply(oa_track::applied::TrackChange::ClockStepped { back: true });
     let kept = now - SECOND_NS;
     for list in held {
         list.retain(|h| h.time_ns > kept);
@@ -1716,7 +1716,7 @@ fn an_aircraft_the_full_record_table_has_no_room_for_stays_at_five_miles() {
                     lat_e7: 410_000_000,
                     lon_e7: -870_000_000,
                     low_quality: false,
-                    has_alt: true,
+                    altitude: oa_track::applied::ReportedAltitude::feet(5_000),
                 },
             ));
         }

@@ -439,7 +439,7 @@ fn run_held(held: std::ops::RangeInclusive<i64>, seconds: i64) -> (Vec<Vec<i64>>
             surveillance_event(&mut s, &event).expect("position");
         }
         surveillance_finish(&mut s, None).expect("frame");
-        let taken = &mut s.fusion.as_mut().expect("fusion").test_applied;
+        let taken = &mut s.tracks.radar_mut().expect("fusion").test_applied;
         applied.push(taken.drain(..).map(|t_ns| t_ns / SECOND_NS).collect());
         let lines = source_lines(&s, second);
         if !lines.is_empty() {

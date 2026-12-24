@@ -1,6 +1,5 @@
-//! Radar fusion in the session (OA-REG-098, OA-DSP-144): fused and radar-only tracks reach the
-//! conflict alert and the scope, the two-aircraft tag and the registration notices are drawn, a
-//! session with no radar is untouched, and the same inputs give the same frames.
+//! Radar fusion in the session (OA-REG-098, OA-DSP-144): what reaches the conflict alert and the
+//! scope, that a session with no radar is untouched, and that the same inputs give the same frames.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::*;
@@ -13,6 +12,7 @@ use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::radar::{polar_of, radar_geom};
 use std::collections::BTreeSet;
 
+mod altitude_tests;
 mod late_sources_tests;
 
 /// Altitude evidence with no reported rate.
@@ -470,7 +470,7 @@ fn with_radar_no_callsign_stands_when_the_fusions_record_lost_a_change() {
         } else {
             crate::adsb_check::EVENT_ROOM
         };
-        s.fusion.as_mut().expect("radar").enable_applied(room);
+        s.tracks.radar_mut().expect("radar").enable_applied(room);
         let mut early = calling(second, 0.0, Some(b"UAL101\0\0"));
         early.source_ns -= SECOND_NS / 2;
         early.sequence -= 1;
@@ -913,7 +913,7 @@ fn registration_notices_reach_the_banner_only_with_registration_on() {
     let mut counts = Vec::new();
     for registration in [true, false] {
         let mut s = big_radar_session(registration);
-        s.fusion.as_mut().unwrap().test_notices = vec![
+        s.tracks.radar_mut().unwrap().test_notices = vec![
             notice(2, FeedState::RegistrationNotConverging { events: 1 }),
             notice(3, FeedState::RegistrationSuspect { events: 2 }),
         ];
@@ -948,7 +948,7 @@ fn notices_past_the_room_of_the_strip_end_in_a_count_of_the_radars_left_out() {
     let room = max - 5;
     for n in [3usize, 4, 10] {
         let mut s = radar_session(true);
-        s.fusion.as_mut().unwrap().test_notices = (0..n)
+        s.tracks.radar_mut().unwrap().test_notices = (0..n)
             .map(|r| {
                 notice(
                     r,
@@ -3036,7 +3036,7 @@ fn every_lost_radar_losing_source_and_notice_is_named_or_counted_with_its_own_ki
             })
         });
         for (losing, clocks, backlog, notices) in all {
-            let radar = s.fusion.as_mut().unwrap();
+            let radar = s.tracks.radar_mut().unwrap();
             radar.test_losing(losing);
             radar.test_clocks(clocks, backlog);
             radar.test_notices = (0..notices)
@@ -3187,7 +3187,7 @@ fn a_burst_after_a_gap_leaves_nothing_out_without_a_line() {
         ["A", "ADSB", "B"],
         "every source that lost reports"
     );
-    let st = s.fusion.as_ref().expect("fusion").stats();
+    let st = s.tracks.radar().expect("fusion").stats();
     // Every report is either processed at its own time or counted as too old.
     assert_eq!(st.adsb_late + st.adsb_reopened, 30, "{st:?}");
     assert!(st.adsb_late >= 19, "{st:?}");
@@ -3215,7 +3215,7 @@ fn most_losing(s: &mut Surveillance, seconds: i64, mut rows: Vec<RadarRow>, age:
             surveillance_event(s, &event).expect("position");
         }
         surveillance_finish(s, None).expect("frame");
-        let radar = s.fusion.as_ref().expect("radar");
+        let radar = s.tracks.radar().expect("radar");
         let lines = crate::radar_fusion::SourceLine::ALL.map(|kind| radar.source_count(kind));
         most = most.max(lines.iter().sum());
     }
@@ -3240,7 +3240,7 @@ fn a_feed_that_sends_every_plot_twice_names_no_source() {
     rows.extend(delayed_rows(&sites, |_| 1));
     let mut s = radar_session(false);
     assert_eq!(most_losing(&mut s, 90, rows, 0), 0);
-    let st = s.fusion.as_ref().expect("radar").stats();
+    let st = s.tracks.radar().expect("radar").stats();
     assert!(st.plots_duplicate > 20, "{st:?}");
 }
 
@@ -3280,7 +3280,7 @@ fn seconds_that_wait_for_the_work_limit_are_not_dropped_and_a_wait_past_the_boun
             surveillance_late_work_max(&mut s, max);
         }
         let losing = most_losing(&mut s, 60, held_and_sent_at_once(&sites), 0);
-        (losing, *s.fusion.as_ref().expect("radar").stats())
+        (losing, *s.tracks.radar().expect("radar").stats())
     };
     let (_, free) = run(None);
     let (losing, held) = run(Some(1));
@@ -3295,7 +3295,7 @@ fn seconds_that_wait_for_the_work_limit_are_not_dropped_and_a_wait_past_the_boun
     let mut s = radar_session(false);
     surveillance_late_work_max(&mut s, 0);
     let losing = most_losing(&mut s, 90, delayed_rows(&sites, |_| 2), 0);
-    let never = *s.fusion.as_ref().expect("radar").stats();
+    let never = *s.tracks.radar().expect("radar").stats();
     assert!(never.plots_late > 5, "{never:?}");
     assert!(losing >= 1, "{never:?}");
 }
@@ -3343,11 +3343,11 @@ fn the_cost_of_reading_a_callsign_with_radar() {
     assert!(reports.len() > 9_900, "{} are tracks", reports.len());
     let start = std::time::Instant::now();
     for _ in 0..ROUNDS {
-        let radar = s.fusion.as_mut().unwrap();
+        let radar = s.tracks.radar_mut().unwrap();
         for &(address, at_ns) in &reports {
             radar.offer_callsign(address, at_ns, (0, 0), Some(*b"UAL101\0\0"));
         }
-        note_fused_callsigns(&mut s);
+        fused_notes::note_fused_callsigns(&mut s);
     }
     let each = start.elapsed().as_nanos() / (u128::from(ROUNDS) * reports.len() as u128);
     println!(

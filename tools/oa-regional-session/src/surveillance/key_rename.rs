@@ -241,21 +241,21 @@ fn move_entry<V>(
 /// once a frame, after the fusion has advanced and before the nets. Nothing without radar fusion.
 pub(super) fn apply_key_renames(s: &mut Surveillance, frame_ns: i64) {
     s.key_renames.begin_frame();
-    let Some(radar) = s.fusion.as_ref() else {
+    let Some(radar) = s.tracks.radar() else {
         return;
     };
     let count = radar.adoptions().len();
     for index in 0..count {
         let Some(record) = s
-            .fusion
-            .as_ref()
+            .tracks
+            .radar()
             .and_then(|radar| radar.adoptions().get(index).copied())
         else {
             break;
         };
         rename_key(s, &record, frame_ns);
     }
-    if let Some(radar) = s.fusion.as_mut() {
+    if let Some(radar) = s.tracks.radar_mut() {
         radar.clear_adoptions();
     }
 }
