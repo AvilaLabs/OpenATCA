@@ -44,6 +44,7 @@
 //! `docs/requirements/interfacility.md` as what is missing.
 
 mod check;
+mod clock;
 mod notices;
 mod units;
 
@@ -197,7 +198,7 @@ struct Neighbour {
     seen: Vec<Seen>,
     /// The standing check of each flight with it.
     checks: Vec<Check>,
-    /// When its link last came up.
+    /// When its link last came up, by [`Interfacility::served_ms`].
     up_ms: i64,
     /// The numbers of point-out requests it cancelled before they reached us, newest last.
     withdrawn: Vec<u16>,
@@ -247,6 +248,9 @@ pub struct Interfacility {
     now_ns: i64,
     given_ms: i64,
     held_back_ms: i64,
+    /// The bridge's time at the last tick, and the time served by then.
+    ticked_ms: i64,
+    served_ms: i64,
     pub counters: IfcCounters,
 }
 
@@ -276,6 +280,8 @@ impl Interfacility {
             now_ns: 0,
             given_ms: 0,
             held_back_ms: 0,
+            ticked_ms: 0,
+            served_ms: 0,
             counters: IfcCounters {
                 notices_dropped: 0,
                 unbound: 0,
@@ -400,26 +406,6 @@ impl Interfacility {
         self.neighbours
             .get(neighbour)
             .map_or(self.local, |n| n.name)
-    }
-
-    /// Takes the caller's time. A clock that steps back is held: the bridge's own time goes on
-    /// from where it was, so no time-out is stretched. What was held is given back as the clock
-    /// runs on, half of each advance, until the two times are one again.
-    fn clock(&mut self, now_ns: i64) {
-        let given = ms(now_ns);
-        let advance = given.saturating_sub(self.given_ms);
-        if advance < 0 {
-            self.held_back_ms = self.held_back_ms.saturating_sub(advance);
-        } else {
-            let back = (advance / 2).min(self.held_back_ms);
-            self.held_back_ms = self.held_back_ms.saturating_sub(back);
-        }
-        self.given_ms = given;
-        self.now_ns = now_ns;
-    }
-
-    fn now_ms(&self) -> i64 {
-        self.given_ms.saturating_add(self.held_back_ms)
     }
 
     fn event(&mut self, flights: &FlightDriver, operation: FlightOperation) -> NormalizedEvent {
@@ -755,6 +741,7 @@ impl Interfacility {
             self.send_owed(neighbour);
         }
         self.release_ended(flights);
+        self.serve();
         for neighbour in 0..self.neighbours.len() {
             self.run_checks(neighbour, flights);
         }
@@ -945,7 +932,7 @@ impl Interfacility {
         let peer = self.peer(neighbour);
         match *event {
             Event::LinkUp => {
-                let now = self.now_ms();
+                let now = self.served();
                 if let Some(n) = self.neighbours.get_mut(neighbour) {
                     n.up_ms = now;
                 }

@@ -4,7 +4,7 @@
 use super::*;
 
 /// Our facility and one neighbour, whose bridge started with no flight bound.
-fn alone(flights: usize) -> World {
+pub(super) fn alone(flights: usize) -> World {
     let mut world = World::new(2, flights);
     starts_unbound(&mut world, 2);
     world.pass(20);

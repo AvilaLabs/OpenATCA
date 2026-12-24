@@ -8,6 +8,8 @@
 #[path = "common/facility.rs"]
 mod facility;
 use facility::facility;
+#[path = "interfacility_findings/clock.rs"]
+mod clock;
 #[path = "interfacility_findings/codes.rs"]
 mod codes;
 #[path = "interfacility_findings/ended.rs"]
@@ -147,6 +149,8 @@ struct World {
     wire: Vec<Vec<VecDeque<Vec<u8>>>>,
     cut: Vec<Vec<bool>>,
     now_ms: i64,
+    /// How far the clock of each side is ahead of that.
+    ahead_ms: [i64; 3],
 }
 
 /// The place of side `peer` in the list of neighbours of side `of`.
@@ -198,6 +202,7 @@ impl World {
             wire: vec![vec![VecDeque::new(); sides]; sides],
             cut: vec![vec![false; sides]; sides],
             now_ms: 1_000,
+            ahead_ms: [0; 3],
         };
         for peer in 1..sides {
             let now = world.now_ns();
@@ -231,7 +236,7 @@ impl World {
     }
 
     fn give(&mut self, from: usize, to: usize, frame: &[u8]) {
-        let now = self.now_ns();
+        let now = self.now_ns() + self.ahead_ms[to] * NS;
         let side = &mut self.sides[to];
         side.ifc
             .receive(place_of(to, from), now, frame, &mut side.flights)
@@ -265,8 +270,8 @@ impl World {
         for _ in 0..seconds {
             self.now_ms += 1_000;
             let now = self.now_ns();
-            for side in &mut self.sides {
-                side.ifc.tick(now, &mut side.flights);
+            for (side, ahead_ms) in self.sides.iter_mut().zip(self.ahead_ms) {
+                side.ifc.tick(now + ahead_ms * NS, &mut side.flights);
             }
             self.pump();
             self.deliver_but(drop);

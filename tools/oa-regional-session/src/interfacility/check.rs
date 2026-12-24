@@ -52,6 +52,8 @@ pub(super) struct Check {
     named: (u128, FlightId),
     /// When a statement last agreed, or the check began; none until the time is known.
     agreed_ms: Option<i64>,
+    /// The last statement heard did not agree.
+    differs: bool,
     /// The neighbour's latest statement on this connection, by its count.
     theirs: Option<(u32, Held)>,
     heard_ms: i64,
@@ -76,18 +78,19 @@ enum Found {
 
 impl Interfacility {
     /// Starts the check of a bound flight with every neighbour that has none, and gives those it
-    /// has the flight's present name.
+    /// has the flight's present name. A check of the flight from before it was bound goes on: its
+    /// times, its doubt and what was told of it are kept, and what is held is stated again.
     pub(super) fn watch(&mut self, key: FlightKey, flight: FlightId) {
         let named = (key.gufi, flight);
         for n in &mut self.neighbours {
-            // What the neighbour stated of it before it was bound here is stated again, but a doubt
-            // of it stands.
-            let doubt = n
-                .checks
-                .iter()
-                .any(|c| !c.bound && c.doubt && c.key == Some(key));
-            n.checks
-                .retain(|c| c.bound || (c.key != Some(key) && c.named != named));
+            let mut before: Option<Check> = None;
+            n.checks.retain(|c| {
+                let same = !c.bound && (c.key == Some(key) || c.named == named);
+                if same && before.is_none_or(|b| c.agreed_ms < b.agreed_ms) {
+                    before = Some(*c);
+                }
+                !same
+            });
             match n.checks.iter_mut().find(|c| c.key == Some(key)) {
                 Some(check) => check.named = named,
                 None => n.checks.push(Check {
@@ -95,14 +98,15 @@ impl Interfacility {
                     bound: true,
                     ending: false,
                     named,
-                    agreed_ms: None,
+                    agreed_ms: before.and_then(|b| b.agreed_ms),
+                    differs: before.is_some_and(|b| b.differs),
                     theirs: None,
-                    heard_ms: 0,
+                    heard_ms: before.map_or(0, |b| b.heard_ms),
                     ours: None,
                     number: None,
                     due_ms: 0,
-                    told_ms: None,
-                    doubt,
+                    told_ms: before.and_then(|b| b.told_ms),
+                    doubt: before.is_some_and(|b| b.doubt),
                     had: false,
                 }),
             }
@@ -268,7 +272,7 @@ impl Interfacility {
             Found::Here(key) => Some(key),
             _ => None,
         };
-        let now = self.now_ms();
+        let now = self.served();
         let Some(n) = self.neighbours.get_mut(neighbour) else {
             return;
         };
@@ -294,6 +298,7 @@ impl Interfacility {
                     ending: false,
                     named,
                     agreed_ms: Some(now),
+                    differs: false,
                     theirs: None,
                     heard_ms: now,
                     ours: None,
@@ -306,6 +311,10 @@ impl Interfacility {
                 n.checks.len() - 1
             }
         };
+        // Another check of that name, from before the flight was found here, is no longer kept.
+        for (i, other) in n.checks.iter_mut().enumerate() {
+            other.differs &= i == at || other.named != named;
+        }
         let Some(mut check) = self.check(neighbour, at) else {
             return;
         };
@@ -324,6 +333,7 @@ impl Interfacility {
             check.named = named;
         }
         let agreed = agree(&ours, self.local, &held, self.peer(neighbour));
+        check.differs = !agreed;
         if agreed {
             check.agreed_ms = Some(now);
             check.told_ms = None;
@@ -383,7 +393,7 @@ impl Interfacility {
     /// telling, as many as there is room for; the others wait for the next tick. Nothing is stated
     /// or told on a link that is not up: that is told as a lost link.
     pub(super) fn run_checks(&mut self, neighbour: usize, flights: &mut FlightDriver) {
-        let now = self.now_ms();
+        let now = self.served();
         let Some(n) = self.neighbours.get_mut(neighbour) else {
             return;
         };
@@ -392,9 +402,10 @@ impl Interfacility {
         }
         let up_ms = n.up_ms;
         // A flight not bound here is the neighbour's to state; one it states no longer goes, but for
-        // one in doubt, or one that has ended here and is not over.
+        // one in doubt, one on which the two last differed, or one that has ended here and is not over.
         n.checks.retain(|c| {
-            c.bound || c.ending || c.doubt || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS
+            let kept = c.bound || c.ending || c.doubt || c.differs;
+            kept || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS
         });
         let mut waiting = Vec::new();
         let mut at = 0;
@@ -559,10 +570,11 @@ impl Interfacility {
         if !self.write_mark(flights, key, false) {
             return Err(super::IfcError::Refused);
         }
-        let now = self.now_ms();
+        let now = self.served();
         for check in self.neighbours.iter_mut().flat_map(|n| &mut n.checks) {
             if check.key == Some(key) {
                 check.doubt = false;
+                check.differs = false;
                 check.told_ms = Some(now);
             }
         }

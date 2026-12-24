@@ -578,6 +578,9 @@ standing check, OA-IFC-032.
   or our controller has been told; one that ends while the link is
   down is stated when it is back. With a neighbour that has said nothing of the flight it is told of once and stated on. At most 64
   ended flights are kept so for a neighbour (`MAX_BOUND`); past that the oldest is dropped, and told if it was not.
+  The 38 and the 60 seconds count time in which the link was served: calls of the bridge more than 10 seconds apart, for a
+  clock that stepped forward or a caller that was late, count as 10. They run on when a flight comes to be bound, and while the
+  two last differed a check is kept though the neighbour states the flight no longer or the link is lost.
   A neighbour's statements touch only the check with
   that neighbour, and nothing is stated or told on a link that is not up, which is told as a lost link (OA-IFC-023).
   - **Source.** Ours. The 38 seconds are every send of an exchange in good order (three waits of 6 seconds, OA-IFC-011 and
@@ -601,8 +604,10 @@ standing check, OA-IFC-032.
     known only to a side that saw or heard of its holder since it was bound there: after a restart it is learned again only
     from the other side. A flight neither side has bound any more is not checked: what the neighbour's sources write of it after
     it has agreed that we do not hold it is not found. A facility that restarts does not know of the flights that ended before it.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). A clock that
-    steps forward, or a stall of 38 seconds, tells of every flight. The 38 seconds start again when a flight is bound. The work of one step is not bounded.
+    A neighbour that holds a flight that ended here with no owner, and heard of one, states that it was let go of, which is told as a difference.
+    A caller that is always more than 10 seconds late has every time here longer by as much.
+  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). The
+    work of one step is not bounded.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
     (`two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flight`,
@@ -624,6 +629,13 @@ standing check, OA-IFC-032.
     (`every_flight_that_differs_is_named_the_longest_untold_first`,
     `a_telling_pushed_out_before_it_was_taken_is_made_again`,
     `a_neighbour_silent_on_a_new_connection_has_its_time_before_it_is_told_of_again`);
+    `tools/oa-regional-session/tests/interfacility_findings/clock.rs`
+    (`a_clock_that_steps_forward_on_one_side_tells_of_nothing`,
+    `calls_that_come_late_tell_of_nothing`,
+    `a_difference_is_told_in_its_time_though_the_clock_steps`,
+    `a_silence_is_told_though_every_call_comes_late`,
+    `binding_a_flight_does_not_start_its_time_again`,
+    `a_difference_from_before_the_link_was_lost_is_told_when_it_is_back`);
     `tools/oa-regional-session/tests/interfacility_findings/ended.rs`
     (`a_flight_that_ended_here_and_is_ours_there_is_told_on_both_sides`,
     `a_flight_that_ended_here_is_stated_till_the_neighbour_has_agreed`,

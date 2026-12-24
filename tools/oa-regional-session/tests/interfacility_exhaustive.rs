@@ -13,7 +13,8 @@
 //! whose record has ended must only not be thought to have the flight. A handoff with a third unit
 //! is none of the exchange's and must not be in doubt.
 //! So that the property cannot be met by doubting everything, a run with nothing lost must end
-//! with the tables agreeing.
+//! with the tables agreeing, and no notice of the check may be given while they have never differed
+//! and nothing was lost or held on the way.
 //!
 //! The sources of each table write at the clock the bridge is given, stepped back or not.
 //!
@@ -48,13 +49,15 @@
 //! * `unowned`: no owner in either table till the feed writes one; either record ending.
 //! * `alone`: a flight only we have bound, ending on either side, the feed writing its owner, with loss
 //!   and the link lost. What changes after it ended here is not judged: neither side has it bound.
+//! * `served`: the clock of one side stepping forward or both back, and a stall of both, with nothing
+//!   lost and the feed giving the flight to the neighbour on its own table.
 //! * `crowd`: more flights than a neighbour's share of the notices, with the neighbours of a side
 //!   made up to the most there can be, and the feed writing the owner of all of them at once.
 //! * `points` (starting with our request): point-outs asked of one sector and another, approved,
 //!   refused and cancelled, with loss. Judged while none has timed out: the two books hold the same
 //!   point-outs open, or both controllers have been told.
 //!
-//! `OA_IFC_DEPTH` sets the depth of every set (`owner`, `unowned` and `alone`, the largest, are run to one less, `crowd` to two). Beyond it, orders of [`LENGTH`] actions drawn from
+//! `OA_IFC_DEPTH` sets the depth of every set (`owner`, `unowned`, `alone` and `served`, the largest, are run to one less, `crowd` to two). Beyond it, orders of [`LENGTH`] actions drawn from
 //! all of them are run from [`SEEDS`] seeds, and from [`LONG_SEEDS`] when asked for by name.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 // The flight's number names its key, its GUFI and its callsign alike.
@@ -291,6 +294,10 @@ enum Action {
     /// with no call of the bridge between.
     CancelAndOffer(usize, usize),
     ClockBack,
+    /// The clock of one side alone steps forward by a minute.
+    Step(usize),
+    /// Neither side is called for longer than the check waits.
+    Stall,
     /// The side's controller cancels the handoff its table shows.
     Cancel(usize, usize),
     /// The side's table takes a handoff with a unit that is not a neighbour.
@@ -426,6 +433,13 @@ fn feed_set(name: &'static str) -> Set {
             all.extend([Action::LoseExchanges(d), Action::End(d, 0)]);
             all.extend([US_SIDE, THEM_SIDE, UNKNOWN].map(|who| Action::Feed(d, 0, who)));
         }
+        (Owner::Feed, vec![Action::Talk], all)
+    } else if name == "served" {
+        let mut all = vec![Action::Talk, Action::Stall, Action::ClockBack];
+        for d in 0..2 {
+            all.extend([Action::Step(d), Action::Deliver(d)]);
+        }
+        all.push(Action::Feed(THEM_SIDE, 0, THEM_SIDE));
         (Owner::Feed, vec![Action::Talk], all)
     } else if name == "feed" {
         let mut all = handoffs(1, &[US_SIDE]);
@@ -573,7 +587,7 @@ fn set(name: &'static str) -> Set {
             all.push(Action::LoseExchanges(3));
             all
         }
-        "feed" | "unowned" | "crowd" | "alone" => return feed_set(name),
+        "feed" | "unowned" | "crowd" | "alone" | "served" => return feed_set(name),
         "points" => {
             points = true;
             first = Action::PointOut;
@@ -707,6 +721,12 @@ struct World {
     changed_s: [[usize; FLIGHTS]; 2],
     healed_s: usize,
     stepped_back: bool,
+    /// How far the clock of each side is ahead of the time.
+    ahead_ms: [i64; 3],
+    /// Nothing was lost or held on the way, and the two have never differed.
+    smooth: bool,
+    /// The check told of a flight all the same.
+    told_for_nothing: bool,
     /// Only our side binds the flights, those that have ended there, and those of them of which
     /// something changed since, or that a new start of ours knows nothing of: no side checks them.
     alone: bool,
@@ -782,6 +802,9 @@ impl World {
             changed_s: [[0; FLIGHTS]; 2],
             healed_s: 0,
             stepped_back: false,
+            ahead_ms: [0; 3],
+            smooth: true,
+            told_for_nothing: false,
             alone,
             over: [false; FLIGHTS],
             unchecked: [false; FLIGHTS],
@@ -869,6 +892,7 @@ impl World {
             }
             for p in 1..self.sides.len() {
                 let pair = self.pair(p, f);
+                self.smooth &= !apart(pair[0], US, pair[1], UNITS[p]);
                 if self.beliefs[p - 1][f] != Some(pair) {
                     self.beliefs[p - 1][f] = Some(pair);
                     self.unchecked[f] |= self.over[f];
@@ -892,6 +916,7 @@ impl World {
                 for f in 0..self.flights {
                     let name = std::str::from_utf8(&CALLSIGNS[f][..6]).expect("ascii");
                     if notice.text.starts_with(&format!("{TOLD} {name}")) {
+                        self.told_for_nothing |= self.smooth;
                         side.told[n][f].get_or_insert(self.gone_s);
                     }
                 }
@@ -908,7 +933,7 @@ impl World {
             } else {
                 (US_SIDE, peer - 1)
             };
-            let now = self.now_ms * NS;
+            let now = self.clock_ns(to);
             let side = &mut self.sides[to];
             let taken = |side: &Side| side.ifc.link_counters(link).map(|c| c.statements_received);
             let before = taken(side);
@@ -959,22 +984,32 @@ impl World {
         panic!("the exchange does not come to rest");
     }
 
+    /// The time by the clock of a side.
+    fn clock_ns(&self, side: usize) -> i64 {
+        (self.now_ms + self.ahead_ms[side]) * NS
+    }
+
+    fn tick(&mut self) {
+        for i in 0..self.sides.len() {
+            let now = self.clock_ns(i);
+            let side = &mut self.sides[i];
+            side.ifc.tick(now, &mut side.flights);
+        }
+        self.pump();
+    }
+
     /// `seconds` go by; nothing on the wire is delivered.
     fn pass(&mut self, seconds: usize) {
         for _ in 0..seconds {
             self.now_ms += 1_000;
             self.gone_s += 1;
-            let now = self.now_ms * NS;
-            for side in &mut self.sides {
-                side.ifc.tick(now, &mut side.flights);
-            }
-            self.pump();
+            self.tick();
         }
     }
 
     /// One of the side's own sources writes to its table.
     fn record(&mut self, side: usize, flight: usize, operation: FlightOperation) -> bool {
-        let at = self.now_ms * NS;
+        let at = self.clock_ns(side);
         let s = &mut self.sides[side];
         s.sequence += 1;
         write(
@@ -988,7 +1023,8 @@ impl World {
     }
 
     /// The side's bridge starts again with no flight bound.
-    fn restart(&mut self, i: usize, now: i64) {
+    fn restart(&mut self, i: usize) {
+        let now = self.clock_ns(i);
         // It hears its neighbour and takes a tick before its flights are bound again.
         for f in 0..self.flights {
             let marked = self.view(i, f).1;
@@ -1026,10 +1062,63 @@ impl World {
         self.record(side, flight, operation)
     }
 
+    /// Time goes by, or a clock is set.
+    fn time(&mut self, action: Action) -> bool {
+        match action {
+            Action::Unheard => {
+                for _ in 0..40 {
+                    for d in 0..4 {
+                        self.wire[d].retain(|frame| of_the_link(frame));
+                    }
+                    self.deliver_all();
+                    self.pass(1);
+                }
+            }
+            Action::Wait => {
+                self.pass(6);
+            }
+            Action::Silence => {
+                self.pass(20);
+            }
+            Action::Long => {
+                self.pass(40);
+            }
+            Action::Talk => {
+                for _ in 0..45 {
+                    self.deliver_all();
+                    self.pass(1);
+                }
+                self.deliver_all();
+            }
+            Action::ClockBack => {
+                self.now_ms -= 30_000;
+                self.stepped_back = true;
+            }
+            Action::Step(i) => {
+                self.ahead_ms[i] += 60_000;
+            }
+            Action::Stall => {
+                self.now_ms += 45_000;
+                self.gone_s += 45;
+                self.tick();
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Carries out an action; whether it could be.
     fn act(&mut self, action: Action) -> bool {
         self.now_ms += 1;
-        let now = self.now_ms * NS;
+        self.smooth &= matches!(
+            action,
+            Action::Talk
+                | Action::Deliver(_)
+                | Action::Twice(_)
+                | Action::ClockBack
+                | Action::Step(_)
+                | Action::Stall
+        );
         let done = match action {
             Action::Offer(..)
             | Action::Retract(..)
@@ -1040,7 +1129,7 @@ impl World {
             | Action::PointOutElsewhere
             | Action::Settle(..)
             | Action::Decide(_)
-            | Action::CancelPointOut => self.enter(action, now),
+            | Action::CancelPointOut => self.enter(action),
             Action::Deliver(d) => {
                 self.statements(d, true);
                 let some = !self.wire[d].is_empty();
@@ -1064,16 +1153,6 @@ impl World {
                 self.wire[d].extend(first);
                 some
             }
-            Action::Unheard => {
-                for _ in 0..40 {
-                    for d in 0..4 {
-                        self.wire[d].retain(|frame| of_the_link(frame));
-                    }
-                    self.deliver_all();
-                    self.pass(1);
-                }
-                true
-            }
             Action::Cut(d) => {
                 self.cut[d] = true;
                 self.wire[d].clear();
@@ -1083,34 +1162,22 @@ impl World {
                 self.lose_exchanges[d] = true;
                 true
             }
-            Action::Wait => {
-                self.pass(6);
-                true
-            }
-            Action::Silence => {
-                self.pass(20);
-                true
-            }
-            Action::Long => {
-                self.pass(40);
-                true
-            }
-            Action::Talk => {
-                for _ in 0..45 {
-                    self.deliver_all();
-                    self.pass(1);
-                }
-                self.deliver_all();
-                true
-            }
+            Action::Unheard
+            | Action::Wait
+            | Action::Silence
+            | Action::Long
+            | Action::Talk
+            | Action::ClockBack
+            | Action::Step(_)
+            | Action::Stall => self.time(action),
             Action::Bind(i) => self.bind_again(i),
             Action::Restart(i) => {
-                self.restart(i, now);
+                self.restart(i);
                 self.bind_again(i);
                 true
             }
             Action::RestartUnbound(i) => {
-                self.restart(i, now);
+                self.restart(i);
                 true
             }
             Action::Amend(i, f) => {
@@ -1151,11 +1218,6 @@ impl World {
                         self.write_handoff(i, f, operation, (from, to_unit))
                     })
             }
-            Action::ClockBack => {
-                self.now_ms -= 30_000;
-                self.stepped_back = true;
-                true
-            }
             Action::Cancel(i, f) => {
                 let (state, from, _) = self.view(i, f).0;
                 state != HO_NONE && self.write_handoff(i, f, HandoffOperation::Fail, (from, [0; 8]))
@@ -1180,7 +1242,15 @@ impl World {
     }
 
     /// A controller's entry; whether it could be made.
-    fn enter(&mut self, action: Action, now: i64) -> bool {
+    fn enter(&mut self, action: Action) -> bool {
+        let now = match action {
+            Action::Offer(i, _)
+            | Action::Retract(i, _)
+            | Action::Accept(i, _)
+            | Action::Settle(i, _) => self.clock_ns(i),
+            Action::Decide(_) => self.clock_ns(THEM_SIDE),
+            _ => self.clock_ns(US_SIDE),
+        };
         match action {
             Action::Offer(i, f) => {
                 let side = &mut self.sides[i];
@@ -1288,7 +1358,9 @@ impl World {
     /// is so; and whether the tables differ for any flight about the two facilities alone.
     fn judge(&mut self) -> (Option<String>, bool) {
         let mut differ = false;
-        let mut wrong = None;
+        let mut wrong = self
+            .told_for_nothing
+            .then(|| "told with nothing lost and no difference".to_owned());
         for f in 0..self.flights {
             let mut any = false;
             for p in 1..self.sides.len() {
@@ -1564,7 +1636,7 @@ fn report(name: &'static str) -> (usize, usize) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEPTH);
     let depth = match name {
-        "owner" | "unowned" | "alone" => depth - 1,
+        "owner" | "unowned" | "alone" | "served" => depth - 1,
         "crowd" => depth - 2,
         _ => depth,
     };
@@ -1613,17 +1685,18 @@ fn at_rest_the_two_facilities_agree_or_both_controllers_have_been_told() {
         "unowned",
         "crowd",
         "alone",
+        "served",
         "points",
     ]
     .map(report);
     assert_eq!(
         found.map(|f| f.0),
-        [0; 16],
+        [0; 17],
         "runs that left a controller untold"
     );
     assert_eq!(
         found.map(|f| f.1),
-        [0; 16],
+        [0; 17],
         "runs with nothing lost that left the tables differing"
     );
 }
@@ -1636,8 +1709,10 @@ fn any_action(flights: usize, neighbours: usize) -> Vec<Action> {
         Action::Long,
         Action::Talk,
         Action::ClockBack,
+        Action::Stall,
     ]);
     for d in 0..2 {
+        all.push(Action::Step(d));
         for f in 0..flights {
             all.extend([
                 Action::Amend(d, f),
@@ -1790,10 +1865,11 @@ fn at_rest_one_action_deeper_no_difference_is_left_untold() {
         ("unowned", 6),
         ("crowd", 5),
         ("alone", 6),
+        ("served", 6),
         ("points", 7),
     ]
     .map(|(name, depth)| report_to(name, depth));
-    assert_eq!(found, [(0, 0); 15]);
+    assert_eq!(found, [(0, 0); 16]);
 }
 
 // REQ: OA-IFC-026, OA-IFC-032

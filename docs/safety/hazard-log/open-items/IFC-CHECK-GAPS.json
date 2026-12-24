@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "IFC-CHECK-GAPS",
   "revisit": true,
-  "detail": "The standing check with a neighbouring facility (OA-IFC-032) can tell of a difference late, because the time without agreement starts again when a flight is bound, and it tells of flights that do not differ after a forward clock step. The work of one step is not bounded. The session does not run the exchange yet. Next: count only the time in which the link was served, carry it over a binding, bound the work, and widen the exhaustive test to these cases, before the bridge runs inside the session. Mitigates HZ-COORDINATION-001 when closed."
+  "detail": "The work of one step of the standing check with a neighbouring facility (OA-IFC-032) is not bounded. The session does not run the exchange yet. Next: bound the work and measure it with eight neighbours, before the bridge runs inside the session. Mitigates HZ-COORDINATION-001 when closed."
 }

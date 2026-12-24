@@ -1183,6 +1183,36 @@
     },
     {
       "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "a_clock_that_steps_forward_on_one_side_tells_of_nothing"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "calls_that_come_late_tell_of_nothing"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "a_difference_is_told_in_its_time_though_the_clock_steps"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "a_silence_is_told_though_every_call_comes_late"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "binding_a_flight_does_not_start_its_time_again"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/clock.rs",
+      "test_name": "a_difference_from_before_the_link_was_lost_is_told_when_it_is_back"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
       "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
       "test_name": "a_flight_that_ended_here_and_is_ours_there_is_told_on_both_sides"
     },
