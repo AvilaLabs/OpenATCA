@@ -234,6 +234,7 @@ name = "oa-display-bridge"
 version = "0.0.1"
 dependencies = [
  "oa-display-interface",
+ "oa-display-kit",
  "oa-display-stream",
  "oa-reference-adapter",
 ]

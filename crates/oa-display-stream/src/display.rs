@@ -27,6 +27,9 @@ pub struct Client {
 pub enum FromEngine {
     /// A frame, and how many frames the engine dropped for this display since the last it sent.
     Frame { skipped: u32, frame: Vec<u8> },
+    /// The engine's newest frame, which it had made `late_ns` before it sent it to a display that had just
+    /// connected.
+    Newest { late_ns: u64, frame: Vec<u8> },
     /// An entry to make, as an encoded request (the conformance kit's).
     Drive(Vec<u8>),
     /// The display's clock reads this many nanoseconds from now on (the conformance kit's).
@@ -76,6 +79,15 @@ impl Client {
                     return Ok(Some(FromEngine::Frame {
                         skipped,
                         frame: body.get(4..).unwrap_or_default().to_vec(),
+                    }));
+                }
+                Ok((Kind::Newest, body)) => {
+                    let (late, frame) = body
+                        .split_first_chunk()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+                    return Ok(Some(FromEngine::Newest {
+                        late_ns: u64::from_le_bytes(*late),
+                        frame: frame.to_vec(),
                     }));
                 }
                 Ok((Kind::Drive, body)) => return Ok(Some(FromEngine::Drive(body))),
@@ -135,7 +147,8 @@ pub const CONNECT_EVERY: Duration = Duration::from_millis(100);
 enum Link {
     /// The stream is up; the display answers on this handle.
     Up(Client),
-    Said(FromEngine),
+    /// What the engine said, and when it came.
+    Said(FromEngine, Instant),
     /// There is no stream: it ended, or a try found no engine.
     Down,
 }
@@ -144,8 +157,9 @@ enum Link {
 /// engine drives is made and its request sent. When the stream ends, or no engine is there yet, it
 /// connects again until one is. `each` is called when a message has come, before the display is given
 /// it, and at least every [`CONNECT_EVERY`] when none has: there the caller gives the display its clock
-/// and has it say what it shows of the silence, and ends the run with `false`. Returns the number of
-/// frames presented.
+/// and has it say what it shows of the silence, and ends the run with `false`. The newest frame an engine
+/// gives as the display connects is presented when it is new to the display. Returns the number of frames
+/// presented.
 pub fn serve_display<D: DisplayUnderTest>(
     path: &Path,
     position: u32,
@@ -167,11 +181,10 @@ pub fn serve_display<D: DisplayUnderTest>(
         match came {
             Ok(Link::Up(client)) => engine = Some(client),
             Ok(Link::Down) => engine = None,
-            Ok(Link::Said(message)) => {
-                presented += u64::from(matches!(message, FromEngine::Frame { .. }));
+            Ok(Link::Said(message, at)) => {
                 if let Some(client) = engine.as_mut() {
                     // An answer that cannot be sent has no engine to go to; the thread tells of the end.
-                    let _ = answer(client, display, message);
+                    let _ = answer(client, display, message, at, &mut presented);
                 }
             }
             Err(_) => {}
@@ -193,7 +206,7 @@ fn keep_connected(path: &Path, position: u32, tell: &SyncSender<Link>) {
                     return;
                 }
                 while let Ok(Some(message)) = client.receive() {
-                    if tell.send(Link::Said(message)).is_err() {
+                    if tell.send(Link::Said(message, Instant::now())).is_err() {
                         return;
                     }
                 }
@@ -210,9 +223,24 @@ fn answer(
     client: &mut Client,
     display: &mut impl DisplayUnderTest,
     message: FromEngine,
+    at: Instant,
+    presented: &mut u64,
 ) -> io::Result<()> {
     match message {
-        FromEngine::Frame { frame, .. } => client.send_reply(&display.present(&frame)),
+        FromEngine::Frame { frame, .. } => {
+            *presented += 1;
+            client.send_reply(&display.present(&frame))
+        }
+        FromEngine::Newest { late_ns, frame } => {
+            let waited = u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            match display.present_late(&frame, late_ns.saturating_add(waited)) {
+                Some(reply) => {
+                    *presented += 1;
+                    client.send_reply(&reply)
+                }
+                None => Ok(()),
+            }
+        }
         FromEngine::Clock(ns) => {
             display.at(ns);
             Ok(())

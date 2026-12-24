@@ -534,7 +534,9 @@ stopped, and the second can be stepped.
 
 **A new frame** is one that decoded and whose `sequence` differs from the sequence of the newest frame taken. A frame with the
 same sequence is a repeat, and a frame that arrives but cannot be decoded (section 5) is refused: neither is new, neither
-clears a silence, and a repeat plays no sound. A lower sequence is new, because an engine that is started anew, without the
+clears a silence, and a repeat plays no sound. A display that connects may be given the engine's newest frame with the time since it was made
+(`STREAM.md`, section 2). Such a frame is not new either when it was made before the newest frame taken was, whatever its `sequence`: when that
+time is more than the age of the picture shown. A lower sequence is new, because an engine that is started anew, without the
 log of the one before, numbers its frames from 1.
 
 **The limit** is the `frozen_limit_ns` of the picture facts (3.11) of the newest new frame when it is more than 0 and under 5 s,
@@ -543,7 +545,8 @@ the limit tighter and never looser, because `frozen_limit_ns` is about track upd
 slow sensors, while the engine publishes a frame every second whatever the sensors do, so a long or corrupt value must not
 switch the rule off. A display that has stopped hearing therefore says so 5 s after its last new frame at the latest.
 
-**Silent** is the state from the instant the age of the newest new frame (the clock's reading less its arrival) reaches the
+**Silent** is the state from the instant the age of the newest new frame (the clock's reading less its arrival, and
+what it was late by when it was given with the time since it was made) reaches the
 limit, and live is the state one nanosecond before. With no frame taken at all there is no picture to mistake for a live one,
 and the display says so in its own words (message 741).
 
@@ -575,7 +578,8 @@ tells the controller to check it.
 for the local stream). The watch runs on across the break: it is about frames, and neither the break nor a new connection is one.
 - Until the limit, the display shows the last picture as it was drawn, and nothing in it moves or ages. That picture is no older than
   the limit, as when a frame is late. A display need not say more, since a switch from one engine to another ends within the limit.
-- From the limit on, the notice stands. Its age counts from the arrival of the last new frame and not from the break.
+- From the limit on, the notice stands. Its age counts from the arrival of the last new frame and not from the break. A newest frame that is
+  already past the limit when it is given, as from an engine whose step hangs, is drawn with the notice standing and its age stated.
 - The first frame of the next engine is new, and ends the notice if one stands. An engine that goes on from the log of the one before
   gives it a higher `sequence` than any shown; one started without that log may give the number the display has, which is a repeat, and
   the frame after it is new.
@@ -587,5 +591,5 @@ for the local stream). The watch runs on across the break: it is about frames, a
 
 **The kit.** `CONFORMANCE_KIT.md` has the display state what it shows at clock readings the kit chooses, and checks the
 rules above (`silence_stated`, `silence_quiet`, `silence_entries`). The rule as a function is `oa_display_interface::silence_of`,
-`silence_take` and `silence_words`, which read no clock; `vectors/silence.txt` holds the sequences of arrivals and clock readings
+`silence_take`, `silence_take_late` (a frame given with the time since it was made) and `silence_words`, which read no clock; `vectors/silence.txt` holds the sequences of arrivals and clock readings
 with the states they must give, for a display that writes the rule itself.

@@ -70,6 +70,9 @@ clock through one function it can be given a time for is tested as it runs; the 
 states nothing fails the silence checks where the rule asks it (it is not a pass). Over the stream (`STREAM.md`) the kit's
 `StreamDisplay` sends the clock and the question as messages of kinds 7 and 8 and reads the answer, kind 9.
 
+`present_late` is for the frame a display is given as it connects to a stream (`STREAM.md`, section 2). The kit does not call it. A
+display that keeps the default passes that frame over and waits for the next.
+
 The trait is in process on purpose. A display that runs elsewhere is reached by a second
 implementation of the same trait that writes the frame to a stream and reads the reply from it (the
 local stream transport, `docs/interface/STREAM.md`, is that implementation, `StreamDisplay`); the checks do not change.

@@ -151,7 +151,7 @@
     {
       "requirement_id": "OA-DIF-024",
       "file": "crates/oa-display-stream/tests/stream.rs",
-      "test_name": "publishing_with_no_display_connected_does_nothing"
+      "test_name": "publishing_with_no_display_connected_makes_none"
     },
     {
       "requirement_id": "OA-DIF-024",

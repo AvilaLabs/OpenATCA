@@ -49,6 +49,8 @@ pub struct SilenceWatch {
     pub sequence: u64,
     /// The display's monotonic time when that frame arrived.
     pub arrived_ns: u64,
+    /// How long before that the engine had made it: 0 for a frame that came as it was made.
+    pub late_ns: u64,
     /// The limit that frame gave, in nanoseconds ([`silence_limit_ns`]).
     pub limit_ns: u64,
 }
@@ -60,7 +62,8 @@ pub enum Silence {
     NoFrame,
     /// A new frame arrived within the limit.
     Live,
-    /// No new frame for the limit or longer; `age_ns` is the time since the newest arrived.
+    /// No new frame for the limit or longer; `age_ns` is the time since the newest arrived, and what
+    /// it was late by.
     Silent { age_ns: u64 },
 }
 
@@ -86,13 +89,37 @@ pub fn silence_take(
     sequence: u64,
     frozen_limit_ns: Option<i64>,
 ) -> bool {
-    if watch.seen && watch.sequence == sequence {
+    silence_take_late(watch, now_ns, 0, sequence, frozen_limit_ns)
+}
+
+/// Whether a frame of sequence `sequence` that arrives at `now_ns`, `late_ns` after the engine made
+/// it, is new: its sequence is not the newest taken, and it was not made before that one was.
+pub const fn silence_is_new(
+    watch: &SilenceWatch,
+    now_ns: u64,
+    late_ns: u64,
+    sequence: u64,
+) -> bool {
+    !watch.seen || (watch.sequence != sequence && late_ns <= age_of(watch, now_ns))
+}
+
+/// [`silence_take`] of a frame the engine had made `late_ns` before it arrived: its age runs from when
+/// it was made.
+pub fn silence_take_late(
+    watch: &mut SilenceWatch,
+    now_ns: u64,
+    late_ns: u64,
+    sequence: u64,
+    frozen_limit_ns: Option<i64>,
+) -> bool {
+    if !silence_is_new(watch, now_ns, late_ns, sequence) {
         return false;
     }
     *watch = SilenceWatch {
         seen: true,
         sequence,
         arrived_ns: now_ns,
+        late_ns,
         limit_ns: silence_limit_ns(frozen_limit_ns),
     };
     true
@@ -112,13 +139,19 @@ pub fn silence_take_frame(
     )
 }
 
+/// How long ago the newest frame taken was made, at `now_ns`.
+const fn age_of(watch: &SilenceWatch, now_ns: u64) -> u64 {
+    let since = now_ns.saturating_sub(watch.arrived_ns);
+    since.saturating_add(watch.late_ns)
+}
+
 /// What the display says of the picture at `now_ns`. Silent from the instant the age reaches the
-/// limit; a clock read earlier than the arrival gives age 0 (a monotonic clock does not go back).
+/// limit; a clock read earlier than the arrival adds nothing to it (a monotonic clock does not go back).
 pub const fn silence_of(watch: &SilenceWatch, now_ns: u64) -> Silence {
     if !watch.seen {
         return Silence::NoFrame;
     }
-    let age_ns = now_ns.saturating_sub(watch.arrived_ns);
+    let age_ns = age_of(watch, now_ns);
     if age_ns >= watch.limit_ns {
         Silence::Silent { age_ns }
     } else {

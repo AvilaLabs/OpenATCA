@@ -1,6 +1,6 @@
-# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057)
+# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057, OA-DIF-059)
 
-Version 1. The engine serves presentation frames to one or more displays over a Unix socket. This is the
+Version 2 (2 adds the newest frame a display is given as it connects, kind 10; a display that says version 1 is served as before). The engine serves presentation frames to one or more displays over a Unix socket. This is the
 second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
 (`ENTRY_REQUEST.md`) and the report (`PRESENTATION_REPORT.md`) are bytes and are not changed by how they travel. The
 code is `crates/oa-display-stream` (std only, no dependency but the interface and the kit's trait) and the engine's
@@ -18,12 +18,12 @@ that port serves one page and one WebSocket.
 ## 2. Messages
 
 Each message is `u32` length (little endian, counting the kind byte and the payload), a kind byte and the payload. A
-reader refuses a length of 0, a length over its limit (4 MiB and 5 bytes from the engine, 1 MiB from a display) and a
+reader refuses a length of 0, a length over its limit (4 MiB and 9 bytes from the engine, 1 MiB from a display) and a
 kind it does not know, in that order and before it reads the message; the stream is then closed.
 
 | Kind | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | display | `OADS`, stream version `u16` (1), position `u32`; the first message, and the only one allowed first |
+| 1 | Hello | display | `OADS`, stream version `u16` (2, or 1), position `u32`; the first message, and the only one allowed first |
 | 2 | Frame | engine | `u32` frames dropped for this display since the last it was sent, then the encoded frame |
 | 3 | Request | display | an encoded entry request |
 | 4 | Report | display | an encoded presentation report |
@@ -32,6 +32,14 @@ kind it does not know, in that order and before it reads the message; the stream
 | 7 | Clock | engine | the display's monotonic clock reads this from now on: `u64` nanoseconds (the kit's `at`) |
 | 8 | Ask | engine | what does the display show of the silence rule at its clock? No payload (the kit's `silence`) |
 | 9 | Silence | display | the answer to Ask: one byte 0 when the display states nothing, otherwise 1, `shown` and `picture_kept` a byte each, the age as `u64` and the count of entries not confirmed as `u32`, 15 bytes |
+| 10 | Newest | engine | `u64` nanoseconds since the engine made its newest frame, then that frame, encoded |
+
+**The newest frame** (kind 10) comes to a display that says version 2, before any other frame, when the engine has made one.
+It is that one frame and never one before it. The age is of the engine's own monotonic clock, from when it made the frame to when it writes the
+message, so the display compares no clock with the engine's. The display counts the picture's age from when the frame was made: its arrival less that
+age. When it has shown that frame, or one made after it, it is no new picture: the display draws nothing, starts no sound and sends no answer
+(`PRESENTATION_FRAME.md`, section 8). Otherwise it answers as to any frame. A version 1 display closes the stream at a kind it does not know,
+so it is not sent this one and has the next frame, up to a second later.
 
 Kinds 7 to 9 are the conformance kit's, for the rule of `PRESENTATION_FRAME.md` section 8: the engine side of a stream that is not the kit sends none, so an engine and a display that do not run the kit are unchanged. A Clock is queued in order with the frames, so a display reads the time before the frame it stamps.
 
@@ -48,8 +56,9 @@ refusal. The kit's `StreamDisplay` reads to that message, so a reply is whole.
 | write timeout | 5 s | the display is disconnected |
 
 The engine never waits for a display. `Server::publish` takes one lock for each display for the length of a push and
-returns; a thread for each display writes its queue. With no display connected it does nothing (no copy, no
-allocation). With displays it makes one copy of the frame, shared by all of them. A display that falls behind keeps
+returns; a thread for each display writes its queue. It makes one copy of the frame, shared by
+all of them, and keeps it for a display that connects before the next; with no display connected the copy goes into the memory of the last. The
+newest frame of a display that connects takes one place in its queue and is no further copy, however often it connects. A display that falls behind keeps
 the newest frames, as the design says. Counts for each display (`offered`, `sent`, `dropped`, `oversize`,
 `bytes_sent`, `received`, `received_dropped`) are in `Server::stats`.
 
@@ -61,15 +70,15 @@ a display.
 
 A disconnect reaches the harness as a `Disconnected` message and nothing more. The engine's rule is the report rule
 of `PRESENTATION_REPORT.md` section 4 unchanged: a frame sent without a good report back counts, and after 4
-DISPLAY NOT PRESENTING (kind 20) stands in the frame, until the first good report. A display that reconnects takes
-the next frame and its first good report clears the status. No state of the stream is held in the session.
+DISPLAY NOT PRESENTING (kind 20) stands in the frame, until the first good report. The first good report of a display that reconnects
+clears the status. No state of the stream is held in the session.
 
 **A display connects again by itself.** When the stream ends, or no engine is there yet, the display waits 100 ms, connects to the same
 path and says hello, for as long as it takes. It does not stop trying and does not ask the controller. The wait keeps a dead path from
 costing more than ten tries a second; it does not grow, because a switch between engines has 5 s in all. A connection to an engine that
 hangs can wait without end, so it is made where it holds up neither the drawing nor the display's clock. The hello says the same
-position; the display's own numbers of its entries and reports go on. The engine sends nothing of what was missed: the next frame is the
-whole picture. What the display shows meanwhile is `PRESENTATION_FRAME.md` section 8. `serve_display` and the web bridge do this (OA-DIF-057).
+position; the display's own numbers of its entries and reports go on. The engine gives it its newest frame at once (section 2)
+and nothing else of what was missed: each frame is the whole picture. What the display shows meanwhile is `PRESENTATION_FRAME.md` section 8. `serve_display` and the web bridge do this (OA-DIF-057).
 
 An engine that is started at the path of one that died takes the path over in one step (a new socket is renamed onto it),
 so a display that connects finds the dead socket, which refuses it, or the new one. An engine is refused a path where

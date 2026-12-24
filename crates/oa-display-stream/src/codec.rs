@@ -8,11 +8,11 @@ use std::io::{self, Read, Write};
 
 /// The bytes of a hello payload, which a display sends first.
 pub const HELLO_MAGIC: [u8; 4] = *b"OADS";
-/// The stream version this crate speaks.
-pub const HELLO_VERSION: u16 = 1;
-/// The largest message a reader takes unless told another limit: a frame of 4 MiB and its 4-byte
-/// count of frames skipped, and the kind.
-pub const DEFAULT_MAX_MESSAGE: usize = 4 * 1024 * 1024 + 5;
+/// The stream version this crate speaks. A display of version 1 is not sent a [`Kind::Newest`].
+pub const HELLO_VERSION: u16 = 2;
+/// The largest message a reader takes unless told another limit: a frame of 4 MiB, the 8 bytes of its age
+/// ahead of it, and the kind.
+pub const DEFAULT_MAX_MESSAGE: usize = 4 * 1024 * 1024 + 9;
 
 /// What a message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,9 @@ pub enum Kind {
     Ask,
     /// Display to engine: the answer to [`Kind::Ask`], see [`encode_silence`].
     Silence,
+    /// Engine to display, as it connects: a `u64` of nanoseconds since the engine made its newest frame,
+    /// then that frame, encoded.
+    Newest,
 }
 
 impl Kind {
@@ -53,6 +56,7 @@ impl Kind {
             Kind::Clock => 7,
             Kind::Ask => 8,
             Kind::Silence => 9,
+            Kind::Newest => 10,
         }
     }
 
@@ -67,6 +71,7 @@ impl Kind {
             7 => Kind::Clock,
             8 => Kind::Ask,
             9 => Kind::Silence,
+            10 => Kind::Newest,
             _ => return None,
         })
     }

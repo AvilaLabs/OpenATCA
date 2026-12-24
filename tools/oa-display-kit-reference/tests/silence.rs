@@ -272,3 +272,44 @@ fn the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the
     }
     assert!(compared > 20, "{compared} frames compared");
 }
+
+// Derivation: the display takes a frame at 10 s. At 11 s it connects again and is given the same frame, made
+// 1 s before: nothing is drawn and no report made, and the notice comes at 15 s as it would have. A frame
+// made before it is older whatever its number. A display that has shown nothing and is given a frame made
+// 60 s before, by an engine whose step hangs, draws it and says its age at once.
+// REQ: OA-DIF-059
+#[test]
+fn the_newest_frame_is_drawn_once_and_ages_from_when_it_was_made() {
+    let scenarios = load_dir(&committed()).unwrap();
+    let mixed = scenarios.iter().find(|s| s.name == "conflict_mixed");
+    let frame = frames(mixed.unwrap())[0];
+    let limit = u64::try_from(limit_of(frame)).unwrap().min(5_000 * MS);
+    let mut display = reference_display().unwrap();
+    display.at(10_000 * MS);
+    assert!(display.present(frame).report.is_some());
+    let drawn = display.drawn_text().to_owned();
+    display.at(11_000 * MS);
+    assert!(display.present_late(frame, 1_000 * MS).is_none());
+    let (mut older, _) = dif::decode(frame).unwrap();
+    older.header.sequence += 1;
+    let mut bytes = Vec::new();
+    dif::encode(&older, &mut bytes).unwrap();
+    assert!(display.present_late(&bytes, 1_001 * MS).is_none());
+    assert_eq!(display.drawn_text(), drawn);
+    let mut shown = |now: u64| {
+        display.at(now);
+        display.silence().unwrap()
+    };
+    assert!(!shown(10_000 * MS + limit - 1).shown);
+    assert!(shown(10_000 * MS + limit).shown);
+
+    let mut fresh = reference_display().unwrap();
+    fresh.at(1_000 * MS);
+    let reply = fresh.present_late(frame, 60_000 * MS).unwrap();
+    let report = dif::decode_report(&reply.report.unwrap()).unwrap();
+    let engine_time = dif::decode(frame).unwrap().0.header.engine_time_ns;
+    assert!(report.visible_ns >= engine_time + 60_000_000_000);
+    let notice = fresh.silence().unwrap();
+    assert!(notice.shown && notice.picture_kept);
+    assert_eq!(notice.age_ns, 60_000 * MS);
+}

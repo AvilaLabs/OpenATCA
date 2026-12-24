@@ -10,7 +10,7 @@ use oa_reference_display::display::{Display, DisplaySetup};
 use oa_reference_display::report::ReportId;
 use oa_reference_display::setup::{ScopeProfile, ScopeView};
 use oa_reference_display::silence::silence_screen_text;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The position the reference display reports itself as.
 const POSITION: u32 = 1;
@@ -61,20 +61,30 @@ impl ReferenceDisplay {
     /// [`encode_report`]. The web demo's bridge does this when the page says it has drawn.
     pub fn draw(&mut self, frame: &[u8]) -> Result<Drawn, String> {
         let (decoded, info) = dif::decode(frame).map_err(|e| e.reason().to_owned())?;
+        self.display.draw_at(self.now_ns, &decoded)?;
+        Ok(self.reported(decoded, info.digest))
+    }
+
+    /// [`ReferenceDisplay::draw`] of the engine's newest frame, made `late_ns` ago; `None` when the
+    /// display has shown it or a later one.
+    pub fn draw_late(&mut self, frame: &[u8], late_ns: u64) -> Result<Option<Drawn>, String> {
+        let (decoded, info) = dif::decode(frame).map_err(|e| e.reason().to_owned())?;
+        let drawn = self.display.draw_late(self.now_ns, late_ns, &decoded)?;
+        Ok(drawn.map(|_| self.reported(decoded, info.digest)))
+    }
+
+    /// The report of the frame just drawn.
+    fn reported(&mut self, frame: dif::PresentationFrame, frame_digest: [u8; 32]) -> Drawn {
         self.report_seq += 1;
         let id = ReportId {
-            frame_digest: info.digest,
+            frame_digest,
             position: POSITION,
             display_seq: self.report_seq,
             visible_ns: 0,
         };
-        self.display.draw_at(self.now_ns, &decoded)?;
         let mut report = dif::PresentationReport::default();
-        self.display.report(&decoded, &id, &mut report);
-        Ok(Drawn {
-            frame: decoded,
-            report,
-        })
+        self.display.report(&frame, &id, &mut report);
+        Drawn { frame, report }
     }
 
     /// The words the last draw put on the screen (see `Display::drawn_text`).
@@ -82,14 +92,20 @@ impl ReferenceDisplay {
         self.display.drawn_text()
     }
 
-    fn report_of(&mut self, frame: &[u8]) -> Result<Vec<u8>, String> {
-        let start = Instant::now();
-        let mut drawn = self.draw(frame)?;
-        // The frame became visible when the draw was done: the engine's time of it and what the
-        // draw took.
-        let took = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
-        drawn.report.visible_ns = drawn.frame.header.engine_time_ns.saturating_add(took);
-        encode_report(&drawn.report)
+    /// The report of `drawn`, whose draw began at `start`, of a frame made `late_ns` before that.
+    fn report_of(drawn: Drawn, start: Instant, late_ns: u64) -> Reply {
+        // The frame became visible when the draw was done: the engine's time of it, what it was late by
+        // and what the draw took.
+        let since = start
+            .elapsed()
+            .saturating_add(Duration::from_nanos(late_ns));
+        let took = i64::try_from(since.as_nanos()).unwrap_or(i64::MAX);
+        let mut report = drawn.report;
+        report.visible_ns = drawn.frame.header.engine_time_ns.saturating_add(took);
+        Reply {
+            report: encode_report(&report).ok(),
+            ..Reply::default()
+        }
     }
 }
 
@@ -117,14 +133,19 @@ impl DisplayUnderTest for ReferenceDisplay {
                 ..Reply::default()
             };
         }
-        match self.report_of(frame) {
-            Ok(report) => Reply {
-                report: Some(report),
-                ..Reply::default()
-            },
-            // A frame that reads and cannot be drawn gives no report; the kit names it.
-            Err(_) => Reply::default(),
-        }
+        let start = Instant::now();
+        // A frame that reads and cannot be drawn gives no report; the kit names it.
+        self.draw(frame).map_or_else(
+            |_| Reply::default(),
+            |drawn| Self::report_of(drawn, start, 0),
+        )
+    }
+
+    /// A frame that cannot be drawn is waited past: the next one is refused by [`Self::present`].
+    fn present_late(&mut self, frame: &[u8], late_ns: u64) -> Option<Reply> {
+        let start = Instant::now();
+        let drawn = self.draw_late(frame, late_ns).ok()??;
+        Some(Self::report_of(drawn, start, late_ns))
     }
 
     fn enter(&mut self, entry: &dif::EntryRequest) -> Option<Vec<u8>> {

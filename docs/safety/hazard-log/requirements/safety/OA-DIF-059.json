@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-059",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a display that connects waited for the next frame, a controller would be without the picture for up to a second more after a switch; if the frame it is given were counted from its arrival, an old picture would be shown as live; and if it were taken for new again, an alert would sound twice."
+}

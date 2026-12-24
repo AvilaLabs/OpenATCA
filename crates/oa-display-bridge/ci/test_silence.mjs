@@ -33,6 +33,9 @@ test('the page runs every line of the shared vectors to the result they state', 
     if (verb === 'take') {
       const limit = args[2] === '-' ? null : BigInt(args[2]);
       got = r.silenceTake(w, BigInt(args[0]), BigInt(args[1]), limit) ? 'new' : 'repeat';
+    } else if (verb === 'late') {
+      const limit = args[3] === '-' ? null : BigInt(args[3]);
+      got = r.silenceTake(w, BigInt(args[0]), BigInt(args[2]), limit, BigInt(args[1])) ? 'new' : 'repeat';
     } else if (verb === 'at') {
       const s = r.silenceOf(w, BigInt(args[0]));
       got = s.state === 'silent' ? `silent ${s.age}` : s.state;
@@ -43,7 +46,7 @@ test('the page runs every line of the shared vectors to the result they state', 
     }
     if (want !== undefined) { assert.equal(got, want, line); checked += 1; }
   }
-  assert.ok(checked >= 37, `${checked} results checked`);
+  assert.ok(checked >= 53, `${checked} results checked`);
 });
 
 test('the page words are the interface words', () => {
@@ -61,6 +64,6 @@ test('the notice is above every layer, outside the scope, and the scope is never
 });
 
 test('only a new frame clears the count of entries, and an entry is counted unless the rule says live', () => {
-  assert.match(html, /if \(!silenceTake\(watch, clockNs\(\), BigInt\(m\.seq\), BigInt\(m\.limit_ns\)\)\) \{ send\(\{ t: "drawn", seq: m\.seq \}\); return; \}\n\s*entriesUnanswered = 0;/);
+  assert.match(html, /if \(!silenceTake\(watch, clockNs\(\), BigInt\(m\.seq\), BigInt\(m\.limit_ns\), BigInt\(m\.late_ns\)\)\) \{ send\(\{ t: "drawn", seq: m\.seq \}\); return; \}\n\s*entriesUnanswered = 0;/);
   assert.match(html, /if \(silenceOf\(watch, clockNs\(\)\)\.state !== "live"\) entriesUnanswered \+= 1;/);
 });

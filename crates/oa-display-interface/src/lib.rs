@@ -48,9 +48,10 @@ pub use report::{
     ROW_LIST_TERRAIN, TEXT_FLOOR_OTHER_TENTHS, TEXT_FLOOR_QUICK_TENTHS, URGENCIES, URGENCY_STATUS,
 };
 pub use silence::{
-    silence_limit_ns, silence_of, silence_take, silence_take_frame, silence_words, Silence,
-    SilenceWatch, SILENCE_ENTRY_MSG, SILENCE_ENTRY_WORDS, SILENCE_LIMIT_MAX_NS, SILENCE_MSG,
-    SILENCE_NO_FRAME_MSG, SILENCE_NO_FRAME_WORDS, SILENCE_SHOW_WITHIN_NS,
+    silence_is_new, silence_limit_ns, silence_of, silence_take, silence_take_frame,
+    silence_take_late, silence_words, Silence, SilenceWatch, SILENCE_ENTRY_MSG,
+    SILENCE_ENTRY_WORDS, SILENCE_LIMIT_MAX_NS, SILENCE_MSG, SILENCE_NO_FRAME_MSG,
+    SILENCE_NO_FRAME_WORDS, SILENCE_SHOW_WITHIN_NS,
 };
 pub use text::{Text, TEXT_MAX};
 pub use wire::{HEADER_LEN, MAGIC, SECTION_HEADER_LEN};

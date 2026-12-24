@@ -2831,7 +2831,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   frame, the loss is counted for that display, and the display is told with the next frame it reads how many it missed.
   Another display is not affected, and the engine's call to publish never waits for a socket: a thread for each display
   writes its queue, and a display that stops reading is disconnected after the write timeout. With no display connected
-  the call does nothing.
+  the call keeps the frame for the next one (OA-DIF-059).
 - **OA-DIF-025** A display that disconnects, or whose reports stop for any reason, is read by the engine as missed
   reports and by no rule of its own: the frames without a good report count, and after 4 DISPLAY NOT PRESENTING (kind 20)
   is raised and the next good report clears it (OA-DIF-017). The disconnect is also given to the harness so it can say
@@ -3072,8 +3072,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   as soon as the session is its own (OA-REG-139), before its first frame, on a thread of its own, trying every 10 ms: the old engine's lock can be
   free before its socket is closed. An engine that is closed lets the path go before the lock. A supervisor gives both engines the one path.
   The end says how many displays there were, how many went, and the frames sent and lost.
-  - **Limits.** A display that connects after the first frame of the new engine has its picture from the second, up to 1 s later. The reports and
-    entries of these displays are not taken, so a display that does not present is not told to the controller here (OA-DIF-017).
+  - **Limits.** The reports and entries of these displays are not taken, so a display that does not present is not told to the controller here (OA-DIF-017).
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-003.
   - **Tests.** `tools/oa-regional-measure/tests/serving_displays.rs` (`a_display_hears_the_engine_that_serves_and_then_the_standby_at_the_same_path`,
@@ -3091,6 +3090,19 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent`),
     `tools/oa-regional-measure/tests/serving_displays.rs` (`a_display_over_a_killed_engine_says_nothing_when_a_standby_comes_and_the_age_when_none_does`),
     `tools/oa-display-kit-reference/tests/silence.rs` (`the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before`).
+
+- **OA-DIF-059** A display that connects is given the engine's newest frame at once, with the time since the engine made it by the engine's own
+  monotonic clock (`Kind::Newest`, stream version 2). It is one frame, the newest, and takes one place in that display's queue with no further copy, however
+  often a display connects. The age of the picture runs from when the frame was made. A display that has shown that frame, or one made after it, takes
+  it for no new picture: it draws nothing, starts no sound, sends no report, and its silence runs on (`silence_is_new`, `silence_take_late`). A frame an engine has made
+  before its path was open is given to the displays that connect then. A display of stream version 1 is not sent it, and one that does not say that it counts
+  the age (`DisplayUnderTest::present_late`) passes it over; both have the next frame.
+  - **Limits.** What the frame took from the engine's write to the display's read is not in its age. After a frame over the size limit there is none to give until the next.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-stream/tests/stream.rs` (`a_display_that_connects_is_given_the_newest_frame_once_with_its_age_and_then_the_next`,
+    `a_display_of_stream_version_1_is_given_no_newest_frame_and_waits_for_the_next`), `tools/oa-display-kit-reference/tests/silence.rs`
+    (`the_newest_frame_is_drawn_once_and_ages_from_when_it_was_made`), `docs/interface/vectors/silence.txt` (the `late` lines, run by the interface crate and by the page).
 
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
   the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's

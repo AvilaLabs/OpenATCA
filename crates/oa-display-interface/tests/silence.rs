@@ -248,6 +248,12 @@ fn run_vector(w: &mut SilenceWatch, line: &str) -> Option<String> {
             let new = silence_take(w, now.parse().unwrap(), seq.parse().unwrap(), limit);
             Some(String::from(if new { "new" } else { "repeat" }))
         }
+        ["late", now, late, seq, limit] => {
+            let limit = (limit != "-").then(|| limit.parse::<i64>().unwrap());
+            let (now, late) = (now.parse().unwrap(), late.parse().unwrap());
+            let new = silence_take_late(w, now, late, seq.parse().unwrap(), limit);
+            Some(String::from(if new { "new" } else { "repeat" }))
+        }
         ["at", now] => Some(match silence_of(w, now.parse().unwrap()) {
             Silence::NoFrame => "noframe".to_owned(),
             Silence::Live => "live".to_owned(),
@@ -287,5 +293,5 @@ fn the_vectors_a_display_checks_its_own_rule_against_give_the_states_they_state(
             checked += 1;
         }
     }
-    assert!(checked >= 37, "{checked} results checked");
+    assert!(checked >= 53, "{checked} results checked");
 }
