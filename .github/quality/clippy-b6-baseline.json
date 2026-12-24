@@ -30,6 +30,7 @@
     "oa-display-kit-reference": {"too_many_lines":0,"too_many_arguments":0},
     "oa-display-bridge": {"too_many_lines":0,"too_many_arguments":0},
     "oa-display-demo": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-display-screen": {"too_many_lines":0,"too_many_arguments":0},
     "oa-display-stream": {"too_many_lines":0,"too_many_arguments":0},
     "oa-display-present": {"too_many_lines":1,"too_many_arguments":0},
     "oa-dof": {"too_many_lines":0,"too_many_arguments":0},
