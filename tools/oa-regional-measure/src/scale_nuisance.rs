@@ -14,7 +14,9 @@ use crate::recordings_reader::RecordingSource;
 use crate::recordings_stream::{stream_normalized_events, StreamInput};
 use crate::scale_clip::Ticker;
 use crate::scale_load::LoadVariant;
-use crate::scale_run::{centre_for, measure_step, new_runtime_with_ca_preset, profile_for};
+use crate::scale_run::{
+    centre_for, measure_step, new_runtime_with_ca_preset, percentile, profile_for,
+};
 use crate::session::ReceiptBatch;
 use oa_ca::{Alert, CaConfig};
 use oa_regional_session::separation_mode::SeparationSettings;
@@ -146,6 +148,12 @@ pub struct ClipSetup<'a> {
     pub separation: Option<SeparationSettings>,
     /// Areas to inhibit conflict alert in for the whole run (OA-CA-035); none by default.
     pub inhibits: &'a [crate::scale_inhibit::InhibitBox],
+    /// The directory of simulated radar files the session fuses with the clip; none by default.
+    pub radar: Option<&'a Path>,
+    /// The spells in which the session, not the judging, is kept from the ADS-B of some aircraft.
+    pub adsb_gaps: Option<crate::scale_radar::AdsbGaps>,
+    /// Where the spells of the alerts are written ([`crate::scale_spells`]).
+    pub spells: Option<&'a Path>,
 }
 
 /// [`run_clip_probed`] over the part of the clip whose receipt time, Unix seconds, is in
@@ -175,19 +183,23 @@ pub fn run_clip_windowed(
     if let Some(settings) = setup.separation {
         crate::runtime::regional_set_separation(&mut runtime, settings);
     }
+    let mut sources = crate::scale_radar::Sources::attach(setup, &mut runtime)?;
     let mut nuisance = Nuisance::new(config);
     let mut load = crate::scale_alert_load::AlertLoad::new();
     let mut hidden = crate::scale_inhibit::HiddenRuns::default();
     nuisance.set_probes(probes);
     let mut previous_rows = 0u64;
+    let mut spells = crate::scale_spells::Spells::default();
+    let mut step_ns: Vec<u64> = Vec::new();
     let mut index = 0u32;
     let mut peak_tracks = 0u32;
     let mut dump = String::new();
     let mut step = |receipt_ns: i64,
-                    events: Vec<NormalizedEvent>,
+                    mut events: Vec<NormalizedEvent>,
                     route_text: crate::input::RouteTexts|
      -> Result<(), String> {
         nuisance.record_events(&events);
+        sources.offer(&mut runtime, &mut events, receipt_ns)?;
         if index == 0 {
             for area in setup.inhibits {
                 crate::measure_access::inhibit_conflict_alert(
@@ -209,7 +221,11 @@ pub fn run_clip_windowed(
             .map_err(|text| format!("second {index}: {text}"))?;
         index += 1;
         peak_tracks = peak_tracks.max(sample.tracks);
+        step_ns.push(sample.step_ns);
         let s = &frame.surveillance;
+        if setup.spells.is_some() {
+            spells.frame(receipt_ns / SECOND_NS, s);
+        }
         nuisance.note_tracks(
             &s.flags,
             s.ca_rate_unknown_rows,
@@ -261,6 +277,12 @@ pub fn run_clip_windowed(
         "reported vertical rates the altitudes disagreed with (rate disagrees) {}\n",
         runtime.rate_disagrees()
     ));
+    report.push_str(&sources.report());
+    report.push_str(&step_line(&mut step_ns));
+    if let Some(path) = setup.spells {
+        oa_sealed::refuse(path).map_err(|e| e.to_string())?;
+        std::fs::write(path, spells.text()).map_err(|e| e.to_string())?;
+    }
     let (feed_ns, feed_clamps) = runtime.feed_expected_interval();
     let (held_low, held_high, reads) = runtime.feed_hold_counts();
     report.push_str(&format!(
@@ -271,7 +293,9 @@ pub fn run_clip_windowed(
         held_high,
         reads
     ));
-    report.push_str(&rate_stats_text(runtime.rate_stats()));
+    report.push_str(&crate::scale_rate_dump::rate_stats_text(
+        runtime.rate_stats(),
+    ));
     nuisance.scan_losses(nuisance.last_ns + JUDGE_LAG_NS + SECOND_NS);
     Ok((
         report,
@@ -279,6 +303,17 @@ pub fn run_clip_windowed(
         nuisance.probe_text().to_string(),
         nuisance.loss_events(),
     ))
+}
+
+/// The time of the session's step for one frame, over the run.
+fn step_line(step_ns: &mut [u64]) -> String {
+    let ms = |ns: u64| ns as f64 / 1.0e6;
+    let mean = step_ns.iter().sum::<u64>() / (step_ns.len() as u64).max(1);
+    let [p50, p99, most] = [50, 99, 100].map(|p| ms(percentile(step_ns, p)));
+    format!(
+        "step of a frame, ms: mean {:.1}, median {p50:.1}, 99 % {p99:.1}, most {most:.1}\n",
+        ms(mean)
+    )
 }
 
 /// What the session gave the conflict alert for each aircraft of a pair at one frame, and what that
@@ -352,59 +387,6 @@ pub(crate) fn trace_line(
         vb.3,
         alert.map_or("none".into(), |x| format!("ttl_first {:.1}", x.ttl_first_s)),
     )
-}
-
-/// How the reported rate of an aircraft ages in the feed, from its consecutive reports (row w2-62,
-/// [`crate::rate_stats`]): the change of the rate per second, over all gaps and by the class of the
-/// gap, and the gap between reports.
-pub(crate) fn rate_stats_text(r: &crate::rate_stats::RateStats) -> String {
-    let (pairs, rate_pairs) = r.pairs();
-    let q = |class: Option<usize>, num: u64, den: u64| {
-        r.change_quantile(class, num, den)
-            .map_or("none".to_string(), |v| v.to_string())
-    };
-    let g = |num: u64, den: u64| {
-        r.gap_quantile_s(num, den)
-            .map_or("none".to_string(), |v| v.to_string())
-    };
-    let mut out = format!(
-        "reported vertical rate of consecutive reports: {pairs} pairs of reports of one aircraft, {rate_pairs} with a rate in both and a gap of at least 1 s\n"
-    );
-    out.push_str("change of the reported rate, ft/min per s (upper edge of a 10 ft/min per s bin)\tpairs\tp50\tp99\tp99.9\tp99.99\tmax\n");
-    let classes = [
-        (None, "all gaps".to_string()),
-        (Some(0), "gap up to 2 s".to_string()),
-        (Some(1), "gap over 2 s to 6 s".to_string()),
-        (Some(2), "gap over 6 s to 12 s".to_string()),
-        (Some(3), "gap over 12 s".to_string()),
-    ];
-    for (class, label) in classes {
-        let n = class.map_or(rate_pairs, |c| r.class_pairs(c));
-        let max = if class.is_none() {
-            r.largest_fpm_s().to_string()
-        } else {
-            "-".to_string()
-        };
-        out.push_str(&format!(
-            "{label}\t{n}\t{}\t{}\t{}\t{}\t{max}\n",
-            q(class, 50, 100),
-            q(class, 99, 100),
-            q(class, 999, 1000),
-            q(class, 9999, 10000),
-        ));
-    }
-    out.push_str(&format!(
-        "gap between consecutive reports of one aircraft, s (upper edge of a 1 s bin): p50 {} p90 {} p99 {} p99.9 {} p99.99 {}; over 12 s {}, over 25 s {}, over 60 s {} of {pairs}\n",
-        g(50, 100),
-        g(90, 100),
-        g(99, 100),
-        g(999, 1000),
-        g(9999, 10000),
-        r.gaps_over_s(12),
-        r.gaps_over_s(25),
-        r.gaps_over_s(60),
-    ));
-    out
 }
 
 /// The vertical-rate tables of a clip alone (the reported rate and the rate of altitude change

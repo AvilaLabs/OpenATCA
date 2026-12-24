@@ -470,9 +470,22 @@ fn evaluate(
     };
     if let Some(table) = inhibits.as_deref_mut() {
         let moving = [(oi, (0.0, 0.0), (vix, viy)), (oj, (x, y), (vjx, vjy))];
-        let mut spots = pair_spots(&st.cfg, &fi, &moving, 0.0, true);
-        if !p.now {
-            spots.extend(pair_spots(&st.cfg, &fi, &moving, p.ttl_s, false));
+        // The pair now, then where its loss is with the limit and with each lesser one, down to that no
+        // coasting adds to.
+        let mut spots = vec![pair_spots(&st.cfg, &fi, &moving, 0.0, true)];
+        let mut limit = v_eff;
+        while limit >= v_min {
+            let vert = vert.as_ref().map(|v| Vertical {
+                v_eff_ft: limit,
+                ..*v
+            });
+            let rel = ((x, y), (vjx - vix, vjy - viy));
+            let q = crate::cycle::predict_pair(st, (&oi, &oj), rel, (h_eff, limit), vert.as_ref());
+            spots.extend(q.map(|q| match q.now {
+                true => Vec::new(),
+                false => pair_spots(&st.cfg, &fi, &moving, q.ttl_s, false),
+            }));
+            limit -= COAST_V_ALLOWANCE_FT;
         }
         if hidden(st, table, [&oi, &oj], &mut seen, &spots, stats) {
             stats.suppressed += 1;
@@ -483,20 +496,25 @@ fn evaluate(
     true
 }
 
-/// Whether an area that holds every one of `spots`, or a pair or group control, hides the alert.
+/// Whether an area that holds every one of `spots`, or a pair or group control, hides the alert. The
+/// first of them are of the pair now and the others of one predicted loss each, none for a loss now.
 fn hidden(
     st: &CaState,
     table: &mut InhibitTable,
     [oi, oj]: [&CaTrack; 2],
     seen: &mut Seen,
-    spots: &[Spot],
+    spots: &[Vec<Spot>],
     stats: &mut CycleStats,
 ) -> bool {
     let key = pair_key(oi.addr, oj.addr);
     let existing = st.open.iter().find(|a| pair_key(a.addr_a, a.addr_b) == key);
     let lost_before = oa_safety::inhibit::suppressed_overflow(table);
     let place = |s: &Spot| (s.lat_e7, s.lon_e7, s.band.map(|(z, _)| z));
-    let (a, b, middle) = (place(&spots[0]), place(&spots[1]), place(&spots[2]));
+    let (a, b, middle) = (
+        place(&spots[0][0]),
+        place(&spots[0][1]),
+        place(&spots[0][2]),
+    );
     let candidate = AlertCandidate {
         net: NetId::ConflictAlert,
         addr_a: oi.addr,
@@ -509,13 +527,26 @@ fn hidden(
         now_ns: seen.t_ns,
         control_work_budget: CONTROL_LOOKUP_WORK_MAX,
     };
-    let area = area_ids(table, spots, seen.t_ns);
+    let area = area_ids(
+        table,
+        &spots.iter().flatten().collect::<Vec<_>>(),
+        seen.t_ns,
+    );
     let mut hides = false;
     let before = existing.map_or(0, |a| a.area_shown);
     let second = seen.t_ns / 1_000_000_000;
     if area.count == 0 {
-        // Out of every area: once an area has hidden the alert, the second is kept.
-        seen.area_shown = if before == 0 { 0 } else { (second + 2) as u32 };
+        // Out of every area: once an area has hidden the alert, or would have by one of the losses,
+        // the second is kept.
+        let would = spots[1..].iter().any(|loss| {
+            let both: Vec<_> = spots[0].iter().chain(loss).collect();
+            area_ids(table, &both, seen.t_ns).count > 0
+        });
+        seen.area_shown = if before == 0 && !would {
+            0
+        } else {
+            (second + 2) as u32
+        };
     } else if before >= 2 && second < i64::from(before) - 2 + REHIDE_S {
         // Held again, but not yet for long enough: still shown.
         seen.area_shown = before;
@@ -600,7 +631,7 @@ fn pair_spots(
 }
 
 /// The conflict-alert areas in force at `t_ns` that hold every spot over its whole band.
-fn area_ids(table: &InhibitTable, spots: &[Spot], t_ns: i64) -> Suppressors {
+fn area_ids(table: &InhibitTable, spots: &[&Spot], t_ns: i64) -> Suppressors {
     let mut out = Suppressors {
         count: 0,
         ids: [0; INHIBIT_CAP],

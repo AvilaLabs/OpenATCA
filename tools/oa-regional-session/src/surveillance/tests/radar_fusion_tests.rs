@@ -13,6 +13,7 @@ use oa_track::radar::{polar_of, radar_geom};
 use std::collections::BTreeSet;
 
 mod altitude_tests;
+mod coast_tests;
 mod ground_tests;
 mod late_sources_tests;
 
@@ -181,8 +182,7 @@ fn radar_session(registration: bool) -> Surveillance {
     attached(new_surveillance(), registration)
 }
 
-/// A session on the 1920 x 1080 frame the facility displays are, where the strip has room for the
-/// notices under the alert lines.
+/// A session on the facility displays' 1920 x 1080 frame, whose strip has room for the notices.
 fn big_radar_session(registration: bool) -> Surveillance {
     let big = SurveillanceProfile {
         frame_width: 1920,

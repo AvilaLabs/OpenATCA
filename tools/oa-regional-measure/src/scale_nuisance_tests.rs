@@ -8,6 +8,7 @@
 )]
 
 use crate::scale_nuisance::*;
+use crate::scale_rate_dump::rate_stats_text;
 use oa_ca::Alert;
 
 const S: i64 = 1_000_000_000;

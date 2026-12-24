@@ -419,6 +419,21 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     rate gives a range of altitudes then (OA-CA-064), and the band must hold the whole of it. The time since the altitude was reported is not
     added to that range, though the prediction allows for it: 5 s at 10,000 ft/min is about 830 ft, by which an area can hide a pair that might be out of its band. So a conflict predicted past the area's
     edge, or above or below its band, is shown while both aircraft are still inside.
+  - **A coasting pair.** A coasting or uncertain track adds 100 ft to the vertical limit (OA-CA-005), which makes the predicted
+    loss sooner, so nearer. The same inhibit must then also hold the pair at the start of the loss predicted without the allowance, and,
+    when both tracks add it, of the loss predicted with one track's 100 ft: each that finds the pair in conflict and is not now. So
+    in any one cycle coasting does not make an inhibit hold a pair it would not hold with less of the allowance. A pair one inhibit holds now
+    whose losses none holds all of, where one holds at least one of them or the loss is now, counts as one an area has hidden and let go, from its
+    first cycle in conflict: the 60 s below run before an area hides it.
+  - **What this costs.** On the hour of the measurement below, against a rule that asks for the loss of the whole allowance alone:
+    - Alerts stay shown inside an area. Every cycle in conflict in which no area holds every loss begins the 60 s again, so a pair that
+      coasts again and again near an area's edge has no limit. Without radar 22,127 s of alert are added (0.4 %) in 2,159 stretches: median
+      4 s, 19 over 60 s, longest 125 s.
+    - Coasting can end up to 2 s early the 3 s an alert stays shown after its last conflict (OA-CA-076). The pair is shown and no area holds
+      it; in the next cycle both aircraft are in the area and the pair is in conflict only by the allowance, so the area holds it for the first
+      time and hides it. Without the coasting it would be out of conflict and shown for the rest of the 3 s. With radar, against a session whose
+      tracks do not coast by the age of their last ADS-B report (OA-REG-098), 76 of 300,101 stretches of alert lose 112 s in all. 20 of the 76
+      are shown again after it, and 18 of those sound again. That this is the cause of all 76 is by reading.
   - **Hiding again.** An area hides an alert the first time it holds the pair. An alert it has hidden is shown at the first cycle
     it does not hold the pair, and is then hidden again only when 60 s have passed since the last cycle no area held it
     (`AREA_REHIDE_S`), by the same area or another. A cycle whose pair is not in conflict is not looked up. While the alert is held but
@@ -437,8 +452,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     for STCA, Part III, 7.12) expects the alert "on the first cycle that the aircraft emerges", so its reference system
     withholds the alert of a pair with one aircraft in the region; ours does not.
   - **Measured.** `regional-nuisance --ca-inhibit` on the same hour, with 60 areas of our own: a box of 1 degree by 1.2 about each of the 30 airports
-    of OA-REG-084, from 0 to 10,000 ft and from 23,000 to 35,000. The 127,148 alerts are the same ones under each rule. Hidden for their whole life:
-    37,987 when an area is asked for the present places only, 20,962 when for the predicted loss too. Of the 16,225 of these that ended
+    of OA-REG-084, from 0 to 10,000 ft and from 23,000 to 35,000. Of 126,974 alerts 20,746 are hidden for their whole life, an alert is shown
+    again after an area hid it 17,050 times, and 99,998 alerts sound. With only the loss of the whole allowance asked for, 20,962, 17,055 and 99,800.
+    The parts of the rule were chosen on an earlier run of the same hour (127,148 alerts). Hidden for their whole life there:
+    37,987 when an area is asked for the present places only, 20,962 when for the loss of the whole allowance too. Of the 16,225 of these that ended
     in the hour, 976 are of pairs that lost separation in the recorded reports, 1,763 of pairs that came near it, 11,333 nuisance and 2,153 not
     verifiable. 14,466 of them have a rate unknown to the tracker, and only 1,759 known rates. An alert is shown again after an area hid it 6,921
     times under the first rule, 40,058 under the second with no wait, since a predicted place moves more than an aircraft does, and 17,055 with the wait of 60 s.
@@ -1298,7 +1315,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     when the alert leaves the scope, 3 s after the pair's last cycle in conflict, as it did before the hold, with the
     reason ALERT CLOSED. The pair in conflict again inside the hold is the same alert, with its original start, its
     grade and its counts, shown again and not suppressed. A suppression carried across a return could hide a loss
-    alert, which the fixed rule forbids. An alert-control command that names a pair whose alert is only held is
+    alert, which the fixed rule forbids. Limit, by reading only: coasting can keep a pair in conflict where it would have been out of it for
+    more than 3 s. The alert then does not leave the scope and the suppression goes on to its own end, so an alert that would have come
+    back unsuppressed stays suppressed until then. An alert-control command that names a pair whose alert is only held is
     refused as naming no open conflict alert.
   - **Open table.** The table of open alerts is full of alerts in conflict now or held. A pair that enters conflict
     while it is full waits, with what its evaluation saw, for the end of the cycle (the pair is evaluated once, so

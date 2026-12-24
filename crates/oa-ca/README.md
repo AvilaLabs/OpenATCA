@@ -44,7 +44,8 @@ in the crate; the tests use made-up values.
 ## Area inhibits
 
 `ca_cycle_with_inhibits` takes the facility's table of inhibits. An area hides the alert of a pair only
-while it holds both aircraft and the midpoint, now and at the predicted start of the loss. An alert
+while it holds both aircraft and the midpoint, now and at the predicted start of the loss. When a coasting or uncertain
+track adds to the vertical limit it must hold the start of the loss predicted with less of that too. An alert
 it has hidden and let go is shown at once and hidden again only after `AREA_REHIDE_S` (60 s) without
 a break (OA-CA-035).
 

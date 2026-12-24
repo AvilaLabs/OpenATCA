@@ -22,8 +22,10 @@ mod scale_measure_tests;
 pub mod scale_nuisance;
 #[cfg(test)]
 mod scale_nuisance_tests;
+pub mod scale_radar;
 pub mod scale_rate_dump;
 pub mod scale_response;
+pub mod scale_spells;
 pub mod scale_stages;
 pub mod scale_tracking_causes;
 #[cfg(test)]

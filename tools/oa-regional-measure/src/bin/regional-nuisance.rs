@@ -9,12 +9,14 @@ use oa_regional_measure::scale_inhibit::parse_boxes;
 use oa_regional_measure::scale_nuisance::{
     run_clip_rates, run_clip_trace, run_clip_windowed, ClipSetup,
 };
+use oa_regional_measure::scale_radar::AdsbGaps;
+use oa_regional_measure::scale_spells::{compare, Spells};
 use oa_regional_session::separation_mode::{parse_settings, SeparationSettings};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] [--from UNIX_S --to UNIX_S] [--preset FILE] [--separation-config FILE] [--ca-inhibit FILE] | --rates --clip FILE";
+    "usage: regional-nuisance --clip FILE [--msaw] [--list FILE] [--probe FILE --probe-out FILE] [--events FILE] [--vrate-bound FT_PER_MIN] [--no-feed-interval] [--dump-frame UNIX_S] [--from UNIX_S --to UNIX_S] [--preset FILE] [--separation-config FILE] [--ca-inhibit FILE] [--radar DIR] [--adsb-gaps EVERY,LENGTH_S,PERIOD_S] [--spells FILE] | --rates --clip FILE | --compare-spells FILE FILE";
 
 fn refuse(text: &str) -> ExitCode {
     eprintln!("{text}\n{USAGE}");
@@ -53,6 +55,14 @@ fn window_option(args: Vec<String>) -> Result<Remaining, String> {
     Ok((rest.into_iter(), window))
 }
 
+/// The values of `--trace ADDR_A,ADDR_B FROM_UNIX_S TO_UNIX_S`.
+fn trace_option(args: &mut impl Iterator<Item = String>) -> Option<(Vec<u32>, i64, i64)> {
+    let (addresses, from, to) = (args.next()?, args.next()?, args.next()?);
+    let addresses = addresses.split(',').map(|x| u32::from_str_radix(x, 16));
+    let addresses = addresses.collect::<Result<_, _>>().ok()?;
+    Some((addresses, from.parse().ok()?, to.parse().ok()?))
+}
+
 fn main() -> ExitCode {
     let mut clip: Option<PathBuf> = None;
     let mut list: Option<PathBuf> = None;
@@ -66,6 +76,9 @@ fn main() -> ExitCode {
     let mut preset: Option<PathBuf> = None;
     let mut separation: Option<PathBuf> = None;
     let mut inhibits: Option<PathBuf> = None;
+    let mut radar: Option<PathBuf> = None;
+    let mut adsb_gaps = None;
+    let mut spells: Option<PathBuf> = None;
     let (mut args, window) = match window_option(std::env::args().skip(1).collect()) {
         Ok(split) => split,
         Err(text) => return refuse(&text),
@@ -99,6 +112,23 @@ fn main() -> ExitCode {
                 Some(path) => inhibits = Some(PathBuf::from(path)),
                 None => return refuse("--ca-inhibit needs a path"),
             },
+            // Simulated radar of the clip, the files of `oa-sensorsim --grid`.
+            "--radar" => match args.next() {
+                Some(path) => radar = Some(PathBuf::from(path)),
+                None => return refuse("--radar needs a directory"),
+            },
+            "--adsb-gaps" => match args.next().as_deref().and_then(AdsbGaps::parse) {
+                Some(gaps) => adsb_gaps = Some(gaps),
+                None => return refuse("--adsb-gaps needs EVERY,LENGTH_S,PERIOD_S"),
+            },
+            "--spells" => match args.next() {
+                Some(path) => spells = Some(PathBuf::from(path)),
+                None => return refuse("--spells needs a path"),
+            },
+            "--compare-spells" => match (args.next(), args.next()) {
+                (Some(before), Some(after)) => return compare_spells(&before, &after),
+                _ => return refuse("--compare-spells needs two files of --spells"),
+            },
             // The frame at or after this Unix second is taken apart in the report.
             "--dump-frame" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
                 Some(at) => dump_at = Some(at),
@@ -118,21 +148,10 @@ fn main() -> ExitCode {
                 }
             }
             "--rates" => rates = true,
-            // --trace ADDR_A,ADDR_B FROM_UNIX_S TO_UNIX_S
-            "--trace" => {
-                let (a, f, t) = (args.next(), args.next(), args.next());
-                let parsed = a.zip(f).zip(t).and_then(|((a, f), t)| {
-                    let addrs: Option<Vec<u32>> = a
-                        .split(',')
-                        .map(|x| u32::from_str_radix(x, 16).ok())
-                        .collect();
-                    Some((addrs?, f.parse::<i64>().ok()?, t.parse::<i64>().ok()?))
-                });
-                match parsed {
-                    Some(v) => trace = Some(v),
-                    None => return refuse("--trace needs ADDR,ADDR FROM TO"),
-                }
-            }
+            "--trace" => match trace_option(&mut args) {
+                Some(asked) => trace = Some(asked),
+                None => return refuse("--trace needs ADDR,ADDR FROM TO"),
+            },
             other => return refuse(&format!("unknown argument {other}")),
         }
     }
@@ -141,27 +160,11 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     if let Some((addresses, from_s, to_s)) = trace {
-        return match run_clip_trace(
-            &clip,
-            &addresses,
-            from_s * 1_000_000_000,
-            to_s * 1_000_000_000,
-        ) {
-            Ok(text) => {
-                print!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(message) => failed(&message),
-        };
+        let (from_ns, to_ns) = (from_s * 1_000_000_000, to_s * 1_000_000_000);
+        return printed(run_clip_trace(&clip, &addresses, from_ns, to_ns));
     }
     if rates {
-        return match run_clip_rates(&clip) {
-            Ok(text) => {
-                print!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(message) => failed(&message),
-        };
+        return printed(run_clip_rates(&clip));
     }
     let probes = match probe.map(|p| read_probes(&p)).transpose() {
         Ok(list) => list.unwrap_or_default(),
@@ -181,6 +184,9 @@ fn main() -> ExitCode {
     };
     let setup = ClipSetup {
         inhibits: &areas,
+        radar: radar.as_deref(),
+        adsb_gaps,
+        spells: spells.as_deref(),
         preset: preset.as_deref(),
         separation: match separation.map(|p| read_separation(&p)).transpose() {
             Ok(settings) => settings,
@@ -203,6 +209,23 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(message) => failed(&format!("run failed: {message}")),
+    }
+}
+
+/// Prints what the second run did to the spells of the first.
+fn compare_spells(before: &str, after: &str) -> ExitCode {
+    let read = |path: &str| read_text(path.as_ref()).and_then(|text| Spells::parse(&text));
+    printed(read(before).and_then(|before| Ok(compare(&before, &read(after)?))))
+}
+
+/// Prints a run's text, or says why there is none.
+fn printed(text: Result<String, String>) -> ExitCode {
+    match text {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => failed(&message),
     }
 }
 

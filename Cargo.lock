@@ -569,6 +569,7 @@ name = "oa-regional-measure"
 version = "0.0.1"
 dependencies = [
  "oa-airspace",
+ "oa-asterix",
  "oa-audit-log",
  "oa-ca",
  "oa-deflate",

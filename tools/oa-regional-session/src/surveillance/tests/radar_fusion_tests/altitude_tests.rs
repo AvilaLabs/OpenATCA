@@ -337,14 +337,14 @@ fn coasts(mut s: Surveillance) -> Vec<bool> {
         .collect()
 }
 
-// Open on row w2-47: without radar the nets take a track as coasting from 3 s after its last report,
-// with radar only when its row says so. This holds that answer, so that a change of it is seen.
+// Derivation: the reports are 1 s apart, so a track coasts when the last is more than 3 s old, with
+// radar as without. The row of the fusion says so only after 3 of its radars' scans, 15 s.
 // REQ: OA-REG-098
 #[test]
-fn with_radar_the_nets_take_a_track_as_coasting_only_when_its_row_says_so() {
-    let plain = coasts(new_surveillance());
-    assert_eq!(plain, [false, false, false, false, true, true, true]);
-    assert_eq!(coasts(radar_session(false)), [false; 7]);
+fn with_radar_the_nets_take_a_track_as_coasting_as_soon_as_without() {
+    for s in [new_surveillance(), radar_session(false)] {
+        assert_eq!(coasts(s), [false, false, false, false, true, true, true]);
+    }
 }
 
 // Derivation: the drawn block of a track carries the time of the track's newest update, whichever

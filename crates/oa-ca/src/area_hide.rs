@@ -4,7 +4,8 @@ use oa_geo::aeqd::{unproject, Frame};
 use oa_safety::inhibit::InhibitPlace;
 
 use crate::cycle::{mid_lon, track_ranges};
-use crate::types::{CaConfig, CaTrack};
+use crate::solve::Prediction;
+use crate::types::CaTrack;
 
 /// How long after the last cycle in conflict that no area held a pair an area may hide again an
 /// alert one has let go, seconds (OA-CA-035, where the count of aircraft that alternate between two readings, from
@@ -21,11 +22,13 @@ const FIRST_SECOND: u32 = 2;
 /// whether one holds the pair now. A pair none holds is shown at once; one held again stays shown
 /// until it has been held for [`AREA_REHIDE_S`], so an aircraft whose altitude goes up and down over
 /// the end of a band does not hide and show the alert by turns. The first time it is held hides it.
-pub(crate) fn area_hides(area_shown: u32, held: bool, t_ns: i64) -> (bool, u32) {
+/// `partly` is whether an area holds the loss of some of the predictions but none that of all: such a
+/// pair counts as one an area has hidden and let go, so the next hold does not hide it at once.
+pub(crate) fn area_hides(area_shown: u32, held: bool, partly: bool, t_ns: i64) -> (bool, u32) {
     let second = u32::try_from(i64::div_euclid(t_ns, 1_000_000_000)).unwrap_or(0);
     let now = second.saturating_add(FIRST_SECOND);
     match (area_shown, held) {
-        (NEVER, false) => (false, NEVER),
+        (NEVER, false) if !partly => (false, NEVER),
         (_, false) => (false, now),
         (NEVER | HIDDEN, true) => (true, HIDDEN),
         (last_out, true) if now.saturating_sub(last_out) < AREA_REHIDE_S => (false, last_out),
@@ -43,22 +46,28 @@ pub(crate) struct Motion {
     pub(crate) velocities: ((f64, f64), (f64, f64)),
     /// The bound of a vertical rate nothing else bounds, feet per minute.
     pub(crate) vrate_bound_fpm: f64,
+    /// The predictions with less than what the coasting or uncertain tracks add to the vertical limit:
+    /// without it, and with that of one track when both add it. None for one that finds no conflict.
+    pub(crate) lesser: [Option<Prediction>; 2],
 }
 
-impl Motion {
-    pub(crate) fn new(
-        cfg: &CaConfig,
-        frame: Frame,
-        second: (f64, f64),
-        velocities: ((f64, f64), (f64, f64)),
-    ) -> Self {
-        Self {
-            frame,
-            second,
-            velocities,
-            vrate_bound_fpm: cfg.vrate_bound_fpm,
-        }
+/// The places an area must hold for the predicted loss: those of [`loss_places`] for the prediction `p`
+/// and for each with less of the coast allowance, six for each whose loss is not now, and how many such
+/// predictions there are. The allowance makes a loss sooner, so nearer, and must not bring it into an
+/// area that a loss with less of it is out of.
+pub(crate) fn all_loss_places(
+    motion: &Motion,
+    tracks: [&CaTrack; 2],
+    p: &Prediction,
+) -> ([[InhibitPlace; 6]; 3], usize) {
+    let mut places = [[(0, 0, None); 6]; 3];
+    let mut n = 0;
+    let to_come = core::iter::once(p).chain(motion.lesser.iter().flatten());
+    for (six, p) in places.iter_mut().zip(to_come.filter(|p| !p.now)) {
+        *six = loss_places(motion, tracks, p.ttl_s);
+        n += 1;
     }
+    (places, n)
 }
 
 /// Where the pair is predicted to be `ttl_s` seconds from now, at the start of its loss: each
@@ -67,7 +76,7 @@ impl Motion {
 /// so an area holds the aircraft only when its band holds the whole range. The altitude is taken as
 /// it was reported: what it may have changed since its report is not added. Every altitude is `None`,
 /// which no area holds, when one now is unknown or the chart does not reach the place.
-pub(crate) fn loss_places(motion: &Motion, tracks: [&CaTrack; 2], ttl_s: f64) -> [InhibitPlace; 6] {
+fn loss_places(motion: &Motion, tracks: [&CaTrack; 2], ttl_s: f64) -> [InhibitPlace; 6] {
     const NOWHERE: [InhibitPlace; 6] = [(0, 0, None); 6];
     let [oi, oj] = tracks;
     let ((vix, viy), (vjx, vjy)) = motion.velocities;

@@ -574,6 +574,59 @@ fn first_minute(heard: &Aircraft, time_ns: i64) -> bool {
     time_ns / 1_000_000 - heard.first_ms < NEW_TRACK_MS
 }
 
+/// How the reported rate of an aircraft ages in the feed, from its consecutive reports (row w2-62,
+/// [`crate::rate_stats`]): the change of the rate per second, over all gaps and by the class of the
+/// gap, and the gap between reports.
+pub(crate) fn rate_stats_text(r: &crate::rate_stats::RateStats) -> String {
+    let (pairs, rate_pairs) = r.pairs();
+    let q = |class: Option<usize>, num: u64, den: u64| {
+        r.change_quantile(class, num, den)
+            .map_or("none".to_string(), |v| v.to_string())
+    };
+    let g = |num: u64, den: u64| {
+        r.gap_quantile_s(num, den)
+            .map_or("none".to_string(), |v| v.to_string())
+    };
+    let mut out = format!(
+        "reported vertical rate of consecutive reports: {pairs} pairs of reports of one aircraft, {rate_pairs} with a rate in both and a gap of at least 1 s\n"
+    );
+    out.push_str("change of the reported rate, ft/min per s (upper edge of a 10 ft/min per s bin)\tpairs\tp50\tp99\tp99.9\tp99.99\tmax\n");
+    let classes = [
+        (None, "all gaps".to_string()),
+        (Some(0), "gap up to 2 s".to_string()),
+        (Some(1), "gap over 2 s to 6 s".to_string()),
+        (Some(2), "gap over 6 s to 12 s".to_string()),
+        (Some(3), "gap over 12 s".to_string()),
+    ];
+    for (class, label) in classes {
+        let n = class.map_or(rate_pairs, |c| r.class_pairs(c));
+        let max = if class.is_none() {
+            r.largest_fpm_s().to_string()
+        } else {
+            "-".to_string()
+        };
+        out.push_str(&format!(
+            "{label}\t{n}\t{}\t{}\t{}\t{}\t{max}\n",
+            q(class, 50, 100),
+            q(class, 99, 100),
+            q(class, 999, 1000),
+            q(class, 9999, 10000),
+        ));
+    }
+    out.push_str(&format!(
+        "gap between consecutive reports of one aircraft, s (upper edge of a 1 s bin): p50 {} p90 {} p99 {} p99.9 {} p99.99 {}; over 12 s {}, over 25 s {}, over 60 s {} of {pairs}\n",
+        g(50, 100),
+        g(90, 100),
+        g(99, 100),
+        g(999, 1000),
+        g(9999, 10000),
+        r.gaps_over_s(12),
+        r.gaps_over_s(25),
+        r.gaps_over_s(60),
+    ));
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {

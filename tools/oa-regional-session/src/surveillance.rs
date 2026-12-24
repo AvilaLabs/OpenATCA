@@ -3959,7 +3959,7 @@ pub(crate) fn surveillance_ca_track_work_max(s: &Surveillance) -> u64 {
 
 /// Makes a conflict-alert area inhibit with no facility limit on it, for the measurement of what an
 /// area hides. The corners are south-west and north-east.
-#[cfg(feature = "measure")]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn surveillance_measure_inhibit(
     s: &mut Surveillance,
     ((south, west), (north, east)): ((i32, i32), (i32, i32)),
@@ -6299,25 +6299,25 @@ fn coasting_label(s: &Surveillance, address: u32, time_ns: i64, flags: u16) -> u
 
 /// Whether the safety nets treat the track as coasting at `time_ns`: its row says so, or its
 /// last report is older than the configured number of the configured expected intervals (3 of 1 s
-/// live). The feed's own expected interval (OA-TRK-012, row w2-62) changes only the label the
-/// scope and the counts use (`O_COAST`); the widening of the conflict alert and of the terrain
-/// warning for a track between reports stays what it was without it, from the age of the report.
-/// With the radar fusion only the row says so: its rows coast by an interval of their own sources,
-/// and the age is not read (open on row w2-47).
+/// live). The feed's own expected interval (OA-TRK-012, row w2-62) changes only the label of the
+/// scope and the counts (`O_COAST`), not the widening of conflict alert and terrain warning.
+/// With radar the age counts if ADS-B saw the track within the limit before its last update; if not,
+/// the row alone says, by the scans of the radars.
 fn coasting_by_report_age(s: &Surveillance, address: u32, time_ns: i64, flags: u16) -> bool {
     if flags & O_COAST != 0 {
         return true;
     }
-    let Some(own) = s.tracks.own() else {
-        return false;
-    };
-    let cfg = tracker_config(own);
+    let cfg = tracker_config_for_profile(s.profile);
     let limit = cfg
         .coast_after_intervals
         .saturating_mul(cfg.expected_interval_ns);
-    tracker_last_update_ns(own, address)
-        .and_then(|last| time_ns.checked_sub(last))
-        .is_some_and(|age| age > limit)
+    tracker_last_update_ns(s.trk(), address).is_some_and(|last| {
+        time_ns.checked_sub(last).is_some_and(|age| age > limit)
+            && s.tracks.radar().is_none_or(|radar| {
+                let adsb = radar.last_adsb_ns(address);
+                adsb.is_some_and(|at| last.saturating_sub(at) <= limit)
+            })
+    })
 }
 
 fn append_msaw_track(

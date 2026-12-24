@@ -57,7 +57,7 @@
     "tools/oa-regional-input/src/recordings.rs": 6585,
     "tools/oa-regional-input/src/recordings_stream.rs": 4850,
     "tools/oa-regional-measure/src/scale_clip.rs": 2033,
-    "tools/oa-regional-measure/src/scale_nuisance.rs": 2386,
+    "tools/oa-regional-measure/src/scale_nuisance.rs": 2368,
     "tools/oa-regional-measure/src/whole_nas.rs": 3235,
     "tools/oa-regional-session/src/adsb_check.rs": 2318,
     "tools/oa-regional-session/src/alert_control.rs": 2865,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 989259
+  "rust_lines": 990428
 }

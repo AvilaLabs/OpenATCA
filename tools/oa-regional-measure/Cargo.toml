@@ -30,6 +30,7 @@ oa-feed = { path = "../../crates/oa-feed" }
 oa-audit-log = { path = "../../crates/oa-audit-log" }
 oa-deflate = { path = "../../crates/oa-deflate" }
 oa-zip = { path = "../../crates/oa-zip" }
+oa-asterix = { path = "../../crates/oa-asterix" }
 oa-track = { path = "../../crates/oa-track" }
 oa-flight = { path = "../../crates/oa-flight" }
 oa-regional-input = { path = "../oa-regional-input" }

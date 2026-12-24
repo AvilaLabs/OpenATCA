@@ -93,6 +93,15 @@ fn ca_track(track: &ObservedTrack) -> CaTrack {
     }
 }
 
+/// Whether the alert sounds in a frame of `tracks`: its pair is not diverging, or a track is missing.
+pub(crate) fn sounds(alert: &Alert, tracks: &[ObservedTrack]) -> bool {
+    let by_address = |address: u32| tracks.iter().find(|t| t.address == address);
+    match (by_address(alert.addr_a), by_address(alert.addr_b)) {
+        (Some(a), Some(b)) => !pair_diverging(&ca_track(a), &ca_track(b)),
+        _ => true,
+    }
+}
+
 impl AlertLoad {
     pub fn new() -> Self {
         Self {
@@ -123,7 +132,6 @@ impl AlertLoad {
         }
         let mut order: Vec<&Alert> = open.iter().collect();
         order.sort_by(|a, b| list_order_cmp(a, b));
-        let by_address = |address: u32| tracks.iter().find(|t| t.address == address);
         for (rank, alert) in order.iter().enumerate() {
             let live = self.live.entry(key_of(alert)).or_insert_with(|| Live {
                 start_ns: alert.start_ns,
@@ -143,14 +151,8 @@ impl AlertLoad {
                 }
                 self.worst_wait_ns = self.worst_wait_ns.max(wait);
             }
-            if live.sounded_ns.is_none() {
-                let diverging = match (by_address(alert.addr_a), by_address(alert.addr_b)) {
-                    (Some(a), Some(b)) => pair_diverging(&ca_track(a), &ca_track(b)),
-                    _ => false,
-                };
-                if !diverging {
-                    live.sounded_ns = Some(time_ns);
-                }
+            if live.sounded_ns.is_none() && sounds(alert, tracks) {
+                live.sounded_ns = Some(time_ns);
             }
         }
         // An alert not yet on a row is still waiting: its wait so far counts.

@@ -40,7 +40,7 @@ A pair is judged at the largest minimum of three lookups in the preset's volumes
 | `oa_ca::MIN_VOLUME_V_FT` | 200 | ft | Smallest vertical minimum accepted. | `crates/oa-ca/src/state.rs:180` |
 | `oa_ca::MAX_VOLUME_H_M` | 100,000 | m | Largest horizontal minimum a volume may state. | `crates/oa-ca/src/state.rs:175` |
 | `oa_ca::MAX_VOLUME_V_FT` | 100,000 | ft | Largest vertical minimum a volume may state. | `crates/oa-ca/src/state.rs:176` |
-| `oa_ca::AREA_REHIDE_S` | 60 | s | How long after the last cycle in conflict that no area inhibit held a pair its alert, once let go, may be hidden again. | `crates/oa-ca/src/area_hide.rs:12` |
+| `oa_ca::AREA_REHIDE_S` | 60 | s | How long after the last cycle in conflict that no area inhibit held a pair its alert, once let go, may be hidden again. | `crates/oa-ca/src/area_hide.rs:13` |
 | `oa_ca::COAST_V_ALLOWANCE_FT` | 100 | ft | Vertical minimum is widened by this for each coasting or uncertain aircraft. | `crates/oa-ca/src/types.rs:78` |
 | `oa_ca::MAX_ABS_ALT_FT` | 100,000 | ft | A row with an altitude beyond this is refused as bad data. | `crates/oa-ca/src/types.rs:99` |
 | `oa_ca::PROBE_HORIZON_MS` | 1,200,000 (1,200 s) | ms | How far ahead the conflict probe looks (20 minutes); an engineering value, not a facility minimum. | `crates/oa-ca/src/probe.rs:20` |

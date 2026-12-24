@@ -684,6 +684,25 @@ jobs:
             cat nuisance-table.txt
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure the same hour with simulated radar, whole and with spells without ADS-B
+        env:
+          CLIP: ${{ steps.real-hour.outputs.clip }}
+        run: |
+          set -euo pipefail
+          # The terminal sites are left out: the simulator refuses the plot of an aircraft parked at the antenna.
+          cargo +1.89.0 build --release --locked -p oa-sensorsim
+          target/release/oa-sensorsim "$CLIP" "$RUNNER_TEMP/radar" --grid 280 --split-dr-m 300 --split-daz-deg 0.5 | tail -n 1
+          target/release/regional-nuisance --clip "$CLIP" --msaw --radar "$RUNNER_TEMP/radar" > nuisance-radar-report.txt
+          target/release/regional-nuisance --clip "$CLIP" --msaw --radar "$RUNNER_TEMP/radar" --adsb-gaps 4,60,300 > nuisance-radar-gaps-report.txt
+          {
+            echo 'without radar, with simulated radar, and with a quarter of the aircraft 60 s of every 300 s without ADS-B'
+            echo '```'
+            for f in nuisance-report.txt nuisance-radar-report.txt nuisance-radar-gaps-report.txt; do
+              echo "== $f"
+              grep -E '^(track-frames|conflict alerts raised|simulated radar|ADS-B reports kept|nuisance\t|loss\t|near\t|unverifiable\t)' "$f"
+            done
+            echo '```'
+          } | tee nuisance-radar.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Measure the same hour without the feed's expected interval, for the before of the change
         env:
           CLIP: ${{ steps.real-hour.outputs.clip }}
@@ -744,6 +763,7 @@ jobs:
             sweep-*.tsv
             stack-*
             nuisance-before-*
+            nuisance-radar*
             nuisance-report.txt
             nuisance-table.txt
             nuisance-alerts.tsv

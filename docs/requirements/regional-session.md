@@ -859,8 +859,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       What does not fit is counted in `baro_table_full` and what was kept stands, so that no aircraft loses its terrain
       warning for it. A restart can be among it: the level memory and the fast rate of the earlier aircraft then stay,
       and a rate read from the altitudes of the two can be false, for up to 10 s of new reports.
-    - *Limit.* The conflict alert and the terrain warning take a track as between reports only when its row says so, and
-      not from 3 s after its last report as they do without radar.
+    - *Between reports.* The conflict alert and the terrain warning take a track as coasting when its row says so, by the
+      scans of the radars that see it. A track that ADS-B saw at its newest update, or up to 3 expected intervals before
+      it, they also take as coasting once that update is more than 3 intervals old, as without radar. The interval is the
+      profile's, not the feed's own: 1 s live, so 3 s, and 10 s in the archived-hour profile, so 30 s. A track that only
+      radar sees does not coast between scans.
+    - *Limits.* A track whose ADS-B comes less often than every 3 intervals coasts between its reports, though nothing is
+      wrong with it, and that gives short alerts: the alert of a pair in conflict only with what coasting adds goes 3 s
+      after its last cycle in conflict and comes back in a later gap, as the same alert (OA-CA-076), and each return
+      starts its sound again. When both aircraft of such a pair are level it is within the limit at once, so its alert is
+      in loss now and of warning grade, and it can take one of the eight rows of the list from a caution whose loss is
+      still to come.
   - **Sensor profile.** `MSSR_EUROCONTROL_1997`, one for every site, since the site table carries no errors: range
     sigma 70 m and azimuth sigma 0.08 degree (EUROCONTROL 1997 MSSR standard as quoted in NLR-CR-2004-472 section 7.1
     Table 4, the row `oa-sensorsim` cites), Mode C altitude quantum 100 ft (NLR-CR-2004-472 section 3), range
@@ -1238,6 +1247,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   of facility ZAU in place of the synthetic one, `--separation-config FILE` the session's own 3 NM settings (OA-CA-091), and
   `--ca-inhibit FILE` rectangles in which conflict alert is inhibited for the whole run (OA-CA-035), after which the report says
   how many alerts they hid, for how long, and how often one was shown again.
+  `--radar DIR` gives the session the plots `oa-sensorsim --grid` made of the clip, through its radar fusion (OA-REG-098), and
+  `--adsb-gaps EVERY,LENGTH_S,PERIOD_S` keeps from it the ADS-B of every so many-th aircraft for that long in each period; the
+  alerts are judged on all the reports. The report gives the time of a frame's step. `--spells FILE` writes each unbroken time an
+  alert was shown and whether it sounded in it, and `--compare-spells FILE FILE` says of two such runs of one clip, for each net,
+  how many aircraft or pairs were alerted, the spells, the sounds started, the spells the second run lost, began later or
+  sooner, or added, and the seconds of the first run's spells the second did not show: how many, in how many spells, the longest
+  stretch, and how often the alert was shown again after one and sounded.
   The list of alerts (`--list`) gives each pair's recorded altitudes and climb rates at the first cycle and the seconds to
   the loss predicted then.
 - **OA-REG-103** `regional-nuisance` also prints, for the clip, the load of the alert lists and the alarms the sound list

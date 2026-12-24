@@ -8,7 +8,7 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
-use crate::area_hide::{area_hides, loss_places, Motion};
+use crate::area_hide::{all_loss_places, area_hides, Motion};
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
     aged_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded,
@@ -480,6 +480,26 @@ pub(crate) fn predict_pair(
     }
 }
 
+/// The predictions of [`predict_pair`] with the vertical limit `v_min`, and with what one coasting or
+/// uncertain track adds to it, each only where `v_eff` has more.
+fn predict_with_less(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+    rel: ((f64, f64), (f64, f64)),
+    (h_eff, v_eff, v_min): (f64, f64, f64),
+    vert: Option<Vertical>,
+) -> [Option<Prediction>; 2] {
+    [v_min, v_min + COAST_V_ALLOWANCE_FT].map(|limit| {
+        let vert = vert.map(|v| Vertical {
+            v_eff_ft: limit,
+            ..v
+        });
+        (v_eff > limit)
+            .then(|| predict_pair(st, tracks, rel, (h_eff, limit), vert.as_ref()))
+            .flatten()
+    })
+}
+
 /// Whether the pair has no vertical interval of loss, so no conflict whatever the horizontal motion
 /// is, and is clear of the chart (`h_now`, then `v_eff` the effective limit): with the vertical
 /// part known, the vertical span of its rates is empty; for a pair of known rates, one of whose
@@ -639,14 +659,8 @@ fn evaluate(
         track_drift((&oi, &oj)),
     )
     .is_some();
-    let predicted = predict_pair(
-        st,
-        (&oi, &oj),
-        ((x, y), (vjx - vix, vjy - viy)),
-        (h_eff, v_eff),
-        vert.as_ref(),
-    );
-    let Some(p) = predicted else {
+    let rel = ((x, y), (vjx - vix, vjy - viy));
+    let Some(p) = predict_pair(st, (&oi, &oj), rel, (h_eff, v_eff), vert.as_ref()) else {
         return true;
     };
     stats.in_conflict += 1;
@@ -677,7 +691,13 @@ fn evaluate(
         area_shown: 0,
     };
     if let Some(table) = inhibits.as_deref_mut() {
-        let motion = Motion::new(&st.cfg, fi, (x, y), ((vix, viy), (vjx, vjy)));
+        let motion = Motion {
+            frame: fi,
+            second: (x, y),
+            velocities: ((vix, viy), (vjx, vjy)),
+            vrate_bound_fpm: st.cfg.vrate_bound_fpm,
+            lesser: predict_with_less(st, (&oi, &oj), rel, (h_eff, v_eff, v_min), vert),
+        };
         if control_suppressed(
             st,
             table,
@@ -740,12 +760,20 @@ fn control_suppressed(
         control_work_budget,
     };
     let mut area = inhibit_pair_holders(table, &candidate, &[]);
-    if area.count > 0 && !seen.p.now {
-        let later = loss_places(motion, [oi, oj], seen.p.ttl_s);
-        area = inhibit_pair_holders(table, &candidate, &later);
+    let mut partly = false;
+    if area.count > 0 {
+        let (places, n) = all_loss_places(motion, [oi, oj], &seen.p);
+        let places = places.get(..n).unwrap_or(&places);
+        area = inhibit_pair_holders(table, &candidate, places.as_flattened());
+        // An area over the pair now holds a loss that is now.
+        partly = area.count == 0
+            && (seen.p.now
+                || places
+                    .iter()
+                    .any(|six| inhibit_pair_holders(table, &candidate, six).count > 0));
     }
     let area_shown = existing.map_or(0, |a| a.area_shown);
-    let (mut controlled, area_shown) = area_hides(area_shown, area.count > 0, seen.t_ns);
+    let (mut controlled, area_shown) = area_hides(area_shown, area.count > 0, partly, seen.t_ns);
     seen.area_shown = area_shown;
     if controlled {
         inhibit_log_pair(table, &candidate, &area);
@@ -1555,6 +1583,7 @@ mod control_tests {
             second: (0.0, 0.0),
             velocities: ((0.0, 0.0), (0.0, 0.0)),
             vrate_bound_fpm: 8_000.0,
+            lesser: [None, None],
         };
         let mut stats = CycleStats {
             control_lookup_refused: 5,
