@@ -218,6 +218,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
       - name: Scratch space for the instrumented build
         # The runner's system disk is about 14 GB free; /mnt has more. The target directory is not cached.
         run: |

@@ -9,13 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A folder of this test's own: the tests of this file run at once in one process, and two of them
+/// can read the same nanosecond, so the name also holds a count.
 fn scratch_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "oa-recording-import-{}-{nonce}",
+        "oa-recording-import-{}-{nonce}-{count}",
         std::process::id()
     ))
 }
