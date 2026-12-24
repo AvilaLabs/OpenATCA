@@ -162,6 +162,7 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 141 | emergency clear | number u32, text (NATURE, DESIRES, FUEL, PERSONS or TYPE): set back to NOT OBTAINED |
 | 142 | emergency list | page u32 |
 | 143 | emergency of a flight | name (the callsign, 2 to 8 letters and digits), then none or one text, the plan number that tells two flights of that name apart; the flight need not be on any track, and a name no flight has, or that the entry cannot tie to one of several, is marked as typed |
+| 144 | lost records acknowledged | none; the status ENTRY NOT AUDITED goes until another entry record is missing from the audit chain |
 
 The track entries (110 to 113, 115, 120 to 124) name no aircraft in the request: they act on the aircraft
 the position has selected, and are refused when another position owns it (`docs/design/TRACK_CONTROL.md`).

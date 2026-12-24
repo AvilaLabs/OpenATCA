@@ -3,7 +3,8 @@
 //! made from; and of the entries, those that never came to a record of their own (OA-AUDIT-020).
 //!
 //! Each is an input of the log (record kind [`KIND`]) that holds the text of its record, so a replay
-//! writes the same chain, byte for byte. It changes nothing else: no flight, no alert, no picture.
+//! writes the same chain, byte for byte. It changes nothing else: no flight, no alert, no picture, but
+//! for the line of the strip that an acknowledgement takes away.
 //! The terminal's state is no input of the engine, and its record is logged all the same, since a
 //! record the replay did not make would leave every record behind it with another hash.
 //!
@@ -40,10 +41,11 @@ pub enum Change {
     EntryRefused,
     TakeDropped,
     PilotTold,
+    LossAcknowledged,
 }
 
 impl Change {
-    const ALL: [(u8, Change, &'static str); 8] = [
+    const ALL: [(u8, Change, &'static str); 9] = [
         (1, Change::Start, oa_audit_core::SESSION_START),
         (2, Change::End, oa_audit_core::SESSION_END),
         (3, Change::TerminalAway, oa_audit_core::TERMINAL_AWAY),
@@ -56,6 +58,11 @@ impl Change {
         (6, Change::EntryRefused, oa_audit_core::ENTRY_REFUSED),
         (7, Change::TakeDropped, oa_audit_core::TAKE_DROPPED),
         (8, Change::PilotTold, oa_audit_core::PILOT_TOLD),
+        (
+            9,
+            Change::LossAcknowledged,
+            oa_audit_core::LOSS_ACKNOWLEDGED,
+        ),
     ];
 
     fn row(self) -> (u8, &'static str) {
@@ -182,6 +189,10 @@ pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<SessionChange, CodecError> {
 }
 
 pub(crate) fn apply(runtime: &mut RegionalRuntime, input: &SessionChange) -> Applied {
+    if input.change == Change::LossAcknowledged {
+        // Ahead of its own record: should that be lost too, the strip has a new one to show.
+        crate::runtime::regional_acknowledge_unrecorded(runtime);
+    }
     let appended = input
         .event()
         .map(|event| regional_append_unwaited(runtime, event));

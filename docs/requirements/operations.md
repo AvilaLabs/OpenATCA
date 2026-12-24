@@ -238,8 +238,8 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   entry with no chain, and the replay of a log from before this requirement, which says so by naming no rule
   (OA-REG-077).
 - **OA-AUDIT-018** An entry record no one waits for that the chain does not take is counted, and the status strip
-  shows `ENTRY NOT AUDITED n - REPORT TO TECHNICIAN` (status kind 30) from the next frame to the end of the
-  session. It is the refusal of an entry or of a command, at once or after it waited, the refusal that follows a
+  shows `ENTRY NOT AUDITED n - REPORT TO TECHNICIAN` (status kind 30) from the next frame until it
+  is acknowledged (OA-AUDIT-021). It is the refusal of an entry or of a command, at once or after it waited, the refusal that follows a
   record already on the chain, a command that took effect at once, an expired take, or the expiry of an area
   set INACTIVE by hand (OA-DSP-136). It is counted once, whether it could not be made, found no room in the
   outbox or was lost at the flush, by the one function that writes it, so a caller cannot give it back as a
@@ -317,6 +317,12 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     console is on the refusal record (OA-REG-082).
   - The session waits for none of them; one that is lost is counted (OA-AUDIT-018). Each is an input of the log
     (kind 59), so a replay writes the same chain.
+- **OA-AUDIT-021** `AUDIT_ACK` acknowledges `ENTRY NOT AUDITED n` (OA-AUDIT-018). It needs an `ACTOR`, and a controller
+  signed in where controllers sign in. It is itself a record of the chain, `LOSS ACKNOWLEDGED`, with the count at
+  that time. The line goes from the next frame on, and never the count: at the next loss the line is back with every
+  record missing since the session began, and what the close says of the chain (OA-AUDIT-004) does not change. An
+  acknowledgement the chain does not take is a loss like any other: the line stays, or comes back when the loss is
+  found. With no loss to acknowledge it is refused. It is replayed as it was made.
 
 ## Release build (A1)
 

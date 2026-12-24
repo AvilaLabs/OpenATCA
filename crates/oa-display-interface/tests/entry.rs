@@ -116,6 +116,7 @@ const KINDS: &[u16] = &[
     k::EMERGENCY_CLEAR,
     k::EMERGENCY_LIST,
     k::EMERGENCY_FLIGHT,
+    k::AUDIT_ACK,
 ];
 
 fn random_name(r: &mut Rng) -> [u8; 8] {

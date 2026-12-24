@@ -41,8 +41,11 @@ mod presentation;
 mod unwaited;
 pub use host_power::{regional_set_node, regional_set_power};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
-pub(crate) use unwaited::{regional_append_unwaited, regional_pending_take};
-pub use unwaited::{regional_queue_entry, regional_record_entry};
+pub(crate) use unwaited::{
+    regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
+    regional_pending_take,
+};
+pub use unwaited::{regional_entries_unrecorded, regional_queue_entry, regional_record_entry};
 
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;
 const QUARANTINE_CLOCK_DOMAIN_ID: u32 = 1;
@@ -639,6 +642,8 @@ pub struct RegionalRuntime {
     /// the session began; drawn on the strip as `ENTRY NOT AUDITED n` (OA-AUDIT-018). A session
     /// that defers its records counts them in `pending_entries`.
     entries_unrecorded: u64,
+    /// How many of them the controller has acknowledged (OA-AUDIT-021).
+    entries_acknowledged: u64,
     /// Test fixtures only: take controller entries with no chain. No program sets it.
     unaudited_entries_ok: bool,
     /// The rule the entry records follow: today's, or the old one in the replay of a log that does
@@ -1017,6 +1022,7 @@ impl RegionalRuntime {
             terrain_volumes_sha256: self.terrain_volumes_sha256,
             log_stopped: self.log_stopped,
             entries_unrecorded: self.entries_unrecorded,
+            entries_acknowledged: self.entries_acknowledged,
             unaudited_entries_ok: self.unaudited_entries_ok,
             entry_rule: self.entry_rule,
             log_on_disk: self.log_on_disk,
@@ -5917,10 +5923,9 @@ fn regional_new_with_source_identity_and_checkpoint(
         final_monitor,
     } = source;
     start_refusal(&centre, session_namespace, &profile)?;
-    if issued_manifest_sha256.is_some() {
-        if let Some(refusal) = operational_profile_refusal(&profile) {
-            return Err(refusal);
-        }
+    let refusal = issued_manifest_sha256.and_then(|_| operational_profile_refusal(&profile));
+    if let Some(refusal) = refusal {
+        return Err(refusal);
     }
     if profile.max_flights == 0
         || profile.max_flights > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS
@@ -6019,6 +6024,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         terrain_volumes_sha256: None,
         log_stopped: None,
         entries_unrecorded: 0,
+        entries_acknowledged: 0,
         unaudited_entries_ok: false,
         entry_rule: crate::input_log_audit::EntryRule::Now,
         log_on_disk: None,
@@ -6557,7 +6563,7 @@ fn execute(
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
-    let unrecorded = regional_entries_unrecorded(runtime);
+    let unrecorded = regional_entries_unacknowledged(runtime);
     surveillance::set_entry_unrecorded_notice(&mut runtime.surveillance, unrecorded);
     surveillance::set_log_on_disk_notice(&mut runtime.surveillance, runtime.log_on_disk);
     surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
@@ -8006,21 +8012,6 @@ pub fn regional_set_entry_audit(
 /// without a chain refuses an entry by name (OA-AUDIT-017).
 pub fn regional_allow_unaudited_entries_for_test(runtime: &mut RegionalRuntime) {
     runtime.unaudited_entries_ok = true;
-}
-
-/// The entry records no one waited for that the chain did not take since the session began: what
-/// the strip counts as `ENTRY NOT AUDITED n` (OA-AUDIT-018). None in the replay of a log that ran
-/// before they were counted.
-pub fn regional_entries_unrecorded(runtime: &RegionalRuntime) -> u64 {
-    if runtime.entry_rule == crate::input_log_audit::EntryRule::Before {
-        return 0;
-    }
-    runtime.entries_unrecorded.saturating_add(
-        runtime
-            .pending_entries
-            .as_ref()
-            .map_or(0, commands::PendingEntries::unrecorded),
-    )
 }
 
 /// Tests: the entry records the strip says are missing.

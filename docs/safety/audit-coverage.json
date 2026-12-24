@@ -710,6 +710,30 @@
       ]
     },
     {
+      "name": "loss_acknowledged",
+      "class": "RECORDED AFTER",
+      "what": "AUDIT_ACK takes the line ENTRY NOT AUDITED n off the strip until another record is lost.",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "function": "acknowledge_losses",
+      "words": {
+        "operator.rs": [
+          "AUDIT_ACK"
+        ]
+      },
+      "kinds": [
+        "AUDIT_ACK"
+      ],
+      "record": "the entry chain, LOSS ACKNOWLEDGED, with the count",
+      "when": "after",
+      "named": "position, and the controller signed in there",
+      "on_failure": "It is one more lost record: the line stays, or is back at the frame after the loss is found.",
+      "test": "tools/oa-regional-session/src/operator_session_tests.rs::a_lost_record_is_acknowledged_until_the_next_one",
+      "reason": "The count is never taken back, and the close says what is missing from the chain as before.",
+      "actions": [
+        "SessionChange"
+      ]
+    },
+    {
       "name": "display_only_words",
       "class": "NOT NEEDED",
       "what": "Select a flight, preview an entry, list holds, sectors or marked emergencies, plan a move, read a briefing, step the console, draw range lines, halos and look aids.",

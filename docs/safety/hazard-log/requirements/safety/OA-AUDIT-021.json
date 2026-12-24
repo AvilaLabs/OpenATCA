@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-021",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "A line that can never be cleared is read past, and the next lost record with it. Acknowledged, it is back at the next loss, and the chain says who took it away and at what count."
+}

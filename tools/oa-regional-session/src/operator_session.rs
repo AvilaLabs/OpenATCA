@@ -142,6 +142,36 @@ impl SessionRunner {
         self.record_change(Change::PositionSelected, stamp, &from)
     }
 
+    /// `AUDIT_ACK`: the controller has seen that entry records are missing from the chain. The line of
+    /// the strip goes at the next frame and comes back with the whole count at the next loss. An
+    /// acknowledgement that could not be recorded is itself one more, and the line stays.
+    pub(super) fn acknowledge_losses(
+        &mut self,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let missing = crate::runtime::regional_entries_unacknowledged(&self.runtime);
+        if missing == 0 {
+            return self.refusal(ordinal, "AUDIT_ACK: no lost entry record waits for it");
+        }
+        if self.actor.is_none() {
+            return self.refusal(
+                ordinal,
+                "AUDIT_ACK requires an ACTOR; enter ACTOR 1 or ACTOR 2",
+            );
+        }
+        let fields = format!("not_audited\t{missing}\n");
+        self.record_change(Change::LossAcknowledged, stamp, &fields)?;
+        if crate::runtime::regional_entries_unacknowledged(&self.runtime) > 0 {
+            return self.refusal(
+                ordinal,
+                "AUDIT_ACK: the entry chain did not take it; REPORT TO TECHNICIAN",
+            );
+        }
+        let line = format!("AUDIT_ACK {missing} LOST ENTRY RECORDS ACKNOWLEDGED");
+        self.update_overlay(&line, ordinal, stamp)
+    }
+
     /// Records a change of the terminal or of the position. The session does not wait for it: a
     /// record that is lost is counted on the strip.
     pub(super) fn record_change(

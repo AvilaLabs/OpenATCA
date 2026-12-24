@@ -63,6 +63,7 @@ pub const POSITION_SELECTED: &str = "POSITION SELECTED";
 pub const ENTRY_REFUSED: &str = "ENTRY REFUSED";
 pub const TAKE_DROPPED: &str = "TAKE DROPPED";
 pub const PILOT_TOLD: &str = "PILOT TOLD";
+pub const LOSS_ACKNOWLEDGED: &str = "LOSS ACKNOWLEDGED";
 
 /// The principal of a [`Action::SessionChange`] record made with no position set: the program
 /// itself. It is no person and no position, and no registry needs to name it.

@@ -192,6 +192,7 @@ pub mod kind {
     pub const EMERGENCY_CLEAR: u16 = 141;
     pub const EMERGENCY_LIST: u16 = 142;
     pub const EMERGENCY_FLIGHT: u16 = 143;
+    pub const AUDIT_ACK: u16 = 144;
 }
 
 use ArgKind::{Anchor, Name, Point, Text as TextArg, I32, U32, U64, U8};
@@ -206,7 +207,9 @@ pub const fn schema(kind: u16) -> Option<Schema> {
     Some(match kind {
         NEXT | CLEAR_ASSIGNED | CLEAR_INTERIM | UNDO_LAST | UNDO | ENTER | QUIT | SECTORS_LIST
         | SECTORS_UNDO | HOLD_NO_EFC | HOLD_CANCEL | HOLD_LIST | TRACK_START | TRACK_DROP
-        | TRACK_SUSPEND | TRACK_FREE | DEPARTURE_RELEASE | DEPARTURE_WITHDRAW => fixed(&[]),
+        | TRACK_SUSPEND | TRACK_FREE | DEPARTURE_RELEASE | DEPARTURE_WITHDRAW | AUDIT_ACK => {
+            fixed(&[])
+        }
         SELECT | ACTOR | OFFER_HANDOFF | ACCEPT_HANDOFF | TAKE_HANDOFF | CANCEL_HANDOFF
         | REQUEST_POINT_OUT | APPROVE_POINT_OUT | REFUSE_POINT_OUT | CANCEL_POINT_OUT
         | CA_SUPPRESS | CA_RESTORE | SIGN_OUT | RELIEF_CANCEL => fixed(&[U32]),

@@ -433,3 +433,68 @@ fn the_size_of_a_record_does_not_depend_on_the_clock() {
     assert_eq!(sizes[0], sizes[1], "the log and the chain");
     let _ = fs::remove_dir_all(dir);
 }
+
+// Derivation: the chain's file is made a directory, so the record of the second ACTOR is lost: the
+// line is on the next frame. AUDIT_ACK with the chain still broken is a second loss and is refused.
+// With the file back it is taken and recorded with the count of two, and the next frame has no line.
+// One more loss brings the line back with all three. With nothing lost there is nothing to acknowledge.
+// REQ: OA-AUDIT-021, OA-AUDIT-018
+#[test]
+fn a_lost_record_is_acknowledged_until_the_next_one() {
+    let log = std::env::temp_dir().join(format!("oa-session-ack-{}.oalog", std::process::id()));
+    let (mut runner, output) = runner_with("session-ack", &log, 20, false);
+    let chain = output.join(ENTRY_AUDIT_FILE);
+    let kept = output.join("kept");
+    let broken = |broken: bool| {
+        if broken {
+            fs::rename(&chain, &kept).unwrap();
+            fs::create_dir(&chain).unwrap();
+        } else {
+            fs::remove_dir(&chain).unwrap();
+            fs::rename(&kept, &chain).unwrap();
+        }
+    };
+    let line = |runner: &SessionRunner| {
+        crate::runtime::regional_text_rows_for_test(&runner.runtime)
+            .into_iter()
+            .find_map(|row| {
+                let at = row.find("ENTRY NOT AUDITED ")?;
+                row[at..].split(' ').nth(3)?.parse::<u64>().ok()
+            })
+    };
+    let refused = |runner: &SessionRunner| {
+        let journal = operator_journal_bytes(&runner.journal);
+        String::from_utf8_lossy(journal)
+            .lines()
+            .filter(|row| row.starts_with("REFUSAL\t") && row.contains("\tAUDIT_ACK"))
+            .count()
+    };
+    run_line(&mut runner, "AUDIT_ACK");
+    assert_eq!(refused(&runner), 1, "nothing is lost");
+    broken(true);
+    run_line(&mut runner, "ACTOR 2");
+    run_line(&mut runner, "NEXT");
+    assert_eq!(line(&runner), Some(1));
+    run_line(&mut runner, "AUDIT_ACK");
+    assert_eq!(refused(&runner), 2, "the chain did not take it");
+    broken(false);
+    let missing = crate::runtime::regional_entries_unrecorded(&runner.runtime);
+    run_line(&mut runner, "AUDIT_ACK");
+    run_line(&mut runner, "NEXT");
+    assert_eq!(line(&runner), None);
+    broken(true);
+    run_line(&mut runner, "ACTOR 1");
+    run_line(&mut runner, "NEXT");
+    assert_eq!(line(&runner), Some(missing + 1));
+    broken(false);
+    runner.finish_log().unwrap();
+    let told = Told::of(&chain);
+    let at = told
+        .targets()
+        .iter()
+        .position(|t| *t == "LOSS ACKNOWLEDGED");
+    let at = at.expect("it is on the chain");
+    assert_eq!(told.records[at].1, 2);
+    assert_eq!(told.field(at, "not_audited"), missing.to_string());
+    remove(&output, &log);
+}

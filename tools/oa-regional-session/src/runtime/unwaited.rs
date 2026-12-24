@@ -13,6 +13,37 @@ pub(crate) fn regional_pending_take(
     oa_display::interaction::take_pending(&runtime.interaction)
 }
 
+/// The entry records no one waited for that the chain did not take since the session began: what
+/// the strip counts as `ENTRY NOT AUDITED n` (OA-AUDIT-018). None in the replay of a log that ran
+/// before they were counted.
+pub fn regional_entries_unrecorded(runtime: &RegionalRuntime) -> u64 {
+    if runtime.entry_rule == crate::input_log_audit::EntryRule::Before {
+        return 0;
+    }
+    runtime.entries_unrecorded.saturating_add(
+        runtime
+            .pending_entries
+            .as_ref()
+            .map_or(0, commands::PendingEntries::unrecorded),
+    )
+}
+
+/// What the strip shows of the records that are not on the chain: all of them, or none while the
+/// controller has acknowledged as many as there are (OA-AUDIT-021).
+pub(crate) fn regional_entries_unacknowledged(runtime: &RegionalRuntime) -> u64 {
+    let unrecorded = regional_entries_unrecorded(runtime);
+    if unrecorded > runtime.entries_acknowledged {
+        unrecorded
+    } else {
+        0
+    }
+}
+
+/// The controller has seen that the records counted so far are not on the chain.
+pub(crate) fn regional_acknowledge_unrecorded(runtime: &mut RegionalRuntime) {
+    runtime.entries_acknowledged = regional_entries_unrecorded(runtime);
+}
+
 /// Puts `event` on the entry chain, through the outbox in a session that defers its records. `None`
 /// when the session keeps no chain.
 pub(crate) fn regional_append_unwaited(

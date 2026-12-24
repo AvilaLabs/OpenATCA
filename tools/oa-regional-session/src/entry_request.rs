@@ -182,6 +182,7 @@ pub fn request_for(
         // request is refused by name if one is ever made of it.
         Action::Pilot(_) => (0, vec![]),
         Action::Quit => (k::QUIT, vec![]),
+        Action::AuditAck => (k::AUDIT_ACK, vec![]),
     };
     EntryRequest {
         display_seq,
@@ -753,6 +754,7 @@ pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
         k::UNDO => Action::Undo,
         k::ENTER => Action::Enter,
         k::QUIT => Action::Quit,
+        k::AUDIT_ACK => Action::AuditAck,
         k::CTL_LINE => Action::Ctl(CtlCommand::Line(anchor(a.next()?)?, anchor(a.next()?)?)),
         k::CTL_HALO => {
             let target = address(a.u32()?, "HALO")?;

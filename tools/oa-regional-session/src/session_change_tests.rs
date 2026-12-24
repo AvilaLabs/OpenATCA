@@ -32,7 +32,7 @@ fn a_session_record_comes_back_from_the_log_as_it_was_and_an_unknown_one_is_refu
             &event.target[..usize::from(event.target_len)],
             target.as_bytes()
         );
-        for (at, value) in [(0, 9), (1, 3)] {
+        for (at, value) in [(0, 10), (1, 3)] {
             let mut bad = bytes.clone();
             bad[at] = value;
             assert!(decode(&mut Dec::new(&bad)).is_err(), "byte {at}");

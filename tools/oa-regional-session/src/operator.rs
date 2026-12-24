@@ -137,6 +137,8 @@ pub enum Action {
     /// A line that starts with a pilot's word and is not one (`HEADING 0`) keeps the word, so
     /// that it is taken or refused as a pilot's word is.
     Pilot(crate::training::PilotWord),
+    /// The entry records the strip says are missing have been seen (OA-AUDIT-021).
+    AuditAck,
     Quit,
 }
 
@@ -730,6 +732,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     }
     if let Some(word) = crate::training::read_pilot(&fields) {
         return Ok(Action::Pilot(word));
+    }
+    if fields == ["AUDIT_ACK"] {
+        return Ok(Action::AuditAck);
     }
     if let ["PREVIEW", entry @ ..] = fields.as_slice() {
         return match parse_action(&entry.join(" "))? {
@@ -2425,6 +2430,7 @@ impl SessionRunner {
             Action::View(action) => self.view_action(action, ordinal, stamp)?,
             Action::Sua(action) => self.sua_action(action, ordinal, stamp)?,
             Action::Track(action) => self.track_action(action, ordinal, stamp)?,
+            Action::AuditAck => self.acknowledge_losses(ordinal, stamp)?,
             // Never made from a request: a pilot word is taken before the request is made.
             Action::Pilot(_) => self.refusal(ordinal, oa_display::console::UNKNOWN_ENTRY)?,
             Action::Quit => {
