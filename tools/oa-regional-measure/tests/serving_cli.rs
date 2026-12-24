@@ -48,9 +48,16 @@ fn in_step(name: &str) -> (PathBuf, Engine, Engine, Frame) {
     (dir, live, standby, last)
 }
 
-/// The frames of the standby to its end follow `last` with no cutoff left out or shown twice, the first
-/// under a new number and inside the limit.
-fn assert_goes_on(mut standby: Engine, last: Frame) {
+/// Whether a standby may begin at `first` when the last frame of the engine before it was `last`. An engine
+/// shows a frame and does not wait for its record, so one killed in between leaves that cutoff to be made
+/// again.
+fn follows_on(first: i64, last: i64, killed: bool) -> bool {
+    first == last + 1 || (killed && first == last)
+}
+
+/// The frames of the standby to its end follow `last` with no cutoff left out, the first under a new number
+/// and inside the limit.
+fn assert_goes_on(mut standby: Engine, last: Frame, killed: bool) {
     let mut said = Vec::new();
     let mut frames = Vec::new();
     while let Some(frame) = standby.frame(&mut said) {
@@ -65,7 +72,9 @@ fn assert_goes_on(mut standby: Engine, last: Frame) {
     println!("gap\t{gap} ms\ttaken\t{} ms", taken - last.made_ms);
     assert!(gap < GAP_LIMIT_MS, "{gap} ms");
     assert!(frames[0].number > last.number + (1 << 20));
-    for (frame, due) in frames.iter().zip(last.second + 1..) {
+    let first = frames[0].second;
+    assert!(follows_on(first, last.second, killed), "{first} {last:?}");
+    for (frame, due) in frames.iter().zip(first..) {
         assert_eq!(frame.second, due);
     }
 }
@@ -81,7 +90,7 @@ fn a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out() {
     while let Some(frame) = live.frame(&mut Vec::new()) {
         last = frame;
     }
-    assert_goes_on(standby, last);
+    assert_goes_on(standby, last, true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -97,7 +106,7 @@ fn an_ordered_switch_closes_the_session_and_the_standby_goes_on() {
         last = frame;
     }
     assert_eq!(live.child.wait().unwrap().code(), Some(0));
-    assert_goes_on(standby, last);
+    assert_goes_on(standby, last, false);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -131,11 +140,15 @@ fn a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_t
         let gap = first.1 - last.1;
         println!("gap\t{gap} ms");
         assert!(gap < GAP_LIMIT_MS, "engine {number}: {gap} ms");
-        assert_eq!(first.0, last.0 + 1, "engine {number}");
+        assert!(
+            follows_on(first.0, last.0, true),
+            "{number}: {first:?} {last:?}"
+        );
     }
     session.until(|cells| (cells[0] == "3" && cells[1] == "follows").then_some(()));
-    session.supervisor.tell("switch");
+    // Read before the order: the second engine may be closed before it makes another.
     let mut last = session.frame_of(2);
+    session.supervisor.tell("switch");
     let first = session.until(|cells| match cells {
         [from @ ("2" | "3"), "frame", _, second, made, ..] => {
             let frame = (second.parse().unwrap(), made.parse().unwrap());

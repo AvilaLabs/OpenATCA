@@ -1028,7 +1028,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Its first frame.** The standby ends its rebuild as a restart does (OA-REG-109): the frame has a number past any the live engine showed, and says how long the
     picture was absent.
   - **The cutoffs between.** It holds the newest 20 cutoffs of its feed (`HELD_CUTOFFS`), more seconds than the live log can lack, and steps at once those the log has not.
-    A cutoff in the log is not stepped again, whether or not its frame was seen. When the feed gave more than it holds before the log had them, as while a late
+    A cutoff in the log is not stepped again, whether or not its frame was seen. A live engine does not wait for the record of a cutoff before it shows
+    the frame, so one killed in between leaves that cutoff to be stepped again: a display then has it twice, under two numbers, and never not at all. When the feed gave more than it holds before the log had them, as while a late
     standby catches up, it goes on and its report says that the session lacks some.
   - **The time it takes.** From the last frame of the old engine to the first of the new one at a display, the limit is 5 s. An engine that aborts is the slowest of those that are gone, 3.4 s when each part is at its slowest:
     1.2 s to the free lock while the system writes the core dump (measured, OA-REG-138), up to 1.0 s to the next cutoff, 0.8 s for the two writes that make the standby the one that serves (reasoned, twice
