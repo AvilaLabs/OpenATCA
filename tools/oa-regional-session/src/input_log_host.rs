@@ -12,9 +12,11 @@ pub const NODE_RECORD_KIND: u8 = 58;
 pub const NODE_AFTER_START: &str =
     "a record of a node comes after the first cutoff of the log; the log is refused";
 
-/// Whether a log was refused for a record out of its place, which no torn end makes.
+/// Whether a log was refused for a record or a file out of its place, which no torn end makes.
 pub fn misplaced(reason: &str) -> bool {
-    reason == TRAINING_NOT_FIRST || reason == NODE_AFTER_START
+    reason == TRAINING_NOT_FIRST
+        || reason == NODE_AFTER_START
+        || reason.starts_with(crate::input_log_set::FILES_REFUSED)
 }
 
 /// Applies one of the inputs of this file.

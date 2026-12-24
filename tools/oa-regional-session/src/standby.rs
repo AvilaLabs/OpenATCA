@@ -9,6 +9,7 @@
 use crate::input_log::{InputSide, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, Carried};
+use crate::input_log_set::LogSource;
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
@@ -41,6 +42,9 @@ struct Tail<'a, R> {
     stopped: PathBuf,
     end: &'a Cell<Option<End>>,
 }
+
+/// The follower reads the first file of a live log and no other.
+impl<R: Read> LogSource for BufReader<Tail<'_, R>> {}
 
 impl<R: Read> Read for Tail<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {

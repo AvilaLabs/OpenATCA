@@ -10,6 +10,7 @@ use crate::input_log::{
     defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
     LogStop, SessionLog,
 };
+use crate::input_log_set::{EvidenceFiles, LogFiles, LogSource};
 use crate::log_stop::{stop_path, StopFile, StopNote, STOP_FILE};
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
@@ -1585,20 +1586,29 @@ pub fn durable_line(drained: &Drained) -> String {
 /// The evidence file's last line after a stop: how many inputs were applied without a record.
 pub const UNLOGGED_MARK: &str = "unlogged";
 
-/// Opens the log at `path` for replay: the sealed-data guard on the open, a regular file, and no
-/// larger than the writer may write. The file is read through a buffer, never whole.
-pub fn open_log(path: &Path) -> Result<impl Read, String> {
-    let (file, len) = oa_sealed::open_regular(path).map_err(|e| format!("guarded input: {e}"))?;
+/// One file of a log or of its evidence, open for reading.
+pub(crate) type OneFile = std::io::Take<BufReader<File>>;
+
+/// Opens one file for replay: the sealed-data guard on the open, a regular file, and no larger than
+/// the writer may write. The file is read through a buffer, never whole.
+pub(crate) fn open_one(path: &Path) -> std::io::Result<OneFile> {
+    let (file, len) = oa_sealed::open_regular(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("guarded input: {e}")))?;
     if len > MAX_LOG_FILE_BYTES {
-        return Err("input exceeds byte limit".into());
+        return Err(std::io::Error::other("input exceeds byte limit"));
     }
     Ok(BufReader::with_capacity(1 << 16, file).take(MAX_LOG_FILE_BYTES))
+}
+
+/// Opens the log at `path` for replay, with the files it goes on in.
+pub fn open_log(path: &Path) -> Result<LogFiles, String> {
+    LogFiles::open(path).map_err(|e| e.to_string())
 }
 
 /// One line per record from a replay of `source`, in the format of the evidence file, and the
 /// fault that ended the log, if any. Lines are in the order of the records; a fault leaves the
 /// lines of the records before it.
-pub fn replay_lines_from<R: Read>(
+pub fn replay_lines_from<R: LogSource>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,
@@ -1741,15 +1751,18 @@ impl<E: BufRead> EvidenceCompare<E> {
     }
 }
 
-/// Opens a live evidence file under the same guard and bound as the log it goes with.
+/// Opens a live evidence file under the same guard and bound as the log it goes with, with the
+/// evidence of the files that log goes on in.
 pub fn open_evidence(path: &Path) -> Result<impl BufRead, String> {
-    open_log(path).map(|source| BufReader::with_capacity(1 << 16, source))
+    EvidenceFiles::open(path)
+        .map(|source| BufReader::with_capacity(1 << 16, source))
+        .map_err(|e| e.to_string())
 }
 
 /// Replays `source` into `runtime` and compares every record's line with `live` as it goes, in
 /// memory bounded by the largest record. Returns the records compared. A log that ends in a
 /// fault is an error that names the fault and how many records before it matched.
-pub fn replay_check<R: Read, E: BufRead>(
+pub fn replay_check<R: LogSource, E: BufRead>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,
@@ -1771,7 +1784,7 @@ pub fn replay_check<R: Read, E: BufRead>(
 
 /// Replays `source` into `runtime` and gives each record's line to `compare`; the fault that ended the
 /// log, if any.
-fn replay_compared<R: Read, E: BufRead>(
+fn replay_compared<R: LogSource, E: BufRead>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,
@@ -1808,7 +1821,7 @@ pub(crate) struct StoppedCheck {
 
 /// As [`replay_check`], for a log that stopped (see [`EvidenceCompare::of_a_stopped_log`]). The
 /// fault that ended the log is given back and is the caller's to judge.
-pub(crate) fn replay_stopped_check<R: Read, E: BufRead>(
+pub(crate) fn replay_stopped_check<R: LogSource, E: BufRead>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,

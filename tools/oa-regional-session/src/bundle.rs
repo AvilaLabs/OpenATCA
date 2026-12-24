@@ -15,6 +15,7 @@ use crate::input_log::{replay_stream, Evidence, InputSide, LogFault, StreamReade
 use crate::input_log_file::{
     create_new, open_evidence, open_log, EvidenceCompare, MAX_LOG_FILE_BYTES,
 };
+use crate::input_log_set::LogSource;
 use crate::scale_load::LoadVariant;
 use crate::scale_run::{centre_for, profile_for, runtime_from_snapshot, synthetic_snapshot};
 use oa_sha256::{sha256, to_hex, Sha256};
@@ -449,6 +450,9 @@ impl<R: Read> Tee<R> {
     }
 }
 
+/// A bundle holds one file of a log, so a run whose log goes on in another is refused.
+impl<R: Read> LogSource for Tee<R> {}
+
 impl<R: Read> Read for Tee<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let mut state = self.0.borrow_mut();
@@ -489,7 +493,7 @@ fn open_tee(dir: &Path, name: &str) -> Result<Tee<impl Read>, String> {
 /// Walks the chain of the log in `source` for the adaptation `adaptation` and returns its records.
 /// A cut inside a record, an altered, dropped or reordered one, or another adaptation is refused
 /// at its record by the input log's own reader.
-fn count_records<R: Read>(source: R, adaptation: &[u8; 32]) -> Result<u64, String> {
+fn count_records<R: LogSource>(source: R, adaptation: &[u8; 32]) -> Result<u64, String> {
     let mut reader = StreamReader::new(source, adaptation).map_err(refusal)?;
     let mut records = 0u64;
     while reader.next_record().map_err(refusal)?.is_some() {

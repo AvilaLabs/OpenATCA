@@ -458,6 +458,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   dropped, repeated or reordered record, a log for another adaptation, a record over its 8 MiB bound and the
   first log format are each refused by name at the exact record. The chain does not detect a file cut at a
   record boundary, or a forger who recomputes the digests; the log is not signed.
+  - **Several files.** A log can go on in further files, `<log>.000001`, `<log>.000002` and so on, each with its evidence
+    beside it. The sequence and the chain run on from one file to the next. A file ends in a record that says the log
+    goes on (kind 60, one byte, 1). The next file starts with
+    `OAINLOG3`, the adaptation's SHA-256, its number, whether the session is a training session, the sequence of its
+    first record and the digest of the record before that one. It is made before the record is written, so where no file
+    has a header that names the record, the file could not be made and the old one goes on.
+  - **Reading them.** Every reader of a log takes the first file's name and reads all of them as one log: the replay and its
+    check, the replay of a stopped log, the spare node and `oa-node-check`. A file whose number, adaptation, mode, sequence or digest is
+    not what the file before it gives, a file missing before a later one, and a later file given alone are refused by
+    name. A log whose last file is not there is refused as one cut short is. After a crash the next file may be there
+    without the record that names it, or may go on from the last whole record of a torn file: both are read on. A log in
+    one file is read as before. The facility bundle and the restart (`resume`) take a log in one file and refuse any other.
+  - **Tests.** `a_log_in_three_files_replays_as_the_same_log_in_one`, `files_that_do_not_go_together_are_refused_by_name`,
+    `what_a_crash_leaves_between_two_files_is_read_on` (`input_log_set_tests.rs`).
 - **OA-REG-077** A session rebuilt from its input log alone gives the live session's evidence lines, frame
   state, pixels and alerts, and the audit records where an audit is configured. The state digest covers every
   listed field, and the pixel digest is the one of the drawn frame. A log is replayed under the rule for entry

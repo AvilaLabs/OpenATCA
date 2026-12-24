@@ -15,12 +15,13 @@
 use crate::input_log::{replay_stream, Evidence, InputSide, LogFault, StreamReader};
 use crate::input_log_file::{create_new, fault_text, STOP_MARK, UNLOGGED_MARK};
 use crate::input_log_recover::recover_prefix;
+use crate::input_log_set::{LogFiles, LogSource};
 use crate::runtime::{
     regional_adaptation_sha256, regional_terrain_volumes_sha256, RegionalRuntime,
 };
 use oa_sha256::{sha256, to_hex};
 use std::cell::Cell;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
 /// Bytes of a log's header: the magic, then the adaptation digest.
@@ -130,6 +131,12 @@ impl Rebuilt {
 struct Stoppable<'a, R> {
     inner: R,
     stop: &'a Cell<bool>,
+}
+
+impl<R: LogSource> LogSource for Stoppable<'_, R> {
+    fn files(&mut self) -> Option<&mut LogFiles> {
+        self.inner.files()
+    }
 }
 
 impl<R: Read> Read for Stoppable<'_, R> {
@@ -321,6 +328,8 @@ struct At<'a> {
     offset: u64,
 }
 
+impl LogSource for At<'_> {}
+
 impl Read for At<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = std::os::unix::fs::FileExt::read_at(self.file, buf, self.offset)?;
@@ -404,7 +413,7 @@ pub fn rebuild(
     let mut side = InputSide::in_dir(&audit_dir);
     let stop = Cell::new(false);
     let source = Stoppable {
-        inner: BufReader::with_capacity(1 << 16, file),
+        inner: crate::input_log_file::open_log(log)?,
         stop: &stop,
     };
     let mut compare = Compare::new(live, mode);
@@ -453,9 +462,11 @@ pub fn rebuild(
 /// Bytes after the last whole record of the log at `path`, found by reading it again as the
 /// log's crash recovery does.
 fn torn_bytes(path: &Path) -> Result<u64, String> {
-    let (file, len) =
-        oa_sealed::open_regular(path).map_err(|error| format!("guarded input: {error}"))?;
-    recover_prefix(BufReader::with_capacity(1 << 16, file), len)
+    let files = crate::input_log_file::open_log(path)?;
+    let total = files
+        .total_bytes()
+        .map_err(|error| format!("guarded input: {error}"))?;
+    recover_prefix(files, total)
         .map(|recovery| recovery.cut_bytes)
         .map_err(|fault| fault_text(&fault))
 }

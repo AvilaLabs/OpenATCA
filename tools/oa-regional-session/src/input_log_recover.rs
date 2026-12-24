@@ -7,6 +7,7 @@
 //! were cut. The original file is never changed; the whole-record prefix is written beside it.
 
 use crate::input_log::{LogFault, StreamReader};
+use crate::input_log_set::LogSource;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -39,29 +40,10 @@ impl LogRecovery {
     }
 }
 
-/// Reads `source` (a whole log, `total` bytes long) and returns the prefix that verifies. `Err`
+/// Reads `source` (a whole log, `total` bytes long in all its files) and returns the prefix that verifies. `Err`
 /// when the header is not a log's (nothing to recover) or the source cannot be read.
-pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery, LogFault> {
-    let mut head = [0u8; HEADER];
-    let mut have = 0usize;
-    while let Some(rest) = head.get_mut(have..).filter(|rest| !rest.is_empty()) {
-        match source.read(rest) {
-            Ok(0) => break,
-            Ok(n) => have += n,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => {
-                return Err(LogFault {
-                    record: 0,
-                    reason: format!("log read failed: {error}"),
-                })
-            }
-        }
-    }
-    let mut adaptation = [0u8; 32];
-    if let (Some(from), true) = (head.get(8..), have == HEADER) {
-        adaptation.copy_from_slice(from);
-    }
-    let mut reader = StreamReader::new(std::io::Cursor::new(head).chain(source), &adaptation)?;
+pub fn recover_prefix<R: LogSource>(source: R, total: u64) -> Result<LogRecovery, LogFault> {
+    let mut reader = StreamReader::for_any(source)?;
     let mut records = 0u64;
     let fault = loop {
         match reader.next_record() {
@@ -87,8 +69,6 @@ pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery,
         fault,
     })
 }
-
-const HEADER: usize = 40;
 
 /// What a session rebuilt from a crashed run's log knows of that log.
 // A7.2: cold struct, size guard waived; one per restart.
@@ -130,7 +110,7 @@ pub(crate) struct Carried {
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
 /// Returns the fault that ended the old log, if one did; an error is a session that cannot go on.
-pub(crate) fn apply_records<R: Read>(
+pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
     reader: &mut StreamReader<R>,
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
@@ -301,12 +281,14 @@ fn panic_reason(old: &Path) -> Option<String> {
 /// the line that states the watermark to `<path>.recovery`, both new files. The log itself is
 /// left as the crash left it.
 pub fn recover_log_file(path: &Path) -> Result<LogRecovery, String> {
-    let recovery = {
-        let (file, len) =
-            oa_sealed::open_regular(path).map_err(|error| format!("guarded input: {error}"))?;
-        recover_prefix(std::io::BufReader::with_capacity(1 << 16, file), len)
-            .map_err(|fault| crate::input_log_file::fault_text(&fault))?
-    };
+    let files = crate::input_log_file::open_log(path)?;
+    let bytes = |error: std::io::Error| format!("guarded input: {error}");
+    if files.has_after(0).map_err(bytes)? {
+        return Err("the log is in several files, which this restart does not read".into());
+    }
+    let total = files.total_bytes().map_err(bytes)?;
+    let recovery =
+        recover_prefix(files, total).map_err(|fault| crate::input_log_file::fault_text(&fault))?;
     let (file, _) =
         oa_sealed::open_regular(path).map_err(|error| format!("guarded input: {error}"))?;
     let mut out = crate::input_log_file::create_new(&beside(path, "recovered"))?;

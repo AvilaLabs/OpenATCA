@@ -359,7 +359,7 @@ const ALLOW: &str = "seal-allow:";
 // Weather on the scope (w4-03): the committed sample compiled into two test files, +2; the listings of
 // the watched directory and of the store beside the log, +2; two tests' looks into their store, +2.
 // Weather review (weather-4): a test that sets a file's time, +1.
-const ALLOW_COUNT: usize = 188;
+const ALLOW_COUNT: usize = 189;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

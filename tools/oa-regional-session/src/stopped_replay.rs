@@ -15,7 +15,7 @@ use crate::log_stop::{clock, StopNote};
 use crate::runtime::RegionalRuntime;
 use oa_audit_core::Event;
 use oa_audit_log::shell::refusals::{outcome_of, Outcome};
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// How far a log may be behind the session when nothing went wrong but a crash, in cutoffs: ten
@@ -390,7 +390,7 @@ pub(crate) fn told_by_the_files(
 /// is given. Gives the text of the replay and the records applied. An end the stop explains is
 /// said and is no error: a last record or a last line of the evidence that was being written, and
 /// evidence that ends before the log does. Any other fault or difference is the error it always is.
-pub(crate) fn replay<R: Read, E: BufRead>(
+pub(crate) fn replay<R: crate::input_log_set::LogSource, E: BufRead>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,
@@ -419,10 +419,17 @@ pub(crate) fn replay<R: Read, E: BufRead>(
         if !fault.reason.starts_with("truncated") {
             return Err(fault_text(&fault));
         }
-        text.push_str(&format!(
-            "\nthe log ends in a record that was being written when it stopped (record {})",
-            fault.record
-        ));
+        text.push_str(&if fault
+            .reason
+            .starts_with(crate::input_log_set::NEXT_NOT_THERE)
+        {
+            format!("\n{}", fault_text(&fault))
+        } else {
+            format!(
+                "\nthe log ends in a record that was being written when it stopped (record {})",
+                fault.record
+            )
+        });
     }
     Ok((text, records as u64))
 }

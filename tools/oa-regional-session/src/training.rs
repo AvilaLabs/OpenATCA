@@ -367,10 +367,16 @@ pub const TRAINING_RECORD_KIND: u8 = 50;
 pub const LOG_HEAD_BYTES: usize = 49;
 
 /// Whether the head of an input log, its first 49 bytes, is the header and the head of a training
-/// record: a log that began as a training session (OA-TRN-010).
+/// record, or the header of a later file of such a log: a log that began as a training session
+/// (OA-TRN-010).
 pub fn log_head_is_training(head: &[u8]) -> bool {
     const HEADER_BYTES: usize = 40;
     const KIND_AT: usize = HEADER_BYTES + 8;
+    /// Where the header of a file after the first says it, behind the file's number.
+    const NEXT_MODE_AT: usize = HEADER_BYTES + 4;
+    if head.starts_with(crate::input_log_set::NEXT_MAGIC) {
+        return head.get(NEXT_MODE_AT) == Some(&1);
+    }
     head.get(..8) == Some(&b"OAINLOG2"[..]) && head.get(KIND_AT) == Some(&TRAINING_RECORD_KIND)
 }
 

@@ -725,7 +725,10 @@ fn an_interrupted_read_is_retried_and_any_other_error_is_reported() {
         calls: 0,
     };
     let mut buf = [0u8; 4];
-    assert_eq!(super::fill(&mut interrupted, &mut buf).unwrap(), 4);
+    assert_eq!(
+        crate::input_log_reader::fill(&mut interrupted, &mut buf).unwrap(),
+        4
+    );
     assert_eq!(buf, [1, 2, 3, 4]);
     assert_eq!(interrupted.calls, 5);
     for kind in [
@@ -738,7 +741,7 @@ fn an_interrupted_read_is_retried_and_any_other_error_is_reported() {
             calls: 0,
         };
         let mut buf = [0u8; 4];
-        let error = super::fill(&mut failing, &mut buf).unwrap_err();
+        let error = crate::input_log_reader::fill(&mut failing, &mut buf).unwrap_err();
         assert_eq!(error.kind(), kind);
         assert_eq!(failing.calls, 2);
     }

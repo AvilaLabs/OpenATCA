@@ -92,9 +92,11 @@ mod input_log_more_codec_tests;
 mod input_log_overlap_tests;
 #[cfg(test)]
 mod input_log_radar_tests;
+pub mod input_log_reader;
 pub mod input_log_recover;
 #[cfg(test)]
 mod input_log_recover_tests;
+pub mod input_log_set;
 mod input_log_state;
 #[cfg(test)]
 mod input_log_state_tests;

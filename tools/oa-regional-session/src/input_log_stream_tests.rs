@@ -134,6 +134,8 @@ struct ThenPanics {
     pos: usize,
 }
 
+impl crate::input_log_set::LogSource for ThenPanics {}
+
 impl Read for ThenPanics {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         assert!(self.pos < self.bytes.len(), "read past what the test gave");
@@ -210,6 +212,8 @@ impl Generated {
         }
     }
 }
+
+impl crate::input_log_set::LogSource for Generated {}
 
 impl Read for Generated {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {

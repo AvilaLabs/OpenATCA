@@ -805,13 +805,14 @@
     {
       "name": "host_and_feed_facts",
       "class": "NOT NEEDED",
-      "what": "What the engine finds out by itself: rows set aside, the log behind, a restart, power lost, a node of the network beside it, a report of a display, radar rows, a weather file taken or one that cannot be read.",
+      "what": "What the engine finds out by itself: rows set aside, the log behind, the log going on in a new file, a restart, power lost, a node of the network beside it, a report of a display, radar rows, a weather file taken or one that cannot be read.",
       "file": "tools/oa-regional-session/src/input_log.rs",
       "function": "apply",
       "inputs": [
         "RefuseRow",
         "RefuseUnlisted",
         "LogBehind",
+        "GoesOn",
         "HostNotice",
         "Power",
         "Node",

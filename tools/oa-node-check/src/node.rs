@@ -336,7 +336,7 @@ pub fn compare_histories(a: &[CheckpointBody], b: &[CheckpointBody]) -> Vec<Wind
 /// Reads every input of a log file, with the sealed-path and chain checks the session's own
 /// replay makes, for an engine built the way the log's run built it. The rules a log names, for its
 /// entry records and for its traffic, say how the log is read and are no inputs of the node, which
-/// runs under the present ones: they are left out, and a log that names none, from before the rule, is refused.
+/// runs under the present ones: they are left out, as is the record that a log goes on in a new file, and a log that names none, from before the rule, is refused.
 pub fn read_inputs(log: &Path, runtime: &RegionalRuntime) -> Result<Vec<LogInput>, String> {
     let source = oa_regional_session::input_log_file::open_log(log)?;
     let adaptation = regional_adaptation_sha256(runtime);
@@ -347,7 +347,7 @@ pub fn read_inputs(log: &Path, runtime: &RegionalRuntime) -> Result<Vec<LogInput
     loop {
         match reader.next_record() {
             Ok(Some((_, LogInput::Audit(AuditInput::EntryRule)))) => named = true,
-            Ok(Some((_, LogInput::SessionRules { .. }))) => {}
+            Ok(Some((_, LogInput::SessionRules { .. } | LogInput::GoesOn))) => {}
             Ok(Some((_, input))) => inputs.push(input),
             Ok(None) if named => return Ok(inputs),
             Ok(None) => return Err("the log names no rule for its entry records; replay it".into()),

@@ -9,7 +9,7 @@
 //! Layout: `OAINLOG2` and the adaptation SHA-256, then records of `seq u64, kind u8,
 //! len u32, body, previous digest, own digest` (little endian). A record's digest is the SHA-256
 //! of its bytes up to and including `previous`; the first record's `previous` is the SHA-256 of
-//! the 40 header bytes.
+//! the 40 header bytes. A log may go on in further files (`crate::input_log_set`).
 
 use crate::separation_mode::{Basis, SeparationSettings};
 use std::sync::Arc;
@@ -32,13 +32,17 @@ use crate::input_log_codec_ext::{
     encode_input_error, encode_sector_command, encode_signin_command, encode_sua_command,
     encode_track_command, encode_view_command,
 };
-use crate::input_log_host::{apply_host, NODE_AFTER_START, NODE_RECORD_KIND};
+use crate::input_log_host::{apply_host, NODE_RECORD_KIND};
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_handoff, apply_nam_local, apply_nam_peer, apply_nam_receive,
     decode_ack, decode_entry, decode_nam_config, decode_nam_handoff, decode_nam_local,
     decode_nam_receive, encode_ack, encode_entry, encode_nam_config, encode_nam_handoff,
     encode_nam_local, encode_nam_receive, EntryLog, NamHandoffReceive, NamLocalEvent, NamReceive,
     QuarantineAck,
+};
+use crate::input_log_reader::fault;
+pub use crate::input_log_reader::{
+    LogFault, LogReader, StreamReader, RECORD_NOT_KNOWN, TRAINING_NOT_FIRST,
 };
 use crate::input_log_state::{debug_sha256, pending_state_digest, state_digest};
 use crate::liveview::{ViewCommand, ViewReceipt, ViewRefusal};
@@ -72,15 +76,15 @@ use std::path::{Path, PathBuf};
 /// Most radar rows one `Radar` record carries: a cutoff's worth of a whole-US hour at one second is
 /// under 6,000 plots, 2.7 times that, and 16,384 rows of the 256-byte limit stay under the 8 MiB record.
 pub const MAX_RADAR_ROWS_PER_RECORD: usize = 16_384;
-const MAGIC: &[u8; 8] = b"OAINLOG2";
+pub(crate) const MAGIC: &[u8; 8] = b"OAINLOG2";
 /// The first format: a cutoff carried no clock stamp, so a replay could not reproduce the entry
 /// audit records. Refused by name.
-const MAGIC_V1: &[u8; 8] = b"OAINLOG1";
-const HEADER_BYTES: usize = 40;
+pub(crate) const MAGIC_V1: &[u8; 8] = b"OAINLOG1";
+pub(crate) const HEADER_BYTES: usize = 40;
 /// Bytes of a record around its body: sequence, kind, length, previous digest, own digest.
 pub(crate) const RECORD_FRAME_BYTES: usize = 8 + 1 + 4 + 32 + 32;
 /// Bytes of a record's head: sequence, kind, length.
-const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
+pub(crate) const RECORD_HEAD_BYTES: usize = 8 + 1 + 4;
 /// Largest record body: a recorded-hour cutoff is 8,192 events of under 600 bytes each.
 pub const MAX_RECORD_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Console text is at most 128 bytes (runtime bound); the log refuses more.
@@ -220,6 +224,9 @@ pub enum LogInput {
         distance_mm: u16,
         brightness_pct: Option<u8>,
     },
+    /// The log goes on in its next file, or here if that file could not be made
+    /// (`crate::input_log_set`).
+    GoesOn,
     /// The run's 3 NM separation settings (tag 54), logged once before the first cutoff: they say
     /// which tracks are held at 5 NM, so a replay takes them from the log (OA-CA-090, OA-CA-091).
     /// A log without the record replays with the default.
@@ -656,6 +663,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
         }
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
         LogInput::Node => NODE_RECORD_KIND,
+        LogInput::GoesOn => crate::input_log_set::encode(enc),
         LogInput::Audit(input) => crate::input_log_audit::encode(enc, input)?,
         _ => return Err(CodecError::BadValue("input kind")),
     })
@@ -716,6 +724,7 @@ pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError
             now_micros: dec.u64()?,
         },
         9 => LogInput::TakeCancel,
+        crate::input_log_set::KIND => crate::input_log_set::decode(&mut dec)?,
         _ => decode_more(&mut dec, kind)?,
     };
     dec.finish()?;
@@ -954,12 +963,30 @@ impl LogWriteError {
     }
 }
 
-fn header(adaptation: &[u8; 32]) -> [u8; HEADER_BYTES] {
+pub(crate) fn header(adaptation: &[u8; 32]) -> [u8; HEADER_BYTES] {
     let mut out = [0u8; HEADER_BYTES];
     out.iter_mut()
         .zip(MAGIC.iter().chain(adaptation.iter()))
         .for_each(|(slot, byte)| *slot = *byte);
     out
+}
+
+/// The bytes of the record at `sequence` after one of digest `previous`, and its own digest.
+pub(crate) fn framed_record(
+    sequence: u64,
+    kind: u8,
+    body: &[u8],
+    previous: &[u8; 32],
+) -> (Vec<u8>, [u8; 32]) {
+    let mut record = Vec::with_capacity(RECORD_FRAME_BYTES + body.len());
+    record.extend_from_slice(&sequence.to_le_bytes());
+    record.push(kind);
+    record.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    record.extend_from_slice(body);
+    record.extend_from_slice(previous);
+    let digest = oa_sha256::sha256(&record);
+    record.extend_from_slice(&digest);
+    (record, digest)
 }
 
 /// Bounded appender. Every failure is counted; after one (a full log, a failing sink, an input with
@@ -1043,14 +1070,7 @@ impl<W: Write> InputLogWriter<W> {
             self.closed = true;
             return Err(LogWriteError::Full);
         }
-        let mut record = Vec::with_capacity(RECORD_FRAME_BYTES + body.len());
-        record.extend_from_slice(&self.next_sequence.to_le_bytes());
-        record.push(kind);
-        record.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        record.extend_from_slice(&body);
-        record.extend_from_slice(&self.tail);
-        let digest = oa_sha256::sha256(&record);
-        record.extend_from_slice(&digest);
+        let (record, digest) = framed_record(self.next_sequence, kind, &body, &self.tail);
         if let Err(error) = self
             .sink
             .write_all(&record)
@@ -1156,190 +1176,6 @@ impl<W: Write> InputLogWriter<W> {
 
     pub fn into_inner(self) -> W {
         self.sink
-    }
-}
-
-/// The exact record at which a log was refused, and why.
-// A7.2: cold struct, size guard waived; one per refused log.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogFault {
-    /// Sequence number the reader expected at the faulty record (its position in the log).
-    pub record: u64,
-    pub reason: String,
-}
-
-fn fault(record: u64, reason: impl Into<String>) -> LogFault {
-    LogFault {
-        record,
-        reason: reason.into(),
-    }
-}
-
-/// Verifies and yields records one at a time from any byte source. The buffer is allocated once,
-/// for the largest record the format holds, and a record that claims more is refused before a
-/// byte of its body is read, so a log of any size replays in bounded memory.
-// A7.2: cold struct, size guard waived; one per replay.
-pub struct StreamReader<R: std::io::Read> {
-    source: R,
-    buffer: Vec<u8>,
-    next_sequence: u64,
-    tail: [u8; 32],
-    /// Bytes of the header and the whole records read so far.
-    consumed: u64,
-    /// A cutoff was read: the start of the log is over.
-    stepped: bool,
-}
-
-/// Why a log with a training record anywhere but first is refused.
-pub const TRAINING_NOT_FIRST: &str =
-    "a training record is not the first record of the log; the log is refused";
-
-/// How the reason of a record starts that is whole, with its hash right and its place in the chain,
-/// and that this program cannot read: a later program wrote it. It is never a torn end.
-pub const RECORD_NOT_KNOWN: &str =
-    "a whole record this program does not know; use the program that wrote the log, or a later one";
-
-/// A reader over bytes already in memory.
-pub type LogReader<'a> = StreamReader<&'a [u8]>;
-
-/// Fills `buf` from `source`; the count is below `buf.len()` only at the end of the source.
-fn fill<R: std::io::Read>(source: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
-    let mut have = 0usize;
-    while let Some(rest) = buf.get_mut(have..).filter(|rest| !rest.is_empty()) {
-        match source.read(rest) {
-            Ok(0) => break,
-            Ok(n) => have += n,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(have)
-}
-
-impl<R: std::io::Read> StreamReader<R> {
-    /// Checks the header against `adaptation`: a log written for another adaptation is refused.
-    pub fn new(mut source: R, adaptation: &[u8; 32]) -> Result<Self, LogFault> {
-        let head = header(adaptation);
-        let mut found = [0u8; HEADER_BYTES];
-        let have = fill(&mut source, &mut found)
-            .map_err(|error| fault(0, format!("log read failed: {error}")))?;
-        let found = found.get(..have).unwrap_or(&[]);
-        if found.len() == HEADER_BYTES && found.starts_with(MAGIC) {
-            if found != head.as_slice() {
-                return Err(fault(0, "log was written for a different adaptation"));
-            }
-        } else if found.starts_with(MAGIC_V1) {
-            return Err(fault(
-                0,
-                "log format OAINLOG1 is refused: it holds no clock stamp for entry audit records",
-            ));
-        } else {
-            return Err(fault(0, "missing or wrong log header"));
-        }
-        Ok(Self {
-            source,
-            buffer: vec![0u8; RECORD_FRAME_BYTES + MAX_RECORD_BODY_BYTES],
-            next_sequence: 0,
-            tail: oa_sha256::sha256(&head),
-            consumed: HEADER_BYTES as u64,
-            stepped: false,
-        })
-    }
-
-    /// Bytes of the header and the whole, verified records read so far.
-    pub fn consumed_bytes(&self) -> u64 {
-        self.consumed
-    }
-
-    /// The most bytes the reader holds for a record, however large the log.
-    pub fn buffer_bytes(&self) -> usize {
-        self.buffer.len()
-    }
-
-    /// The next verified record, or `None` at a clean end (a record boundary).
-    pub fn next_record(&mut self) -> Result<Option<(u64, LogInput)>, LogFault> {
-        let at = self.next_sequence;
-        let read_fault = |error: std::io::Error| fault(at, format!("log read failed: {error}"));
-        let Some(head) = self.buffer.get_mut(..RECORD_HEAD_BYTES) else {
-            return Err(fault(at, "record buffer"));
-        };
-        match fill(&mut self.source, head).map_err(read_fault)? {
-            0 => return Ok(None),
-            RECORD_HEAD_BYTES => {}
-            _ => return Err(fault(at, "truncated record header")),
-        }
-        let mut dec = Dec::new(&self.buffer);
-        let sequence = dec
-            .u64()
-            .map_err(|_| fault(at, "truncated record header"))?;
-        let kind = dec.u8().map_err(|_| fault(at, "truncated record header"))?;
-        let len = dec
-            .u32()
-            .map_err(|_| fault(at, "truncated record header"))? as usize;
-        if len > MAX_RECORD_BODY_BYTES {
-            return Err(fault(at, "record length over bound"));
-        }
-        let body_end = RECORD_HEAD_BYTES + len;
-        let used = RECORD_FRAME_BYTES + len;
-        let body = self
-            .buffer
-            .get_mut(RECORD_HEAD_BYTES..body_end)
-            .ok_or_else(|| fault(at, "record buffer"))?;
-        if fill(&mut self.source, body).map_err(read_fault)? != len {
-            return Err(fault(at, "truncated record body"));
-        }
-        let digests = self
-            .buffer
-            .get_mut(body_end..used)
-            .ok_or_else(|| fault(at, "record buffer"))?;
-        if fill(&mut self.source, digests).map_err(read_fault)? != 64 {
-            return Err(fault(at, "truncated record"));
-        }
-        let record = self.buffer.get(..used).unwrap_or(&[]);
-        let signed = record.get(..used - 32).unwrap_or(&[]);
-        let previous: [u8; 32] = record
-            .get(body_end..body_end + 32)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| fault(at, "truncated record"))?;
-        let digest: [u8; 32] = record
-            .get(body_end + 32..used)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| fault(at, "truncated record"))?;
-        if oa_sha256::sha256(signed) != digest {
-            return Err(fault(at, "record digest mismatch (record altered)"));
-        }
-        if sequence != at {
-            return Err(fault(
-                at,
-                format!("sequence {sequence} where {at} was expected (record dropped, duplicated or reordered)"),
-            ));
-        }
-        if previous != self.tail {
-            return Err(fault(at, "previous-record digest does not match the chain"));
-        }
-        let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
-        let input = decode_input(kind, body).map_err(|error| {
-            let why = error.text();
-            fault(at, format!("{RECORD_NOT_KNOWN} (kind {kind}: {why})"))
-        })?;
-        // The mode of a training session is the first record of its log or it is nowhere
-        // (OA-TRN-001): every reader of a log comes through here, so none takes one later.
-        if at != 0 && matches!(input, LogInput::Training) {
-            return Err(fault(at, TRAINING_NOT_FIRST));
-        }
-        // What is shed first is fixed before the first frame (OA-REG-131).
-        if self.stepped && matches!(input, LogInput::Node) {
-            return Err(fault(at, NODE_AFTER_START));
-        }
-        self.stepped |= matches!(input, LogInput::Step { .. });
-        self.next_sequence += 1;
-        self.tail = digest;
-        self.consumed = self.consumed.saturating_add(used as u64);
-        Ok(Some((at, input)))
-    }
-
-    pub fn tail(&self) -> [u8; 32] {
-        self.tail
     }
 }
 
@@ -1766,6 +1602,7 @@ pub fn apply_with(
             .map(|()| format!("host notice {class} {value}")),
         ),
         LogInput::Power { .. } | LogInput::Training | LogInput::Node => apply_host(runtime, input),
+        LogInput::GoesOn => crate::input_log_set::apply(),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
@@ -3255,7 +3092,7 @@ pub fn replay_prefix(
 /// Applies the records of `source` one at a time, handing each record's evidence to `visit`
 /// with its sequence, and returns the fault that ended the log, if any. Memory is bounded by the
 /// largest record, whatever the length of the log.
-pub fn replay_stream<R: std::io::Read>(
+pub fn replay_stream<R: crate::input_log_set::LogSource>(
     runtime: &mut RegionalRuntime,
     side: &mut InputSide,
     source: R,

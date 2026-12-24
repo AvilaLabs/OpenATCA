@@ -101,17 +101,17 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
     ),
     (
         "input_log_file.rs",
-        "open_evidence",
+        "open_log",
         1,
         When::Elsewhere,
-        "the evidence is read by a replay or a check, not by a running session",
+        "the log is read by a replay, a recovery or a check, not by a running session",
     ),
     (
         "input_log_file.rs",
-        "open_log",
-        2,
+        "open_one",
+        1,
         When::Elsewhere,
-        "the log is read by a replay, a recovery or a check, not by a running session",
+        "one file of a log or of its evidence, for the same readers",
     ),
     (
         "input_log_file.rs",
