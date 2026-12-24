@@ -60,6 +60,7 @@ pub struct Report {
     pub pool_bytes: usize,
     /// Plots the fusion had no room to hand over.
     pub not_handed_over: u64,
+    pub unlike: Unlike,
     pub silenced: Option<Silenced>,
 }
 
@@ -159,6 +160,39 @@ fn handed_over(given: &[Untaken], used: &[usize]) -> Vec<Offered> {
         (p.t_ns.div_euclid(NS), o.radar, p.t_ns, place)
     });
     v
+}
+
+/// How the plots handed over differ from those the trace shows no track or candidate took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unlike {
+    /// Left by the trace and not handed over.
+    pub missing: u64,
+    /// Of those, plots with a twin in the capture: same radar, time, range and azimuth.
+    pub copies: u64,
+    /// Handed over and not left by the trace.
+    pub extra: u64,
+}
+
+fn unlike(trace: &[Offered], given: &[Offered]) -> Unlike {
+    let key = |o: &Offered| {
+        let p = o.plot;
+        (o.radar, p.t_ns, p.range_m.to_bits(), p.az_deg.to_bits())
+    };
+    let mut counts: BTreeMap<_, (u64, u64)> = BTreeMap::new();
+    for o in trace {
+        counts.entry(key(o)).or_default().0 += 1;
+    }
+    for o in given {
+        counts.entry(key(o)).or_default().1 += 1;
+    }
+    let mut u = Unlike::default();
+    for (left, handed) in counts.into_values() {
+        let missing = left.saturating_sub(handed);
+        u.missing += missing;
+        u.copies += if left > 1 { missing } else { 0 };
+        u.extra += handed.saturating_sub(left);
+    }
+    u
 }
 
 /// The plots a silenced run offers: the primary-only plots no track took and no candidate used,
@@ -274,12 +308,9 @@ pub fn measure(
         .collect();
     let mut layer = PrimaryPaths::new(&periods, PATHS_MAX, PLOTS_MAX);
     let none = BTreeMap::new();
-    let seen = offer_all(
-        &mut layer,
-        &handed_over(&res.untaken, &used),
-        &none,
-        &mut lines,
-    );
+    let given = handed_over(&res.untaken, &used);
+    let unlike = unlike(&untaken(&plots, &used, &done, &none), &given);
+    let seen = offer_all(&mut layer, &given, &none, &mut lines);
     let span_s = ((res.last_ns - res.first_ns) as f64 / NS as f64).max(1.0);
     for s in seen.values() {
         if let (Some(begun), Some(l)) = (s.begun_ns, lines.get_mut(s.radar)) {
@@ -298,6 +329,7 @@ pub fn measure(
     Ok(Report {
         radars: lines,
         not_handed_over: res.untaken_lost,
+        unlike,
         left_out: fits.len() - used.len(),
         hours: span_s / 3600.0,
         counts: *layer.counts(),
@@ -347,6 +379,11 @@ pub fn render(r: &Report) -> String {
         c.pairs as f64 / (r.hours * 3600.0),
         c.paths_peak,
         r.pool_bytes
+    ));
+    let u = r.unlike;
+    out.push_str(&format!(
+        "left by the trace, not handed over\t{}\ttwins in the capture\t{}\nhanded over, not left by the trace\t{}\n",
+        u.missing, u.copies, u.extra
     ));
     if r.not_handed_over > 0 {
         out.push_str(&format!("plots not handed over\t{}\n", r.not_handed_over));
