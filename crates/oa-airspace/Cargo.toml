@@ -13,7 +13,6 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-oa-csv = { path = "../oa-csv" }
 oa-geo = { path = "../oa-geo" }
 oa-nasr = { path = "../oa-nasr" }
 oa-arinc424 = { path = "../oa-arinc424" }

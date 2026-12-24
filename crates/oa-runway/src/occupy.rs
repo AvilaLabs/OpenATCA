@@ -87,15 +87,6 @@ pub enum Region {
     DepartureB,
 }
 
-/// Every region, in the order the flags of [`Occupancy`] are filled.
-pub const REGIONS: [Region; 5] = [
-    Region::Runway,
-    Region::ApproachA,
-    Region::ApproachB,
-    Region::DepartureA,
-    Region::DepartureB,
-];
-
 /// A region's `along` interval and half width, `(lo, hi, half_width)`.
 fn box_of(rw: &Runway, region: Region) -> (f64, f64, f64) {
     match region {

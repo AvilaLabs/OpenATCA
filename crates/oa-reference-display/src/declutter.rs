@@ -18,7 +18,6 @@ use oa_display::core::traffic::{
     block_alert, block_span, is_tag_line, policy_flags, BlockSpans, LAYER_BLOCK, LAYER_EMERGENCY,
     MAX_BLOCK_LINES, MORE_MARK,
 };
-use std::collections::BTreeMap;
 
 pub const CA_CONNECTOR_LAYER: u8 = 12;
 
@@ -56,24 +55,10 @@ pub const FIRST_REPORT_HALF_PX: i32 = 4;
 
 pub const FIRST_REPORT_LAYER: u8 = oa_display::core::traffic::LAYER_SYMBOL;
 
-/// Draws each held first report as a plain plus in the dim colour, with no data block: a form
-/// no confirmed track uses (those are squares and diamonds), so colour is not the only code.
-/// It adds only display primitives; the display set, tracker and alert nets are untouched.
-pub fn append_first_reports(
-    list: &mut DisplayList,
-    projection: &Projection,
-    reports: &BTreeMap<u32, FirstReport>,
-) -> Result<u32, String> {
-    append_first_reports_at(
-        list,
-        projection,
-        reports
-            .values()
-            .map(|report| (report.lat_e7, report.lon_e7)),
-    )
-}
-
-/// [`append_first_reports`] for the positions (latitude and longitude, 1e-7 degree) of the reports.
+/// Draws each held first report, given by its position (latitude and longitude, 1e-7 degree), as a
+/// plain plus in the dim colour, with no data block: a form no confirmed track uses (those are
+/// squares and diamonds), so colour is not the only code. It adds only display primitives; the
+/// display set, tracker and alert nets are untouched.
 pub fn append_first_reports_at(
     list: &mut DisplayList,
     projection: &Projection,

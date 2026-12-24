@@ -53,7 +53,6 @@ name = "oa-airspace"
 version = "0.0.1"
 dependencies = [
  "oa-arinc424",
- "oa-csv",
  "oa-geo",
  "oa-ieee",
  "oa-math",
@@ -88,10 +87,8 @@ dependencies = [
 name = "oa-awc"
 version = "0.0.1"
 dependencies = [
- "oa-geo",
  "oa-json",
  "oa-math",
- "oa-sealed",
  "oa-time-window",
 ]
 
@@ -374,7 +371,6 @@ dependencies = [
  "oa-feed",
  "oa-fixm",
  "oa-flight",
- "oa-flight-sfdps",
  "oa-geo",
  "oa-hold",
  "oa-ieee",
@@ -402,7 +398,6 @@ dependencies = [
  "oa-track",
  "oa-track-core",
  "oa-wx",
- "oa-xml",
  "oa-zip",
 ]
 
@@ -476,7 +471,6 @@ dependencies = [
  "oa-ca",
  "oa-display",
  "oa-feed",
- "oa-geo",
  "oa-ieee",
  "oa-math",
  "oa-safety",
@@ -561,7 +555,6 @@ name = "oa-track"
 version = "0.0.1"
 dependencies = [
  "oa-adsb",
- "oa-adsb-model",
  "oa-asterix",
  "oa-geo",
  "oa-ieee",

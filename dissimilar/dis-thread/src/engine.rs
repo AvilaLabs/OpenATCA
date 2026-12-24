@@ -114,11 +114,6 @@ impl Engine {
         }
     }
 
-    /// The time of the next cycle, if the engine has seen a report.
-    pub fn next_cycle_ms(&self) -> Option<i64> {
-        self.next_ms
-    }
-
     fn cycle(&mut self, t: i64) -> Cycle {
         self.dirty = false;
         self.tracker.sweep(t);

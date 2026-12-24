@@ -28,7 +28,6 @@ name = "oa-airspace"
 version = "0.0.1"
 dependencies = [
  "oa-arinc424",
- "oa-csv",
  "oa-geo",
  "oa-ieee",
  "oa-math",
@@ -188,7 +187,6 @@ dependencies = [
  "oa-ca",
  "oa-display",
  "oa-feed",
- "oa-geo",
  "oa-ieee",
  "oa-math",
  "oa-safety",
@@ -226,7 +224,6 @@ name = "oa-track"
 version = "0.0.1"
 dependencies = [
  "oa-adsb",
- "oa-adsb-model",
  "oa-asterix",
  "oa-geo",
  "oa-ieee",

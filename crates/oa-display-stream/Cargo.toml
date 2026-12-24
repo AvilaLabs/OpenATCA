@@ -13,7 +13,6 @@ workspace = true
 # std only, and the two crates the stream carries bytes for: the kit's trait (so the kit runs
 # against a display over the stream) and the interface (to read a request before it is driven).
 [dependencies]
-oa-display-interface = { path = "../oa-display-interface" }
 oa-display-kit = { path = "../oa-display-kit" }
 
 [package.metadata.openatca]

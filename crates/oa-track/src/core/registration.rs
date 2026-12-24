@@ -97,7 +97,7 @@ use crate::core::fusion_params::{
     REG_SUSPECT_BIRTHS, REG_SUSPECT_CLEAR_NS, REG_SUSPECT_CLEAR_RESIDUALS, REG_SUSPECT_HOLD_NS,
     REG_SUSPECT_SIGMAS, REG_WIDEN_AFTER_GATED, REG_WIDEN_FACTOR,
 };
-use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite, FT_M};
+use crate::core::radar::{polar_of, Bias, RadarGeom, RadarPlot, RadarSite};
 
 /// What one reference aircraft's residuals have averaged to. Plain data (A1); A7.2: cold struct
 /// (a slot of a radar's estimator).
@@ -1158,12 +1158,6 @@ fn cusum_step(r: &mut RegState, z: &Residual) -> bool {
     r.cs_var_r = 0.0;
     r.cs_var_a = 0.0;
     true
-}
-
-/// The height of a track in metres from its altitude in feet (the model's pressure-altitude
-/// convention, `radar` module documentation).
-pub fn height_of_ft(alt_ft: f64) -> f64 {
-    alt_ft * FT_M
 }
 
 #[cfg(test)]

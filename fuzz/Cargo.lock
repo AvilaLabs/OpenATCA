@@ -102,10 +102,8 @@ version = "0.0.1"
 name = "oa-awc"
 version = "0.0.1"
 dependencies = [
- "oa-geo",
  "oa-json",
  "oa-math",
- "oa-sealed",
  "oa-time-window",
 ]
 
@@ -183,7 +181,6 @@ name = "oa-grib2"
 version = "0.0.1"
 dependencies = [
  "oa-j2k",
- "oa-math",
 ]
 
 [[package]]
@@ -299,7 +296,6 @@ name = "oa-track"
 version = "0.0.1"
 dependencies = [
  "oa-adsb",
- "oa-adsb-model",
  "oa-asterix",
  "oa-geo",
  "oa-ieee",

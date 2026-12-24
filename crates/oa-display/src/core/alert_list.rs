@@ -24,8 +24,6 @@ pub const MSAW_LINES: usize = 1 + ROWS;
 /// a conflict-alert row (two eight-character identities, `/`, `?` and ` NO POSITION` is 33, the
 /// terrain-alert row 32). A list is as wide as its longest line.
 pub const HEADING_CHARS: usize = 38;
-pub const CA_ROW_CHARS: usize = 33;
-pub const MSAW_ROW_CHARS: usize = 32;
 
 /// Pitch of the rows at text size `size`: [`PITCH_PX`] grown by 7/6 px per size step over
 /// [`SIZE`]. `None` on overflow.

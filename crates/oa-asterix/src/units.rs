@@ -2,30 +2,17 @@
 //! specification section. A decoded value is `raw * LSB`; the typed records keep the raw
 //! integer so that encoding is exact (A9).
 
-// CAT019 Ed 1.3
-
-/// I019/140 time of day (5.2.3): 2^-7 s.
-pub const CAT019_TIME_S: f64 = 1.0 / 128.0;
-
 // CAT020 Ed 1.8
 
-/// I020/140 time of day (5.2.4): 2^-7 s.
-pub const CAT020_TIME_S: f64 = 1.0 / 128.0;
 /// I020/041 latitude and longitude (5.2.5): 180/2^25 degrees, better than 0.6 m.
 pub const CAT020_POS_DEG: f64 = 180.0 / 33_554_432.0;
 /// Bits in the denominator of [`CAT020_POS_DEG`], for [`crate::raw_to_e7`].
 pub const CAT020_POS_BITS: u32 = 25;
-/// I020/042 X and Y (5.2.6): 0.5 m.
-pub const CAT020_XY_M: f64 = 0.5;
 /// I020/090 flight level (5.2.10): 1/4 FL (25 ft).
 pub const CAT020_FL: f64 = 0.25;
-/// I020/105 geometric height (5.2.13): 6.25 ft.
-pub const CAT020_GEOM_HEIGHT_FT: f64 = 6.25;
 /// I020/500 subitems of position accuracy (5.2.19): DOP and standard deviations in 0.25 m, and
 /// the standard deviation of geometric height in 0.5 m.
 pub const CAT020_SIGMA_M: f64 = 0.25;
-/// I020/500 standard deviation of geometric height (5.2.19): 0.5 m.
-pub const CAT020_SIGMA_HEIGHT_M: f64 = 0.5;
 
 // CAT021 Ed 2.7
 

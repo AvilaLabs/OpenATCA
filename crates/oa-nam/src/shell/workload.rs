@@ -136,10 +136,6 @@ pub const PER_FLIGHT: [PerFlight; 18] = [
     },
 ];
 
-/// Table 29: average size of an LAM or RLA (bytes, header included) and of an LRM.
-pub const LAM_RLA_BYTES: u32 = 80;
-pub const LRM_BYTES: u32 = 100;
-
 /// RTU cadence assumed by Table 29: one every 6 seconds for 30 seconds (5 per flight).
 pub const TABLE29_RTU_INTERVAL_S: u32 = 6;
 pub const TABLE29_RTU_DURATION_S: u32 = 30;
@@ -231,34 +227,10 @@ pub const PEAK_RATES: [PeakRate; 12] = [
     },
 ];
 
-/// Table 3-IV footnote: RTUs arrive from CAATS every 10 seconds for 2.2 minutes during a
-/// handoff (13.2 per handoff); ERAM sends none.
-pub const CAATS_RTU_INTERVAL_S: u32 = 10;
-pub const CAATS_RTU_DURATION_MIN: f64 = 2.2;
-
 /// Latency, availability and size bounds. Each cites its section.
 pub mod bounds {
-    /// NAM ICD Part III 6.1: LAM or LRM within 60 s of the message being sent, at least 99%
-    /// of the time under normal operations.
-    pub const RESPONSE_S: u32 = 60;
-    pub const RESPONSE_FRACTION: f64 = 0.99;
-    /// NAM ICD Part III 6.1: communication across the interface for RTI, RTA, RTU: less than
-    /// six seconds maximum.
-    pub const SURVEILLANCE_TRANSIT_S: u32 = 6;
-    /// NAM ICD Part III 6.1: TOC and AOC have the flight-planning response requirement.
-    pub const TOC_AOC_RESPONSE_S: u32 = 60;
     /// NAS-IR-82422100 3.2.2.2-b: detect and recover from failures within 60 s.
     pub const RECOVERY_S: u32 = 60;
-    /// NAS-IC-82422100 3.1.1: end-to-end availability goal and the longest interruption on an
-    /// unplanned outage when redundant resources exist.
-    pub const AVAILABILITY: f64 = 0.9999;
-    pub const MAX_INTERRUPTION_S: u32 = 60;
-    /// NAS-IC-82422100 3.1.1: 95th percentile one-way latency ERAM ECG RFW to NESG via FTI.
-    pub const ECG_TO_NESG_P95_MS: u32 = 225;
-    /// NAS-IC-82422100 3.1.1: 95th percentile one-way latency between two NESGs.
-    pub const NESG_TO_NESG_P95_MS: u32 = 50;
-    /// NAS-IC-82422100 3.1.2: NESG health-monitoring poll interval.
-    pub const HEALTH_POLL_S: u32 = 5;
     /// NAM ICD Part III 6.3: simultaneous peer systems the implementation must support.
     pub const PEERS: u32 = 4;
     /// NAS-IC-82422100 3.2.2.3.1: message size limits, header excluded.

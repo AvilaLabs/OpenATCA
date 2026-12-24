@@ -219,10 +219,8 @@ changes because its two raw notices now carry message numbers 566 and 567. The w
 are replaced by `MODE NO SURVEILLANCE | NO FLIGHT DATA | FUSION OFF - REPORT TO TECHNICIAN` (message 644) only
 when both feeds are lost, so the pinned banner text of a lost track feed alone (message 100) is unchanged. The
 synthetic session fixture loses the track feed and its flight feed is silent past 5 s, so its mode text changed and
-five pins in `tools/oa-regional-session/tests/step_copy_identity.rs` moved for that reason only: the default and hour
-frame digests (`9d6aed8b...` to `43345711...`), the small-edge and peak frame digests (`0e230cc1...` to
-`1d7bde8e...`) and the CLI session frame-line digest (`96273b2c...` to `bd2623f7...`). No pixel digest moved
-and with the both-lost case taken out every old value comes back (checked). The target inventory of
+the digests of its frame text moved for that reason only. No pixel digest moved and with the both-lost
+case taken out every old value comes back (checked). The target inventory of
 `crates/oa-sealed/tests/targets.rs` is 34 with the adapter's binary, which reads through the guard.
 The runtime's own noting of north markers (state 6) moves no pin:
 the lost radar of a recording was already published from the host's marker times, and the same times now come from the

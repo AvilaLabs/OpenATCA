@@ -84,7 +84,6 @@ pub fn fields_of(kind: Kind) -> &'static [FieldDoc] {
     }
 }
 
-const U_MNEMONIC: &str = "no domestic ERAM or STARS interfacility message is public, so the mnemonic is ours; the NAM analogue is named in the requirement";
 const U_ROUTE: &str = "Field 15(c) is a route in ICAO Doc 4444 form; the dotted one-token form and the 64 byte limit are ours";
 
 static PLAN: [FieldDoc; 15] = [
@@ -391,9 +390,3 @@ static HOLDING: [FieldDoc; 16] = [
     row(Kind::Holding, "offering start", Source::Ours(O_HANDOFF)),
     row(Kind::Holding, "offering count", Source::Ours(O_HANDOFF)),
 ];
-
-/// The mnemonics are ours for every kind; the table above names each field, and this is the one
-/// statement for the kind itself.
-pub const fn mnemonic_source() -> Source {
-    Source::Unsourced(U_MNEMONIC)
-}

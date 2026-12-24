@@ -32,9 +32,6 @@ pub const MSAW_HEADER_TEXT_BYTES: usize = 64;
 pub const FINAL_MONITOR_HEADER_TEXT_BYTES: usize = 77;
 /// Largest typed alert header reservation, retained for callers reserving either mode.
 pub const ALERT_HEADER_TEXT_BYTES: usize = FINAL_MONITOR_HEADER_TEXT_BYTES;
-/// Bytes of an identity label: a callsign (eight characters) or an address in hex (at most eight
-/// digits).
-pub const IDENTITY_TEXT_BYTES: usize = 8;
 pub const ALERT_TEXT_BYTES_PER_MARKER: usize = 1;
 /// A marker whose aircraft is in doubt draws its outermost ring as this many dashes (lines).
 pub const ALERT_DASHES_PER_RING: usize = 12;

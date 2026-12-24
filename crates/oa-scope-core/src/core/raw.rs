@@ -154,17 +154,7 @@ fn validate_raw(
 /// without falling back to older data. Observations outside the map do not consume target slots.
 /// Targets carry reported positions and kinematics. The reducer supplies no predicted positions
 /// or ownership metadata.
-pub fn raw_targets_at(
-    columns: &RawObservationColumns<'_>,
-    as_of_ns: i64,
-    proj: &Projection,
-    set: &mut TargetSet,
-) -> Result<RawStats, RawInputError> {
-    raw_targets_at_with_after_gap(columns, None, as_of_ns, proj, set)
-}
-
-/// As [`raw_targets_at`], with one optional after-gap bit per row. The plain public columns
-/// stay unchanged for existing callers; raw CLI input can preserve the ADS-B stale flag here.
+/// `after_gap` is one optional bit per row, the ADS-B stale flag of raw CLI input.
 pub fn raw_targets_at_with_after_gap(
     columns: &RawObservationColumns<'_>,
     after_gap: Option<&[bool]>,

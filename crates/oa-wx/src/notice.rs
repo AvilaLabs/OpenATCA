@@ -85,11 +85,6 @@ pub fn refused_text(reason: &str, last_good_age_s: Option<i64>) -> String {
     standing_text(reason, last_good_age_s, false, "")
 }
 
-/// What is said of `trouble`.
-pub fn trouble_text(trouble: Trouble, last_good_age_s: Option<i64>) -> String {
-    standing_text(trouble.reason(), last_good_age_s, true, "")
-}
-
 /// A refusal's or a trouble's row with `tail`, what the view says that must not be lost behind it
 /// (the block size, no coverage), after it. The reason is cut short where the whole would not fit
 /// the frame's text.

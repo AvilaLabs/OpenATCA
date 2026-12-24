@@ -1504,8 +1504,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     the session's tables and rewritten each frame (no allocation per frame: the session allocation check at 500 aircraft is
     10 calls and 157,680 bytes a frame, as on main). The session's reserved and prefaulted bytes move by the column's room
     (8,624,608 to 8,624,624, 9,075,040 to 9,075,056; `memory_guard_tests`). The input log's evidence digest, the excerpt's
-    output digest, the six text digests of `flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical` and
-    `step_copy_identity.rs` stand at the values recorded before the rule.
+    output digest and the six text digests of `flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical`
+    stand at the values recorded before the rule.
   - **Tests.** `an_aircraft_reporting_on_the_ground_gets_no_ghost_and_is_counted` (`crda_session_tests.rs`),
     `an_aircraft_reporting_on_the_ground_in_the_zone_is_left_out_and_an_unknown_one_is_not`
     (`final_monitor.rs`), `a_flight_whose_aircraft_reports_on_the_ground_is_not_probed_and_gives_no_alert`

@@ -247,9 +247,4 @@ impl DemoEngine {
             [0; 32]
         })
     }
-
-    /// Whether the scope's frame has a room kept under the header for the toolbar.
-    pub fn toolbar_on(&self) -> bool {
-        self.toolbar.mode != Mode::Off
-    }
 }

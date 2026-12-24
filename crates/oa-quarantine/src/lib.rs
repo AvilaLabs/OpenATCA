@@ -34,10 +34,6 @@ pub const INPUT_SOURCE_COUNT: usize = 3;
 pub const MAX_PENDING_EVENTS: usize = MAX_PENDING_PER_SOURCE * INPUT_SOURCE_COUNT;
 /// Number of defined refusal-reason bits counted separately per input class.
 pub const REASON_COUNTER_COUNT: usize = 9;
-/// Sizing envelope used for the 15-year checked-counter justification; not a runtime rate claim.
-pub const COUNTER_DESIGN_RATE_PER_SECOND: u64 = 10_000;
-/// Sizing horizon used for long-lived counters; not a product-retention promise.
-pub const COUNTER_DESIGN_HORIZON_YEARS: u64 = 15;
 const DEFINED_REASON_MASK: u16 = (1u16 << REASON_COUNTER_COUNT) - 1;
 
 // RULESET B10: records and source indexes use the fixed 64-bit layout below.

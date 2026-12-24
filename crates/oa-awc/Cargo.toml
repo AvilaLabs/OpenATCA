@@ -10,9 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-oa-sealed = { path = "../oa-sealed" }
 # Workspace crate; not an outside dependency (RULESET F1).
-oa-geo = { path = "../oa-geo" }
 oa-json = { path = "../oa-json" }
 oa-math = { path = "../oa-math" }
 # F1a: share timestamp fields and calendar arithmetic; retain weather-specific limits.

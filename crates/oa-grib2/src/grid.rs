@@ -18,8 +18,6 @@ use crate::bits::{be, sign_mag, u16_at, u32_at, u8_at};
 use crate::error::Grib2Error;
 use crate::MAX_GRID_POINTS;
 
-/// Resolution and component flags bit 5 (0x08): u and v are relative to the grid axes.
-pub const FLAG_GRID_RELATIVE: u8 = 0x08;
 /// Scanning mode bit 2 (0x40): rows run south to north.
 pub const SCAN_PLUS_J: u8 = 0x40;
 

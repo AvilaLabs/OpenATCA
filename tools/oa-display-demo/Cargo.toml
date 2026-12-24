@@ -23,8 +23,6 @@ oa-display-interface = { path = "../../crates/oa-display-interface" }
 oa-display-bridge = { path = "../../crates/oa-display-bridge" }
 # The reference display the check runs the kit against, on the session's synthetic adaptation.
 oa-display-kit-reference = { path = "../oa-display-kit-reference" }
-# The adaptation the bridge gives its displays.
-oa-reference-adapter = { path = "../../crates/oa-reference-adapter" }
 # The engine side: the session that publishes the frames and takes the reports.
 oa-regional-session = { path = "../oa-regional-session" }
 

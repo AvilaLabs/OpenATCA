@@ -55,30 +55,6 @@ impl Item15Reject {
     pub fn lrm(self, profile: Profile, received_kind: Kind) -> (u8, u8) {
         lrm::lrm_for(&self.error(), profile, Some(received_kind))
     }
-
-    pub const fn explanation(self) -> &'static str {
-        match self {
-            Self::MissingItem15 => "FPL HAS NO ITEM 15",
-            Self::DuplicateItem15Amendment => "MULTIPLE ITEM 15 AMENDMENTS",
-            Self::MalformedGroup => "MALFORMED ITEM 15 ROUTE GROUP",
-            Self::UnknownPoint => "UNKNOWN SIGNIFICANT POINT",
-            Self::AmbiguousPoint => "AMBIGUOUS SIGNIFICANT POINT IDENTITY",
-            Self::UnknownAirway => "UNKNOWN ATS ROUTE DESIGNATOR",
-            Self::AirwayDoesNotContainPoint => "AIRWAY DOES NOT CONTAIN FILED ENTRY OR EXIT POINT",
-            Self::Discontinuity => "ROUTE DISCONTINUITY OR CODED GAP",
-            Self::UnsupportedProcedure => "PROCEDURE OR TRANSITION NOT UNIQUELY RESOLVED",
-            Self::MissingVariation => {
-                "SOURCE MAGNETIC VARIATION REQUIRED FOR BEARING-DISTANCE POINT"
-            }
-            Self::InvalidVariation => "SOURCE MAGNETIC VARIATION INVALID OR CONFLICTING",
-            Self::MissingRouteLevel => "NUMERIC CRUISING LEVEL REQUIRED FOR AIRWAY MEA CHECK",
-            Self::AltitudeBelowMea => {
-                "FILED LEVEL DOES NOT SATISFY AIRWAY MINIMUM ENROUTE ALTITUDE"
-            }
-            Self::Capacity => "ROUTE RESOLUTION WORK LIMIT EXCEEDED",
-            Self::Model => "CURRENT NASR/CIFP MODEL IS INCONSISTENT",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

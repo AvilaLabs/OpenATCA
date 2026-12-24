@@ -105,33 +105,6 @@ pub fn held_ownership_marks_into(
     ownership_into(marks, policies, |owner| held.contains(&owner));
 }
 
-/// The aircraft with a point-out open between this scope's position and another (OA-DSP-141), into
-/// `marks` (emptied first), ascending by address with one row each. The position is the sectors
-/// the console holds when it holds any, else the profile's scope unit; with neither, nobody is
-/// marked. The sending and the receiving position both see the tag, no other does.
-pub fn pointout_marks_into(
-    marks: &mut Vec<BlockPointOut>,
-    pending: &[PendingPointOut],
-    held: Option<&[[u8; 8]]>,
-    scope_unit: Option<[u8; 8]>,
-) {
-    let ours = |unit: [u8; 8]| match held {
-        Some(held) => held.contains(&unit),
-        None => scope_unit == Some(unit),
-    };
-    marks.clear();
-    marks.extend(
-        pending
-            .iter()
-            .filter(|open| ours(open.from) || ours(open.to))
-            .map(|open| BlockPointOut {
-                address: open.address,
-            }),
-    );
-    marks.sort_unstable_by_key(|entry| entry.address);
-    marks.dedup_by_key(|entry| entry.address);
-}
-
 /// The tags and assigned altitudes of one frame, into `out` (each column emptied first, so a frame
 /// refills the room the last one kept).
 ///

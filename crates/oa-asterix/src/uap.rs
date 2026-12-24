@@ -527,11 +527,6 @@ static SUBS_062_390: [Field; 18] = [
     fixed(7),
 ];
 
-/// The UAP of a category, `None` for categories this crate does not carry.
-pub fn uap_for(cat: u8) -> Option<&'static Uap> {
-    uap_for_edition(cat, Cat021Edition::Ed27)
-}
-
 /// The UAP of a category with CAT021 read as edition `ed` (the other categories have one
 /// edition here), `None` for categories this crate does not carry.
 pub fn uap_for_edition(cat: u8, ed: Cat021Edition) -> Option<&'static Uap> {

@@ -80,7 +80,6 @@ pub const FRAME_PACKET_HEADER_LEN: usize = 24;
 pub const FRAME_PACKET_FORMAT_BGRX8_LE: u16 = 1;
 pub const MAX_SCENARIO_REPORTS: usize = 360_000;
 pub const MAX_AIRCRAFT: usize = NORMAL_ORD_AIRCRAFT as usize;
-pub const DEFAULT_SCENARIO_DURATION_MS: u64 = MAX_DURATION_MS;
 pub const NORMAL_SAMPLE_INTERVAL_MS: u32 = 5_000;
 pub const SYNTHETIC_POSITION_SIGMA_M: f32 = 25.0;
 pub const SYNTHETIC_SENSOR_ID: u16 = 0xF201;
@@ -2046,11 +2045,6 @@ impl DemoEngine {
     /// The way the position draws: the ERAM look for the recorded demo, the product's for the ORD preview.
     pub const fn look(&self) -> Look {
         self.look
-    }
-
-    /// Chooses how the position draws. The pixels change and nothing else does.
-    pub fn set_look(&mut self, look: Look) {
-        self.look = look;
     }
 
     /// The altitude filter of the position, the limits traffic is drawn between.

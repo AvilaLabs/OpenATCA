@@ -96,9 +96,6 @@ pub enum TypeUnknown {
     NotInTable,
 }
 
-/// Every [`TypeUnknown`], in the order of its counts.
-pub const TYPE_UNKNOWNS: [TypeUnknown; 2] = [TypeUnknown::NoType, TypeUnknown::NotInTable];
-
 /// The category of an aircraft type designator, or why it has none. A designator of all zero
 /// bytes is no type; any other that the order does not assign a category is not in the table.
 pub fn category_of(designator: &[u8; 4]) -> Result<Category, TypeUnknown> {

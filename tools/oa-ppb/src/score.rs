@@ -1424,11 +1424,6 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
     s
 }
 
-/// Rows that are not ticks, for a count in a report.
-pub fn update_rows(out: &TrackOutput) -> usize {
-    out.flags.iter().filter(|f| *f & O_TICK == 0).count()
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
