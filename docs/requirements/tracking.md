@@ -1431,11 +1431,46 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `_capacity`, `_addressed`, `_no_track_yet`, `_no_track`, `_lost_assignment`, `_other_track`, `_no_record`, `_unusable`,
     `_out_of_order`, `_table_full`, `_feeding`, `_search_cap`) `reject_evidence_evicted` (a fifth radar's run taking the place of another's), `reject_explained_runs`, `reject_flag_cleared_explained` and `reject_explain_cap_hit`
     are counted while the detector is on.
-  - **Limits.** Two aircraft too close for the radars' plot noise and what the calibration leaves are not seen
-    (seen from radars 226 NM away, nothing under about 1 NM, and nothing at 1.5 NM either until the pair's
-    calibration is in use); OA-TRK-481 gives the rates on the recordings and the reports in
-    `crates/oa-track/tests/radar_split.rs` those on synthetic aircraft, with and without a calibration in use
-    ("Since the calibration" below). The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it.
+  - **Limits.** What the flag can be relied on for depends on how far the radars are and on whether the pair's
+    calibration is in use (8 common tracks, OA-TRK-477). Radars 59 and 89 km away, pair taught, synthetic aircraft
+    (first seed set): 556 m apart, flagged in 200 of 200 runs; 926 m, in every run that hides an aircraft (39 of 39)
+    and also in 49 of the 137 runs that hide none; 300 m, in 13 of 200; 100 and 200 m, never. Radars 411 and
+    452 km away: under 1 NM never, at 1 NM in 16 of 200 runs, at 1.5 NM in every run that hides an aircraft (106 of
+    106), and on the prior, before the pair is taught, in 1 of 200 at 1.5 NM. On the four recordings (OA-TRK-481) a
+    taught pair of radars can tell 350 m across the course at the median at Sarasota and 790 to 840 m at Knoxville
+    and in the Potomac files; 1 NM can be told on 98 % or more of the pair observations at every one of them, 926 m
+    on 57 to 65 % and 500 m on 17 to 23 % at those three. Two aircraft planted on one code in the four recordings
+    carry the flag, at 500 m, for 46 to 62 % of the time they are on one track (66 of 178 such pairs never do) and,
+    at 926 m, for 17, 41, 85 and 80 % of the seconds in which no other track holds either; at 1 NM the tracker
+    holds two tracks for 97.9 % of the time or more and the short joins left were not flagged. So, with the
+    pair taught and on synthetic aircraft, the flag can be relied on from about 0.3 NM where both radars are
+    within 90 km and from about 1.5 NM where they are over 400 km away; on the recordings it is a hint at every
+    separation measured, and its absence says nothing.
+    What it cannot tell is one radar's error on one aircraft from a second aircraft that only this radar resolves.
+    As recorded (24 Dec 2026, this check alone) the flag is on 0, 21, 4 and 4 tracks in 65, 259, 45 and 45
+    minutes, none of them two aircraft. Of Knoxville's 22 raises 7 are on rejected plots alone and 15 on a pair of radars; at those 15
+    the farther radar, a median of 137 km away and seeing the aircraft at or under its horizontal, put it a median
+    of 0.165 degree (350 m) to one side for a minute, to the same side at 12 of the 13 that could be checked, while
+    the nearer radar's plots lay a median of 45 m from the aircraft's own ADS-B reports. Other aircraft through the same place do
+    not show it, so nothing learnt from other aircraft takes it off. Counted on the recordings and not built for
+    that reason: a table of each radar's error by azimuth and elevation, learnt from the ADS-B aircraft in time
+    order, held a correction for both radars at 5 of the 15 raises and took half of the offset at none, and with
+    each radar's floor lowered to what that table leaves the flag is, in a replay of the recorded observations, on
+    30 such tracks at Knoxville for 21; the
+    validity letters of code and height are lost 7 times as often with a second aircraft in the beam, on 2.75 %
+    of its plots against 0.39 %, too seldom to raise or to hold a flag.
+    What would change it is the radar's own account of each plot, which a STARS playback row does not carry and
+    nothing here reads: ASTERIX category 048 item 130 (the run length of the plot, the number of replies, their
+    amplitude, and the primary plot's range and azimuth less the secondary's), which `oa-asterix` decodes
+    (OA-AST-009), and the aircraft address on a Mode S plot. Two aircraft in one beam make a longer run than one
+    can, on every scan, and an azimuth taken from a short run is a candidate for the errors above. Neither is
+    shown: no recording held has the item.
+    The flag is above the low byte, so the canonical row, the output digest and spill files don't hold it. The
+    reports in `crates/oa-track/tests/radar_split.rs` give the synthetic cells, with and without a calibration in
+    use ("Since the calibration" below).
+  - **Holes.** Row w1-10 stays open on the limit above (`revisit: true`, hazard-log entry
+    FIELD-MON-RADAR-PLOT-ACCOUNT): when a radar feed that fills item 130 comes to hand, count the item on real
+    pairs of aircraft and on the single tracks flagged, before any rule is built on it.
   - **Evidence (5 Dec 2026).** Measured with the detector told of every plot offered to the track, applied or
     not (before), and again with applied plots only (after), by the same `radar_split_report` on GitHub (2 seed
     sets of 200 runs per cell, 88 cells, flagging only; before run 47550207280, after run 47550216501). Lone
@@ -2065,10 +2100,13 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     error that changes with azimuth, fitted to each pair's observations after the fact (the offsets left were
     within 5 % of the same on most pairs and up to 32 % smaller on single ones).
   - **Residual risk.** A pair of radars with fewer than 8 common tracks is judged on the prior, where two aircraft
-    under about 0.4 NM apart near the radars, and 1 NM far from them, are not seen. A site whose radars differ by
+    under about 0.4 NM apart near the radars (59 and 89 km), and 1.5 NM apart far from them (411 and 452 km), are
+    not seen (OA-TRK-431, "Since the calibration"). A site whose radars differ by
     more than those of the four recordings will raise flags on a pair until its calibration is in use. An error of
-    a radar that is not one of the five (a site position or tilt error, which looks like an azimuth bias that
-    changes with azimuth) is left in the offset and can raise a flag on one aircraft; OA-TRK-481 counts them.
+    a radar that is not one of the five is left in the offset and can raise a flag on one aircraft. On the
+    recordings those errors are not a bias of the site (a position or tilt error, which a table by azimuth would
+    hold): they are one radar's azimuth on one aircraft for a minute, which other aircraft through the same place
+    do not show, and no calibration or table takes them off (OA-TRK-431, Limits; OA-TRK-481 counts the flags).
   - **Hazard.** HZ-SURV-IDENT-001.
   - **Tests.** `each_calibration_parameter_moves_the_offset_as_its_radar_and_the_velocity_say`,
     `a_new_calibration_holds_the_prior_and_is_used_from_eight_tracks`,
@@ -2288,7 +2326,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     are joined and mostly silent (the synthetic cases). Each share is of the 31 to 64 pairs a file has on
     one track for 30 s or more and is good to about 8 to 15 points either way. The rate is of these four
     recordings; a site whose radars err in a way the five parameters do not hold will raise more. A track that goes from one aircraft to another
-    raises nothing with the code rule off.
+    raises nothing with the code rule off. What the single tracks flagged on these recordings are, and the input
+    that would tell them from two aircraft, is in OA-TRK-431 (Limits).
   - **Hazard.** None of its own (a measurement tool); it measures OA-TRK-431 for HZ-SURV-IDENT-001.
   - **Tests.** `split_score::tests` in `tools/oa-ppb/src/split_score.rs`;
     `a_run_with_moved_plots_is_judged_on_the_calibrations_the_recording_teaches` in `tools/oa-ppb/tests/synthetic.rs`;
