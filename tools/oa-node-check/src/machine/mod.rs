@@ -2,8 +2,7 @@
 //!
 //! No thread, clock, file or socket is touched here. Events come in (a feed batch, a message
 //! from a peer, the timer, a finished disk sync, the start), actions go out (send, write, sync,
-//! set the timer, publish a notice). The simulator (`sim`) drives it today; the link between
-//! facilities will drive the same code.
+//! set the timer, publish a notice). The simulator (`sim`) and the program `oa-node` drive it.
 //!
 //! What the machine holds to, and the simulator checks:
 //!
@@ -59,6 +58,7 @@ mod search;
 pub mod store;
 pub mod types;
 mod unaudited;
+pub mod wire;
 
 pub use audit::{
     claim_hash, frame_compared, head_cost, AuditStats, ANSWER_FILL_TICKS, AUDIT_BLOCKS,

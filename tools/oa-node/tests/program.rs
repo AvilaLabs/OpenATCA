@@ -8,79 +8,23 @@
 
 mod common;
 
-use common::{input_log, Fresh};
+use common::{begins_in, golden, lines, node, settings, started, text, wait_for, Fresh};
 use oa_node::NOTICE;
 use oa_node_check::machine::store::frames;
-use std::fs::{read, read_to_string, File};
+use std::fs::read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Command;
 
-/// No test waits for a time: each waits for what it asks for, and this long at most.
-const LIMIT: Duration = Duration::from_secs(300);
-
-/// A process that is killed when a test ends, a test that fails included.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// A node of two members, its recording begun `starts_in_s` from now at four times its speed.
-fn settings(dir: &Fresh, starts_in_s: i64) -> PathBuf {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let zero = i64::try_from(now.as_millis()).unwrap() + starts_in_s * 1_000;
-    let log = dir.path("input.oalog");
-    if !log.exists() {
-        input_log(&log);
-    }
-    let file = dir.path("node.conf");
-    let text = format!(
-        "member = 0\nmembers = 2\ndirectory = {}\ninput_log = {}\ntime_zero_ms = {zero}\nrate = 4\nstart = new\nnetwork = off\n",
-        dir.path("node").display(),
-        log.display()
-    );
-    std::fs::write(&file, text).unwrap();
-    file
-}
-
-fn started(mut command: Command, out: &Path) -> Running {
-    let out = File::create(out).unwrap();
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(out.try_clone().unwrap())
-        .stderr(out)
-        .spawn();
-    Running(child.unwrap())
-}
-
-fn node(file: &Path, out: &Path) -> Running {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_oa-node"));
-    command.arg("run").arg(file);
-    started(command, out)
-}
-
-fn text(path: &Path) -> String {
-    read_to_string(path).unwrap_or_default()
-}
-
-fn wait_for(what: &str, out: &Path, mut there: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !there() {
-        assert!(start.elapsed() < LIMIT, "no {what}: {}", text(out));
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// The whole lines of the file of checkpoints that are of a lane.
-fn lines(dir: &Fresh, lane: &str) -> Vec<String> {
-    let text = text(&dir.path("node/checkpoints.txt"));
-    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-    let of_lane = whole.lines().filter(|l| l.starts_with(lane));
-    of_lane.map(str::to_owned).collect()
+/// A node of two members with its network off, its peer in the file all the same.
+fn alone(dir: &Fresh, starts_in_s: i64) -> PathBuf {
+    let zero = begins_in(dir, starts_in_s);
+    settings(
+        dir,
+        "node",
+        (0, 2),
+        zero,
+        "network = off\npeer = 1 listen\n",
+    )
 }
 
 /// Starts the node of `dir` again and has it go on until it has `more` new checkpoints of the
@@ -91,11 +35,11 @@ fn goes_on(dir: &Fresh, file: &Path, more: usize) {
     let (_, whole, _) = frames(&log);
     let checkpoints = text(&dir.path("node/checkpoints.txt"));
     let whole_lines = checkpoints.rfind('\n').map_or(0, |end| end + 1);
-    let had = lines(dir, "comparison").len();
+    let had = lines(&dir.path("node"), "comparison").len();
     let out = dir.path("again.txt");
     let running = node(file, &out);
     wait_for("new checkpoints", &out, || {
-        lines(dir, "comparison").len() >= had + more
+        lines(&dir.path("node"), "comparison").len() >= had + more
     });
     drop(running);
     let said = text(&out);
@@ -126,20 +70,16 @@ fn a_node_that_is_killed_goes_on_from_its_log_and_its_checkpoints_are_the_same_b
     // killed with SIGKILL after four windows of the comparison lane, which are on the disk 40 s into the
     // recording or so, and has the other 260 s, 65 s of real time, to be started again in.
     let dir = Fresh::new("killed");
-    let file = settings(&dir, 15);
+    let file = alone(&dir, 15);
     let out = dir.path("first.txt");
     let running = node(&file, &out);
     wait_for("four windows", &out, || {
-        lines(&dir, "comparison").len() >= 4
+        lines(&dir.path("node"), "comparison").len() >= 4
     });
     drop(running);
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../oa-node-check/tests/golden/excerpt.checkpoints");
-    let golden = read_to_string(golden).unwrap();
     for lane in ["live", "comparison"] {
-        let written = lines(&dir, lane);
-        let committed: Vec<&str> = golden.lines().filter(|l| l.starts_with(lane)).collect();
-        assert_eq!(written, committed[..written.len()]);
+        let written = lines(&dir.path("node"), lane);
+        assert_eq!(written, golden(lane)[..written.len()]);
     }
     goes_on(&dir, &file, 6);
 }
@@ -151,7 +91,7 @@ fn a_node_whose_disk_is_full_stops_and_says_so_and_goes_on_when_there_is_room() 
     // makes a write fail in the middle as a full disk does. The log grows by 10 kB a second and more, so
     // it is there in the first half minute of the recording.
     let dir = Fresh::new("full");
-    let file = settings(&dir, 15);
+    let file = alone(&dir, 15);
     let out = dir.path("first.txt");
     let mut command = Command::new("dash");
     command
@@ -165,7 +105,7 @@ fn a_node_whose_disk_is_full_stops_and_says_so_and_goes_on_when_there_is_room() 
     let said = text(&out);
     assert!(said.contains("oa-node: THE DISK FAILED: "), "{said}");
     assert!(said.contains("NODE STOPPED"), "{said}");
-    assert!(!lines(&dir, "live").is_empty(), "{said}");
+    assert!(!lines(&dir.path("node"), "live").is_empty(), "{said}");
     goes_on(&dir, &file, 3);
 }
 
@@ -176,7 +116,7 @@ fn a_node_with_its_network_off_opens_no_socket_and_its_folder_is_its_own() {
     // the first second after 21:00:00Z. Linux names each open file of a process in /proc, a socket as
     // `socket:[number]`. A node with no peers does not say that its results count with them.
     let dir = Fresh::new("off");
-    let file = settings(&dir, 3_600);
+    let file = alone(&dir, 3_600);
     let out = dir.path("first.txt");
     let running = node(&file, &out);
     wait_for("status", &out, || text(&out).contains("WINDOWS COMPUTED"));
@@ -189,6 +129,7 @@ fn a_node_with_its_network_off_opens_no_socket_and_its_folder_is_its_own() {
         !open.iter().any(|f| f.to_string_lossy().contains("socket")),
         "{open:?}"
     );
+    assert!(!dir.path("node/peer-1.sock").exists());
     let second = dir.path("second.txt");
     let mut other = node(&file, &second);
     wait_for("end", &second, || other.0.try_wait().unwrap().is_some());

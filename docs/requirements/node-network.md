@@ -1095,12 +1095,14 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
 ## The node as a program (tools/oa-node)
 
 `oa-node run FILE` is the state machine and the regional engine with a real disk and a real clock, on a recording. It is
-a test program: nothing is signed, there is no link between nodes, and no controller sees what it writes.
+a test program: nothing is signed, its links are Unix sockets on one machine, and no controller sees what it writes.
 
 - **OA-NOD-061** A node takes its settings from the one file it is given, and refuses a file with a setting that is
   unknown, missing, given twice or out of its range, naming it. The network is off unless the file says it is on. Off, the
   node opens no socket, says NODE NETWORK OFF in each status line, and does not say that its results count with
-  peers. On is refused until the link is built.
+  peers, though its file may name them. On, it has a link to each peer the file names and to no other, and either makes
+  the socket for it, in its own folder that only its user can open, or connects to the path given. No setting names a
+  network address, and a file that says on and names no peer is refused.
   Tests: `tests/parts.rs`, `tests/program.rs`.
 - **OA-NOD-062** Recorded traffic is never presented as the traffic of now. Each line of standard output begins with TEST
   NETWORK, NOTHING IS SIGNED, then RECORDED TRAFFIC OF the date and time in the recording and NOT LIVE, and says when the
@@ -1127,3 +1129,28 @@ a test program: nothing is signed, there is no link between nodes, and no contro
 - **OA-NOD-065** Where a signature will be there is a mark: the first 8 bytes of a SHA-256 over the member and the bytes,
   with no key. It tells a damaged message and a mix-up of members. It does not show who made it, and no text calls it a signature.
   Tests: `tests/parts.rs`.
+- **OA-NOD-066** A message between nodes is its length, its kind and its fields, and is taken only when its bytes are one
+  message from the first to the last: one cut short, with bytes left, or of a kind, member or lane that does not exist is
+  none. A list takes memory as its bytes are read, never by the length it claims. A link begins with a hello that has the
+  network, the version, the member, how many members there are and the first window, and one that says anything else is
+  closed. Who a message is from is the socket it came on. That shows nothing about who opened the socket (OA-NOD-065):
+  whoever can open it speaks for that member.
+  Tests: `tests/wire.rs`, `tests/network.rs`.
+- **OA-NOD-067** The node's step never waits for a peer. Each peer has a queue of its own each way, and its own threads. To
+  it: 8 MiB wait at most (`OUT_MAX`), then the oldest message goes; what is for a peer that is not connected is not
+  sent; both are counted in the status line, and the state machine asks again for what it lacks. The node's own words go
+  first. The summaries it passes on of other members come after them, a member's in turn, one that waits already not
+  again, and at most half of what the peer reads: a member that signs large summaries and never gives their reports is
+  asked after each second, and each answer to that is up to 1 MiB for a window. From it: 1 MiB is read for
+  each second of the recording (`IN_RATE`) and 4 MiB wait (`IN_MAX`). The disk, the timer and the feed go before any peer, and then one message
+  of each peer in turn. A connection is closed, and the reason said, when the peer sends what is no message or one over
+  1 MiB and 64 KiB (`MAX_FRAME`), stops inside a message for 5 s, or takes nothing for 5 s (`STALL`). The next one is
+  taken after 1 s, twice as long each time to 30 s, and after 1 s again when one lasted 30 s. The status line has the longest
+  step.
+  Tests: `tests/network.rs`.
+- **OA-NOD-068** Two nodes on the same recording end with the same checkpoint of every window, past a cut-off, past the
+  death and new start of one, and beside members that flood, hang and send what is no message. What the state machine
+  finds of a member (a wrong result, two different summaries) is said, with the member, the lane and the window.
+  Limit: a node that was started again is trusted after matches with two peers that agree (`AGREEING_PEERS`), so in a
+  network of two it never is, and says so.
+  Tests: `tests/network.rs`.

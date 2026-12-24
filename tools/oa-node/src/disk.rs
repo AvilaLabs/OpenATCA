@@ -15,6 +15,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 
 /// The most bytes that wait for the disk before the node stops: about half an hour of the log at the
 /// excerpt's traffic (39 kB a second with four members).
@@ -43,13 +44,22 @@ pub enum Job {
     Line(String),
 }
 
-/// What the disk did.
+/// What the node's thread waits for: what the disk did, and what a link has for it.
 #[derive(Debug)]
 // A7.2: cold enum, size guard waived: one per sync or read
 pub enum Done {
-    Synced { token: u64 },
-    Read { offset: u64, bytes: Vec<u8> },
+    Synced {
+        token: u64,
+    },
+    Read {
+        offset: u64,
+        bytes: Vec<u8>,
+    },
     Failed(String),
+    /// A message of a peer waits in its queue.
+    Arrived,
+    /// Words of a link for the node's output.
+    Said(String),
 }
 
 impl Job {
@@ -68,6 +78,9 @@ impl Job {
 pub struct Disk {
     jobs: Sender<Job>,
     pub done: Receiver<Done>,
+    /// For the links, which wake the node in the same place.
+    pub wake: Sender<Done>,
+    thread: JoinHandle<()>,
     waiting: Arc<AtomicU64>,
     limit: u64,
 }
@@ -81,12 +94,15 @@ impl Disk {
         let ((jobs, given), (tell, done)) = (channel(), channel());
         let waiting = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&waiting);
-        std::thread::Builder::new()
+        let wake = tell.clone();
+        let thread = std::thread::Builder::new()
             .name("disk".into())
             .spawn(move || work(given, tell, counter))?;
         Ok(Self {
             jobs,
             done,
+            wake,
+            thread,
             waiting,
             limit,
         })
@@ -108,6 +124,11 @@ impl Disk {
     /// The bytes given and not yet written.
     pub fn waiting(&self) -> u64 {
         self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// Whether the thread has ended.
+    pub fn gone(&self) -> bool {
+        self.thread.is_finished()
     }
 
     /// Whether more waits than may.

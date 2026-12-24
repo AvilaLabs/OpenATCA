@@ -1,6 +1,8 @@
 //! The file a node is started with (shell): one `name = value` on a line, `#` before a remark. A name
-//! that is unknown, missing or given twice refuses the file, and nothing is looked for elsewhere.
+//! that is unknown, missing or given twice refuses the file, and nothing is looked for elsewhere. There is
+//! one `peer` for each peer, `peer = 1 listen` or `peer = 1 dial /its/folder/peer-0.sock`.
 
+use crate::link::End;
 use oa_node_check::machine::MAX_MEMBERS;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -36,6 +38,8 @@ pub struct Settings {
     pub time_zero_ms: i64,
     /// Seconds of the recording in a second.
     pub rate: u32,
+    /// The peers of a node whose network is on.
+    pub network: Option<BTreeMap<usize, End>>,
 }
 
 /// Reads and checks a file of settings.
@@ -55,6 +59,7 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 /// The settings of a text.
 pub fn parse(text: &str) -> Result<Settings, String> {
     let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut peers = BTreeMap::new();
     for (at, line) in text.lines().enumerate() {
         let (line, n) = (line.trim(), at + 1);
         if line.is_empty() || line.starts_with('#') {
@@ -64,6 +69,17 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             return Err(format!("line {n} is not `name = value`"));
         };
         let (name, value) = (name.trim(), value.trim());
+        if name == "peer" {
+            let (number, end) = peer(value).ok_or_else(|| {
+                format!(
+                    "line {n}: a peer is `N listen` or `N dial` and the whole path of its socket"
+                )
+            })?;
+            if peers.insert(number, end).is_some() {
+                return Err(format!("line {n}: peer {number} is given twice"));
+            }
+            continue;
+        }
         if !NAMES.contains(&name) {
             return Err(format!("line {n}: there is no setting {name}"));
         }
@@ -71,7 +87,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             return Err(format!("line {n}: {name} is given twice"));
         }
     }
-    let settings = Settings {
+    let mut settings = Settings {
         member: number(&given, "member")?,
         members: number(&given, "members")?,
         directory: path(&given, "directory")?,
@@ -81,6 +97,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Some(_) => number(&given, "rate")?,
             None => 1,
         },
+        network: None,
     };
     if !(2..=MAX_MEMBERS).contains(&settings.members) || settings.member >= settings.members {
         return Err(format!(
@@ -90,6 +107,12 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     }
     if !(1..=MAX_RATE).contains(&settings.rate) {
         return Err(format!("rate is 1 to {MAX_RATE}"));
+    }
+    if let Some(number) = peers
+        .keys()
+        .find(|p| **p >= settings.members || **p == settings.member)
+    {
+        return Err(format!("peer {number} is not another member"));
     }
     match wanted(&given, "start")? {
         "new" => {}
@@ -103,10 +126,22 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         other => return Err(format!("start = {other}: only `new` is built")),
     }
     match given.get("network").copied() {
-        None | Some("off") => Ok(settings),
-        Some("on") => Err("network = on: the link between nodes is not built".into()),
-        Some(other) => Err(format!("network = {other}: it is `on` or `off`")),
+        None | Some("off") => {}
+        Some("on") if peers.is_empty() => return Err("network = on: no peer is given".into()),
+        Some("on") => settings.network = Some(peers),
+        Some(other) => return Err(format!("network = {other}: it is `on` or `off`")),
     }
+    Ok(settings)
+}
+
+fn peer(value: &str) -> Option<(usize, End)> {
+    let (number, end) = value.split_once(' ')?;
+    let end = match end.split_once(' ') {
+        None if end == "listen" => End::Listen,
+        Some(("dial", path)) if path.starts_with('/') => End::Dial(PathBuf::from(path)),
+        _ => return None,
+    };
+    Some((number.parse().ok()?, end))
 }
 
 fn wanted<'a>(given: &BTreeMap<&str, &'a str>, name: &str) -> Result<&'a str, String> {

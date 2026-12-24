@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "A node of the network as a program: the node's state machine and the regional engine on a recording, with a real disk and a real clock"
+description = "A node of the network as a program: the node's state machine and the regional engine on a recording, with a real disk, a real clock and links to its peers"
 
 [lints]
 workspace = true

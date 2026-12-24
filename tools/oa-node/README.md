@@ -18,8 +18,10 @@ says both, and no setting changes that.
 | `time_zero_ms` | when the recording begins to be played, in milliseconds since 1970, the same at every node |
 | `rate` | seconds of the recording in a second, 1 to 20; 1 when it is left out |
 | `start` | `new`. A folder that has a log goes on from it |
-| `network` | `off`, which it also is when it is left out. The link between nodes is not built |
+| `network` | `on` or `off`; off when it is left out |
+| `peer` | one for each peer, `1 listen` or `1 dial /its/folder/peer-0.sock`. Of a pair, one listens, at `peer-N.sock` in its folder, and the other dials that |
 
-The folder holds `identity`, `log`, `marks`, `checkpoints.txt` (one line for each checkpoint) and `lock`.
+The folder holds `identity`, `log`, `marks`, `checkpoints.txt` (one line for each checkpoint), `lock` and the sockets.
+Whoever can open a socket can speak for that member, since nothing is signed.
 
 What it does when the disk is full, fails or hangs is in OA-NOD-063 of `docs/requirements/node-network.md`.

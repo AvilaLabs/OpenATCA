@@ -1,12 +1,14 @@
 //! Runs a node (shell): one thread owns the state machine, gives it one event at a time and carries out
-//! what it asks. A finished sync goes first, then the timer, then the feed. A disk that hangs therefore
-//! stops what must be on the disk first, and not the node's step.
+//! what it asks. A finished sync goes first, then the timer, then the feed, then one message of the peer
+//! whose turn it is. A disk that hangs therefore stops what must be on the disk first, and a peer that
+//! floods its own messages, and neither the node's step.
 //!
-//! With the network off what the machine would send is not sent. Its own checkpoints are written to the
-//! file of checkpoints then: each was made durable before the machine asked for it to be sent.
+//! The node's own checkpoints are written to the file of checkpoints when the machine asks for them to be
+//! sent, with the network off too: each was made durable before that.
 
 use crate::clock::Clock;
 use crate::disk::{Disk, Done, Job};
+use crate::link::Link;
 use crate::marks::Marks;
 use crate::recording::Recording;
 use crate::{config::Settings, NETWORK, NOTICE};
@@ -19,7 +21,6 @@ use oa_node_check::EventLeaf;
 use oa_record::{window_number, CheckpointBody, SHADOW_MATCHES};
 use oa_regional_session::input_log::LogInput;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,10 @@ pub struct Past {
 pub struct Host {
     machine: Machine<RealEngine>,
     disk: Disk,
+    /// The links to the peers, when the network is on.
+    link: Option<Link>,
+    /// The longest the machine took for one event since the start, its answers sent and written.
+    longest: Duration,
     clock: Clock,
     first_window: u64,
     feed: VecDeque<(i64, LogInput)>,
@@ -71,6 +76,13 @@ pub fn identity(settings: &Settings, first_window: u64) -> String {
         "oa-node 1\n{NOTICE}\nnetwork {NETWORK}\nmember {} of {}\nfirst window {first_window}\n",
         settings.member, settings.members
     )
+}
+
+/// What `member` says first on a link: two nodes of other networks, or of another version of the
+/// messages, do not go on.
+fn hello(settings: &Settings, member: usize, first_window: u64) -> String {
+    let members = settings.members;
+    format!("oa-node link 1\n{NETWORK}\n{member} of {members}\nfirst window {first_window}\n")
 }
 
 fn lane_name(lane: LaneKind) -> &'static str {
@@ -127,6 +139,8 @@ impl Host {
         let mut host = Self {
             machine: Machine::new(config, engine, Arc::new(Marks))?,
             disk,
+            link: None,
+            longest: Duration::ZERO,
             clock,
             first_window,
             feed: recording.cutoffs,
@@ -135,9 +149,17 @@ impl Host {
             syncs: VecDeque::new(),
             slow: false,
             told,
-            says: vec!["NODE NETWORK OFF.".into()],
+            says: Vec::new(),
             say_at: up + SAY_EVERY,
         };
+        if let Some(ends) = &settings.network {
+            let hello = |member| hello(settings, member, first_window);
+            let (folder, wake) = (&settings.directory, &host.disk.wake);
+            let link = Link::start(ends, folder, hello, settings.member, settings.rate, wake);
+            host.link = Some(link.map_err(|e| format!("the links: {e}"))?);
+        }
+        let network = host.network();
+        host.says.push(network);
         if missed > 0 {
             host.says.push(format!(
                 "{missed} SECONDS OF THE RECORDING WERE OVER BEFORE THE START AND ARE NOT TAKEN."
@@ -156,6 +178,7 @@ impl Host {
                 runtime_left_s: 0,
             },
         )?;
+        host.longest = Duration::ZERO;
         if !past.fresh {
             host.say_made_again(read);
         }
@@ -192,8 +215,7 @@ impl Host {
             };
             let done = match self.disk.done.recv_timeout(wait) {
                 Ok(done) => self.finished(start.elapsed(), done),
-                Err(RecvTimeoutError::Timeout) => Ok(()),
-                Err(RecvTimeoutError::Disconnected) => Err("THE DISK THREAD IS GONE.".into()),
+                Err(_) => Ok(()),
             };
             if let Err(why) = done {
                 return why;
@@ -212,8 +234,12 @@ impl Host {
 
     /// Gives the machine what is due at `up`, and says how long nothing more is. An error stops the node.
     pub fn turn(&mut self, up: Duration) -> Result<Duration, String> {
+        let gone = self.disk.gone();
         while let Ok(done) = self.disk.done.try_recv() {
             self.finished(up, done)?;
+        }
+        if gone {
+            return Err("THE DISK THREAD IS GONE.".into());
         }
         if self.tick_at.is_some_and(|at| at <= up) {
             self.tick_at = None;
@@ -224,6 +250,9 @@ impl Host {
             if let Some((_, input)) = self.feed.pop_front() {
                 self.handle(up, Event::Feed(input))?;
             }
+        }
+        if let Some((from, message)) = self.link.as_mut().and_then(Link::take) {
+            self.handle(up, Event::Message { from, message })?;
         }
         self.watch_disk(up)?;
         if self.say_at <= up {
@@ -238,16 +267,29 @@ impl Host {
         if let Some((at, _)) = self.feed.front() {
             next = next.min(self.clock.until(*at, up));
         }
+        if self.link.as_ref().is_some_and(Link::waiting) {
+            next = Duration::ZERO;
+        }
         Ok(next)
+    }
+
+    fn network(&self) -> String {
+        let Some(link) = &self.link else {
+            return "NODE NETWORK OFF.".into();
+        };
+        let (peers, open, lost) = link.stand();
+        format!("NODE NETWORK ON: {open} OF {peers} LINKS OPEN, {lost} MESSAGES NOT SENT.")
     }
 
     /// How the node stands.
     fn stand(&self) -> String {
         format!(
-            "NODE NETWORK OFF. {} WINDOWS COMPUTED. {} CUTOFFS REFUSED BY THE ENGINE. {} BYTES WAIT FOR THE DISK.",
+            "{} {} WINDOWS COMPUTED. {} CUTOFFS REFUSED BY THE ENGINE. {} BYTES WAIT FOR THE DISK. LONGEST STEP {} MS.",
+            self.network(),
             self.machine.next_window().saturating_sub(self.first_window),
             self.refusals.counts().cutoffs_refused,
-            self.disk.waiting()
+            self.disk.waiting(),
+            self.longest.as_millis()
         )
     }
 
@@ -281,6 +323,11 @@ impl Host {
                 self.handle(up, Event::DiskDone { token })
             }
             Done::Read { offset, bytes } => self.handle(up, Event::LogRead { offset, bytes }),
+            Done::Arrived => Ok(()),
+            Done::Said(words) => {
+                self.says.push(words);
+                Ok(())
+            }
             Done::Failed(why) => Err(format!(
                 "THE DISK FAILED: {why}. NODE STOPPED. NOTHING IT PUBLISHED IS LOST. START IT AGAIN WHEN THE DISK HAS ROOM AND IS SOUND."
             )),
@@ -288,14 +335,18 @@ impl Host {
     }
 
     fn handle(&mut self, up: Duration, event: Event<LogInput, EventLeaf>) -> Result<(), String> {
+        let begun = Instant::now();
         let mut stopped = None;
         for action in self.machine.handle(event) {
             match action {
-                Action::Send {
-                    message: Message::Checkpoint { lane, body, .. },
-                    ..
-                } => self.tell(lane, &body),
-                Action::Send { .. } => {}
+                Action::Send { to, message } => {
+                    if let Message::Checkpoint { lane, body, .. } = &message {
+                        self.tell(*lane, body);
+                    }
+                    if let Some(link) = &self.link {
+                        link.send(to, &message);
+                    }
+                }
                 Action::Write { file, bytes } => self.disk.push(Job::Write { file, bytes }),
                 Action::Truncate { file, len } => self.disk.push(Job::Truncate { file, len }),
                 Action::Sync { token } => {
@@ -310,13 +361,24 @@ impl Host {
                     let words = notice.condition();
                     match notice {
                         // Its words are that the node's results count with its peers', and it has none.
-                        Notice::Phase(Phase::Trusted) => {}
+                        Notice::Phase(Phase::Trusted) if self.link.is_none() => {}
                         Notice::Phase(Phase::Damaged | Phase::Stuck) => stopped = words,
+                        // The machine has no words for a facility for what it finds of a member.
+                        Notice::Compute { .. }
+                        | Notice::Split { .. }
+                        | Notice::Disagree { .. }
+                        | Notice::Equivocation { .. }
+                        | Notice::Voided { .. }
+                        | Notice::Record { .. }
+                        | Notice::Stuck(_) => {
+                            self.says.push(format!("THE NODE FOUND {notice:?}."));
+                        }
                         _ => self.says.extend(words),
                     }
                 }
             }
         }
+        self.longest = self.longest.max(begun.elapsed());
         stopped.map_or(Ok(()), Err)
     }
 

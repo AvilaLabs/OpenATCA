@@ -270,7 +270,8 @@ software, as with any well-designed cryptographic system.
 ### One network
 
 There is one node network, and the software is built for it. A node is never asked which network to
-join, and no setting names one. (Design; the node of section 6d has no links and one fixed group.)
+join, and no setting names one. (Design; the node of section 6d is told its few
+peers, on one machine.)
 
 - **One identity, in the program.** The network's identifier is a constant that every message and
   every signature carries, not a setting. A message with another identifier is dropped. Rehearsal
@@ -446,8 +447,8 @@ to 014 (`docs/requirements/node-network.md`); every statement below is what a te
   the last frame, so the next picture drawn from a copy could place some blocks elsewhere and have another hash, and
   a node that went back was then named for a compute fault it did not have. The copy holds the places now, and a lane
   replaced by its copy before every window has the checkpoints of one that never was (`tests/real.rs`).
-- **Not built.** Signatures and the validated gateway; links between nodes (section 6d has the program that is to
-  hold them) and the witness protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
+- **Not built.** Signatures and the validated gateway; links between machines (section 6d has nodes linked on
+  one) and the witness protocol (section 5); the persistent record and its tiles; the PICTURE UNVERIFIED indication and
   the switch of a picture (section 6); observer nodes; the simulation of section 11 with links, signatures or the
   regional lane under hostile reports (the regional engine itself runs in the simulator, above). The windows
   close on receipt cutoffs of the recorded log; the late-arrival handling belongs to the session
@@ -552,18 +553,23 @@ the first live feed. A test counts the reports later than `LATE_NS` on the commi
 
 ## 6d. The node as a program
 
-`oa-node run FILE` (`tools/oa-node`, OA-NOD-061 to 065) runs the state machine and the regional engine of section 6b
-outside the simulator: one node, on the committed excerpt, with a real disk and a real clock. It is a test program. Its
+`oa-node run FILE` (`tools/oa-node`, OA-NOD-061 to 068) runs the state machine and the regional engine of section 6b
+outside the simulator, on the committed excerpt, with a real disk, a real clock and links to its peers. It is a test program. Its
 traffic is a recording and nothing is signed, and each line of its standard output says so.
 
 - **One thread owns the state machine** and gives it one event at a time: a finished sync, the timer, a cutoff of the
-  recording. Another thread has the disk, so the step waits for no file.
+  recording, then one message of the next peer. Other threads have the disk and the links, so the step waits for
+  neither.
+- **A link is a Unix socket** for each pair, on one machine, with a hello and then the messages of the state machine.
+  The network is off unless the settings say on, and then only the peers they name are linked. A peer that is slow, hangs,
+  floods or sends what is no message costs its own queue and its own connection, and what other nodes pass on of it has
+  at most half of their links and goes after their own words (OA-NOD-067).
 - **A node that is killed goes on from its log.** It reads the log back, makes its checkpoints again and says how many
   are the same bytes. The cutoffs of the time it was down stay missed, and it is not trusted until its checkpoints have
-  matched its peers' (section 6).
+  matched those of two peers that agree (section 6). With two members that never comes: a real network has three or more.
 - **A full, failing or hanging disk** stops what the node writes out: no checkpoint is written out that is
   not on the disk (OA-NOD-063).
-- **Not built.** The link between nodes, so `network = on` is refused; signatures, whose place is held by marks that
+- **Not built.** Links between machines; signatures, whose place is held by marks that
   prove nothing about who made them; and **a start from a saved state at a checkpoint**. `start = checkpoint` keeps that
   place and is refused. A node's record begins at the first window and a start replays all of its log, so a start takes
   longer as the log grows, and a log over 1 GiB (about seven hours of the excerpt's traffic with four members) is refused.

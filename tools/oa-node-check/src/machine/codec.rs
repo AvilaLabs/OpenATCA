@@ -132,14 +132,14 @@ pub(super) fn get_signed(r: &mut Reader) -> Option<Signed> {
     })
 }
 
-fn put_header(w: &mut Writer, signed: &SignedHeader) {
+pub(super) fn put_header(w: &mut Writer, signed: &SignedHeader) {
     w.u64(signed.header.window)
         .u32(signed.header.count)
         .hash(&signed.header.inputs);
     put_tag(w, &signed.tag);
 }
 
-fn get_header(r: &mut Reader) -> Option<SignedHeader> {
+pub(super) fn get_header(r: &mut Reader) -> Option<SignedHeader> {
     Some(SignedHeader {
         header: SummaryHeader {
             window: r.u64()?,

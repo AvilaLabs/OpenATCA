@@ -14,10 +14,12 @@ use oa_node::config::{parse, Settings};
 use oa_node::disk::{Disk, Done, Job};
 use oa_node::folder;
 use oa_node::host::{identity, Host, Past};
+use oa_node::link::End;
 use oa_node::marks::Marks;
 use oa_node::recording;
 use oa_node_check::excerpt::FROM_NS;
 use oa_node_check::machine::{Auth, File};
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,9 +42,14 @@ fn a_file_of_settings_is_taken_whole_or_refused_by_name() {
         input_log: PathBuf::from("/i"),
         time_zero_ms: 5,
         rate: 1,
+        network: None,
     };
     assert_eq!(settings, want);
-    assert_eq!(parse(&format!("{GOOD}network = off\n")).unwrap(), want);
+    let peers = "peer = 0 listen\npeer = 2 dial /n2/peer-1.sock\n";
+    let with = |network: &str| parse(&format!("{GOOD}{peers}network = {network}\n")).unwrap();
+    assert_eq!(with("off"), want);
+    let ends = [(0, End::Listen), (2, End::Dial("/n2/peer-1.sock".into()))];
+    assert_eq!(with("on").network, Some(BTreeMap::from(ends)));
     for (from, to, why) in [
         ("member = 1", "", "member is missing"),
         ("member = 1", "member = 3", "member 3 of 3"),
@@ -52,11 +59,19 @@ fn a_file_of_settings_is_taken_whole_or_refused_by_name() {
         ("start = new", "", "start is missing"),
         ("start = new", "start = join", "only `new` is built"),
         ("start = new", "start = checkpoint", "is not built"),
-        ("# a node", "network = on", "is not built"),
+        ("# a node", "network = on", "no peer is given"),
+        ("# a node", "peer = 1 listen", "not another member"),
+        ("# a node", "peer = 3 listen", "not another member"),
+        ("# a node", "peer = 2 dial n2", "a peer is `N listen`"),
+        (
+            "# a node",
+            "peer = 0 listen\npeer = 0 listen",
+            "given twice",
+        ),
         ("# a node", "network = yes", "`on` or `off`"),
         ("# a node", "rate = 21", "rate is 1 to 20"),
         ("# a node", "rate = 0", "rate is 1 to 20"),
-        ("# a node", "peer = 2", "there is no setting peer"),
+        ("# a node", "role = observer", "there is no setting role"),
         ("# a node", "start = new", "given twice"),
         ("# a node", "a node", "not `name = value`"),
     ] {
@@ -190,6 +205,7 @@ fn host(name: &str, disk: Disk) -> Host {
         input_log: log,
         time_zero_ms: 0,
         rate: 1,
+        network: None,
     };
     let clock = Clock {
         first_ns: recording.cutoffs[0].0,

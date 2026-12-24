@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-067",
+  "function": "node_program_link",
+  "rationale": "This is a rule of a test program on recorded traffic, a shell that the controller's picture does not read from; it changes nothing a controller is shown.",
+  "register_clause": "A peer that is slow, hangs, floods or sends rubbish does not hold the node's step up."
+}

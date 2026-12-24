@@ -5,12 +5,13 @@
 //! - `log` and `marks`: what the state machine wrote.
 //! - `checkpoints.txt`: the checkpoints the node would tell its peers, one on a line, for people.
 //! - `lock`: held by the program that runs the node.
+//! - `peer-N.sock`: where peer N connects, when the node listens for it (`link`).
 
 use crate::disk::{Files, Tail};
 use oa_sealed::Sealed;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The longest log a node is started from. A start reads it whole: about seven hours at the excerpt's
@@ -36,6 +37,8 @@ pub fn open(dir: &Path, identity: &str) -> Result<Folder, String> {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(at(e)),
         _ => {}
     }
+    // Whoever can open the folder can open its sockets, and speak on them for any member.
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(at)?;
     let lock = file(dir, "lock", true).map_err(at)?;
     match lock.try_lock() {
         Ok(()) => {}

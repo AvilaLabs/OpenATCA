@@ -4,7 +4,7 @@
 //! The state machine of `oa-node-check` and the regional engine run here as they run in the
 //! simulator. What the simulator stands in for has a real side: the disk ([`disk`], [`folder`]), the
 //! clock ([`clock`]), the feed ([`recording`]) and the program that carries out what the machine asks
-//! ([`host`]). There is no link yet, so a node runs with its network off.
+//! ([`host`]), and the links to its peers ([`link`]), which are off unless the settings say on.
 //!
 //! Nothing here signs ([`marks`]), and the traffic is a recording: every line of its standard output says
 //! both.
@@ -14,6 +14,7 @@ pub mod config;
 pub mod disk;
 pub mod folder;
 pub mod host;
+pub mod link;
 pub mod marks;
 pub mod recording;
 
