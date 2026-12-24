@@ -8495,6 +8495,154 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-853"
+text = "ANOTHER DISPLAY HAS THE ENTRIES - ENTER THIS AT THAT DISPLAY"
+condition = "a display sent an entry to a served session while another display has the entries: one display enters at a time, from its first entry until its connection ends"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_served.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-854"
+text = "THE FEED STEPS THIS SESSION - NEXT AND QUIT ARE NOT TAKEN HERE"
+condition = "a display sent NEXT or QUIT to a session that a feed steps"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_served.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-855"
+text = "COMMAND NOT SENT: ITS CUTOFF WAS REFUSED - ENTER IT AGAIN"
+condition = "the session refused the cutoff that a queued command was to go with"
+next_action = "the text says what to do"
+source = "tools/oa-regional-session/src/operator_served.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-856"
+text = "a cutoff was not stepped; REPORT TO TECHNICIAN"
+condition = "a served session was given a cutoff and has no result of it, which its code does not allow; the session ends"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator_served.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-857"
+text = "ENTRY NOT SENT - NO ENGINE - ENTER IT AGAIN WHEN THE PICTURE RETURNS"
+condition = "the controller makes an entry at the display on a real screen while it is connected to no engine; the entry is not held for the next one"
+next_action = "the text says to enter it again when the picture returns"
+source = "tools/oa-display-screen/src/entries.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-858"
+text = "NOT CONFIRMED - THE ENGINE CHANGED OR DROPPED A FRAME - CHECK IT, ENTER IT AGAIN IF IT IS NOT IN FORCE"
+condition = "the connection of the display ended, or a frame was dropped for it, before the result of an entry came, and two frames since have not given it; the text stands after the entry itself, which is not sent again"
+next_action = "the text says to check the entry and to enter it again if it is not in force"
+source = "tools/oa-display-screen/src/entries.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-859"
+text = "THE ENGINE RUNS ON ANOTHER ADAPTATION - START THIS DISPLAY WITH THE ENGINE'S SNAPSHOT"
+condition = "a frame states the digest of another airspace snapshot than the one the display was started with, so its map would not be the one the engine works on; the frame is not drawn and the engine is told"
+next_action = "the text says to start the display with the snapshot of the engine"
+source = "tools/oa-display-screen/src/screen.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-883"
+text = "VIEWS AND TOOLS ARE NOT TAKEN AT THIS DISPLAY YET - THE PICTURE DOES NOT CHANGE"
+condition = "the controller enters a view (range, centre, profile) or a controller tool (halo, range line, quick look) at the display on a real screen; the engine draws those in its own picture alone, so the entry is not sent"
+next_action = "none; the refusal is the answer"
+source = "tools/oa-display-screen/src/entries.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-880"
+text = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN"
+condition = "an engine took the session over and its feed had given cutoffs that neither the log of the engine before nor this one holds; the text stands 60 s of engine time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-881"
+text = "AUDIT RECORDS MAY BE MISSING AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN"
+condition = "an engine took the session over and could not carry on the entry audit chain of the one before; the text stands 60 s of engine time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-882"
+text = " AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN"
+template = "{count} AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN"
+condition = "an engine took the session over and the audit chain of the one before holds records of entries that its log knows nothing of, so they are not in force; the text gives their count and stands 60 s of engine time"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "create"
@@ -10262,7 +10410,7 @@ id = "MSG-725"
 text = "a session that settles its entries needs an input log; REPORT TO TECHNICIAN"
 condition = "a device session started with no input log to record its entries in"
 next_action = "REPORT TO TECHNICIAN"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_begin.rs"
 failure = true
 in_text = false
 changed = true

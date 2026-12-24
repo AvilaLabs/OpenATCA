@@ -1,4 +1,4 @@
-# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057, OA-DIF-059)
+# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057 to OA-DIF-059)
 
 Version 2 (2 adds the newest frame a display is given as it connects, kind 10; a display that says version 1 is served as before). The engine serves presentation frames to one or more displays over a Unix socket. This is the
 second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
@@ -79,6 +79,8 @@ costing more than ten tries a second; it does not grow, because a switch between
 hangs can wait without end, so it is made where it holds up neither the drawing nor the display's clock. The hello says the same
 position; the display's own numbers of its entries and reports go on. The engine gives it its newest frame at once (section 2)
 and nothing else of what was missed: each frame is the whole picture. What the display shows meanwhile is `PRESENTATION_FRAME.md` section 8. `serve_display` and the web bridge do this (OA-DIF-057).
+The display on a real screen (`tools/oa-display-screen`, OA-DIF-058) may have one thread only, so it reads with `Polled`, which waits for
+nothing but a connection to an engine that hangs with its list of waiting displays full.
 
 An engine that is started at the path of one that died takes the path over in one step (a new socket is renamed onto it),
 so a display that connects finds the dead socket, which refuses it, or the new one. An engine is refused a path where

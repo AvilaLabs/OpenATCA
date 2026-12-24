@@ -173,9 +173,9 @@ fn a_next_file_that_cannot_be_made_is_said_from_the_first_try() {
     };
     let tries = of("log goes on");
     assert_eq!(tries[0], 20);
-    assert_eq!(of("host notice 8 1"), [21]);
+    assert_eq!(of("host notice 10 1"), [21]);
     // The second try made the file, and the next cutoff is the first to know.
-    assert_eq!(of("host notice 8 0"), [tries[1] + 1]);
+    assert_eq!(of("host notice 10 0"), [tries[1] + 1]);
     replays_whole(&run.path, &summary);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -206,7 +206,10 @@ fn a_log_closed_right_after_a_failed_try_is_whole() {
         let evidence = oa_sealed::read(evidence_path(&run.path)).unwrap();
         let evidence = String::from_utf8(evidence).unwrap();
         let last: Vec<_> = evidence.lines().skip(20).collect();
-        assert_eq!(last, ["20\tlog goes on", "21\thost notice 8 1"]);
+        assert_eq!(
+            last,
+            ["20\tdone\tlog goes on", "21\tdone\thost notice 10 1"]
+        );
         replays_whole(&run.path, &summary);
         let _ = std::fs::remove_dir_all(&dir);
     }

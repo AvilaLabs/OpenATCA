@@ -476,7 +476,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     synced, then the record in the old file, synced. The step waits for none of it. The limits of OA-REG-078 (2^24 records and
     2^32 bytes) are those of one file, so the length of a session is not limited by them.
   - **A next file that cannot be made.** The old file goes on, and from the next cutoff the strip says `INPUT LOG CANNOT START
-    ITS NEXT FILE - REPORT TO TECHNICIAN` (kind 24, subject 6, message 841), by a `HostNotice` of class 8 in the log, so that
+    ITS NEXT FILE - REPORT TO TECHNICIAN` (kind 24, subject 8, message 841), by a `HostNotice` of class 10 in the log, so that
     a replay says it at the same frame. It is said at the first failed try, hours before the file is full, and until a try succeeds.
     The file is tried again after another 300 s, or at half of what is left. A session that closes right after a failed try
     writes the notice as its last record, so the log it leaves is whole to a replay. The folder has to be on a file system with hard links.
@@ -1064,6 +1064,31 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     its engine is lost is over, and is restarted from its log (OA-REG-109).
   - **Source.** Ours. The 2.5 s is what the 5 s of a switch leave for a hang.
   - **Tests.** `src/host_faults_tests.rs`, `tools/oa-regional-measure/src/supervisor.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
+- **OA-REG-141** A served session (OA-REG-139) takes the entries and reports of the displays it is shown on, and its standby goes on taking them after a switch.
+  - **One path.** An entry is an entry request (`docs/interface/ENTRY_REQUEST.md`) and goes through the console's own entry point: its checks, the sign-in, the input log before anything the
+    entry does, the entry audit chain, and the answer under the display's own number in the next frame. Its state is that of the outcome: a command that waits for its record is recording, and a refused one is refused at every step. The sign-in is the engine's, so it is kept over a switch.
+  - **One display enters at a time**, since the session has one position and one selection. A display has the entries from its first entry until its connection ends, or until another enters once
+    it has sent nothing, no entry and no report, for 5 s (`HOLDER_SILENT`): a display that hangs with its connection up locks no other out, and is refused when it wakes. One that reports each frame keeps them. An entry of another display
+    is refused under its number, and is on the audit chain by no position. When the entries pass to another display the position and the selection are cleared.
+  - **The selection** lasts from frame to frame while the same flight, with the same track, is at the address, by the checks of a `SELECT`. The feed steps the session each second, so `NEXT` and
+    `QUIT` are refused.
+  - **Over a switch.** An entry that was on the log of the lost engine was made once, and stands or is refused as in OA-REG-139. One that was not on it was never made. The commands queued for the
+    next cutoff, the position, the selection and an armed take are lost. The engine does not answer an entry of the lost one: a display shows one that has no answer as not confirmed
+    (`docs/interface/PRESENTATION_FRAME.md`, section 8). It never sends one again, so none is made twice.
+  - **The program.** `regional-scale-load --serve`, `--standby` and `--supervise` take entries when they have `--displays SOCKET` (OA-DIF-056); `--controllers FILE` asks for a sign-in first, and
+    the supervisor gives both to every engine. An engine with `--displays` draws its own picture too, with or without `--render`: the entry path answers by way of it. The session's other files are beside its log. `--feed-fast MS CUTOFFS` gives the first cutoffs of the made-up feed faster, for measurements.
+  - **At the close.** What the displays have sent since the last look is not taken: it is not in the log and not in force. Their connection ends with no answer to it, so they show it as not confirmed.
+  - **Reports** are taken from the display that has the entries, or from the first that sends one when none has. When that display dies or hangs, the frame after four with no report says
+    DISPLAY NOT PRESENTING (OA-DIF-017). A report of another display ends that only when the first is gone.
+  - **Limits.** Whether a second display presents is not watched. A session whose live engine took no entries is not gone on with by a standby that does.
+  - **Source.** Ours.
+  - **Tests.** `src/operator_served_tests.rs`, `tools/oa-regional-measure/tests/serving_entries.rs`.
+- **OA-REG-142** An engine that took a session over (OA-REG-139) tells the displays what it lacks of the one before, by a `HostNotice` in its log before its first
+  cutoff, as statuses of kind 24 for 60 s beside the one that says how long the picture was absent. Class 8, subject 6: its feed gave cutoffs that neither the old log nor the standby
+  holds. Class 9, subject 7: the old audit chain could not be carried on, or it holds records of entries that are not in force, with their count. The operated console, which
+  draws its own picture and so has no standby, says `SESSION STARTED WITHOUT A STANDBY` once at its start (class 7, OA-REG-140).
+  - **Source.** Ours.
+  - **Tests.** `src/host_faults_tests.rs`, `src/standby_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

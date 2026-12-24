@@ -66,39 +66,20 @@ impl Client {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
+    pub(crate) fn into_stream(self) -> UnixStream {
+        self.stream
+    }
+
     /// Waits for the engine's next message; `None` when the engine closed the stream.
     pub fn receive(&mut self) -> io::Result<Option<FromEngine>> {
         loop {
             match read_message(&mut self.stream, DEFAULT_MAX_MESSAGE) {
-                Ok((Kind::Frame, body)) => {
-                    let skipped = body
-                        .get(..4)
-                        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                        .map(u32::from_le_bytes)
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                    return Ok(Some(FromEngine::Frame {
-                        skipped,
-                        frame: body.get(4..).unwrap_or_default().to_vec(),
-                    }));
+                Ok((kind, body)) => {
+                    // The engine sends nothing else; a message of another kind is passed over.
+                    if let Some(said) = from_engine(kind, body)? {
+                        return Ok(Some(said));
+                    }
                 }
-                Ok((Kind::Newest, body)) => {
-                    let (late, frame) = body
-                        .split_first_chunk()
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                    return Ok(Some(FromEngine::Newest {
-                        late_ns: u64::from_le_bytes(*late),
-                        frame: frame.to_vec(),
-                    }));
-                }
-                Ok((Kind::Drive, body)) => return Ok(Some(FromEngine::Drive(body))),
-                Ok((Kind::Clock, body)) => {
-                    let ns = <[u8; 8]>::try_from(body.as_slice())
-                        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-                    return Ok(Some(FromEngine::Clock(u64::from_le_bytes(ns))));
-                }
-                Ok((Kind::Ask, _)) => return Ok(Some(FromEngine::Ask)),
-                // The engine sends nothing else; a message of another kind is passed over.
-                Ok(_) => {}
                 Err(ReadError::Closed) => return Ok(None),
                 Err(ReadError::Io(e)) => return Err(e),
                 Err(ReadError::Length(_) | ReadError::Kind(_)) => {
@@ -137,6 +118,31 @@ impl Client {
             (None, None) => self.send_refused(""),
         }
     }
+}
+
+/// A message of `kind` as what an engine says; none for a kind that only a display sends.
+pub(crate) fn from_engine(kind: Kind, body: Vec<u8>) -> io::Result<Option<FromEngine>> {
+    let short = || io::Error::from(io::ErrorKind::InvalidData);
+    Ok(Some(match kind {
+        Kind::Frame => FromEngine::Frame {
+            skipped: u32::from_le_bytes(*body.first_chunk().ok_or_else(short)?),
+            frame: body.get(4..).unwrap_or_default().to_vec(),
+        },
+        Kind::Newest => {
+            let (late, frame) = body.split_first_chunk().ok_or_else(short)?;
+            FromEngine::Newest {
+                late_ns: u64::from_le_bytes(*late),
+                frame: frame.to_vec(),
+            }
+        }
+        Kind::Drive => FromEngine::Drive(body),
+        Kind::Clock => {
+            let ns = <[u8; 8]>::try_from(body.as_slice()).map_err(|_| short())?;
+            FromEngine::Clock(u64::from_le_bytes(ns))
+        }
+        Kind::Ask => FromEngine::Ask,
+        _ => return Ok(None),
+    }))
 }
 
 /// How often a display that is not connected tries to connect (`docs/interface/STREAM.md`, section 4),

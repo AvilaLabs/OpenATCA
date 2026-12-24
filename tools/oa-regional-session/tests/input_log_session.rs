@@ -446,7 +446,7 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     // byte for byte; each later frame is the same frame (same time, same file) with a strip line drawn.
     let told = lines
         .iter()
-        .take_while(|line| !line.ends_with("host notice 8 1") && !line.starts_with("stopped\t"))
+        .take_while(|line| !line.ends_with("host notice 10 1") && !line.starts_with("stopped\t"))
         .filter(|line| line.contains("\tframe\t"))
         .count();
     assert!((1..=4).contains(&told), "{evidence}");

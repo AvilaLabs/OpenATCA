@@ -315,6 +315,7 @@ impl SessionRunner {
         let ordinary_left = self.console_redraws.used()
             < crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE;
         if self.current_frame.is_some() && ordinary_left {
+            self.row_state = oa_display_interface::ENTRY_REFUSED;
             self.show_row(reason, ordinal, clock_stamp(self.wall_start)?, false)?;
             Ok(())
         } else {

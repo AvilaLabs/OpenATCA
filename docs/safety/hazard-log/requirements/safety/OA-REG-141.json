@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-141",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "An entry that is lost over a switch without a word is taken for one in force, one made twice acts twice, and one made on another display's selection acts on the wrong aircraft."
+}

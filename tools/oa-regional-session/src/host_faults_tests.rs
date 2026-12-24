@@ -282,8 +282,13 @@ fn a_next_file_that_could_not_be_made_stands_until_one_is() {
 #[test]
 fn a_class_this_version_does_not_know_is_refused_by_name() {
     let mut held = HostFaults::default();
-    let error = held.apply(HostNotice { class: 9, value: 1 }).unwrap_err();
-    assert_eq!(error, "host notice of unknown class 9");
+    let error = held
+        .apply(HostNotice {
+            class: 11,
+            value: 1,
+        })
+        .unwrap_err();
+    assert_eq!(error, "host notice of unknown class 11");
     assert!(!held.any());
 }
 
@@ -454,4 +459,33 @@ fn lost_cover_stands_until_it_is_back_and_a_session_without_a_standby_says_so_on
     }
     assert!(held.standing(last + 1).iter().all(Option::is_none));
     assert!(!held.any());
+}
+
+// Derivation: nothing lacks, so nothing is said. A chain that could not be carried is said without a count,
+// since what is on it is not known, whatever was read of it before.
+// REQ: OA-REG-142
+#[test]
+fn what_a_takeover_lacks_is_said_for_a_minute_and_nothing_when_nothing_lacks() {
+    let chain = |unknown, fault: Option<&str>| crate::entry_chain_start::Carried {
+        records: 5,
+        unknown,
+        fault: fault.map(str::to_owned),
+    };
+    let said = |lacking, chain, at| {
+        let mut held = HostFaults::default();
+        for notice in of_takeover(lacking, &chain).into_iter().flatten() {
+            held.apply(notice).unwrap();
+        }
+        let _ = held.standing(0);
+        let shown = held.standing(at).into_iter().flatten();
+        shown.map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    let lacking = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+    let ahead = "3 AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+    let unread = "AUDIT RECORDS MAY BE MISSING AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+    let last = NOTICE_SHOWN_NS - 1;
+    assert!(said(false, chain(0, None), 0).is_empty());
+    assert_eq!(said(true, chain(3, None), last), [lacking, ahead]);
+    assert_eq!(said(false, chain(3, Some("torn")), last), [unread]);
+    assert!(said(true, chain(3, None), last + 1).is_empty());
 }

@@ -51,6 +51,8 @@
     "OA-REG-138",
     "OA-REG-139",
     "OA-REG-140",
+    "OA-REG-142",
+    "OA-REG-141",
     "OA-TRN-001",
     "OA-TRN-004",
     "OA-TRN-005",
@@ -118,6 +120,41 @@
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_refused_command_is_never_told_to_its_display_as_accepted"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_display_that_died_and_one_that_hangs_are_both_told_as_not_presenting"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_display_that_hangs_with_the_entries_loses_them_to_the_next_that_enters_after_five_seconds"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "an_entry_that_comes_as_the_session_is_closed_is_not_taken"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-measure/tests/serving_entries.rs",
+      "test_name": "a_display_enters_to_the_engine_that_serves_and_then_to_its_standby_with_the_sign_in_kept"
+    },
+    {
+      "requirement_id": "OA-REG-142",
+      "file": "tools/oa-regional-session/src/host_faults_tests.rs",
+      "test_name": "what_a_takeover_lacks_is_said_for_a_minute_and_nothing_when_nothing_lacks"
+    },
+    {
+      "requirement_id": "OA-REG-142",
+      "file": "tools/oa-regional-session/src/standby_tests.rs",
+      "test_name": "a_standby_that_goes_on_without_a_cutoff_of_its_feed_says_so_in_its_first_frame"
+    },
     {
       "requirement_id": "OA-DIF-023",
       "file": "crates/oa-display-stream/tests/stream.rs",
@@ -912,6 +949,16 @@
       "requirement_id": "OA-REG-139",
       "file": "tools/oa-regional-measure/tests/serving_cli.rs",
       "test_name": "a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "one_display_enters_at_a_time_and_its_selection_lasts_until_another_has_the_entries"
+    },
+    {
+      "requirement_id": "OA-REG-141",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_force_nowhere"
     },
     {
       "requirement_id": "OA-REG-140",

@@ -96,6 +96,7 @@ members = [
     "tools/oa-regional-session",
     "tools/oa-display-kit-reference",
     "tools/oa-display-demo",
+    "tools/oa-display-screen",
     "tools/oa-regional-measure",
     "tools/oa-dis-adapter",
     "tools/oa-dis-compare",

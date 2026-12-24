@@ -116,6 +116,30 @@ pub(crate) struct Carried {
     /// Whether it last said that it had no supervisor, and no standby.
     no_supervisor: bool,
     no_standby: bool,
+    /// How far the console of that session was.
+    pub(crate) console: ConsoleAt,
+}
+
+/// How far a console was with its events and its entries, as its log tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConsoleAt {
+    /// The last sequence given to an event of each source.
+    pub(crate) sequences: [u64; 5],
+    /// Entries made.
+    pub(crate) entries: u64,
+}
+
+impl ConsoleAt {
+    fn step(&mut self, batch: &crate::ReceiptBatch) {
+        for event in &batch.events {
+            if let Some(last) = self
+                .sequences
+                .get_mut(crate::operator::source_ix(event.source))
+            {
+                *last = event.sequence;
+            }
+        }
+    }
 }
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
@@ -151,6 +175,7 @@ pub(crate) fn apply_records<R: LogSource>(
         {
             carried.last_stamp = Some(*stamp);
             carried.last_receipt_ns = Some(batch.receipt_ns);
+            carried.console.step(batch);
             if let Evidence::Frame { state, .. } = &applied.evidence {
                 carried.cutoffs += 1;
                 carried.last_state = Some(*state);
@@ -170,6 +195,7 @@ pub(crate) fn apply_records<R: LogSource>(
                 carried.no_standby = value == 1;
             }
             LogInput::Power { on_mains, .. } => carried.on_battery = !on_mains,
+            LogInput::EntryRequest(_) => carried.console.entries += 1,
             _ => {}
         }
         if let Some(frame) = applied.frame {

@@ -10,13 +10,15 @@
 //! in step that has a feed of its own goes on with the session in the live engine's place (OA-REG-139).
 
 use crate::commands::read_stamp;
-use crate::host_faults::{Cover, CoverWatch, HostWatch};
+use crate::host_faults::{of_takeover, Cover, CoverWatch, HostWatch};
 use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
 use crate::input_log_set::{head_of, numbered, LogSource};
 use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
+use crate::operator::served::Console;
+use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
 use crate::ReceiptBatch;
@@ -26,7 +28,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 /// How long the standby sleeps at the end of the live log before it looks for more. A cutoff comes
@@ -40,6 +42,10 @@ const HELD_CUTOFFS: usize = 20;
 
 /// The standby's own log, in its directory.
 pub const LOG_FILE: &str = "session.oalog";
+
+/// Why a session is not gone on with by a standby that takes entries.
+const NO_ENTRIES: &str =
+    "the live session takes no entries and this standby does; REPORT TO TECHNICIAN";
 
 /// How the live log ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,15 +102,38 @@ impl Held<'_> {
     /// The next cutoff after `last`, waited for; none when the feed has ended.
     fn next_after(&mut self, last: Option<i64>) -> Option<ReceiptBatch> {
         loop {
-            let batch = match self.cutoffs.pop_front() {
-                Some(batch) => batch,
-                None => self.feed.recv().ok()?,
-            };
-            if last.is_none_or(|last| batch.receipt_ns > last) {
-                return Some(batch);
+            match self.next_within(last, Duration::from_secs(1)) {
+                Next::Cutoff(batch) => return Some(batch),
+                Next::NotYet => {}
+                Next::Ended => return None,
             }
         }
     }
+
+    /// The next cutoff after `last`, if one comes within `wait`.
+    fn next_within(&mut self, last: Option<i64>, wait: Duration) -> Next {
+        loop {
+            let batch = match self.cutoffs.pop_front() {
+                Some(batch) => batch,
+                None => match self.feed.recv_timeout(wait) {
+                    Ok(batch) => batch,
+                    Err(RecvTimeoutError::Timeout) => return Next::NotYet,
+                    Err(RecvTimeoutError::Disconnected) => return Next::Ended,
+                },
+            };
+            if last.is_none_or(|last| batch.receipt_ns > last) {
+                return Next::Cutoff(batch);
+            }
+        }
+    }
+}
+
+/// What a feed has for a session that looks at it between entries.
+// A7.2: cold enum, size guard waived; one per look.
+pub(crate) enum Next {
+    Cutoff(ReceiptBatch),
+    NotYet,
+    Ended,
 }
 
 /// What a standby takes over with: its own feed, and where each frame it then makes is given.
@@ -300,22 +329,139 @@ impl Followed {
     }
 }
 
+/// Where a standby is when the live log has ended.
+// A7.2: cold struct, size guard waived; one per standby.
+struct Reached {
+    carried: Carried,
+    end: Option<End>,
+    in_step: bool,
+    weather_missing: Vec<String>,
+    /// The lock of the live log, this one's once that engine is gone.
+    _live: Watch,
+}
+
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
-/// writes what it applies to a log ([`LOG_FILE`]) and audit chains of its own in the new directory
-/// `own_dir`. One on an issued package has its approval first (OA-AUDIT-025). With `own` it goes on with the session when [`goes_on`] says so, until its feed ends. An
-/// error is a fault of the live log, a session the standby cannot be in step with, or an engine that
-/// is gone and that another standby went on from.
-pub fn stand_by(
-    mut runtime: RegionalRuntime,
+/// writes what it applies to the log that `copy` makes once the live one can be followed. One on an
+/// issued package has its approval first (OA-AUDIT-025).
+fn follow_out(
+    runtime: &mut RegionalRuntime,
     log: &Path,
-    own_dir: &Path,
-    own: Option<Own<'_>>,
-) -> Result<Followed, String> {
-    crate::runtime::package_approval::regional_may_go_on(&runtime)?;
+    copy: impl FnOnce([u8; 32]) -> Result<FileLog, String>,
+    held: Option<&mut Held<'_>>,
+) -> Result<(FileLog, Reached), String> {
+    crate::runtime::package_approval::regional_may_go_on(runtime)?;
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, Mode::Live)?;
     let mut live = Watch::new(log)?;
     let (end, applied) = (Cell::new(None), Cell::new(None));
+    let tail = Tail {
+        log: log.to_owned(),
+        number: 0,
+        current: file,
+        finished: durable_path(log),
+        stopped: stop_path(log),
+        successor: successor_path(log),
+        live: &mut live,
+        held,
+        applied: &applied,
+        end: &end,
+    };
+    let adaptation = regional_adaptation_sha256(runtime);
+    let mut reader = StreamReader::new(BufReader::with_capacity(1 << 16, tail), &adaptation)
+        .map_err(|fault| named(&fault, log, runtime))?;
+    let mut copy = copy(adaptation)?;
+    // As long as it follows it goes on where the live log does, and from then on when it is due.
+    copy.go_on_in_new_files();
+    copy.begin_rebuild();
+    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
+    crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
+    let mut carried = Carried::default();
+    let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
+    let fault = apply_records(&mut reader, &mut copy, runtime, &mut carried, &mut reached)?;
+    drop(reader);
+    let end = end.get();
+    // A log its engine did not close may end inside a record.
+    let torn = end != Some(End::Finished);
+    if let Some(fault) = fault.filter(|fault| !(torn && fault.reason.starts_with("truncated"))) {
+        return Err(fault_text(&fault));
+    }
+    if end == Some(End::Succeeded) {
+        return Err(format!("another standby went on from {}", log.display()));
+    }
+    // What its own disk did not take is known before it is decided whether it goes on.
+    copy.end_rebuild();
+    let weather_missing = weather.missing_lines();
+    let reached = Reached {
+        carried,
+        end,
+        in_step: copy.stop().is_none() && weather_missing.is_empty(),
+        weather_missing,
+        _live: live,
+    };
+    Ok((copy, reached))
+}
+
+impl Reached {
+    /// Ends the rebuild of a session that goes on from here, in `copy`; see [`Own::old_chain`]. What it
+    /// lacks of the old one, cutoffs (`lacking`) or audit records, is in the log and so on the displays.
+    fn begin(
+        &self,
+        old_chain: Option<&Path>,
+        runtime: &mut RegionalRuntime,
+        copy: &mut FileLog,
+        lacking: bool,
+    ) -> Result<crate::entry_chain_start::Carried, String> {
+        copy.begin_rebuild();
+        begin_own_run(copy, runtime, &self.carried)?;
+        copy.end_rebuild();
+        let chain = carry_chain(old_chain, runtime);
+        for notice in of_takeover(lacking, &chain).into_iter().flatten() {
+            let (class, value) = (notice.class, notice.value);
+            copy.apply_strict(runtime, &LogInput::HostNotice { class, value })?;
+        }
+        crate::runtime::regional_replay_weather(runtime, None);
+        Ok(chain)
+    }
+
+    /// The watch on the host of that session.
+    fn watch(&self) -> HostWatch {
+        (self.carried.last_stamp)
+            .map_or_else(HostWatch::new, |last| HostWatch::after_restart(last, false))
+    }
+}
+
+/// Follows the live log at `log` as [`follow_out`] does, with a log ([`LOG_FILE`]) and audit chains of its
+/// own in the new directory `own_dir`. With `own` it goes on with the session when [`goes_on`] says so,
+/// until its feed ends. An error is a fault of the live log, a session the standby cannot be in step
+/// with, or an engine that is gone and that another standby went on from.
+pub fn stand_by(
+    runtime: RegionalRuntime,
+    log: &Path,
+    own_dir: &Path,
+    own: Option<Own<'_>>,
+) -> Result<Followed, String> {
+    stand_by_for(runtime, log, own_dir, own, None)
+}
+
+/// [`stand_by`] of a session that takes entries (OA-REG-141): `console` takes them once it goes on. The
+/// entry audit chain of the live engine is then the one beside its log.
+pub fn stand_by_console(
+    runtime: RegionalRuntime,
+    log: &Path,
+    own_dir: &Path,
+    own: Own<'_>,
+    console: Console<'_>,
+) -> Result<Followed, String> {
+    stand_by_for(runtime, log, own_dir, Some(own), Some(console))
+}
+
+fn stand_by_for(
+    mut runtime: RegionalRuntime,
+    log: &Path,
+    own_dir: &Path,
+    own: Option<Own<'_>>,
+    console: Option<Console<'_>>,
+) -> Result<Followed, String> {
     let (mut held, serving) = match own {
         Some(own) => (
             Some(Held {
@@ -335,95 +481,75 @@ pub fn stand_by(
         ),
         None => (None, None),
     };
-    let tail = Tail {
-        log: log.to_owned(),
-        number: 0,
-        current: file,
-        finished: durable_path(log),
-        stopped: stop_path(log),
-        successor: successor_path(log),
-        live: &mut live,
-        held: held.as_mut(),
-        applied: &applied,
-        end: &end,
+    let own_log = own_dir.join(LOG_FILE);
+    let mut side = InputSide::in_dir(own_dir);
+    if console.is_some() {
+        side.entry_audit_path = Some(own_dir.join(ENTRY_AUDIT_FILE));
+    }
+    let copy = |adaptation| -> Result<FileLog, String> {
+        std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))?;
+        let mut copy = FileLog::create(&own_log, adaptation)?;
+        *copy.side_mut() = side;
+        Ok(copy)
     };
-    let adaptation = regional_adaptation_sha256(&runtime);
-    let mut reader = StreamReader::new(BufReader::with_capacity(1 << 16, tail), &adaptation)
-        .map_err(|fault| named(&fault, log, &runtime))?;
-    std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))?;
-    let mut copy = FileLog::create(&own_dir.join(LOG_FILE), adaptation)?;
-    *copy.side_mut() = InputSide::in_dir(own_dir);
-    // As long as it follows it goes on where the live log does, and from then on when it is due.
-    copy.go_on_in_new_files();
-    copy.begin_rebuild();
-    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
-    crate::runtime::regional_replay_weather(&mut runtime, Some(weather.clone()));
-    let mut carried = Carried::default();
-    let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
-    let fault = apply_records(
-        &mut reader,
-        &mut copy,
-        &mut runtime,
-        &mut carried,
-        &mut reached,
-    )?;
-    drop(reader);
-    let end = end.get();
-    // A log its engine did not close may end inside a record.
-    let torn = end != Some(End::Finished);
-    if let Some(fault) = fault.filter(|fault| !(torn && fault.reason.starts_with("truncated"))) {
-        return Err(fault_text(&fault));
-    }
-    if end == Some(End::Succeeded) {
-        return Err(format!("another standby went on from {}", log.display()));
-    }
-    // What its own disk did not take is known before it is decided whether it goes on.
-    copy.end_rebuild();
-    let weather_missing = weather.missing_lines();
-    let in_step = copy.stop().is_none() && weather_missing.is_empty();
+    let (mut copy, reached) = follow_out(&mut runtime, log, copy, held.as_mut())?;
+    let (carried, end) = (reached.carried, reached.end);
     let ordered = serving
         .as_ref()
         .is_some_and(|(ordered, ..)| ordered.load(Ordering::Acquire));
-    let mut took_over = None;
-    let mut feed_lost = false;
+    let (has_feed, mut feed_lost) = (held.is_some(), false);
     let mut chain = crate::entry_chain_start::Carried::default();
-    if goes_on(end, in_step, ordered) {
-        if let (Some(held), Some((_, closed, (taken, shown), old_chain, cover))) =
-            (held.as_mut(), serving)
-        {
+    let going = held
+        .as_mut()
+        .zip(serving)
+        .filter(|_| goes_on(end, reached.in_step, ordered));
+    let (took_over, own) = match going {
+        Some((held, (_, closed, (taken, shown), old_chain, cover))) => {
+            if console.is_some() && !crate::runtime::regional_defers_entries(&runtime) {
+                return Err(NO_ENTRIES.into());
+            }
             // Only here: one with no feed that took the name would keep it from one that has a feed.
-            succeed(log, &own_dir.join(LOG_FILE))?;
+            succeed(log, &own_log)?;
             taken();
-            copy.begin_rebuild();
-            begin_own_run(&mut copy, &mut runtime, &carried)?;
-            copy.end_rebuild();
-            chain = carry_chain(old_chain, &runtime);
-            crate::runtime::regional_replay_weather(&mut runtime, None);
+            let beside = log.with_file_name(ENTRY_AUDIT_FILE);
+            let old_chain = old_chain.or(console.is_some().then_some(beside.as_path()));
             let last = carried.last_receipt_ns;
             feed_lost = held.dropped > last;
-            let watch = carried
-                .last_stamp
-                .map_or_else(HostWatch::new, |last| HostWatch::after_restart(last, false));
-            let next = || {
-                let next = held.next_after(last);
-                next.filter(|_| !closed.load(Ordering::Acquire))
+            chain = reached.begin(old_chain, &mut runtime, &mut copy, feed_lost)?;
+            let watch = reached.watch();
+            let closed = || closed.load(Ordering::Acquire);
+            let (cutoffs, own) = match console {
+                Some(console) => {
+                    let served = console.go_on(runtime, copy, own_dir, carried.console)?;
+                    let mut next = |wait| match held.next_within(last, wait) {
+                        _ if closed() => Next::Ended,
+                        next => next,
+                    };
+                    served.watched_by(watch).run(&mut next, shown, cover)?
+                }
+                None => {
+                    let next = || held.next_after(last).filter(|_| !closed());
+                    let cutoffs = serve(&mut runtime, &mut copy, watch, next, shown, cover);
+                    (cutoffs, copy.finish())
+                }
             };
-            took_over = Some(serve(&mut runtime, &mut copy, watch, next, shown, cover));
+            (Some(cutoffs), own)
         }
-    }
+        None => (None, copy.finish()),
+    };
     Ok(Followed {
         records: carried.records,
         cutoffs: carried.cutoffs,
         last_state: carried.last_state,
         stopped: (end == Some(End::Stopped)).then(|| known(log).unwrap_or_default()),
         engine_gone: end == Some(End::EngineGone),
-        has_feed: held.is_some(),
+        has_feed,
         ordered,
         took_over,
         feed_lost,
         chain,
-        own: copy.finish(),
-        weather_missing,
+        own,
+        weather_missing: reached.weather_missing,
     })
 }
 

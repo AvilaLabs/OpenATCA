@@ -296,7 +296,7 @@ fn a_standby_goes_on_with_the_live_log_from_file_to_file() {
 // REQ: OA-REG-137, OA-REG-078
 #[test]
 fn a_standby_of_a_log_that_stopped_says_it_is_out_of_step() {
-    let (dir, whole) = written("standby-stopped");
+    let (dir, whole) = written("standby-log-stopped");
     crate::input_log_file::set_thread_limits(Some((4, 1 << 32)));
     let mut live = Live::new(&dir);
     crate::input_log_file::set_thread_limits(None);
@@ -616,6 +616,33 @@ fn a_closed_session_goes_on_only_when_the_switch_was_ordered_and_a_stopped_one_n
         assert_eq!(refused, stopped, "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+// Derivation: the live log ends at cutoff 2 and is closed for a switch. The feed had given 23 cutoffs by
+// then, of which a standby holds the newest 20, so it goes on at 4 without cutoff 3: its first frame says so.
+// REQ: OA-REG-142
+#[test]
+fn a_standby_that_goes_on_without_a_cutoff_of_its_feed_says_so_in_its_first_frame() {
+    let (dir, _) = written("standby-lacking");
+    let mut live = Live::new(&dir);
+    let (heard, standby) = standing_by(&dir, &live.path, true);
+    for second in 1..=2 {
+        live.step(second);
+    }
+    for second in 1..=23 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    // The standby takes what its feed gave at each look at the log, some milliseconds apart.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    live.log.finish();
+    drop(heard);
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert!(ended.feed_lost && ended.took_over == Some(5), "{ended:?}");
+    assert_eq!(frames[0].picture.0, fed(&live.load, 4).receipt_ns);
+    let said = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+    assert!(frames[0].statuses.contains(said), "{}", frames[0].statuses);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a standby holds that has the live log to second 2 when its feed gives 23 cutoffs.

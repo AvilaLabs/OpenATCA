@@ -31,6 +31,15 @@ pub(super) struct Given {
 }
 
 impl Given {
+    /// A session that a feed steps, whose entries come from displays.
+    pub(super) fn fed(no_sign_in: bool) -> Self {
+        Self {
+            power_status: "not read",
+            no_sign_in,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn of(files: &ConsoleFiles<'_>, started: &StartInput, idle: Option<u64>) -> Self {
         let scenario_ns = crate::training::START_MS.saturating_mul(1_000_000);
         Self {

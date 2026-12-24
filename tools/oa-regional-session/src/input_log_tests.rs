@@ -897,6 +897,8 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             "if log.entries_waiting(&self.runtime) && log.entries_due(&mut self.runtime) {",
             "log.settle_due(&mut self.runtime);",
             "if !log.drain_entries_until(&mut self.runtime, gate.until) {",
+            // A frame no longer shown gives its buffers back for the next; no state is in them.
+            "crate::runtime::regional_reclaim(&mut self.runtime, before);",
             // The weather thread's decoded grid is staged for the record that follows it, which
             // is a logged input and names the grid's file by digest.
             "let input = crate::weather::take(&mut self.runtime, event);",
