@@ -1770,6 +1770,19 @@ fn teach(f: &mut Fusion) {
     }
 }
 
+// REQ: OA-TRK-481
+#[test]
+fn calibrations_put_in_place_are_the_ones_the_detector_holds() {
+    let mut taught = fusion();
+    teach(&mut taught);
+    let mut f = fusion();
+    fusion_set_split_cals(&mut f, fusion_split_cals(&taught));
+    let cal = fusion_split_cal(&f, 0, 1).unwrap();
+    assert!(cal.in_use());
+    assert_eq!(Some(cal), fusion_split_cal(&taught, 0, 1));
+    assert_eq!(fusion_split_stats(&f).cal, fusion_split_stats(&taught).cal);
+}
+
 // REQ: OA-TRK-478
 #[test]
 fn the_calibrations_are_learned_in_the_fusion_and_start_again_with_the_table() {

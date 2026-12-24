@@ -2129,7 +2129,10 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   more). **Planted pairs.** With `--plant METRES`, every third ADS-B aircraft that two radars each
   gave 20 plots or more is made into two aircraft each seen by one radar: the plots of the radar with the most are
   left, those of the radar with the next most are moved that far to the left of its course (`--along`: behind it),
-  and its plots of every other radar are taken out, so noise, bias and time stamps are the recording's own. Each
+  and its plots of every other radar are taken out, so noise, bias and time stamps are the recording's own. The
+  detector's calibrations in such a run are those the plots as recorded teach: a second fusion of the same settings
+  takes them beside the run and its calibrations are put in the run's detector every second, so that no planted pair
+  teaches its two radars its own offset. Each
   second in which both radars gave a plot of the pair within 30 s is counted as one track for both (a key took
   plots of both in those 30 s), two tracks, or one aircraft with no track, and the seconds of one track for both
   with the flag up on it are the detection. Of the seconds of one track for both, those in which that track had
@@ -2171,12 +2174,21 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     *Each on a discrete code of its own*, the code rule on (OA-TRK-484): two tracks for 96.8 %, 97.1 %, 98.1 % and
     98.5 % of the time; 1,300, 1,125, 604 and 458 joined seconds are left of about 50,000 a file, with the tag up for
     1.8 %, 3.3 %, 0 % and 0 % of them; the longest time a pair is on one track with no tag is 54, 58, 85 and 30 s.
-    *Both on 1200*, the rule on: two tracks for 70.7 %, 53.9 %, 87.3 % and 80.5 %; the tag is up for 60.7 %, 45.1 %,
-    41.3 % and 45.2 % of the joined seconds; 23 of 64, 17 of 51, 19 of 32 and 13 of 31 pairs on one track for 30 s or
-    more are never tagged; the longest time a pair is on one track with no tag is 174, 753, 358 and 518 s. So two
-    aircraft can be shown as one for minutes with nothing to say so. Everything from here to the end of this
-    paragraph is of the second round, before both changes, and was not measured again; for pairs on codes of their
-    own the old figures were too good. *Each on its own code, second round:* two tracks for 98.5 %, 98.5 %, 98.5 %
+    *Both on 1200*, the rule on, measured again on 24 Dec 2026 with the calibrations the recording teaches: two
+    tracks for 70.7 %, 53.9 %, 87.3 % and 80.5 %; the tag is up for 62.1 %, 46.1 %, 46.6 % and 49.9 % of the joined
+    seconds (75.0 %, 61.5 %, 59.1 % and 60.5 % of those in which no other track held a plot of either aircraft: 57,
+    47, 26 and 29 pairs have such seconds); 21 of 64, 17 of 51, 17 of 32 and 11 of 31 pairs on one track for 30 s or
+    more are never tagged; the longest time a pair is on one track with no tag is 174, 473, 358 and 508 s. So two
+    aircraft can be shown as one for minutes with nothing to say so. Few pairs carry each share (at the first
+    Potomac file 5 pairs hold about half the seconds): with the pairs drawn again 4,000 times, nine draws in ten put the
+    share of the joined seconds at 51 to 70 %, 37 to 54 %, 34 to 56 % and 35 to 61 %. With the planted pairs
+    teaching their own radars' calibration, as every other figure of this paragraph was measured, the shares were
+    60.7 %, 45.1 %, 41.2 % and 45.2 % and 72 pairs were never tagged: a planted pair gives its own offset as
+    a sample to its two radars' calibration, and where few other aircraft teach that pair of radars its tag is late
+    or absent. How many pairs are planted changes nothing: the 25 pairs of every ninth aircraft at the first
+    Potomac file are tagged for the same seconds when every third is planted. Everything from here to the end of
+    this paragraph is of the second round, before both changes, and was not measured again; for pairs on codes of
+    their own the old figures were too good. *Each on its own code, second round:* two tracks for 98.5 %, 98.5 %, 98.5 %
     and 98.9 %, where they were two for 71 %, 46 %, 88 % and 80 % without the rule. With
     one radar seeing both: 98.8 %, 96.7 %, 98.5 % and 98.6 %, the longest silence 30, 43, 53 and 44 s. With the
     rule off the tracker joins them as before and the code check tags them: the tag is up for 74.5 %, 79.9 %,
@@ -2217,16 +2229,18 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     556 m apart near the radars flagged in 25 of 30 runs with no other traffic (48 % of the joined seconds)
     and 28 of 30 with it (61 %); before, with the fixed allowance, 30 and 29 (67 % and 69 %).
   - **Residual risk.** The tag is a hint, and for two aircraft on one code, on 1200 or without one it is all
-    there is: at 500 m, both on 1200, it is up for 41 to 61 % of the time they share a track,
-    72 of 178 such pairs are never tagged, and the longest time without it is over 12 minutes. No tagged or untagged case below about 265 m exists on the
+    there is: at 500 m, both on 1200, it is up for 46 to 62 % of the time they share a track,
+    66 of 178 such pairs are never tagged, and the longest time without it is over 8 minutes. No tagged or untagged case below about 265 m exists on the
     recordings because no pair of their radars can tell less (the figures above); the synthetic pair at 300 m
     is tagged for 4 % of its time. Two aircraft on one code that cross at a shallow angle or overtake slowly
-    are joined and mostly silent (the synthetic cases). The planted pairs also teach the calibrations, at a
-    density real traffic does not have. The rate is of these four recordings; a site whose radars err in a
-    way the five parameters do not hold will raise more. A track that goes from one aircraft to another
+    are joined and mostly silent (the synthetic cases). Each share is of the 31 to 64 pairs a file has on
+    one track for 30 s or more and is good to about 8 to 15 points either way. The rate is of these four
+    recordings; a site whose radars err in a way the five parameters do not hold will raise more. A track that goes from one aircraft to another
     raises nothing with the code rule off.
   - **Hazard.** None of its own (a measurement tool); it measures OA-TRK-431 for HZ-SURV-IDENT-001.
-  - **Tests.** `split_score::tests` in `tools/oa-ppb/src/split_score.rs`.
+  - **Tests.** `split_score::tests` in `tools/oa-ppb/src/split_score.rs`;
+    `a_run_with_moved_plots_is_judged_on_the_calibrations_the_recording_teaches` in `tools/oa-ppb/tests/synthetic.rs`;
+    `calibrations_put_in_place_are_the_ones_the_detector_holds` in `crates/oa-track/src/shell/fusion/split_tests.rs`.
 - **OA-TRK-482** A plot with nothing to judge is no judgement that a track is one aircraft. When an applied plot of
   a radar-only track finds no pair of radars with evidence (OA-TRK-476, OA-TRK-485) and no rejected-plot evidence
   (OA-TRK-431), or has no height of its own (OA-TRK-479), the radars-split flag, its count of plots apart and its

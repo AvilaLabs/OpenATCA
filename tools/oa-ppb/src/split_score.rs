@@ -1533,7 +1533,7 @@ pub fn score_split(
     );
     for o in &mut rep.planted {
         let (a, b) = (o.sites.0.min(o.sites.1), o.sites.0.max(o.sites.1));
-        o.cal_tracks = res.cals.iter().find(|c| (c.0, c.1) == (a, b)).map(|c| c.2);
+        o.cal_tracks = res.cal_tracks(a, b);
     }
     rep.hops = hops((cap, map, &truth), p, &applied, (out, &by_key));
     let took: BTreeSet<u32> = res

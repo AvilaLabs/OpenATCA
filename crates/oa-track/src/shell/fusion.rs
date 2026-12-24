@@ -109,8 +109,8 @@ use crate::radar::{
     NONE_CODE, NO_BIAS,
 };
 use crate::radar_split::{
-    bias_cov, floor_cov, CalCounts, PairCal, RejectNote, SplitCals, SplitEdge, SplitEvidence,
-    SplitPlot, SplitReject, TrackSplit, SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
+    bias_cov, floor_cov, CalCounts, RejectNote, SplitCals, SplitEdge, SplitEvidence, SplitPlot,
+    SplitReject, TrackSplit, SPLIT_EVIDENCE_MAX, SPLIT_RECORDS_MAX,
 };
 use crate::registration::{
     reg_at_dissenter, reg_bias, reg_dissenters, reg_new_with, reg_note_birth, reg_note_refused,
@@ -6086,41 +6086,6 @@ pub fn fusion_split_stats(f: &Fusion) -> SplitStats {
             reject_flag_cleared_explained: s.rejects.flag_cleared_explained,
             reject_explain_cap_hit: s.rejects.explain_cap_hit,
         })
-}
-
-/// The statistic the detector's threshold is compared with for the track `key` (the least pair
-/// statistic of the last observations, [`TrackSplit::stat_run`]), or `None` when the detector is
-/// off or the track has no record. For measurement; no decision reads it.
-pub fn fusion_split_stat(f: &Fusion, key: u32) -> Option<f64> {
-    f.split.as_ref()?.table.get(&key).map(TrackSplit::stat_run)
-}
-
-/// Calls `each` with every track the detector holds a record of and that record, and with the
-/// calibrations. For measurement (the scorer of the two-aircraft tag reads what each pair of
-/// radars was judged on); nothing is changed and no decision reads it.
-pub fn fusion_split_each(f: &Fusion, each: &mut dyn FnMut(u32, &TrackSplit, &SplitCals)) {
-    let Some(s) = f.split.as_ref() else {
-        return;
-    };
-    for (key, t) in s.table.slots.iter().flatten() {
-        each(*key, t, &f.split_cals);
-    }
-}
-
-/// Sets the detector's threshold for a pair near both its radars
-/// ([`crate::radar_split::SPLIT_RAISE_NEAR_CHI2`] unless set), for measurement:
-/// [`crate::radar_split::SPLIT_RAISE_CHI2`] makes one threshold of the two. It lasts until the
-/// detector's table starts again.
-pub fn fusion_set_split_near_chi2(f: &mut Fusion, chi2: f64) {
-    f.split_cals.set_near_chi2(chi2);
-}
-
-/// The calibration the detector holds for the radars `x` and `y` (ordinals in the site list, in
-/// either order), or `None` when it has none. For measurement; no decision reads it here.
-pub fn fusion_split_cal(f: &Fusion, x: usize, y: usize) -> Option<PairCal> {
-    let (x, y) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
-    f.split.as_ref()?;
-    f.split_cals.pair(x, y).copied()
 }
 
 /// Whether the plots of `radar` are left free of the track `key` (the detector is on with
@@ -14885,6 +14850,11 @@ mod check_events;
 pub use check_events::{
     fusion_check_events, fusion_check_events_bytes, fusion_check_events_lost,
     fusion_clear_check_events, fusion_enable_check_events, CheckEvent,
+};
+mod split_measure;
+pub use split_measure::{
+    fusion_set_split_cals, fusion_set_split_near_chi2, fusion_split_cal, fusion_split_cals,
+    fusion_split_each, fusion_split_stat,
 };
 mod time_align;
 use time_align::plot_offset;

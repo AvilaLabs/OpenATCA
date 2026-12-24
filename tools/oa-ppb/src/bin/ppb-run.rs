@@ -27,7 +27,8 @@
 //! the radars-split detector: each stretch of flagged rows against the ADS-B reports and the STARS
 //! track records, the pairs of tracks that lie on one another, and, with `--plant`, pairs made of
 //! every N-th (3rd) ADS-B aircraft two radars see, the second radar's plots moved that far beside
-//! (or behind) it (`oa_ppb::split_score`).
+//! (or behind) it (`oa_ppb::split_score`); the detector's calibrations are then those the plots
+//! as recorded teach, whatever is planted.
 //!
 //! `TIME` is the file's own form, such as `Apr 12 2024 20:00:00.000`. `score` runs the fusion on
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
@@ -83,7 +84,13 @@ fn card_of(
         ..Tweaks::default()
     };
     let plots = site_plots(&cap, &fits, false);
-    let res = run_plots_with(&cap, &fits, &plots, (false, engine), &tweaks)?;
+    let res = run_plots_with(
+        &cap,
+        &fits,
+        (plots.as_slice(), None),
+        (false, engine),
+        &tweaks,
+    )?;
     let mut block = card::block(&e.name, &score(&cap, &map, &fits, &res, &DEFAULT_SCORE));
     // The radars the time alignment moved, with the seconds it uses for each.
     for (fit, t) in fits.iter().zip(&res.time_align) {
@@ -218,14 +225,20 @@ fn split_cmd(
     } else {
         Engine::Session
     };
-    let (plots, planted) = match plant {
-        Some(spec) => split_score::plant(cap, map, fits, &DEFAULT_SPLIT, &spec),
-        None => (
-            site_plots(cap, fits, false),
-            split_score::PlantSet::default(),
-        ),
+    let recorded = site_plots(cap, fits, false);
+    let (with_pairs, planted) = match plant {
+        Some(spec) => {
+            let (plots, set) = split_score::plant(cap, map, fits, &DEFAULT_SPLIT, &spec);
+            (Some(plots), set)
+        }
+        None => (None, split_score::PlantSet::default()),
     };
-    let res = run_plots_with(cap, fits, &plots, (false, engine), &tweaks)?;
+    // With pairs planted, the detector's calibrations are those the recording teaches.
+    let (plots, cal_from) = match &with_pairs {
+        Some(plots) => (plots.as_slice(), Some(recorded.as_slice())),
+        None => (recorded.as_slice(), None),
+    };
+    let res = run_plots_with(cap, fits, (plots, cal_from), (false, engine), &tweaks)?;
     println!("detector: {:?}", res.split);
     println!(
         "settings: {tweaks:?}; pairs of a plot and a track refused by the code: {}",

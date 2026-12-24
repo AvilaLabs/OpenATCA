@@ -15,7 +15,7 @@ use oa_ppb::reader::{
 use oa_ppb::run::run;
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
 use oa_ppb::sites::{fit_scan, fit_sites};
-use oa_track::radar::{polar_of, radar_geom, NONE_ALT, NONE_CODE};
+use oa_track::radar::{polar_of, polar_to_geodetic, radar_geom, RadarPlot, NONE_ALT, NONE_CODE};
 use std::collections::BTreeMap;
 
 const NS: i64 = 1_000_000_000;
@@ -407,4 +407,77 @@ fn the_fused_tracks_of_both_runs_hold_the_flights_for_the_incident_replay() {
         assert_eq!((a.work_short, a.log_overflow), (0, 0));
         assert!(a.tracks_max >= 4, "{}", a.tracks_max);
     }
+}
+
+/// The plots of the world's radar as a second radar 20 NM north of it sees the same aircraft at
+/// the same instants, from the tenth scan on (the tracks are the first radar's by then), each
+/// `north_m` north of where the aircraft is.
+fn second_radar(
+    first: &[RadarPlot],
+    (from, to): (&oa_track::radar::RadarSite, &oa_track::radar::RadarSite),
+    north_m: f64,
+) -> Vec<RadarPlot> {
+    let (g, h) = (radar_geom(from), radar_geom(to));
+    first
+        .iter()
+        .filter(|p| p.time_ns > T0 + 120 * NS && p.alt_ft != NONE_ALT)
+        .map(|p| {
+            let alt_m = f64::from(p.alt_ft) * 0.3048;
+            let geo = polar_to_geodetic(&g, p.range_m, p.az_deg, alt_m).unwrap();
+            let lat = geo.lat_deg + (north_m / 6_371_000.0).to_degrees();
+            let (range_m, az_deg) = polar_of(&h, lat, geo.lon_deg, alt_m);
+            RadarPlot {
+                range_m,
+                az_deg,
+                ..*p
+            }
+        })
+        .collect()
+}
+
+// With pairs planted the detector's calibrations are those the plots as recorded teach, second by
+// second. Here the radar's plots are given twice more, turned 25 and 50 degrees about it at the
+// instants its beam is there, so that 18 aircraft teach the two radars' calibration; then every
+// plot of the second radar is moved 500 m. A run left to itself learns from the moved plots and
+// raises the flag about half as often (17 times against 31).
+// REQ: OA-TRK-481
+#[test]
+fn a_run_with_moved_plots_is_judged_on_the_calibrations_the_recording_teaches() {
+    use oa_ppb::run::{run_plots_with, site_plots, Engine, Tweaks};
+    let (cap, _) = world();
+    let map = PlaneMap::fit(REF.0, REF.1, &cap.plane).unwrap();
+    let mut fits = fit_sites(&cap, &map);
+    let mut north = fits[0].clone();
+    north.site.lat_deg += 1.0 / 3.0;
+    north.site.sensor = 2;
+    fits.push(north);
+    let own = site_plots(&cap, &fits, false).swap_remove(0);
+    let mut first = own.clone();
+    for turn in [25.0, 50.0] {
+        first.extend(own.iter().map(|p| RadarPlot {
+            az_deg: (p.az_deg + turn) % 360.0,
+            time_ns: p.time_ns + (turn / 360.0 * 12.0 * 1e9) as i64,
+            ..*p
+        }));
+    }
+    first.sort_by_key(|p| p.time_ns);
+    let sites = (&fits[0].site, &fits[1].site);
+    let recorded = vec![first.clone(), second_radar(&first, sites, 0.0)];
+    let moved = vec![first.clone(), second_radar(&first, sites, 500.0)];
+    let go = |plots: &[Vec<RadarPlot>], cal_from: Option<&[Vec<RadarPlot>]>| {
+        let how = (false, Engine::Session);
+        run_plots_with(&cap, &fits, (plots, cal_from), how, &Tweaks::default()).unwrap()
+    };
+    let as_recorded = go(&recorded, None);
+    assert_eq!(as_recorded.split.cal.pairs_in_use, 1);
+    assert_eq!(as_recorded.split.onsets, 0);
+    let left_alone = go(&moved, None);
+    assert_ne!(left_alone.cals, as_recorded.cals);
+    let judged = go(&moved, Some(recorded.as_slice()));
+    assert_eq!(judged.cals, as_recorded.cals);
+    assert_eq!(judged.split.cal, as_recorded.split.cal);
+    let raised = (judged.split.onsets, left_alone.split.onsets);
+    assert!(raised.0 > raised.1 && raised.1 > 0, "{raised:?}");
+    // The moved plots went through the run itself: what it tracked is the run left alone's.
+    assert_eq!(judged.radar_plots_offered, left_alone.radar_plots_offered);
 }
