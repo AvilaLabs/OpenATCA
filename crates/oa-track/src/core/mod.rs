@@ -11,6 +11,7 @@ pub mod fixed_map;
 pub mod fusion_params;
 pub mod output_hash;
 pub mod params;
+pub mod primary;
 pub mod radar;
 pub mod radar_split;
 pub mod registration;

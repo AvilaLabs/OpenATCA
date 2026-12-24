@@ -6,6 +6,7 @@
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run split   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--offline] [--plant METRES [--along] [--every N]
 //!                 [--codes own|vfr|both-vfr|none] [--dalt FEET] [--both-seen]] [--flat-threshold] [--code-apart] [--time-align] [--views] [--swaps] [--untracked] [--tail]
+//! ppb-run primary FILE --ads NAME[,NAME] [--silence N]
 //! ppb-run card LIST
 //! ppb-run card-session LIST [--time-align]
 //! ppb-run adsb-check LIST [NAME] [--registration] [--quick]
@@ -29,6 +30,9 @@
 //! every N-th (3rd) ADS-B aircraft two radars see, the second radar's plots moved that far beside
 //! (or behind) it (`oa_ppb::split_score`); the detector's calibrations are then those the plots
 //! as recorded teach, whatever is planted.
+//!
+//! `primary` runs the session's fusion with ADS-B and counts the targets the paths in the primary
+//! returns it left would begin (`oa_ppb::primary`).
 //!
 //! `TIME` is the file's own form, such as `Apr 12 2024 20:00:00.000`. `score` runs the fusion on
 //! the radar plots alone and again with the ADS-B reports added, and prints each scored. The data
@@ -361,6 +365,11 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     if cmd == "incident" {
         let parsed = incident_cmd::parse(args.get(2..).unwrap_or(&[]))?;
         print!("{}", incident_cmd::command(path, &parsed)?);
+        return Ok(());
+    }
+    if cmd == "primary" {
+        let rest = args.get(2..).unwrap_or(&[]);
+        print!("{}", oa_ppb::primary::command(path, rest)?);
         return Ok(());
     }
     let mut opts = Options::default();

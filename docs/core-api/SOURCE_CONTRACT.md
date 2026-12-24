@@ -82,9 +82,10 @@ under direct ADS-B, which is a stated limit.
 A CAT048 record whose I048/020 type is a single primary detection (TYP 1) has no code and no
 address. It is carried to the tracker as it was (an anonymous plot keyed by no address), with the
 flag `M_PRIMARY_ONLY` set on its measurement, and counted per sensor (`primary_only`, a subset of
-`plots`). No association decision reads the flag (OA-TRK-469). A playback report of the radar-only
-type is the same thing and is flagged the same way. The text tables of the radar input keep the
-columns they had; the count is read from `SensorCounts::primary_only`.
+`plots`). No association decision reads the flag (OA-TRK-469). It joins a track that exists, but
+with no height begins none. A playback report of the radar-only type is the same thing and is
+flagged the same way. The text tables of the radar input keep the columns they had; the count is
+read from `SensorCounts::primary_only`.
 
 ## Conformance
 

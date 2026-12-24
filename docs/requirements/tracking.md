@@ -1964,8 +1964,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
 - **OA-TRK-469** An anonymous plot of a primary return only (CAT048 I048/020 type single PSR, or a playback report of the
   radar-only type) carries `M_PRIMARY_ONLY` on its measurement, counted per sensor (`primary_only`, of the plots), and
   is tracked as every anonymous plot is: no association decision reads the flag, so a track with it and one without
-  are the same. The measurement stays 72 bytes.
-  - **Tests.** `a_primary_only_plot_reaches_the_tracker_flagged_and_any_other_plot_does_not` and
+  are the same. The measurement stays 72 bytes. A limit: a primary plot joins a track that exists, at the track's
+  height, but with no height it begins none, so an aircraft seen only by primary returns gets no track.
+  - **Tests.** `a_primary_only_aircraft_with_no_height_gets_no_track`, `a_primary_only_plot_reaches_the_tracker_flagged_and_any_other_plot_does_not` and
     `a_primary_only_aircraft_is_tracked_anonymously_exactly_as_any_anonymous_aircraft_is` (`fusion/primary_only_tests.rs`);
     `primary_only_records_are_counted_and_tracked_anonymously_as_any_other_anonymous_plot`,
     `a_single_primary_detection_is_counted_as_primary_only_and_every_other_type_is_not` (`source_contract_cat048.rs`);
@@ -2499,4 +2500,28 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `at_speed_a_late_radar_starts_second_tracks_until_its_shift_is_used`,
     `with_adsb_each_radar_is_found_against_true_time_and_kept_when_adsb_stops` and the others of
     `shell/fusion/time_align_tests.rs`.
-
+- **OA-TRK-492** A layer of paths over the primary returns that no track took and no candidate used
+  (`oa_track::primary`). No session uses it yet, so it changes no track; `ppb-run primary` scores it on a capture.
+  A path is one radar's plots in that radar's plane (slant range taken as ground range), filtered at constant
+  velocity (errors 70 m and 0.16 degrees, acceleration 2 m/s2, gate 13.8), one plot a path a call, the cheapest
+  pair first; it ends after 3.6 turns with no plot. It begins a target at 8 plots in 10 turns that fit one straight
+  line (mean squared residual at most 2) at 25 to 360 m/s, unless it goes with the drift. The drift is the median
+  velocity of the radar's paths of the last 10 minutes, each counted once at its first 5 plots in 6 turns that fit,
+  and is known when there are 8 or more and half lie within 15 m/s of it. A path within 30 m/s of it is held back,
+  counted, and kept where a caller reads its state and newest plots. The pool is allocated whole at the start; full,
+  it sheds a path of the fewest plots and counts it, and a plot no path can hold is counted.
+  - **Limits.** An aircraft that flies within 30 m/s of the drift is held back until it turns, and one under 25 m/s
+    is never shown. A radar keeps its 1,024 newest drift samples, a plot is judged against its 8 cheapest paths,
+    paths of 32 plots or more are shed as equals, and a radar's paths end only when its next plots arrive.
+  - **Source.** None; row w4-22. The figures were chosen by counting on recordings of public NTSB dockets.
+  - **Hazard.** None while no session uses it.
+  - **Tests.** `a_straight_flight_begins_at_its_eighth_plot_and_not_before`,
+    `eight_plots_over_eleven_turns_begin_nothing`, `a_path_under_the_least_speed_begins_nothing`,
+    `plots_to_either_side_of_a_line_in_turn_begin_nothing`,
+    `a_path_that_goes_with_the_drift_is_held_counted_and_readable`, `seven_paths_make_no_drift_and_eight_do`,
+    `paths_that_ended_over_ten_minutes_ago_make_no_drift`, `a_flight_across_north_is_one_path`,
+    `two_crossing_flights_keep_their_own_plots`,
+    `a_plot_near_more_paths_than_it_is_judged_against_joins_the_cheapest`,
+    `a_full_pool_sheds_the_shortest_path_and_the_counts_add_up`,
+    `the_same_plots_twice_begin_the_same_targets_bit_for_bit` (`core/primary/tests.rs`);
+    `an_aircraft_with_no_transponder_begins_and_no_plot_of_a_tracked_one_is_offered` (`oa-ppb` `tests/primary.rs`).

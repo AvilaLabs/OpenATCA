@@ -2,5 +2,5 @@
   "id": "OA-TRK-469",
   "function": "plot_to_track_association_and_identity",
   "rationale": "The flag only records that a plot is a primary return and is counted; no association, identity or alert decision reads it, so a plot with it and one without are tracked the same, and the measurement keeps its size.",
-  "register_clause": "An anonymous plot of a primary return only (CAT048 I048/020 type single PSR, or a playback report of the radar-only type) carries `M_PRIMARY_ONLY` on its measurement, counted per sensor (`primary_only`, of the plots), and is tracked as every anonymous plot is: no association decision reads the flag, so a track with it and one without are the same. The measurement stays 72 bytes."
+  "register_clause": "An anonymous plot of a primary return only (CAT048 I048/020 type single PSR, or a playback report of the radar-only type) carries `M_PRIMARY_ONLY` on its measurement, counted per sensor (`primary_only`, of the plots), and is tracked as every anonymous plot is: no association decision reads the flag, so a track with it and one without are the same. The measurement stays 72 bytes. A limit: a primary plot joins a track that exists, at the track's height, but with no height it begins none, so an aircraft seen only by primary returns gets no track."
 }

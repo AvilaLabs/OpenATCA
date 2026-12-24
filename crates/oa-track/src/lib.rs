@@ -32,7 +32,7 @@ pub mod shell;
 
 pub use crate::core::output_hash::{output_hash_into, OUTPUT_HASH_TAG};
 pub use crate::core::{
-    assoc, coarse, code_conflict, fixed_map, fusion_params, output_hash, params, radar,
+    assoc, coarse, code_conflict, fixed_map, fusion_params, output_hash, params, primary, radar,
     radar_split, registration, scoring, types,
 };
 pub use crate::shell::{adsb, applied, cat048, footprint, fusion, wam};
