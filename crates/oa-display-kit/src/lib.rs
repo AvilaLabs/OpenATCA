@@ -51,6 +51,9 @@ pub struct SilenceShown {
     /// How many entries made while the notice stands the display shows as not confirmed (and not
     /// as recording or accepted).
     pub entries_unanswered: u32,
+    /// How many entries the display shows as not made, after an engine went on for another and did
+    /// not answer for them; `None` when it does not say.
+    pub entries_not_made: Option<u32>,
 }
 
 /// A display the kit can test.

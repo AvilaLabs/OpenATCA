@@ -143,12 +143,16 @@ pub fn read_message(r: &mut impl Read, max: usize) -> Result<(Kind, Vec<u8>), Re
 
 /// The bytes of a display's answer to an [`Kind::Ask`]: one byte, 0 when the display states
 /// nothing; otherwise 1, then `shown` and `picture_kept` as a byte each, the age as a `u64` and the
-/// count of entries not confirmed as a `u32`, little endian, 15 bytes.
+/// count of entries not confirmed as a `u32`, little endian, 15 bytes, and, from a display that says
+/// it, the count of entries not made as a `u32` after them, 19 bytes.
 pub fn encode_silence(shown: Option<SilenceShown>) -> Vec<u8> {
     let Some(s) = shown else { return vec![0] };
     let mut out = vec![1, u8::from(s.shown), u8::from(s.picture_kept)];
     out.extend_from_slice(&s.age_ns.to_le_bytes());
     out.extend_from_slice(&s.entries_unanswered.to_le_bytes());
+    if let Some(not_made) = s.entries_not_made {
+        out.extend_from_slice(&not_made.to_le_bytes());
+    }
     out
 }
 
@@ -157,14 +161,19 @@ pub fn encode_silence(shown: Option<SilenceShown>) -> Vec<u8> {
 pub fn decode_silence(bytes: &[u8]) -> Option<Option<SilenceShown>> {
     match bytes {
         [0] => Some(None),
-        [1, shown, kept, rest @ ..] if rest.len() == 12 && *shown <= 1 && *kept <= 1 => {
+        [1, shown, kept, rest @ ..] if *shown <= 1 && *kept <= 1 => {
             let age = <[u8; 8]>::try_from(rest.get(..8)?).ok()?;
-            let entries = <[u8; 4]>::try_from(rest.get(8..)?).ok()?;
+            let entries = <[u8; 4]>::try_from(rest.get(8..12)?).ok()?;
+            let not_made = match rest.get(12..)? {
+                [] => None,
+                more => Some(u32::from_le_bytes(<[u8; 4]>::try_from(more).ok()?)),
+            };
             Some(Some(SilenceShown {
                 shown: *shown == 1,
                 age_ns: u64::from_le_bytes(age),
                 picture_kept: *kept == 1,
                 entries_unanswered: u32::from_le_bytes(entries),
+                entries_not_made: not_made,
             }))
         }
         _ => None,

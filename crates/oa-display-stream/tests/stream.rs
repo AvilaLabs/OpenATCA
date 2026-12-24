@@ -516,11 +516,20 @@ fn the_answer_of_the_silence_rule_is_fifteen_bytes_and_a_display_that_states_not
         age_ns: 7_250_000_000,
         picture_kept: true,
         entries_unanswered: 3,
+        entries_not_made: None,
     };
     let bytes = encode_silence(Some(shown));
     assert_eq!(bytes.len(), 15);
     assert_eq!(bytes[..3], [1, 1, 1]);
     assert_eq!(decode_silence(&bytes), Some(Some(shown)));
+    // A display that says how many entries were not made says it after them.
+    let with = SilenceShown {
+        entries_not_made: Some(2),
+        ..shown
+    };
+    let longer = encode_silence(Some(with));
+    assert_eq!(longer.len(), 19);
+    assert_eq!(decode_silence(&longer), Some(Some(with)));
     assert_eq!(encode_silence(None), [0]);
     assert_eq!(decode_silence(&[0]), Some(None));
     assert_eq!(decode_silence(&bytes[..14]), None);
@@ -565,6 +574,7 @@ fn a_clock_a_frame_and_a_question_reach_the_display_in_the_order_they_were_given
         age_ns: 0,
         picture_kept: true,
         entries_unanswered: 0,
+        entries_not_made: None,
     };
     client.send_silence(Some(shown)).unwrap();
     let mut got = Vec::new();

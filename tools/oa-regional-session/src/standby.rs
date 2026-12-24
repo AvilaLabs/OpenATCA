@@ -21,6 +21,7 @@ use crate::operator::served::Console;
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
+use crate::switch_answers::Answers;
 use crate::ReceiptBatch;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -333,6 +334,8 @@ impl Followed {
 // A7.2: cold struct, size guard waived; one per standby.
 struct Reached {
     carried: Carried,
+    /// What it answers for that engine if it goes on.
+    answers: Answers,
     end: Option<End>,
     in_step: bool,
     weather_missing: Vec<String>,
@@ -375,9 +378,10 @@ fn follow_out(
     copy.begin_rebuild();
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
-    let mut carried = Carried::default();
+    let (mut carried, mut answers) = (Carried::default(), Answers::default());
     let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
-    let fault = apply_records(&mut reader, &mut copy, runtime, &mut carried, &mut reached)?;
+    let followed = (&mut carried, &mut answers);
+    let fault = apply_records(&mut reader, &mut copy, runtime, followed, &mut reached)?;
     drop(reader);
     let end = end.get();
     // A log its engine did not close may end inside a record.
@@ -393,6 +397,7 @@ fn follow_out(
     let weather_missing = weather.missing_lines();
     let reached = Reached {
         carried,
+        answers,
         end,
         in_step: copy.stop().is_none() && weather_missing.is_empty(),
         weather_missing,
@@ -405,7 +410,7 @@ impl Reached {
     /// Ends the rebuild of a session that goes on from here, in `copy`; see [`Own::old_chain`]. What it
     /// lacks of the old one, cutoffs (`lacking`) or audit records, is in the log and so on the displays.
     fn begin(
-        &self,
+        &mut self,
         old_chain: Option<&Path>,
         runtime: &mut RegionalRuntime,
         copy: &mut FileLog,
@@ -415,6 +420,7 @@ impl Reached {
         begin_own_run(copy, runtime, &self.carried)?;
         copy.end_rebuild();
         let chain = carry_chain(old_chain, runtime);
+        runtime.carry_answers(std::mem::take(&mut self.answers).finish());
         for notice in of_takeover(lacking, &chain).into_iter().flatten() {
             let (class, value) = (notice.class, notice.value);
             copy.apply_strict(runtime, &LogInput::HostNotice { class, value })?;
@@ -492,7 +498,7 @@ fn stand_by_for(
         *copy.side_mut() = side;
         Ok(copy)
     };
-    let (mut copy, reached) = follow_out(&mut runtime, log, copy, held.as_mut())?;
+    let (mut copy, mut reached) = follow_out(&mut runtime, log, copy, held.as_mut())?;
     let (carried, end) = (reached.carried, reached.end);
     let ordered = serving
         .as_ref()

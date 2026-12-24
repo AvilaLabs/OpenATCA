@@ -17,8 +17,10 @@ const NOTICE_EVERY: Duration = Duration::from_millis(100);
 pub enum Key {
     Typed(char),
     Back,
-    /// Clears the line.
+    /// Clears the line, and the notice of entries not made when the line is empty.
     Escape,
+    /// Keys were lost, so what was typed is not known: the line is cleared.
+    Lost,
     Enter,
 }
 
@@ -149,7 +151,8 @@ impl Desk {
             Key::Back => {
                 self.line.pop();
             }
-            Key::Escape => self.line.clear(),
+            Key::Escape if self.line.is_empty() => self.entries.clear_not_made(),
+            Key::Escape | Key::Lost => self.line.clear(),
             Key::Enter => {
                 let line = std::mem::take(&mut self.line);
                 if line.trim() == "QUIT" {
@@ -181,7 +184,10 @@ impl Desk {
         self.stale = false;
         self.painted = Some(now);
         let words = words(self.refused.as_deref(), &self.entries);
-        self.screen.paint(at, &self.line, words).map(Some)
+        let not_made = self.entries.not_made();
+        self.screen
+            .paint(at, &not_made, &self.line, words)
+            .map(Some)
     }
 
     /// The painted pixels are on the screen since `now`: the frame in them is reported.

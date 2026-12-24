@@ -1,6 +1,6 @@
 # The conformance kit
 
-Version 1.1 (1.1 adds the silence rule: section 1 `at` and `silence`, the four silence scenarios and three checks; a scenario and a check of 1.0 are unchanged). This is for someone building a display of their own for the OpenATCA engine. The kit is
+Version 1.1 (1.1 adds the silence rule: section 1 `at` and `silence`, the four silence scenarios and three checks; a scenario and a check of 1.0 are unchanged; 1.2 adds `entries_not_made`, the scenario `switch_answers` and the check `switch_entries`). This is for someone building a display of their own for the OpenATCA engine. The kit is
 a program and a set of recorded scenarios. It plays the engine's side: it hands your display the
 frames of the scenarios, reads the reports and entry requests your display gives back, and tells you
 which of the interface's rules the display kept.
@@ -40,6 +40,7 @@ pub struct SilenceShown {
     pub age_ns: u64,                // the age of the last frame as it says it
     pub picture_kept: bool,         // the last picture is still drawn
     pub entries_unanswered: u32,    // entries made meanwhile that it shows as not confirmed
+    pub entries_not_made: Option<u32>, // entries no engine took (PRESENTATION_FRAME.md section 8), if it says
 }
 
 pub struct Reply {
@@ -144,6 +145,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `silence_stated` | the frames stop for 5 s and more and come again: quiet at 4,999 ms; the notice with its age 250 ms after the limit and 2 s on; not cleared by the same frame again nor by a frame that does not decode; an entry made meanwhile is shown as not confirmed; cleared by the next new frame |
 | `silence_short_gap` | gaps shorter than the limit, 4,999 ms of 5 s and 1,999 ms of a frame's own 2 s, between frames: quiet throughout |
 | `silence_after_first_frame` | the engine stops right after the first frame: quiet at 4,999 ms, the notice from the limit, cleared by the next frame |
+| `switch_answers` | two entries are made and another engine goes on: its frames are numbered 2^20 further on, the first carries what the engine before made of the second entry alone, and 10 s after it the first is shown as not made |
 | `silence_frame_limit` | the limit is the last frame's own, never over 5 s: a frame that gives 2 s is silent from 2 s, the next, which gives 5 s, from 5 s, and one that gives 60 s from 5 s all the same |
 | `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
 
@@ -187,6 +189,7 @@ A failure is followed by the examples that name it (the scenario, the frame, the
 | `silence_stated` | once no new frame has come for the limit, the display states that the picture is not updating, with the age of the last frame (within a second of the rule's), and keeps the last picture | pass |
 | `silence_quiet` | while frames come within the limit, and once a new frame has come, the display states no silence | pass |
 | `silence_entries` | an entry made during silence is shown as not confirmed, and the count ends with the silence | pass |
+| `switch_entries` | an entry an engine that went on for another did not answer for within 10 s is shown as not made, and no other | pass |
 
 **List order.** A report of minor 1 states the rows of the lists the display shows (the conflict list,
 which holds the conflict pairs and then the mode C intruder pairs, and the terrain list), in the
@@ -263,5 +266,7 @@ say INTERFACE VERSION NOT SUPPORTED; the kit compares them with case and punctua
 - `FAIL: silence_quiet`: the display said the picture is not updating while frames came within the limit, or kept saying it after a
   new frame.
 - `FAIL: silence_entries`: the display did not show an entry made during silence as not confirmed, or kept the notice of it afterwards.
+- `FAIL: switch_entries`: after an engine went on for another, the display's count of entries not made was not the rule's, or it gave
+  none. The count is over every entry the kit made at the display that no frame answered, from all the scenarios played before.
 - A display that passes has told the kit the truth about every frame in the scenarios. That is the
   most the kit can learn.

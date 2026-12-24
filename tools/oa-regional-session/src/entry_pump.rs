@@ -517,6 +517,8 @@ impl<W: Write> SessionLog<W> {
         if self.log.records() > records {
             self.notice_applied.push(applied.evidence);
         }
+        // One the engine before left waiting is answered in its place among that engine's.
+        let resolution = resolution.filter(|(t, result)| !runtime.settle_answer(*t, result));
         if let (Some(resolution), Some(pump)) = (resolution, self.pump.as_mut()) {
             if pump.resolutions.len() >= MAX_RESOLUTIONS {
                 pump.resolutions.remove(0);
@@ -539,7 +541,12 @@ impl<W: Write> SessionLog<W> {
     /// command refused because a command took effect after it, a record lost, a sign-in's receipt)
     /// into the pump's lists for the loop that shows the controller. Says whether there was any.
     fn collect_resolved(&mut self, runtime: &mut RegionalRuntime) -> bool {
-        let extra = crate::runtime::regional_take_display(runtime);
+        // In a rebuild there is no pump: what is resolved is left for the log's reader.
+        if self.pump.is_none() {
+            return false;
+        }
+        let mut extra = crate::runtime::regional_take_display(runtime);
+        extra.retain(|(t, result)| !runtime.settle_answer(*t, result));
         let done = crate::runtime::regional_take_done(runtime);
         let any = !extra.is_empty() || !done.is_empty();
         if let Some(pump) = self.pump.as_mut() {

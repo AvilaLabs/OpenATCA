@@ -8643,6 +8643,32 @@ held = false
 technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
+[[message]]
+id = "MSG-900"
+text = "REFUSED BEFORE THE SWITCH - REASON NOT KEPT - ENTER IT AGAIN IF STILL WANTED"
+condition = "an engine that took a session over answers for a request the one before refused, and the log does not say for certain why"
+next_action = "check the entry and enter it again if it is still wanted"
+source = "tools/oa-regional-session/src/switch_answers.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-901"
+text = "ACCEPTED BEFORE THE SWITCH - THE TEXT WAS NOT KEPT"
+condition = "an engine that took a session over answers for a request the one before accepted, and the log does not say for certain what it said"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/switch_answers.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"
 text = "create"
@@ -8917,6 +8943,19 @@ why = "the name of a safety net, not a failure"
 source = "crates/oa-net-state/src/net.rs"
 text = "MSAW"
 why = "the name of a safety net, not a failure"
+
+[[message]]
+id = "MSG-902"
+text = "NOT MADE - THE NEW ENGINE DID NOT TAKE IT - ENTER IT AGAIN IF STILL WANTED"
+condition = "another engine went on from the log, and ten seconds after its first frame an entry the display made before it has had no result, so no engine took it"
+next_action = "enter it again if it is still wanted"
+source = "crates/oa-display-interface/src/switch.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
 
 [[message]]
 id = "MSG-566"

@@ -158,7 +158,7 @@ impl Keys {
         };
         if record.kind == InputRecordKind::SyncLost {
             self.resync()?;
-            return Ok(Some(Key::Escape));
+            return Ok(Some(Key::Lost));
         }
         let event = record.event;
         if record.kind != InputRecordKind::Event || event.kind != EV_KEY {

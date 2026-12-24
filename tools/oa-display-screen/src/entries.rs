@@ -2,7 +2,8 @@
 //! stream.
 //!
 //! The rule for an engine that is lost (`docs/interface/PRESENTATION_FRAME.md`, section 8): an entry whose
-//! result the display was not given is said to be not confirmed, and is never sent again.
+//! result the display was not given is said to be not confirmed, or, when an engine that went on from the
+//! log has had its time to answer, not made. It is never sent again.
 
 use oa_display_interface as dif;
 use oa_regional_session::entry_request::request_for;
@@ -30,6 +31,8 @@ struct Open {
     action: Action,
     /// The connection ended, or frames were dropped, after it was sent.
     doubtful: bool,
+    /// Sent to an engine that another has gone on for, which has not answered for it yet.
+    before: bool,
 }
 
 /// The entries of one display.
@@ -43,6 +46,11 @@ pub struct Entries {
     /// Frames taken since the last break, until the answers can no longer come.
     since_break: Option<u32>,
     words: String,
+    switch: dif::SwitchWatch,
+    /// The highest number whose result the words are.
+    said: u64,
+    /// The lines of the entries no engine took, until the controller clears them.
+    not_made: Vec<String>,
 }
 
 impl Entries {
@@ -60,12 +68,29 @@ impl Entries {
             open: Vec::new(),
             since_break: None,
             words: String::new(),
+            switch: dif::SwitchWatch::default(),
+            said: 0,
+            not_made: Vec::new(),
         })
     }
 
     /// What is to be said of the last entries.
     pub fn words(&self) -> &str {
         &self.words
+    }
+
+    /// What is to be said of the entries no engine took; empty when there is none.
+    pub fn not_made(&self) -> String {
+        if self.not_made.is_empty() {
+            return String::new();
+        }
+        let lines = self.not_made.join(", ");
+        format!("{}: {lines} - ESC CLEARS", dif::SWITCH_NOT_MADE_WORDS)
+    }
+
+    /// The controller has read them.
+    pub fn clear_not_made(&mut self) {
+        self.not_made.clear();
     }
 
     /// Makes the entry `line`; an empty one is the bare Enter key, which confirms a take. `send` hands its
@@ -104,6 +129,7 @@ impl Entries {
             line: line.to_owned(),
             action,
             doubtful: false,
+            before: false,
         });
         self.next += 1;
         Ok(())
@@ -126,6 +152,8 @@ impl Entries {
     /// Takes the results of `frame`, before which the engine dropped `skipped` frames for this display.
     pub fn take(&mut self, frame: &dif::PresentationFrame, skipped: u32) {
         if skipped > 0 {
+            // An answer of the engine before may have been in a frame that was dropped.
+            self.open.iter_mut().for_each(|open| open.before = false);
             self.doubt();
         }
         self.results(frame);
@@ -144,30 +172,52 @@ impl Entries {
         }
     }
 
-    /// Takes the results of `frame` alone.
+    /// Takes the results of `frame` alone, and what its number says of a switch.
     pub fn results(&mut self, frame: &dif::PresentationFrame) {
+        let header = &frame.header;
+        let seen = dif::switch_take(&mut self.switch, header.sequence, header.engine_time_ns);
+        if seen == dif::Switch::Began {
+            // The engine that went on has ten seconds to answer for these.
+            for open in &mut self.open {
+                open.before = open.doubtful;
+            }
+            self.since_break = None;
+        }
         for result in &frame.entries {
             let ours = result.entry_seq >> DISPLAY_SHIFT == u64::from(self.display);
             if ours && result.channel == dif::ENTRY_CHANNEL_CONSOLE {
                 self.result(result);
             }
         }
+        if seen == dif::Switch::Over {
+            let none = self.open.extract_if(.., |open| open.before);
+            self.not_made.extend(none.map(|open| open.line));
+        }
     }
 
     fn result(&mut self, result: &dif::EntryResult) {
-        self.words = result.text.as_str().to_owned();
         let of = |open: &Open| open.number == result.entry_seq;
-        let Some(at) = self.open.iter().position(of) else {
+        let at = self.open.iter().position(of);
+        // An engine that goes on sends old results again: one that is closed does not take the words from a
+        // later entry's.
+        if at.is_some() || result.entry_seq >= self.said {
+            self.said = self.said.max(result.entry_seq);
+            self.words = result.text.as_str().to_owned();
+        }
+        let Some(at) = at else {
             return;
         };
         let waits = matches!(
             result.state,
             dif::ENTRY_RECORDING | dif::ENTRY_RECORDING_LATE
         );
-        if let Some(open) = self.open.get(at) {
+        if let Some(open) = self.open.get_mut(at) {
+            // An engine that went on has no position for this display, whatever the one before took.
+            let old = std::mem::take(&mut open.before);
+            open.doubtful &= !old;
             match open.action {
                 // The engine takes a position at once; only the record of it waits.
-                Action::Actor(unit) if waits || result.state == dif::ENTRY_ACCEPTED => {
+                Action::Actor(unit) if !old && (waits || result.state == dif::ENTRY_ACCEPTED) => {
                     self.position = unit;
                 }
                 Action::SignIn(action) if result.state == dif::ENTRY_ACCEPTED => {

@@ -190,6 +190,7 @@ pub mod sua;
 #[cfg(test)]
 mod sua_tests;
 pub mod surveillance;
+mod switch_answers;
 pub mod terrain_volumes;
 pub mod track_control;
 pub mod track_counts;

@@ -50,6 +50,9 @@ pub struct SilenceRun {
     pub settling: bool,
     /// Entries the display was driven to make while the silence stood.
     pub entries_made: u32,
+    /// Entries the display was driven to make that the rule of an engine that goes on
+    /// (`oa_display_interface::SwitchEntries`) gives as not made by then.
+    pub not_made: u32,
     /// The display's answer; `None` when it states nothing.
     pub shown: Option<SilenceShown>,
 }
@@ -101,6 +104,8 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
     };
     // The kit's clock, which only a wait moves, and which a scenario carries on from the one before.
     let mut now = 0u64;
+    // The entries of the one display that plays every scenario.
+    let mut made = dif::SwitchEntries::default();
     for scenario in scenarios {
         // The number the display's last request carried in this scenario, which the frames that
         // answer it echo.
@@ -120,6 +125,7 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
                         expected: dif::silence_of(&watch, now),
                         settling: settling(&watch, now),
                         entries_made: silent_entries,
+                        not_made: u32::try_from(made.not_made.len()).unwrap_or(u32::MAX),
                         shown: display.silence(),
                     });
                 }
@@ -137,6 +143,9 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
                         .and_then(|b| dif::decode_request(b).ok())
                         .map_or(entered.display_seq, |r| r.display_seq);
                     last_seq = Some(seq);
+                    if sent.is_some() {
+                        made.entered(seq);
+                    }
                     recording.entries.push(EntryRun {
                         scenario: scenario.name.clone(),
                         entered: entered.clone(),
@@ -158,6 +167,7 @@ pub fn play(display: &mut dyn DisplayUnderTest, scenarios: &[Scenario]) -> Recor
                         Err(_) => (None, None),
                     };
                     if let Some(frame) = &frame {
+                        made.take(frame);
                         if dif::silence_take_frame(&mut watch, now, frame) {
                             silent_entries = 0;
                         }

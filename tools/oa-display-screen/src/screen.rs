@@ -127,8 +127,15 @@ impl Screen {
         oa_reference_display::silence::silence_screen_text(self.display.silence_screen())
     }
 
-    /// The pixels at `now_ns`, with the line being `typed` and the `words` on the last entries.
-    pub fn paint(&mut self, now_ns: u64, typed: &str, words: &str) -> Result<&[u8], String> {
+    /// The pixels at `now_ns`, with the line being `typed`, the `words` on the last entries and, above
+    /// them, the notice of entries `not_made`, empty when there is none.
+    pub fn paint(
+        &mut self,
+        now_ns: u64,
+        not_made: &str,
+        typed: &str,
+        words: &str,
+    ) -> Result<&[u8], String> {
         self.display.silence(now_ns)?;
         let table = &palette::PALETTE;
         if !self.scope_drawn {
@@ -136,7 +143,7 @@ impl Screen {
             rasterize_in(scope, &self.spec, &mut self.scope, table).map_err(|e| e.to_string())?;
             self.scope_drawn = true;
         }
-        self.entry_rows(typed, words)?;
+        self.entry_rows(not_made, typed, words)?;
         self.pixels.copy_from_slice(&self.scope);
         // The notice last: nothing covers it.
         for list in [&self.rows, &self.display.silence_screen().list] {
@@ -146,14 +153,15 @@ impl Screen {
         Ok(&self.pixels)
     }
 
-    fn entry_rows(&mut self, typed: &str, words: &str) -> Result<(), String> {
+    fn entry_rows(&mut self, not_made: &str, typed: &str, words: &str) -> Result<(), String> {
         let px = |n: i32| n.saturating_mul(16);
         let size = TEXT_SIZES_TODAY.banner;
         let pitch = i32::from(size) + 2 * PAD_PX;
         let width = i32::try_from(self.spec.width).map_err(|_| "frame width")?;
         let height = i32::try_from(self.spec.height).map_err(|_| "frame height")?;
         list_clear(&mut self.rows);
-        let top = height - 2 * pitch;
+        let above = i32::from(!not_made.is_empty());
+        let top = height - (2 + above) * pitch;
         push_rect(
             &mut self.rows,
             (0, px(top)),
@@ -162,7 +170,14 @@ impl Screen {
             LAYER_BANNER_BG,
         )
         .map_err(|e| e.to_string())?;
-        for (at, text) in [(top, words.to_owned()), (top + pitch, format!(">{typed}"))] {
+        let first = top + above * pitch;
+        let rows = [
+            (top, not_made.to_owned()),
+            (first, words.to_owned()),
+            (first + pitch, format!(">{typed}")),
+        ];
+        // With no notice its place is the words'.
+        for (at, text) in rows.into_iter().skip(usize::from(not_made.is_empty())) {
             let text: String = text.chars().take(ROW_TEXT).collect();
             push_text(
                 &mut self.rows,

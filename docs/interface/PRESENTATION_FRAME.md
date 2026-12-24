@@ -306,7 +306,11 @@ When the profile draws no scope there is no coast list, and the frame holds one 
 | 11 | 2 | msg | message number of the text; 0 when none |
 | 13 | text | text | the console text |
 
-An entry result is sent in the frame in which its state changes and is not repeated. A scope entry
+An `entry_seq` of 0 on channel 1 is a line of the console that answers no request.
+
+The frames of the first 10 s of an engine that went on from another also carry the results of that engine's requests of its last 20 s, each in every one of those frames that has room for it (OA-REG-139). The digest of those frames covers them.
+
+Otherwise an entry result is sent in the frame in which its state changes and is not repeated. A scope entry
 is sent as recording, accepted, refused or expired. A console entry is sent as recording when it
 waits for its record, then as accepted, recording late or not recorded when the record is
 decided; or as accepted or refused at once.
@@ -590,6 +594,16 @@ for the local stream). The watch runs on across the break: it is about frames, a
 - An entry made while no engine is connected is not sent and is not held for the next engine, and the display says so at once: the
   controller decides again on a picture that is live. An entry sent just before the break may have no answer, and the display shows
   no result it was not given.
+
+**An engine that goes on.** An engine that goes on from the log of the one before numbers its first frame 2^20 or more past the
+last one shown, and its frames of the first 10 s of engine time carry what the old engine's requests came to (3.6). A result may
+so come again under a number that had one, and the newest wins. An entry of the display's own, made before that first frame,
+with no result in any frame of those 10 s was never taken. The display says so (message 902, `NOT MADE - THE NEW ENGINE DID NOT
+TAKE IT - ENTER IT AGAIN IF STILL WANTED`), until the controller clears it, and does not send it again. A request that only
+reads, and a selection that left no record, get no result from the new engine, so one the old engine never answered is said to
+be not made too. A display that missed a frame in those 10 s does not say not made of the entries then open: it shows them as
+not confirmed. The first frame at or after 10 s from the new engine's first is the one that ends the wait. The rule as a
+function is `oa_display_interface::switch_take`.
 
 **The kit.** `CONFORMANCE_KIT.md` has the display state what it shows at clock readings the kit chooses, and checks the
 rules above (`silence_stated`, `silence_quiet`, `silence_entries`). The rule as a function is `oa_display_interface::silence_of`,

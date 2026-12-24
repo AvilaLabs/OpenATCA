@@ -751,7 +751,7 @@ standing check, OA-IFC-032.
   - **Residual risk.** A handoff a neighbour gives us is our facility's and no position's: which position has it is not kept. No entry
     sends a plan. An entry goes out a second or two after it is made, as the exchange has a turn each cutoff. A refusal the console or a display is shown at once
     has a second record, the console's own refusal record, beside the `NBR-V1` one. An entry that waited when its engine
-    died is refused in the log and on the chain, and no frame of the engine that goes on says so, as of every entry that waits.
+    died is refused in the log and on the chain, and the engine that goes on says so under its number for its first 10 s (OA-REG-139).
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility_session.rs`
     (`an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain`,

@@ -31,7 +31,7 @@ kind it does not know, in that order and before it reads the message; the stream
 | 6 | Drive | engine | an encoded entry request the display is to make (the kit's `enter`) |
 | 7 | Clock | engine | the display's monotonic clock reads this from now on: `u64` nanoseconds (the kit's `at`) |
 | 8 | Ask | engine | what does the display show of the silence rule at its clock? No payload (the kit's `silence`) |
-| 9 | Silence | display | the answer to Ask: one byte 0 when the display states nothing, otherwise 1, `shown` and `picture_kept` a byte each, the age as `u64` and the count of entries not confirmed as `u32`, 15 bytes |
+| 9 | Silence | display | the answer to Ask: one byte 0 when the display states nothing, otherwise 1, `shown` and `picture_kept` a byte each, the age as `u64` and the count of entries not confirmed as `u32`, 15 bytes; a display that says how many entries were not made adds that count as `u32`, 19 bytes |
 | 10 | Newest | engine | `u64` nanoseconds since the engine made its newest frame, then that frame, encoded |
 
 **The newest frame** (kind 10) comes to a display that says version 2, before any other frame, when the engine has made one.

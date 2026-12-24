@@ -60,6 +60,7 @@
     "OA-DIF-057",
     "OA-DIF-058",
     "OA-DIF-059",
+    "OA-DIF-063",
     "OA-DSP-202",
     "OA-DSP-203"
   ],
@@ -98,10 +99,30 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-055 through OA-DIF-059"
+      "locator": "OA-DIF-055 through OA-DIF-059, OA-DIF-063"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-063",
+      "file": "crates/oa-display-interface/tests/switch.rs",
+      "test_name": "only_an_entry_the_engine_that_went_on_left_unanswered_for_ten_seconds_is_not_made"
+    },
+    {
+      "requirement_id": "OA-DIF-063",
+      "file": "tools/oa-display-screen/src/entries_tests.rs",
+      "test_name": "an_entry_the_engine_that_went_on_does_not_answer_for_in_ten_seconds_is_shown_as_not_made"
+    },
+    {
+      "requirement_id": "OA-DIF-063",
+      "file": "tools/oa-display-screen/src/entries_tests.rs",
+      "test_name": "an_entry_whose_answer_may_have_been_dropped_is_not_said_to_be_not_made"
+    },
+    {
+      "requirement_id": "OA-DIF-063",
+      "file": "crates/oa-display-kit/tests/silence.rs",
+      "test_name": "a_display_that_says_nothing_of_entries_not_made_fails_the_switch_check"
+    },
     {
       "requirement_id": "OA-DIF-058",
       "file": "tools/oa-display-screen/src/entries_tests.rs",

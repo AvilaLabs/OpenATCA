@@ -1623,6 +1623,36 @@ fn silence_after_first_frame(b: &mut Builder) -> Result<Files, String> {
     Ok(w.finish())
 }
 
+fn switch_answers(b: &mut Builder) -> Result<Files, String> {
+    let mut w = Writer::new(
+        "switch_answers",
+        "two entries are made and another engine goes on: its frames are numbered 2^20 further on, the first carries what the engine before made of the second entry alone, and ten seconds after it the first is shown as not made",
+    );
+    w.frame(&encode(&b.base(0)?)?, "");
+    for seq in [21, 22] {
+        w.line(&format!(
+            "enter: seq={seq} kind={} position=1 principal=ALICE args=",
+            dif::request_kind::NEXT
+        ));
+    }
+    w.line("wait: 0ms");
+    let mut first_ns = 0;
+    // The first frame of the engine that goes on, one 9 s after it and one 10 s after it.
+    for (second, after_s) in [(1, 0), (2, 9), (3, 10)] {
+        let mut frame = b.base(second)?;
+        frame.header.sequence += dif::SWITCH_STEP;
+        if after_s == 0 {
+            first_ns = frame.header.engine_time_ns;
+            entry(&mut frame, dif::ENTRY_ACCEPTED, "ACCEPTED");
+        }
+        frame.header.engine_time_ns = first_ns + after_s * 1_000_000_000;
+        let flags = if after_s == 0 { "answers-entry" } else { "" };
+        w.frame(&encode(&frame)?, flags);
+        w.line("wait: 0ms");
+    }
+    Ok(w.finish())
+}
+
 fn silence_frame_limit(b: &mut Builder) -> Result<Files, String> {
     let mut w = Writer::new(
         "silence_frame_limit",
@@ -1691,6 +1721,7 @@ pub fn record() -> Result<Files, String> {
         emergency_mark_track_lost,
         missing_entry_records,
         crowded::crowded,
+        switch_answers,
     ] {
         files.extend(make(&mut builder)?);
     }

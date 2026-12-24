@@ -39,7 +39,7 @@ fn the_committed_scenarios_are_a_fresh_recording_and_stay_under_two_megabytes() 
 }
 
 /// The scenarios of the kit, in the order of the directory.
-const SCENARIOS: [&str; 30] = [
+const SCENARIOS: [&str; 31] = [
     "aural_conflict",
     "aural_diverging",
     "aural_emergency_acknowledged",
@@ -67,6 +67,7 @@ const SCENARIOS: [&str; 30] = [
     "silence_short_gap",
     "silence_stated",
     "statuses",
+    "switch_answers",
     "terrain",
     "track_control_round_trip",
     "unknown_required_section",

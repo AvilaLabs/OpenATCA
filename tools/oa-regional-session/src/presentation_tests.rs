@@ -634,6 +634,8 @@ fn an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_i
         new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
     regional_step(&mut runtime, &load.batch(1).unwrap()).unwrap();
     let late = "COMMAND 7 RECORDING LATE, OVER 10 S, NOT ACCEPTED";
+    runtime.bind_display_seq(7, 7);
+    runtime.bind_display_seq(8, 8);
     runtime.note_console_entry(7, dif::ENTRY_RECORDING_LATE, late);
     runtime.note_console_entry(
         8,
@@ -651,6 +653,46 @@ fn an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_i
     assert_eq!(entries[1].state, dif::ENTRY_NOT_RECORDED);
     regional_step(&mut runtime, &load.batch(3).unwrap()).unwrap();
     assert!(runtime.presentation_frame().unwrap().entries.is_empty());
+}
+
+// Derivation: 100 answers of the engine before do not fit the 64 results of a frame. The new result comes first,
+// 63 of the old follow, and the next frame begins with the 64th, so both frames together have all 100. Ten
+// seconds after the first frame that had them there are none. A number no request has is 0.
+// REQ: OA-REG-139
+#[test]
+fn the_answers_of_the_engine_before_take_the_room_the_new_results_leave_for_ten_seconds() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 30,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
+    regional_step(&mut runtime, &load.batch(1).unwrap()).unwrap();
+    let answer = |seq| crate::switch_answers::Answer {
+        seq,
+        state: dif::ENTRY_ACCEPTED,
+        text: "ACCEPTED".into(),
+        waits: None,
+    };
+    runtime.carry_answers((1_000..1_100).map(answer).collect());
+    let mut given = std::collections::BTreeSet::new();
+    let mut counts = Vec::new();
+    runtime.note_console_entry(9, dif::ENTRY_REFUSED, "a line no display asked about");
+    for second in 2..=13 {
+        regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap();
+        let entries = &runtime.presentation_frame().unwrap().entries;
+        if second == 2 {
+            assert_eq!(entries[0].entry_seq, 0);
+            assert_eq!(entries[1].entry_seq, 1_000);
+        }
+        if second <= 3 {
+            given.extend(entries.iter().map(|it| it.entry_seq).filter(|it| *it > 0));
+        }
+        counts.push(entries.len());
+    }
+    assert_eq!(given.len(), 100);
+    assert_eq!(counts, [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 0, 0]);
 }
 
 // REQ: OA-DIF-006

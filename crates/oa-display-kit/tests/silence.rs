@@ -10,7 +10,8 @@
 
 use oa_display_kit::dif::{self, PresentationFrame};
 use oa_display_kit::{
-    evaluate, play, DisplayUnderTest, Reply, Scenario, SilenceShown, Status, Step, Verdict,
+    evaluate, load_dir, play, DisplayUnderTest, Reply, Scenario, SilenceShown, Status, Step,
+    Verdict,
 };
 
 const MS: u64 = 1_000_000;
@@ -231,6 +232,7 @@ impl DisplayUnderTest for Watcher {
             } else {
                 0
             },
+            entries_not_made: None,
         })
     }
 }
@@ -350,4 +352,21 @@ fn an_entry_made_during_silence_must_be_shown_not_confirmed_and_the_notice_for_i
     // accepted; one that keeps the count after the frame that ends the silence leaves a notice up.
     assert_silence(Fault::EntryAccepted, &["silence_entries"]);
     assert_silence(Fault::EntryStays, &["silence_entries"]);
+}
+
+// REQ: OA-DIF-063
+#[test]
+fn a_display_that_says_nothing_of_entries_not_made_fails_the_switch_check() {
+    // Derivation: the committed scenario makes two entries, and the engine that goes on answers
+    // for the second alone, so the first is not made 10 s after its first frame.
+    let kit =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/interface/vectors/kit");
+    let all = load_dir(&kit).unwrap();
+    let mine: Vec<Scenario> = all
+        .into_iter()
+        .filter(|s| s.name == "switch_answers")
+        .collect();
+    let v = evaluate(&play(&mut Watcher::new(Fault::None), &mine));
+    let check = v.iter().find(|v| v.id == "switch_entries").unwrap();
+    assert_eq!(check.status, Status::Fail, "{}", check.reason);
 }

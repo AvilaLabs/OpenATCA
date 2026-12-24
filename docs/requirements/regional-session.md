@@ -1037,14 +1037,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Entries.** One that took effect stands. One that waited for its record when the engine went is refused once, `the session restarted before the entry was recorded`,
     as after a restart (OA-REG-116). The standby writes the entry chain of the session again beside its own log, and takes over the records the old chain holds and the old log does not
     (`Own::old_chain`), so a record is on both chains or on neither.
+  - **The answers.** The new engine answers for the old one, as a restart from the log does (OA-REG-109). While it follows it keeps what each request of the last 20 s of the
+    log came to, and every frame of its first 10 s of engine time carries those results, under the numbers the displays gave their requests, behind its own new ones. What
+    does not fit a frame goes in the next. One that still waited is sent as recording until its refusal, then as that. They are output only: no evidence line and no replay reads them.
+    A request that changes something and left no effect on the log was refused. A request that only reads (a preview, the hold list, a stack, the sector list, a sector plan,
+    the emergency list, a relief briefing) is not answered: a display that had its answer keeps it, and one that had none enters it again.
   - **A log in several files** (OA-REG-076). The standby takes over in whichever file the live log is in, and its own log then goes on in files of its own. The next
     standby reads them all. The lock, the successor and the end marks stay beside the first.
   - **What the standby says.** The last cutoff it has from the live log: when it has a new one, and at each cutoff its own feed gives, so its silence means that it hangs itself, whatever the live engine does.
+  - **Limits.** Where the log does not say for certain what was said of a request, because another entry was settled where its row would stand or the console had no redraw left,
+    the answer is a fixed text that says the reason or the text was not kept (messages 900 and 901); the state is still the log's. A selection that left no record of itself, as
+    of an aircraft that is not shown, is not answered. A request the old engine refused before it was logged, at a limit, is not answered. No more than 256 requests are kept.
   - **Limits.** A live engine that hangs keeps its lock, and only a supervisor ends it (OA-REG-140). Power and weather watches and the console are not carried by this
     program, which steps the synthetic feed alone. A display finds the standby at the same path (OA-DIF-056) when it connects again (OA-DIF-057). The time from the last frame to the first new one is held under 5 s by the test, for a
     small session on one machine.
   - **Source.** Ours.
-  - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
+  - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `src/operator_served_tests.rs`, `src/presentation_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
 - **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
   stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`,
   and all offer their frames at the one path of `--displays` (OA-DIF-056).
@@ -1073,8 +1081,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The selection** lasts from frame to frame while the same flight, with the same track, is at the address, by the checks of a `SELECT`. The feed steps the session each second, so `NEXT` and
     `QUIT` are refused.
   - **Over a switch.** An entry that was on the log of the lost engine was made once, and stands or is refused as in OA-REG-139. One that was not on it was never made. The commands queued for the
-    next cutoff, the position, the selection and an armed take are lost. The engine does not answer an entry of the lost one: a display shows one that has no answer as not confirmed
+    next cutoff, the position, the selection and an armed take are lost. The new engine answers for the requests on the log (OA-REG-139): a display shows one that has no answer as not confirmed
     (`docs/interface/PRESENTATION_FRAME.md`, section 8). It never sends one again, so none is made twice.
+  - **A line that is no answer.** A notice of the console, and any result of the console with no request behind it, is sent under entry number 0, never under another request's number.
   - **The program.** `regional-scale-load --serve`, `--standby` and `--supervise` take entries when they have `--displays SOCKET` (OA-DIF-056); `--controllers FILE` asks for a sign-in first, and
     the supervisor gives both to every engine. An engine with `--displays` draws its own picture too, with or without `--render`: the entry path answers by way of it. The session's other files are beside its log. `--feed-fast MS CUTOFFS` gives the first cutoffs of the made-up feed faster, for measurements.
   - **At the close.** What the displays have sent since the last look is not taken: it is not in the log and not in force. Their connection ends with no answer to it, so they show it as not confirmed.

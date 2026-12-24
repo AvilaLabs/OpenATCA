@@ -128,6 +128,11 @@ impl Display {
         silence_screen_refresh(&mut self.silence, now_ns).map(|_| ())
     }
 
+    /// `count` entries were not made: the notice says so from the next frame or question.
+    pub fn not_made(&mut self, count: u32) {
+        self.silence.entries_not_made = count;
+    }
+
     /// The state of the picture at `now_ns`, with the notice built for it. The caller asks as often
     /// as it redraws; the display reads no clock of its own.
     pub fn silence(&mut self, now_ns: u64) -> Result<dif::Silence, String> {

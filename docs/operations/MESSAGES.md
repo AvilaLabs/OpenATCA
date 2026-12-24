@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-823 texts, 748 of them failures or refusals: 251 already named a next action, 437 changed to name one (277 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+826 texts, 750 of them failures or refusals: 253 already named a next action, 437 changed to name one (277 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -653,6 +653,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-880 | `UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN` | an engine took the session over and its feed had given cutoffs that neither the log of the engine before nor this one holds; the text stands 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
 | MSG-881 | `AUDIT RECORDS MAY BE MISSING AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN` | an engine took the session over and could not carry on the entry audit chain of the one before; the text stands 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
 | MSG-882 | `{count} AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN` | an engine took the session over and the audit chain of the one before holds records of entries that its log knows nothing of, so they are not in force; the text gives their count and stands 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
+| MSG-900 | `REFUSED BEFORE THE SWITCH - REASON NOT KEPT - ENTER IT AGAIN IF STILL WANTED` | an engine that took a session over answers for a request the one before refused, and the log does not say for certain why | check the entry and enter it again if it is still wanted | `tools/oa-regional-session/src/switch_answers.rs` |
+| MSG-901 | `ACCEPTED BEFORE THE SWITCH - THE TEXT WAS NOT KEPT` | an engine that took a session over answers for a request the one before accepted, and the log does not say for certain what it said | none: not a failure | `tools/oa-regional-session/src/switch_answers.rs` |
+| MSG-902 | `NOT MADE - THE NEW ENGINE DID NOT TAKE IT - ENTER IT AGAIN IF STILL WANTED` | another engine went on from the log, and ten seconds after its first frame an entry the display made before it has had no result, so no engine took it | enter it again if it is still wanted | `crates/oa-display-interface/src/switch.rs` |
 | MSG-566 | `TRACKING FAILED - RAW POSITIONS ONLY` | the tracker has failed and the scope shows the newest report of each aircraft as a bare symbol (the raw picture) | none stated in the text: the raw picture is the state, and the status after it gives the age of the newest report (held: the cause is a tracker failure and no facility procedure for working from raw positions is known to us, so the text does not yet send the controller anywhere) | `crates/oa-reference-display/src/setup.rs` |
 | MSG-567 | `NEWEST REPORT {}.{} S OLD` | the raw picture is shown: seconds since the newest position report, to a tenth | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
 | MSG-568 | `NO POSITION REPORT RECEIVED` | the raw picture is shown and no position report has been received | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |

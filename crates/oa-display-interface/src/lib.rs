@@ -21,6 +21,7 @@ mod entry;
 mod frame;
 mod report;
 mod silence;
+mod switch;
 mod text;
 mod wire;
 
@@ -52,6 +53,10 @@ pub use silence::{
     silence_take_late, silence_words, Silence, SilenceWatch, SILENCE_ENTRY_MSG,
     SILENCE_ENTRY_WORDS, SILENCE_LIMIT_MAX_NS, SILENCE_MSG, SILENCE_NO_FRAME_MSG,
     SILENCE_NO_FRAME_WORDS, SILENCE_SHOW_WITHIN_NS,
+};
+pub use switch::{
+    switch_take, Switch, SwitchEntries, SwitchWatch, SWITCH_ANSWERS_NS, SWITCH_NOT_MADE_MSG,
+    SWITCH_NOT_MADE_WORDS, SWITCH_STEP,
 };
 pub use text::{Text, TEXT_MAX};
 pub use wire::{HEADER_LEN, MAGIC, MAX_FRAME_BYTES, SECTION_HEADER_LEN};

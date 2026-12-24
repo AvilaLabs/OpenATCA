@@ -1,8 +1,9 @@
 //! The reference display's silence notice (row w2-73, OA-DIF-047, `docs/interface/PRESENTATION_FRAME.md`
 //! section 8): when no new frame has come for the silence limit, a band across the top of the frame
 //! says the picture is not being updated, with the age of the last frame and what the controller
-//! does, and says when an entry made meanwhile is not confirmed. Shell (B3): the caller gives the
-//! time; nothing here reads a clock.
+//! does, and says when an entry made meanwhile is not confirmed. The same band says how many entries
+//! an engine that went on did not take. Shell (B3): the caller gives the time; nothing here reads a
+//! clock.
 //!
 //! The notice is a display list of its own, drawn over the scope's list after it
 //! (`oa_display::core::raster::rasterize_over_in`), on the highest layers. It is not part of the
@@ -19,8 +20,9 @@ use oa_display::core::profile::TEXT_SIZES_TODAY;
 use oa_display::core::safety::{LAYER_BANNER, LAYER_BANNER_BG};
 use oa_display_interface as dif;
 
-/// Rows of the notice at most: the age words and the entry words, each of three pieces between dashes.
-const ROWS_MAX: usize = 6;
+/// Rows of the notice at most: the age words, the entry words and the words of entries not made, each
+/// of three pieces between dashes.
+const ROWS_MAX: usize = 9;
 /// Pixels above and below the text of a row.
 const ROW_PAD_PX: i32 = 3;
 
@@ -30,6 +32,8 @@ pub struct SilenceScreen {
     pub watch: dif::SilenceWatch,
     /// Entries made while the picture was not live, shown as not confirmed.
     pub entries_unanswered: u32,
+    /// Entries no engine took, shown until the controller clears them.
+    pub entries_not_made: u32,
     /// The notice, over the scope's list; empty while the picture is live.
     pub list: DisplayList,
     /// The words of the notice, one for each message it states, as the list was built from.
@@ -52,6 +56,7 @@ pub fn silence_screen_new(width_px: u32) -> Result<SilenceScreen, String> {
     Ok(SilenceScreen {
         watch: dif::SilenceWatch::default(),
         entries_unanswered: 0,
+        entries_not_made: 0,
         list,
         messages: Vec::new(),
         width_px,
@@ -89,17 +94,22 @@ pub fn silence_screen_refresh(
     let state = dif::silence_of(&screen.watch, now_ns);
     list_clear(&mut screen.list);
     screen.messages.clear();
-    let Some(first) = dif::silence_words(state) else {
-        return Ok(state);
-    };
-    screen.messages.push(first);
-    if screen.entries_unanswered > 0 {
-        screen.messages.push((
-            dif::SILENCE_ENTRY_MSG,
-            String::from(dif::SILENCE_ENTRY_WORDS),
-        ));
+    if let Some(first) = dif::silence_words(state) {
+        screen.messages.push(first);
+        if screen.entries_unanswered > 0 {
+            screen.messages.push((
+                dif::SILENCE_ENTRY_MSG,
+                String::from(dif::SILENCE_ENTRY_WORDS),
+            ));
+        }
     }
-    build(screen)?;
+    if screen.entries_not_made > 0 {
+        let words = format!("{} {}", screen.entries_not_made, dif::SWITCH_NOT_MADE_WORDS);
+        screen.messages.push((dif::SWITCH_NOT_MADE_MSG, words));
+    }
+    if !screen.messages.is_empty() {
+        build(screen)?;
+    }
     Ok(state)
 }
 

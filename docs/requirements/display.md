@@ -3107,7 +3107,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   the engine's path, and stays on the screen when that engine is lost and another goes on (OA-DIF-057, by the connection of a program with
   one thread, `Polled`). It draws and reports each frame on the adaptation of the snapshot it was started with, and refuses a frame of another aloud.
   An entry typed at it is read by the console's grammar and sent with the position the engine has taken for it and the name signed in there. After
-  a break, or a frame dropped for it, an entry with no result after two frames is said to be not confirmed (`PRESENTATION_FRAME.md` section 8). It is
+  a break, or a frame dropped for it, an entry with no result after two frames is said to be not confirmed (`PRESENTATION_FRAME.md` section 8), unless
+  the engine that follows is one that went on, whose answers it waits for (OA-DIF-063). It is
   never sent again. An entry made with no engine is not sent, not held, and said not to be sent. QUIT closes the display and no session.
   - **Limits.** Views and controller tools (range, centre, halo, range line, quick look) are not taken there yet: the view is the one the display was
     started with. Such an entry is not sent, and the display says so on its own line (883). It has no list of who is signed in, so an entry at a
@@ -3119,6 +3120,25 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `an_entry_with_no_answer_after_a_break_is_said_not_to_be_confirmed_and_is_not_sent_again`,
     `an_entry_made_with_no_engine_is_said_not_to_be_sent_and_is_not_held`,
     `a_view_and_a_tool_are_not_sent_and_the_controller_reads_why_nothing_moves`).
+
+- **OA-DIF-063** A display tells an engine that went on from the log of the one before by its first frame's number, 2^20 or more past the last it was
+  given (OA-REG-109), and takes the results that engine sends for the one before (OA-REG-139): a result may come again under a number that had one, and the
+  newest wins. An entry of its own, made before that frame, with no result in any frame of the new engine's first 10 s of engine time was never taken: the
+  display says it was not made (message 902), until the controller clears it, and does not send it again (`PRESENTATION_FRAME.md` section 8).
+  `oa-display-screen` names each by its line, on a row of its own that Escape clears when nothing is typed; a frame dropped for it in those 10 s leaves
+  its open entries not confirmed instead, and an old result neither takes the words from a later entry's nor gives the display a position. The reference
+  display states how many, in its notice. The conformance kit's `switch_entries` fails a display that does not state the count the rule gives
+  (`SilenceShown::entries_not_made`).
+  - **Limits.** A request that only reads, and a selection that left no record, have no result from the new engine (OA-REG-139), so one the old engine
+    died holding is said to be not made though it may have been shown or applied. An engine that began without the log numbers its frames from the start
+    and is not told from a restart, so entries are then said to be not confirmed. The reference display has no key that clears its count.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-interface/tests/switch.rs`, `tools/oa-display-screen/src/entries_tests.rs`
+    (`an_entry_the_engine_that_went_on_does_not_answer_for_in_ten_seconds_is_shown_as_not_made`,
+    `an_entry_whose_answer_may_have_been_dropped_is_not_said_to_be_not_made`), `crates/oa-display-kit/tests/silence.rs`
+    (`a_display_that_says_nothing_of_entries_not_made_fails_the_switch_check`), `tools/oa-display-kit-reference/tests/reference.rs`
+    (`the_reference_display_passes_every_check_and_names_the_two_it_cannot_make`).
 
 - **OA-DIF-059** A display that connects is given the engine's newest frame at once, with the time since the engine made it by the engine's own
   monotonic clock (`Kind::Newest`, stream version 2). It is one frame, the newest, and takes one place in that display's queue with no further copy, however

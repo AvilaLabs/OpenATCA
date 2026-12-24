@@ -247,7 +247,8 @@ recording and later as accepted, recording late or not recorded, each under the 
 (`PRESENTATION_FRAME.md`, section 3.6). The engine does not check that a display's numbers rise or
 differ: a display that sends one number twice gets two results under it. With more than one display
 on an engine the frame carries no display name, so each display must keep its numbers apart from the
-others' (for example by a range of its own).
+others' (for example by a range of its own). No display uses 0, which is the number of a result that answers no request
+(`PRESENTATION_FRAME.md`, section 3.6).
 
 ## 7. Log
 

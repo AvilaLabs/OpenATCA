@@ -29,6 +29,8 @@ use oa_display_interface::{Capacity, PresentationFrame, Text};
 use oa_track_core::emergency::{emergency_of_code, with_stated, Emergency, EmergencyState};
 use std::fmt::Write;
 
+#[path = "presentation_answers.rs"]
+mod answers;
 #[path = "presentation_neighbours.rs"]
 mod neighbours;
 
@@ -256,6 +258,7 @@ pub(crate) struct Presentation {
     last_entry: Option<(u64, u8)>,
     /// Entry results the operator console made since the last frame.
     console_entries: Vec<dif::EntryResult>,
+    carried: answers::CarriedOver,
     /// The display sequence of the newest entries by the console's number of them, written round a
     /// fixed ring: a result is published under the sequence of the request it answers (OA-DIF-011).
     display_seqs: [(u64, u64); DISPLAY_SEQ_ROOM],
@@ -321,6 +324,7 @@ impl Presentation {
             aural: AuralBook::new(),
             last_entry: None,
             console_entries: Vec::with_capacity(ENTRY_ROOM),
+            carried: Default::default(),
             display_seqs: [(0, 0); DISPLAY_SEQ_ROOM],
             display_seq_at: 0,
             clipped_texts: 0,
@@ -641,49 +645,6 @@ impl RegionalRuntime {
     pub fn display_reports_missed(&self) -> u64 {
         self.reports().map_or(0, |m| m.missed())
     }
-
-    /// Binds the console's number of an entry to the display sequence of its request, so the
-    /// result of the entry is published under the sequence the display gave it.
-    pub(crate) fn bind_display_seq(&mut self, ordinal: u64, display_seq: u64) {
-        let p = self.presentation_mut();
-        if let Some(slot) = p.display_seqs.get_mut(p.display_seq_at) {
-            *slot = (ordinal, display_seq);
-        }
-        p.display_seq_at = (p.display_seq_at + 1) % DISPLAY_SEQ_ROOM;
-    }
-
-    /// Records what became of an entry made on the operator console, for the next frame:
-    /// `ordinal` is the console's number of the command and `state` one of `ENTRY_*`. A text that
-    /// does not fit the wire is cut and counted. Entries past the room of a frame are dropped and
-    /// counted as cut texts: the console makes far fewer between two updates.
-    pub(crate) fn note_console_entry(&mut self, ordinal: u64, state: u8, text: &str) {
-        let p = self.presentation_mut();
-        // The result carries the display sequence of the request it answers; an entry made without
-        // one is numbered by the console's own number.
-        let mut newest_first = p
-            .display_seqs
-            .iter()
-            .skip(p.display_seq_at)
-            .chain(p.display_seqs.iter().take(p.display_seq_at))
-            .rev();
-        let entry_seq = newest_first
-            .find(|(o, _)| *o == ordinal && ordinal != 0)
-            .map_or(ordinal, |(_, d)| *d);
-        if p.console_entries.len() >= ENTRY_ROOM {
-            p.clipped_texts = p.clipped_texts.saturating_add(1);
-            return;
-        }
-        let mut entry = dif::EntryResult {
-            entry_seq,
-            channel: dif::ENTRY_CHANNEL_CONSOLE,
-            state,
-            msg: p.messages.number(text),
-            next_step: next_step(text),
-            ..dif::EntryResult::default()
-        };
-        set_text(&mut p.clipped_texts, &mut entry.text, text);
-        p.console_entries.push(entry);
-    }
 }
 
 /// True when the items of `report` are the required alerts and then the required statuses of
@@ -810,6 +771,7 @@ fn assemble(
     emergency_records(p, rt, frame);
     lists(p, rt, frame);
     entries(p, rt, frame);
+    p.carried.publish(&mut p.frame);
     scope_facts(p, &rt.surveillance, &input);
     scope_overlays(p, &rt.surveillance);
     final_monitor_overlays(p, rt);

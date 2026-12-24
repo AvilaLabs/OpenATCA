@@ -33,6 +33,8 @@ pub struct ReferenceDisplay {
     /// The display's monotonic clock as the conformance kit last set it (`DisplayUnderTest::at`);
     /// a display of a real screen reads its own.
     now_ns: u64,
+    /// The entries it was driven to make, for the rule of an engine that goes on for another.
+    entries: dif::SwitchEntries,
 }
 
 /// A frame as the reference display drew it, and the report of the draw.
@@ -53,6 +55,7 @@ impl ReferenceDisplay {
             display,
             report_seq: 0,
             now_ns: 0,
+            entries: dif::SwitchEntries::default(),
         })
     }
 
@@ -61,6 +64,7 @@ impl ReferenceDisplay {
     /// [`encode_report`]. The web demo's bridge does this when the page says it has drawn.
     pub fn draw(&mut self, frame: &[u8]) -> Result<Drawn, String> {
         let (decoded, info) = dif::decode(frame).map_err(|e| e.reason().to_owned())?;
+        self.note_entries(&decoded);
         self.display.draw_at(self.now_ns, &decoded)?;
         Ok(self.reported(decoded, info.digest))
     }
@@ -69,8 +73,16 @@ impl ReferenceDisplay {
     /// display has shown it or a later one.
     pub fn draw_late(&mut self, frame: &[u8], late_ns: u64) -> Result<Option<Drawn>, String> {
         let (decoded, info) = dif::decode(frame).map_err(|e| e.reason().to_owned())?;
+        self.note_entries(&decoded);
         let drawn = self.display.draw_late(self.now_ns, late_ns, &decoded)?;
         Ok(drawn.map(|_| self.reported(decoded, info.digest)))
+    }
+
+    /// Takes a frame's results, before it is drawn so that the notice is drawn with it.
+    fn note_entries(&mut self, frame: &dif::PresentationFrame) {
+        self.entries.take(frame);
+        let count = u32::try_from(self.entries.not_made.len()).unwrap_or(u32::MAX);
+        self.display.not_made(count);
     }
 
     /// The report of the frame just drawn.
@@ -153,6 +165,7 @@ impl DisplayUnderTest for ReferenceDisplay {
         dif::encode_request(entry, &mut bytes).ok()?;
         // The request goes out; while the picture is not live it is shown as not confirmed.
         self.display.entered(self.now_ns).ok()?;
+        self.entries.entered(entry.display_seq);
         Some(bytes)
     }
 
@@ -166,11 +179,13 @@ impl DisplayUnderTest for ReferenceDisplay {
         // What the display says is what it placed: the words on the notice's list, and the age
         // in them, not the state the rule gave.
         let words = silence_screen_text(screen);
+        let not_made = words.contains("NOT MADE");
         Some(SilenceShown {
-            shown: !words.is_empty(),
+            shown: words.contains("NO FRAME FOR") || words.contains("NO PICTURE"),
             age_ns: age_in_words(words),
             picture_kept: self.display.picture_kept(),
             entries_unanswered: screen.entries_unanswered,
+            entries_not_made: Some(if not_made { screen.entries_not_made } else { 0 }),
         })
     }
 }

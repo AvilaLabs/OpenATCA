@@ -9,6 +9,7 @@
 
 use crate::input_log::{LogFault, StreamReader};
 use crate::input_log_set::LogSource;
+use crate::switch_answers::Answers;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -149,7 +150,7 @@ pub(crate) fn apply_records<R: LogSource>(
     reader: &mut StreamReader<R>,
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
-    carried: &mut Carried,
+    (carried, answers): (&mut Carried, &mut Answers),
     each: &mut dyn FnMut(&Carried),
 ) -> Result<Option<LogFault>, String> {
     use crate::host_faults::{CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_SUPERVISOR};
@@ -165,6 +166,11 @@ pub(crate) fn apply_records<R: LogSource>(
         // A record the old run refused is refused again, the same way: its evidence is the old one.
         let applied = log.apply(runtime, &input);
         carried.records += 1;
+        answers.observe(&input, &applied);
+        // What the record settled without saying so in its evidence.
+        for (ticket, result) in crate::runtime::regional_take_display(runtime) {
+            answers.settle(ticket, &result);
+        }
         // A chain is started again on a new file: a session that cannot record does not go on.
         if let (LogInput::SetAudit { .. }, Evidence::Refused(reason)) = (&input, &applied.evidence)
         {
@@ -304,8 +310,9 @@ pub fn resume(
         .map_err(|fault| crate::input_log_file::fault_text(&fault))?;
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
-    let mut carried = Carried::default();
-    let fault = apply_records(&mut reader, &mut log, runtime, &mut carried, &mut |_| ())?;
+    let (mut carried, mut answers) = (Carried::default(), Answers::default());
+    let reached = (&mut carried, &mut answers);
+    let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_| ())?;
     // The log ends where the recovery found its last whole record, in the same torn record if in one.
     if carried.records != recovery.records {
         let held = format!("the log held {} records and now", recovery.records);
@@ -317,6 +324,7 @@ pub fn resume(
     begin_own_run(&mut log, runtime, &carried)?;
     log.end_rebuild();
     let chain = carry_chain(old_chain, runtime);
+    runtime.carry_answers(answers.finish());
     let new_log_stop = log.stop().cloned();
     Ok((
         log,

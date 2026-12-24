@@ -94,3 +94,58 @@ fn a_view_and_a_tool_are_not_sent_and_the_controller_reads_why_nothing_moves() {
         assert_eq!(entries.words(), NOT_HERE, "{line}");
     }
 }
+
+/// The frame numbered `sequence`, `at_s` seconds of the engine's time.
+fn numbered(sequence: u64, at_s: i64, results: &[(u64, u8)]) -> dif::PresentationFrame {
+    let mut out = frame(results);
+    out.header.sequence = sequence;
+    out.header.engine_time_ns = at_s * 1_000_000_000;
+    out
+}
+
+// REQ: OA-DIF-063
+#[test]
+fn an_entry_the_engine_that_went_on_does_not_answer_for_in_ten_seconds_is_shown_as_not_made() {
+    // Derivation: the engine dies with three entries unanswered. The one that goes on is 2^20 frames on,
+    // answers for one in its first frame and for one in its second, and never for the third.
+    let mut entries = Entries::new(1, 0).unwrap();
+    entries.take(&numbered(5, 1, &[]), 0);
+    let actor = enter(&mut entries, "ACTOR 1").display_seq;
+    let asked = enter(&mut entries, "ASSIGNED 15000").display_seq;
+    enter(&mut entries, "UNDO");
+    entries.lost();
+    let on = 5 + dif::SWITCH_STEP;
+    entries.take(&numbered(on, 100, &[(actor, dif::ENTRY_ACCEPTED)]), 0);
+    entries.take(&numbered(on + 1, 101, &[(asked, dif::ENTRY_REFUSED)]), 0);
+    entries.take(&numbered(on + 2, 109, &[]), 0);
+    assert_eq!(entries.not_made(), "");
+    assert_eq!(entries.words(), "THE ENGINE'S WORDS");
+    entries.take(&numbered(on + 3, 110, &[]), 0);
+    let said = entries.not_made();
+    assert!(said.starts_with(dif::SWITCH_NOT_MADE_WORDS), "{said}");
+    assert!(
+        said.contains("UNDO") && !said.contains("ASSIGNED"),
+        "{said}"
+    );
+    // The position the engine before took is not this engine's.
+    assert_eq!(enter(&mut entries, "SELECT ABC101").position, 0);
+    entries.take(&numbered(on + 4, 111, &[]), 0);
+    assert_eq!(entries.not_made(), said, "it stands until it is cleared");
+    entries.clear_not_made();
+    assert_eq!(entries.not_made(), "");
+}
+
+// REQ: OA-DIF-063
+#[test]
+fn an_entry_whose_answer_may_have_been_dropped_is_not_said_to_be_not_made() {
+    let mut entries = Entries::new(1, 0).unwrap();
+    entries.take(&numbered(5, 1, &[]), 0);
+    enter(&mut entries, "UNDO");
+    entries.lost();
+    let on = 5 + dif::SWITCH_STEP;
+    entries.take(&numbered(on, 100, &[]), 0);
+    entries.take(&numbered(on + 9, 110, &[]), 8);
+    entries.take(&numbered(on + 10, 111, &[]), 0);
+    assert_eq!(entries.not_made(), "");
+    assert_eq!(entries.words(), format!("UNDO {NOT_CONFIRMED}"));
+}

@@ -1,0 +1,13 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: switch_answers
+exercises: two entries are made and another engine goes on: its frames are numbered 2^20 further on, the first carries what the engine before made of the second entry alone, and ten seconds after it the first is shown as not made
+frame: switch_answers_1.hex
+enter: seq=21 kind=1 position=1 principal=ALICE args=
+enter: seq=22 kind=1 position=1 principal=ALICE args=
+wait: 0ms
+frame: switch_answers_2.hex answers-entry
+wait: 0ms
+frame: switch_answers_3.hex
+wait: 0ms
+frame: switch_answers_4.hex
+wait: 0ms

@@ -802,7 +802,7 @@ fn the_output_says_what_the_kit_cannot_do_first_and_one_line_for_each_check() {
     // A failure is followed by the example that names it.
     assert!(text.contains("    s / f.hex: required alert of net 0 at place 0 is not reported"));
     assert!(text.trim_end().ends_with("not checkable"));
-    assert_eq!(v.len(), 19);
+    assert_eq!(v.len(), 20);
     assert!(v.iter().all(|v| !v.reason.is_empty()));
 }
 

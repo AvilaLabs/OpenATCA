@@ -1096,6 +1096,37 @@ fn silence_entries(recording: &Recording) -> Verdict {
     )
 }
 
+fn switch_entries(recording: &Recording) -> Verdict {
+    let mut b = Builder::new(
+        "switch_entries",
+        "an entry an engine that went on for another did not answer for within 10 s is shown as not made, and no other",
+    );
+    let most = recording.silence.iter().map(|q| q.not_made).max();
+    let Some(most) = most.filter(|&most| most > 0) else {
+        return b.not_checkable(
+            "no question came after an engine went on without an answer for an entry the kit made"
+                .into(),
+        );
+    };
+    for q in &recording.silence {
+        let shown = q.shown.and_then(|s| s.entries_not_made);
+        if shown != Some(q.not_made) && (q.not_made > 0 || shown.is_some()) {
+            let shown = shown.map_or_else(|| "no count of".to_owned(), |n| n.to_string());
+            let text = format!(
+                "the display shows {shown} entries as not made, the rule gives {}",
+                q.not_made
+            );
+            b.fail_plain(silence_note(q, &text));
+        }
+    }
+    b.verdict(
+        format!(
+            "up to {most} entries no engine took, each shown as not made and none before its time"
+        ),
+        "questions where the display's count of entries not made is not the rule's",
+    )
+}
+
 /// Every check, in the order the output prints them.
 pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
     vec![
@@ -1118,5 +1149,6 @@ pub fn evaluate(recording: &Recording) -> Vec<Verdict> {
         silence_stated(recording),
         silence_quiet(recording),
         silence_entries(recording),
+        switch_entries(recording),
     ]
 }

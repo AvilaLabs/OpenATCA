@@ -218,7 +218,7 @@ impl SessionRunner {
     /// and drawn on the console row at the first refusal and at each doubling of the count (the
     /// redraws are bounded by the reserve, not by how often the entry is tried). Nothing about
     /// the entry is applied and no input is logged for it.
-    pub(super) fn refuse_at_limit(&mut self, limit: Limit) -> Result<(), String> {
+    pub(super) fn refuse_at_limit(&mut self, limit: Limit, answers: u64) -> Result<(), String> {
         let count = self.limits.slot(limit);
         *count = count.saturating_add(1);
         let refused = *count;
@@ -235,7 +235,7 @@ impl SessionRunner {
             } else {
                 format!("{row}; REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
             };
-            self.refusal_row_noted(&row, ordinal)?;
+            self.refusal_row_noted(&row, answers)?;
         }
         Ok(())
     }
@@ -326,13 +326,15 @@ impl SessionRunner {
     /// Refuses a line the grammar does not read.
     pub(super) fn reject_input(&mut self, reason: &str, stamp: ClockStamp) -> Result<(), String> {
         if let Some(limit) = self.entry_limit(false) {
-            return self.refuse_at_limit(limit);
+            return self.refuse_at_limit(limit, 0);
         }
         self.next_action = self
             .next_action
             .checked_add(1)
             .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
         let ordinal = self.next_action;
+        // A typed line's own number is its display number.
+        self.runtime.bind_display_seq(ordinal, ordinal);
         let cutoff = self
             .current_frame
             .as_ref()
@@ -358,6 +360,46 @@ pub(super) fn dropped_fields(take: &PendingTake, why: &str) -> String {
         take.unit,
         reason_field(why)
     )
+}
+
+impl SessionRunner {
+    /// Draws `text` on the console row from the redraws kept in reserve. When none is left, or
+    /// the scope has no frame yet, the text goes to the terminal and the row keeps its last text.
+    /// It is told to the displays as the answer to their request `answers`, 0 for none.
+    pub(super) fn refusal_row_noted(&mut self, text: &str, answers: u64) -> Result<(), String> {
+        self.runtime
+            .note_console_answer(answers, oa_display_interface::ENTRY_REFUSED, text);
+        self.refusal_row(text, self.next_action)
+    }
+
+    pub(super) fn refusal_row(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
+        let spent = self.console_redraws.used() >= crate::surveillance::MAX_PRESENTATION_UPDATES;
+        if self.current_frame.is_some() && !spent {
+            let stamp = clock_stamp(self.wall_start)?;
+            let safe = crate::code_bank_session::with_notice(
+                &text.replace(|c: char| !(c.is_ascii_graphic() || c == ' '), "?"),
+                crate::runtime::regional_no_code_notice(&self.runtime).as_deref(),
+                128,
+            );
+            if !self.console_redraws.add() {
+                return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
+            }
+            if let Ok(digest) = self.control_later(&LogInput::Console(safe.clone()))? {
+                self.journal_row_with(
+                    digest,
+                    |hex| {
+                        format!(
+                            "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{hex}\n",
+                            stamp.wall_ms, stamp.monotonic_ns, safe
+                        )
+                    },
+                    Self::journal_event,
+                )?;
+                return Ok(());
+            }
+        }
+        writeln!(std::io::stdout(), "REFUSED: {text}").map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

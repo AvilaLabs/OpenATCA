@@ -1894,7 +1894,7 @@ impl SessionRunner {
             };
             eprintln!("{row}");
             self.journal_event(format!("ARCHIVE\t{}\t{row}\n", self.next_action))?;
-            self.refusal_row_noted(&row, self.next_action)?;
+            self.refusal_row_noted(&row, 0)?;
         }
         Ok(())
     }
@@ -1916,7 +1916,7 @@ impl SessionRunner {
         let row = format!("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN ({failed} SO FAR)");
         eprintln!("{row}");
         self.journal_event(format!("REFUSAL\t{}\t{row}\n", self.next_action))?;
-        self.refusal_row_noted(&row, self.next_action)
+        self.refusal_row_noted(&row, 0)
     }
 
     /// Shows each entry that was applied or refused since the last call as the row it came to, in
@@ -2029,7 +2029,8 @@ impl SessionRunner {
                     },
                 )
             }
-            None => ("CA_CONTROL", self.next_action, result.to_owned()),
+            // A notice of a command that had its answer: no entry's result.
+            None => ("CA_CONTROL", 0, result.to_owned()),
         };
         if result.starts_with("REFUSED: ") {
             self.row_state = oa_display_interface::ENTRY_REFUSED;
@@ -2038,11 +2039,22 @@ impl SessionRunner {
         operator_journal_push(
             &mut self.journal,
             format!(
-                "{tag}\t{ordinal}\t{}\t{}\t{line}\n",
-                stamp.wall_ms, stamp.monotonic_ns
+                "{tag}\t{}\t{}\t{}\t{line}\n",
+                if ordinal == 0 {
+                    self.next_action
+                } else {
+                    ordinal
+                },
+                stamp.wall_ms,
+                stamp.monotonic_ns
             ),
         )?;
-        self.update_overlay(&line, ordinal, stamp)
+        if ordinal != 0 {
+            return self.update_overlay(&line, ordinal, stamp);
+        }
+        self.runtime
+            .note_console_answer(0, crate::switch_answers::state_of(result), &line);
+        self.show_row(&line, self.next_action, stamp, false)
     }
 
     /// The wake the writers ring, when the session has a log.
@@ -2222,43 +2234,6 @@ impl SessionRunner {
         operator_journal_push(&mut self.journal, row)
     }
 
-    /// Draws `text` on the console row from the redraws kept in reserve. When none is left, or
-    /// the scope has no frame yet, the text goes to the terminal and the row keeps its last text.
-    fn refusal_row_noted(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
-        self.runtime
-            .note_console_entry(ordinal, oa_display_interface::ENTRY_REFUSED, text);
-        self.refusal_row(text, ordinal)
-    }
-
-    fn refusal_row(&mut self, text: &str, ordinal: u64) -> Result<(), String> {
-        let spent = self.console_redraws.used() >= crate::surveillance::MAX_PRESENTATION_UPDATES;
-        if self.current_frame.is_some() && !spent {
-            let stamp = clock_stamp(self.wall_start)?;
-            let safe = crate::code_bank_session::with_notice(
-                &text.replace(|c: char| !(c.is_ascii_graphic() || c == ' '), "?"),
-                crate::runtime::regional_no_code_notice(&self.runtime).as_deref(),
-                128,
-            );
-            if !self.console_redraws.add() {
-                return Err("console redraw counter overflow; REPORT TO TECHNICIAN".into());
-            }
-            if let Ok(digest) = self.control_later(&LogInput::Console(safe.clone()))? {
-                self.journal_row_with(
-                    digest,
-                    |hex| {
-                        format!(
-                            "CONSOLE\t{ordinal}\t{}\t{}\t{}\t{hex}\n",
-                            stamp.wall_ms, stamp.monotonic_ns, safe
-                        )
-                    },
-                    Self::journal_event,
-                )?;
-                return Ok(());
-            }
-        }
-        writeln!(std::io::stdout(), "REFUSED: {text}").map_err(|e| e.to_string())
-    }
-
     /// The claim a console entry makes: the unit it acts for and the controller signed in there.
     fn console_claim(&self) -> (u32, [u8; 8]) {
         let position = self.actor.unwrap_or(0);
@@ -2327,19 +2302,15 @@ impl SessionRunner {
         let quit = matches!(validated, Ok(Action::Quit));
         if let Some(limit) = self.entry_limit(quit) {
             // The refusal is shown under the number the display gave this request.
-            self.runtime
-                .bind_display_seq(self.next_action, request.display_seq);
-            self.refuse_at_limit(limit)?;
+            self.refuse_at_limit(limit, request.display_seq)?;
             return Ok(false);
         }
         // With the journal at its close room a QUIT that cannot end the session is refused
         // without a row of its own, so repeated tries cannot use up the room the real QUIT needs.
         if quit && self.journal_closing() {
             if let Some(reason) = self.quit_blocker() {
-                self.runtime
-                    .bind_display_seq(self.next_action, request.display_seq);
                 self.journal_event(format!("REFUSAL\t{}\t{reason}\n", self.next_action))?;
-                self.refusal_row_noted(reason, self.next_action)?;
+                self.refusal_row_noted(reason, request.display_seq)?;
                 return Ok(false);
             }
         }
@@ -2537,9 +2508,7 @@ impl SessionRunner {
         stamp: ClockStamp,
     ) -> Result<bool, String> {
         if let Some(limit) = self.entry_limit(false) {
-            self.runtime
-                .bind_display_seq(self.next_action, self.next_action.saturating_add(1));
-            self.refuse_at_limit(limit)?;
+            self.refuse_at_limit(limit, self.next_action.saturating_add(1))?;
             return Ok(false);
         }
         self.measured(|runner| runner.pilot_told(word, stamp))
@@ -2698,7 +2667,7 @@ impl SessionRunner {
         // An INACTIVE that expired asks the controller to enter the area again: each says so on the
         // console row, from the redraws kept for refusals.
         for line in &frame.sua_expired {
-            self.refusal_row_noted(line, self.next_action)?;
+            self.refusal_row_noted(line, 0)?;
         }
         let selection_note = if frame.controller_dispatches.is_empty() && batch_full_refused == 0 {
             "SELECT then issue command".to_owned()
@@ -4355,7 +4324,7 @@ impl SessionRunner {
             ),
         )?;
         self.queue.push(command);
-        let text = format!("QUEUED {}: {preview}", self.queue.len());
+        let text = crate::switch_answers::queued_row(self.queue.len(), &preview);
         if self.fed.is_some() {
             return self.show_queued(&text, ordinal, stamp);
         }
@@ -4680,7 +4649,7 @@ impl SessionRunner {
     /// (counted, row drawn at the first and each doubling) and `false` is returned.
     fn echo_line(&mut self, line: &str, stamp: ClockStamp) -> Result<bool, String> {
         if self.entry_limit(false) == Some(Limit::Presentation) {
-            self.refuse_at_limit(Limit::Presentation)?;
+            self.refuse_at_limit(Limit::Presentation, 0)?;
             return Ok(false);
         }
         self.update_overlay(&format!(">{line}"), self.next_action, stamp)?;

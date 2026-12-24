@@ -61,12 +61,15 @@ struct Session {
 
 impl Session {
     fn new(dir: &Path, controllers: Option<&Path>) -> Self {
+        Self::over(runtime(), dir, controllers)
+    }
+
+    fn over(mut runtime: RegionalRuntime, dir: &Path, controllers: Option<&Path>) -> Self {
         let sent = Sent::default();
         let from = Rc::clone(&sent);
         let take = Box::leak(Box::new(move |to: &mut Vec<FromDisplay>| {
             to.append(&mut from.borrow_mut());
         }));
-        let mut runtime = runtime();
         let model = crate::cli::ModelSource::Synthetic;
         let console = Console::new(&mut runtime, model, controllers, take).unwrap();
         Self {
@@ -439,7 +442,11 @@ fn a_refused_command_is_never_told_to_its_display_as_accepted() {
 /// A served session with the simulated neighbour, ABC101 a flight the link can name, the link up and
 /// ABC101 selected by position 1.
 fn with_neighbour(dir: &Path) -> Session {
-    let mut session = Session::new(dir, None);
+    link_up(Session::new(dir, None))
+}
+
+/// [`with_neighbour`] of the session given.
+fn link_up(mut session: Session) -> Session {
     let named = "IDENTITY\tABC101\tKAAA\tKBBB\n";
     let beacon =
         "v1\t1000000000\t1000000000\t10\tFLIGHT\t00000000000000000000000000000001\tABC101\tZAU1\t\
@@ -571,4 +578,287 @@ fn a_standby_makes_no_entry_to_a_neighbour_that_waited_and_records_that() {
         assert_eq!(neighbour_records(&own_dir.join("entry.audit")), 2);
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+/// A runtime with hold limits and one sector held, so that a hold and a sector move wait for their records.
+fn adapted() -> RegionalRuntime {
+    let mut runtime = runtime();
+    let limits = oa_hold::Config {
+        efc_warn_ns: 600_000_000_000,
+        max_efc_ahead_ns: 7_200_000_000_000,
+    };
+    crate::runtime::regional_enable_holds(&mut runtime, limits).unwrap();
+    let config = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
+    let sectors = crate::sectors::parse_config(config.as_bytes()).unwrap();
+    crate::runtime::regional_enable_sectors(&mut runtime, &sectors).unwrap();
+    runtime
+}
+
+/// What an engine that died leaves in `died`: the first bytes `log`, the chain `chain` and a free lock.
+fn leave(died: &Path, log: &[u8], chain: &[u8]) {
+    fs::create_dir(died).unwrap();
+    fs::write(died.join(LOG_FILE), log).unwrap();
+    fs::write(died.join(ENTRY_AUDIT_FILE), chain).unwrap();
+    drop(crate::log_lock::hold(&died.join(LOG_FILE)).unwrap());
+}
+
+/// The log `bytes` up to the first flush of the chain behind the request `seq`.
+fn cut_before_the_flush(bytes: &[u8], seq: u64) -> &[u8] {
+    let adaptation = crate::runtime::regional_adaptation_sha256(&adapted());
+    let mut reader = crate::input_log::StreamReader::new(bytes, &adaptation).unwrap();
+    let (mut entered, mut end) = (false, reader.consumed_bytes());
+    while let Some((_, input)) = reader.next_record().unwrap() {
+        match input {
+            LogInput::EntryRequest(request) => {
+                let request = oa_display_interface::decode_request(&request).unwrap();
+                entered |= request.display_seq == seq;
+            }
+            LogInput::ChainFlush { .. } if entered => break,
+            _ => {}
+        }
+        end = reader.consumed_bytes();
+    }
+    &bytes[..usize::try_from(end).unwrap()]
+}
+
+/// The results in each frame of a standby that goes on from `died` over `cutoffs` of `feed`, with no
+/// display that enters. Its log is in `dir/standby`.
+fn taken_over(
+    dir: &Path,
+    died: &Path,
+    feed: &mut std::vec::IntoIter<ReceiptBatch>,
+) -> Vec<Vec<EntryResult>> {
+    let mut take = |_: &mut Vec<FromDisplay>| std::thread::sleep(Duration::from_millis(20));
+    let mut rebuilt = adapted();
+    let model = crate::cli::ModelSource::Synthetic;
+    let console = Console::new(&mut rebuilt, model, None, &mut take).unwrap();
+    let (heard, from_feed) = std::sync::mpsc::channel();
+    for batch in feed.take(12) {
+        heard.send(batch).unwrap();
+    }
+    drop(heard);
+    let mut shown = Vec::new();
+    let own = Own {
+        feed: from_feed,
+        at: &mut |_| (),
+        ordered: &AtomicBool::new(false),
+        closed: &AtomicBool::new(false),
+        taken: &mut || (),
+        shown: &mut |runtime, _| {
+            shown.push(runtime.presentation_frame().unwrap().entries.clone());
+        },
+        old_chain: None,
+        cover: &|| None,
+    };
+    let own_dir = dir.join("standby");
+    let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &own_dir, own, console);
+    let followed = followed.unwrap();
+    assert!(followed.in_step(), "{}", followed.text());
+    shown
+}
+
+/// The entries a display makes that wait for their records, each on a table of its own.
+const WAITING: [(u64, &str); 4] = [
+    (710, "HOLD FIX=KUBBS CRS=270 TURN=R LEG=60S"),
+    (711, "SECTORS MOVE SECTOR1 TO POSB"),
+    (712, "TRACK SUSPEND"),
+    (713, "NBR KZDC HANDOFF 11"),
+];
+
+/// A session in `dir/old` whose engine dies with the entries of [`WAITING`] waiting, a list asked for
+/// (715) and an entry of another display refused (800). Returns what it left and its feed.
+fn died_waiting(dir: &Path) -> (PathBuf, std::vec::IntoIter<ReceiptBatch>) {
+    let old = dir.join("old");
+    fs::create_dir(&old).unwrap();
+    let mut session = link_up(Session::over(adapted(), &old, None));
+    session.cutoff(&[]);
+    let held = crate::step_io::arm_held_after(&old, "audit-write", 0);
+    let chain = oa_sealed::read(old.join(ENTRY_AUDIT_FILE)).unwrap();
+    let claim = session.served.runner.console_claim();
+    let more = [(7, 715, "HOLDS"), (8, 800, "SELECT ABC102")];
+    let entries = WAITING.iter().map(|(seq, line)| (7, *seq, *line));
+    for (display, seq, line) in entries.chain(more) {
+        let said = entry(display, seq, line, claim);
+        session.sent.borrow_mut().push(said);
+        session.served.look().unwrap();
+    }
+    assert_eq!(session.served.runner.waiting_controls.len(), 4);
+    held.release();
+    session.served.close().unwrap();
+    let whole = oa_sealed::read(old.join(LOG_FILE)).unwrap();
+    let died = dir.join("died");
+    leave(&died, cut_before_the_flush(&whole, 710), &chain);
+    (died, session.feed)
+}
+
+/// The states and words of `seq` in `results`.
+fn told(results: &[EntryResult], seq: u64) -> impl Iterator<Item = (u8, &str)> {
+    let of = results.iter().filter(move |it| it.entry_seq == seq);
+    of.map(|it| (it.state, it.text.as_str()))
+}
+
+/// The answers of the engine before, over the frames of the one that went on: in each of the first ten,
+/// none after, the four that waited refused by the restart, the other display's by its own words and the list
+/// not at all.
+fn check_answers(shown: &[Vec<EntryResult>]) {
+    for (at, frame) in shown.iter().enumerate() {
+        for (seq, _) in WAITING.iter().copied().chain([(800, "")]) {
+            assert_eq!(told(frame, seq).count(), usize::from(at < 10), "{at} {seq}");
+        }
+        assert_eq!(told(frame, 715).count(), 0, "{at}");
+    }
+    for (seq, line) in WAITING {
+        let (state, text) = told(&shown[9], seq).next().unwrap();
+        assert_eq!(state, ENTRY_REFUSED, "{line}: {text}");
+        // The console's rows are in capitals.
+        let restarted = crate::input_log::entry_pump::RESTARTED.to_ascii_uppercase();
+        assert!(text.ends_with(&restarted), "{line}: {text}");
+    }
+    let other = told(&shown[9], 800).next().unwrap();
+    assert_eq!(other, (ENTRY_REFUSED, ANOTHER_ENTERS));
+}
+
+// Derivation: a hold, a sector move, a track entry and a handoff to the neighbour wait for their records when
+// the engine dies. The standby refuses each, and each frame of its first 10 s says so under the number the
+// display gave it, so a display that connects in the sixth second has them and one in the eleventh has not. The
+// entry of the other display was refused before the switch and is said again in its words. The list is not
+// answered. The new log begins with the old one's records, and no answer is written after them.
+// REQ: OA-REG-139, OA-REG-141
+#[test]
+fn a_standby_answers_for_the_entries_that_waited_when_the_engine_died() {
+    let dir = new_dir("answers");
+    let (died, mut feed) = died_waiting(&dir);
+    let shown = taken_over(&dir, &died, &mut feed);
+    assert_eq!(shown.len(), 12);
+    check_answers(&shown);
+
+    let records = |path: PathBuf| {
+        let bytes = oa_sealed::read(path).unwrap();
+        let adaptation = crate::runtime::regional_adaptation_sha256(&adapted());
+        let mut reader = crate::input_log::StreamReader::new(&bytes[..], &adaptation).unwrap();
+        let mut all = Vec::new();
+        while let Some((_, input)) = reader.next_record().unwrap() {
+            all.push(input);
+        }
+        all
+    };
+    let old = records(died.join(LOG_FILE));
+    let new = records(dir.join("standby").join(LOG_FILE));
+    assert_eq!(format!("{:?}", &new[..old.len()]), format!("{old:?}"));
+    // The new engine writes rows of its own as it goes. None says an old answer again, and it adds no request.
+    let again = |it: &LogInput| match it {
+        LogInput::EntryRequest(_) => true,
+        LogInput::Console(row) => row.contains(ANOTHER_ENTERS),
+        _ => false,
+    };
+    assert!(!new[old.len()..].iter().any(again));
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: the same engine's log and chain, restarted from: the frames of the run that goes on from it
+// say what a standby's say.
+// REQ: OA-REG-139, OA-REG-109
+#[test]
+fn a_restart_from_the_log_answers_as_a_switch_does() {
+    let dir = new_dir("resumed");
+    let (died, feed) = died_waiting(&dir);
+    let mut rebuilt = adapted();
+    let adaptation = crate::runtime::regional_adaptation_sha256(&rebuilt);
+    let mut log = FileLog::create(&dir.join("again.log"), adaptation).unwrap();
+    log.side_mut().entry_audit_path = Some(dir.join("again.audit"));
+    let old_chain = died.join(ENTRY_AUDIT_FILE);
+    let (mut log, _) =
+        crate::input_log_recover::resume(&died.join(LOG_FILE), Some(&old_chain), log, &mut rebuilt)
+            .unwrap();
+    let shown: Vec<_> = feed
+        .take(12)
+        .zip(1..)
+        .map(|(batch, at)| {
+            let stamp = crate::entry_audit::Stamp {
+                wall_ms: at,
+                monotonic_ns: at.unsigned_abs(),
+            };
+            let applied = log.apply(&mut rebuilt, &LogInput::Step { batch, stamp });
+            assert!(applied.frame.is_some(), "{:?}", applied.evidence);
+            std::thread::sleep(Duration::from_millis(50));
+            rebuilt.presentation_frame().unwrap().entries.clone()
+        })
+        .collect();
+    check_answers(&shown);
+    let _ = log.finish();
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: 15,000 ft is applied after its record, and the engine dies before the frame that would say so.
+// The standby's frames say it, accepted, under the display's number.
+// REQ: OA-REG-139, OA-REG-141
+#[test]
+fn an_entry_that_took_effect_unseen_is_answered_as_accepted_by_the_standby() {
+    let dir = new_dir("unseen");
+    let old = dir.join("old");
+    fs::create_dir(&old).unwrap();
+    let mut session = Session::over(adapted(), &old, None);
+    session.cutoff(&[]);
+    session.cutoff(&[(7, 700, "ACTOR 1")]);
+    session.cutoff(&[(7, 701, "SELECT ABC101")]);
+    session.cutoff(&[(7, 702, "ASSIGNED 15000")]);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !super::super::loop_tests::nothing_waits(&session.served.runner) {
+        assert!(Instant::now() < until, "the disk did not answer");
+        session.served.look().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    session.served.close().unwrap();
+    let died = dir.join("died");
+    let log = oa_sealed::read(old.join(LOG_FILE)).unwrap();
+    leave(
+        &died,
+        &log,
+        &oa_sealed::read(old.join(ENTRY_AUDIT_FILE)).unwrap(),
+    );
+    let shown = taken_over(&dir, &died, &mut session.feed);
+    assert_eq!(
+        state(&shown[0], 702),
+        Some(ENTRY_ACCEPTED),
+        "{:?}",
+        shown[0]
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: the altitude waits for its record when the journal has no room, and the next entry is refused
+// under its own number. The altitude's result then comes under the altitude's number, not under the refused
+// entry's. A notice of the console, here that the preferences were not saved, is under no entry's number.
+// REQ: OA-REG-141
+#[test]
+fn a_line_of_the_console_is_never_the_answer_to_another_entry() {
+    let dir = new_dir("numbers");
+    let mut session = Session::new(&dir, None);
+    session.cutoff(&[]);
+    session.cutoff(&[(7, 700, "ACTOR 1")]);
+    session.cutoff(&[(7, 701, "SELECT ABC101")]);
+    let results = session.cutoff(&[(7, 702, "ASSIGNED 15000")]);
+    assert_eq!(state(&results, 702), Some(ENTRY_RECORDING));
+    let peak = session.served.runner.entry_peak;
+    session.served.runner.entry_peak.0 = usize::MAX / 2;
+    let results = session.cutoff(&[(7, 705, "ASSIGNED 17000")]);
+    session.served.runner.entry_peak = peak;
+    assert_eq!(state(&results, 705), Some(ENTRY_REFUSED), "{results:?}");
+    assert_eq!(state(&results, 702), Some(ENTRY_ACCEPTED), "{results:?}");
+
+    let results = session.cutoff(&[(7, 706, "ACTOR 1")]);
+    assert_eq!(state(&results, 706), Some(ENTRY_ACCEPTED));
+    let archive = session.served.runner.archive.clone();
+    assert!(archive.submit_preferences(dir.clone(), "x".into()));
+    let until = Instant::now() + Duration::from_secs(10);
+    while archive.prefs_failed().0 == 0 {
+        assert!(Instant::now() < until, "the write did not fail");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    session.served.look().unwrap();
+    let results = session.cutoff(&[]);
+    assert_eq!(state(&results, 706), None, "{results:?}");
+    assert_eq!(state(&results, 0), Some(ENTRY_REFUSED), "{results:?}");
+    session.served.close().unwrap();
+    let _ = fs::remove_dir_all(dir);
 }

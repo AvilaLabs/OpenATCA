@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-063",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "An entry that the engine that died never took, and that is not said to be so, would be taken for one in force, and one that did take effect and is said not to be made would be entered twice."
+}
