@@ -5,7 +5,7 @@
     "crates/oa-airspace/src/shell/build.rs": 3237,
     "crates/oa-airspace/src/shell/route_parse.rs": 2275,
     "crates/oa-airspace/tests/airspace.rs": 2153,
-    "crates/oa-audit-log/src/shell/mod.rs": 2674,
+    "crates/oa-audit-log/src/shell/mod.rs": 2592,
     "crates/oa-ca/tests/ca.rs": 4951,
     "crates/oa-demo-engine/src/core/mod.rs": 7341,
     "crates/oa-display-present/src/linux.rs": 2129,
@@ -65,7 +65,7 @@
     "tools/oa-regional-session/src/commands.rs": 2587,
     "tools/oa-regional-session/src/entry_live_tests.rs": 4127,
     "tools/oa-regional-session/src/flight.rs": 3264,
-    "tools/oa-regional-session/src/input_log.rs": 3352,
+    "tools/oa-regional-session/src/input_log.rs": 3340,
     "tools/oa-regional-session/src/interfacility.rs": 2263,
     "tools/oa-regional-session/src/main.rs": 2290,
     "tools/oa-regional-session/src/msaw_bridge.rs": 3417,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 974880
+  "rust_lines": 975503
 }

@@ -1,6 +1,7 @@
 //! Durable file operations. One variable-length record (V2) is appended per action; V1 files, whose
 //! records are fixed width, are verified and read as they were and never appended to.
 pub mod refusals;
+mod torn;
 pub mod watch;
 pub use crate::encoding::MAX_RECORDS;
 use crate::encoding::{
@@ -14,6 +15,7 @@ use oa_audit_core::{
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+pub use torn::{chain_end, cut_torn_tail, ChainEnd, TornTail};
 
 #[derive(Debug)]
 pub enum LogError {
@@ -1127,77 +1129,6 @@ pub fn read_records(
     verify_file(&mut file, expected, visitor)
 }
 
-/// What a chain's torn tail was cut to: the records that stay and the bytes that went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TornTail {
-    pub verified: Verified,
-    pub cut_bytes: u64,
-}
-
-/// Recovers a chain after a crash in the middle of an append: the records that verify from the
-/// first are kept, and a last record the file ends in the middle of is cut off, then the file is
-/// synced. Nothing else is cut. A record that is whole and does not verify, a chain that breaks
-/// before its end, or a file that is not a chain is an error and the file is left as it is: a
-/// forgery is never made to look like a crash. The checkpoint returned is the one to resume from.
-pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
-    let parent = path
-        .parent()
-        .filter(|candidate| !candidate.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let directory = open_directory(parent)?;
-    let mut file = open_log_append_at(path, &directory)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "audit log is locked").into());
-        }
-        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-    }
-    let total = file.metadata()?.len();
-    let Some(format) = file_format(&mut file)? else {
-        return Ok(TornTail {
-            verified: Verified::genesis(),
-            cut_bytes: total,
-        });
-    };
-    file.seek(SeekFrom::Start(0))?;
-    let mut actual = oa_audit_core::genesis();
-    let mut offset = 0u64;
-    loop {
-        let sequence = actual.count.saturating_add(1);
-        match read_record(&mut file, format, sequence) {
-            Ok(None) | Err(LogError::IncompleteRecord { .. }) => break,
-            Err(other) => return Err(other),
-            Ok(Some((record, length))) => {
-                let next = chain_in(format, actual, record.event)
-                    .map_err(|error| LogError::BrokenRecord { sequence, error })?;
-                // A record's bytes are read against the sequence expected and carry the digest
-                // of their own content, so a changed number or link is refused as it is read;
-                // what is left to check is that the digest is the one this chain gives.
-                if record.digest != next.digest {
-                    return Err(LogError::BrokenRecord {
-                        sequence,
-                        error: AuditError::InvalidChain,
-                    });
-                }
-                actual = checkpoint(&record);
-                offset = offset.saturating_add(length);
-            }
-        }
-    }
-    // The file is set to the end of the last whole record, and synced; for a whole chain this is
-    // the length it has.
-    let cut_bytes = total.saturating_sub(offset);
-    file.set_len(offset).and_then(|()| file.sync_all())?;
-    Ok(TornTail {
-        verified: Verified {
-            checkpoint: actual,
-            bytes: offset,
-        },
-        cut_bytes,
-    })
-}
-
 fn check_seal(guard: &oa_sealed::Sealed, path: &Path) -> io::Result<()> {
     guard
         .check(path)
@@ -1894,48 +1825,52 @@ mod tests {
         let _ = std::fs::remove_file(file);
     }
 
-    // Derivation: three records are appended; a crash in the middle of the fourth leaves 9 bytes
-    // of it (a record is far longer, so 9 is a head cut short). The cut keeps the three whole
-    // records, removes the 9 bytes, and returns the checkpoint after the third (count 3, the file
-    // as long as it was before the fourth). The chain then verifies and the next append goes on.
-    // A flipped byte in the second record is a forgery, not a crash: nothing is cut and the error
-    // names it.
+    // Derivation: a crash in the middle of an append leaves the first bytes of a record behind the
+    // whole ones, from one byte to all but one. Whichever, and with three whole records or none, the
+    // cut keeps the whole records, puts the bytes that went in a file beside the chain, and returns
+    // the checkpoint the next append goes on from. A second cut does not write over the first's file,
+    // and one that was itself ended after that file was written finds it and uses it.
     // REQ: OA-AUDIT-004
     #[test]
-    fn a_chain_torn_in_its_last_record_is_cut_back_to_the_last_whole_one_and_a_forgery_is_not() {
+    fn a_chain_cut_short_at_any_byte_of_its_last_record_is_cut_back_and_the_bytes_are_kept() {
         let file = path("torn-tail");
-        let _ = std::fs::remove_file(&file);
-        let mut at = oa_audit_core::genesis();
-        for n in 0..3 {
-            at = append(&file, at, numbered_event(n)).unwrap();
+        let beside = |ending: &str| PathBuf::from(format!("{}{ending}", file.display()));
+        let kept = [beside(".torn"), beside(".torn.2")];
+        for whole_records in [0u64, 3] {
+            for path in [&file, &kept[0], &kept[1]] {
+                let _ = std::fs::remove_file(path);
+            }
+            let mut at = oa_audit_core::genesis();
+            for n in 0..whole_records {
+                at = append(&file, at, numbered_event(n)).unwrap();
+            }
+            let whole = std::fs::read(&file).unwrap_or_default();
+            append(&file, at, numbered_event(whole_records)).unwrap();
+            let all = std::fs::read(&file).unwrap();
+            for end in whole.len() + 1..all.len() {
+                std::fs::write(&file, &all[..end]).unwrap();
+                let torn = &all[whole.len()..end];
+                assert_eq!(chain_end(&file).unwrap().torn_bytes, torn.len() as u64);
+                let cut = cut_torn_tail(&file).unwrap();
+                assert_eq!(cut.cut_bytes, torn.len() as u64);
+                assert_eq!(cut.verified.checkpoint, at, "{end}");
+                assert_eq!(std::fs::read(&file).unwrap(), whole, "{end}");
+                assert_eq!(cut.kept.as_ref(), Some(&kept[0]), "{end}");
+                assert_eq!(std::fs::read(&kept[0]).unwrap(), torn, "{end}");
+                std::fs::remove_file(&kept[0]).unwrap();
+            }
+            for (torn, name) in [(9, 0), (9, 0), (20, 1)] {
+                std::fs::write(&file, &all[..whole.len() + torn]).unwrap();
+                let cut = cut_torn_tail(&file).unwrap();
+                assert_eq!(cut.kept.as_ref(), Some(&kept[name]), "{torn}");
+            }
+            assert_eq!(std::fs::read(&kept[0]).unwrap().len(), 9);
+            append(&file, at, numbered_event(9)).unwrap();
+            assert_eq!(cut_torn_tail(&file).unwrap().kept, None, "it is whole");
         }
-        let whole = std::fs::read(&file).unwrap();
-        let fourth = append(&file, at, numbered_event(3)).unwrap();
-        assert_eq!(fourth.count, 4);
-        let all = std::fs::read(&file).unwrap();
-        std::fs::write(&file, &all[..whole.len() + 9]).unwrap();
-        assert!(
-            verify(&file, fourth).is_err(),
-            "a torn chain is refused as it stands"
-        );
-        let cut = cut_torn_tail(&file).unwrap();
-        assert_eq!(cut.cut_bytes, 9);
-        assert_eq!(cut.verified.checkpoint, at);
-        assert_eq!(cut.verified.bytes, whole.len() as u64);
-        assert_eq!(std::fs::read(&file).unwrap(), whole);
-        verify(&file, at).unwrap();
-        let again = append(&file, at, numbered_event(9)).unwrap();
-        assert_eq!(again.count, 4);
-        // Nothing to cut in a whole chain.
-        assert_eq!(cut_torn_tail(&file).unwrap().cut_bytes, 0);
-        // A forgery is left alone.
-        let mut forged = std::fs::read(&file).unwrap();
-        let middle = whole.len() / 2;
-        forged[middle] ^= 0x40;
-        std::fs::write(&file, &forged).unwrap();
-        assert!(cut_torn_tail(&file).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), forged, "nothing was cut");
-        let _ = std::fs::remove_file(file);
+        for path in [&file, &kept[0], &kept[1]] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     // Derivation: three events appended with the sync deferred leave the same bytes as three
@@ -1975,62 +1910,45 @@ mod tests {
         let _ = std::fs::remove_file(deferred);
     }
 
-    // Derivation: a chain of three records, the last of them altered in any one byte. Whatever the
-    // byte, the answer is one of two: an error with the file untouched (the record is whole and
-    // does not verify, or does not decode), or a cut of exactly that last record (the byte made
-    // its length read as a file that ends too soon, which a crash also does) with the checkpoint
-    // of the second. Never an acceptance of the altered record: the checkpoint returned is never
-    // the one of three records, and the altered byte never stays in the file as a good record.
-    // This holds the three links of a record (its number, the digest before it and its own
-    // digest) to be each checked: an alteration of one of them alone is refused.
+    // Derivation: a chain of three records altered in any one byte is whole and wrong, and is refused
+    // and not touched, also where the byte is of a length and the record then reads as one the file
+    // ends in the middle of. So is one whose second record says it is longer than the file and whose
+    // third is cut short, and one that ends in bytes that begin no record.
     // REQ: OA-AUDIT-004
     #[test]
-    fn a_last_record_altered_in_any_one_byte_is_refused_or_cut_and_never_accepted() {
-        let file = path("last-altered");
+    fn a_chain_altered_in_any_one_byte_is_refused_and_not_cut() {
+        let file = path("altered");
         let _ = std::fs::remove_file(&file);
         let mut at = oa_audit_core::genesis();
-        let mut second = oa_audit_core::genesis();
+        let mut ends = Vec::new();
         for n in 0..3 {
             at = append(&file, at, numbered_event(n)).unwrap();
-            if n == 1 {
-                second = at;
-            }
+            ends.push(std::fs::read(&file).unwrap().len());
         }
         let good = std::fs::read(&file).unwrap();
-        let before_last = good.len() - {
-            let two = path("last-altered-two");
-            let _ = std::fs::remove_file(&two);
-            let mut x = oa_audit_core::genesis();
-            for n in 0..2 {
-                x = append(&two, x, numbered_event(n)).unwrap();
-            }
-            assert_eq!(x, second);
-            let len = std::fs::read(&two).unwrap().len();
-            let _ = std::fs::remove_file(two);
-            good.len() - len
-        };
-        let (mut refused, mut cut) = (0, 0);
-        for index in before_last..good.len() {
-            let mut altered = good.clone();
-            altered[index] ^= 0x01;
-            std::fs::write(&file, &altered).unwrap();
-            match cut_torn_tail(&file) {
-                Err(_) => {
-                    refused += 1;
-                    assert_eq!(std::fs::read(&file).unwrap(), altered, "byte {index}");
-                }
-                Ok(done) => {
-                    cut += 1;
-                    assert_eq!(done.verified.checkpoint, second, "byte {index}");
-                    assert_eq!(
-                        std::fs::read(&file).unwrap(),
-                        good[..before_last],
-                        "byte {index}"
-                    );
-                }
-            }
+        let mut wrong: Vec<Vec<u8>> = (0..good.len() * 2)
+            .map(|at| {
+                let mut altered = good.clone();
+                altered[at / 2] ^= [0x01, 0x40][at % 2];
+                altered
+            })
+            .collect();
+        // The high byte of the length of the second record's details.
+        let target_len = usize::from(good[ends[0] + V2_HEAD_BYTES - 1]);
+        let mut both = good[..good.len() - 5].to_vec();
+        both[ends[0] + V2_HEAD_BYTES + target_len + 1] = 0x40;
+        wrong.push(both);
+        wrong.push([good.as_slice(), &[0; 9]].concat());
+        for (case, bytes) in wrong.iter().enumerate() {
+            std::fs::write(&file, bytes).unwrap();
+            let result = cut_torn_tail(&file);
+            assert!(
+                matches!(result, Err(LogError::BrokenRecord { .. })),
+                "{case}: {result:?}"
+            );
+            assert!(std::fs::read(&file).unwrap() == *bytes, "{case}");
         }
-        assert!(refused > 0 && refused + cut == good.len() - before_last);
+        assert!(!PathBuf::from(format!("{}.torn", file.display())).exists());
         let _ = std::fs::remove_file(file);
     }
 

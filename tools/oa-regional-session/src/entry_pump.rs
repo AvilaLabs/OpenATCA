@@ -397,7 +397,8 @@ impl<W: Write> SessionLog<W> {
     /// that admitted them is gone; the rows of the outbox are looked for on the chain, all of them
     /// ([`crate::entry_audit::landed_rows`]): one that is there, by its place in the hash chain and
     /// not its content alone, is taken as written, and one that is not as lost, so a record that
-    /// landed is "recorded, not applied".
+    /// landed is "recorded, not applied". One the crash cut short did not land, and is cut off first,
+    /// or the chain would take no record behind it.
     fn inherit(&mut self, runtime: &mut RegionalRuntime, next: u64) {
         // A held command that was never checked is refused first: refusing the one ahead of it
         // would check it and queue a record for it, which a restart only refuses.
@@ -429,6 +430,7 @@ impl<W: Write> SessionLog<W> {
         let Some((path, at)) = crate::runtime::regional_entry_chain(runtime) else {
             return;
         };
+        crate::entry_chain_start::go_on(&path, at);
         let rows: JobRows = crate::runtime::regional_pending_entries(runtime)
             .map(|pending| {
                 pending

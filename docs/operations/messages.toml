@@ -8869,7 +8869,7 @@ technician = false
 [[message]]
 id = "MSG-537"
 text = "audit file cannot be read as a chain; REPORT TO TECHNICIAN"
-condition = "the audit file the console would start on exists but cannot be read, does not start as a chain, or already holds records, as one left by a run that crashed (an empty file is a new chain)"
+condition = "the audit file the console would start on exists but cannot be read or does not begin as a chain (an empty file is a new chain)"
 next_action = "REPORT TO TECHNICIAN"
 source = "tools/oa-regional-session/src/entry_audit.rs"
 failure = true
@@ -10493,6 +10493,48 @@ no_action = false
 held = false
 technician = true
 why = "the technician issues the package with oa-adapt issue, or starts the console on an issued one"
+
+[[message]]
+id = "MSG-829"
+text = "audit file already holds records; keep it and give a new file; REPORT TO TECHNICIAN"
+condition = "a run, a console or a restart is started on an audit file that another session wrote records to; the count, and the bytes of a last record cut short, follow"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_chain_start.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the file is the record of another session and a new one has to be given for this one"
+
+[[message]]
+id = "MSG-830"
+text = "audit file has a record that does not verify; keep it as it is and give a new file; REPORT TO TECHNICIAN"
+condition = "a record of the audit file a session is given is whole and wrong, or the damage is ahead of the last record; the number of the record follows"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_chain_start.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the file is evidence of a fault or of a change by hand, which is not the controller's to judge"
+
+[[message]]
+id = "MSG-831"
+text = "audit file ended in a record cut short, now cut off; REPORT TO TECHNICIAN"
+condition = "a crash ended the session before in the middle of a record; the bytes cut off, the file that keeps them and the number of the last whole record follow"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_chain_start.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "a crash came before, and the file with the cut bytes is to be kept with the chain"
 
 [[message]]
 id = "MSG-759"

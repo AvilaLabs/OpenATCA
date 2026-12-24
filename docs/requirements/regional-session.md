@@ -479,9 +479,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   at (the durable watermark it recovered to) are written beside the log and the original is not changed. A
   record that is whole, with its hash right and its place in the chain, and that the program cannot read was
   written by a later program and is no torn end: the log is refused, with the record's number and kind, and nothing
-  is cut or written. A
-  chain of entry audit records torn in its last record is cut back to the last whole record by
-  `oa_audit_log::shell::cut_torn_tail`, and a record that is whole and does not verify is never cut. If no
+  is cut or written. The
+  entry audit chain of a crashed session can end in a record cut short. That record was never recorded: a restart
+  that goes on with the chain refuses its entry, cuts the chain back to the last whole record
+  (`oa_audit_log::shell::cut_torn_tail`), keeps the bytes in `<chain>.torn`, says so on stderr, and marks the loss
+  ahead of its next record. A record that is whole and does not verify, damage ahead of the last record, and a chain
+  that does not hold the position the log ends at are never cut, and nothing is recorded behind them, so no entry takes
+  effect. `resume` writes the chain again from the log, on a new file, and does not go on without one. If no
   thread can be made for the writer, the sync runs beside the step as before (the step then waits for it).
   Measured at 10,000 aircraft on one GitHub runner (run 47027385324) before the group commit: the log added a
   median of 5.8 to 5.9 ms to a frame and at most 95 ms, with a sync of up to 232 ms beside it. Not measured on

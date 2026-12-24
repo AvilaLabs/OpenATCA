@@ -169,6 +169,12 @@ pub fn resume(
         };
         // A record the old run refused is refused again, the same way: its evidence is the old one.
         let applied = log.apply(runtime, &input);
+        // A chain is started again on a new file: a session that cannot record does not go on.
+        if let (LogInput::SetAudit { .. }, crate::input_log::Evidence::Refused(reason)) =
+            (&input, &applied.evidence)
+        {
+            return Err(reason.clone());
+        }
         if let (true, crate::input_log::Evidence::Frame { state, .. }) =
             (is_cutoff, &applied.evidence)
         {

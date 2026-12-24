@@ -230,7 +230,10 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
 - **OA-AUDIT-017** A session with no entry chain refuses every controller entry by name (`NO AUDIT CHAIN FOR THIS
   SESSION`), before the flight changes. `oa-regional-session run` does not start on an input that holds
   controller entries without `--entry-audit FILE`, and says so by name; a chain that cannot start (the file
-  already holds records, or cannot be read) stops the start of the run and of the console. A recorded-hour input
+  already holds records, has one that does not verify, or cannot be read) stops the start of the run and of the
+  console, and the file is not changed: a session never goes on with the chain of another start. A file whose first
+  record was cut short by a crash holds none: the bytes are cut off and kept in `FILE.torn`, stderr says so, and the
+  session starts on it. A recorded-hour input
   is not read ahead, so an entry in one is refused by the engine when it is met. Only test fixtures may take an
   entry with no chain, and the replay of a log from before this requirement, which says so by naming no rule
   (OA-REG-077).

@@ -1020,3 +1020,6 @@ fn a_close_behind_a_slow_disk_that_has_time_loses_nothing() {
     assert!(!durable.abandoned);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[path = "entry_chain_torn_tests.rs"]
+mod torn;

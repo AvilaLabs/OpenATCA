@@ -2220,26 +2220,14 @@ fn set_audit(runtime: &mut RegionalRuntime, side: &mut InputSide, registry: &[u8
     let Ok(audit_log) = std::path::absolute(&audit_log) else {
         return done_evidence(Err(crate::entry_audit::AUDIT_PATH_RELATIVE.into()));
     };
-    // Refused when the session starts, never in the middle of it: a V1 chain is not continued.
-    match oa_audit_log::shell::is_legacy_chain(&audit_log) {
-        Ok(true) => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_LEGACY.into())),
-        Ok(false) => {
-            // The console starts a chain at genesis, so the file must hold no records: one left by
-            // a run that crashed at this path is refused here, not at the first entry.
-            match oa_audit_log::shell::is_empty_chain(&audit_log) {
-                Ok(true) => {}
-                _ => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.into())),
-            }
-        }
-        // No file yet is the usual start; a file that cannot be read is not.
-        Err(oa_audit_log::shell::LogError::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return done_evidence(Err(crate::entry_audit::AUDIT_CHAIN_UNREADABLE.into())),
-    }
     let registry = match oa_audit_core::parse_principal_registry(registry) {
         Ok(registry) => registry,
         Err(error) => return done_evidence(Err(format!("principal registry: {error:?}"))),
     };
+    // Refused when the session starts, never in the middle of it.
+    if let Err(reason) = crate::entry_chain_start::begin(&audit_log) {
+        return done_evidence(Err(reason));
+    }
     regional_set_entry_audit(
         runtime,
         AlertControlAudit {

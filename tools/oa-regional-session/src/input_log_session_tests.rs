@@ -478,7 +478,7 @@ fn a_v1_chain_file_is_refused_when_the_audit_input_arrives() {
 }
 
 // A V2 chain left at the path by an earlier run is not a new chain: the start is refused with the
-// same message, and the file is left alone.
+// its own message, and the file is left alone.
 // REQ: OA-AUDIT-006
 #[test]
 fn a_chain_left_by_an_earlier_run_refuses_the_start() {
@@ -509,7 +509,7 @@ fn a_chain_left_by_an_earlier_run_refuses_the_start() {
         crate::entry_audit::local_unit_registry_text(),
     );
     assert!(
-        matches!(&applied.evidence, super::Evidence::Refused(text) if text.contains("cannot be read as a chain")),
+        matches!(&applied.evidence, super::Evidence::Refused(text) if text.contains("already holds records")),
         "{:?}",
         applied.evidence
     );

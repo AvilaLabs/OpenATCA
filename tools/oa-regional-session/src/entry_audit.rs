@@ -777,8 +777,8 @@ pub(crate) const AUDIT_PATH_RELATIVE: &str =
 pub(crate) const AUDIT_CHAIN_LEGACY: &str =
     "audit file is in the old format and cannot be continued; start a new chain file";
 
-/// What a session is refused with when the audit file it would continue cannot be read or does not
-/// start as a chain.
+/// What a session is refused with when the audit file it would start on cannot be read or does not
+/// begin as a chain.
 pub(crate) const AUDIT_CHAIN_UNREADABLE: &str =
     "audit file cannot be read as a chain; REPORT TO TECHNICIAN";
 

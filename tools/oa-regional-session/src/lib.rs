@@ -40,6 +40,7 @@ pub mod emergency_alerts;
 pub mod emergency_console;
 pub mod emergency_marks;
 pub mod entry_audit;
+mod entry_chain_start;
 pub(crate) mod entry_chain_writer;
 #[cfg(test)]
 mod entry_family_failure_tests;
