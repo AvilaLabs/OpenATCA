@@ -2520,6 +2520,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `plots_to_either_side_of_a_line_in_turn_begin_nothing`,
     `a_path_that_goes_with_the_drift_is_held_counted_and_readable`, `seven_paths_make_no_drift_and_eight_do`,
     `paths_that_ended_over_ten_minutes_ago_make_no_drift`, `a_flight_across_north_is_one_path`,
-    `two_crossing_flights_keep_their_own_plots`, `a_full_pool_sheds_the_shortest_path_and_the_counts_add_up`,
+    `two_crossing_flights_keep_their_own_plots`,
+    `a_plot_near_more_paths_than_it_is_judged_against_joins_the_cheapest`,
+    `a_full_pool_sheds_the_shortest_path_and_the_counts_add_up`,
     `the_same_plots_twice_begin_the_same_targets_bit_for_bit` (`core/primary/tests.rs`);
     `an_aircraft_with_no_transponder_begins_and_no_plot_of_a_tracked_one_is_offered` (`oa-ppb` `tests/primary.rs`).

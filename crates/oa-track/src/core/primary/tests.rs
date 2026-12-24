@@ -220,6 +220,21 @@ fn two_crossing_flights_keep_their_own_plots() {
 
 // REQ: OA-TRK-492
 #[test]
+fn a_plot_near_more_paths_than_it_is_judged_against_joins_the_cheapest() {
+    let mut p = layer();
+    // Twelve lone plots on a line 100 m apart, then one off its first end: the paths met after
+    // the plot has its fill are all further, and none of them may take a place.
+    let lone: Vec<PrimaryPlot> = (0..12)
+        .map(|i| plot(0.0, 20_000.0 + 100.0 * f64::from(i), 30_000.0))
+        .collect();
+    let first: Vec<u64> = p.offer(0, &lone).iter().map(|o| o.path).collect();
+    let late = [plot(10.0, 18_000.0, 30_000.0)];
+    assert_eq!(p.offer(0, &late)[0].path, first[0]);
+    assert_eq!(p.counts().joined, 1);
+}
+
+// REQ: OA-TRK-492
+#[test]
 fn a_full_pool_sheds_the_shortest_path_and_the_counts_add_up() {
     let mut p = PrimaryPaths::new(&[PER], 3, 4);
     let long = run(

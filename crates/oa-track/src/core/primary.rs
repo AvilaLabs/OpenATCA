@@ -389,13 +389,14 @@ impl PrimaryPaths {
                     };
                     let worse = |b: &Cand| cand_order(b, &c).is_gt();
                     let i = best.iter().take(n).position(worse).unwrap_or(n);
-                    if let Some(tail) = best.get_mut(i..) {
+                    // Past the last place when the plot has its fill of cheaper paths.
+                    if let Some(tail) = best.get_mut(i..).filter(|t| !t.is_empty()) {
                         tail.rotate_right(1);
                         if let Some(first) = tail.first_mut() {
                             *first = c;
                         }
+                        n = (n + 1).min(PATHS_PER_PLOT);
                     }
-                    n = (n + 1).min(PATHS_PER_PLOT);
                 }
                 at = p.links.get(OF_RADAR).map_or(NIL, |l| l.next);
             }
