@@ -10,6 +10,11 @@
 //! has all but one of the four parts of the identity: that is said to be another flight, which
 //! agrees with nothing. While such a flight is in doubt we state it too, so that the doubt ends
 //! though the neighbour has it bound no longer.
+//!
+//! A flight that ends here is bound no longer, but its check goes on: we state that we do not hold
+//! it till the neighbour answers that, or states the flight itself, with a statement that agrees, or our
+//! controller has been told. The neighbour may not have it bound, and would else go on believing that
+//! we have it. With a neighbour that never spoke of it we go on, but tell of it once.
 
 use super::notices::Telling;
 use super::{flight_id_of, picture, Interfacility};
@@ -39,8 +44,10 @@ pub(super) struct Check {
     /// The flight of our table it is about, none when the neighbour states one we do not find.
     key: Option<FlightKey>,
     /// The flight is bound here: we state it. Else the neighbour does, and we answer; we state it
-    /// too while it is in doubt.
+    /// too while it is in doubt or `ending`.
     bound: bool,
+    /// It was bound here and has ended, which the neighbour is not known to have heard.
+    ending: bool,
     /// The flight as our statements name it, or as the neighbour's do when it is not bound here.
     named: (u128, FlightId),
     /// When a statement last agreed, or the check began; none until the time is known.
@@ -50,6 +57,8 @@ pub(super) struct Check {
     heard_ms: i64,
     /// What we last stated, or answered.
     ours: Option<Held>,
+    /// The number of the last statement we made that is not an answer.
+    number: Option<u16>,
     due_ms: i64,
     told_ms: Option<i64>,
     /// The handoff is held in doubt on account of this neighbour.
@@ -84,11 +93,13 @@ impl Interfacility {
                 None => n.checks.push(Check {
                     key: Some(key),
                     bound: true,
+                    ending: false,
                     named,
                     agreed_ms: None,
                     theirs: None,
                     heard_ms: 0,
                     ours: None,
+                    number: None,
                     due_ms: 0,
                     told_ms: None,
                     doubt,
@@ -98,10 +109,38 @@ impl Interfacility {
         }
     }
 
+    /// The bound flight has ended. A neighbour's check of it stays till it is over; past
+    /// [`super::MAX_BOUND`] of them the oldest goes, and is told if it was not.
     pub(super) fn unwatch(&mut self, key: FlightKey) {
-        for n in &mut self.neighbours {
-            n.checks.retain(|c| !c.bound || c.key != Some(key));
+        for neighbour in 0..self.neighbours.len() {
+            let Some(n) = self.neighbours.get_mut(neighbour) else {
+                return;
+            };
+            let full = n.checks.iter().filter(|c| c.ending).count() >= super::MAX_BOUND;
+            let oldest = n.checks.iter().position(|c| full && c.ending);
+            let gone = oldest.map(|at| n.checks.remove(at));
+            for check in n
+                .checks
+                .iter_mut()
+                .filter(|c| c.bound && c.key == Some(key))
+            {
+                check.bound = false;
+                check.ending = true;
+                if check.heard_ms == 0 {
+                    check.told_ms = None;
+                }
+            }
+            if let Some(check) = gone.filter(|c| c.told_ms.is_none()) {
+                let peer = self.peer(neighbour);
+                self.tell_no_room(peer, &check.named.1);
+            }
         }
+    }
+
+    /// There is no room for the check of a flight.
+    fn tell_no_room(&mut self, peer: Unit, flight: &FlightId) {
+        let what = (super::Kind::HandoffFail, true);
+        self.tell(peer, what, flight, super::NO_ROOM);
     }
 
     /// The link is lost or closed: what was stated on it is no longer the neighbour's word. How
@@ -234,32 +273,31 @@ impl Interfacility {
             return;
         };
         // The bound check of the flight has the statement, whatever name it carries; else the check
-        // of that name. An answer names the flight as we did.
+        // of that name or GUFI, which takes the name: the neighbour may have amended the flight. An
+        // answer names it as we did.
         let place = |is: &dyn Fn(&Check) -> bool| n.checks.iter().position(is);
         let at = place(&|c| c.bound && here.is_some() && c.key == here)
-            .or_else(|| place(&|c| (answers_us || !c.bound) && c.named == named));
+            .or_else(|| place(&|c| (answers_us || !c.bound) && c.named == named))
+            .or_else(|| place(&|c| !c.bound && gufi != 0 && c.named.0 == gufi));
         let at = match at {
             Some(at) => at,
             None if answers_us => return,
-            None if n.checks.iter().filter(|c| !c.bound).count() >= MAX_ASKED => {
+            None if n.checks.iter().filter(|c| !c.bound && !c.ending).count() >= MAX_ASKED => {
                 let peer = n.name;
-                self.tell(
-                    peer,
-                    (super::Kind::HandoffFail, true),
-                    &flight,
-                    super::NO_ROOM,
-                );
+                self.tell_no_room(peer, &flight);
                 return;
             }
             None => {
                 n.checks.push(Check {
                     key: here,
                     bound: false,
+                    ending: false,
                     named,
                     agreed_ms: Some(now),
                     theirs: None,
                     heard_ms: now,
                     ours: None,
+                    number: None,
                     due_ms: 0,
                     told_ms: None,
                     doubt: false,
@@ -282,11 +320,18 @@ impl Interfacility {
         check.key = key;
         check.theirs = Some((count, held));
         check.heard_ms = now;
+        if !check.bound && !answers_us {
+            check.named = named;
+        }
         let agreed = agree(&ours, self.local, &held, self.peer(neighbour));
         if agreed {
             check.agreed_ms = Some(now);
             check.told_ms = None;
         }
+        // Over for a flight that has ended here: the answer to our last statement agrees (one to an
+        // earlier statement may be from before the end), or what the neighbour states by itself does.
+        let last = message.header.reference == check.number;
+        check.ending &= !(agreed && (last || !answers_us));
         let settled = agreed && std::mem::take(&mut check.doubt);
         let answer = !check.bound && !answers_us;
         if answer {
@@ -321,15 +366,16 @@ impl Interfacility {
         answers: Option<u16>,
         named: (u128, FlightId),
         held: Held,
-    ) {
+    ) -> Option<u16> {
         self.stated = self.stated.saturating_add(1);
         let mut out = Outbox::new();
-        if let Some(n) = self.neighbours.get_mut(neighbour) {
-            let _ = n
-                .link
-                .state_held(answers, named, self.stated, held, &mut out);
-        }
+        let number = self.neighbours.get_mut(neighbour).and_then(|n| {
+            n.link
+                .state_held(answers, named, self.stated, held, &mut out)
+                .ok()
+        });
         self.flush(neighbour, &out, None);
+        number
     }
 
     /// The time has come: states what is due or has changed, marks each flight that has gone too
@@ -346,20 +392,21 @@ impl Interfacility {
         }
         let up_ms = n.up_ms;
         // A flight not bound here is the neighbour's to state; one it states no longer goes, but for
-        // one in doubt.
-        n.checks
-            .retain(|c| c.bound || c.doubt || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS);
+        // one in doubt, or one that has ended here and is not over.
+        n.checks.retain(|c| {
+            c.bound || c.ending || c.doubt || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS
+        });
         let mut waiting = Vec::new();
         let mut at = 0;
         while let Some(mut check) = self.check(neighbour, at) {
-            if check.bound || check.doubt {
+            if check.bound || check.ending || check.doubt {
                 let (key, ours) = self.here(neighbour, flights, &check);
                 check.had |= somebody(&ours);
                 check.key = key;
                 if check.ours != Some(ours) || now >= check.due_ms {
                     check.ours = Some(ours);
                     check.due_ms = now.saturating_add(STATE_EVERY_MS);
-                    self.state(neighbour, None, check.named, ours);
+                    check.number = self.state(neighbour, None, check.named, ours);
                 }
             }
             let agreed = *check.agreed_ms.get_or_insert(now);
@@ -369,9 +416,15 @@ impl Interfacility {
             } else {
                 agreed.max(up_ms)
             };
+            // One that has ended here and the neighbour never spoke of is told of once.
+            let every = if check.ending && check.heard_ms == 0 {
+                i64::MAX
+            } else {
+                TELL_AGAIN_MS
+            };
             let again = check
                 .told_ms
-                .map_or(i64::MIN, |told| told.saturating_add(TELL_AGAIN_MS));
+                .map_or(i64::MIN, |told| told.saturating_add(every));
             let due = since.saturating_add(TELL_AFTER_MS).max(again);
             let marked = check.doubt;
             check.doubt |= now >= due;
@@ -396,6 +449,7 @@ impl Interfacility {
             return;
         };
         check.told_ms = Some(now);
+        check.ending &= check.heard_ms == 0;
         self.set_check(neighbour, at, check);
         let peer = self.peer(neighbour);
         let ours = check.ours.unwrap_or(NOT_HELD);

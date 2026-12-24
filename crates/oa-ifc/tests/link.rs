@@ -1293,8 +1293,8 @@ fn a_statement_is_outside_the_numbered_exchanges_and_is_given_to_the_caller() {
     // Its number is its own count's and takes none of the exchanges'.
     let before = link.send(0, None, handoff(dlh(), "42"), &mut out).unwrap();
     out.clear();
-    link.state_held(Some(4), (7, dlh()), 1_005, held, &mut out)
-        .unwrap();
+    let number = link.state_held(Some(4), (7, dlh()), 1_005, held, &mut out);
+    assert_eq!(number, Ok(5));
     let m = sent(&out)[0];
     assert_eq!((m.header.number, m.header.reference), (5, Some(4)));
     out.clear();

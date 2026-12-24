@@ -597,7 +597,7 @@ impl Link {
 
     /// State what we hold of a flight. A statement is outside the numbered exchanges: it is not
     /// answered by an acknowledgement or sent again, and its number is its own count's. `answers` is
-    /// the number of the statement it answers, none for one of our own.
+    /// the number of the statement it answers, none for one of our own. Gives the statement's number.
     pub fn state_held(
         &mut self,
         answers: Option<u16>,
@@ -605,7 +605,7 @@ impl Link {
         count: u32,
         held: Held,
         out: &mut Outbox,
-    ) -> Result<(), SendError> {
+    ) -> Result<u16, SendError> {
         if self.state != LinkState::Up {
             return Err(SendError::NotUp);
         }
@@ -624,7 +624,7 @@ impl Link {
         }
         self.counters.statements_sent += 1;
         out.send(message);
-        Ok(())
+        Ok(number)
     }
 
     /// Answer a request that [`Event::Request`] reported.

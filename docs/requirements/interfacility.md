@@ -572,7 +572,13 @@ standing check, OA-IFC-032.
   stated by us too while it is in doubt here, so that the doubt can end; one not found, or ended, is stated as not held, and one that differs in
   one part of the identity from a flight of ours as held under another. Two GUFIs that are both there and differ are two flights,
   whatever they are called. A statement goes to the check of the bound flight it is about before that of one not bound,
-  whatever name it carries. A neighbour's statements touch only the check with
+  whatever name it carries. A flight not bound here that the neighbour states under another name with the same GUFI is the same flight, and its doubt
+  goes on under the new name. A flight that ends here is stated as not held, though it is bound no longer, till the
+  neighbour's answer to our latest statement agrees, a statement the neighbour makes by itself does,
+  or our controller has been told; one that ends while the link is
+  down is stated when it is back. With a neighbour that has said nothing of the flight it is told of once and stated on. At most 64
+  ended flights are kept so for a neighbour (`MAX_BOUND`); past that the oldest is dropped, and told if it was not.
+  A neighbour's statements touch only the check with
   that neighbour, and nothing is stated or told on a link that is not up, which is told as a lost link (OA-IFC-023).
   - **Source.** Ours. The 38 seconds are every send of an exchange in good order (three waits of 6 seconds, OA-IFC-011 and
     OA-IFC-012), in which the two tables differ rightly, and two intervals: the last statement that agreed may be one old when
@@ -593,8 +599,9 @@ standing check, OA-IFC-032.
     controller settles it or a source writes the handoff: the new start does not know whose it is. Point-outs are not stated.
     Two sides that both say another may mean two different facilities, which is not found. That a flight was let go of is
     known only to a side that saw or heard of its holder since it was bound there: after a restart it is learned again only
-    from the other side.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). A flight that ends on one side is not stated as ended. A clock that
+    from the other side. A flight neither side has bound any more is not checked: what the neighbour's sources write of it after
+    it has agreed that we do not hold it is not found. A facility that restarts does not know of the flights that ended before it.
+  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). A clock that
     steps forward, or a stall of 38 seconds, tells of every flight. The 38 seconds start again when a flight is bound. The work of one step is not bounded.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
@@ -617,6 +624,17 @@ standing check, OA-IFC-032.
     (`every_flight_that_differs_is_named_the_longest_untold_first`,
     `a_telling_pushed_out_before_it_was_taken_is_made_again`,
     `a_neighbour_silent_on_a_new_connection_has_its_time_before_it_is_told_of_again`);
+    `tools/oa-regional-session/tests/interfacility_findings/ended.rs`
+    (`a_flight_that_ended_here_and_is_ours_there_is_told_on_both_sides`,
+    `a_flight_that_ended_here_is_stated_till_the_neighbour_has_agreed`,
+    `a_flight_that_ended_here_is_stated_till_the_neighbour_states_what_agrees`,
+    `an_answer_from_before_a_flight_ended_does_not_end_its_check`,
+    `a_difference_over_an_ended_flight_that_is_settled_in_time_is_not_told`,
+    `a_flight_that_ended_here_is_told_though_the_neighbour_told_first_and_started_again`,
+    `a_doubt_about_a_flight_not_bound_ends_though_the_flight_was_amended`,
+    `a_flight_that_ended_while_the_link_was_down_is_stated_when_it_is_back`,
+    `a_flight_that_ended_here_is_told_once_with_a_neighbour_that_never_spoke_of_it`,
+    `past_the_room_for_ended_flights_the_oldest_is_told_and_dropped`);
     `tools/oa-regional-session/tests/interfacility_findings/codes.rs`
     (`an_owner_written_after_an_accept_is_the_one_that_has_the_flight`,
     `no_owner_on_either_side_is_told_only_when_somebody_had_the_flight`,

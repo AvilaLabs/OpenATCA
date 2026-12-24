@@ -10,6 +10,8 @@ mod facility;
 use facility::facility;
 #[path = "interfacility_findings/codes.rs"]
 mod codes;
+#[path = "interfacility_findings/ended.rs"]
+mod ended;
 #[path = "interfacility_findings/notices.rs"]
 mod notices;
 

@@ -46,13 +46,15 @@
 //!   sector; the feed writing any facility, one unknown to both among them, to either table at any
 //!   point of a handoff.
 //! * `unowned`: no owner in either table till the feed writes one; either record ending.
+//! * `alone`: a flight only we have bound, ending on either side, the feed writing its owner, with loss
+//!   and the link lost. What changes after it ended here is not judged: neither side has it bound.
 //! * `crowd`: more flights than a neighbour's share of the notices, with the neighbours of a side
 //!   made up to the most there can be, and the feed writing the owner of all of them at once.
 //! * `points` (starting with our request): point-outs asked of one sector and another, approved,
 //!   refused and cancelled, with loss. Judged while none has timed out: the two books hold the same
 //!   point-outs open, or both controllers have been told.
 //!
-//! `OA_IFC_DEPTH` sets the depth of every set (`owner` and `unowned`, the largest, are run to one less, `crowd` to two). Beyond it, orders of [`LENGTH`] actions drawn from
+//! `OA_IFC_DEPTH` sets the depth of every set (`owner`, `unowned` and `alone`, the largest, are run to one less, `crowd` to two). Beyond it, orders of [`LENGTH`] actions drawn from
 //! all of them are run from [`SEEDS`] seeds, and from [`LONG_SEEDS`] when asked for by name.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 // The flight's number names its key, its GUFI and its callsign alike.
@@ -334,6 +336,8 @@ struct Set {
     flights: usize,
     owner: Owner,
     neighbours: usize,
+    /// Only we bind the flight.
+    alone: bool,
     /// The point-out books are judged, while nothing in them has timed out.
     points: bool,
     /// What a sequence starts with when nothing has happened before it.
@@ -416,6 +420,13 @@ fn feed_set(name: &'static str) -> Set {
             all.extend([US_SIDE, THEM_SIDE, UNKNOWN].map(|who| Action::FeedAll(d, who)));
         }
         (Owner::Feed, vec![Action::Talk], all)
+    } else if name == "alone" {
+        let mut all = vec![Action::Talk, Action::Long, Action::Cut(0)];
+        for d in 0..2 {
+            all.extend([Action::LoseExchanges(d), Action::End(d, 0)]);
+            all.extend([US_SIDE, THEM_SIDE, UNKNOWN].map(|who| Action::Feed(d, 0, who)));
+        }
+        (Owner::Feed, vec![Action::Talk], all)
     } else if name == "feed" {
         let mut all = handoffs(1, &[US_SIDE]);
         for d in 0..2 {
@@ -441,6 +452,7 @@ fn feed_set(name: &'static str) -> Set {
         flights,
         owner,
         neighbours: 1,
+        alone: name == "alone",
         points: false,
         first: Action::Offer(US_SIDE, 0),
         start,
@@ -561,7 +573,7 @@ fn set(name: &'static str) -> Set {
             all.push(Action::LoseExchanges(3));
             all
         }
-        "feed" | "unowned" | "crowd" => return feed_set(name),
+        "feed" | "unowned" | "crowd" | "alone" => return feed_set(name),
         "points" => {
             points = true;
             first = Action::PointOut;
@@ -591,6 +603,7 @@ fn set(name: &'static str) -> Set {
         flights,
         owner,
         neighbours,
+        alone: false,
         points,
         first,
         start,
@@ -635,6 +648,8 @@ struct Side {
     /// Its flights are not bound again yet, but for one bound by an amendment.
     unbound: bool,
     bound: [bool; FLIGHTS],
+    /// Its flights are never bound: the other side alone has them.
+    never_binds: bool,
     /// The flights its table had in doubt when it last restarted, till the mark is off. The new
     /// start does not know who set the mark, which may be a source of its own, and leaves it.
     marked_before: [bool; FLIGHTS],
@@ -692,6 +707,11 @@ struct World {
     changed_s: [[usize; FLIGHTS]; 2],
     healed_s: usize,
     stepped_back: bool,
+    /// Only our side binds the flights, those that have ended there, and those of them of which
+    /// something changed since, or that a new start of ours knows nothing of: no side checks them.
+    alone: bool,
+    over: [bool; FLIGHTS],
+    unchecked: [bool; FLIGHTS],
     /// The longest the judge found a controller to have waited to be told.
     longest_s: usize,
 }
@@ -712,6 +732,9 @@ fn key(flight: usize) -> FlightKey {
 }
 
 fn bind(side: &mut Side, local: [u8; 4], flight: usize) {
+    if side.never_binds {
+        return;
+    }
     let subject = PoSubject {
         gufi: gufi(flight),
         address: 0x00ab_0000 + flight as u32,
@@ -727,7 +750,7 @@ fn bind(side: &mut Side, local: [u8; 4], flight: usize) {
 }
 
 impl World {
-    fn new(flights: usize, owner: Owner, neighbours: usize) -> Self {
+    fn new(flights: usize, owner: Owner, neighbours: usize, alone: bool) -> Self {
         let side = |local: [u8; 4]| Side {
             ifc: bridge(local, 1),
             flights: table(local, owner, flights),
@@ -736,6 +759,7 @@ impl World {
             ended: [false; FLIGHTS],
             unbound: false,
             bound: [false; FLIGHTS],
+            never_binds: alone && local != US,
             marked_before: [false; FLIGHTS],
             starts: 1,
             sequence: 100,
@@ -758,6 +782,9 @@ impl World {
             changed_s: [[0; FLIGHTS]; 2],
             healed_s: 0,
             stepped_back: false,
+            alone,
+            over: [false; FLIGHTS],
+            unchecked: [false; FLIGHTS],
             longest_s: 0,
         };
         for i in 0..world.sides.len() {
@@ -844,6 +871,7 @@ impl World {
                 let pair = self.pair(p, f);
                 if self.beliefs[p - 1][f] != Some(pair) {
                     self.beliefs[p - 1][f] = Some(pair);
+                    self.unchecked[f] |= self.over[f];
                     self.changed_s[p - 1][f] = self.gone_s;
                     self.sides[US_SIDE].told[p - 1][f] = None;
                     self.sides[p].told[0][f] = None;
@@ -965,6 +993,9 @@ impl World {
         for f in 0..self.flights {
             let marked = self.view(i, f).1;
             self.sides[i].marked_before[f] = marked;
+        }
+        for f in 0..self.flights {
+            self.unchecked[f] |= i == US_SIDE && self.over[f];
         }
         let side = &mut self.sides[i];
         side.starts += 1;
@@ -1142,6 +1173,9 @@ impl World {
             }
         };
         self.pump();
+        for f in 0..self.flights {
+            self.over[f] |= self.alone && self.sides[US_SIDE].ended[f];
+        }
         done
     }
 
@@ -1264,6 +1298,11 @@ impl World {
                     continue;
                 }
                 any = true;
+                // One that has not bound a flight hears of an owner only while the other states it.
+                let nobodys = self.alone && a.holder.is_none() && b.holder.is_none();
+                if nobodys || self.unchecked[f] {
+                    continue;
+                }
                 // A flight one of us has given to a third facility is no failure of this exchange.
                 differ |= [a, b]
                     .iter()
@@ -1415,7 +1454,7 @@ impl Tally {
 
 /// Runs `prefix` and judges it; whether every action of it could be carried out.
 fn run(set: &Set, prefix: &[Action], tally: &mut Tally) -> bool {
-    let mut world = World::new(set.flights, set.owner, set.neighbours);
+    let mut world = World::new(set.flights, set.owner, set.neighbours, set.alone);
     for &action in &set.start {
         assert!(world.act(action), "{action:?}");
     }
@@ -1525,7 +1564,7 @@ fn report(name: &'static str) -> (usize, usize) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEPTH);
     let depth = match name {
-        "owner" | "unowned" => depth - 1,
+        "owner" | "unowned" | "alone" => depth - 1,
         "crowd" => depth - 2,
         _ => depth,
     };
@@ -1573,17 +1612,18 @@ fn at_rest_the_two_facilities_agree_or_both_controllers_have_been_told() {
         "feed",
         "unowned",
         "crowd",
+        "alone",
         "points",
     ]
     .map(report);
     assert_eq!(
         found.map(|f| f.0),
-        [0; 15],
+        [0; 16],
         "runs that left a controller untold"
     );
     assert_eq!(
         found.map(|f| f.1),
-        [0; 15],
+        [0; 16],
         "runs with nothing lost that left the tables differing"
     );
 }
@@ -1658,7 +1698,8 @@ fn random_order(seed: u64) -> (Vec<Action>, Option<String>, [usize; 2]) {
         4 => Owner::Nobody,
         _ => Owner::Ours,
     };
-    let mut world = World::new(flights, owner, neighbours);
+    let alone = neighbours == 1 && below(4) == 0;
+    let mut world = World::new(flights, owner, neighbours, alone);
     let mut done = Vec::new();
     // A draw that cannot be carried out is no action of the order.
     for _ in 0..LENGTH * 40 {
@@ -1748,10 +1789,11 @@ fn at_rest_one_action_deeper_no_difference_is_left_untold() {
         ("feed", 7),
         ("unowned", 6),
         ("crowd", 5),
+        ("alone", 6),
         ("points", 7),
     ]
     .map(|(name, depth)| report_to(name, depth));
-    assert_eq!(found, [(0, 0); 14]);
+    assert_eq!(found, [(0, 0); 15]);
 }
 
 // REQ: OA-IFC-026, OA-IFC-032

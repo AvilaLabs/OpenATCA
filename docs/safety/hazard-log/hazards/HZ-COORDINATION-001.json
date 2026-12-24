@@ -1182,6 +1182,56 @@
       "test_name": "a_neighbour_silent_on_a_new_connection_has_its_time_before_it_is_told_of_again"
     },
     {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_here_and_is_ours_there_is_told_on_both_sides"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_here_is_stated_till_the_neighbour_has_agreed"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_here_is_stated_till_the_neighbour_states_what_agrees"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "an_answer_from_before_a_flight_ended_does_not_end_its_check"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_difference_over_an_ended_flight_that_is_settled_in_time_is_not_told"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_here_is_told_though_the_neighbour_told_first_and_started_again"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_doubt_about_a_flight_not_bound_ends_though_the_flight_was_amended"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_while_the_link_was_down_is_stated_when_it_is_back"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "a_flight_that_ended_here_is_told_once_with_a_neighbour_that_never_spoke_of_it"
+    },
+    {
+      "requirement_id": "OA-IFC-032",
+      "file": "tools/oa-regional-session/tests/interfacility_findings/ended.rs",
+      "test_name": "past_the_room_for_ended_flights_the_oldest_is_told_and_dropped"
+    },
+    {
       "requirement_id": "OA-IFC-033",
       "file": "tools/oa-regional-session/tests/interfacility_findings/codes.rs",
       "test_name": "a_facility_with_no_feed_code_or_one_used_twice_is_refused_at_the_start"
