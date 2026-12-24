@@ -47,23 +47,13 @@
     "OA-MVA-009",
     "OA-MVA-010",
     "OA-MVA-011",
-    "OA-MVA-012",
-    "OA-MVA-014",
     "OA-MVA-021",
     "OA-MVA-022",
     "OA-MVA-023",
     "OA-MVA-074",
-    "OA-MVA-075",
-    "OA-MVA-076",
-    "OA-MVA-077",
     "OA-MVA-078",
-    "OA-MVA-079",
-    "OA-MVA-080",
-    "OA-MVA-081",
     "OA-MVA-082",
     "OA-MVA-083",
-    "OA-MVA-084",
-    "OA-MVA-085",
     "OA-TIFF-001",
     "OA-TIFF-002",
     "OA-TIFF-003",
@@ -275,16 +265,6 @@
       "test_name": "ring_integrity_counts_defects_without_repairing"
     },
     {
-      "requirement_id": "OA-MVA-012",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "coverage_finds_gaps_and_overlaps"
-    },
-    {
-      "requirement_id": "OA-MVA-014",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "terrain_scan_takes_samples_inside_the_polygon_only"
-    },
-    {
       "requirement_id": "OA-MVA-021",
       "file": "crates/oa-mva/src/tests.rs",
       "test_name": "sub_area_chart_names_load_with_their_sub_area"
@@ -305,39 +285,9 @@
       "test_name": "the_antimeridian_aliases_answer_alike"
     },
     {
-      "requirement_id": "OA-MVA-075",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "sector_with_nodata_is_incomplete_and_margin_is_upper_bound"
-    },
-    {
-      "requirement_id": "OA-MVA-076",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "non_finite_terrain_samples_are_nodata_in_the_scan"
-    },
-    {
-      "requirement_id": "OA-MVA-077",
-      "file": "crates/oa-mva/src/check/coverage.rs",
-      "test_name": "a_small_cell_area_matches_the_exact_wgs84_zone_area"
-    },
-    {
       "requirement_id": "OA-MVA-078",
       "file": "crates/oa-mva/src/tests.rs",
       "test_name": "namespaced_attributes_do_not_stand_in_for_the_expected_ones"
-    },
-    {
-      "requirement_id": "OA-MVA-079",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "a_chart_across_the_antimeridian_is_refused_not_overflowed"
-    },
-    {
-      "requirement_id": "OA-MVA-080",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "every_pair_of_three_overlapping_sectors_is_reported_in_any_order"
-    },
-    {
-      "requirement_id": "OA-MVA-081",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "overlap_cap_stops_the_painting"
     },
     {
       "requirement_id": "OA-MVA-082",
@@ -348,16 +298,6 @@
       "requirement_id": "OA-MVA-083",
       "file": "crates/oa-mva/src/tests.rs",
       "test_name": "ring_checks_refuse_a_sector_over_the_pair_budget_before_testing_any_pair"
-    },
-    {
-      "requirement_id": "OA-MVA-084",
-      "file": "crates/oa-mva/src/tests.rs",
-      "test_name": "clearance_refuses_a_sector_that_is_not_in_the_model_instead_of_reading_it_as_empty"
-    },
-    {
-      "requirement_id": "OA-MVA-085",
-      "file": "crates/oa-mva/src/check/coverage.rs",
-      "test_name": "overlaps_that_tie_on_cells_and_names_keep_the_sector_pair_order"
     },
     {
       "requirement_id": "OA-TIFF-001",

@@ -2153,28 +2153,11 @@ FAA value.
 - **OA-MVA-011** Ring integrity is counted and never repaired: open rings, proper crossings,
   touching edge pairs, zero-width spikes, repeated vertices, zero-area rings, clockwise
   exteriors, and holes outside their exterior.
-- **OA-MVA-012** Coverage of a chart is rasterised and reports gaps (uncovered pockets inside
-  the union of its sectors) and overlaps (cells claimed by two sectors) with areas, with sectors
-  that share an edge neither overlapping nor leaving a gap.
-- **OA-MVA-013** Sector labels are read from `pdftotext -raw` text and compared with the XML:
-  matched, mismatched, missing from the PDF and extra on the PDF are reported separately.
-- **OA-MVA-014** Terrain maxima take only the samples whose centres lie inside the sector
-  polygon, count no-data samples separately, and the margin is the minimum altitude less the
-  higher of the terrain and obstacle maxima; it is an upper bound when the sector has a nodata
-  sample or a missing tile (OA-MVA-075).
 - **OA-MVA-015** On the real FAA files (`OPENATCA_DATA/raw/mva`) all 35 messages load with no
   refusal: 423 sectors, 604 rings, altitudes 2,000 to 4,300 ft, and queries at known places answer.
   Verified by a data run, not in CI.
 - **OA-MVA-016** On the real files every ring closes, no polygon crosses itself, and there are no
   spikes, zero-area rings or holes outside their exterior. Verified by a data run, not in CI.
-- **OA-MVA-017** On the real files no gap between the sectors of a chart is 10 raster cells (about
-  0.1 nm2) or larger, and no overlap is 2 nm2 or larger. Verified by a data run, not in CI.
-- **OA-MVA-018** On the real files every sector altitude that appears on its PDF plot equals the XML
-  value, except the two charts recorded as findings (CVG FUS3 and TOL FUS5); the test requires
-  `pdftotext`. Verified by a data run, not in CI.
-- **OA-MVA-019** On the real Rockford FUS3 chart (every chart with `OPENATCA_MVA_FULL`) the 3DEP
-  terrain and DOF obstacle maxima are found for every sector and every margin is positive. Verified
-  by a data run, not in CI.
 - **OA-MVA-021** A message named `<FAC>_<SUB>_MVA[_<year>][_v<n>]` (`SAV_LHW_MVA_2022`) loads as
   a sub-area chart of facility FAC with set kind `Sub` and the sub-area kept per sector and per
   chart; the same facility and sub-area twice is a duplicate, another sub-area is not.
@@ -2189,39 +2172,15 @@ FAA value.
   distance and radius queries give the same answer for a point at +180 and at -180, and a sector
   on either side of the seam is found from either alias (a sector whose own extent crosses the
   seam is refused at load by the extent limit).
-- **OA-MVA-075** A sector whose terrain scan met any nodata sample or missing tile is incomplete
-  (`terrain_complete` is false) and its margin is kept as an upper bound.
-- **OA-MVA-076** A non-finite terrain sample is counted as nodata in the sector scan, never as a
-  known elevation; a sector with only such samples has no terrain maximum.
-- **OA-MVA-077** Coverage cell areas and overlap extents use the WGS-84 meridian and prime-vertical radii at the
-  latitude, within 1e-4 of the exact authalic zone area for a 0.1 degree cell at 45 N.
 - **OA-MVA-078** An attribute is matched by namespace and local name: `uom`, `srsName`, `srsDimension`,
   `interpolation` and `indeterminatePosition` are the unprefixed attributes, `id` is `gml:id`, `type` is
   `xlink:type` and `nil` is `xsi:nil`. Any other qualified attribute, such as `x:uom` beside `uom`, and
   any repeat of a qualified name, is refused in either order.
-- **OA-MVA-079** A chart whose sectors span more than 180 degrees of longitude (one either side of the
-  antimeridian) is refused by the coverage check with an error naming the antimeridian; the extent is
-  computed without 32-bit overflow.
-- **OA-MVA-080** Every unordered pair of sectors that share a cell is reported as an overlap, however many
-  sectors cover the cell (three identical polygons give three pairs of equal area in any order); a cell
-  with more than 16 owners, or more than 8 million overlap records, refuses the chart.
-- **OA-MVA-081** Rasterising stops as soon as the overlap-record cap is reached (the remaining sectors are
-  not painted), and a chart is also refused once its cell visits (one per cell of each sector, so
-  overlap repeats count, one per row of a sector's row table and one per row an edge crosses) pass
-  `MAX_CELL_VISITS` (40 million, about 6 times the largest real chart's 6.99 million), so the cost of a refusal, and of an accepted chart, is bounded by that budget.
 - **OA-MVA-082** Namespace URIs are compared in their expanded form (read with `oa_xml::ns_uri_bytes`), so an
   AIXM, GML, XLink or XSI namespace written with character references loads like the plain one.
 - **OA-MVA-083** The ring checks need a number of edge pairs known from the ring sizes (every pair of
   edges of a sector); a sector over `MAX_SECTOR_EDGE_PAIRS`, or a model over `MAX_MODEL_EDGE_PAIRS`,
   is refused with an error before any pair is tested. The real charts are under a quarter of both.
-- **OA-MVA-084** The terrain and obstacle scan refuses, with an error, a sector that is not in the model,
-  obstacle columns of different lengths, a terrain grid without a valid lattice or shorter than its
-  dimensions, and work over `MAX_CLEARANCE_WORK` (rows, edge rows, cells, pair tests, counted before
-  they are built); a NaN percentile is NaN.
-- **OA-MVA-085** The overlaps of a chart come out in one fixed order: largest first, then by sector name, then
-  (two pairs that tie on both) by the sector pair as the model orders the sectors, and the pairs are collected in
-  an ordered map, never a hash map, so the report is the same on every run and whatever order the pairs were
-  found in. Tested with two pairs that tie on cells and names, collected in every order.
 
 ## Runway geometry and occupancy (oa-runway)
 

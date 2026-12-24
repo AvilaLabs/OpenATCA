@@ -182,10 +182,6 @@ dependencies = [
 name = "oa-demo-scenario"
 version = "0.0.1"
 dependencies = [
- "oa-arinc424",
- "oa-geo",
- "oa-ieee",
- "oa-math",
  "oa-sha256",
 ]
 
@@ -445,12 +441,9 @@ dependencies = [
 name = "oa-mva"
 version = "0.0.1"
 dependencies = [
- "oa-dof",
  "oa-math",
  "oa-sealed",
- "oa-tiff",
  "oa-xml",
- "oa-zip",
 ]
 
 [[package]]

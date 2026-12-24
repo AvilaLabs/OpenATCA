@@ -506,9 +506,6 @@ This check is a library. No product binary runs it yet, and it has been run only
 
 ### Demo scenario and browser demo (oa-demo-scenario, oa-demo-engine)
 
-- **OA-DEMO-001** A normal-landing approach final requires exactly one published MAP marker in
-  CIFP description column 43, includes the MAP fix, and excludes later missed-approach legs from
-  normal-landing geometry. Missing or ambiguous MAP markers refuse the final route.
 - **OA-DEMO-002** The browser engine accepts every i32 pointer coordinate without arithmetic
   overflow. A point outside the target pick radius produces a normal miss and no selection;
   valid target picking retains its existing nearest-target semantics.

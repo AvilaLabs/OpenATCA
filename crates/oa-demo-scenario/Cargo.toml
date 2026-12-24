@@ -10,12 +10,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-# Workspace core dependencies (RULESET F1): navigation-free geometry and deterministic math.
-oa-geo = { path = "../oa-geo" }
-oa-ieee = { path = "../oa-ieee" }
-oa-math = { path = "../oa-math" }
-# Workspace shell dependencies (RULESET F1): portable CIFP source resolution and OASD digest validation.
-oa-arinc424 = { path = "../oa-arinc424" }
+# Workspace shell dependency (RULESET F1): OASD digest validation.
 oa-sha256 = { path = "../oa-sha256" }
 
 [package.metadata.openatca]

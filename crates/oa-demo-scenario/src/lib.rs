@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Deterministic synthetic scenario library with separate pure core and preparation shell.
+//! The prepared synthetic scenario of the browser demonstration: its report sample and the parser of
+//! the committed asset.
 
 // B10: 64-bit native targets and the audited wasm32-unknown-unknown target are supported.
 #[cfg(not(any(
@@ -17,7 +18,4 @@ pub mod core;
 pub mod shell;
 
 pub use crate::core::*;
-pub use crate::shell::{
-    resolve_procedure_route, resolve_route_chain, AltitudeValueKind, ArtifactError, ArtifactHeader,
-    RouteResolveError, ScenarioArtifact, ScenarioArtifactRecord,
-};
+pub use crate::shell::{ArtifactError, ArtifactHeader, ScenarioArtifact, ScenarioArtifactRecord};

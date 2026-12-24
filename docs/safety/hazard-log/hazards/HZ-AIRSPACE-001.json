@@ -94,7 +94,6 @@
     "OA-RTE-015",
     "OA-RTE-016",
     "OA-ADAPT-004",
-    "OA-DEMO-001",
     "OA-ASP-079",
     "OA-ASP-080",
     "OA-ASP-081",
@@ -627,11 +626,6 @@
       "requirement_id": "OA-NOTAM-030",
       "file": "crates/oa-notam/tests/notam.rs",
       "test_name": "known_elements_the_decoder_does_not_read_are_counted_as_ignored"
-    },
-    {
-      "requirement_id": "OA-DEMO-001",
-      "file": "crates/oa-demo-scenario/src/shell/resolve.rs",
-      "test_name": "approach_final_stops_at_explicit_map_and_requires_the_marker"
     },
     {
       "requirement_id": "OA-ASP-079",

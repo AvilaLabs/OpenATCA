@@ -1,6 +1,5 @@
-//! Real-data validation against the FAA MVA and MIA charts (AIXM 5.1 and PDF), the 3DEP tiles
-//! and the Digital Obstacle File. Reads `OPENATCA_DATA` (the openatca-data directory) and fails
-//! when it is unset or the files are absent (the tests are `#[ignore]`d; run them with `--ignored`). Run with `--nocapture` for the reports.
+//! Real-data validation against the FAA MVA and MIA charts (AIXM 5.1). Reads
+//! `OPENATCA_DATA` (the openatca-data directory) and fails when it is unset or the files are absent (the tests are `#[ignore]`d; run them with `--ignored`). Run with `--nocapture` for the reports.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,7 +7,7 @@
     clippy::indexing_slicing
 )]
 
-use oa_mva::check::{clearance, coverage, pdf, rings};
+use oa_mva::check::rings;
 use oa_mva::*;
 use std::path::PathBuf;
 
@@ -21,26 +20,15 @@ fn mva_dir() -> PathBuf {
     p
 }
 
-fn loaded() -> (PathBuf, DirLoad) {
-    let dir = mva_dir();
-    let l = load_directory(&dir).unwrap();
-    (dir, l)
-}
-
-fn label(m: &Model, c: usize) -> String {
-    let s = sector_range_of_chart(m, c).start;
-    format!(
-        "{} {}",
-        facility_text(m, SectorIx(s as u32)),
-        m.chart_set[c].name()
-    )
+fn loaded() -> DirLoad {
+    load_directory(&mva_dir()).unwrap()
 }
 
 // REQ: OA-MVA-015
 #[test]
 #[ignore = "needs OPENATCA_DATA real data"]
 fn real_charts_all_load_with_no_refusal() {
-    let (_, l) = loaded();
+    let l = loaded();
     for (name, r) in &l.files {
         assert!(r.is_ok(), "{name}: {r:?}");
     }
@@ -102,7 +90,7 @@ fn real_charts_all_load_with_no_refusal() {
 #[test]
 #[ignore = "needs OPENATCA_DATA real data"]
 fn real_rings_close_and_do_not_cross() {
-    let (_, l) = loaded();
+    let l = loaded();
     let m = &l.model;
     let (mut most, mut total) = (0u64, 0u64);
     for i in 0..sector_count(m) {
@@ -120,133 +108,6 @@ fn real_rings_close_and_do_not_cross() {
     assert_eq!(r.spikes, 0);
     assert_eq!(r.holes_outside, 0);
     assert_eq!(r.zero_area, 0);
-}
-
-// REQ: OA-MVA-017
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_coverage_has_no_large_gap() {
-    let (_, l) = loaded();
-    let m = &l.model;
-    let (mut gaps, mut overlaps) = (0, 0);
-    let mut worst_gap = 0;
-    let mut worst_overlap = 0.0f64;
-    let mut most_visits = 0u64;
-    for c in 0..chart_count(m) {
-        let (r, visits) = coverage::chart_coverage_budget(m, c, coverage::MAX_CELL_VISITS);
-        let r = r.unwrap();
-        most_visits = most_visits.max(visits);
-        eprintln!("{}: {visits} cell visits", label(m, c));
-        gaps += r.gaps.len();
-        overlaps += r.overlaps.len();
-        worst_gap = worst_gap.max(r.gaps.first().map_or(0, |g| g.cells));
-        worst_overlap = worst_overlap.max(r.overlaps.first().map_or(0.0, |o| o.area_nm2));
-        eprintln!(
-            "{}: {} gaps, {} overlaps",
-            label(m, c),
-            r.gaps.len(),
-            r.overlaps.len()
-        );
-    }
-    eprintln!("total {gaps} gaps (largest {worst_gap} cells), {overlaps} overlapping pairs (largest {worst_overlap:.2} nm2)");
-    eprintln!(
-        "most cell visits for one chart {most_visits} of {}",
-        coverage::MAX_CELL_VISITS
-    );
-    // The budget is several times the largest real chart's need.
-    assert!(most_visits.saturating_mul(4) < coverage::MAX_CELL_VISITS);
-    // Every pocket between sectors is smaller than a few cells (a sliver along a shared edge)
-    // and every overlap is under 2 square nautical miles.
-    assert!(worst_gap < 10, "a gap of {worst_gap} cells");
-    assert!(worst_overlap < 2.0);
-}
-
-// REQ: OA-MVA-018
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_altitudes_agree_with_the_pdf_plots() {
-    let (dir, l) = loaded();
-    // seal-allow: checks that a fixed tool is installed; reads no data
-    if std::process::Command::new("pdftotext")
-        .arg("-v")
-        .output()
-        .is_err()
-    {
-        panic!("pdftotext is not installed: the PDF cross-check cannot run");
-    }
-    let m = &l.model;
-    let (mut matched, mut bad_charts) = (0, Vec::new());
-    for (c, st) in pdf::check_all(m, &dir).into_iter().enumerate() {
-        match st {
-            pdf::PdfStatus::Checked(r) => {
-                matched += r.matched;
-                if !r.mismatched.is_empty() {
-                    bad_charts.push(r.chart.clone());
-                }
-            }
-            pdf::PdfStatus::Unavailable(why) => eprintln!("{}: not verified: {why}", label(m, c)),
-        }
-    }
-    eprintln!("{matched} sector altitudes match their PDF; charts with mismatches: {bad_charts:?}");
-    assert!(matched >= 390);
-    // Known disagreements (recorded as findings): the CVG FUS3 and TOL FUS5 plots carry the
-    // same nine labels, which match neither chart's XML.
-    for c in &bad_charts {
-        assert!(c == "CVG FUS3" || c == "TOL FUS5", "new mismatch in {c}");
-    }
-}
-
-// REQ: OA-MVA-019
-#[test]
-#[ignore = "needs OPENATCA_DATA real data"]
-fn real_clearance_of_one_chart_against_terrain_and_obstacles() {
-    let (_, l) = loaded();
-    let root = PathBuf::from(std::env::var_os("OPENATCA_DATA").unwrap());
-    let tiles = root.join("raw/terrain/3dep");
-    let zip = root.join("raw/dof/DOF_260927.zip");
-    assert!(
-        tiles.is_dir() && zip.is_file(),
-        "terrain tiles {} or DOF {} are absent",
-        tiles.display(),
-        zip.display()
-    );
-    let m = &l.model;
-    let bytes = oa_sealed::open(&zip)
-        .map_err(oa_zip::ZipError::Io)
-        .and_then(oa_zip::read_archive)
-        .unwrap();
-    let dat = oa_zip::Archive::parse(&bytes)
-        .unwrap()
-        .extract("DOF.DAT")
-        .unwrap();
-    let dof = oa_dof::parse_dof(&dat).unwrap();
-    // Rockford FUS3 by default (one terrain tile); every chart with OPENATCA_MVA_FULL.
-    let full = std::env::var_os("OPENATCA_MVA_FULL").is_some();
-    let sectors: Vec<SectorIx> = (0..chart_count(m))
-        .filter(|&c| full || label(m, c) == "RFD FUS3")
-        .flat_map(|c| sector_range_of_chart(m, c))
-        .map(|i| SectorIx(i as u32))
-        .collect();
-    assert!(!sectors.is_empty());
-    let res = clearance::clearance(m, &sectors, &tiles, &dof).unwrap();
-    let mut margins = Vec::new();
-    for c in &res {
-        let mg = clearance::margin_ft(c).expect("every sector holds terrain");
-        eprintln!(
-            "{} {} {}: MVA {} terrain {:?} obstacle {:?} margin {mg:.0}",
-            c.facility,
-            c.set,
-            c.sector_id,
-            c.min_alt_ft,
-            c.terrain_max_ft.map(f64::round),
-            c.obstacle_max_ft
-        );
-        assert!(c.terrain_samples > 0 && c.tiles_missing == 0 || full);
-        margins.push(mg);
-    }
-    // The sector minimum is above its own terrain everywhere, with room: a negative margin
-    // would be a finding to report, and the Rockford chart has none.
-    assert!(margins.iter().all(|&x| x > 0.0), "{margins:?}");
 }
 
 // REQ: OA-MVA-024

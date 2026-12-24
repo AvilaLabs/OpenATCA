@@ -1,9 +1,5 @@
-//! CIFP resolution, OASD parsing and other I/O-adjacent preparation interfaces.
+//! The parser of the prepared OASD asset.
 
 mod artifact;
-mod resolve;
 
 pub use artifact::{ArtifactError, ArtifactHeader, ScenarioArtifact, ScenarioArtifactRecord};
-pub use resolve::{
-    resolve_procedure_route, resolve_route_chain, AltitudeValueKind, RouteResolveError,
-};

@@ -1,4 +1,4 @@
-// REQ: OA-DEMO-001 — exercise the actual browser module, then replay the same inputs natively.
+// Exercises the actual browser module, then replays the same inputs natively.
 import assert from 'node:assert/strict';
 import {readFile, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';

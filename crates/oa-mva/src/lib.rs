@@ -14,9 +14,7 @@
 //! * [`min_altitude_at`], [`sectors_within_radius`] (core, pure): the queries. A point on a
 //!   sector's edge is inside it, and a point on a hole's edge is inside the sector too, so the
 //!   queries err toward the higher altitude (the conservative side for a warning).
-//! * [`check`] (shell, offline): the validation behind `oa-mva-check`: ring integrity, sector
-//!   coverage gaps and overlaps, the PDF cross-check, and the clearance of each sector against
-//!   terrain and obstacles.
+//! * [`check`]: ring integrity of a loaded chart, which the session requires before it uses one.
 //!
 //! Geometry is planar in longitude/latitude: the AIXM surfaces are `interpolation="planar"` in
 //! CRS84 and the FAA densifies arcs into vertices, so a straight edge here is the straight edge

@@ -10,60 +10,22 @@ not a reconstruction or measurement of ORD demand.
 flight-identification labels and must not be presented as real workstation fields. This scenario
 does not assert deployed command grammar or exact workstation responses.
 
-## Portable intent
+## Crate
 
-`oa-demo-scenario` is a split Rust crate. `core/` holds pure, bounded intent, traffic and turn
-geometry; `shell/` resolves public CIFP input and validates OASD bytes. Its public records represent a versioned
-scenario request, exact public procedure references, source provenance, and generated synthetic
-flight plans. Time values are integer milliseconds since scenario T0. The fixed seed determines
-only deterministic +/-15-second synthetic arrival jitter and route-variant assignment. The
-baseline scenario's seed is `0x4F52442D4E505631` (`ORD-NPV1`). It does not add entropy or modify
-public geometry or performance inputs. Input event records for the browser host use
-`virtual_time_ms: u64`, a typed `input_kind: u8`, and bounded type-specific bytes; JavaScript may
-not send aircraft truth. Rust owns scenario events and traffic rules. The host returns canonical
-display-list/frame bytes and bounded health counters; hashes apply to those canonical bytes.
+`oa-demo-scenario` holds the report sample (`SyntheticReport`), the size of the push and the parser of the
+prepared asset (`ScenarioArtifact`). The generator that made the asset (the CIFP route resolver, the schedule
+and the traffic materializer) is not in the tree, because no program called it. It is in the history at
+819cf9c. The committed asset is not regenerated. The fixed seed is `0x4F52442D4E505631` (`ORD-NPV1`).
 
-`resolve_procedure_route` / `resolve_route_chain` resolve selected CIFP transitions using fix
-positions carried by the parsed CIFP. Unsupported or ambiguous fix records refuse the route;
-they are not replaced with guessed coordinates. A selected normal arrival is assembled from its
-published STAR transition, common route and runway transition, followed by the selected published
-approach transition and final route when those records resolve and their fix endpoints join. If
-the STAR exit and approach entry are different published fixes, the caller must request a
-synthetic direct segment explicitly, and it is recorded as a separate `SYN/DCT` route reference. That straight
-geodesic flight-plan segment uses only the two source fixes; it is a declared synthetic scenario
-assumption, not a published CIFP leg or operational route, and must appear in the fidelity delta.
-`materialize_traffic` generates scenario-owned fixed-width `SyntheticReport` samples with relative virtual time. The browser
-runtime does not depend on the ADS-B parser or wire-format package. The samples are
-simulated traffic, not a performance model or captured aircraft data.
-
-No preparation command is built. The crate's `shell` functions resolve the public CIFP routes and
-validate prepared assets; a caller supplies the inputs below and writes the outputs.
-
-The default scenario assumptions are supplied explicitly by the caller: nominal groundspeed,
-an independent synthetic indicated-airspeed proxy, initial altitude, maximum synthetic vertical
-rate, and sample cadence. Groundspeed determines synthetic position and timing; the IAS proxy is
-checked separately against CIFP speed restrictions and the selected profile VMO. No atmosphere
-or wind model converts between them. The generator follows WGS-84 geodesics between CIFP fixes
-and currently changes heading instantaneously at fixes. It does not execute course-to-fix,
-course-to-altitude, vector/intercept, manual-termination, or holding path-terminator semantics. A
-`SYN/DCT` connector, when selected, is an explicit synthetic straight geodesic between two
-published endpoint fixes, not a published leg. These paths are source-ordered synthetic geometry,
-not operational procedure compliance or a realistic B738 trajectory. It rejects invalid
-coordinates, fix-order changes, unsupported altitudes, excessive vertical rate, and out-of-range
-timestamps. These assumptions describe the synthetic demo path only; they must remain in scenario
-provenance and outside any controller-facing screen.
-
-`build_fly_by_fillet` is a separate pure geometry helper for a single A→B→C waypoint triple. It
-uses the existing B-centered AEQD frame, an explicit radius (or `speed / turn_rate` helper), and
-bounded arc sampling. It refuses degenerate/reversal turns and legs shorter than the requested
-tangent distances; it never reduces the chosen radius. This helper is not yet wired into
-`materialize_traffic` and does not validate CIFP flyover semantics, altitude/speed constraints,
-adjacent-fillet overlap, or full-route capture. It cannot be treated as evidence that generated
-traffic already follows bounded turns.
+The asset's traffic follows WGS-84 geodesics between the fixes of published CIFP procedures at a constant
+synthetic groundspeed of 220 kt and changes heading at once at each fix. A straight `SYN/DCT` segment joins a
+STAR to an approach that starts at another fix; it is a scenario assumption, not a published leg. The samples are simulated
+traffic, not a performance model or captured aircraft data. These assumptions stay in the scenario's provenance
+and outside any controller-facing screen.
 
 ## OASD v1 prepared asset
 
-The private preparation shell writes `ord-normal-push-v1.oasd` for the native/browser scenario
+`ord-normal-push-v1.oasd` is the prepared asset of the native and browser scenario
 engine. It is a 352-byte little-endian header followed by 32-byte little-endian records, bounded
 to 360,000 records and 16 MiB total. The header binds the scenario identifier, fixed seed, epoch,
 duration, report cadence, seven source SHA-256 digests, the digest of the exact record bytes, and
@@ -96,8 +58,7 @@ transition identifiers, and ordered fix sequence. These identify public navigati
 only. The source archive metadata currently listed in `DATA.md` is cycle 2026-10-29,
 `CIFP_261029.zip`, SHA-256
 `e3ff2b31a4f6ad3eda1342b83ada1ae399aae7bd8c1e67f3cacd5b288b5e141d`.
-The preparation tool must verify that pin before parsing and report the parser version and
-cycle. No raw archive or extracted CIFP bytes are committed.
+No raw archive or extracted CIFP bytes are committed.
 
 The first synthetic airframe is the Boeing 737-800 NG. Its public type-certificate upper bounds
 are VMO 340 KCAS and MMO Mach 0.82 (FAA Type Certificate Data Sheet A16WE, 737-800 series;
@@ -125,17 +86,10 @@ parameter are separately recorded; radar-site coverage, biases and position are 
 scenario assumptions unless independently sourced. All performance timing and sensor behavior
 in this scenario is synthetic.
 
-## Boundaries and next materialization gate
+## Boundaries
 
-- The initial route manifest will use only real procedure and airway identifiers resolved from
-  the pinned public CIFP. It will not invent a route, sector, or controller display element.
 - Evaluation sectors must be generated from public boundaries and explicitly labelled as
   evaluation geometry; no adaptation or reconstructed facility sector data is allowed.
-- Materialized traffic needs bounded, source-identified performance envelopes and a route
-  resolver that proves every generated route follows its selected public fixes/procedure legs.
-- Scenario output must be reproducible from format version, generator version, seed, public
-  input hashes, and performance-profile hashes. Any unsupported leg or input mismatch is a
-  hard refusal, not an approximate-success status.
 - Synthetic report quality/emitter fields are generated specifically to exercise the existing
   truth pipeline. They do not assert actual ADS-B transmitter performance or fidelity.
 - The WASM host receives only typed user events and clock deltas. It cannot submit synthetic
@@ -149,4 +103,4 @@ in this scenario is synthetic.
 - Boeing 737NG airport-planning document index: <https://www.boeing.com/commercial/airports/plan-manuals>
 - 14 CFR 91.117, aircraft speed: <https://www.ecfr.gov/current/title-14/chapter-I/subchapter-F/part-91/subpart-B/section-91.117>
 - Scenario requirements: private `DEMO_SPEC.md`, sections 3–7.
-- Parser reference: `crates/oa-arinc424`; radar profiles: `crates/oa-sensorsim/src/profile.rs`.
+- Radar profiles: `crates/oa-sensorsim/src/profile.rs`.

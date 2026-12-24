@@ -1,5 +1,8 @@
 # Retired requirement IDs: each appeared in the requirements register at some point and is no longer a current requirement.
 # oa-trace refuses a current requirement or a test tag that names any ID listed here.
+# OA-DEMO-001: the approach rule of the demo scenario generator, which no program called. Generator and rule are in the history at 819cf9c.
+# OA-MVA-012 to 014, 017 to 019, 075 to 077, 079 to 081, 084 and 085: the coverage, PDF label and terrain clearance checks of the MVA charts, written for a
+# program that was never built. The checks, their tests and the rules are in the history at 819cf9c and can be restored from there.
 OA-ACC-050
 OA-ACC-051
 OA-ACC-052
@@ -426,6 +429,7 @@ OA-CPR-219
 OA-CPR-220
 OA-CPR-221
 OA-CPR-222
+OA-DEMO-001
 OA-DSP-079
 OA-DSP-080
 OA-DSP-081
@@ -643,7 +647,21 @@ OA-MSAW-202
 OA-MSAW-203
 OA-MSAW-204
 OA-MSAW-205
+OA-MVA-012
+OA-MVA-013
+OA-MVA-014
+OA-MVA-017
+OA-MVA-018
+OA-MVA-019
 OA-MVA-020
+OA-MVA-075
+OA-MVA-076
+OA-MVA-077
+OA-MVA-079
+OA-MVA-080
+OA-MVA-081
+OA-MVA-084
+OA-MVA-085
 OA-NOTAM-018
 OA-NOTAM-020
 OA-NOTAM-021
