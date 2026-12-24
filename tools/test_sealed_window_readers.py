@@ -25,6 +25,16 @@ IN_NS = calendar.timegm((2026, 11, 21, 12, 0, 0)) * NS
 OUT_NS = calendar.timegm((2026, 11, 10, 12, 0, 0)) * NS
 
 
+def setUpModule():
+    """An empty data root of the tests' own: with none set the guard refuses everything."""
+    base = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(base.cleanup)
+    (Path(base.name) / sg.DATA_ROOT_SENTINEL).write_bytes(sg.DATA_ROOT_SENTINEL_BYTES)
+    setting = mock.patch.dict(os.environ, {"OPENATCA_DATA": os.path.realpath(base.name)})
+    setting.start()
+    unittest.addModuleCleanup(setting.stop)
+
+
 def sealed(text: str) -> bool:
     return sg.text_has_sealed_time(text.encode())
 
