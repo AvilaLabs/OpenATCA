@@ -53,7 +53,9 @@
     "OA-DIF-022",
     "OA-DIF-028",
     "OA-DIF-029",
-    "OA-DIF-053"
+    "OA-DIF-053",
+    "OA-DIF-054",
+    "OA-DSP-202"
   ],
   "source_refs": [
     {
@@ -83,6 +85,10 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DIF-053"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-054, OA-DSP-202"
     }
   ],
   "verification_refs": [
@@ -940,6 +946,51 @@
       "requirement_id": "OA-DIF-053",
       "file": "tools/oa-regional-session/src/frame_text.rs",
       "test_name": "a_text_that_fits_is_whole_and_a_longer_one_is_cut_at_a_piece_and_says_so"
+    },
+    {
+      "requirement_id": "OA-DIF-054",
+      "file": "crates/oa-display-interface/tests/report.rs",
+      "test_name": "a_report_of_minor_5_says_which_alerts_only_the_strip_shows"
+    },
+    {
+      "requirement_id": "OA-DIF-054",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "an_alert_the_strip_names_or_counts_is_presented_and_said_to_be_on_the_strip_alone"
+    },
+    {
+      "requirement_id": "OA-DIF-054",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "an_alert_whose_line_was_cut_off_the_row_is_not_presented"
+    },
+    {
+      "requirement_id": "OA-DSP-202",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "an_alert_the_strip_names_or_counts_is_presented_and_said_to_be_on_the_strip_alone"
+    },
+    {
+      "requirement_id": "OA-DSP-202",
+      "file": "crates/oa-reference-display/src/strip_row.rs",
+      "test_name": "names_go_from_the_sua_line_first_and_a_line_cut_short_is_not_held"
+    },
+    {
+      "requirement_id": "OA-DIF-054",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "an_alert_shown_by_the_strip_alone_is_counted_apart_and_raises_nothing"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "a_full_report_keeps_the_oldest_128_alerts_of_single_aircraft_ahead_of_the_conflict_warnings"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-reference-display/tests/report.rs",
+      "test_name": "alerts_of_single_aircraft_past_the_bound_wait_for_the_warnings_and_none_goes_before_terrain"
+    },
+    {
+      "requirement_id": "OA-DIF-053",
+      "file": "crates/oa-display-kit/tests/left_out.rs",
+      "test_name": "a_report_that_keeps_a_warning_or_a_newer_level_bust_for_one_of_the_oldest_128_fails"
     }
   ],
   "proof_refs": []

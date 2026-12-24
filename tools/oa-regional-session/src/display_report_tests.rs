@@ -276,6 +276,30 @@ fn pairs_below_warning_past_the_rows_are_counted_and_do_not_raise_the_status() {
     assert!(status_of(&frame, dif::STATUS_REQUIRED_NOT_PRESENTED).is_none());
 }
 
+// Derivation: the alert is presented, by the strip alone: the engine counts it apart, has nothing
+// not presented and raises nothing.
+// REQ: OA-DIF-054
+#[test]
+fn an_alert_shown_by_the_strip_alone_is_counted_apart_and_raises_nothing() {
+    let mut rig = Rig::new(2500);
+    let (_, at) = step_to_conflict(&mut rig, |g| g >= dif::GRADE_WARNING);
+    let bytes = rig.report(10_000_000);
+    let mut report = dif::decode_report(&bytes).expect("a report");
+    for item in &mut report.items {
+        (item.outcome, item.reason) = (dif::OUTCOME_PRESENTED, 0);
+    }
+    report.strip_only = vec![u16::try_from(at).expect("a place")];
+    let mut told = Vec::new();
+    dif::encode_report(&report, &mut told).expect("encodes");
+    let before = rig.runtime.display_report_counts();
+    let taken = rig.accept(&told).expect("taken");
+    assert_eq!(taken.not_presented, [0; dif::REASONS]);
+    let counts = rig.runtime.display_report_counts();
+    assert_eq!(counts.strip_only, before.strip_only + 1);
+    let frame = rig.step();
+    assert!(status_of(&frame, dif::STATUS_REQUIRED_NOT_PRESENTED).is_none());
+}
+
 // REQ: OA-DIF-018
 #[test]
 fn the_two_statuses_not_presented_are_counted_and_do_not_raise_the_status_again() {

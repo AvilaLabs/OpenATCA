@@ -347,17 +347,7 @@ impl Presentation {
             return;
         }
         self.noted = self.digest;
-        let required = |flags: &mut dyn Iterator<Item = u8>| {
-            flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count() as u64
-        };
-        let alerts = required(&mut self.frame.alerts.iter().map(|a| a.flags));
-        let statuses = required(&mut self.frame.statuses.iter().map(|s| s.flags));
-        self.monitor.frame_sent(
-            self.digest,
-            self.frame.header.sequence,
-            self.frame.header.engine_time_ns,
-            (alerts, statuses),
-        );
+        self.monitor.frame_sent(self.digest, &self.frame);
     }
 
     /// The last assembled frame as the display has it: its bytes, decoded.
@@ -634,6 +624,12 @@ impl RegionalRuntime {
         self.presentation
             .as_deref()
             .map_or_else(Default::default, |p| *p.monitor.counts())
+    }
+
+    /// Whether a frame of the session has held a special use airspace alert.
+    pub(crate) fn sent_sua_alert(&self) -> bool {
+        let p = self.presentation.as_deref();
+        p.is_some_and(|p| p.monitor.sua_alert())
     }
 
     /// Frames sent since the newest frame a good report answered, while a display that reports is

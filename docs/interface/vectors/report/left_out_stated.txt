@@ -109,4 +109,5 @@ PresentationReport {
             count: 1,
         },
     ],
+    strip_only: [],
 }

@@ -14,6 +14,7 @@
 //! | 2 | conflict probe: the vertical minimum of a pair is the largest that conflict alert's volumes give either aircraft or the midpoint in a segment of the prediction, and never under 1,000 ft, where it was 1,000 ft everywhere (OA-REG-073) |
 //! | 3 | a session goes on from the first cutoff after a gap over 60 s; it refused that cutoff and every later one, unless every feed was declared down (OA-REG-035) |
 //! | 4 | a display report is taken whatever its length up to the 1,024 items it can hold, and says what it left out; one of more than 672 was refused unless the engine had made one as long itself (OA-DIF-053) |
+//! | 5 | the strip names the aircraft with a special use airspace alert, which it did not (OA-DSP-202) |
 
 use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -26,7 +27,10 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = 4;
+pub const PRESENT: u16 = SUA_LINE;
+
+/// The first rules whose strip has the `SUA` line.
+pub(crate) const SUA_LINE: u16 = 5;
 
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules
 /// judged otherwise.
@@ -92,13 +96,14 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 4] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 5] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
     let report = (rules.named < 4 && long).then_some(REPORT_RULE_CHANGED);
+    let sua = (rules.named < SUA_LINE && runtime.sent_sua_alert()).then_some(SUA_LINE_ADDED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None, None, gap, report];
+        return [None, None, gap, report, sua];
     };
     let alert = rules.area_inhibit || oa_ca::vertical_minima_differ(config);
     let probe = ProbeMinima::of(config).widest_ft() > PROBE_VERTICAL_FT;
@@ -107,6 +112,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         (rules.named < 2 && probe).then_some(PROBE_RULE_CHANGED),
         gap,
         report,
+        sua,
     ]
 }
 
@@ -134,6 +140,12 @@ and holds a display report of more than 672 items. Its run refused such a report
 made one as long itself. It is replayed under rules 4, which refuse no report for its length \
 (OA-DIF-053). The replay may count a report the run refused, and may not have the status DISPLAY NOT \
 PRESENTING that the run had.";
+
+pub(crate) const SUA_LINE_ADDED: &str =
+    "STRIP RULE CHANGED: the log is of rules under which the strip \
+had no SUA line, and its session had a special use airspace alert. The replay's strip names the \
+aircraft with such an alert (OA-DSP-202), and other names on the row may give way to them. The \
+replay's picture may differ from the run's.";
 
 #[cfg(test)]
 mod tests {

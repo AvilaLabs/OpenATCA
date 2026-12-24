@@ -17,6 +17,8 @@ const TAGS: [(u8, &str); 3] = [
     (dif::NET_SPECIAL_USE_AIRSPACE, "SUA"),
 ];
 const NOT_DRAWN: (u8, u8) = (dif::OUTCOME_NOT_PRESENTED, dif::REASON_NOT_DRAWN);
+/// Presented, by the strip alone.
+const STRIP: (u8, u8) = (dif::OUTCOME_PRESENTED, u8::MAX);
 const OFF_AREA: (u8, u8) = (dif::OUTCOME_NOT_PRESENTED, dif::REASON_OFF_AREA);
 
 /// A symbol every 30 px over the whole picture: 11 px between two symbols' boxes, less than any
@@ -66,6 +68,32 @@ fn frame(
     frame
 }
 
+/// Gives `frame` the strip's names of the `ALT` and `RTE` alerts, as the engine states them.
+fn named(mut frame: dif::PresentationFrame, names: &[&str]) -> dif::PresentationFrame {
+    for state in [dif::STRIP_ALT_NAME, dif::STRIP_ROUTE_RAISED_NAME] {
+        for name in names {
+            let mut piece = dif::Overlay {
+                kind: dif::OVERLAY_STRIP,
+                state,
+                ..dif::Overlay::default()
+            };
+            piece.text.set(name);
+            frame.overlays.push(piece);
+        }
+    }
+    frame
+}
+
+/// Whether the picture has `text` as a row or a part of one.
+fn on_strip(display: &Display, text: &str) -> bool {
+    let list = display.scope_list();
+    (0..list.texts.x.len()).any(|row| {
+        let start = list.texts.start[row] as usize;
+        let row = &list.text[start..start + list.texts.len[row] as usize];
+        row.split(" | ").any(|part| part == text)
+    })
+}
+
 /// Draws `frame` and gives what the report says of each alert, with the rows of alert tags the
 /// picture has: one for each block that shows them, blanks in the off half of the flash.
 fn drawn(display: &mut Display, frame: &dif::PresentationFrame) -> (Vec<(u8, u8)>, usize) {
@@ -82,13 +110,19 @@ fn drawn(display: &mut Display, frame: &dif::PresentationFrame) -> (Vec<(u8, u8)
             text == tags || text == blank
         })
         .count();
-    let items = report.items.iter().map(|i| (i.outcome, i.reason)).collect();
+    let said = |i: &dif::ReportItem| match report.strip_only.contains(&i.index) {
+        true => (i.outcome, u8::MAX),
+        false => (i.outcome, i.reason),
+    };
+    let alerts = report.items.iter().filter(|i| i.section == dif::ITEM_ALERT);
+    let items = alerts.map(said).collect();
     (items, rows)
 }
 
 // Derivation: symbols lie 11 px apart over the whole picture, so none of the 40 places of a block is
-// free and no form of it is drawn. Then its tags are not on the scope, and none of its three alerts
-// may be reported presented: a full block, an altitude alone, and a symbol with a doubt tag. The same
+// free and no form of it is drawn. Then its tags are not on the scope. The frame names no aircraft with
+// an `ALT` or `RTE` alert, so those two may not be reported presented; the display names the one with a
+// `SUA` alert on the strip itself, and says that it is there alone: a full block, an altitude alone, and a symbol with a doubt tag. The same
 // aircraft with the scope to itself has its tags, and they are.
 // REQ: OA-DIF-015
 #[test]
@@ -110,7 +144,8 @@ fn an_alert_whose_block_found_no_place_is_not_reported_presented() {
             tracks.push(victim);
             let (said, rows) = drawn(&mut display, &frame(tracks, &[9], flash_out));
             assert_eq!(rows, 0, "{case}: the block has a place");
-            assert_eq!(said, [NOT_DRAWN; 3], "{case}: no tag is drawn");
+            let expected = [NOT_DRAWN, NOT_DRAWN, STRIP];
+            assert_eq!(said, expected, "{case}: no tag is drawn");
             let alone = frame(vec![victim], &[9], flash_out);
             assert_eq!(drawn(&mut display, &alone), (vec![YES; 3], 1), "{case}");
         }
@@ -157,7 +192,8 @@ fn each_alert_is_answered_for_its_own_aircraft() {
     let four = frame(tracks.clone(), &[4, 3, 2, 1], false);
     let (said, rows) = drawn(&mut display, &four);
     assert_eq!(rows, 2);
-    assert_eq!(said[..6], [OFF_AREA; 6]);
+    assert_eq!(said[..3], [OFF_AREA, OFF_AREA, STRIP]);
+    assert_eq!(said[3..6], [OFF_AREA, OFF_AREA, STRIP]);
     assert_eq!(said[6..], [YES; 6]);
     // An alert that marks 1 while no tag was drawn for it: the block of 1 is there and says nothing of
     // an alert, so it does not present one.
@@ -165,5 +201,92 @@ fn each_alert_is_answered_for_its_own_aircraft() {
     for alert in &mut other.alerts {
         alert.mark_a = 1;
     }
-    assert_eq!(drawn(&mut display, &other), (vec![NOT_DRAWN; 3], 0));
+    let expected = vec![NOT_DRAWN, NOT_DRAWN, STRIP];
+    assert_eq!(drawn(&mut display, &other), (expected, 0));
+}
+
+// Derivation: five aircraft with the three alerts each stand in a crowd that leaves no block a place.
+// The strip names three on each line and counts two, so all fifteen alerts are presented, by the strip
+// alone. The `SUA` line is the display's own: longest raised first (5, 4, 3, 2, 1 by the times given),
+// by the callsign of the block where the track holds one, an aircraft with two alerts once. With the
+// scope to themselves the same aircraft have their tags, and nothing is said to be on the strip alone.
+// REQ: OA-DIF-054, OA-DSP-202
+#[test]
+fn an_alert_the_strip_names_or_counts_is_presented_and_said_to_be_on_the_strip_alone() {
+    let mut display = display();
+    let keys = [1u32, 2, 3, 4, 5];
+    let (x, y) = middle();
+    let few: Vec<_> = keys
+        .iter()
+        .zip([-400, -200, 0, 200, 400])
+        .map(|(&key, dx)| {
+            let detail = [dif::DETAIL_ALTITUDE_ONLY, dif::DETAIL_FULL][usize::from(key == 5)];
+            let mut track = aircraft(key, (x + dx, y), detail, 0);
+            if let (5, Some(scope)) = (key, track.scope.as_mut()) {
+                scope.held = dif::HELD_CALLSIGN;
+                scope.flight_callsign = *b"UAL5\0\0\0\0";
+            }
+            track
+        })
+        .collect();
+    let dense: Vec<_> = few.iter().copied().chain(crowd()).collect();
+    let names = ["UAL1", "UAL2", "UAL3", "UAL4", "UAL5"];
+    let mut scene = |tracks: Vec<_>, names: &[&str]| {
+        let mut f = named(frame(tracks, &keys, false), names);
+        let again = *f.alerts.last().unwrap();
+        f.alerts.push(dif::AlertRecord { key_b: 9, ..again });
+        for alert in &mut f.alerts {
+            alert.start_ns = 100 - i64::from(alert.key_a);
+        }
+        f.alerts.last_mut().unwrap().start_ns = 99;
+        let (said, rows) = drawn(&mut display, &f);
+        for line in ["ALT", "RTE"] {
+            let line = format!("{line} UAL1 UAL2 UAL3 +{}", names.len() - 3);
+            assert!(on_strip(&display, &line), "{line}");
+        }
+        assert!(on_strip(&display, "SUA UAL5 000004 000003 +2"));
+        (said, rows)
+    };
+    assert_eq!(scene(dense.clone(), &names), (vec![STRIP; 16], 0));
+    assert_eq!(scene(few, &names), (vec![YES; 16], 5));
+    // Four names for five aircraft: the line does not account for one of them, and which one is not
+    // known, so none of the net is presented by it.
+    let (said, _) = scene(dense, &names[..4]);
+    for (at, outcome) in said.iter().enumerate() {
+        let expected = if at % 3 == 2 || at == 15 {
+            STRIP
+        } else {
+            NOT_DRAWN
+        };
+        assert_eq!(*outcome, expected, "{at}");
+    }
+}
+
+// Derivation: the row holds 119 characters. The lost alert line is first when nothing fits, then
+// `ALT +1`, `RTE +1` and `SUA +1`, nine characters each with the bar between. A line of 92 holds them
+// all (119); from 93 on `SUA +1` is cut and its alert is not presented, from 102 on `RTE +1` too, and
+// from 111 on all three.
+// REQ: OA-DIF-054, OA-DSP-202
+#[test]
+fn an_alert_whose_line_was_cut_off_the_row_is_not_presented() {
+    let mut display = display();
+    let mut tracks = crowd();
+    tracks.push(aircraft(9, middle(), dif::DETAIL_ALTITUDE_ONLY, 0));
+    for (length, expected) in [
+        (92, [STRIP; 3]),
+        (93, [STRIP, STRIP, NOT_DRAWN]),
+        (101, [STRIP, STRIP, NOT_DRAWN]),
+        (102, [STRIP, NOT_DRAWN, NOT_DRAWN]),
+        (111, [NOT_DRAWN; 3]),
+    ] {
+        let mut f = named(frame(tracks.clone(), &[9], false), &["UAL9"]);
+        let mut lost = dif::StatusRecord {
+            kind: dif::STATUS_CAPACITY,
+            subject: 3,
+            ..dif::StatusRecord::default()
+        };
+        lost.text.set(&"L".repeat(length));
+        f.statuses.push(lost);
+        assert_eq!(drawn(&mut display, &f).0, expected, "{length}");
+    }
 }

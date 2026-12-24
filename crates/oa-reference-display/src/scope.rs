@@ -87,6 +87,8 @@ pub struct DisplayScratch {
     pub cues_drawn: usize,
     /// The text the last draw put on the strip's track-loss row, as it fitted.
     pub loss_row: String,
+    /// The nets whose every aircraft with an alert that row names or counts (`ALT`, `RTE`, `SUA`).
+    pub strip_named: Vec<u8>,
     /// The places (in the frame's aural section) of the sounding events whose marker the last draw
     /// put on the screen.
     pub aural_shown: Vec<u16>,
@@ -159,6 +161,7 @@ impl DisplayScratch {
             ghosts_drawn: 0,
             cues_drawn: 0,
             loss_row: String::with_capacity(if scope { 512 } else { 0 }),
+            strip_named: Vec::with_capacity(if scope { 3 } else { 0 }),
             aural_shown: Vec::with_capacity(if scope { 64 } else { 0 }),
             emergencies_listed: Vec::new(),
             wx_cells: Vec::new(),
@@ -207,6 +210,7 @@ impl DisplayScratch {
             ghosts_drawn: 0,
             cues_drawn: 0,
             loss_row: String::with_capacity(self.loss_row.capacity()),
+            strip_named: Vec::with_capacity(self.strip_named.capacity()),
             aural_shown: Vec::with_capacity(self.aural_shown.capacity()),
             emergencies_listed: Vec::with_capacity(self.emergencies_listed.capacity()),
             wx_cells: Vec::with_capacity(self.wx_cells.capacity()),

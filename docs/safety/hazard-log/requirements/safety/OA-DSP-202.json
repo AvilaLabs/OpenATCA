@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-202",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "A special use airspace alert whose aircraft has no place for its data block was stated by no text on the scope, so a controller was not told of the predicted entry."
+}

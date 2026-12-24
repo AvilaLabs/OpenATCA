@@ -650,3 +650,80 @@ fn a_report_that_is_full_holds_the_most_urgent_items_and_counts_the_rest() {
     assert_eq!(far.items.last().unwrap().index, u16::MAX);
     assert_eq!(far.left_out_of(dif::ITEM_ALERT), 65_538 - 1_024);
 }
+
+// Derivation: a full report of 1,024 items keeps at most 128 level bust, route conformance and special
+// use airspace alerts ahead of the conflict warnings (REPORT_SINGLE_AIRCRAFT_FIRST). With 1,024
+// warnings and 128 of them, all 128 and 1,024 - 128 = 896 warnings have items and 128 warnings are left
+// out. With 129 the same numbers have items and one of the three nets is left out: the newest, whatever
+// its net, or of one start the last in the frame.
+// REQ: OA-DIF-053
+#[test]
+fn a_full_report_keeps_the_oldest_128_alerts_of_single_aircraft_ahead_of_the_conflict_warnings() {
+    const NETS: [u8; 3] = [
+        dif::NET_LEVEL_BUST,
+        dif::NET_ROUTE_CONFORMANCE,
+        dif::NET_SPECIAL_USE_AIRSPACE,
+    ];
+    let warnings = (0..1_024).map(|key| dif::AlertRecord {
+        grade: dif::GRADE_WARNING,
+        ..alert(dif::NET_CONFLICT_ALERT, key)
+    });
+    let of = |added: u32, start: fn(i64) -> i64| {
+        let mut f = frame();
+        f.alerts = warnings.clone().collect();
+        // Net by net, as a frame has them: 43 of each net at most.
+        f.alerts.extend((0..added).map(|n| dif::AlertRecord {
+            start_ns: start(i64::from(n)),
+            ..alert(NETS[n as usize / 43], 1_024 + n)
+        }));
+        let report = report_of(&f, &DisplayScratch::new(0, false), &[]);
+        assert_eq!(report.items.len(), dif::REPORT_ITEMS_MAX);
+        let held: Vec<usize> = report.items.iter().map(|i| usize::from(i.index)).collect();
+        let left: Vec<(u8, u32)> = report.left_out.iter().map(|l| (l.class, l.count)).collect();
+        (held, left)
+    };
+    let newest_first = |n: i64| 1_000 - n;
+    let one_start = |_: i64| 5;
+    let conflicts = (dif::NET_CONFLICT_ALERT, 128);
+    for start in [newest_first, one_start] {
+        let (held, left) = of(128, start);
+        assert!(held.into_iter().eq((0..896).chain(1_024..1_152)));
+        assert_eq!(left, [conflicts]);
+    }
+    let (held, left) = of(129, newest_first);
+    assert!(held.into_iter().eq((0..896).chain(1_025..1_153)));
+    assert_eq!(left, [conflicts, (dif::NET_LEVEL_BUST, 1)]);
+    let (held, left) = of(129, one_start);
+    assert!(held.into_iter().eq((0..896).chain(1_024..1_152)));
+    assert_eq!(left, [conflicts, (dif::NET_SPECIAL_USE_AIRSPACE, 1)]);
+}
+
+// Derivation: 129 level busts, 800 conflict warnings and 200 cautions: 128 + 800 have items, then the
+// last level bust, and 1,024 - 929 = 95 cautions. With 1,000 terrain warnings and 100 level busts
+// nothing of a level bust goes ahead of terrain: 24 have items, and none of the 10 conflict warnings.
+// REQ: OA-DIF-053
+#[test]
+fn alerts_of_single_aircraft_past_the_bound_wait_for_the_warnings_and_none_goes_before_terrain() {
+    let conflict = |key, grade| dif::AlertRecord {
+        grade,
+        ..alert(dif::NET_CONFLICT_ALERT, key)
+    };
+    let level = |key| alert(dif::NET_LEVEL_BUST, key);
+    let mut f = frame();
+    f.alerts.extend((0..200).map(|key| conflict(key, 2)));
+    f.alerts.extend((200..1_000).map(|key| conflict(key, 3)));
+    f.alerts.extend((1_000..1_129).map(level));
+    let held = |f: &PresentationFrame| -> Vec<usize> {
+        let report = report_of(f, &DisplayScratch::new(0, false), &[]);
+        report.items.iter().map(|i| usize::from(i.index)).collect()
+    };
+    assert!(held(&f).into_iter().eq((0..95).chain(200..1_129)));
+    let terrain = (110..1_110).map(|key| dif::AlertRecord {
+        state: dif::MARK_WARNING,
+        ..alert(dif::NET_TERRAIN, key)
+    });
+    f.alerts = (0..10).map(|key| conflict(key, 3)).collect();
+    f.alerts.extend((10..110).map(level));
+    f.alerts.extend(terrain);
+    assert!(held(&f).into_iter().eq((10..34).chain(110..1_110)));
+}

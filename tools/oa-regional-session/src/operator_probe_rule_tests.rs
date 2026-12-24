@@ -1,4 +1,5 @@
-//! A log whose run probed every pair at 1,000 ft (rules 1), replayed on a preset with an upper volume.
+//! Logs of earlier rules on two flights with routes: one whose run probed every pair at 1,000 ft (rules
+//! 1), replayed on a preset with an upper volume, and one whose strip had no `SUA` line.
 
 use super::*;
 
@@ -166,4 +167,67 @@ fn a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out
         assert!(!said.contains("RULE CHANGED"), "{said}");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+// Derivation: the first flight's route crosses the area at its 42,000 ft, about 7 minutes ahead, so the
+// probe cycle of second 5 has a special use airspace alert; without the area there is none. The notice is
+// said of a log of earlier rules, or of none named, that has the alert.
+// REQ: OA-REG-136, OA-DSP-202
+#[test]
+fn a_replay_says_the_sua_line_is_new_only_for_a_log_of_earlier_rules_with_such_an_alert() {
+    use crate::probe_cycle::{SuaSchedule, SuaVolume};
+    use crate::session_rules::{PRESENT, SUA_LINE, SUA_LINE_ADDED};
+    let ring = [
+        (409_000_000, -865_000_000),
+        (409_000_000, -863_000_000),
+        (411_000_000, -863_000_000),
+        (411_000_000, -865_000_000),
+    ];
+    let rings: [&[(i32, i32)]; 1] = [&ring];
+    let session = |area: bool| {
+        let mut runtime = accepting_runtime();
+        let volume = SuaVolume {
+            designation: "R-TEST".into(),
+            area: oa_airspace::core::geom::build_area_e7(&rings, 0.0).unwrap(),
+            floor_msl_ft: 41_000,
+            ceiling_msl_ft: 43_000,
+            agl: Default::default(),
+            schedule: SuaSchedule::Continuous,
+            sua_id: None,
+            controller: None,
+        };
+        let volumes = if area { vec![volume] } else { Vec::new() };
+        crate::runtime::regional_set_sua_volumes(&mut runtime, volumes).unwrap();
+        runtime
+    };
+    for (number, area, said) in [
+        (None, true, true),
+        (Some(SUA_LINE - 1), true, true),
+        (Some(SUA_LINE - 1), false, false),
+        (Some(PRESENT), true, false),
+    ] {
+        let name = format!("oa-sua-rule-{}-{number:?}-{area}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("run.oalog");
+        let mut runtime = session(area);
+        let model = crate::runtime::regional_adaptation_sha256(&runtime);
+        let mut log = FileLog::create(&path, model).unwrap();
+        if let Some(number) = number {
+            log.apply_strict(&mut runtime, &LogInput::SessionRules { number })
+                .unwrap();
+        }
+        for second in 1..=5 {
+            let (batch, stamp) = (crossing(second), Default::default());
+            log.apply_strict(&mut runtime, &LogInput::Step { batch, stamp })
+                .unwrap();
+        }
+        assert_eq!(log.finish().stop, None);
+        assert_eq!(runtime.sent_sua_alert(), area, "{number:?}");
+        let msaw = crate::cli::MsawSource::Disabled;
+        let text = crate::cli::replay_runtime_log(session(area), &path, &msaw, None).unwrap();
+        assert_eq!(text.contains(SUA_LINE_ADDED), said, "{number:?} {area}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -150,6 +150,8 @@ pub struct ReportCounts {
     pub not_presented: [u64; dif::REASONS],
     /// Required items the reports taken had no room for and counted as left out.
     pub left_out: u64,
+    /// Alerts presented by a line of the strip alone, not at their aircraft, over every report taken.
+    pub strip_only: u64,
     /// Reports taken of more items than [`ITEMS_BEFORE`].
     pub long: u64,
     /// The same alerts by their net, and the statuses by their kind, so a display that cannot show one thing is told apart
@@ -179,6 +181,8 @@ pub struct ReportMonitor {
     latest: [u32; CAUSES],
     /// Of the items in `latest`, those that are conflict alerts and those that are not.
     latest_causes: (u32, u32),
+    /// A frame sent held a special use airspace alert.
+    sua_alert: bool,
     counts: ReportCounts,
 }
 
@@ -207,6 +211,7 @@ impl ReportMonitor {
             armed: false,
             latest: [0; CAUSES],
             latest_causes: (0, 0),
+            sua_alert: false,
             counts: ReportCounts {
                 taken: 0,
                 on_time: 0,
@@ -214,6 +219,7 @@ impl ReportMonitor {
                 refused: [0; 4],
                 not_presented: [0; dif::REASONS],
                 left_out: 0,
+                strip_only: 0,
                 long: 0,
                 alerts_by_net: [0; 16],
                 conflict_by_grade: [0; 4],
@@ -252,20 +258,24 @@ impl ReportMonitor {
         self.latest_causes
     }
 
+    pub(crate) const fn sua_alert(&self) -> bool {
+        self.sua_alert
+    }
+
     pub const fn counts(&self) -> &ReportCounts {
         &self.counts
     }
 
-    /// Notes a frame the engine has just encoded: its digest, sequence, time and how many required
-    /// alerts and statuses it holds. A frame of a sequence already noted (its overlays were
-    /// published again) is the same frame under a new digest and does not count as a new one.
-    pub fn frame_sent(
-        &mut self,
-        digest: [u8; 32],
-        sequence: u64,
-        time_ns: i64,
-        required: (u64, u64),
-    ) {
+    /// Notes a frame the engine has just encoded and its digest. A frame of a sequence already noted
+    /// (its overlays were published again) is the same frame under a new digest and does not count
+    /// as a new one.
+    pub fn frame_sent(&mut self, digest: [u8; 32], frame: &dif::PresentationFrame) {
+        let sequence = frame.header.sequence;
+        let required = |flags: &mut dyn Iterator<Item = u8>| {
+            flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count() as u64
+        };
+        let mut alerts = frame.alerts.iter();
+        self.sua_alert |= alerts.any(|a| a.net == dif::NET_SPECIAL_USE_AIRSPACE);
         let same = self
             .ring
             .iter()
@@ -282,9 +292,9 @@ impl ReportMonitor {
                 digest,
                 sequence,
                 frame_no,
-                time_ns,
-                alerts: required.0,
-                statuses: required.1,
+                time_ns: frame.header.engine_time_ns,
+                alerts: required(&mut frame.alerts.iter().map(|a| a.flags)),
+                statuses: required(&mut frame.statuses.iter().map(|s| s.flags)),
             };
         }
         self.next = (self.next + 1) % RING;
@@ -419,6 +429,10 @@ impl ReportMonitor {
                 *n = n.saturating_add(1);
             }
         }
+        self.counts.strip_only = self
+            .counts
+            .strip_only
+            .saturating_add(report.strip_only.len() as u64);
         // Nothing is known of what the report left out, so all of it raises the status.
         for left in &report.left_out {
             if left.section == dif::LEFT_OUT_AURAL {

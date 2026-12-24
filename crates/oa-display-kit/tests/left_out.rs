@@ -25,6 +25,7 @@ fn full_report(f: &PresentationFrame, digest: [u8; 32]) -> PresentationReport {
         text: Some(dif::ReportText::default()),
         ..PresentationReport::default()
     };
+    let order = dif::ReportOrder::of(&f.alerts);
     let alerts = f.alerts.iter().enumerate().map(|(at, a)| {
         let item = dif::ReportItem {
             section: dif::ITEM_ALERT,
@@ -35,7 +36,7 @@ fn full_report(f: &PresentationFrame, digest: [u8; 32]) -> PresentationReport {
             outcome: dif::OUTCOME_PRESENTED,
             ..dif::ReportItem::default()
         };
-        (dif::alert_urgency(a), item)
+        (order.urgency(at, a), item)
     });
     let statuses = f.statuses.iter().enumerate().map(|(at, s)| {
         let item = dif::ReportItem {
@@ -135,6 +136,75 @@ fn a_full_report_that_counts_what_it_left_out_passes_and_any_other_fails() {
         let bad = of(fault);
         assert_eq!(bad.status, Status::Fail, "{says}");
         assert!(bad.notes[0].contains(says), "{says}: {:?}", bad.notes);
+    }
+}
+
+// Derivation: the committed frame with its conflict alerts all warnings and 129 level busts added, each
+// newer than the one before it. The first 128 go ahead of the warnings and the last does not, so a
+// report with a warning in the place of one of the 128, or with the last in it, left out the more urgent.
+// REQ: OA-DIF-053, OA-DIF-020
+#[test]
+fn a_report_that_keeps_a_warning_or_a_newer_level_bust_for_one_of_the_oldest_128_fails() {
+    let mut scenario = committed();
+    for step in &mut scenario.steps {
+        if let Step::Frame { bytes, .. } = step {
+            let (mut f, _) = dif::decode(bytes).unwrap();
+            let conflicts = f
+                .alerts
+                .iter_mut()
+                .filter(|a| a.net == dif::NET_CONFLICT_ALERT);
+            conflicts.for_each(|a| a.grade = dif::GRADE_WARNING);
+            f.alerts.extend((0..129).map(|n| dif::AlertRecord {
+                net: dif::NET_LEVEL_BUST,
+                key_a: 0x50_0000 + n,
+                start_ns: i64::from(n),
+                flags: dif::FLAG_REQUIRED,
+                ..dif::AlertRecord::default()
+            }));
+            bytes.clear();
+            dif::encode(&f, bytes).unwrap();
+        }
+    }
+    let of = |fault| verdict(&scenario, "reported_required", fault);
+    let good = of(|r| {
+        // 1,101 alerts of the frame, then the level busts.
+        assert_eq!(r.items.last().unwrap().index, 1_101 + 127);
+        assert_eq!(r.left_out[1].class, dif::NET_LEVEL_BUST);
+        assert_eq!(r.left_out[1].count, 1);
+    });
+    assert_eq!(good.status, Status::Pass, "{}", good.reason);
+    let faults: [Fault; 2] = [
+        |r| {
+            let last = r.items.last_mut().unwrap();
+            last.index += 1;
+            last.key_a += 1;
+        },
+        |r| {
+            // The first conflict warning that had no room.
+            r.items.pop();
+            let at = r
+                .items
+                .iter()
+                .position(|i| i.class != dif::NET_CONFLICT_ALERT);
+            let at = at.unwrap();
+            let last = r.items[at - 1];
+            r.items.insert(
+                at,
+                dif::ReportItem {
+                    index: last.index + 1,
+                    key_a: last.key_a + 1,
+                    key_b: last.key_b + 1,
+                    ..last
+                },
+            );
+            r.left_out[0].count -= 1;
+            r.left_out[1].count += 1;
+        },
+    ];
+    for fault in faults {
+        let bad = of(fault);
+        assert_eq!(bad.status, Status::Fail);
+        assert!(bad.notes[0].contains("more urgent"), "{:?}", bad.notes);
     }
 }
 

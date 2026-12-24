@@ -86,6 +86,7 @@ fn hold_row(s: &Surveillance, loss: &[String], hold: &str, max: usize) -> String
                 .collect(),
             alt: &[],
             route: &crate::route_conform::RouteStatus::default(),
+            sua: &[],
             hold: Some(hold),
             rest: loss
                 .iter()
@@ -208,6 +209,7 @@ fn crowded(
         lead: vec![],
         alt,
         route,
+        sua: &[],
         hold: Some("EFC PASSED 1"),
         rest: vec![
             ("TRACKS NOT SHOWN 9".to_owned(), false),
@@ -328,6 +330,7 @@ fn alt_rte_the_holds_notice_and_a_lost_alert_all_stay_at_the_rows_width() {
                 lead: vec![log_stopped_text(7)],
                 alt: &alt,
                 route: &route,
+                sua: &[],
                 hold: Some(hold),
                 rest: vec![
                     ("TRACKS NOT SHOWN 9".to_owned(), false),
@@ -370,6 +373,7 @@ fn a_row_too_long_at_its_shortest_cuts_the_log_lines_and_never_the_lost_alert() 
         ],
         alt: &alt,
         route: &route,
+        sua: &[],
         hold: Some("EFC PASSED 1024 HOLD FLIGHT GONE 1024"),
         rest: vec![("ALERT TRACK LOST UAL12 +3".to_owned(), true)],
     };

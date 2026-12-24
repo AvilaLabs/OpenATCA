@@ -883,9 +883,9 @@ frame of their feed has been fed (as the ADS-B table is).
     `DATA BLOCK +<n> NOT PLACED`. No alert tag, callsign or altitude stands at the symbol. A conflict
     alert has its line and list row and a terrain warning its marker and list row apart from the block
     (OA-DSP-090, OA-DSP-091, OA-DSP-095). The strip names at most the first three aircraft with `ALT` and the
-    first three with `RTE`, longest raised first, and counts the rest as `+n` (OA-DSP-118, OA-DSP-126), so a
-    fourth is named nowhere. `SUA` is on the block alone, so without one nothing on the scope names the aircraft. The
-    report says that such an `ALT`, `RTE` or `SUA` alert is not drawn (OA-DIF-015), so REQUIRED NOT PRESENTED counts it.
+    first three with `RTE` and with `SUA`, longest raised first, and counts the rest as `+n` (OA-DSP-118, OA-DSP-126,
+    OA-DSP-202), so a fourth is counted and named nowhere. The report says that such an alert is presented by the strip
+    alone (OA-DIF-054), and that it is not drawn when its line is not whole on the row.
     On the recorded hour an aircraft in an alert has no block in 681,572 of the 703,914 block-frames of the on half,
     97 in 100, at a range where thousands of symbols lie under each block.
   - **Counts.** Blocks not placed are shown as `DATA BLOCK +<n> NOT PLACED` and blocks shortened as
@@ -1087,14 +1087,14 @@ frame of their feed has been fed (as the ADS-B table is).
     flight view is judged, and not while its assigned or
     interim altitude is in doubt (OA-FLT-045). Tagged blocks are counted
     (`altitude_deviation_tracks`). The tag is display only and reaches no alert decision.
-  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
-    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
-    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
-    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+  - **Row rule.** (OA-DSP-118, OA-DSP-125, OA-DSP-126 and OA-DSP-202 share it, in one function). Whenever a raised `ALT`, `RTE`
+    or `SUA` line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`,
+    `SUA`, the holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE`, `SUA` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
-    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
-    end of the row. A row with none of the three goes through the old code unchanged.
+    `N` being exactly the parts dropped; whole names taken off `SUA`, then `RTE`, then `ALT`, down to `+n` on
+    each; last, the lost alert, `ALT +n`, `RTE +n`, `SUA +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the four goes through the old code unchanged.
   - **Strip.** Whenever the alert is raised, the track-loss row also names the aircraft, up to 3 by the ident the data
     block uses and then `+n`: `ALT UAL12 AAL345 DAL8 +2`. Longest raised first, then by address. It is drawn whether or
     not a block is drawn, so an aircraft whose block is not drawn is still named. It stands before the route line
@@ -1190,14 +1190,14 @@ frame of their feed has been fed (as the ADS-B table is).
     shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
   - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
     `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
-  - **Cut.** The row holds 119 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
-    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
-    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
-    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+  - **Cut.** The row holds 119 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125, OA-DSP-126 and OA-DSP-202 share it, in one function). Whenever a raised `ALT`, `RTE`
+    or `SUA` line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`,
+    `SUA`, the holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE`, `SUA` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
-    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
-    end of the row. A row with none of the three goes through the old code unchanged.
+    `N` being exactly the parts dropped; whole names taken off `SUA`, then `RTE`, then `ALT`, down to `+n` on
+    each; last, the lost alert, `ALT +n`, `RTE +n`, `SUA +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the four goes through the old code unchanged.
     The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
   - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
     byte for byte what it was. No row or byte reservation is added.
@@ -1210,15 +1210,22 @@ frame of their feed has been fed (as the ADS-B table is).
     alert. Its place on the row follows the row rule. When an alert ends because
     the route was amended, the next cutoff's row says `RTE ENDED UAL12 ROUTE CHANGED`, once. When flights were put off,
     `ROUTE CHECK 40 PUT OFF` follows. With the feature off, or nothing to say, the row is as before.
-  - **Row rule.** (OA-DSP-118, OA-DSP-125 and OA-DSP-126 share it, in one function). Whenever a raised `ALT` or `RTE`
-    line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`, the
-    holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
-    log lines, a lost alert track, `ALT`, `RTE` and the holds notice are never dropped. The row is made by the first
+  - **Row rule.** (OA-DSP-118, OA-DSP-125, OA-DSP-126 and OA-DSP-202 share it, in one function). Whenever a raised `ALT`, `RTE`
+    or `SUA` line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`,
+    `SUA`, the holds notice, `RTE ENDED .. ROUTE CHANGED`, `ROUTE CHECK n PUT OFF`, then the other notices in today's order. The
+    log lines, a lost alert track, `ALT`, `RTE`, `SUA` and the holds notice are never dropped. The row is made by the first
     step that fits it: everything in full; the parts that may give way dropped, last first, with `+N MORE NOTICES` last,
-    `N` being exactly the parts dropped; whole names taken off `RTE`, then off `ALT`, down to `RTE +n` and `ALT +n`;
-    last, the lost alert, `ALT +n`, `RTE +n`, the holds notice, the count and the log lines in that order, cut at the
-    end of the row. A row with none of the three goes through the old code unchanged.
+    `N` being exactly the parts dropped; whole names taken off `SUA`, then `RTE`, then `ALT`, down to `+n` on
+    each; last, the lost alert, `ALT +n`, `RTE +n`, `SUA +n`, the holds notice, the count and the log lines in that order, cut at the
+    end of the row. A row with none of the four goes through the old code unchanged.
   - **Limits.** The text `RTE` is our own choice. The tag is display only and reaches no alert decision.
+- **OA-DSP-202** Whenever a special use airspace alert is open, the track-loss row names the aircraft, up to 3 by the ident
+  the data block uses (the callsign, else the address) and then `+n` for the rest: `SUA UAL12 AAL345 DAL8 +2`. Longest
+  raised first, then by address; an aircraft with alerts for more than one volume stands once, at its longest. It is drawn
+  whether or not a block is drawn, and its place on the row follows the row rule. The display makes the line from the
+  alerts of the frame: the frame has no strip piece for it, and no byte of a frame changes.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-reference-display/tests/placement.rs`; `crates/oa-reference-display/src/strip_row.rs`.
 - **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
   `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
   today's byte for byte.
@@ -2751,8 +2758,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   banner lines it had room for, and the track-loss row as it was fitted. An item it has no place for is reported not
   drawn. A mode C intruder alert has a connector tagged `MCI` and a row in the conflict list after the pairs. An `ALT`,
   `RTE` or `SUA` alert is presented when the row of tags of its aircraft is in the picture, on its block or beside a symbol
-  with no block, in both halves of the flash. It is reported not drawn when the block found no place, though the strip may
-  name it. A tag beside a symbol that another block covers is still reported presented (OA-DSP-085). A conflict pair below
+  with no block, in both halves of the flash, or when the strip names or counts it (OA-DIF-054). A tag beside a symbol that another block covers is still reported presented (OA-DSP-085). A conflict pair below
   the warning grade that the list had no row for is counted but does not raise REQUIRED NOT PRESENTED: the list is in order
   of grade, and its heading, `CA n (+k NOT LISTED)`, shows how many are not listed.
 - **OA-DIF-016** The engine takes every report through one entry point, whatever display sent it: the bytes are read
@@ -2996,8 +3002,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
 
 - **OA-DIF-053** A display answers every frame with a report, however many items the frame requires. A report holds at most
   1,024 items and 1,024 aural entries. When the frame requires more, the report holds the most urgent, in the frame's
-  order: warnings, lost protections and the alerts of nets without grades, then cautions, then advisories, then statuses,
-  and of the last grade that has room the first in the frame. A report of minor 4 states, after the aural entries of minor
+  order: terrain warnings, lost protections and the alerts of nets without grades; then level bust, route conformance and
+  special use airspace alerts, at most 128 of the three together, the oldest first; then conflict warnings; then the rest
+  of those three nets; then cautions, advisories and statuses. Of the last of these that has room the first in the frame
+  have items. The 128 is ours: a scene with a thousand aircraft in one special use area keeps 896 items for the others. A report of minor 4 states, after the aural entries of minor
   3, how many it left out of each net, status kind and net of a sound; one that left nothing out is of minor 3 and keeps
   its bytes. An entry with no aural entries before it, of another section, with a count of 0 or out of order is refused by a
   named reason. The engine takes the report when its items and its counts together are the required items of the frame, and
@@ -3013,6 +3021,21 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `crates/oa-display-kit/tests/left_out.rs`; `tools/oa-regional-session/src/operator_crowded_tests.rs`;
     `tools/oa-regional-session/src/frame_text.rs`;
     `tools/oa-display-kit-reference/tests/reference.rs`.
+
+- **OA-DIF-054** An `ALT`, `RTE` or `SUA` alert whose tag is not at its aircraft is reported presented when the strip's line
+  of that kind is whole on the track-loss row and names or counts (`+n`) every aircraft the frame has such an alert for.
+  When the line is cut, is not on the row or accounts for fewer aircraft, the alert keeps its reason, off the visible area
+  or not drawn, and raises REQUIRED NOT PRESENTED (OA-DIF-018). A report of minor 5 states, after what minor 4 left out,
+  the place of each alert presented by the strip alone, so it is told apart from one whose tag is at its aircraft; a report
+  with none is of a lower minor and keeps its bytes. An entry that is not an alert the report has as presented, one out of
+  order or twice, and entries with no aural entries before them are refused by a named reason. The engine counts these
+  alerts over the run and raises nothing for them.
+  - **Limits.** `+n` says how many more there are and not which. A controller who has to know which finds them by the ring
+    round a symbol (OA-DSP-085), which does not name the kind of alert.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-interface/tests/report.rs`; `crates/oa-reference-display/tests/placement.rs`;
+    `tools/oa-regional-session/src/display_report_tests.rs`.
 
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of
   the status of kind 24, so TRAINING is on the scope itself and not on the border or a window. The word is the frame's

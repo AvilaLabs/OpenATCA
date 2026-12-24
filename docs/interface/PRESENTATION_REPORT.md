@@ -1,6 +1,6 @@
 # The presentation report
 
-Version 1.4 (the lower minors are read as before; 1.1 adds the rows of the lists the display shows, section 2.2, 1.2 the smallest text the display drew, section 2.3, 1.3 the aural events it showed, section 2.4, and 1.4 what the report had no room for, section 2.5). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
+Version 1.5 (the lower minors are read as before; 1.1 adds the rows of the lists the display shows, section 2.2, 1.2 the smallest text the display drew, section 2.3, 1.3 the aural events it showed, section 2.4, 1.4 what the report had no room for, section 2.5, and 1.5 the alerts only the strip shows, section 2.6). This is how a display tells the OpenATCA engine what it showed of a frame. The engine
 sends a presentation frame (`PRESENTATION_FRAME.md`); the display draws it and answers with one
 report for each frame. The engine cannot see a screen. The report is the display's statement of
 which required alerts and statuses are on it, and it is the only way the engine learns that a
@@ -27,8 +27,8 @@ A report is a 66-byte fixed part and the items.
 |---|---|---|---|
 | 0 | 4 | magic | the bytes `OAPR` |
 | 4 | 2 | major | 1 |
-| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), 2 when it also states the smallest text it drew (section 2.3), 3 when it also states what it showed of the aural events (section 2.4), or 4 when it left something out and says so (section 2.5) |
-| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, in minor 2 four more, in minor 3 two more and 3 for each aural entry, and in minor 4 two more and 6 for each entry of what was left out; at most 15,426 in minor 0, 16,196 in minor 1, 16,200 in minor 2, 19,274 in minor 3 and 23,884 in minor 4 |
+| 6 | 2 | minor | 0, 1 when the report states its list rows (section 2.2), 2 when it also states the smallest text it drew (section 2.3), 3 when it also states what it showed of the aural events (section 2.4), 4 when it left something out and says so (section 2.5), or 5 when an alert is shown by the strip alone (section 2.6) |
+| 8 | 4 | report_len | length of the whole report in bytes: 66 plus 15 for each item, and in minor 1 two more and 3 for each row, in minor 2 four more, in minor 3 two more and 3 for each aural entry, in minor 4 two more and 6 for each entry of what was left out, and in minor 5 two more and 2 for each alert only the strip shows; at most 15,426 in minor 0, 16,196 in minor 1, 16,200 in minor 2, 19,274 in minor 3, 23,884 in minor 4 and 25,934 in minor 5 |
 | 12 | 8 | display_seq | the display's own number of this report; one more each report |
 | 20 | 4 | position | the position the display is: a unit number, 0 for none |
 | 24 | 32 | frame_digest | the digest in the header of the frame the report answers |
@@ -125,13 +125,21 @@ and does not act on them; the conformance check `aural_presented` fails an event
 A frame may require more items than the 1,024 a report holds, or hold more sounding events than 1,024 entries. The
 display still answers with one report. It holds the most urgent items, in the order of section 3 as before, chosen so:
 
-1. conflict alerts of the warning grade, terrain warnings and lost protections, and every alert of the other nets, which
-   have no lesser grade;
-2. conflict and terrain cautions;
-3. conflict advisories;
-4. statuses.
+1. terrain warnings and lost protections, and every alert of the nets with no grades but the three of line 2;
+2. level bust, route conformance and special use airspace alerts, at most 128 of the three together
+   (`REPORT_SINGLE_AIRCRAFT_FIRST`), the oldest by `start_ns` and of one start the first in the frame's order;
+3. conflict alerts of the warning grade;
+4. the level bust, route conformance and special use airspace alerts past the 128;
+5. conflict and terrain cautions;
+6. conflict advisories;
+7. statuses.
 
-Where the room ends inside one of the four, the first in the frame's order have items. A record whose place in its section
+What is left out first is the end of this list: statuses, then advisories, and so on up. The 128 is there because these
+alerts are few in real traffic, but a thousand aircraft can be inside one special use area, and with no bound they would
+leave a full report no conflict warning. The oldest go first because the three nets state no grade and share no measure
+of urgency, and so that an alert keeps its item while it stands.
+
+Where the room ends inside one of the seven, the first in the frame's order have items. A record whose place in its section
 is over 65,535, the most `index` can name, has no item. The aural entries are the first 1,024 in the frame's order.
 
 The report is then of minor 4 and has, after its aural entries (a report that states what it left out states them, possibly
@@ -146,6 +154,15 @@ none), a `u16` count of entries and then that many entries of 6 bytes:
 The entries are in ascending order of section, then class, one for each. A report that is whole is written as minor 3, so a
 reader tells a full report from a whole one by its minor and by these entries. The engine refuses a report that leaves
 items out and holds fewer than 1,024, and counts all that were left out as not presented (section 3).
+
+### 2.6 Alerts only the strip shows (minor 5)
+
+An aircraft in an alert may have no place for its data block, and then no tag, while a line of the strip names or counts
+it (`ALT UAL12 AAL345 DAL8 +2`). Such an alert is presented, and the report says that it is not at its aircraft. A
+report of minor 5 has, after what was left out (a report that states these states that, with a count of 0 when nothing
+was), a `u16` count of entries and then that many `u16`: the `index` of the item of each such alert, ascending. An entry
+names an alert the report has as presented. A report with none is written as a lower minor. The engine counts them and
+does not act on them.
 
 ## 3. Required items
 
@@ -185,10 +202,11 @@ does not list exactly those items is refused by the engine (section 5).
 
 - A report whose major version is not 1 is refused with `report_version_not_supported`.
 - A report of minor 1 is read with its rows, one of minor 2 with its rows and its text sizes, one of minor 3 with
-  those and its aural entries, and one of minor 4 with those and what it left out. A report of a higher minor version is
-  read: what it holds is that of minor 4 and any bytes after it are skipped. In a report of minor 0 bytes after the items are
-  refused, in a report of minor 1 bytes after the rows, in a report of minor 2 bytes after the text sizes, and in a
-  report of minor 3 bytes after the aural entries, and in a report of minor 4 bytes after what was left out.
+  those and its aural entries, one of minor 4 with those and what it left out, and one of minor 5 with those and the alerts only the strip shows. A
+  report of a higher minor version is read: what it holds is that of minor 5 and any bytes after it are skipped. In a report of minor 0 bytes after the items are
+  refused, in a report of minor 1 bytes after the rows, in a report of minor 2 bytes after the text sizes, in a
+  report of minor 3 bytes after the aural entries, in a report of minor 4 bytes after what was left out, and in a report
+  of minor 5 bytes after the alerts only the strip shows.
 - A report is refused, with the reason named, for: shorter than the fixed part
   (`report_too_short`), wrong magic (`report_bad_magic`), a length that is not the bytes given or
   is over the limit (`report_length_mismatch`), an item count over the limit or items that do not
@@ -201,9 +219,10 @@ does not list exactly those items is refused by the engine (section 5).
   bytes (`report_rows_truncated`), a row whose list is neither 1 nor 2 (`report_bad_row_list`), and a report of minor 2 with no room for its text sizes
   (`report_text_truncated`), a report of minor 3 with no room for its aural entries, a count over 1,024, entries that are
   not in ascending order of place or that state aural entries without text sizes (`report_aural_truncated`), an
-  entry whose outcome is neither 1 nor 2 (`report_bad_aural_outcome`), and entries of what was left out that do not fit the
+  entry whose outcome is neither 1 nor 2 (`report_bad_aural_outcome`), entries of what was left out that do not fit the
   bytes, are not in ascending order, name another section, count 0 or come with no aural entries stated
-  (`report_bad_left_out`).
+  (`report_bad_left_out`), and entries of the alerts only the strip shows that do not fit the bytes, are not in ascending
+  order, name no alert the report has as presented or come with no aural entries stated (`report_bad_strip_only`).
 
 ## 5. What the engine does
 
@@ -265,9 +284,10 @@ sent. An item is presented when:
 - a conflict alert has a connector on the map or a row in the conflict list (the list holds the first rows in
   its order; a pair past them with no connector is list full);
 - a terrain alert has a row in the terrain list or its marker on the map (list full when neither);
-- a level bust or route conformance alert's aircraft is on the display's map and its row of alert tags is in the
+- the aircraft of a level bust, route conformance or special use airspace alert is on the display's map and its row of alert tags is in the
   picture, on its data block or beside the symbol of an aircraft that has none (off the visible area when the aircraft is
-  off the map, not drawn when its block found no place, though the strip may name the aircraft);
+  off the map, not drawn when its block found no place), or the strip's line of that kind (`ALT`, `RTE`, `SUA`) is whole on
+  the track-loss row and names or counts every aircraft with such an alert (then section 2.6 says so);
 - a final monitor alert has its marker among the first the display had room for, at a position it knows;
 - a wake cue alert has its cue, and a converging runway alert its ghost, among those it drew;
 - a banner status has a banner line (the two statuses of this section among them), a status of the strip its words on the track-loss row as it was fitted
@@ -294,7 +314,7 @@ aircraft and a row in the conflict list, after the conflict pairs, in the frame'
 holds the same rows for both, so intruders past the rows are list full. A special use airspace alert is
 presented by the tag `SUA`, our own short text (no ERAM reference names a data block text for it), in
 the red row of tags above the block of the aircraft it is about, after `CA`, `LA`, `ALT` and `RTE`;
-it needs the row of tags in the picture, like the level bust tag. A display without a scope
+it needs the row of tags in the picture or its line on the strip, like the level bust tag. A display without a scope
 reports every alert not drawn.
 
 ## 8. Vectors
@@ -311,6 +331,7 @@ reports every alert not drawn.
 | `text_stated` | minor 2: the same, and the smallest text drawn, 24.0 and 16.8 arc minutes |
 | `aural_stated` | minor 3: the same, and two aural events, the one at place 0 shown and the one at place 2 not shown |
 | `left_out_stated` | minor 4: the same, and 70,000 conflict alerts, two feed statuses and one conflict sound left out |
+| `strip_only_stated` | minor 5: the same, and the alert at place 0 shown by the strip alone |
 | `refused_bad_magic` | refused: `report_bad_magic` |
 | `refused_major_two` | refused: `report_version_not_supported` |
 | `refused_bad_reason` | refused: `report_bad_reason` |

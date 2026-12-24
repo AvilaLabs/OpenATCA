@@ -71,7 +71,7 @@ fn place_on_map(on_map: &[u32], address: u32) -> Option<usize> {
 }
 
 /// The aircraft an alert marks on the scope.
-const fn marked_aircraft(alert: &dif::AlertRecord) -> u32 {
+pub(crate) const fn marked_aircraft(alert: &dif::AlertRecord) -> u32 {
     if alert.mark_a != 0 {
         alert.mark_a
     } else {
@@ -79,7 +79,7 @@ const fn marked_aircraft(alert: &dif::AlertRecord) -> u32 {
     }
 }
 
-/// How an alert that is shown by a tag alone (`ALT`, `RTE`, `SUA`) was shown. The tags of an
+/// How an alert that has a tag (`ALT`, `RTE`, `SUA`) was shown at its aircraft. The tags of an
 /// aircraft are the first row the traffic build made for it, above its block or, where it has no
 /// block, beside its symbol; every shortened form of the block keeps them, and a block with no place
 /// has none of its rows. So they are on the scope when that row has a length: in the off half of the
@@ -99,7 +99,7 @@ fn tag_outcome(placed: &Placed<'_>, alert: &dif::AlertRecord) -> Outcome {
 
 /// How an alert of the frame was shown: a conflict pair by its connector or its list row, a terrain
 /// alert by its list row or its marker, a level bust, route or special use airspace alert by the tag
-/// of its aircraft ([`tag_outcome`]), a final monitor, wake or converging runway alert by its marker,
+/// of its aircraft ([`tag_outcome`]; [`build_report`] asks the strip for the rest), a final monitor, wake or converging runway alert by its marker,
 /// cue or ghost. A mode C intruder pair is listed and connected like a conflict pair. A net the
 /// display has no place for is not drawn.
 fn alert_outcome(
@@ -347,11 +347,14 @@ fn list_rows(out: &mut PresentationReport, scratch: &DisplayScratch) {
 /// How many required items of each urgency the report holds: the most urgent first, and of the
 /// urgency the room ends in the first in the frame's order. A place past what an item can name has
 /// no item.
-fn room_by_urgency(frame: &dif::PresentationFrame) -> [usize; dif::URGENCIES] {
+fn room_by_urgency(
+    frame: &dif::PresentationFrame,
+    order: &dif::ReportOrder,
+) -> [usize; dif::URGENCIES] {
     let mut room = [0usize; dif::URGENCIES];
     let places = usize::from(u16::MAX) + 1;
-    let alerts = frame.alerts.iter().take(places);
-    let alerts = alerts.map(|a| (a.flags, dif::alert_urgency(a)));
+    let alerts = frame.alerts.iter().enumerate().take(places);
+    let alerts = alerts.map(|(at, a)| (a.flags, order.urgency(at, a)));
     let statuses = frame.statuses.iter().take(places);
     let statuses = statuses.map(|s| (s.flags, dif::URGENCY_STATUS));
     for (flags, urgency) in alerts.chain(statuses) {
@@ -377,9 +380,10 @@ fn item_place(room: &mut [usize; dif::URGENCIES], urgency: usize, index: usize) 
 }
 
 /// Fills `out` with the report of the draw of `frame`: one item for each alert and each status the
-/// frame marks required, in the frame's order, each with what became of it on this display, and
-/// the rows of the lists it drew. Where the frame marks more than a report holds, the most urgent
-/// have items and the rest are counted as left out. The item and row buffers of `out` are reused.
+/// frame marks required, in the frame's order, each with what became of it on this display, the
+/// alerts the strip alone names, and the rows of the lists it drew. Where the frame marks more than
+/// a report holds, the most urgent have items and the rest are counted as left out. The item and row
+/// buffers of `out` are reused.
 pub fn build_report(
     out: &mut PresentationReport,
     frame: &dif::PresentationFrame,
@@ -392,7 +396,9 @@ pub fn build_report(
     out.visible_ns = id.visible_ns;
     out.items.clear();
     out.left_out.clear();
-    let mut room = room_by_urgency(frame);
+    out.strip_only.clear();
+    let order = dif::ReportOrder::of(&frame.alerts);
+    let mut room = room_by_urgency(frame, &order);
     // The place of an alert among those of its net, for the nets whose items are matched in order.
     let mut ordinals = [0usize; 16];
     for (index, alert) in frame.alerts.iter().enumerate() {
@@ -404,14 +410,17 @@ pub fn build_report(
         if alert.flags & dif::FLAG_REQUIRED == 0 {
             continue;
         }
-        let Some(place) = item_place(&mut room, dif::alert_urgency(alert), index) else {
+        let Some(place) = item_place(&mut room, order.urgency(index, alert), index) else {
             out.leave_out(dif::ITEM_ALERT, alert.net);
             continue;
         };
-        let mut item = item_of(
-            dif::ITEM_ALERT,
-            alert_outcome(frame, placed, index, alert, ordinal),
-        );
+        let mut outcome = alert_outcome(frame, placed, index, alert, ordinal);
+        // Not at its aircraft, and named or counted on the strip: shown there, and said apart.
+        if outcome.is_err() && placed.scratch.strip_named.contains(&alert.net) {
+            outcome = Ok(());
+            out.strip_only.push(place);
+        }
+        let mut item = item_of(dif::ITEM_ALERT, outcome);
         item.class = alert.net;
         item.index = place;
         item.key_a = alert.key_a;

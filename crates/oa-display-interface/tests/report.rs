@@ -72,6 +72,7 @@ fn random_report(seed: u64) -> PresentationReport {
         text: None,
         aural: None,
         left_out: Vec::new(),
+        strip_only: Vec::new(),
     };
     if report.rows_stated {
         report.rows = (0..r.below(30))
@@ -158,6 +159,7 @@ fn good() -> PresentationReport {
         text: None,
         aural: None,
         left_out: Vec::new(),
+        strip_only: Vec::new(),
     }
 }
 
@@ -176,6 +178,14 @@ fn good_left_out() -> PresentationReport {
             left(LEFT_OUT_AURAL, NET_CONFLICT_ALERT, 1),
         ],
         ..good_aural()
+    }
+}
+
+/// `good_left_out()` as a report of minor 5: its alert, at place 0, is named on the strip alone.
+fn good_strip_only() -> PresentationReport {
+    PresentationReport {
+        strip_only: vec![0],
+        ..good_left_out()
     }
 }
 
@@ -302,16 +312,19 @@ fn a_malformed_report_is_refused_by_its_named_reason() {
 // REQ: OA-DIF-013
 #[test]
 fn a_higher_minor_version_is_read_and_its_extra_bytes_are_skipped() {
-    // Minor 5 holds the rows of minor 1, the text sizes of minor 2, the aural entries of minor 3 and
-    // what minor 4 left out, then bytes this version does not know.
-    let mut b = bytes_of(&good_left_out());
-    b[6] = 5;
+    // Minor 6 holds the rows of minor 1, the text sizes of minor 2, the aural entries of minor 3,
+    // what minor 4 left out and what minor 5 shows on the strip alone, then bytes this version does
+    // not know.
+    let mut b = bytes_of(&good_strip_only());
+    b[6] = 6;
     b.extend_from_slice(&[0xEE; 5]);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
-    assert_eq!(decode_report(&b).unwrap(), good_left_out());
-    // The same extra bytes in a minor 4 report are refused, and in a minor 3, a minor 2, a minor 1
-    // and a minor 0 report.
+    assert_eq!(decode_report(&b).unwrap(), good_strip_only());
+    // The same extra bytes in a minor 5 report are refused, and in a minor 4, a minor 3, a minor 2, a
+    // minor 1 and a minor 0 report.
+    b[6] = 5;
+    assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
     b[6] = 4;
     assert_eq!(decode_report(&b), Err(ReportError::TrailingBytes));
     b[6] = 3;
@@ -400,6 +413,7 @@ fn a_report_of_minor_2_states_the_smallest_text_and_minor_0_and_1_state_none() {
             count: u32::MAX,
         })
         .collect();
+    longest.strip_only = (0..REPORT_ITEMS_MAX as u16).collect();
     let bytes = bytes_of(&longest);
     assert_eq!(bytes.len(), REPORT_MAX_LEN);
     assert_eq!(decode_report(&bytes).unwrap(), longest);
@@ -554,7 +568,15 @@ fn vectors() -> Vec<(&'static str, &'static str, PresentationReport)> {
     // The same report of minor 4, which also states what it had no room for.
     let mut left_out = good_left_out();
     left_out.display_seq = 13;
+    // The same report of minor 5, which also states the alerts only a line of the strip shows.
+    let mut strip_only = good_strip_only();
+    strip_only.display_seq = 14;
     vec![
+        (
+            "strip_only_stated",
+            "the report of left_out_stated as minor 5: the alert at place 0 is named on the strip and not shown at its aircraft, display sequence 14 (minor 5)",
+            strip_only,
+        ),
         (
             "left_out_stated",
             "the report of aural_stated as minor 4: 70,000 conflict alerts, two feed statuses and one sound of a conflict alert left out, display sequence 13 (minor 4)",
@@ -739,4 +761,41 @@ fn a_report_of_minor_4_states_what_it_had_no_room_for() {
         .map(|l| (l.section, l.class, l.count))
         .collect();
     assert_eq!(of, [(3, 0, 1), (3, 1, 2), (4, 8, 2), (11, 1, 1)]);
+}
+
+// Derivation: a report of minor 5 is a report of minor 4 (its count 0 when nothing was left out), a u16
+// count and the u16 index of each alert the strip alone shows. An entry is the index of an alert the
+// report has as presented; one of an alert not presented, of a status or of nothing, one twice or out
+// of order, and entries without the aural entries are refused.
+// REQ: OA-DIF-054
+#[test]
+fn a_report_of_minor_5_says_which_alerts_only_the_strip_shows() {
+    use ReportError as E;
+    let report = PresentationReport {
+        items: vec![
+            item(ITEM_ALERT, 3, 1, OUTCOME_PRESENTED, REASON_NONE),
+            item(ITEM_ALERT, 3, 2, OUTCOME_NOT_PRESENTED, REASON_NOT_DRAWN),
+            item(ITEM_ALERT, 4, 258, OUTCOME_PRESENTED, REASON_NONE),
+            item(ITEM_STATUS, 8, 300, OUTCOME_PRESENTED, REASON_NONE),
+        ],
+        strip_only: vec![1, 258],
+        ..good_aural()
+    };
+    let bytes = bytes_of(&report);
+    assert_eq!(bytes[6..8], [5, 0]);
+    assert_eq!(bytes[bytes.len() - 8..], [0, 0, 2, 0, 1, 0, 2, 1]);
+    assert_eq!(decode_report(&bytes).unwrap(), report);
+    for keep in bytes.len() - 6..bytes.len() {
+        let mut short = bytes[..keep].to_vec();
+        short[8..12].copy_from_slice(&(keep as u32).to_le_bytes());
+        assert_eq!(decode_report(&short), Err(E::BadStripOnly), "{keep}");
+    }
+    for entries in [vec![2], vec![300], vec![7], vec![1, 1], vec![258, 1]] {
+        let mut bad = report.clone();
+        bad.strip_only = entries;
+        assert_eq!(encode(&bad), Err(E::BadStripOnly), "{:?}", bad.strip_only);
+    }
+    let mut no_aural = report;
+    no_aural.aural = None;
+    assert_eq!(encode(&no_aural), Err(E::BadStripOnly));
 }

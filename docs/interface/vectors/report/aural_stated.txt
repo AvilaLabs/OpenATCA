@@ -93,4 +93,5 @@ PresentationReport {
         ],
     ),
     left_out: [],
+    strip_only: [],
 }

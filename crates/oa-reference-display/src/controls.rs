@@ -10,8 +10,9 @@
 //! read by a test that refuses such names (OA-DIF-007).
 
 use crate::declutter::{err, ghost_identity};
+use crate::report::marked_aircraft;
 use crate::scope::DisplayScratch;
-use crate::strip_row::{fit_row, RowParts};
+use crate::strip_row::{fit_row, holds_line, RowParts};
 use oa_display::core::alert_markers::{
     FinalMonitorMarker, FinalNotMonitored, MarkerStats, NO_POSITION_E7,
 };
@@ -63,6 +64,62 @@ fn strip_names(frame: &dif::PresentationFrame, piece: u8) -> Vec<String> {
         .filter(|o| o.state == piece)
         .map(|o| o.text.as_str().to_owned())
         .collect()
+}
+
+/// The aircraft with a special use airspace alert as the strip names them: each once, longest raised
+/// first and then by address, by the callsign its data block shows, else its address. The alerts
+/// are the frame's; it states no strip piece for them.
+fn sua_names(frame: &dif::PresentationFrame) -> Vec<String> {
+    let alerts = frame.alerts.iter();
+    let mut aircraft: Vec<(u32, i64, [u8; 8])> = alerts
+        .filter(|a| a.net == dif::NET_SPECIAL_USE_AIRSPACE)
+        .map(|a| (marked_aircraft(a), a.start_ns, [0; 8]))
+        .collect();
+    if aircraft.is_empty() {
+        return Vec::new();
+    }
+    aircraft.sort_unstable();
+    aircraft.dedup_by_key(|a| a.0);
+    for track in &frame.tracks {
+        let held = track.scope.as_ref();
+        let held = held.filter(|s| s.held & dif::HELD_CALLSIGN != 0);
+        let at = aircraft.binary_search_by_key(&track.key, |a| a.0);
+        if let (Some(scope), Ok(at)) = (held, at) {
+            if let Some(slot) = aircraft.get_mut(at) {
+                slot.2 = scope.flight_callsign;
+            }
+        }
+    }
+    aircraft.sort_unstable_by_key(|&(address, start_ns, _)| (start_ns, address));
+    let name = |(address, _, callsign): (u32, i64, [u8; 8])| {
+        let mut text = oa_display::core::text::text_new();
+        oa_display::core::traffic::ident_text(&mut text, &callsign, address, false);
+        oa_display::core::text::text_str(&text).to_owned()
+    };
+    aircraft.into_iter().map(name).collect()
+}
+
+/// Notes which nets the track-loss row as it was fitted (`row`) accounts for: its line of `lines`
+/// (net, tag, names) is whole on the row, and has a name or a place in the `+n` for each aircraft the
+/// frame has an alert of that net for.
+fn note_named(
+    scratch: &mut DisplayScratch,
+    frame: &dif::PresentationFrame,
+    row: &str,
+    lines: [(u8, &str, &[String]); 3],
+) {
+    for (net, tag, names) in lines {
+        if !holds_line(row, tag, names) {
+            continue;
+        }
+        let alerts = frame.alerts.iter().filter(|a| a.net == net);
+        let mut aircraft: Vec<u32> = alerts.map(marked_aircraft).collect();
+        aircraft.sort_unstable();
+        aircraft.dedup();
+        if names.len() >= aircraft.len() {
+            scratch.strip_named.push(net);
+        }
+    }
 }
 
 /// The outlines of the active special use areas and of the interference areas the position check
@@ -959,6 +1016,7 @@ fn push_notices(
     frame: &dif::PresentationFrame,
     blocks: BlockNotices,
 ) -> Result<(), String> {
+    scratch.strip_named.clear();
     push_alert_controls_notice(scope, sizes, frame)?;
     append_aural_marks(scope, scratch, sizes, frame)?;
     let data_block = if blocks.not_placed > 0 {
@@ -997,6 +1055,7 @@ fn push_notices(
             .map_or(0, |o| u32::try_from(o.a).unwrap_or(0)),
     };
     let alt = strip_names(frame, dif::STRIP_ALT_NAME);
+    let sua = sua_names(frame);
     // After the stop lines and before every other notice, and never dropped or cut by the row's
     // fit: a track held at 5 NM must stay on screen. The separation settings (subject 1) are an
     // ordinary notice and may give way (`row_and_links`).
@@ -1008,9 +1067,10 @@ fn push_notices(
     let codes_text = strip_text(frame, dif::STRIP_NO_CODE);
     let hold = strip_text(frame, dif::STRIP_HOLDS);
     let lead = lead_lines(frame);
-    // A raised ALT or RTE line or the holds notice: one rule fits the whole row (strip_row.rs).
+    // A raised ALT, RTE or SUA line or the holds notice: one rule fits the whole row (strip_row.rs).
     let fitted = !alt.is_empty()
         || !route.raised.is_empty()
+        || !sua.is_empty()
         || hold.is_some()
         || crda_text.is_some()
         || wake_text.is_some()
@@ -1024,6 +1084,7 @@ fn push_notices(
             isr,
             alt: &alt,
             route: &route,
+            sua: &sua,
             hold,
             // The ghosts' status and then the flights without a code are the last parts and may
             // always give way.
@@ -1039,6 +1100,12 @@ fn push_notices(
     };
     if let Some(text) = row_and_links(frame, loss, max, row).filter(|text| !text.is_empty()) {
         push_loss_row(scope, scratch, sizes, &text)?;
+        let lines: [(u8, &str, &[String]); 3] = [
+            (dif::NET_LEVEL_BUST, "ALT", &alt),
+            (dif::NET_ROUTE_CONFORMANCE, "RTE", &route.raised),
+            (dif::NET_SPECIAL_USE_AIRSPACE, "SUA", &sua),
+        ];
+        note_named(scratch, frame, &text, lines);
     }
     Ok(())
 }

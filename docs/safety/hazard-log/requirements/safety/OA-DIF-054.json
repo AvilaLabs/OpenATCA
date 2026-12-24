@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-054",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If a line of the strip that was cut, or that accounts for fewer aircraft than have the alert, were taken as showing it, the engine would believe a controller sees an alert that no text states; and if an alert named there alone were not told apart, nobody could count how often a tag has no place."
+}

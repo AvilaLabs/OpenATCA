@@ -27,6 +27,11 @@ pub const REPORT_MINOR_AURAL: u16 = 3;
 /// The report minor version of a report that also states what it had no room for (section 2.5 of the
 /// specification); a higher minor is read and its extra bytes are skipped.
 pub const REPORT_MINOR_LEFT_OUT: u16 = 4;
+/// The report minor version of a report that also states the alerts only a strip line shows (section
+/// 2.6 of the specification); a higher minor is read and its extra bytes are skipped.
+pub const REPORT_MINOR_STRIP_ONLY: u16 = 5;
+/// Bytes of one entry of the alerts only a strip line shows (minor 5): the item's index.
+pub const REPORT_STRIP_ONLY_LEN: usize = 2;
 /// Bytes of one entry of what was left out (minor 4): the section, the class and the count.
 pub const REPORT_LEFT_OUT_LEN: usize = 6;
 /// Most entries of what was left out: every class of the three sections.
@@ -54,7 +59,7 @@ pub const REPORT_HEADER_LEN: usize = 66;
 /// Bytes of one item.
 pub const REPORT_ITEM_LEN: usize = 15;
 /// Most items a report may hold. A frame may have more: the report then holds the most urgent
-/// ([`alert_urgency`]) and says how many it left out.
+/// ([`ReportOrder`]) and says how many it left out.
 pub const REPORT_ITEMS_MAX: usize = 1024;
 /// Bytes of one list row (minor 1).
 pub const REPORT_ROW_LEN: usize = 3;
@@ -69,7 +74,9 @@ pub const REPORT_MAX_LEN: usize = REPORT_HEADER_LEN
     + 2
     + REPORT_AURAL_MAX * REPORT_AURAL_LEN
     + 2
-    + REPORT_LEFT_OUT_MAX * REPORT_LEFT_OUT_LEN;
+    + REPORT_LEFT_OUT_MAX * REPORT_LEFT_OUT_LEN
+    + 2
+    + REPORT_ITEMS_MAX * REPORT_STRIP_ONLY_LEN;
 
 /// `ReportRow::list`: the conflict list, which holds the conflict pairs and then the mode C
 /// intruder pairs.
@@ -166,20 +173,74 @@ pub struct ReportLeftOut {
     pub count: u32,
 }
 
-/// The number of urgencies of the required items: three of the alerts ([`alert_urgency`]), then
-/// the statuses.
-pub const URGENCIES: usize = 4;
+/// The number of urgencies of the required items: six of the alerts ([`ReportOrder`]), then the
+/// statuses.
+pub const URGENCIES: usize = 7;
 /// The urgency of every status: after every alert.
-pub const URGENCY_STATUS: usize = 3;
+pub const URGENCY_STATUS: usize = 6;
 
-/// The place of a required alert in the order a report that is full keeps items in, 0 first: a
-/// warning, a lost protection and an alert of a net without grades before a caution, and a caution
-/// before an advisory.
-pub const fn alert_urgency(alert: &crate::AlertRecord) -> usize {
-    match (alert.net, alert.grade, alert.state) {
-        (crate::NET_CONFLICT_ALERT, 1, _) => 2,
-        (crate::NET_CONFLICT_ALERT, 2, _) | (crate::NET_TERRAIN, _, crate::MARK_CAUTION) => 1,
-        _ => 0,
+/// Most level bust, route conformance and special use airspace alerts, the three nets together,
+/// that a full report keeps ahead of the conflict warnings. They are few in real traffic, and a
+/// scene may still have a thousand aircraft in one special use area: with no bound those would
+/// leave a full report no conflict warning. An eighth of [`REPORT_ITEMS_MAX`].
+pub const REPORT_SINGLE_AIRCRAFT_FIRST: usize = 128;
+
+const fn is_single_aircraft(net: u8) -> bool {
+    matches!(
+        net,
+        crate::NET_LEVEL_BUST | crate::NET_ROUTE_CONFORMANCE | crate::NET_SPECIAL_USE_AIRSPACE
+    )
+}
+
+/// The order a report that is full keeps the items of one frame in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportOrder {
+    /// The start and place of the last alert of [`REPORT_SINGLE_AIRCRAFT_FIRST`]; the greatest of
+    /// both when the frame has fewer.
+    last_first: (i64, usize),
+}
+
+impl ReportOrder {
+    /// The order for a frame with these alerts. The three nets state no grade and share no measure
+    /// of urgency, so the oldest go first, and of one start the first in the frame: an alert keeps
+    /// its item while it stands.
+    pub fn of(alerts: &[crate::AlertRecord]) -> Self {
+        let mut oldest = [(i64::MAX, usize::MAX); REPORT_SINGLE_AIRCRAFT_FIRST];
+        // A place past what an item can name has no item, and takes none of the room.
+        let named = alerts.iter().enumerate().take(usize::from(u16::MAX) + 1);
+        for (index, alert) in named {
+            if alert.flags & crate::FLAG_REQUIRED == 0 || !is_single_aircraft(alert.net) {
+                continue;
+            }
+            let this = (alert.start_ns, index);
+            let at = oldest.partition_point(|held| *held < this);
+            // Empty when the alert is newer than all that are held.
+            let later = oldest.get_mut(at..).filter(|later| !later.is_empty());
+            let Some(later) = later else {
+                continue;
+            };
+            later.rotate_right(1);
+            if let Some(slot) = later.first_mut() {
+                *slot = this;
+            }
+        }
+        let last_first = oldest.last().copied().unwrap_or((i64::MAX, usize::MAX));
+        Self { last_first }
+    }
+
+    /// The urgency of the required alert at place `index`, 0 first: a terrain warning, a lost
+    /// protection and an alert of a net with no grades; the oldest of the level bust, route
+    /// conformance and special use airspace alerts; a conflict warning; the rest of those three
+    /// nets; a caution; an advisory.
+    pub fn urgency(&self, index: usize, alert: &crate::AlertRecord) -> usize {
+        match (alert.net, alert.grade, alert.state) {
+            (crate::NET_CONFLICT_ALERT, 1, _) => 5,
+            (crate::NET_CONFLICT_ALERT, 2, _) | (crate::NET_TERRAIN, _, crate::MARK_CAUTION) => 4,
+            (crate::NET_CONFLICT_ALERT, ..) => 2,
+            (net, ..) if !is_single_aircraft(net) => 0,
+            _ if (alert.start_ns, index) <= self.last_first => 1,
+            _ => 3,
+        }
     }
 }
 
@@ -214,6 +275,10 @@ pub struct PresentationReport {
     /// a whole report, which is then of a lower minor. A report that states it states its aural
     /// entries.
     pub left_out: Vec<ReportLeftOut>,
+    /// The `index` of each alert reported presented that is not at its aircraft and that a line of
+    /// the strip names or counts, ascending (minor 5). Empty in a report with none, which is then of
+    /// a lower minor. A report that states it states its aural entries.
+    pub strip_only: Vec<u16>,
 }
 
 impl PresentationReport {
@@ -269,7 +334,8 @@ pub enum ReportError {
     /// Items not in strictly ascending order of section, then index.
     ItemsOutOfOrder,
     /// Bytes after the items in a report of minor version 0, after the rows in minor 1, after the
-    /// text sizes in minor 2, after the aural entries in minor 3 or after what was left out in minor 4.
+    /// text sizes in minor 2, after the aural entries in minor 3 after what was left out in minor 4 or
+    /// after the alerts only the strip shows in minor 5.
     TrailingBytes,
     /// A report of minor 1 or more with no room for its row count, a row count over the limit, or
     /// rows that do not fit the bytes.
@@ -289,6 +355,10 @@ pub enum ReportError {
     /// without its aural entries, a section that is none of the three, a count of 0, or entries
     /// not in strictly ascending order of section, then class.
     BadLeftOut,
+    /// A report of minor 5 or more with no room for the alerts only the strip shows, a report that
+    /// states them without its aural entries, or entries that are not the index of an alert the
+    /// report has as presented, in strictly ascending order.
+    BadStripOnly,
 }
 
 impl ReportError {
@@ -311,6 +381,7 @@ impl ReportError {
             ReportError::AuralTruncated => "report_aural_truncated",
             ReportError::BadAuralOutcome { .. } => "report_bad_aural_outcome",
             ReportError::BadLeftOut => "report_bad_left_out",
+            ReportError::BadStripOnly => "report_bad_strip_only",
         }
     }
 }
@@ -377,6 +448,16 @@ pub fn check_report(report: &PresentationReport) -> Result<(), ReportError> {
         }
         last = Some(at);
     }
+    // Items and entries are both in order of place, so each entry is found after the one before it.
+    let mut items = report.items.iter();
+    for index in &report.strip_only {
+        let named = |i: &ReportItem| {
+            i.section == ITEM_ALERT && i.index == *index && i.outcome == OUTCOME_PRESENTED
+        };
+        if report.aural.is_none() || !items.any(named) {
+            return Err(ReportError::BadStripOnly);
+        }
+    }
     for row in &report.rows {
         if row.list != ROW_LIST_CONFLICT && row.list != ROW_LIST_TERRAIN {
             return Err(ReportError::BadRowList { list: row.list });
@@ -392,7 +473,9 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     let start = out.len();
     out.extend_from_slice(&REPORT_MAGIC);
     out.extend_from_slice(&REPORT_MAJOR.to_le_bytes());
-    let minor = if !report.left_out.is_empty() {
+    let minor = if !report.strip_only.is_empty() {
+        REPORT_MINOR_STRIP_ONLY
+    } else if !report.left_out.is_empty() {
         REPORT_MINOR_LEFT_OUT
     } else if report.aural.is_some() {
         REPORT_MINOR_AURAL
@@ -414,8 +497,11 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
     if let Some(aural) = &report.aural {
         len += 2 + aural.len() * REPORT_AURAL_LEN;
     }
-    if !report.left_out.is_empty() {
+    if minor >= REPORT_MINOR_LEFT_OUT {
         len += 2 + report.left_out.len() * REPORT_LEFT_OUT_LEN;
+    }
+    if minor >= REPORT_MINOR_STRIP_ONLY {
+        len += 2 + report.strip_only.len() * REPORT_STRIP_ONLY_LEN;
     }
     out.extend_from_slice(&u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
     out.extend_from_slice(&report.display_seq.to_le_bytes());
@@ -461,7 +547,7 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
             out.push(a.outcome);
         }
     }
-    if !report.left_out.is_empty() {
+    if minor >= REPORT_MINOR_LEFT_OUT {
         // `check_report` holds the entries to one for each class, which fits a u16.
         out.extend_from_slice(
             &u16::try_from(report.left_out.len())
@@ -472,6 +558,14 @@ pub fn encode_report(report: &PresentationReport, out: &mut Vec<u8>) -> Result<(
             out.push(l.section);
             out.push(l.class);
             out.extend_from_slice(&l.count.to_le_bytes());
+        }
+    }
+    if minor >= REPORT_MINOR_STRIP_ONLY {
+        // `check_report` holds the entries to one for each item, which fits a u16.
+        let count = u16::try_from(report.strip_only.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&count.to_le_bytes());
+        for index in &report.strip_only {
+            out.extend_from_slice(&index.to_le_bytes());
         }
     }
     debug_assert_eq!(out.len() - start, len);
@@ -514,6 +608,7 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
     out.text = None;
     out.aural = None;
     out.left_out.clear();
+    out.strip_only.clear();
     if bytes.len() < REPORT_HEADER_LEN {
         return Err(E::TooShort);
     }
@@ -636,6 +731,15 @@ pub fn decode_report_into(bytes: &[u8], out: &mut PresentationReport) -> Result<
                 out.left_out.push(left);
             }
             if r.at != bytes.len() && minor == REPORT_MINOR_LEFT_OUT {
+                return Err(E::TrailingBytes);
+            }
+        }
+        if minor >= REPORT_MINOR_STRIP_ONLY {
+            let n = r.u16().ok_or(E::BadStripOnly)?;
+            for _ in 0..n {
+                out.strip_only.push(r.u16().ok_or(E::BadStripOnly)?);
+            }
+            if r.at != bytes.len() && minor == REPORT_MINOR_STRIP_ONLY {
                 return Err(E::TrailingBytes);
             }
         }

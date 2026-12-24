@@ -228,8 +228,12 @@ fn left_out_well(
             dif::REPORT_ITEMS_MAX
         ));
     }
+    let order = dif::ReportOrder::of(&frame.alerts);
     let urgency = |section: u8, index: usize| match section {
-        dif::ITEM_ALERT => frame.alerts.get(index).map_or(0, dif::alert_urgency),
+        dif::ITEM_ALERT => frame
+            .alerts
+            .get(index)
+            .map_or(0, |a| order.urgency(index, a)),
         _ => dif::URGENCY_STATUS,
     };
     let held = |section: u8, index: usize| {
