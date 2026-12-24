@@ -5,9 +5,9 @@
 //! ppb-run inspect FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME]
 //! ppb-run score   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--calibrate] [--only withheld|included]
 //! ppb-run split   FILE [--ads NAME[,NAME]] [--from TIME] [--to TIME] [--offline] [--plant METRES [--along] [--every N]
-//!                 [--codes own|vfr|both-vfr|none] [--dalt FEET] [--both-seen]] [--flat-threshold] [--code-apart] [--views] [--swaps] [--untracked] [--tail]
+//!                 [--codes own|vfr|both-vfr|none] [--dalt FEET] [--both-seen]] [--flat-threshold] [--code-apart] [--time-align] [--views] [--swaps] [--untracked] [--tail]
 //! ppb-run card LIST
-//! ppb-run card-session LIST
+//! ppb-run card-session LIST [--time-align]
 //! ppb-run adsb-check LIST [NAME] [--registration] [--quick]
 //! ppb-run self-alerts LIST
 //! ppb-run card-diff BEFORE AFTER
@@ -40,7 +40,7 @@ use oa_ppb::inspect::{counts_report, sites_report};
 use oa_ppb::plane::PlaneMap;
 use oa_ppb::reader::{read_capture, Capture, Options};
 use oa_ppb::row::parse_time;
-use oa_ppb::run::{run, run_engine, run_plots_with, site_plots, Engine, Tweaks};
+use oa_ppb::run::{run, run_plots_with, site_plots, Engine, Tweaks};
 use oa_ppb::score::{render, score, DEFAULT_SCORE};
 use oa_ppb::self_alert;
 use oa_ppb::sites::{fit_sites, SiteFit};
@@ -64,7 +64,11 @@ fn self_alerts_of(e: &card::Entry) -> Result<String, Box<dyn std::error::Error>>
 
 /// The card of one capture of the list: the network fusion without the ADS-B reports, scored
 /// against them.
-fn card_of(e: &card::Entry, engine: Engine) -> Result<String, Box<dyn std::error::Error>> {
+fn card_of(
+    e: &card::Entry,
+    engine: Engine,
+    time_align: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
     let opts = Options {
         ads_sensors: e.ads.split(',').map(str::to_owned).collect(),
         ..Options::default()
@@ -74,8 +78,20 @@ fn card_of(e: &card::Entry, engine: Engine) -> Result<String, Box<dyn std::error
     let map = PlaneMap::fit(cap.header.ref_lat_deg, cap.header.ref_lon_deg, &cap.plane)
         .ok_or("plane map fit failed")?;
     let fits = fit_sites(&cap, &map);
-    let res = run_engine(&cap, &fits, false, false, engine)?;
+    let tweaks = Tweaks {
+        time_align,
+        ..Tweaks::default()
+    };
+    let plots = site_plots(&cap, &fits, false);
+    let res = run_plots_with(&cap, &fits, &plots, (false, engine), &tweaks)?;
     let mut block = card::block(&e.name, &score(&cap, &map, &fits, &res, &DEFAULT_SCORE));
+    // The radars the time alignment moved, with the seconds it uses for each.
+    for (fit, t) in fits.iter().zip(&res.time_align) {
+        if t.shift_ns != 0 {
+            let shift_s = t.shift_ns as f64 / 1e9;
+            block.push_str(&format!("time shift in use, {}\t{shift_s:+.4}\n", fit.name));
+        }
+    }
     // Distinct tracks that ever carried the two-aircraft flag (code conflict or radars split).
     let mut flagged: Vec<u32> = res
         .out
@@ -139,6 +155,7 @@ impl PlantOptions {
             "--both-seen" => self.spec.both_seen = true,
             "--flat-threshold" => self.tweaks.flat_threshold = true,
             "--code-apart" => self.tweaks.code_apart = true,
+            "--time-align" => self.tweaks.time_align = true,
             "--views" => self.tweaks.views = true,
             "--untracked" => self.tweaks.trace = true,
             "--swaps" => self.swaps = true,
@@ -319,8 +336,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             Engine::Session
         };
+        let time_align = args.iter().any(|a| a == "--time-align");
         for e in card::parse_list(&read_text(list)?)? {
-            print!("{}", card_of(&e, engine)?);
+            print!("{}", card_of(&e, engine, time_align)?);
         }
         return Ok(());
     }

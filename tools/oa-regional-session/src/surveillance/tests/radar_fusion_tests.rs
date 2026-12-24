@@ -1245,12 +1245,12 @@ fn the_543_site_fusion_reserves_a_bounded_amount_once() {
     // And 525,152 bytes more for a plot sent twice (OA-TRK-088): 4 bytes for each of the 131,072
     // plots remembered, the track that took it, 792 for the addresses a repeat offered, and 72
     // bytes of counters and table headers.
-    assert_eq!(off, 69_026_125);
+    assert_eq!(off, 69_026_133);
     assert_eq!(
         check_reserved_limit(off, FUSION_543_OFF_LIMIT_BYTES),
         Ok(())
     );
-    assert_eq!(on, 433_726_645);
+    assert_eq!(on, 433_726_653);
     assert!(measure(2, false) < measure(2, true));
     // 544 is the network profile's limit and attaches; one site more is refused by name.
     measure(544, false);

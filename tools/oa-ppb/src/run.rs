@@ -58,6 +58,8 @@ pub struct RunResult {
     pub views: Vec<ViewRow>,
     /// With [`Tweaks::trace`]: what the association did with every plot.
     pub trace: Vec<TraceRow>,
+    /// Each radar's time alignment at the end of the run, in site order (empty with it off).
+    pub time_align: Vec<oa_track::fusion::TimeAlign>,
 }
 
 /// What the association did with one plot (a row of the fusion's forensics record,
@@ -301,6 +303,8 @@ pub struct Tweaks {
     /// Keep what the association did with every plot ([`RunResult::trace`]; the session engine
     /// only).
     pub trace: bool,
+    /// The fusion's own time alignment of the radars on (`fusion_set_time_align`).
+    pub time_align: bool,
 }
 
 /// What the radars-split detector made of one pair of radars on one track at the end of one
@@ -388,6 +392,7 @@ pub fn run_plots_with(
         );
     }
     oa_track::fusion::fusion_set_code_apart(&mut f, tweaks.code_apart);
+    oa_track::fusion::fusion_set_time_align(&mut f, tweaks.time_align);
     let (mut adopted, mut window_peak) = (Vec::new(), 0usize);
     let mut views = Vec::new();
     let mut trace = Vec::new();
@@ -501,5 +506,6 @@ pub fn run_plots_with(
         cals,
         views,
         trace,
+        time_align: oa_track::fusion::fusion_time_align(&f).to_vec(),
     })
 }

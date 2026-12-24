@@ -918,19 +918,6 @@ struct Decision {
     resid: Option<Residual>,
 }
 
-/// The residual of `conv`'s plot against the prediction `row`, as [`Rej`] holds it: the offset
-/// east and north, and the sum of the two covariances.
-fn plot_offset(row: &OutRow, m: &Measurement) -> ([f64; 2], [f64; 3]) {
-    let frame = frame_new(f64::from(row.lat_e7) / 1.0e7, f64::from(row.lon_e7) / 1.0e7);
-    let (x, y) = project(
-        &frame,
-        f64::from(m.lat_e7) / 1.0e7,
-        f64::from(m.lon_e7) / 1.0e7,
-    );
-    let (z, p) = (cov_f64(m.pos_cov_m2), cov_f64(row.pos_cov_m2));
-    ([x, y], [z[0] + p[0], z[1] + p[1], z[2] + p[2]])
-}
-
 /// One candidate pair's by-products, kept so the winner needs no recomputation. A7.2: transient.
 #[derive(Debug, Clone, Copy)]
 struct PairInfo {
@@ -1219,6 +1206,8 @@ pub struct Fusion {
     keyinfo: FixedMap<u32, KeyInfo>,
     /// Address adoption (OA-TRK-443); `None` with it turned off ([`fusion_set_addr_adopt`]).
     adopt: Option<addr_adopt::AdoptState>,
+    /// Time alignment of the radars; `None` with it turned off ([`fusion_set_time_align`]).
+    time_align: Option<Box<time_align::AlignState>>,
     cands: Vec<Cand>,
     next_serial: u32,
     stats: FusionStats,
@@ -1480,6 +1469,7 @@ fn fusion_new_profile(
         brute_coarse: false,
         keyinfo: FixedMap::new(KEY_TABLE_SLOTS),
         adopt: None,
+        time_align: None,
         cands: Vec::with_capacity(MAX_CANDIDATES),
         next_serial: 0,
         stats,
@@ -2540,6 +2530,7 @@ fn process_pending(f: &mut Fusion, complete: i64, out: &mut TrackOutput) {
         f.done_bucket = bucket;
         f.late = late;
         addr_adopt::adopt_new_bucket(f);
+        time_align::new_bucket(f);
         process_bucket(f, adsb, plots, out);
         let n = give_repeats(f, &sort_p, own);
         process_own_plots(f, bucket, own.get(..n).unwrap_or(&[]), bound, out);
@@ -4380,6 +4371,9 @@ fn assoc_plot(
                 continue;
             }
         };
+        // The plot as it would be at its stamp, by the radar's time shift (none: as it is).
+        let m = time_align::carried_to_track(f, ra.radar, t.key, &conv.m);
+        let conv = Converted { m, ..conv };
         spent += 1;
         f.stats.pairs_tested += 1;
         if f.cfg.association_diagnostics {
@@ -5056,6 +5050,7 @@ fn assoc_finish(f: &mut Fusion, ra: RadarAssoc) {
             },
         );
         f.hold_run.remove(&(key, r8));
+        time_align::note(f, radar, &info.row, &info.m);
         let resid = (f.cfg.registration && reg_eligible(f, key, &info.row, p))
             .then(|| residual_for(f, radar, &info.row, p))
             .flatten();
@@ -7823,8 +7818,10 @@ fn confirm(f: &mut Fusion, radar: usize, c: &Cand, out: &mut TrackOutput) -> Opt
     // plot go to the real output: nothing, not even a retroactive tick, precedes the decision.
     let decision_ns = c.meas.get(n.saturating_sub(1)).map_or(0, |m| m.toa_ns);
     output_clear(&mut f.scratch);
+    // The plots of a radar with a time shift, carried by the velocity they give themselves.
+    let meas = time_align::carried_candidate(f, radar, c.meas, n);
     for i in 0..n {
-        let Some(mut m) = c.meas.get(i).copied() else {
+        let Some(mut m) = meas.get(i).copied() else {
             continue;
         };
         m.addr = key;
@@ -14910,6 +14907,9 @@ pub use check_events::{
     fusion_check_events, fusion_check_events_bytes, fusion_check_events_lost,
     fusion_clear_check_events, fusion_enable_check_events, CheckEvent,
 };
+mod time_align;
+use time_align::plot_offset;
+pub use time_align::{fusion_set_time_align, fusion_time_align, TimeAlign};
 mod applied_log;
 pub use applied_log::{fusion_applied, fusion_clear_applied, fusion_enable_applied};
 mod addr_adopt;

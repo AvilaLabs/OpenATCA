@@ -2048,7 +2048,7 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   (`cal.table_full`). The calibrations are held in the fusion's own struct, in no buffer, so the detector's table
   (6,553,600 bytes) and the evidence table are what they were and nothing grows while they are learned; the struct
   itself is 65,608 bytes larger, which `fusion_network_owned_bytes` counts (the session's reserve for 543 sites is
-  69,026,125 bytes with it, under the 83,886,080 of OA-REG-098, and 433,726,645 with registration on, which that
+  69,026,133 bytes with it, under the 83,886,080 of OA-REG-098, and 433,726,653 with registration on, which that
   limit does not cover). They start again
   whenever the detector's table does (`fusion_set_radar_split`, `fusion_restore_tracker`) and are in no checkpoint.
   - **Source.** None; ours.
@@ -2344,4 +2344,43 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   - **Hazard.** HZ-SURV-IDENT-001.
   - **Tests.** `a_raised_flag_clears_at_half_the_threshold_and_not_between_it_and_the_threshold`
     (`core/radar_split.rs`).
+- **OA-TRK-491** With the time alignment on (`fusion_set_time_align`; off unless set) the fusion keeps for each
+  radar the seconds its stamps are from the time of their positions, and where an anonymous plot of that radar
+  meets a track it carries the plot's place along the track's velocity over that time, to where the aircraft would
+  be at the stamp, and adds (0.25 s x velocity) squared along the velocity to the plot's covariance. The gate, the
+  cost and the update take the carried plot; no stamp is changed, so nothing is late (OA-TRK-088). The plots that
+  begin a track are carried by the velocity from the first of them to the last. A plot given to a track of 50 m/s
+  or more is a sample, left out beyond 3 s: on a track ADS-B fed within 5 s, of the radar's own number; otherwise,
+  when the track's last plot was another radar's within 30 s, of the difference between the two, of which half
+  goes to each with opposite signs. Sample n of a radar counts 1/(n+64) of itself, never less than 1/1024. A
+  radar is carried once it has 64 samples and its number is 0.5 s or more (it stops under 0.375 s), in
+  sixteenths of a second, at most 3 s. Radars joined by difference samples whom ADS-B never taught use their
+  numbers less the mean of those within 0.5 s of the least late of them. With it off no plot is carried and the
+  output is the same byte for byte.
+  - **Source.** None; row w2-60. Measured on four STARS recordings against their ADS-B reports: the long-range
+    radars' plots show the aircraft 1.2 to 1.6 s before their stamps, the terminal radars' 0 to 0.5 s, and a
+    second radar's plots then miss the gate of the aircraft's track and begin another.
+  - **Our own choice.** Every figure. On those recordings, ADS-B withheld, off against on: pairs of radar-only
+    tracks under 300 m and 100 ft for 10 s or more 59, 294, 419 and 386 against 26, 160, 209 and 174; position
+    median 82.5, 85.4, 91.4 and 95.4 m against 67.5, 72.2, 81.2 and 86.2 m; tracks that go from one aircraft to
+    another 1, 2, 8 and 6 against 0, 2, 5 and 3. Off by default because it changes which plots a track takes, and
+    because of the first residual risk.
+  - **Residual risk.** One aircraft is flagged as two (OA-TRK-431) more often with it on where a long-range and a
+    terminal radar share a track: 22 tracks against 33 on one recording and 5 against 8 on another (8 against 3
+    and 1 against 0 on the other two); 7 of 19 new flagged stretches are where there were two tracks before, the
+    rest are not explained. A radar whose plots never meet another source's track gives no sample: a shift so
+    large that its plots miss every gate at the speeds flown is never learned, and one that changes by that much
+    is not followed. The part all radars share is not seen without ADS-B. A plot with a Mode S address is neither
+    carried nor a sample. A rejected plot is judged by the radars-split detector where it lies, not carried.
+    Whether a live CAT048 feed has the lag of the recordings is not known.
+  - **Hazard.** HZ-SURV-ASSOC-001.
+  - **Tests.** `a_plot_is_carried_along_the_velocity_over_the_shift_and_widened`,
+    `a_track_born_of_a_shifted_radars_plots_starts_where_the_aircraft_is_at_the_stamp`,
+    `a_plot_on_a_track_adsb_feeds_teaches_the_radar_its_own_number`,
+    `a_plot_after_another_radars_teaches_the_difference_and_keeps_the_sum`,
+    `a_number_under_half_a_second_leaves_the_radar_alone`,
+    `a_group_adsb_never_taught_uses_the_differences_from_its_least_late_radar`,
+    `at_speed_a_late_radar_starts_second_tracks_until_its_shift_is_used`,
+    `with_adsb_each_radar_is_found_against_true_time_and_kept_when_adsb_stops` and the others of
+    `shell/fusion/time_align_tests.rs`.
 

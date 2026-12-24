@@ -107,6 +107,10 @@ pub fn figures(r: &ScoreReport) -> Vec<(&'static str, String)> {
             ),
         ),
         ("wandering keys", r.wander_keys.to_string()),
+        (
+            "swap check, claims timed at no plot",
+            r.swap_claims_no_plot.to_string(),
+        ),
     ]
 }
 

@@ -298,6 +298,10 @@ pub struct ScoreReport {
     /// Changes between two strong runs, by the gap between them: 12 s or less, and longer.
     pub swaps_near: usize,
     pub swaps_far: usize,
+    /// Claims whose row is timed at no plot of the capture, so the swap check could not back
+    /// them: over nothing when the tracker leaves plot stamps as they are. A run that moves
+    /// stamps makes this large and its swap counts mean nothing.
+    pub swap_claims_no_plot: usize,
     pub tracks_total: usize,
     pub tracks_alive_3: usize,
     pub tracks_claiming: usize,
@@ -400,6 +404,8 @@ struct Accum {
     errors: Vec<(f64, Option<u16>)>,
     ref_pts: BTreeMap<u32, Vec<(i64, bool)>>,
     dup_ex: Vec<(i64, u32, u32, u32)>,
+    /// Claims whose row is timed at no plot of the capture.
+    no_plot: usize,
 }
 
 /// The truth, the radar plots and the live tracks at one scoring time.
@@ -486,6 +492,7 @@ pub fn score(
         t += p.step_ns;
     }
     summarize(&ix, p, run, fits, &acc, &mut rep);
+    rep.swap_claims_no_plot = acc.no_plot;
     let samples = std::mem::take(&mut acc.samples);
     for (t, key, a, b) in acc.dup_ex.iter().copied().take(EXAMPLES) {
         rep.dup_examples.push(Example {
@@ -540,6 +547,7 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
     // Each track claims the nearest compatible aircraft.
     let mut claimants: HashMap<usize, Vec<(u32, f64, usize)>> = HashMap::new();
     let mut unclaimed: Vec<u32> = Vec::new();
+    let mut no_plot = 0usize;
     for (k, s) in &states {
         let mut best: Option<(usize, f64)> = None;
         for c in near_cells(s.pos.lat, s.pos.lon) {
@@ -561,7 +569,10 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
             Some((ai, d)) => {
                 a.claimed += 1;
                 if let Some(tr) = ix.truths.get(ai) {
-                    let backed = backs_claim(ix, p, run, *k, s.row, t, ai);
+                    let backed = backs_claim(ix, p, run, *k, s.row, t, ai).unwrap_or_else(|| {
+                        no_plot += 1usize;
+                        false
+                    });
                     a.seq.push((t, tr.icao, backed));
                 }
                 claimants.entry(ai).or_default().push((*k, d, s.row));
@@ -569,6 +580,7 @@ fn grid_step(ix: &Index<'_>, p: &ScoreParams, run: &RunResult, t: i64, acc: &mut
             None => unclaimed.push(*k),
         }
     }
+    acc.no_plot += no_plot;
     // Samples of each aircraft present at t.
     for (ai, q) in tpos.iter().enumerate() {
         let Some(q) = q else { continue };
@@ -948,21 +960,21 @@ fn backs_claim(
     row: usize,
     t: i64,
     ai: usize,
-) -> bool {
+) -> Option<bool> {
     let Some(tr) = ix.truths.get(ai) else {
-        return false;
+        return Some(false);
     };
     if key == tr.icao {
-        return true;
+        return Some(true);
     }
     let rows = ix.keys.get(&key).map_or(&[][..], Vec::as_slice);
     let at = rows.partition_point(|&r| r <= row);
     for &r in rows.get(..at).unwrap_or(&[]).iter().rev() {
         let Some(&rt) = ix.out.t_ns.get(r) else {
-            return false;
+            return Some(false);
         };
         if t - rt > 2 * p.visible_ns {
-            return false;
+            return Some(false);
         }
         let Some(&m) = ix.out.meas_ns.get(r) else {
             continue;
@@ -971,21 +983,30 @@ fn backs_claim(
             continue;
         }
         if !plot_is_recent(t - m, p) {
-            return false;
+            return Some(false);
         }
         let Some(q) = truth_at(tr, m, p.bracket_ns) else {
-            return false;
+            return Some(false);
         };
         let lo = ix.plots.partition_point(|x| x.0 < m);
-        return ix
+        // The row's measurement time must be a capture plot's own time: a run that moved the
+        // stamp matches none, and says so instead of reading as an unbacked claim.
+        let same: Vec<_> = ix
             .plots
             .get(lo..)
             .unwrap_or(&[])
             .iter()
             .take_while(|x| x.0 == m)
-            .any(|x| plot_is_near(dist_m((q.lat, q.lon), (x.1, x.2)), p));
+            .collect();
+        if same.is_empty() {
+            return None;
+        }
+        return Some(
+            same.iter()
+                .any(|x| plot_is_near(dist_m((q.lat, q.lon), (x.1, x.2)), p)),
+        );
     }
-    false
+    Some(false)
 }
 
 /// A plot backs a claim when it is at most `visible_ns` old.
@@ -1361,6 +1382,11 @@ pub fn render(r: &ScoreReport, p: &ScoreParams, label: &str) -> String {
         p.swap_near_ns / NS,
         r.swaps_far,
         r.swaps_loose
+    );
+    let _ = writeln!(
+        s,
+        "swap check: {} claims whose row is timed at no plot of the capture (not backed; a run that moves plot stamps makes the swap counts above meaningless)",
+        r.swap_claims_no_plot
     );
     let _ = writeln!(
         s,

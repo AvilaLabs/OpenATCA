@@ -84,7 +84,8 @@
     "OA-TRK-445",
     "OA-FLT-083",
     "OA-FLT-084",
-    "OA-DSP-201"
+    "OA-DSP-201",
+    "OA-TRK-491"
   ],
   "source_refs": [
     {
@@ -875,6 +876,46 @@
       "requirement_id": "OA-DSP-201",
       "file": "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs",
       "test_name": "two_aircraft_joined_into_one_track_draw_the_two_aircraft_tag"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_plot_is_carried_along_the_velocity_over_the_shift_and_widened"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_track_born_of_a_shifted_radars_plots_starts_where_the_aircraft_is_at_the_stamp"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_plot_on_a_track_adsb_feeds_teaches_the_radar_its_own_number"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_plot_after_another_radars_teaches_the_difference_and_keeps_the_sum"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_number_under_half_a_second_leaves_the_radar_alone"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "a_group_adsb_never_taught_uses_the_differences_from_its_least_late_radar"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "at_speed_a_late_radar_starts_second_tracks_until_its_shift_is_used"
+    },
+    {
+      "requirement_id": "OA-TRK-491",
+      "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
+      "test_name": "with_adsb_each_radar_is_found_against_true_time_and_kept_when_adsb_stops"
     }
   ],
   "proof_refs": [
