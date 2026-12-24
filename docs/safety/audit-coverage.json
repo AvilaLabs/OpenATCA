@@ -1362,20 +1362,24 @@
     },
     {
       "name": "support_bundle_accepted",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "regional-bundle takes in a session bundle; --allow-build accepts one of another build.",
-      "file": "tools/oa-regional-session/src/bundle.rs",
-      "function": "checked_lines",
+      "file": "tools/oa-regional-session/src/bin/regional-bundle.rs",
+      "function": "taken",
       "options": {
         "other": [
           "--allow-build"
         ]
       },
-      "record": "the report beside the bundle says what was checked and that the build was allowed",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "It loosens a check on evidence that is read offline, and names nobody. No session starts from it."
+      "record": "the chain beside the bundle, BUNDLE TAKEN, with the report: what was checked and whether another build was allowed",
+      "when": "before",
+      "named": "the user of the operating system",
+      "on_failure": "The bundle is refused.",
+      "reason": "A verify or a replay without the option lets nothing pass and has no record.",
+      "test": "tools/oa-regional-measure/tests/regional_bundle_cli.rs::another_builds_bundle_needs_allow_build",
+      "actions": [
+        "OfflineTool"
+      ]
     },
     {
       "name": "feed_recording",
@@ -1520,15 +1524,16 @@
     },
     {
       "name": "bundle_keys_and_signature",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "oa-bundle-sign makes a key pair and signs a session bundle, which regional-bundle import then takes.",
-      "file": "tools/oa-bundle-sign/src/main.rs",
-      "function": "run",
-      "record": "MANIFEST.sig in the bundle",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The signature names a key and not who used it. The bundle is evidence that is read offline and no session starts from it, but the trust in it rests on this act."
+      "file": "tools/oa-bundle-sign/src/lib.rs",
+      "function": "sign_bundle",
+      "record": "the chain beside the bundle or the key directory, BUNDLE SIGNED or KEYS MADE; the signature is also MANIFEST.sig",
+      "when": "before",
+      "named": "the user of the operating system, and the key",
+      "on_failure": "Nothing is signed and no key is written.",
+      "reason": "Nobody is checked as allowed to use the key: whoever can read the key files can.",
+      "test": "tools/oa-bundle-sign/tests/sign_verify.rs::keys_and_signatures_are_on_a_chain_beside_them_before_they_are_written"
     },
     {
       "name": "backup_picture_served",

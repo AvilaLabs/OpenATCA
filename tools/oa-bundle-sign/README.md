@@ -12,6 +12,9 @@ the session crate shares.
     oa-bundle-sign verify BUNDLE TRUST_FILE                  both signatures against the pinned public keys
     oa-bundle-sign version                                   the library's version, its mode and the notice below
 
+`keygen` and `sign` first put who ran them on a chain beside the directory, `DIR.audit` or `BUNDLE.audit`
+(OA-AUDIT-022), and write nothing when that cannot be done.
+
 The trust file is `OPENATCA-BUNDLE-TRUST-V1` and one `key<TAB>KEY_ID<TAB>ECDSA hex<TAB>ML-DSA hex` line per key.
 The tool refuses to run when the linked library is not in FIPS mode. No key is in the repository: the tests make
 theirs in a temporary directory, and production keys belong in the HSM gateway of the cryptography policy.

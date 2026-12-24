@@ -2,6 +2,7 @@
 //! temporary directory and removed with it; no key is in the repository.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use oa_audit_log::offline::chain_beside;
 use oa_bundle_sig::{signing_request, unhex, BundleSignature, FILE_SIGNATURE};
 use oa_bundle_sign::{
     generate_keys, keygen, sign_bundle, sign_manifest, trust_line, verify_bundle, GeneratedKeys,
@@ -34,6 +35,7 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_file(chain_beside(&self.0).unwrap());
     }
 }
 
@@ -260,4 +262,56 @@ fn keygen_writes_new_key_files_and_refuses_to_replace_them() {
     assert!(dir.path().join("ecdsa-p384.pkcs8").is_file());
     assert!(dir.path().join("ml-dsa-87.pkcs8").is_file());
     assert!(keygen(dir.path(), "K1").is_err());
+}
+
+/// The target and the details of each record on the chain beside `dir`.
+fn records(dir: &Path) -> Vec<(String, String)> {
+    let chain = chain_beside(dir).unwrap();
+    let end = oa_audit_log::shell::chain_end(&chain).unwrap();
+    let mut records = Vec::new();
+    oa_audit_log::shell::read_records(&chain, end.verified.checkpoint, &mut |record| {
+        let event = record.event;
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        records.push((
+            text(&event.target[..usize::from(event.target_len)]),
+            text(&event.details[..usize::from(event.details_len)]),
+        ));
+    })
+    .unwrap();
+    records
+}
+
+// Derivation: a key pair and a signature each have a record that names the key and what was signed.
+// A second signature is not written over the first, and a record says that the one before it was not
+// made. With no chain (a directory is in its place) nothing is signed.
+// REQ: OA-AUDIT-022
+#[test]
+fn keys_and_signatures_are_on_a_chain_beside_them_before_they_are_written() {
+    let keys_dir = Scratch::new();
+    keygen(keys_dir.path(), "K1").unwrap();
+    let made = records(keys_dir.path());
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].0, oa_audit_core::KEYS_MADE);
+    assert!(made[0].1.contains("\nkey_id\tK1\n"));
+
+    let keys = generate_keys().unwrap();
+    let (dir, ecdsa, mldsa, _) = bundle(&keys, "K2");
+    sign_bundle(dir.path(), "K2", &ecdsa, &mldsa).unwrap();
+    sign_bundle(dir.path(), "K2", &ecdsa, &mldsa).unwrap_err();
+    let made = records(dir.path());
+    let targets: Vec<&str> = made.iter().map(|(target, _)| target.as_str()).collect();
+    let signed = oa_audit_core::BUNDLE_SIGNED;
+    assert_eq!(targets, [signed, signed, oa_audit_core::NOT_DONE]);
+    let manifest = oa_sha256::to_hex(&oa_sha256::sha256(MANIFEST));
+    assert!(made[0]
+        .1
+        .contains(&format!("\nmanifest_sha256\t{manifest}\n")));
+    assert!(made[2].1.contains("\nof_record\t2\n"));
+
+    let (dir, ecdsa, mldsa, _) = bundle(&keys, "K2");
+    std::fs::create_dir(chain_beside(dir.path()).unwrap()).unwrap();
+    let refused = sign_bundle(dir.path(), "K2", &ecdsa, &mldsa).unwrap_err();
+    assert!(refused.contains("audit record"), "{refused}");
+    assert!(!dir.path().join(FILE_SIGNATURE).exists());
+    std::fs::remove_dir(chain_beside(dir.path()).unwrap()).unwrap();
 }

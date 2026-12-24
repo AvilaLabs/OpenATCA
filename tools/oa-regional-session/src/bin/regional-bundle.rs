@@ -8,12 +8,17 @@
 //! evidence and the final state and pixel digests with the bundle's. Exit 0 for a good bundle, 1
 //! for a refusal or a difference (the reason is on the error stream), 2 for a usage error.
 //!
+//! An `import`, and a `verify` or `replay` with `--allow-build`, puts who took the bundle, and what
+//! of it was not checked, on a chain beside the bundle before it says that it is good
+//! (OA-AUDIT-022).
+//!
 //! Program class: offline tool (it works on a run's files; whether a facility runs it is Unknown: no
 //! record in the repository says who runs it).
 
+use oa_audit_log::offline::{chain_beside, record_offline};
 use oa_regional_session::bundle::{self, BuildPolicy};
 use oa_regional_session::bundle_program::{imported_text, ProgramVerifier};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: regional-bundle export RUN_DIR OUT_DIR | verify BUNDLE [--manifest-sha256 HEX] [--allow-build] | import BUNDLE [--signer PROGRAM] [--trust KEYFILE] [--manifest-sha256 HEX] [--allow-build] | replay BUNDLE [--manifest-sha256 HEX] [--allow-build]";
@@ -55,6 +60,24 @@ fn checks(mut args: impl Iterator<Item = String>) -> Result<Checks, String> {
     Ok(out)
 }
 
+/// The lines of a report that its record keeps: they say what was checked, and a replay lists the
+/// commands that had no effect behind them.
+const REPORT_LINES: usize = 16;
+
+/// `report`, once the bundle at `dir` that `command` found good is on record.
+fn taken(dir: &Path, command: &str, report: String) -> Result<String, String> {
+    let mut fields = format!(
+        "command\t{command}\nthis_build\t{}\n",
+        bundle::own_build_id()
+    );
+    for line in report.lines().take(REPORT_LINES) {
+        fields.push_str(line);
+        fields.push('\n');
+    }
+    record_offline(&chain_beside(dir)?, oa_audit_core::BUNDLE_TAKEN, &fields)?;
+    Ok(report)
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
@@ -90,7 +113,8 @@ fn main() -> ExitCode {
             } else {
                 BuildPolicy::Own(own)
             };
-            if command == "import" {
+            let recorded = command == "import" || checks.allow_build;
+            let found = if command == "import" {
                 // Without the signer program or the key file every bundle is refused; the
                 // program is never looked for on PATH.
                 let verifier =
@@ -106,6 +130,11 @@ fn main() -> ExitCode {
                     .map(|receipt| format!("bundle verified\n{}", receipt.verified_text()))
             } else {
                 bundle::replay(&first, checks.pin, policy).map(|found| found.text())
+            };
+            if recorded {
+                found.and_then(|report| taken(&first, &command, report))
+            } else {
+                found
             }
         }
         _ => {

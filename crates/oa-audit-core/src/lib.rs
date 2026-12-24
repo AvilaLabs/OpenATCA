@@ -70,8 +70,12 @@ pub const LOSS_ACKNOWLEDGED: &str = "LOSS ACKNOWLEDGED";
 
 /// The targets of an [`Action::OfflineTool`] record.
 pub const CLIP_MADE: &str = "CLIP MADE";
-pub const CLIP_NOT_MADE: &str = "CLIP NOT MADE";
 pub const SESSION_INPUT_MADE: &str = "SESSION INPUT MADE";
+pub const BUNDLE_TAKEN: &str = "BUNDLE TAKEN";
+pub const BUNDLE_SIGNED: &str = "BUNDLE SIGNED";
+pub const KEYS_MADE: &str = "KEYS MADE";
+/// What the record it names says was made could then not be written.
+pub const NOT_DONE: &str = "NOT DONE";
 
 /// The principal of a [`Action::SessionChange`] record made with no position set: the program
 /// itself. It is no person and no position, and no registry needs to name it.

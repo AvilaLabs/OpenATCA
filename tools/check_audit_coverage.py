@@ -170,6 +170,7 @@ WRITERS = (
     "record_limit_refusal",
     "record_not_issued",
     "record_offline",
+    "record_then",
 )
 WRITES = re.compile(r"(?<!\w)(" + "|".join(WRITERS) + r")\s*\(")
 # `append` and `land` are common words: only these are the audit chain's.

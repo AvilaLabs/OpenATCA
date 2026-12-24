@@ -192,6 +192,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-audit-core"
+version = "0.0.1"
+
+[[package]]
+name = "oa-audit-log"
+version = "0.0.1"
+dependencies = [
+ "oa-audit-core",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-techops",
+]
+
+[[package]]
 name = "oa-bundle-sig"
 version = "0.0.1"
 dependencies = [
@@ -204,6 +218,8 @@ version = "0.0.1"
 dependencies = [
  "aws-lc-fips-sys",
  "aws-lc-rs",
+ "oa-audit-core",
+ "oa-audit-log",
  "oa-bundle-sig",
  "oa-sealed",
  "oa-sha256",
@@ -229,6 +245,10 @@ dependencies = [
 
 [[package]]
 name = "oa-sha256"
+version = "0.0.1"
+
+[[package]]
+name = "oa-techops"
 version = "0.0.1"
 
 [[package]]

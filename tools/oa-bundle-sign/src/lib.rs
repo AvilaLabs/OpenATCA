@@ -8,6 +8,7 @@ use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1,
     ECDSA_P384_SHA384_ASN1_SIGNING, ML_DSA_87, ML_DSA_87_SIGNING,
 };
+use oa_audit_log::offline::{chain_beside, plain, record_then};
 use oa_bundle_sig::{
     check_signature_bytes, hex, signing_request, unhex, BundleSignature, BundleVerifier,
     FILE_MANIFEST, FILE_SIGNATURE, MAX_MANIFEST_BYTES, MAX_SIGNATURE_FILE_BYTES,
@@ -121,9 +122,22 @@ pub fn trust_line(key_id: &str, keys: &GeneratedKeys) -> String {
 /// file is refused.
 pub fn keygen(dir: &Path, key_id: &str) -> Result<String, String> {
     let keys = generate_keys()?;
-    write_new(&dir.join("ecdsa-p384.pkcs8"), &keys.ecdsa_pkcs8)?;
-    write_new(&dir.join("ml-dsa-87.pkcs8"), &keys.mldsa_pkcs8)?;
-    Ok(trust_line(key_id, &keys))
+    let line = trust_line(key_id, &keys);
+    let fields = format!(
+        "key_id\t{}\ntrust_line_sha256\t{}\n",
+        plain(key_id),
+        oa_sha256::to_hex(&oa_sha256::sha256(line.as_bytes()))
+    );
+    record_then(
+        &chain_beside(dir)?,
+        oa_audit_core::KEYS_MADE,
+        &fields,
+        || {
+            write_new(&dir.join("ecdsa-p384.pkcs8"), &keys.ecdsa_pkcs8)?;
+            write_new(&dir.join("ml-dsa-87.pkcs8"), &keys.mldsa_pkcs8)
+        },
+    )?;
+    Ok(line)
 }
 
 /// Signs the request of `MANIFEST` with both keys.
@@ -172,7 +186,19 @@ pub fn sign_bundle(
     let ecdsa = read_bounded(ecdsa_key, MAX_KEY_FILE_BYTES)?;
     let mldsa = read_bounded(mldsa_key, MAX_KEY_FILE_BYTES)?;
     let signature = sign_manifest(&manifest, key_id, &ecdsa, &mldsa)?;
-    write_new(&dir.join(FILE_SIGNATURE), signature.text().as_bytes())
+    let text = signature.text();
+    let fields = format!(
+        "key_id\t{}\nmanifest_sha256\t{}\nsignature_sha256\t{}\n",
+        plain(key_id),
+        oa_sha256::to_hex(&oa_sha256::sha256(&manifest)),
+        oa_sha256::to_hex(&oa_sha256::sha256(text.as_bytes()))
+    );
+    record_then(
+        &chain_beside(dir)?,
+        oa_audit_core::BUNDLE_SIGNED,
+        &fields,
+        || write_new(&dir.join(FILE_SIGNATURE), text.as_bytes()),
+    )
 }
 
 /// The public keys of one trusted key id.

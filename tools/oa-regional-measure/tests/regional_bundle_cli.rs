@@ -170,7 +170,7 @@ fn a_bad_bundle_exits_one_with_its_reason() {
 }
 
 // Derivation: a bundle from another build is refused by name and accepted with --allow-build.
-// REQ: OA-REG-092
+// REQ: OA-REG-092, OA-AUDIT-022
 #[test]
 fn another_builds_bundle_needs_allow_build() {
     let run = scratch("build");
@@ -204,6 +204,23 @@ fn another_builds_bundle_needs_allow_build() {
     assert_eq!(field(&text(&allowed.stdout), "state_sha256").len(), 64);
     assert_eq!(field(&text(&allowed.stdout), "manifest_pinned"), "no");
     assert_eq!(field(&text(&allowed.stdout), "build_policy"), "allow-build");
+    // It is on record beside the bundle, and the check that needed no allowance is not.
+    let chain = run.join("bundle.audit");
+    let kept = text(&std::fs::read(&chain).unwrap());
+    assert_eq!(kept.matches("BUNDLE TAKEN").count(), 1);
+    for line in [
+        "command\treplay",
+        "build_policy\tallow-build",
+        "build_id\tcommit fedcba9876543210fedcba9876543210fedcba98",
+    ] {
+        assert!(kept.contains(&format!("\n{line}\n")), "{line}: {kept}");
+    }
+    // With a chain that cannot take the record the bundle is not said to be good.
+    std::fs::write(&chain, "no chain").unwrap();
+    let unrecorded = bundle(&["verify", out.to_str().unwrap(), "--allow-build"]);
+    assert_eq!(unrecorded.status.code(), Some(1));
+    assert!(unrecorded.stdout.is_empty());
+    assert!(text(&unrecorded.stderr).contains("audit record"));
     let _ = std::fs::remove_dir_all(&run);
 }
 
@@ -312,6 +329,8 @@ fn an_import_is_accepted_only_on_the_signer_programs_report() {
     );
     let stdout = text(&imported.stdout);
     assert!(stdout.starts_with("bundle imported\n"));
+    let chain = text(&std::fs::read(run.join("bundle.audit")).unwrap());
+    assert!(chain.contains("\ncommand\timport\n"), "{chain}");
     let sum = Command::new("sha256sum").arg(&trust).output().unwrap();
     assert_eq!(
         field(&stdout, "trust_key_sha256"),

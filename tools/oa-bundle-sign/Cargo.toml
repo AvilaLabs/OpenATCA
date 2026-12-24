@@ -10,6 +10,9 @@ description = "Signs and verifies a facility bundle's MANIFEST with ECDSA P-384 
 [dependencies]
 # The signature file format, the request and the verifier trait, shared with the session crate.
 oa-bundle-sig = { path = "../../crates/oa-bundle-sig" }
+# Who signed or made keys, on a chain beside the bundle or the key directory (OA-AUDIT-022).
+oa-audit-core = { path = "../../crates/oa-audit-core" }
+oa-audit-log = { path = "../../crates/oa-audit-log" }
 # The sealed-path guard for every file this tool reads or writes.
 oa-sealed = { path = "../../crates/oa-sealed" }
 oa-sha256 = { path = "../../crates/oa-sha256" }

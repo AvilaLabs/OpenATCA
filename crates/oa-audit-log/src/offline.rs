@@ -89,9 +89,32 @@ fn proc_self_text(name: &str) -> Option<String> {
     std::fs::read_to_string(format!("/proc/self/{name}")).ok()
 }
 
-/// The chain beside the file `made`.
-pub fn chain_beside(made: &str) -> PathBuf {
-    PathBuf::from(format!("{made}.audit"))
+/// The chain beside the file or the directory `made`, and never in it.
+pub fn chain_beside(made: &Path) -> Result<PathBuf, String> {
+    let mut name = made
+        .file_name()
+        .ok_or_else(|| format!("{}: give the path by its name", made.display()))?
+        .to_owned();
+    name.push(".audit");
+    Ok(made.with_file_name(name))
+}
+
+/// Records `what` with its `fields` on the chain at `path` and then does it. When it fails, a second
+/// record says so of the first.
+pub fn record_then<T>(
+    path: &Path,
+    what: &str,
+    fields: &str,
+    make: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let first = record_offline(path, what, fields)?.count;
+    make().map_err(|error| {
+        let fields = format!("of_record\t{first}\nreason\t{}\n", plain(&error));
+        match record_offline(path, oa_audit_core::NOT_DONE, &fields) {
+            Ok(_) => error,
+            Err(lost) => format!("{error}; and {lost}"),
+        }
+    })
 }
 
 /// `text` as one field of a record: printable ASCII with no tab or line end, and cut when long.
@@ -206,7 +229,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("oa-offline-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let first = record_offline(&path, "CLIP MADE", "part\ta\n").unwrap();
-        let second = record_offline(&path, "CLIP NOT MADE", "").unwrap();
+        let second = record_offline(&path, "NOT DONE", "").unwrap();
         assert_eq!((first.count, second.count), (1, 2));
         let mut sessions = crate::sessions::Sessions::default();
         crate::shell::read_records(&path, second, &mut |record| {
@@ -220,10 +243,7 @@ mod tests {
         let lines = sessions.lines();
         assert!(lines[0].starts_with("offline\t1\tCLIP MADE\t"), "{lines:?}");
         assert!(lines[0].ends_with("\tpart=a"), "{lines:?}");
-        assert!(
-            lines[1].starts_with("offline\t2\tCLIP NOT MADE\t"),
-            "{lines:?}"
-        );
+        assert!(lines[1].starts_with("offline\t2\tNOT DONE\t"), "{lines:?}");
         assert_eq!(lines.len(), 2);
 
         let mut bytes = oa_sealed::read(&path).unwrap();
@@ -240,5 +260,12 @@ mod tests {
     fn a_name_in_a_record_cannot_add_a_field_or_a_line() {
         assert_eq!(plain("a\tb\nc\u{e9}"), "a?b?c?");
         assert_eq!(plain(&"x".repeat(PLAIN_MAX + 1)).len(), PLAIN_MAX);
+        for beside in ["a/b", "a/b/"] {
+            assert_eq!(
+                chain_beside(Path::new(beside)).unwrap(),
+                Path::new("a/b.audit")
+            );
+        }
+        assert!(chain_beside(Path::new("a/..")).is_err());
     }
 }

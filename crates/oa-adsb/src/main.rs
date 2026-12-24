@@ -24,7 +24,7 @@ use oa_adsb::{
     encode_payload, frame_ranges, printable, reports_extend, reports_len, scan_archive_counted,
     summarize, unknown_value_text, Reports, ScanEnd, ScanError, FIELD_NAMES, REJECT_NAMES,
 };
-use oa_audit_log::offline::{chain_beside, plain, record_offline};
+use oa_audit_log::offline::{chain_beside, plain, record_then};
 use oa_feed::{encode_frame, FLAG_BYTES, MAX_FRAME_LEN};
 
 /// Limit: reports held before sorting, 40 Mi (about 2.5 GB). A day over the ZAU box is a few
@@ -278,22 +278,16 @@ fn produce(a: &Args, clip: &Clip<'_>, side: &str) -> Result<u64, String> {
 fn write_clip(a: &Args, clip: &Clip<'_>, side: &str) -> Result<u64, String> {
     let chain = match &a.audit {
         Some(path) => std::path::PathBuf::from(path),
-        None => chain_beside(&a.out),
+        None => chain_beside(std::path::Path::new(&a.out))?,
     };
-    let after = record_offline(&chain, oa_audit_core::CLIP_MADE, &clip.fields(a))?;
-    let written = if a.out == "-" {
-        let mut w = BufWriter::new(io::stdout().lock());
-        write_frames(clip.sorted, a.frame_ms, &mut w)
-            .and_then(|n| w.flush().map(|()| n).map_err(|e| e.to_string()))
-    } else {
-        produce(a, clip, side)
-    };
-    written.map_err(|e| {
-        let fields = format!("of_record\t{}\nreason\t{}\n", after.count, plain(&e));
-        match record_offline(&chain, oa_audit_core::CLIP_NOT_MADE, &fields) {
-            Ok(_) => e,
-            Err(lost) => format!("{e}; and {lost}"),
+    record_then(&chain, oa_audit_core::CLIP_MADE, &clip.fields(a), || {
+        if a.out != "-" {
+            return produce(a, clip, side);
         }
+        let mut w = BufWriter::new(io::stdout().lock());
+        let frames = write_frames(clip.sorted, a.frame_ms, &mut w)?;
+        w.flush().map_err(|e| e.to_string())?;
+        Ok(frames)
     })
 }
 
@@ -556,7 +550,7 @@ mod tests {
         let a = args(out.to_str().unwrap(), "/nonexistent/part");
         assert!(with_clip(&a, |clip| write_clip(&a, clip, &side)).is_err());
         assert!(!out.exists() && !std::path::Path::new(&side).exists());
-        let chain = chain_beside(&a.out);
+        let chain = chain_beside(&out).unwrap();
         let end = oa_audit_log::shell::chain_end(&chain).unwrap();
         let mut records = Vec::new();
         oa_audit_log::shell::read_records(&chain, end.verified.checkpoint, &mut |record| {
@@ -571,7 +565,7 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].0, oa_audit_core::CLIP_MADE);
         assert!(records[0].1.contains("\npart\t/nonexistent/part\n"));
-        assert_eq!(records[1].0, oa_audit_core::CLIP_NOT_MADE);
+        assert_eq!(records[1].0, oa_audit_core::NOT_DONE);
         assert!(records[1].1.contains("\nof_record\t1\n"));
 
         std::fs::remove_file(&chain).unwrap();
