@@ -110,6 +110,7 @@ pub mod interference;
 pub mod liveview;
 #[cfg(test)]
 mod liveview_tests;
+pub mod log_lock;
 pub mod log_stop;
 #[cfg(test)]
 mod loop_files_tests;

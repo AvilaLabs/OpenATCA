@@ -4,12 +4,14 @@
 //!
 //! It applies every whole record as soon as the file holds it, whether or not the disk does: what a
 //! process wrote stays with the system when the process dies. A record not yet whole is waited for,
-//! never judged. It does not take over: it ends when the live log does.
+//! never judged. It ends when the live log does: closed, stopped, or left by an engine that is gone,
+//! which the lock beside the log tells (`log_lock`). It does not yet take over.
 
 use crate::input_log::{InputSide, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, Carried};
 use crate::input_log_set::LogSource;
+use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
@@ -32,14 +34,20 @@ enum End {
     Finished,
     /// The log stopped, and its session may have gone on without it.
     Stopped,
+    /// Its engine is gone and closed nothing.
+    EngineGone,
+    /// Its engine is gone, and another standby went on from it.
+    Succeeded,
 }
 
-/// A log as it grows. It ends once a file beside it says that the log has ended and every byte
+/// A log as it grows. It ends once what is beside it says that nothing more comes and every byte
 /// written before that has been read.
 struct Tail<'a, R> {
     log: R,
     finished: PathBuf,
     stopped: PathBuf,
+    successor: PathBuf,
+    live: &'a mut Watch,
     end: &'a Cell<Option<End>>,
 }
 
@@ -54,11 +62,18 @@ impl<R: Read> Read for Tail<'_, R> {
             if n > 0 || ended {
                 return Ok(n);
             }
+            // The lock before the files: an engine that ends as it should closes its log before it
+            // lets go, so a free lock and no file is an engine that died.
+            let gone = self.live.engine_gone()?;
             // The stop first: a log that stopped is closed as well when its session ends.
             if self.stopped.exists() {
                 self.end.set(Some(End::Stopped));
             } else if self.finished.exists() {
                 self.end.set(Some(End::Finished));
+            } else if self.successor.exists() {
+                self.end.set(Some(End::Succeeded));
+            } else if gone {
+                self.end.set(Some(End::EngineGone));
             } else {
                 std::thread::sleep(TAIL_POLL);
             }
@@ -76,6 +91,9 @@ pub struct Followed {
     pub last_state: Option<[u8; 32]>,
     /// Where the live log stopped, if it did: the standby is out of step from there.
     pub stopped: Option<StopNote>,
+    /// The live engine died and closed nothing. A standby in step is then marked as the one that goes
+    /// on from its log.
+    pub engine_gone: bool,
     /// The close of the standby's own log.
     pub own: LogSummary,
     /// One line for each weather file the live log names that could not be had.
@@ -105,6 +123,14 @@ impl Followed {
                 note.line()
             ));
         }
+        if self.engine_gone {
+            out.push_str("\nthe live engine is gone; this standby is ");
+            out.push_str(if self.in_step() {
+                "its successor"
+            } else {
+                "not in step and does not go on"
+            });
+        }
         for line in &self.weather_missing {
             out.push_str(&format!("\nweather_missing\t{line}"));
         }
@@ -114,16 +140,19 @@ impl Followed {
 
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
 /// writes what it applies to a log ([`LOG_FILE`]) and audit chains of its own in the new directory
-/// `own`. An error is a fault of the live log, or a session
-/// the standby cannot be in step with. A live engine that dies ends neither its log nor this call.
+/// `own`. An error is a fault of the live log, a session the standby cannot be in step with, or an
+/// engine that is gone and that another standby went on from.
 pub fn follow(mut runtime: RegionalRuntime, log: &Path, own: &Path) -> Result<Followed, String> {
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, Mode::Live)?;
+    let mut live = Watch::new(log)?;
     let end = Cell::new(None);
     let tail = Tail {
         log: file,
         finished: durable_path(log),
         stopped: stop_path(log),
+        successor: successor_path(log),
+        live: &mut live,
         end: &end,
     };
     let adaptation = regional_adaptation_sha256(&runtime);
@@ -141,19 +170,29 @@ pub fn follow(mut runtime: RegionalRuntime, log: &Path, own: &Path) -> Result<Fo
     let mut carried = Carried::default();
     let fault = apply_records(&mut reader, &mut copy, &mut runtime, &mut carried)?;
     copy.end_rebuild();
-    let own = copy.finish();
-    let stopped = end.get() == Some(End::Stopped);
-    if let Some(fault) = fault.filter(|fault| !(stopped && fault.reason.starts_with("truncated"))) {
+    let end = end.get();
+    // A log its engine did not close may end inside a record.
+    let torn = end != Some(End::Finished);
+    if let Some(fault) = fault.filter(|fault| !(torn && fault.reason.starts_with("truncated"))) {
         return Err(fault_text(&fault));
     }
-    Ok(Followed {
+    if end == Some(End::Succeeded) {
+        return Err(format!("another standby went on from {}", log.display()));
+    }
+    let followed = Followed {
         records: carried.records,
         cutoffs: carried.cutoffs,
         last_state: carried.last_state,
-        stopped: stopped.then(|| known(log).unwrap_or_default()),
-        own,
+        stopped: (end == Some(End::Stopped)).then(|| known(log).unwrap_or_default()),
+        engine_gone: end == Some(End::EngineGone),
+        own: copy.finish(),
         weather_missing: weather.missing_lines(),
-    })
+    };
+    // One that is not in step leaves the name to a standby that is.
+    if followed.engine_gone && followed.in_step() {
+        succeed(log, &own.join(LOG_FILE))?;
+    }
+    Ok(followed)
 }
 
 #[cfg(test)]

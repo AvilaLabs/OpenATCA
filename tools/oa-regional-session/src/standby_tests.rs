@@ -65,6 +65,7 @@ fn a_standby_applies_each_record_when_it_is_whole_and_its_log_is_the_live_one_by
     let (dir, log) = written("standby-bytes");
     let (bytes, live) = (bytes_of(&log).unwrap(), dir.join("live.oalog"));
     let own = dir.join("standby").join(LOG_FILE);
+    let _engine = crate::log_lock::hold(&live).unwrap();
     let mut out = std::fs::File::create(&live).unwrap();
     let standby = started(&dir, &live);
     let mut from = 0;
@@ -153,11 +154,75 @@ fn a_standby_of_a_log_that_stopped_says_it_is_out_of_step() {
     std::fs::write(&torn, &bytes[..end_of(&whole, 3) + 10]).unwrap();
     let stop = bytes_of(stop_path(&live.path)).unwrap();
     std::fs::write(stop_path(&torn), stop).unwrap();
+    drop(crate::log_lock::hold(&torn).unwrap());
     let own = dir.join("standby-torn");
     let followed = follow(runtime(LoadVariant::Conus), &torn, &own).unwrap();
     assert_eq!(followed.records, 3);
     assert!(!followed.in_step());
     live.log.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the engine makes 4 cutoffs, 6 records with the two at its start, and dies: it closes
+// nothing, and the last write of its log is part of a record. Both standbys wait while its lock is held.
+// Once it is free one of them goes on from the sixth record and is named beside the log. The other is
+// refused, and so is one that comes later. No other engine can begin the log, before the death or after.
+// REQ: OA-REG-137, OA-REG-138
+#[test]
+fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
+    let (dir, _) = written("standby-gone");
+    let other = dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let mut live = Live::new(&dir);
+    live.log.sync_beside_step();
+    let adaptation = regional_adaptation_sha256(&live.runtime);
+    let begun_again = |path: &Path| FileLog::create(path, adaptation).map(drop).unwrap_err();
+    let refused = begun_again(&live.path);
+    assert!(
+        refused.ends_with("another engine has this log"),
+        "{refused}"
+    );
+    let standbys = [&dir, &other].map(|at| started(at, &live.path));
+    (1..=4).for_each(|second| live.step(second));
+    let whole = bytes_of(&live.path).unwrap();
+    let sixth = end_of(&live.path, 5);
+    // seal-allow: test appends to the log it wrote in its temp dir
+    let mut torn = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&live.path)
+        .unwrap();
+    torn.write_all(&whole[sixth..sixth + 100]).unwrap();
+    let begun = Instant::now();
+    for at in [&dir, &other] {
+        while length(&at.join("standby").join(LOG_FILE)) != whole.len() as u64 {
+            assert!(begun.elapsed().as_secs() < 60);
+            std::thread::sleep(TAIL_POLL);
+        }
+    }
+    std::thread::sleep(TAIL_POLL * 10);
+    assert!(standbys.iter().all(|standby| !standby.is_finished()));
+
+    drop(live.log);
+    let ends = standbys.map(|standby| standby.join().unwrap());
+    let first = usize::from(ends[0].is_err());
+    let followed = ends[first].as_ref().unwrap();
+    assert_eq!((followed.records, followed.cutoffs), (6, 4));
+    assert!(followed.engine_gone && followed.in_step());
+    let own = [&dir, &other][first].join("standby").join(LOG_FILE);
+    assert_eq!(bytes_of(&own).unwrap(), whole);
+    let named = String::from_utf8(bytes_of(successor_path(&live.path)).unwrap()).unwrap();
+    assert_eq!(named, format!("successor\t{}\n", own.display()));
+
+    let late = follow(
+        runtime(LoadVariant::Conus),
+        &live.path,
+        &dir.join("standby-later"),
+    );
+    for refused in [ends[1 - first].as_ref().unwrap_err(), &late.unwrap_err()] {
+        assert!(refused.starts_with("another standby went on"), "{refused}");
+    }
+    let refused = begun_again(&live.path);
+    assert!(refused.contains("successor file"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

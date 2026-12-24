@@ -202,3 +202,40 @@ fn a_log_being_written_by_another_process_rebuilds_to_its_last_whole_record() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: a finished log of 5 records is followed to its end and the standby's own log is the same
+// bytes, exit 0. The log of an engine that is gone (no closing line, a free lock) is followed too, and
+// the standby says it is the successor. A second one is refused with exit 1 and the reason.
+// REQ: OA-REG-137, OA-REG-138
+#[test]
+fn a_standby_process_follows_a_log_to_its_end_and_a_second_successor_is_refused() {
+    let (dir, log) = written("standby", &[]);
+    let follow = |own: &str| {
+        let own = dir.join(own);
+        run(&[
+            "--standby",
+            log.to_str().expect("path"),
+            own.to_str().expect("path"),
+        ])
+    };
+    let finished = follow("own");
+    let stdout = String::from_utf8_lossy(&finished.stdout);
+    assert_eq!(finished.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("\nstandby\trecords 5\tcutoffs 5\n"),
+        "{stdout}"
+    );
+    let own = std::fs::read(dir.join("own").join("session.oalog")).expect("own log");
+    assert_eq!(own, std::fs::read(&log).expect("log"));
+
+    std::fs::remove_file(log.with_file_name("session.oalog.durable")).expect("the closing line");
+    let gone = follow("successor");
+    let stdout = String::from_utf8_lossy(&gone.stdout);
+    assert_eq!(gone.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("this standby is its successor"), "{stdout}");
+    let second = follow("second");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("another standby went on from"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

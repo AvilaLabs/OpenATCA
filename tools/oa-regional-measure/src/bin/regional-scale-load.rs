@@ -16,6 +16,7 @@ use oa_regional_measure::whole_nas_commands::CommandConfig;
 use oa_regional_measure::whole_nas_frames::{FramesConfig, FramesView};
 use oa_regional_measure::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
 use oa_regional_session::bundle;
+use oa_regional_session::input_log_file::log_files;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_recovery;
 use oa_regional_session::scale_run::{
@@ -378,12 +379,9 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
         Ok(report) => {
             println!("{}", report.text());
             if report.matches() && !args.keep {
-                let log = dir.join("session.oalog");
-                let _ = std::fs::remove_file(&log);
-                let _ =
-                    std::fs::remove_file(oa_regional_session::input_log_file::evidence_path(&log));
-                let _ =
-                    std::fs::remove_file(oa_regional_session::input_log_file::durable_path(&log));
+                for file in log_files(&dir.join("session.oalog")) {
+                    let _ = std::fs::remove_file(file);
+                }
                 let _ = std::fs::remove_dir(dir);
             } else {
                 eprintln!("the log and its evidence are kept in {}", dir.display());
@@ -442,13 +440,11 @@ fn input_response(args: &Args, dir: &Path) -> ExitCode {
     }
     let result = scale_response::measure(&config, dir);
     if !args.keep {
-        let log = dir.join("session.oalog");
-        for file in [
-            log.clone(),
-            oa_regional_session::input_log_file::evidence_path(&log),
-            oa_regional_session::input_log_file::durable_path(&log),
-            dir.join(scale_response::AUDIT_FILE),
-        ] {
+        let log = log_files(&dir.join("session.oalog"));
+        for file in log
+            .into_iter()
+            .chain([dir.join(scale_response::AUDIT_FILE)])
+        {
             let _ = std::fs::remove_file(file);
         }
         let _ = std::fs::remove_dir(dir);

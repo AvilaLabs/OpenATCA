@@ -654,6 +654,9 @@ pub struct FileLog {
     /// digest that failed is `None`.
     keep_settled: bool,
     settled: Vec<Option<[u8; 32]>>,
+    /// The lock that says this process has the log. The last field, so it is let go after the log's
+    /// own files are closed. A rolling log has none: no standby follows one.
+    held: Option<File>,
 }
 
 impl FileLog {
@@ -698,17 +701,20 @@ impl FileLog {
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
         crate::log_stop::refuse_stale(&stop_path(path))?;
+        let held = crate::log_lock::hold(path)?;
         let log = create_new(path)?;
         crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
-        Self::with_sink(
+        let mut log = Self::with_sink(
             LogFile::Plain(log, path.to_path_buf()),
             EvidenceSink::Plain(evidence, evidence_path(path)),
             adaptation,
             (max_records, max_bytes),
             (durable_path(path), stop_path(path)),
-        )
+        )?;
+        log.held = Some(held);
+        Ok(log)
     }
 
     /// As [`FileLog::create`], but the log is written compressed in chunks of
@@ -767,6 +773,7 @@ impl FileLog {
             last_deferred: false,
             keep_settled: false,
             settled: Vec::new(),
+            held: None,
         })
     }
 
@@ -1565,6 +1572,16 @@ pub fn durable_path(log: &Path) -> PathBuf {
     let mut name = log.as_os_str().to_owned();
     name.push(".durable");
     PathBuf::from(name)
+}
+
+/// Every file the run of a log that closed leaves under the log's name.
+pub fn log_files(log: &Path) -> [PathBuf; 4] {
+    [
+        log.to_owned(),
+        evidence_path(log),
+        durable_path(log),
+        crate::log_lock::lock_path(log),
+    ]
 }
 
 /// The durable line: the records and cutoffs on disk, the cutoffs handed over, the

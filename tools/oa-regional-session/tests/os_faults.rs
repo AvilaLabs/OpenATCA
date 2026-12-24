@@ -362,6 +362,13 @@ impl Engine {
         out
     }
 
+    /// Stops the engine where it is, as one that hangs.
+    fn pause(&self) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-STOP", &pid]).status();
+        assert!(sent.unwrap().success());
+    }
+
     fn kill(&mut self) {
         self.child.kill().unwrap();
         let status = self.child.wait().unwrap();
@@ -554,6 +561,56 @@ fn kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&again);
+}
+
+// Derivation: an engine that hangs still has its log, and may go on writing it. One stopped by the system
+// (SIGSTOP) keeps the lock, so the standby waits: two seconds are a thousand of its looks. Killed, it lets
+// go, and the standby holds every cutoff the engine published with the state digest of the uninterrupted
+// run.
+// REQ: OA-REG-138
+#[test]
+fn a_standby_waits_for_an_engine_that_hangs_and_succeeds_one_that_is_killed() {
+    let reference = reference("standby-reference", 40);
+    let dir = scratch("standby");
+    let mut engine = start(
+        "run",
+        &dir,
+        Limits::default(),
+        &[
+            ("OA_OS_FAULT_SECONDS", "40".into()),
+            ("OA_OS_FAULT_PACE_MS", "120".into()),
+        ],
+    );
+    let mut published = 0u32;
+    while published < 3 {
+        let line = engine.next().expect("the engine runs");
+        if line[0] == "cutoff" {
+            published = line[1].parse().unwrap();
+        }
+    }
+    let (log, own) = (dir.join("log"), dir.join("own"));
+    let standby = std::thread::spawn(move || {
+        let centre = centre_for(LoadVariant::Dense);
+        let runtime = new_runtime(centre, profile_for(true), false).expect("runtime");
+        oa_regional_session::standby::follow(runtime, &log, &own)
+    });
+    while !dir.join("own").join("session.oalog").exists() {
+        assert!(!standby.is_finished(), "{:?}", standby.join());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.pause();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!standby.is_finished());
+    engine.kill();
+    let followed = standby.join().unwrap().expect("the standby");
+    let last = cutoffs(&engine.all())
+        .last()
+        .map_or(published, |c| c.second);
+    assert!(followed.engine_gone && followed.in_step(), "{followed:?}");
+    assert!(followed.cutoffs >= u64::from(last) && followed.cutoffs < 40);
+    let at = usize::try_from(followed.cutoffs).unwrap() - 1;
+    assert_eq!(hex(&followed.last_state.unwrap()), reference[at].state);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- panic ----

@@ -1,0 +1,95 @@
+//! Which engine an input log belongs to (OA-REG-138). Shell (B1, B3).
+//!
+//! The program that writes a log holds a lock on a file beside it for as long as it has the log. The
+//! system frees the lock when the process is gone, however it ended, and keeps it while the process
+//! only hangs, so a free lock says that nothing writes the log any more. One standby then marks
+//! itself the successor, under a name that can be made once.
+
+use crate::input_log_file::create_new;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+fn beside(log: &Path, extension: &str) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(extension);
+    PathBuf::from(name)
+}
+
+/// The file whose lock the writer of `log` holds: `<log>.lock`. The file itself says nothing.
+pub fn lock_path(log: &Path) -> PathBuf {
+    beside(log, ".lock")
+}
+
+/// The file that names the log of the one standby that went on from `log`: `<log>.successor`.
+pub fn successor_path(log: &Path) -> PathBuf {
+    beside(log, ".successor")
+}
+
+/// Takes the lock of `log` for its writer, before the log is there to be read. It is held until the
+/// file returned is dropped.
+pub(crate) fn hold(log: &Path) -> Result<File, String> {
+    let successor = successor_path(log);
+    if !matches!(oa_sealed::open_regular(&successor), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(format!(
+            "create {}: the successor file of an earlier log is there; move it with that log",
+            successor.display()
+        ));
+    }
+    let path = lock_path(log);
+    oa_sealed::refuse(&path)?;
+    // seal-allow: the lock file beside an output log, after path refusal; nothing is read or written
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("create {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "create {}: another engine has this log",
+            log.display()
+        )),
+        Err(TryLockError::Error(error)) => Err(format!("lock {}: {error}", path.display())),
+    }
+}
+
+/// The lock of a live log as the standby that follows it sees it.
+pub(crate) struct Watch {
+    file: File,
+    held: bool,
+}
+
+impl Watch {
+    /// A log with no lock file is refused: nothing would say when its engine is gone.
+    pub(crate) fn new(log: &Path) -> Result<Self, String> {
+        let path = lock_path(log);
+        let (file, _) =
+            oa_sealed::open_regular(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self { file, held: false })
+    }
+
+    /// Whether the engine that wrote the log is gone. From the first yes the lock is this one's.
+    pub(crate) fn engine_gone(&mut self) -> std::io::Result<bool> {
+        if !self.held {
+            self.held = match self.file.try_lock() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Error(error)) => return Err(error),
+            };
+        }
+        Ok(self.held)
+    }
+}
+
+/// Marks the standby whose log is `own` as the one that goes on from `log`. The caller holds the lock
+/// of `log`. The name is made once, so of two standbys one is refused.
+pub(crate) fn succeed(log: &Path, own: &Path) -> Result<(), String> {
+    let path = successor_path(log);
+    let mut file = create_new(&path)?;
+    writeln!(file, "successor\t{}", own.display())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("write {}: {error}", path.display()))
+}

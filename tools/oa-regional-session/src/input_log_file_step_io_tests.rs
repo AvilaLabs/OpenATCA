@@ -109,8 +109,8 @@ fn set_audit() -> LogInput {
     }
 }
 
-/// Every file of `dir`, by name, with the digest of its bytes, but the `durable` line: it states the
-/// writer's own counts.
+/// Every file of `dir`, by name, with the digest of its bytes, but the `durable` line, which states the
+/// writer's own counts, and the lock, which says nothing.
 fn digests(dir: &Path) -> Vec<(String, String)> {
     // seal-allow: test lists the files it wrote in its temp dir
     let mut files: Vec<(String, String)> = std::fs::read_dir(dir)
@@ -127,7 +127,7 @@ fn digests(dir: &Path) -> Vec<(String, String)> {
             (entry.file_name().to_string_lossy().into_owned(), digest)
         })
         .collect();
-    files.retain(|(name, _)| !name.contains("durable"));
+    files.retain(|(name, _)| !name.contains("durable") && !name.ends_with(".lock"));
     files.sort();
     files
 }
