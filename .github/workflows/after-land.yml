@@ -1087,8 +1087,10 @@ jobs:
   # Short coverage-guided run of every fuzz target (docs/FUZZING.md). fuzz/ is its own workspace
   # with its own Cargo.lock; the root workspace never builds it. The corpus is the committed
   # synthetic seeds (the real-data corpora from make_corpora.py are not redistributable).
+  # OFF at this stage (the owner, 24 Dec 2026: no fuzzing and no mutation testing until the rows are done).
+  # To turn it on again: if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
   fuzz-smoke:
-    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:

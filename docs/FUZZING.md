@@ -85,8 +85,11 @@ memory error.
 
 The `fuzz-smoke` job in [after-land.yml](../.github/workflows/after-land.yml) runs every target for 60 seconds
 from the committed seeds, in five shards, with a 2 GiB RSS limit
-(`.github/scripts/run_fuzz_shard.py`). It runs on every push to main and nightly. A smoke
+(`.github/scripts/run_fuzz_shard.py`). A smoke
 run shows that each target builds and runs. It is not a campaign.
+
+The job is switched off at this stage (24 Dec 2026, `if: false`): no fuzzing runs until the open rows are
+done. When it is on, it runs on every push to main and nightly.
 
 ## Targets
 
