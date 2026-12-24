@@ -325,7 +325,10 @@ standing check, OA-IFC-032.
   acknowledges. A point-out goes through the point-out book as the controller's own entries do (OA-FLT-068 to OA-FLT-071). A
   handoff that is refused is cleared; one that has no answer, or whose link is lost, is cleared and marked in doubt, so the
   ownership line reads `HANDOFF ?` until the two sides agree or it is settled (OA-IFC-031, OA-IFC-032); one whose neighbour states another picture is marked in
-  doubt. A flight plan a neighbour sends is not put in the table: plan transfer is not built on the receiving side, so the
+  doubt. Our controller sends the plan of a flight we hold: the flight, its type and its assigned altitude are the table's,
+  the boundary fix, the estimate there and the route are given with the entry, for the table holds none of them. One with no
+  type or no single assigned altitude in whole hundreds of feet is refused and nothing is sent; a plan the neighbour refuses or
+  does not answer is told. A flight plan a neighbour sends is not put in the table: plan transfer is not built on the receiving side, so the
   plan is refused as `NotAccepting`, never acknowledged as held, counted, and told once to our controller. No transport is
   connected and the session does not drive the bridge yet. The most that is held is 8 neighbours, 64 bound flights and 32 open exchanges for each neighbour (ours).
   - **Source.** JO 7110.65BB 5-4-5 and 5-4-6 (a handoff is initiated, accepted and, when it fails, coordinated by voice);
@@ -333,13 +336,17 @@ standing check, OA-IFC-032.
     repository's own (OA-FLT-045, OA-A7-006).
   - **Our own choice.** Doubt on a handoff whose outcome is unknown; the table follows the neighbour's answer except for the
     offer; taking control (`Take`) is not done by the exchange.
-  - **Residual risk.** Interfacility messages and the list of lost links given to the session are not in the input log: a
+  - **Residual risk.** A plan is sent when the controller enters it, never by itself, and an amendment after it is not sent;
+    an interim altitude in force is not in it. Interfacility messages and the list of lost links given to the session are not in the input log: a
     replay does not give the frames of a run with a neighbour, and this requirement claims none. A facility rebuilt from its
     log has not these handoffs. A plan a neighbour sends reaches our flight data by no path of this exchange.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `tools/oa-regional-session/tests/interfacility.rs`
     (`a_neighbour_that_states_another_picture_is_counted_and_the_handoff_is_in_doubt`,
-    `a_run_in_which_the_neighbour_agrees_counts_no_differing_picture`);
+    `a_run_in_which_the_neighbour_agrees_counts_no_differing_picture`,
+    `a_plan_sent_to_a_neighbour_has_the_tables_own_flight_type_and_altitude`,
+    `a_plan_the_neighbour_refuses_is_told_to_the_controller`,
+    `a_plan_that_cannot_be_stated_in_full_is_not_sent`);
     `tools/oa-regional-session/tests/interfacility_findings.rs`
     (`a_flight_plan_from_a_neighbour_is_refused_and_told`, `an_incoming_handoff_is_said_to_come_from_the_neighbour`).
 
@@ -348,11 +355,13 @@ standing check, OA-IFC-032.
 - **OA-IFC-023** Each neighbour whose link is lost is a required status of the frame (kind 29), named, with the words of
   OA-DSP-197, and is said as the last part of the track-loss row (OA-DSP-198); it stands while the link is lost and is gone
   when the link is up. It is no line of the banner, whose two rows it would take from a lost radar. A link that has not yet
-  come up and is still asking is not lost. A session with no link has the frames it always had.
+  come up and is still asking is not lost, nor is one our own side has not opened or has closed: nothing failed, and what was
+  open on it has been told (OA-IFC-031). A session with no link has the frames it always had.
   - **Source.** JO 7110.65BB 13-1-15: "In the event of a loss of connectivity to an adjacent ERAM facility, continue use of
     EDST with appropriate recognition that alert data may be affected." `docs/design/DEGRADED_STATES.md` state 5.
   - **Residual risk.** The words say that alert data may be affected, as the paragraph says, and say nothing of which alerts;
-    the neighbour's flights near the boundary are the ones concerned and the engine does not mark them.
+    the neighbour's flights near the boundary are the ones concerned and the engine does not mark them. No row says that a
+    link is closed, and no flight is checked with that neighbour while it is.
   - **Hazard.** `HZ-DISPLAY-004` (a detected state published as a required status naming what failed).
   - **Tests.** `tools/oa-regional-session/tests/interfacility_drill.rs`
     (`a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end`,
@@ -490,7 +499,8 @@ standing check, OA-IFC-032.
     `a_lost_link_asked_to_open_is_still_lost`).
 
 - **OA-IFC-030** The flight table's answer is the answer: an operation the table refuses, by its adapter or by the table
-  itself, is counted, is never acknowledged as done, and is told to our controller and to the neighbour. An accept the
+  itself, is counted, is never acknowledged as done, and is told to our controller and to the neighbour. The point-out
+  book's is too: an end of a point-out it refuses is told to our controller as not entered. An accept the
   table refuses is rejected and the offer stays open. A handoff is failed or retracted by key only for the unit
   that offered it. The sector of the neighbour that accepts is recorded, and shown, as received; it is not checked against
   the one offered, since who accepts inside the neighbour is the neighbour's business.
@@ -500,7 +510,9 @@ standing check, OA-IFC-032.
   - **Tests.** `tools/oa-regional-session/tests/interfacility_findings.rs`
     (`an_accept_the_table_refuses_is_rejected_and_the_offer_stands`,
     `the_table_ends_a_handoff_by_key_only_for_the_unit_that_offered_it`,
-    `the_sector_that_accepted_is_shown_when_it_is_not_the_one_offered`).
+    `the_sector_that_accepted_is_shown_when_it_is_not_the_one_offered`);
+    `tools/oa-regional-session/tests/interfacility_findings/point_outs.rs`
+    (`a_decision_the_point_out_book_refuses_is_told_to_the_controller_who_made_it`).
 
 - **OA-IFC-031** What is open ends when the point-out book gives it up, the link is lost or closed, or the flight ends, with a
   notice; a flight that ends releases its binding and takes no further entry; a full table is told. A clock that steps back
@@ -515,7 +527,8 @@ standing check, OA-IFC-032.
   operation that restates the handoff, or one refused, does not end it. A message about a flight another neighbour holds is
   refused (`WrongState`), counted and touches nothing. One point-out of a flight to a neighbour is open at a time: a second,
   to any sector of it, is refused as `AlreadyOpen`, as is one asked before the cancel of the first is answered. A point-out
-  cancelled before its request arrived is not opened when it does; one open when the link is lost ends in both books; a
+  cancelled before its request arrived is not opened when it does, for the 18 seconds in which it may still be sent
+  (`LATE_REQUEST_MS`), after which its number is another request's; one open when the link is lost ends in both books; a
   point-out has one decision at a time; and one a book holds open with a neighbour that no exchange knows of, after a restart,
   is ended there and told. The most notices kept is 32 (`MAX_NOTICES`), shared equally between the neighbours; past a
   neighbour's share its oldest is dropped, the next taking begins with the count of those dropped, and the doubt marks stay.
@@ -546,7 +559,9 @@ standing check, OA-IFC-032.
     `one_neighbours_notices_do_not_push_out_anothers`,
     `notices_past_the_room_for_them_are_counted_to_the_controller_and_the_doubt_stays`;
     `tools/oa-regional-session/tests/interfacility_findings/notices.rs`
-    (`a_telling_pushed_out_before_it_was_taken_is_made_again`).
+    (`a_telling_pushed_out_before_it_was_taken_is_made_again`);
+    `tools/oa-regional-session/tests/interfacility_findings/point_outs.rs`
+    (`the_number_of_a_cancelled_point_out_is_refused_only_while_its_request_may_still_come`).
 
 - **OA-IFC-032** Each side states to each neighbour what its own table holds of every flight it has bound (`HLD`): the flight
   by its GUFI and its identity; the holder, which is the facility that accepted the handoff until the owner is written after
@@ -554,7 +569,8 @@ standing check, OA-IFC-032.
   and the offer
   open between the two, which way, with the handoff's identity where there is one. It states it when it changes, when the link
   comes up, and again every 10 seconds (`STATE_EVERY_MS`), whatever it has stated before. The receiver compares each
-  statement with its own table as it then is, unless a later one has come. They agree when they name the same holder and the same offer; a side that does
+  statement with its own table as it then is, unless a later one has come, by the count of the statements to that neighbour,
+  which begins again after its last number. They agree when they name the same holder and the same offer; a side that does
   not hold the flight, or knows no owner for it, agrees with any holder but itself. A holder of no configured facility (OA-IFC-033)
   is stated as another, not as none, and told as `ELSEWHERE`, without its code: it disagrees with a statement that either of the two has the flight, and agrees with
   another and with a third facility named. With no holder on either side they agree while nobody has had the flight since the
@@ -563,7 +579,8 @@ standing check, OA-IFC-032.
   (`TELL_AFTER_MS`) without a statement that agrees is told to the controller, in words that say which facility each side
   believes has it, and is marked in doubt: `CHECK <flight>: <peer> SAYS <who>; HERE <who> - COORDINATE BY VOICE`, or
   `NO WORD FROM <peer>` when none came on this connection, or that the two show two different offers (message rows 823,
-  824 and 778). It is told again every 60 seconds (`TELL_AGAIN_MS`) until one agrees, which takes the mark off. When more
+  824 and 778). It is told again every 60 seconds (`TELL_AGAIN_MS`) until one agrees, which takes off the mark the check set
+  and never one a source of the table set. When more
   flights are due than the neighbour's share of the notices has room for, all are marked at once and those due longest are told
   first, the rest as room comes. A flight counts as told only by a notice that was kept until it was taken. A controller who
   settles it takes the mark off too, with or without a handoff to show, and is told again after 60 seconds if the two still
@@ -581,6 +598,10 @@ standing check, OA-IFC-032.
   The 38 and the 60 seconds count time in which the link was served: calls of the bridge more than 10 seconds apart, for a
   clock that stepped forward or a caller that was late, count as 10. They run on when a flight comes to be bound, and while the
   two last differed a check is kept though the neighbour states the flight no longer or the link is lost.
+  A flight looked for by name is looked for in the whole table once for a statement that arrives, and once a tick for all of
+  them together, however many there are. With the table full (8,192 flights) and eight neighbours, all 128 checks with each in
+  doubt, a tick and a frame each take less than 100 milliseconds, as measured in release on a GitHub runner by
+  `tools/oa-regional-session/tests/interfacility_load.rs`, which runs only by name.
   A neighbour's statements touch only the check with
   that neighbour, and nothing is stated or told on a link that is not up, which is told as a lost link (OA-IFC-023).
   - **Source.** Ours. The 38 seconds are every send of an exchange in good order (three waits of 6 seconds, OA-IFC-011 and
@@ -606,8 +627,8 @@ standing check, OA-IFC-032.
     it has agreed that we do not hold it is not found. A facility that restarts does not know of the flights that ended before it.
     A neighbour that holds a flight that ended here with no owner, and heard of one, states that it was let go of, which is told as a difference.
     A caller that is always more than 10 seconds late has every time here longer by as much.
-  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before these are closed). The
-    work of one step is not bounded.
+  - **Open** (`IFC-CHECK-GAPS`; the session does not run the exchange yet, and must not before this is closed). A tick and
+    a frame each look through the table once, but how many statements a neighbour may send in a second has no limit.
   - **Hazard.** `HZ-COORDINATION-001`.
   - **Tests.** `crates/oa-ifc/tests/holding.rs`
     (`two_statements_agree_only_when_nobody_and_no_two_are_thought_to_have_the_flight`,
@@ -629,6 +650,11 @@ standing check, OA-IFC-032.
     (`every_flight_that_differs_is_named_the_longest_untold_first`,
     `a_telling_pushed_out_before_it_was_taken_is_made_again`,
     `a_neighbour_silent_on_a_new_connection_has_its_time_before_it_is_told_of_again`);
+    `tools/oa-regional-session/tests/interfacility_findings/statements.rs`
+    (`the_statements_to_a_neighbour_are_counted_apart_from_those_to_another`,
+    `a_statement_after_the_last_number_of_the_count_is_later_than_the_one_before`,
+    `a_neighbour_that_agrees_does_not_take_off_a_mark_a_source_set`);
+    `tools/oa-regional-session/src/interfacility/find_tests.rs` (`the_flights_found_together_are_those_found_one_by_one`);
     `tools/oa-regional-session/tests/interfacility_findings/clock.rs`
     (`a_clock_that_steps_forward_on_one_side_tells_of_nothing`,
     `calls_that_come_late_tell_of_nothing`,

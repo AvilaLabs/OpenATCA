@@ -66,7 +66,7 @@
     "tools/oa-regional-session/src/entry_live_tests.rs": 4127,
     "tools/oa-regional-session/src/flight.rs": 3264,
     "tools/oa-regional-session/src/input_log.rs": 3165,
-    "tools/oa-regional-session/src/interfacility.rs": 2153,
+    "tools/oa-regional-session/src/interfacility.rs": 2097,
     "tools/oa-regional-session/src/main.rs": 2290,
     "tools/oa-regional-session/src/msaw_bridge.rs": 3417,
     "tools/oa-regional-session/src/msaw_provider/cifp.rs": 2083,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 987649
+  "rust_lines": 988480
 }

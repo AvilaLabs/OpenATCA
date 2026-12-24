@@ -16,6 +16,10 @@ mod codes;
 mod ended;
 #[path = "interfacility_findings/notices.rs"]
 mod notices;
+#[path = "interfacility_findings/point_outs.rs"]
+mod point_outs;
+#[path = "interfacility_findings/statements.rs"]
+mod statements;
 
 use std::collections::VecDeque;
 

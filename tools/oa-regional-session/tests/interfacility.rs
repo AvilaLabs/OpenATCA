@@ -9,13 +9,14 @@ use facility::facility;
 
 use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
 use oa_flight::{key_gufi, po_len, FlightKey, PoSubject};
+use oa_ifc::message::Route;
 use oa_ifc::sim::{Decision, Mode, Sim, SimConfig};
-use oa_ifc::{LinkState, Place, RejectReason, WIRE_MAX};
+use oa_ifc::{Body, LinkState, Place, RejectReason, WIRE_MAX};
 use oa_regional_session::flight::{
     flight_apply_event, flight_driver_new, flight_ownership, flight_pointouts, FlightDriver,
     FlightDriverConfig,
 };
-use oa_regional_session::interfacility::{unit8, IfcError, Interfacility, PeerLink};
+use oa_regional_session::interfacility::{unit8, Crossing, IfcError, Interfacility, PeerLink};
 use oa_regional_session::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
 
 const US: [u8; 4] = *b"KZMP";
@@ -619,4 +620,115 @@ fn peer_links_are_lost_only_when_the_link_says_so() {
         ]
     );
     assert_eq!(ifc.neighbour_count(), 2);
+}
+
+fn crossing() -> Crossing {
+    Crossing {
+        fix: *b"DLL\0\0",
+        estimate_min: 754,
+        route: Route::new(b"KMSP..DLL.J34.BAE..KBWI").expect("a route"),
+    }
+}
+
+/// The table takes the flight's type and assigned altitude.
+fn filed(world: &mut World, altitude_ft: i32) {
+    for operation in [
+        FlightOperation::SetAircraftType { code: *b"B738" },
+        FlightOperation::AssignAltitude { altitude_ft },
+    ] {
+        world.now_ms += 1;
+        let row = event(world.now_ms, world.now_ms as u64, operation);
+        let outcome = flight_apply_event(&mut world.flights, &row).expect("in order");
+        assert_eq!(outcome.adapter_refusal, None, "{operation:?}");
+    }
+}
+
+fn send_plan(world: &mut World, crossing: Crossing) -> Result<(), IfcError> {
+    let at = world.now_ns();
+    world
+        .ifc
+        .send_plan(0, at, world.key, crossing, &mut world.flights)
+}
+
+// The neighbour is sent the flight, type and altitude the table holds with the crossing given, and
+// nothing is told when it says it holds the plan.
+// REQ: OA-IFC-022
+#[test]
+fn a_plan_sent_to_a_neighbour_has_the_tables_own_flight_type_and_altitude() {
+    let mut world = World::new(SimConfig::normal());
+    filed(&mut world, 35_000);
+    send_plan(&mut world, crossing()).expect("sent");
+    let out = world.ifc.take_outbound();
+    let [(0, frame)] = out.as_slice() else {
+        panic!("one frame: {out:?}")
+    };
+    let Body::Plan {
+        flight,
+        aircraft,
+        boundary_fix,
+        estimate_min,
+        level_100ft,
+        route,
+    } = oa_ifc::decode(frame).expect("our own frame").body
+    else {
+        panic!("a plan")
+    };
+    assert_eq!((&flight.acid, flight.code), (b"DLH499\0", 0o2543));
+    assert_eq!((&flight.departure, &flight.destination), (b"KMSP", b"KBWI"));
+    assert_eq!((&aircraft, level_100ft), (b"B738", 350));
+    assert_eq!((boundary_fix, estimate_min), (crossing().fix, 754));
+    assert_eq!(route, crossing().route);
+    world.sim.deliver(world.now_ms, frame);
+    world.run(500);
+    let counters = world.ifc.link_counters(0).expect("the link");
+    assert_eq!(counters.exchanges_acknowledged, 1);
+    assert!(world.texts().is_empty());
+}
+
+// REQ: OA-IFC-022
+#[test]
+fn a_plan_the_neighbour_refuses_is_told_to_the_controller() {
+    let mut cfg = SimConfig::normal();
+    cfg.mode = Mode::Reject(RejectReason::NotAccepting);
+    let mut world = World::new(cfg);
+    filed(&mut world, 35_000);
+    send_plan(&mut world, crossing()).expect("sent");
+    world.run(500);
+    assert_eq!(
+        world.texts(),
+        ["PLAN DLH499 TO KZDC REFUSED: NOT ACCEPTING - COORDINATE BY VOICE"]
+    );
+}
+
+// Nothing is sent of a flight another facility holds, of one with no altitude a plan can carry or no
+// type, or with a crossing that breaks a rule of its field.
+// REQ: OA-IFC-022
+#[test]
+fn a_plan_that_cannot_be_stated_in_full_is_not_sent() {
+    let mut world = World::new(SimConfig::normal());
+    assert_eq!(send_plan(&mut world, crossing()), Err(IfcError::BadFlight));
+    let altitude = FlightOperation::AssignAltitude {
+        altitude_ft: 35_000,
+    };
+    world.now_ms += 1;
+    let row = event(world.now_ms, world.now_ms as u64, altitude);
+    flight_apply_event(&mut world.flights, &row).expect("in order");
+    let invalid = Err(IfcError::Send(oa_ifc::SendError::Invalid));
+    assert_eq!(send_plan(&mut world, crossing()), invalid);
+    filed(&mut world, 35_050);
+    assert_eq!(send_plan(&mut world, crossing()), Err(IfcError::BadFlight));
+    filed(&mut world, 35_000);
+    let late = Crossing {
+        estimate_min: 1_440,
+        ..crossing()
+    };
+    assert_eq!(send_plan(&mut world, late), invalid);
+    // The same flight, held by the neighbour.
+    world.flights = driver_owned(unit8(THEM, *b"11")).0;
+    assert_eq!(send_plan(&mut world, crossing()), Err(IfcError::Refused));
+    assert!(world.ifc.take_outbound().is_empty());
+    assert_eq!(
+        world.texts(),
+        ["PLAN DLH499 TO KZDC NOT ENTERED IN THE TABLE - COORDINATE BY VOICE"]
+    );
 }

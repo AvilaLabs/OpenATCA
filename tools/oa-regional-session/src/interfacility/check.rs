@@ -16,13 +16,12 @@
 //! controller has been told. The neighbour may not have it bound, and would else go on believing that
 //! we have it. With a neighbour that never spoke of it we go on, but tell of it once.
 
+use super::find::Found;
 use super::notices::Telling;
-use super::{flight_id_of, picture, Interfacility};
-use crate::flight::{flight_live_records, flight_record, FlightDriver};
+use super::{picture, Interfacility};
+use crate::flight::{flight_record, FlightDriver};
 use crate::FlightOperation;
-use oa_flight::{
-    flight_is_live, key_gufi, Flight, FlightKey, DOUBT_HANDOFF, HO_NONE, HO_OFFERED, KEY_GUFI,
-};
+use oa_flight::{flight_is_live, Flight, FlightKey, DOUBT_HANDOFF, HO_NONE, HO_OFFERED};
 use oa_ifc::notice::differs_notice;
 use oa_ifc::{
     agree, Body, FlightId, Held, Holder, LinkState, Message, Offer, Outbox, Unit, STATE_EVERY_MS,
@@ -49,7 +48,7 @@ pub(super) struct Check {
     /// It was bound here and has ended, which the neighbour is not known to have heard.
     ending: bool,
     /// The flight as our statements name it, or as the neighbour's do when it is not bound here.
-    named: (u128, FlightId),
+    pub(super) named: (u128, FlightId),
     /// When a statement last agreed, or the check began; none until the time is known.
     agreed_ms: Option<i64>,
     /// The last statement heard did not agree.
@@ -69,11 +68,11 @@ pub(super) struct Check {
     had: bool,
 }
 
-/// Where a flight a neighbour names is in our table.
-enum Found {
-    Here(FlightKey),
-    Unlike,
-    Nowhere,
+impl Check {
+    /// A tick states it, and its flight is found by what it is called.
+    pub(super) const fn looked_for(&self) -> bool {
+        !self.bound && (self.ending || self.doubt)
+    }
 }
 
 impl Interfacility {
@@ -179,45 +178,6 @@ impl Interfacility {
         Held { holder, offer }
     }
 
-    /// The flight a statement names: by the GUFI, which is an identity; else by the whole of the
-    /// name, a bound flight before another. A flight with a GUFI of its own that is not the one
-    /// stated is another flight, whatever it is called.
-    fn find(&self, flights: &FlightDriver, named: (u128, FlightId)) -> Found {
-        let (gufi, flight) = named;
-        let by_gufi = key_gufi(gufi);
-        if gufi != 0 && flight_record(flights, &by_gufi).is_some_and(|f| flight_is_live(&f)) {
-            return Found::Here(by_gufi);
-        }
-        let is_bound = |key: &FlightKey| self.bound.iter().any(|b| b.key == *key);
-        let mut same: Option<FlightKey> = None;
-        let mut several = false;
-        let mut close = false;
-        for f in flight_live_records(flights) {
-            if gufi != 0 && f.key.kind == KEY_GUFI {
-                continue;
-            }
-            let Some(id) = flight_id_of(f) else { continue };
-            if id != flight {
-                close |= parts_alike(&id, &flight) == 3;
-                continue;
-            }
-            match same {
-                None => same = Some(f.key),
-                Some(held) if is_bound(&held) == is_bound(&f.key) => several = true,
-                Some(held) if is_bound(&held) => {}
-                Some(_) => {
-                    same = Some(f.key);
-                    several = false;
-                }
-            }
-        }
-        match same {
-            Some(key) if !several => Found::Here(key),
-            None if !close => Found::Nowhere,
-            _ => Found::Unlike,
-        }
-    }
-
     /// The flight of our table a check is about, and what we hold of it. A flight that nobody has
     /// and somebody had is let go of.
     fn here(
@@ -225,10 +185,11 @@ impl Interfacility {
         neighbour: usize,
         flights: &FlightDriver,
         check: &Check,
+        found: Found,
     ) -> (Option<FlightKey>, Held) {
         let found = match check.key {
             Some(key) if check.bound => Found::Here(key),
-            _ => self.find(flights, check.named),
+            _ => found,
         };
         match found {
             Found::Here(key) => {
@@ -268,7 +229,8 @@ impl Interfacility {
         };
         let named = (gufi, flight);
         let answers_us = message.header.reference.is_some();
-        let here = match self.find(flights, named) {
+        let found = self.find(flights, named);
+        let here = match found {
             Found::Here(key) => Some(key),
             _ => None,
         };
@@ -320,11 +282,11 @@ impl Interfacility {
         };
         // A statement overtaken by a later one says nothing but that somebody had the flight.
         check.had |= somebody(&held);
-        if check.theirs.is_some_and(|(last, _)| count <= last) {
+        if check.theirs.is_some_and(|(last, _)| !later(count, last)) {
             self.set_check(neighbour, at, check);
             return;
         }
-        let (key, ours) = self.here(neighbour, flights, &check);
+        let (key, ours) = self.here(neighbour, flights, &check, found);
         check.had |= somebody(&ours);
         check.key = key;
         check.theirs = Some((count, held));
@@ -377,41 +339,59 @@ impl Interfacility {
         named: (u128, FlightId),
         held: Held,
     ) -> Option<u16> {
-        self.stated = self.stated.saturating_add(1);
         let mut out = Outbox::new();
         let number = self.neighbours.get_mut(neighbour).and_then(|n| {
+            n.stated = n.stated.wrapping_add(1);
             n.link
-                .state_held(answers, named, self.stated, held, &mut out)
+                .state_held(answers, named, n.stated, held, &mut out)
                 .ok()
         });
         self.flush(neighbour, &out, None);
         number
     }
 
+    /// The standing check of every flight with every neighbour.
+    pub(super) fn check_all(&mut self, flights: &mut FlightDriver) {
+        self.drop_checks();
+        let found = self.find_all(flights);
+        for (neighbour, found) in found.iter().enumerate() {
+            self.run_checks(neighbour, found, flights);
+        }
+    }
+
+    /// A flight not bound here is the neighbour's to state; one it states no longer goes, but for one
+    /// in doubt, one on which the two last differed, or one that has ended here and is not over.
+    fn drop_checks(&mut self) {
+        let now = self.served();
+        let up = |n: &&mut super::Neighbour| n.link.state() == LinkState::Up;
+        for n in self.neighbours.iter_mut().filter(up) {
+            n.checks.retain(|c| {
+                let kept = c.bound || c.ending || c.doubt || c.differs;
+                kept || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS
+            });
+        }
+    }
+
     /// The time has come: states what is due or has changed, marks each flight that has gone too
     /// long without a statement that agrees, and tells of those that have waited longest for a
     /// telling, as many as there is room for; the others wait for the next tick. Nothing is stated
-    /// or told on a link that is not up: that is told as a lost link.
-    pub(super) fn run_checks(&mut self, neighbour: usize, flights: &mut FlightDriver) {
+    /// or told on a link that is not up: that is told as a lost link. `found` has the place of each
+    /// check's flight in our table.
+    fn run_checks(&mut self, neighbour: usize, found: &[Found], flights: &mut FlightDriver) {
         let now = self.served();
-        let Some(n) = self.neighbours.get_mut(neighbour) else {
+        let Some(n) = self.neighbours.get(neighbour) else {
             return;
         };
         if n.link.state() != LinkState::Up {
             return;
         }
         let up_ms = n.up_ms;
-        // A flight not bound here is the neighbour's to state; one it states no longer goes, but for
-        // one in doubt, one on which the two last differed, or one that has ended here and is not over.
-        n.checks.retain(|c| {
-            let kept = c.bound || c.ending || c.doubt || c.differs;
-            kept || now.saturating_sub(c.heard_ms) < TELL_AFTER_MS
-        });
         let mut waiting = Vec::new();
         let mut at = 0;
         while let Some(mut check) = self.check(neighbour, at) {
             if check.bound || check.ending || check.doubt {
-                let (key, ours) = self.here(neighbour, flights, &check);
+                let found = found.get(at).copied().unwrap_or(Found::Nowhere);
+                let (key, ours) = self.here(neighbour, flights, &check, found);
                 check.had |= somebody(&ours);
                 check.key = key;
                 if check.ours != Some(ours) || now >= check.due_ms {
@@ -514,17 +494,19 @@ impl Interfacility {
         let anothers = picture(flights, &key)
             .is_some_and(|p| p.0 != HO_NONE && self.with_neighbour(p).is_none());
         let live = flight_record(flights, &key).is_some_and(|f| flight_is_live(&f));
-        if live && !anothers {
-            self.write_mark(flights, key, true);
+        // One that stands already is ours, or a source's own.
+        let stands = in_doubt(flights, &key);
+        if live && !anothers && !stands && self.write_mark(flights, key, true) {
+            self.marked.retain(|k| *k != key);
+            self.marked.push(key);
         }
     }
 
-    /// Takes the mark off a flight whose doubt with one neighbour has ended. Where it stands with
-    /// another, [`Self::hold_doubts`] puts it back before the call returns.
+    /// Takes our mark off a flight whose doubt with one neighbour has ended; a mark a source of the
+    /// table set stays. Where the doubt stands with another neighbour, [`Self::hold_doubts`] puts it
+    /// back before the call returns.
     fn unmark(&mut self, flights: &mut FlightDriver, key: Option<FlightKey>) {
-        let live =
-            |key: &FlightKey| flight_record(flights, key).is_some_and(|f| flight_is_live(&f));
-        if let Some(key) = key.filter(live) {
+        if let Some(key) = key.filter(|key| self.marked.contains(key) && in_doubt(flights, key)) {
             self.write_mark(flights, key, false);
         }
     }
@@ -543,6 +525,7 @@ impl Interfacility {
     /// Marks again each doubt that stands, which an operation restating the handoff has taken off
     /// the table.
     pub(super) fn hold_doubts(&mut self, flights: &mut FlightDriver) {
+        self.marked.retain(|key| in_doubt(flights, key));
         let standing: Vec<FlightKey> = self
             .neighbours
             .iter()
@@ -563,8 +546,7 @@ impl Interfacility {
         flights: &mut FlightDriver,
         key: FlightKey,
     ) -> Result<(), super::IfcError> {
-        let marked = flight_record(flights, &key).is_some_and(|f| f.doubt & DOUBT_HANDOFF != 0);
-        if !marked {
+        if !in_doubt(flights, &key) {
             return Err(super::IfcError::NothingOpen);
         }
         if !self.write_mark(flights, key, false) {
@@ -582,23 +564,21 @@ impl Interfacility {
     }
 }
 
+/// Whether a live flight's handoff is marked in doubt, by whomever.
+fn in_doubt(flights: &FlightDriver, key: &FlightKey) -> bool {
+    flight_record(flights, key).is_some_and(|f| flight_is_live(&f) && f.doubt & DOUBT_HANDOFF != 0)
+}
+
+/// Whether a statement was made after another, by their counts, which begin again after the last.
+const fn later(count: u32, last: u32) -> bool {
+    let ahead = count.wrapping_sub(last);
+    ahead != 0 && ahead < 1 << 31
+}
+
 /// Whether a statement has somebody with the flight, or says that somebody had it.
 const fn somebody(held: &Held) -> bool {
     matches!(
         held.holder,
         Holder::Unit(_) | Holder::Another | Holder::LetGo
     )
-}
-
-/// How many of the four parts of two identities are the same.
-fn parts_alike(a: &FlightId, b: &FlightId) -> usize {
-    [
-        a.acid == b.acid,
-        a.code == b.code,
-        a.departure == b.departure,
-        a.destination == b.destination,
-    ]
-    .into_iter()
-    .filter(|same| *same)
-    .count()
 }

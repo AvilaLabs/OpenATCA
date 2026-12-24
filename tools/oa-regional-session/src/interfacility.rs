@@ -45,11 +45,16 @@
 
 mod check;
 mod clock;
+mod find;
 mod notices;
+mod plan;
+mod point_out;
 mod units;
 
 use self::check::Check;
 pub use self::notices::{ControllerNotice, MAX_NOTICES};
+pub use self::plan::Crossing;
+use self::point_out::End;
 pub use self::units::{unit8, ConfigError, Facility, FeedCode};
 use crate::flight::{
     flight_apply_event, flight_last_receipt_ns, flight_pointouts, flight_pointouts_set,
@@ -57,13 +62,13 @@ use crate::flight::{
 };
 use crate::{EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, SourceKind};
 use oa_flight::{
-    flight_is_live, po_approve, po_cancel, po_due, po_open, po_refuse, po_request_during,
-    FlightKey, Outcome as TableOutcome, PoSubject, HO_ACCEPTED, HO_NONE, HO_OFFERED,
+    flight_is_live, po_due, po_open, po_request_during, FlightKey, Outcome as TableOutcome,
+    PoSubject, HO_ACCEPTED, HO_NONE, HO_OFFERED,
 };
 use oa_ifc::notice::{
     exchange_notice, Outcome, CHANGED_HERE, FAILED_BY_NEIGHBOUR, FLIGHT_ENDED,
     NOT_COMPLETED_LINK_LOST, NOT_COMPLETED_NO_ANSWER, NOT_ENTERED, NOT_KNOWN, NO_ROOM,
-    PICTURE_DIFFERS, PLAN_NOT_TAKEN, RETRACTED_BY_NEIGHBOUR, TIMED_OUT,
+    PICTURE_DIFFERS, RETRACTED_BY_NEIGHBOUR, TIMED_OUT,
 };
 use oa_ifc::{
     AckState, Answer, Body, Event, FailCause, FlightId, HandoffId, Kind, Link, LinkConfig,
@@ -200,8 +205,10 @@ struct Neighbour {
     checks: Vec<Check>,
     /// When its link last came up, by [`Interfacility::served_ms`].
     up_ms: i64,
-    /// The numbers of point-out requests it cancelled before they reached us, newest last.
-    withdrawn: Vec<u16>,
+    /// The numbers of point-out requests it cancelled before they reached us and when, newest last.
+    withdrawn: Vec<(u16, i64)>,
+    /// The statements made to it by this start.
+    stated: u32,
 }
 
 /// What the bridge counted besides the links' own counters.
@@ -242,8 +249,8 @@ pub struct Interfacility {
     session: u32,
     /// The handoffs offered by this start.
     offered: u32,
-    /// The statements made by this start.
-    stated: u32,
+    /// The flights whose handoff is in doubt in the table by our hand, and no source's.
+    marked: Vec<FlightKey>,
     /// The caller's time as last given, and the time the bridge keeps, which never goes back.
     now_ns: i64,
     given_ms: i64,
@@ -276,7 +283,7 @@ impl Interfacility {
             sequence: first_sequence,
             session: if session == 0 { 1 } else { session },
             offered: 0,
-            stated: 0,
+            marked: Vec::new(),
             now_ns: 0,
             given_ms: 0,
             held_back_ms: 0,
@@ -311,6 +318,7 @@ impl Interfacility {
             checks: Vec::new(),
             up_ms: 0,
             withdrawn: Vec::new(),
+            stated: 0,
         });
         for at in 0..self.bound.len() {
             if let Some(bound) = self.bound.get(at).copied() {
@@ -742,9 +750,7 @@ impl Interfacility {
         }
         self.release_ended(flights);
         self.serve();
-        for neighbour in 0..self.neighbours.len() {
-            self.run_checks(neighbour, flights);
-        }
+        self.check_all(flights);
         self.hold_doubts(flights);
     }
 
@@ -792,8 +798,8 @@ impl Interfacility {
                 .position(neighbour, |o| o.hid.is_none() && o.key == bound.key)
                 .is_none()
             {
-                self.point_out_end(flights, bound, to, End::Cancel);
                 let what = (Kind::PointOutRequest, !ours);
+                self.point_out_over(flights, bound, to, End::Cancel, (peer, what));
                 self.tell(peer, what, &bound.id, NOT_KNOWN);
             }
         }
@@ -977,7 +983,8 @@ impl Interfacility {
             if !open.ours || open.phase == Phase::Offered {
                 if let Ok(bound) = self.bound_key(open.key) {
                     let to = unit8(if open.ours { peer } else { self.local }, open.sector);
-                    self.point_out_end(flights, bound, to, End::Cancel);
+                    let what = (open.kind(), !open.ours);
+                    self.point_out_over(flights, bound, to, End::Cancel, (peer, what));
                 }
             }
             self.tell_open(peer, &open, NOT_COMPLETED_LINK_LOST);
@@ -1179,7 +1186,8 @@ impl Interfacility {
         }
         match (kind, reply) {
             (Kind::PointOutRequest, Reply::Reject(_)) => {
-                self.point_out_end(flights, bound, unit8(peer, open.sector), End::Cancel);
+                let to = unit8(peer, open.sector);
+                self.point_out_over(flights, bound, to, End::Cancel, (peer, (kind, false)));
                 self.remove(neighbour, at);
             }
             (Kind::PointOutApprove | Kind::PointOutRefuse, Reply::Ack { differs: false, .. }) => {
@@ -1190,7 +1198,7 @@ impl Interfacility {
                     End::Refuse
                 };
                 let by = unit8(self.local, open.sector);
-                self.point_out_end(flights, bound, by, end);
+                self.point_out_over(flights, bound, by, end, (peer, (kind, false)));
                 self.remove(neighbour, at);
             }
             (Kind::PointOutCancel, _) => self.remove(neighbour, at),
@@ -1261,7 +1269,8 @@ impl Interfacility {
         }
         if kind == Kind::PointOutRequest {
             if let Ok(bound) = self.bound_key(open.key) {
-                self.point_out_end(flights, bound, unit8(peer, open.sector), End::Cancel);
+                let to = unit8(peer, open.sector);
+                self.point_out_over(flights, bound, to, End::Cancel, (peer, (kind, false)));
             }
         }
         if matches!(kind, Kind::PointOutRequest | Kind::PointOutCancel) {
@@ -1295,17 +1304,6 @@ impl Interfacility {
             }
         };
         self.answer(neighbour, number, answer, flights);
-    }
-
-    /// A flight plan from a neighbour: nothing here puts it in the flight table, so it is not
-    /// acknowledged as held. It is refused, and our controller told.
-    fn plan_sent(&mut self, neighbour: usize, message: &Message) -> Answer {
-        self.counters.plans_refused = self.counters.plans_refused.saturating_add(1);
-        if let Some(flight) = message.body.flight() {
-            let peer = self.peer(neighbour);
-            self.tell(peer, (Kind::Plan, true), &flight, PLAN_NOT_TAKEN);
-        }
-        Answer::Reject(RejectReason::NotAccepting)
     }
 
     /// Whether another neighbour holds the flight, so that this one has no say in it: it controls
@@ -1668,24 +1666,6 @@ impl Interfacility {
         }
     }
 
-    /// Keeps the number of a request cancelled before it arrived, so it is not opened when it
-    /// does.
-    fn withdraw(&mut self, neighbour: usize, request: Option<u16>) {
-        let (Some(n), Some(request)) = (self.neighbours.get_mut(neighbour), request) else {
-            return;
-        };
-        if n.withdrawn.len() >= MAX_OPEN {
-            n.withdrawn.remove(0);
-        }
-        n.withdrawn.push(request);
-    }
-
-    fn withdrawn(&self, neighbour: usize, request: u16) -> bool {
-        self.neighbours
-            .get(neighbour)
-            .is_some_and(|n| n.withdrawn.contains(&request))
-    }
-
     /// A neighbour asks for a point-out of a bound flight: it is opened in the book, from the
     /// neighbour to the sector asked of, and the answer says where it was routed.
     fn point_out_asked(
@@ -1707,7 +1687,8 @@ impl Interfacility {
             }
             // The neighbour has one open at a time: it has ended the earlier one.
             let to = unit8(self.local, old.sector);
-            self.point_out_end(flights, bound, to, End::Cancel);
+            let what = (Kind::PointOutRequest, true);
+            self.point_out_over(flights, bound, to, End::Cancel, (peer, what));
             self.remove(neighbour, at);
         }
         if !self.room(neighbour, (Kind::PointOutRequest, true), &bound.id) {
@@ -1732,36 +1713,6 @@ impl Interfacility {
             Err(oa_flight::PoRefusal::AlreadyOpen) => Answer::Reject(RejectReason::Duplicate),
             Err(oa_flight::PoRefusal::BookFull) => Answer::Reject(RejectReason::TableFull),
             Err(_) => Answer::Reject(RejectReason::WrongState),
-        }
-    }
-
-    /// Ends the point-out of a bound flight to the receiving position `to` in the book. The
-    /// requesting one is the book's: the owner may have been written in other bytes since.
-    fn point_out_end(
-        &mut self,
-        flights: &mut FlightDriver,
-        bound: Bound,
-        to: [u8; 8],
-        end: End,
-    ) -> bool {
-        let mut book = flight_pointouts(flights).clone();
-        let now = self.now_ms();
-        let done = match end {
-            End::Approve => po_approve(&mut book, &bound.subject, &to, now),
-            End::Refuse => po_refuse(&mut book, &bound.subject, &to, now),
-            End::Cancel => {
-                let from = po_open(&book)
-                    .find(|p| p.subject == bound.subject && p.to == to)
-                    .map_or([0; 8], |p| p.from);
-                po_cancel(&mut book, &bound.subject, &from, &to, now)
-            }
-        };
-        if done.is_ok() {
-            flight_pointouts_set(flights, book);
-            true
-        } else {
-            self.counters.refused_by_table = self.counters.refused_by_table.saturating_add(1);
-            false
         }
     }
 
@@ -2115,13 +2066,6 @@ fn live(flights: &FlightDriver, key: FlightKey) -> Result<(), IfcError> {
 
 fn ack(state: AckState, routed: Option<Target>) -> Answer {
     Answer::Ack { state, routed }
-}
-
-#[derive(Clone, Copy)]
-enum End {
-    Approve,
-    Refuse,
-    Cancel,
 }
 
 /// The sector that leaves the choice to the receiver.

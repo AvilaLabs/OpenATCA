@@ -326,7 +326,7 @@ impl Sim {
             Mode::Mismatch | Mode::Misroute => held.holder = Holder::Unit(self.link.config().local),
             Mode::Normal | Mode::Reject(_) => {}
         }
-        self.stated = self.stated.saturating_add(1);
+        self.stated = self.stated.wrapping_add(1);
         let mut out = Outbox::new();
         let number = Some(message.header.number);
         let _ = self
