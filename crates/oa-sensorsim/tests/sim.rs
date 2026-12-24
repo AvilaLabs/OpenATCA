@@ -778,6 +778,47 @@ fn a_non_finite_generated_measurement_is_dropped_and_counted() {
     );
 }
 
+// Derivation: an aircraft 100 m from the antenna and level with it, every plot split 400 m nearer or
+// further. With a bias of -300 m it is measured at -200 m, which the element cannot hold. With +350 m it
+// is at 450 m and its split plot at 50 or 850 m, which it can. With +250 m the split plot is at 750 m, or
+// at -50 m and left out alone.
+// REQ: OA-SIM-026
+#[test]
+fn a_plot_whose_range_the_element_cannot_hold_is_not_given_and_the_scene_goes_on() {
+    let mut r = Reports::default();
+    let place = offset_geodesic_deg(RLAT, RLON, 100.0, 0.0).unwrap();
+    track(&mut r, 0xa00001, place, (0.0, 0.0), 98, 2_000.0, 5.0);
+    let near = truth_of(&r);
+    let mut s = site(clean(MODE_S_ATC302));
+    s.profile.range_sigma_m = 0.0;
+    s.profile.split_rate = 1.0;
+    let mut checked = |bias_m: f64| {
+        s.bias_range_m = bias_m;
+        let (plots, stats) = run(&near, &s, 5);
+        let encoded = to_cat048(&plots, oa_asterix::SourceId { sac: 7, sic: 9 });
+        assert!(encoded.is_ok(), "bias {bias_m} m: {encoded:?}");
+        let made = stats.in_coverage - stats.missed;
+        assert!(made > 300, "{stats:?}");
+        (made, stats)
+    };
+    let (made, stats) = checked(-300.0);
+    assert_eq!(
+        (stats.range_unfit, stats.detected, stats.split_plots),
+        (made, 0, 0)
+    );
+    let (made, stats) = checked(350.0);
+    assert_eq!(
+        (stats.range_unfit, stats.detected, stats.split_plots),
+        (0, made, made)
+    );
+    let (made, stats) = checked(250.0);
+    assert_eq!(
+        (stats.detected, stats.split_plots + stats.range_unfit),
+        (made, made)
+    );
+    assert!(stats.split_plots > 0 && stats.range_unfit > 0, "{stats:?}");
+}
+
 // REQ: OA-SIM-030
 #[test]
 fn an_aircraft_above_89_9_degrees_is_detected_by_a_site_at_89_5() {

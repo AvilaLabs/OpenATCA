@@ -35,8 +35,8 @@ use crate::geom::{
     NM_M,
 };
 use crate::plots::{
-    plots_len, plots_push, Plot, Plots, KIND_CLUTTER, KIND_FALSE, KIND_FRUIT, KIND_GHOST,
-    KIND_RING, KIND_SPLIT, KIND_TRUE, MAX_PLOTS, NONE_ADDR, NONE_ALT, NONE_CODE,
+    cat048_rho, plots_len, plots_push, Plot, Plots, KIND_CLUTTER, KIND_FALSE, KIND_FRUIT,
+    KIND_GHOST, KIND_RING, KIND_SPLIT, KIND_TRUE, MAX_PLOTS, NONE_ADDR, NONE_ALT, NONE_CODE,
 };
 use crate::prng::Rng;
 use crate::profile::RadarProfile;
@@ -128,6 +128,9 @@ pub struct SimStats {
     pub garbled_plots: u64,
     /// Detections dropped because the measured range or azimuth was not finite.
     pub non_finite: u64,
+    /// True and split plots not given because their measured range does not fit the CAT048 element:
+    /// of an aircraft so near the antenna that the errors take it below zero, or past the last count.
+    pub range_unfit: u64,
 }
 
 fn check_site(s: &RadarSite) -> Result<(), SimError> {
@@ -548,6 +551,10 @@ pub fn simulate_radar(
                     stats.non_finite += 1;
                     continue;
                 }
+                if cat048_rho(range_m).is_none() {
+                    stats.range_unfit += 1;
+                    continue;
+                }
                 let time_ns = if rz.time_jitter_s > 0.0 {
                     let mut rj = Rng::from_stream(seed, u64::from(addr) | SALT_JITTER, k as u64);
                     t.saturating_add((rz.time_jitter_s * 1.0e9 * rj.normal()).round() as i64)
@@ -572,13 +579,18 @@ pub fn simulate_radar(
                 stats.detected += 1;
                 if split_hit {
                     let sg = |b: bool| if b { 1.0 } else { -1.0 };
-                    rows.push(Plot {
-                        kind: KIND_SPLIT,
-                        range_m: range_m + sg(s1) * site.split_dr_m,
-                        az_deg: wrap360(az_deg + sg(s2) * site.split_daz_deg),
-                        ..base
-                    });
-                    stats.split_plots += 1;
+                    let range_m = range_m + sg(s1) * site.split_dr_m;
+                    if cat048_rho(range_m).is_some() {
+                        rows.push(Plot {
+                            kind: KIND_SPLIT,
+                            range_m,
+                            az_deg: wrap360(az_deg + sg(s2) * site.split_daz_deg),
+                            ..base
+                        });
+                        stats.split_plots += 1;
+                    } else {
+                        stats.range_unfit += 1;
+                    }
                 }
                 if let Some(rf) = &rz.reflector {
                     let mut rg = Rng::from_stream(seed, u64::from(addr) | SALT_GHOST, k as u64);

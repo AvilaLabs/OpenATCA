@@ -226,7 +226,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
 - **OA-SIM-025** Encoding a Mode A code above 0o7777 (other than the absent marker) is refused with a typed
   error; the code is never masked to its low 12 bits.
 - **OA-SIM-026** A detection whose measured range or azimuth is not finite (an oversized profile sigma) gets
-  no plot and is counted in `non_finite`.
+  no plot and is counted in `non_finite`. One whose measured range does not fit the CAT048 element (below zero, for an
+  aircraft so near the antenna that the bias, the random error or the split offset takes it there, or past the last
+  count) is as if that radar did not see it: it is left out alone, counted in `range_unfit` and printed for each site.
 - **OA-SIM-027** A numeric option of `oa-sensorsim` that is NaN, infinite or not a number is refused with an
   error naming it.
 - **OA-SIM-028** Ghost and drift legs are WGS-84 geodesics from the leg start (initial azimuth, distance = speed or

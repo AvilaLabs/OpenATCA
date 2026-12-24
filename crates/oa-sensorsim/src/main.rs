@@ -190,12 +190,13 @@ fn run_grid(
         total_plots += plots_len(&plots);
         total_bytes += bytes.len();
         println!(
-            "site {}/{} ({i}): {} plots ({} true, {} false), {:.1} s",
+            "site {}/{} ({i}): {} plots ({} true, {} false), {} not given for their range, {:.1} s",
             g.sac,
             g.sic,
             plots_len(&plots),
             st.detected,
             st.false_plots,
+            st.range_unfit,
             t1.elapsed().as_secs_f64()
         );
     }
@@ -374,11 +375,12 @@ fn run(drops: &mut oa_sealed::DropReport) -> Result<(), String> {
         100.0 * st.in_coverage as f64 / cov_den as f64
     );
     println!(
-        "detection: {} of {} in coverage ({:.2}%), missed {}",
+        "detection: {} of {} in coverage ({:.2}%), missed {}, not given for their range {}",
         st.detected,
         st.in_coverage,
         100.0 * st.detected as f64 / st.in_coverage.max(1) as f64,
-        st.missed
+        st.missed,
+        st.range_unfit
     );
     if args.iter().any(|a| a == "--wam") {
         let at_reference = WamAt {

@@ -156,14 +156,18 @@ fn columns_match(p: &Plots) -> bool {
     .all(|&l| l == n)
 }
 
+/// A range as I048/040 counts it, 1/256 NM in 16 bits; none when it does not fit: below zero by half a
+/// count or more, past 65,535 counts, or not finite.
+pub(crate) fn cat048_rho(range_m: f64) -> Option<u16> {
+    let rho = (range_m / NM_M / CAT048_RHO_NM).round();
+    (0.0..=65_535.0).contains(&rho).then_some(rho as u16)
+}
+
 /// One plot as a CAT048 record. Refuses a range past the 16-bit element, a bearing that is not finite or outside one turn, a
 /// Mode A code past 12 bits, an altitude past the
 /// 14-bit flight level and an address past 24 bits.
 fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
-    let rho = (r.range_m / NM_M / CAT048_RHO_NM).round();
-    if !(0.0..=65_535.0).contains(&rho) {
-        return Err(SimError::Encode("I048/040 range"));
-    }
+    let rho = cat048_rho(r.range_m).ok_or(SimError::Encode("I048/040 range"))?;
     // A bearing is finite and within one turn; 360 degrees (65 536 counts) wraps to 0.
     if !(0.0..=360.0).contains(&r.az_deg) {
         return Err(SimError::Encode("I048/040 azimuth"));
@@ -187,10 +191,7 @@ fn record_of(r: &Plot, source: SourceId) -> Result<Cat048, SimError> {
             simulated: true,
             ..Trd048::default()
         }),
-        polar: Some(Polar {
-            rho: rho as u16,
-            theta,
-        }),
+        polar: Some(Polar { rho, theta }),
         ..Cat048::default()
     };
     if r.mode_a != NONE_CODE {
