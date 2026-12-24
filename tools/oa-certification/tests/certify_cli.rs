@@ -190,20 +190,24 @@ fn setup() -> Setup {
     )
     .expect("issue and read back synthetic G2 package");
     let catalog = include_bytes!("../data/synthetic-pver-v1.csv");
-    let (_, manifest) = oa_adapt::manifest::issue_new_package_with_pver_catalog(
+    let (_, manifest) = oa_adapt::manifest::issue_new_package(
         &package,
-        &snapshot,
-        catalog,
-        None,
-        "synthetic-2",
-        "ZAU",
-        "OA-CERT-CLI-PVER",
-        &previous,
-        previous_pin,
-        oa_adapt::manifest::ChangeClass::Initial,
-        "issuer-a",
-        "approver-b",
-        "issued synthetic PVER target catalog",
+        &oa_adapt::manifest::IssueComponents {
+            snapshot: &snapshot,
+            pver_catalog: Some(catalog),
+            ..oa_adapt::manifest::IssueComponents::default()
+        },
+        &oa_adapt::manifest::IssueRequest {
+            release: "synthetic-2",
+            facility: "ZAU",
+            change_ref: "OA-CERT-CLI-PVER",
+            previous_root: &previous,
+            previous_manifest_sha256: previous_pin,
+            change_class: oa_adapt::manifest::ChangeClass::Initial,
+            issuer_principal_id: "issuer-a",
+            approver_principal_id: "approver-b",
+            reason: "issued synthetic PVER target catalog",
+        },
     )
     .expect("issue and read back manifest-bound v4 PVER catalog");
     let artifact = root.join("oa-certification");
@@ -482,20 +486,24 @@ fn certify_cli_commits_all_three_outcomes_from_real_tracker_and_local_digest_inp
         let bad_catalog_path = root.join(format!("{label}.csv"));
         fs::write(&bad_catalog_path, &bad_catalog).expect("bad catalog bytes");
         let bad_package = root.join(format!("{label}-package"));
-        let (_, bad_pin) = oa_adapt::manifest::issue_new_package_with_pver_catalog(
+        let (_, bad_pin) = oa_adapt::manifest::issue_new_package(
             &bad_package,
-            &snapshot,
-            &bad_catalog,
-            None,
-            "synthetic-invalid",
-            "ZAU",
-            label,
-            &previous,
-            previous_pin,
-            oa_adapt::manifest::ChangeClass::Initial,
-            "issuer-a",
-            "approver-b",
-            "negative parser fixture",
+            &oa_adapt::manifest::IssueComponents {
+                snapshot: &snapshot,
+                pver_catalog: Some(&bad_catalog),
+                ..oa_adapt::manifest::IssueComponents::default()
+            },
+            &oa_adapt::manifest::IssueRequest {
+                release: "synthetic-invalid",
+                facility: "ZAU",
+                change_ref: label,
+                previous_root: &previous,
+                previous_manifest_sha256: previous_pin,
+                change_class: oa_adapt::manifest::ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "negative parser fixture",
+            },
         )
         .expect("G2 issues exact invalid semantic fixture for loader refusal test");
         let pver = Command::new(&artifact)

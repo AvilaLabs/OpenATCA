@@ -268,7 +268,9 @@ mod tests {
         render_processor_report_tsv, verify_local_inventory, verify_local_inventory_at,
         verify_local_startup, AdaptationIdentityState, LocalInventoryStatus,
     };
-    use crate::manifest::{issue_new_package, write_new_package, ChangeClass};
+    use crate::manifest::{
+        issue_new_package, write_new_package, ChangeClass, IssueComponents, IssueRequest,
+    };
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use oa_sha256::sha256;
@@ -303,16 +305,21 @@ mod tests {
             .expect("synthetic legacy base");
         let (_, pin) = issue_new_package(
             root,
-            snapshot,
-            "issued-1",
-            "ZAU",
-            change_ref,
-            &base,
-            base_pin,
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "synthetic initial issue",
+            &IssueComponents {
+                snapshot,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "issued-1",
+                facility: "ZAU",
+                change_ref,
+                previous_root: &base,
+                previous_manifest_sha256: base_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "synthetic initial issue",
+            },
         )
         .expect("synthetic issued package");
         let _ = fs::remove_dir_all(base);
@@ -387,16 +394,21 @@ mod tests {
         .expect("synthetic legacy package");
         let (version_one, pin) = issue_new_package(
             &root,
-            &baseline,
-            "issued-1",
-            "ZAU",
-            "G2-LOCAL-2",
-            &legacy_root,
-            legacy_pin,
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "synthetic initial issue",
+            &IssueComponents {
+                snapshot: &baseline,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "issued-1",
+                facility: "ZAU",
+                change_ref: "G2-LOCAL-2",
+                previous_root: &legacy_root,
+                previous_manifest_sha256: legacy_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "synthetic initial issue",
+            },
         )
         .expect("synthetic version one");
         assert_eq!(version_one, 1);
@@ -405,16 +417,21 @@ mod tests {
         let changed = sample(92_601);
         let (version, new_pin) = issue_new_package(
             &replacement,
-            &changed,
-            "issued-2",
-            "ZAU",
-            "G2-LOCAL-3",
-            &root,
-            pin,
-            ChangeClass::FieldChange,
-            "issuer-1",
-            "approver-2",
-            "synthetic field change",
+            &IssueComponents {
+                snapshot: &changed,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "issued-2",
+                facility: "ZAU",
+                change_ref: "G2-LOCAL-3",
+                previous_root: &root,
+                previous_manifest_sha256: pin,
+                change_class: ChangeClass::FieldChange,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "synthetic field change",
+            },
         )
         .expect("synthetic next version");
         assert_eq!(version, 2);

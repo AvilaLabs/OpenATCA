@@ -615,77 +615,26 @@ pub fn run_issue(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         .check(&log_path)
         .map_err(|refusal| failed("adaptation audit path", refusal))?;
     let issue = || {
-        if let Some(adaptation) = &final_monitor {
-            crate::manifest::issue_new_package_with_final_monitor(
-                &output_root,
-                &crate::manifest::IssueComponents {
-                    snapshot: &snapshot_bytes,
-                    final_monitor: adaptation,
-                    ca_preset: ca_preset.as_deref(),
-                    pver_catalog: pver_catalog.as_deref(),
-                },
-                &crate::manifest::IssueRequest {
-                    release,
-                    facility,
-                    change_ref,
-                    previous_root: &previous_root,
-                    previous_manifest_sha256: previous_pin,
-                    change_class,
-                    issuer_principal_id: issuer,
-                    approver_principal_id: approver,
-                    reason,
-                },
-            )
-        } else if let Some(catalog) = &pver_catalog {
-            crate::manifest::issue_new_package_with_pver_catalog(
-                &output_root,
-                &snapshot_bytes,
-                catalog,
-                ca_preset.as_deref(),
+        crate::manifest::issue_new_package(
+            &output_root,
+            &crate::manifest::IssueComponents {
+                snapshot: &snapshot_bytes,
+                final_monitor: final_monitor.as_deref(),
+                ca_preset: ca_preset.as_deref(),
+                pver_catalog: pver_catalog.as_deref(),
+            },
+            &crate::manifest::IssueRequest {
                 release,
                 facility,
                 change_ref,
-                &previous_root,
-                previous_pin,
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
                 change_class,
-                issuer,
-                approver,
+                issuer_principal_id: issuer,
+                approver_principal_id: approver,
                 reason,
-            )
-        } else if ca_preset.is_some() {
-            if let Some(preset) = &ca_preset {
-                crate::manifest::issue_new_package_with_ca_preset(
-                    &output_root,
-                    &snapshot_bytes,
-                    preset,
-                    release,
-                    facility,
-                    change_ref,
-                    &previous_root,
-                    previous_pin,
-                    change_class,
-                    issuer,
-                    approver,
-                    reason,
-                )
-            } else {
-                unreachable!("checked option presence")
-            }
-        } else {
-            crate::manifest::issue_new_package(
-                &output_root,
-                &snapshot_bytes,
-                release,
-                facility,
-                change_ref,
-                &previous_root,
-                previous_pin,
-                change_class,
-                issuer,
-                approver,
-                reason,
-            )
-        }
+            },
+        )
     };
     // The record of the issue is on the chain before the package is written.
     let next_audit = oa_audit_log::shell::append(&log_path, expected, event)
@@ -853,7 +802,8 @@ mod tests {
     use super::*;
     use crate::manifest::tests::{fail_next, Fault};
     use crate::manifest::{
-        issue_new_package, parse_pin, verify_current, write_new_package, ChangeClass, VerifyError,
+        issue_new_package, parse_pin, verify_current, write_new_package, ChangeClass,
+        IssueComponents, IssueRequest, VerifyError,
     };
     use crate::test_scratch::scratch_path;
     use oa_airspace::model::{empty_model, Meta};
@@ -889,16 +839,21 @@ mod tests {
         let first_root = root.join("first");
         let (_, first_pin) = issue_new_package(
             &first_root,
-            &snapshot,
-            "adapt-1",
-            "ZAU",
-            "CHG-1",
-            &prior_root,
-            prior_pin,
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "initial issue",
+            &IssueComponents {
+                snapshot: &snapshot,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-1",
+                facility: "ZAU",
+                change_ref: "CHG-1",
+                previous_root: &prior_root,
+                previous_manifest_sha256: prior_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "initial issue",
+            },
         )
         .expect("first issue establishes version one");
 

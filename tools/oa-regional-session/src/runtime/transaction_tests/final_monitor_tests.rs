@@ -7,8 +7,8 @@ use crate::final_monitor::test_support::{kord_model, model_with_thresholds};
 use crate::final_monitor::{FinalMonitorDegradation, FinalMonitorStatus};
 use crate::surveillance::ProductAvailability;
 use oa_adapt::manifest::{
-    issue_new_package_with_final_monitor, verify_current, write_new_package, ChangeClass,
-    IssueComponents, IssueRequest,
+    issue_new_package, verify_current, write_new_package, ChangeClass, IssueComponents,
+    IssueRequest,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,11 +62,11 @@ fn issued_runtime_in_view(
         write_new_package(&legacy, &snapshot, "legacy", "ZAU", "FM-1").expect("legacy package");
     let root = fresh("issued");
     let preset = test_ca_preset_bytes(5556, 1000);
-    let (_, pin) = issue_new_package_with_final_monitor(
+    let (_, pin) = issue_new_package(
         &root,
         &IssueComponents {
             snapshot: &snapshot,
-            final_monitor: adaptation.as_bytes(),
+            final_monitor: Some(adaptation.as_bytes()),
             ca_preset: Some(&preset),
             pver_catalog: None,
         },

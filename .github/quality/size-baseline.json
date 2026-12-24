@@ -45,8 +45,8 @@
     "crates/oa-track/tests/network_capacity.rs": 2569,
     "crates/oa-wx/src/tests.rs": 2723,
     "crates/openatca-core-ffi/src/ffi.rs": 3104,
-    "tools/oa-adapt/src/manifest.rs": 2795,
-    "tools/oa-certification/src/lib.rs": 4355,
+    "tools/oa-adapt/src/manifest.rs": 2688,
+    "tools/oa-certification/src/lib.rs": 4354,
     "tools/oa-fresh-day/src/shadow.rs": 2485,
     "tools/oa-node-check/src/machine/mod.rs": 3117,
     "tools/oa-node-check/src/sim/check.rs": 2382,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 985593
+  "rust_lines": 985492
 }

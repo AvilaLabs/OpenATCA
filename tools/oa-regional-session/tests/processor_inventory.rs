@@ -7,8 +7,8 @@
 
 use oa_adapt::local_inventory::{verify_local_startup, LocalInventoryStatus};
 use oa_adapt::manifest::{
-    issue_new_package, issue_new_package_with_ca_preset, verify_current, write_new_package,
-    ChangeClass,
+    issue_new_package, verify_current, write_new_package, ChangeClass, IssueComponents,
+    IssueRequest,
 };
 use oa_airspace::model::{empty_model, Meta};
 use oa_airspace::snapshot::encode;
@@ -73,19 +73,24 @@ fn issue_with_preset(label: &str, buffer_m: u32, change_ref: &str) -> (PathBuf, 
     )
     .expect("create legacy synthetic package");
     let root = fresh(label);
-    let (_, pin) = issue_new_package_with_ca_preset(
+    let (_, pin) = issue_new_package(
         &root,
-        &snapshot(buffer_m),
-        CA_PRESET,
-        "issued-1",
-        "ZAU",
-        change_ref,
-        &legacy_root,
-        legacy_pin,
-        ChangeClass::Initial,
-        "issuer-1",
-        "approver-2",
-        "synthetic issue",
+        &IssueComponents {
+            snapshot: &snapshot(buffer_m),
+            ca_preset: Some(CA_PRESET),
+            ..IssueComponents::default()
+        },
+        &IssueRequest {
+            release: "issued-1",
+            facility: "ZAU",
+            change_ref,
+            previous_root: &legacy_root,
+            previous_manifest_sha256: legacy_pin,
+            change_class: ChangeClass::Initial,
+            issuer_principal_id: "issuer-1",
+            approver_principal_id: "approver-2",
+            reason: "synthetic issue",
+        },
     )
     .expect("issue package with CA preset");
     let _ = fs::remove_dir_all(legacy_root);
@@ -166,16 +171,21 @@ fn issued_package_without_a_ca_preset_refuses_startup_and_writes_no_complete_run
     .expect("create legacy base");
     let (_, pin) = issue_new_package(
         &package_root,
-        &snapshot(92_600),
-        "issued-1",
-        "ZAU",
-        "I1I2-CLI-NOPRESET",
-        &legacy_root,
-        legacy_pin,
-        ChangeClass::Initial,
-        "issuer-1",
-        "approver-2",
-        "synthetic initial issue",
+        &IssueComponents {
+            snapshot: &snapshot(92_600),
+            ..IssueComponents::default()
+        },
+        &IssueRequest {
+            release: "issued-1",
+            facility: "ZAU",
+            change_ref: "I1I2-CLI-NOPRESET",
+            previous_root: &legacy_root,
+            previous_manifest_sha256: legacy_pin,
+            change_class: ChangeClass::Initial,
+            issuer_principal_id: "issuer-1",
+            approver_principal_id: "approver-2",
+            reason: "synthetic initial issue",
+        },
     )
     .expect("issue package without a CA preset");
 
@@ -288,19 +298,24 @@ fn on_demand_disk_replacement_reports_mismatch_and_keeps_loaded_runtime_model() 
     .expect("runtime consumes verified package model");
     assert_eq!(regional_adaptation_sha256(&runtime), original_fingerprint);
 
-    let (_, next_pin) = issue_new_package_with_ca_preset(
+    let (_, next_pin) = issue_new_package(
         &next_root,
-        &snapshot(92_601),
-        CA_PRESET,
-        "issued-2",
-        "ZAU",
-        "I1I2-REPLACE-2",
-        &package_root,
-        pin,
-        ChangeClass::FieldChange,
-        "issuer-1",
-        "approver-2",
-        "synthetic field change",
+        &IssueComponents {
+            snapshot: &snapshot(92_601),
+            ca_preset: Some(CA_PRESET),
+            ..IssueComponents::default()
+        },
+        &IssueRequest {
+            release: "issued-2",
+            facility: "ZAU",
+            change_ref: "I1I2-REPLACE-2",
+            previous_root: &package_root,
+            previous_manifest_sha256: pin,
+            change_class: ChangeClass::FieldChange,
+            issuer_principal_id: "issuer-1",
+            approver_principal_id: "approver-2",
+            reason: "synthetic field change",
+        },
     )
     .expect("issue replacement package");
     fs::copy(

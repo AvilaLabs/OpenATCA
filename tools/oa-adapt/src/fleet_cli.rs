@@ -594,7 +594,9 @@ mod tests {
     )]
 
     use super::*;
-    use crate::manifest::{issue_new_package, write_new_package, ChangeClass};
+    use crate::manifest::{
+        issue_new_package, write_new_package, ChangeClass, IssueComponents, IssueRequest,
+    };
     use oa_airspace::model::{empty_model, Meta};
     use oa_airspace::snapshot::encode;
     use oa_sha256::sha256;
@@ -896,16 +898,21 @@ mod tests {
         let v1_root = case.root.join("issued-v1");
         let (v1, v1_pin) = issue_new_package(
             &v1_root,
-            &case.snapshot,
-            "issued-1",
-            "ZAU",
-            "G2-INITIAL",
-            &case.package_root,
-            base_pin,
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "synthetic initial issue",
+            &IssueComponents {
+                snapshot: &case.snapshot,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "issued-1",
+                facility: "ZAU",
+                change_ref: "G2-INITIAL",
+                previous_root: &case.package_root,
+                previous_manifest_sha256: base_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "synthetic initial issue",
+            },
         )
         .expect("issue initial v1 package");
         assert_eq!(v1, 1);
@@ -935,16 +942,21 @@ mod tests {
         let changed_root = case.root.join("issued-v2");
         let (v2, v2_pin) = issue_new_package(
             &changed_root,
-            &changed,
-            "issued-2",
-            "ZAU",
-            "G2-CHANGE",
-            &v1_root,
-            v1_pin,
-            ChangeClass::FieldChange,
-            "issuer-1",
-            "approver-2",
-            "synthetic field change",
+            &IssueComponents {
+                snapshot: &changed,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "issued-2",
+                facility: "ZAU",
+                change_ref: "G2-CHANGE",
+                previous_root: &v1_root,
+                previous_manifest_sha256: v1_pin,
+                change_class: ChangeClass::FieldChange,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "synthetic field change",
+            },
         )
         .expect("issue v2 field change");
         assert_eq!(v2, 2);

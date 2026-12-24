@@ -6,9 +6,7 @@
 //! reopened after checking.
 
 use oa_airspace::model::Model;
-use oa_airspace::snapshot::{
-    decode, encode, FORMAT_VERSION, FORMAT_VERSION_NOTE, MAX_SNAPSHOT_BYTES,
-};
+use oa_airspace::snapshot::{decode, encode, MAX_SNAPSHOT_BYTES};
 use oa_sha256::{sha256, Digest};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -1218,13 +1216,9 @@ fn check_package_entries(root: &Path) -> Result<PackageInventory, VerifyError> {
     })
 }
 
-/// Build a canonical manifest from the exact encoded airspace snapshot bytes.
-pub fn manifest_for_snapshot(
-    snapshot_bytes: &[u8],
-    release: &str,
-    facility: &str,
-    change_ref: &str,
-) -> Result<(Vec<u8>, Digest), VerifyError> {
+/// Refuses a snapshot that is too large, does not decode, is not in canonical form, or is of
+/// another facility.
+fn check_snapshot(snapshot_bytes: &[u8], facility: &str) -> Result<(), VerifyError> {
     if snapshot_bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(VerifyError::Oversize("snapshot"));
     }
@@ -1238,6 +1232,17 @@ pub fn manifest_for_snapshot(
             snapshot: decoded.meta.artcc,
         });
     }
+    Ok(())
+}
+
+/// Build a canonical manifest from the exact encoded airspace snapshot bytes.
+pub fn manifest_for_snapshot(
+    snapshot_bytes: &[u8],
+    release: &str,
+    facility: &str,
+    change_ref: &str,
+) -> Result<(Vec<u8>, Digest), VerifyError> {
+    check_snapshot(snapshot_bytes, facility)?;
     let manifest = Manifest {
         schema_version: LEGACY_MANIFEST_VERSION,
         reader_min: READER_API,
@@ -1249,55 +1254,6 @@ pub fn manifest_for_snapshot(
             .map_err(|_| VerifyError::Oversize("snapshot"))?,
         snapshot_sha256: sha256(snapshot_bytes),
         issue: None,
-        ca_preset: None,
-        pver_catalog: None,
-        final_monitor: None,
-    };
-    let bytes = encode_manifest(&manifest)?;
-    let digest = sha256(&bytes);
-    Ok((bytes, digest))
-}
-
-/// Build a version-2 canonical manifest with caller-recorded issuance metadata.
-fn issued_manifest_for_snapshot(
-    snapshot_bytes: &[u8],
-    release: &str,
-    facility: &str,
-    change_ref: &str,
-    issue: IssueMetadata,
-) -> Result<(Vec<u8>, Digest), VerifyError> {
-    if snapshot_bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(VerifyError::Oversize("snapshot"));
-    }
-    let decoded = decode(snapshot_bytes).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
-    if encode(&decoded).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))? != snapshot_bytes {
-        return Err(VerifyError::NonCanonical);
-    }
-    if facility != decoded.meta.artcc {
-        return Err(VerifyError::FacilityMismatch {
-            manifest: facility.to_owned(),
-            snapshot: decoded.meta.artcc,
-        });
-    }
-    if issue.adaptation_version == 0 {
-        return Err(VerifyError::InvalidField("adaptation version"));
-    }
-    validate_issue_fields(
-        &issue.issuer_principal_id,
-        &issue.approver_principal_id,
-        &issue.reason,
-    )?;
-    let manifest = Manifest {
-        schema_version: ISSUED_MANIFEST_VERSION,
-        reader_min: READER_API,
-        reader_max: READER_API,
-        release: release.to_owned(),
-        facility: facility.to_owned(),
-        change_ref: change_ref.to_owned(),
-        snapshot_len: u64::try_from(snapshot_bytes.len())
-            .map_err(|_| VerifyError::Oversize("snapshot"))?,
-        snapshot_sha256: sha256(snapshot_bytes),
-        issue: Some(issue),
         ca_preset: None,
         pver_catalog: None,
         final_monitor: None,
@@ -1336,249 +1292,31 @@ pub fn write_new_package(
     Ok(manifest_digest)
 }
 
-/// Issue a new immutable package only at the exact next version after a separately pinned package.
-/// The principal IDs are recorded claims; this function does not authenticate or authorize them.
-#[allow(clippy::too_many_arguments)]
-pub fn issue_new_package(
-    root: &Path,
-    snapshot_bytes: &[u8],
-    release: &str,
-    facility: &str,
-    change_ref: &str,
-    previous_root: &Path,
-    previous_manifest_sha256: Digest,
-    change_class: ChangeClass,
-    issuer_principal_id: &str,
-    approver_principal_id: &str,
-    reason: &str,
-) -> Result<(u64, Digest), VerifyError> {
-    let previous = verify_current(previous_root, previous_manifest_sha256)?;
-    if previous.identity().facility != facility {
-        return Err(VerifyError::InvalidField(
-            "previous package facility differs from issued facility",
-        ));
-    }
-    let prior_version = previous.identity().adaptation_version.unwrap_or(0);
-    let required_version = prior_version
-        .checked_add(1)
-        .ok_or(VerifyError::InvalidField("adaptation version overflow"))?;
-    let adaptation_version = required_version;
-    if (adaptation_version == 1) != (change_class == ChangeClass::Initial) {
-        return Err(VerifyError::InvalidField(
-            "initial change class/version mismatch",
-        ));
-    }
-    let issue = IssueMetadata {
-        adaptation_version,
-        previous_manifest_sha256,
-        change_class,
-        issuer_principal_id: issuer_principal_id.to_owned(),
-        approver_principal_id: approver_principal_id.to_owned(),
-        reason: reason.to_owned(),
-    };
-    let (manifest_bytes, manifest_digest) =
-        issued_manifest_for_snapshot(snapshot_bytes, release, facility, change_ref, issue)?;
-    oa_sealed::refuse(root).map_err(VerifyError::Path)?;
-    fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
-    write_new_file(&root.join(SNAPSHOT_FILE), snapshot_bytes)?;
-    land_manifest(root, &manifest_bytes, manifest_digest)?;
-    Ok((adaptation_version, manifest_digest))
-}
-
-/// Issue a v3 package binding an exact, core-validated CA preset companion to its facility/version.
-#[allow(clippy::too_many_arguments)]
-pub fn issue_new_package_with_ca_preset(
-    root: &Path,
-    snapshot_bytes: &[u8],
-    ca_preset: &[u8],
-    release: &str,
-    facility: &str,
-    change_ref: &str,
-    previous_root: &Path,
-    previous_manifest_sha256: Digest,
-    change_class: ChangeClass,
-    issuer_principal_id: &str,
-    approver_principal_id: &str,
-    reason: &str,
-) -> Result<(u64, Digest), VerifyError> {
-    if ca_preset.is_empty() || ca_preset.len() > oa_ca::CA_PRESET_MAX_BYTES {
-        return Err(VerifyError::Oversize("CA preset"));
-    }
-    oa_ca::ca_preset_parse(ca_preset, facility).map_err(preset_refused)?;
-    let previous = verify_current(previous_root, previous_manifest_sha256)?;
-    if previous.identity().facility != facility {
-        return Err(VerifyError::InvalidField(
-            "previous package facility differs from issued facility",
-        ));
-    }
-    let adaptation_version = previous
-        .identity()
-        .adaptation_version
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or(VerifyError::InvalidField("adaptation version overflow"))?;
-    if (adaptation_version == 1) != (change_class == ChangeClass::Initial) {
-        return Err(VerifyError::InvalidField(
-            "initial change class/version mismatch",
-        ));
-    }
-    let issue = IssueMetadata {
-        adaptation_version,
-        previous_manifest_sha256,
-        change_class,
-        issuer_principal_id: issuer_principal_id.to_owned(),
-        approver_principal_id: approver_principal_id.to_owned(),
-        reason: reason.to_owned(),
-    };
-    let snapshot =
-        decode(snapshot_bytes).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
-    if encode(&snapshot).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))? != snapshot_bytes
-    {
-        return Err(VerifyError::NonCanonical);
-    }
-    if facility != snapshot.meta.artcc {
-        return Err(VerifyError::FacilityMismatch {
-            manifest: facility.to_owned(),
-            snapshot: snapshot.meta.artcc,
-        });
-    }
-    validate_issue_fields(
-        &issue.issuer_principal_id,
-        &issue.approver_principal_id,
-        &issue.reason,
-    )?;
-    let manifest = Manifest {
-        schema_version: CA_PRESET_MANIFEST_VERSION,
-        reader_min: READER_API,
-        reader_max: READER_API,
-        release: release.to_owned(),
-        facility: facility.to_owned(),
-        change_ref: change_ref.to_owned(),
-        snapshot_len: snapshot_bytes.len() as u64,
-        snapshot_sha256: sha256(snapshot_bytes),
-        issue: Some(issue),
-        ca_preset: Some(CaPresetMeta {
-            len: ca_preset.len() as u64,
-            sha256: sha256(ca_preset),
-        }),
-        pver_catalog: None,
-        final_monitor: None,
-    };
-    let manifest_bytes = encode_manifest(&manifest)?;
-    let digest = sha256(&manifest_bytes);
-    oa_sealed::refuse(root).map_err(VerifyError::Path)?;
-    fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
-    write_new_file(&root.join(SNAPSHOT_FILE), snapshot_bytes)?;
-    write_new_file(&root.join(CA_PRESET_FILE), ca_preset)?;
-    land_manifest(root, &manifest_bytes, digest)?;
-    Ok((adaptation_version, digest))
-}
-
-/// Issue a v4 package binding a bounded PVER catalog and optional CA preset to the issued snapshot.
-#[allow(clippy::too_many_arguments)]
-pub fn issue_new_package_with_pver_catalog(
-    root: &Path,
-    snapshot_bytes: &[u8],
-    pver_catalog: &[u8],
-    ca_preset: Option<&[u8]>,
-    release: &str,
-    facility: &str,
-    change_ref: &str,
-    previous_root: &Path,
-    previous_manifest_sha256: Digest,
-    change_class: ChangeClass,
-    issuer_principal_id: &str,
-    approver_principal_id: &str,
-    reason: &str,
-) -> Result<(u64, Digest), VerifyError> {
-    if pver_catalog.is_empty() || pver_catalog.len() > MAX_PVER_CATALOG_BYTES {
-        return Err(VerifyError::Oversize("PVER catalog"));
-    }
-    if let Some(bytes) = ca_preset {
-        if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
-            return Err(VerifyError::Oversize("CA preset"));
-        }
-        oa_ca::ca_preset_parse(bytes, facility).map_err(preset_refused)?;
-    }
-    let previous = verify_current(previous_root, previous_manifest_sha256)?;
-    if previous.identity().facility != facility {
-        return Err(VerifyError::InvalidField(
-            "previous package facility differs from issued facility",
-        ));
-    }
-    let adaptation_version = previous
-        .identity()
-        .adaptation_version
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or(VerifyError::InvalidField("adaptation version overflow"))?;
-    if (adaptation_version == 1) != (change_class == ChangeClass::Initial) {
-        return Err(VerifyError::InvalidField(
-            "initial change class/version mismatch",
-        ));
-    }
-    validate_issue_fields(issuer_principal_id, approver_principal_id, reason)?;
-    let model = decode(snapshot_bytes).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
-    if encode(&model).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))? != snapshot_bytes {
-        return Err(VerifyError::NonCanonical);
-    }
-    if facility != model.meta.artcc {
-        return Err(VerifyError::FacilityMismatch {
-            manifest: facility.to_owned(),
-            snapshot: model.meta.artcc,
-        });
-    }
-    let issue = IssueMetadata {
-        adaptation_version,
-        previous_manifest_sha256,
-        change_class,
-        issuer_principal_id: issuer_principal_id.to_owned(),
-        approver_principal_id: approver_principal_id.to_owned(),
-        reason: reason.to_owned(),
-    };
-    let manifest = Manifest {
-        schema_version: PVER_CATALOG_MANIFEST_VERSION,
-        reader_min: READER_API,
-        reader_max: READER_API,
-        release: release.to_owned(),
-        facility: facility.to_owned(),
-        change_ref: change_ref.to_owned(),
-        snapshot_len: snapshot_bytes.len() as u64,
-        snapshot_sha256: sha256(snapshot_bytes),
-        issue: Some(issue),
-        ca_preset: ca_preset.map(|bytes| CaPresetMeta {
-            len: bytes.len() as u64,
-            sha256: sha256(bytes),
-        }),
-        pver_catalog: Some(PverCatalogMeta {
-            len: pver_catalog.len() as u64,
-            sha256: sha256(pver_catalog),
-        }),
-        final_monitor: None,
-    };
-    let manifest_bytes = encode_manifest(&manifest)?;
-    let digest = sha256(&manifest_bytes);
-    oa_sealed::refuse(root).map_err(VerifyError::Path)?;
-    fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
-    write_new_file(&root.join(SNAPSHOT_FILE), snapshot_bytes)?;
-    if let Some(bytes) = ca_preset {
-        write_new_file(&root.join(CA_PRESET_FILE), bytes)?;
-    }
-    write_new_file(&root.join(PVER_CATALOG_FILE), pver_catalog)?;
-    land_manifest(root, &manifest_bytes, digest)?;
-    Ok((adaptation_version, digest))
-}
-
-/// The companion bytes a v5 package binds beside its snapshot.
+/// The snapshot an issue binds and the companions beside it.
 // A7.2: cold issue request; size guard waived.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct IssueComponents<'a> {
     pub snapshot: &'a [u8],
     /// The parallel-final adaptation (`OAFM-1`). A facility that runs no final monitor issues a
-    /// body with no `pair=` line, or a package of an earlier schema.
-    pub final_monitor: &'a [u8],
+    /// body with no `pair=` line, or a package without this companion.
+    pub final_monitor: Option<&'a [u8]>,
     pub ca_preset: Option<&'a [u8]>,
     pub pver_catalog: Option<&'a [u8]>,
+}
+
+impl IssueComponents<'_> {
+    /// The lowest manifest schema that holds these companions.
+    fn schema_version(&self) -> u16 {
+        if self.final_monitor.is_some() {
+            FINAL_MONITOR_MANIFEST_VERSION
+        } else if self.pver_catalog.is_some() {
+            PVER_CATALOG_MANIFEST_VERSION
+        } else if self.ca_preset.is_some() {
+            CA_PRESET_MANIFEST_VERSION
+        } else {
+            ISSUED_MANIFEST_VERSION
+        }
+    }
 }
 
 /// The caller-recorded identity and chain position of one issue.
@@ -1600,13 +1338,13 @@ fn check_issue_components(
     components: &IssueComponents<'_>,
     facility: &str,
 ) -> Result<(), VerifyError> {
-    let adaptation = components.final_monitor;
-    if adaptation.is_empty() || adaptation.len() > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES
-    {
-        return Err(VerifyError::Oversize("final-monitor adaptation"));
+    if let Some(bytes) = components.final_monitor {
+        if bytes.is_empty() || bytes.len() > oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES {
+            return Err(VerifyError::Oversize("final-monitor adaptation"));
+        }
+        oa_runway::adaptation::final_adaptation_parse(bytes, facility)
+            .map_err(adaptation_refused)?;
     }
-    oa_runway::adaptation::final_adaptation_parse(adaptation, facility)
-        .map_err(adaptation_refused)?;
     if let Some(bytes) = components.ca_preset {
         if bytes.is_empty() || bytes.len() > oa_ca::CA_PRESET_MAX_BYTES {
             return Err(VerifyError::Oversize("CA preset"));
@@ -1621,15 +1359,9 @@ fn check_issue_components(
     Ok(())
 }
 
-/// Issue a v5 package binding a parallel-final adaptation, and optionally a CA preset and a PVER
-/// catalog, to the issued snapshot. The chain, the principal rules and the read-back are those of
-/// every issued package.
-pub fn issue_new_package_with_final_monitor(
-    root: &Path,
-    components: &IssueComponents<'_>,
-    request: &IssueRequest<'_>,
-) -> Result<(u64, Digest), VerifyError> {
-    check_issue_components(components, request.facility)?;
+/// The version an issue takes: exactly the next one after the separately pinned previous package,
+/// of the same facility.
+fn next_version(request: &IssueRequest<'_>) -> Result<u64, VerifyError> {
     let previous = verify_current(request.previous_root, request.previous_manifest_sha256)?;
     if previous.identity().facility != request.facility {
         return Err(VerifyError::InvalidField(
@@ -1647,26 +1379,31 @@ pub fn issue_new_package_with_final_monitor(
             "initial change class/version mismatch",
         ));
     }
+    Ok(adaptation_version)
+}
+
+/// Issue a new immutable package only at the exact next version after a separately pinned package,
+/// binding the snapshot and each companion given; the companions decide the manifest schema.
+/// The principal IDs are recorded claims; this function does not authenticate or authorize them.
+///
+/// An issue with several faults is refused for the first of these: a companion, the previous package
+/// and the version, the principals and the reason, the snapshot.
+/// A snapshot over [`MAX_SNAPSHOT_BYTES`] is refused as oversize before it is decoded.
+pub fn issue_new_package(
+    root: &Path,
+    components: &IssueComponents<'_>,
+    request: &IssueRequest<'_>,
+) -> Result<(u64, Digest), VerifyError> {
+    check_issue_components(components, request.facility)?;
+    let adaptation_version = next_version(request)?;
     validate_issue_fields(
         request.issuer_principal_id,
         request.approver_principal_id,
         request.reason,
     )?;
-    let model =
-        decode(components.snapshot).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
-    if encode(&model).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?
-        != components.snapshot
-    {
-        return Err(VerifyError::NonCanonical);
-    }
-    if request.facility != model.meta.artcc {
-        return Err(VerifyError::FacilityMismatch {
-            manifest: request.facility.to_owned(),
-            snapshot: model.meta.artcc,
-        });
-    }
+    check_snapshot(components.snapshot, request.facility)?;
     let manifest = Manifest {
-        schema_version: FINAL_MONITOR_MANIFEST_VERSION,
+        schema_version: components.schema_version(),
         reader_min: READER_API,
         reader_max: READER_API,
         release: request.release.to_owned(),
@@ -1690,9 +1427,9 @@ pub fn issue_new_package_with_final_monitor(
             len: bytes.len() as u64,
             sha256: sha256(bytes),
         }),
-        final_monitor: Some(FinalMonitorMeta {
-            len: components.final_monitor.len() as u64,
-            sha256: sha256(components.final_monitor),
+        final_monitor: components.final_monitor.map(|bytes| FinalMonitorMeta {
+            len: bytes.len() as u64,
+            sha256: sha256(bytes),
         }),
     };
     let manifest_bytes = encode_manifest(&manifest)?;
@@ -1700,13 +1437,15 @@ pub fn issue_new_package_with_final_monitor(
     oa_sealed::refuse(root).map_err(VerifyError::Path)?;
     fs::create_dir(root).map_err(|e| VerifyError::Output(format!("{}: {e}", root.display())))?;
     write_new_file(&root.join(SNAPSHOT_FILE), components.snapshot)?;
-    if let Some(bytes) = components.ca_preset {
-        write_new_file(&root.join(CA_PRESET_FILE), bytes)?;
+    for (file, companion) in [
+        (CA_PRESET_FILE, components.ca_preset),
+        (PVER_CATALOG_FILE, components.pver_catalog),
+        (FINAL_MONITOR_FILE, components.final_monitor),
+    ] {
+        if let Some(bytes) = companion {
+            write_new_file(&root.join(file), bytes)?;
+        }
     }
-    if let Some(bytes) = components.pver_catalog {
-        write_new_file(&root.join(PVER_CATALOG_FILE), bytes)?;
-    }
-    write_new_file(&root.join(FINAL_MONITOR_FILE), components.final_monitor)?;
     land_manifest(root, &manifest_bytes, digest)?;
     Ok((adaptation_version, digest))
 }
@@ -1752,11 +1491,6 @@ fn fill_new_file(mut file: fs::File, path: &Path, bytes: &[u8]) -> Result<(), Ve
     tests::fail_now(tests::Fault::Sync, path)?;
     file.sync_all()
         .map_err(|e| VerifyError::Output(format!("{}: {e}", path.display())))
-}
-
-/// The accepted snapshot formats in this reader, retained for producer-side diagnostics.
-pub fn supported_snapshot_formats() -> (u32, u32) {
-    (FORMAT_VERSION, FORMAT_VERSION_NOTE)
 }
 
 #[cfg(test)]
@@ -1818,7 +1552,7 @@ pub(crate) mod tests {
                 check_issue_components(
                     &IssueComponents {
                         snapshot: b"",
-                        final_monitor: fm,
+                        final_monitor: Some(fm),
                         ca_preset: ca,
                         pver_catalog: pver,
                     },
@@ -2103,19 +1837,24 @@ pub(crate) mod tests {
         let (previous_root, previous_pin) = make_package();
         let root = temp_root("ca-preset-v3");
         let body = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\nvolume=box,400000000,450000000,-900000000,-850000000,0,60000,5556,1000\n";
-        let (version, pin) = issue_new_package_with_ca_preset(
+        let (version, pin) = issue_new_package(
             &root,
-            &snapshot,
-            body,
-            "release",
-            "ZAU",
-            "preset-change",
-            &previous_root,
-            previous_pin,
-            ChangeClass::Initial,
-            "issuer-a",
-            "approver-b",
-            "facility minima update",
+            &IssueComponents {
+                snapshot: &snapshot,
+                ca_preset: Some(body),
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "release",
+                facility: "ZAU",
+                change_ref: "preset-change",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "facility minima update",
+            },
         )
         .expect("v3 package issues and verifies by readback");
         assert_eq!(version, 1);
@@ -2124,19 +1863,24 @@ pub(crate) mod tests {
         assert_eq!(verified.identity().ca_preset_sha256, Some(sha256(body)));
         assert_eq!(verified.identity().adaptation_version, Some(1));
         assert!(oa_ca::ca_preset_parse(body, "ZNY").is_err());
-        assert!(issue_new_package_with_ca_preset(
+        assert!(issue_new_package(
             &temp_root("bad-facility"),
-            &snapshot,
-            body,
-            "release",
-            "ZNY",
-            "change",
-            &previous_root,
-            previous_pin,
-            ChangeClass::Initial,
-            "issuer-a",
-            "approver-b",
-            "reason",
+            &IssueComponents {
+                snapshot: &snapshot,
+                ca_preset: Some(body),
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "release",
+                facility: "ZNY",
+                change_ref: "change",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "reason"
+            }
         )
         .is_err());
         fs::write(root.join(CA_PRESET_FILE), b"corrupt").expect("corrupt synthetic component");
@@ -2155,19 +1899,24 @@ pub(crate) mod tests {
         let root = temp_root("ca-preset-bad-byte");
         let mut body = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-1000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\n".to_vec();
         body[30] = 0xff;
-        let error = issue_new_package_with_ca_preset(
+        let error = issue_new_package(
             &root,
-            &snapshot,
-            &body,
-            "release",
-            "ZAU",
-            "change",
-            &previous_root,
-            previous_pin,
-            ChangeClass::Initial,
-            "issuer-a",
-            "approver-b",
-            "reason",
+            &IssueComponents {
+                snapshot: &snapshot,
+                ca_preset: Some(&body),
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "release",
+                facility: "ZAU",
+                change_ref: "change",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "reason",
+            },
         )
         .expect_err("a preset with a byte that is not text is refused");
         assert_eq!(
@@ -2185,20 +1934,24 @@ pub(crate) mod tests {
         let (previous_root, previous_pin) = make_package();
         let root = temp_root("pver-catalog-v4");
         let catalog = b"schema,synthetic-pver-v1\nsynthetic-pver-v1,full,T1,410000000,-870000000,1.0,2.0,100.0,1.0\n";
-        let (version, pin) = issue_new_package_with_pver_catalog(
+        let (version, pin) = issue_new_package(
             &root,
-            &snapshot,
-            catalog,
-            None,
-            "release",
-            "ZAU",
-            "pver-catalog",
-            &previous_root,
-            previous_pin,
-            ChangeClass::Initial,
-            "issuer-a",
-            "approver-b",
-            "issued synthetic PVER targets",
+            &IssueComponents {
+                snapshot: &snapshot,
+                pver_catalog: Some(catalog),
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "release",
+                facility: "ZAU",
+                change_ref: "pver-catalog",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-a",
+                approver_principal_id: "approver-b",
+                reason: "issued synthetic PVER targets",
+            },
         )
         .expect("v4 catalog package issues and verifies by readback");
         assert_eq!(version, 1);
@@ -2229,11 +1982,11 @@ pub(crate) mod tests {
         let (_, snapshot) = sample();
         let (previous_root, previous_pin) = make_package();
         let root = temp_root(label);
-        let (version, pin) = issue_new_package_with_final_monitor(
+        let (version, pin) = issue_new_package(
             &root,
             &IssueComponents {
                 snapshot: &snapshot,
-                final_monitor,
+                final_monitor: Some(final_monitor),
                 ca_preset,
                 pver_catalog,
             },
@@ -2285,6 +2038,121 @@ pub(crate) mod tests {
         }
     }
 
+    /// The manifest an issue of version 1 over `previous` writes, laid out field by field here and
+    /// not by the encoder: `flags` is the companion byte only schema 5 has.
+    fn laid_out_manifest(
+        schema: u8,
+        snapshot: &[u8],
+        previous: Digest,
+        flags: Option<u8>,
+        companions: &[&[u8]],
+    ) -> Vec<u8> {
+        let mut bytes = b"OAG2ADPT".to_vec();
+        bytes.extend([schema, 0, 1, 0, 1, 0]);
+        bytes.extend([7, 3, 6, 1 + u8::try_from(companions.len()).unwrap()]);
+        bytes.extend((snapshot.len() as u64).to_le_bytes());
+        bytes.extend(sha256(snapshot));
+        bytes.extend(1_u64.to_le_bytes());
+        bytes.extend(previous);
+        bytes.extend([ChangeClass::Initial as u8, 8, 10, 6, 0]);
+        bytes.extend(flags);
+        for companion in companions {
+            bytes.extend((companion.len() as u64).to_le_bytes());
+            bytes.extend(sha256(companion));
+        }
+        bytes.extend(b"releaseZAUchangeissuer-aapprover-breason");
+        bytes
+    }
+
+    // Derivation: the layout of each schema version, written out above. Schema 4 with a preset lists
+    // the preset before the catalog; schema 5 lists preset, catalog, adaptation.
+    // REQ: OA-ADAPT-003, OA-ADAPT-004
+    #[test]
+    fn an_issue_writes_the_exact_bytes_of_its_schema_version_and_one_file_per_companion() {
+        let (_, snapshot) = sample();
+        let (previous_root, pin) = make_package();
+        type Case = (
+            &'static str,
+            u8,
+            Option<u8>,
+            Option<&'static [u8]>,
+            Option<&'static [u8]>,
+            Option<&'static [u8]>,
+        );
+        let cases: [Case; 8] = [
+            ("bytes-v2", 2, None, None, None, None),
+            ("bytes-v3", 3, None, Some(CA_BODY), None, None),
+            ("bytes-v4", 4, None, None, Some(PV_BODY), None),
+            ("bytes-v4-ca", 4, None, Some(CA_BODY), Some(PV_BODY), None),
+            ("bytes-v5", 5, Some(0), None, None, Some(FM_BODY)),
+            (
+                "bytes-v5-ca",
+                5,
+                Some(1),
+                Some(CA_BODY),
+                None,
+                Some(FM_BODY),
+            ),
+            (
+                "bytes-v5-pver",
+                5,
+                Some(2),
+                None,
+                Some(PV_BODY),
+                Some(FM_BODY),
+            ),
+            (
+                "bytes-v5-both",
+                5,
+                Some(3),
+                Some(CA_BODY),
+                Some(PV_BODY),
+                Some(FM_BODY),
+            ),
+        ];
+        for (label, schema, flags, ca, pver, fm) in cases {
+            let root = temp_root(label);
+            let issued = issue_new_package(
+                &root,
+                &IssueComponents {
+                    snapshot: &snapshot,
+                    final_monitor: fm,
+                    ca_preset: ca,
+                    pver_catalog: pver,
+                },
+                &IssueRequest {
+                    release: "release",
+                    facility: "ZAU",
+                    change_ref: "change",
+                    previous_root: &previous_root,
+                    previous_manifest_sha256: pin,
+                    change_class: ChangeClass::Initial,
+                    issuer_principal_id: "issuer-a",
+                    approver_principal_id: "approver-b",
+                    reason: "reason",
+                },
+            );
+            let companions: Vec<&[u8]> = [ca, pver, fm].into_iter().flatten().collect();
+            let expected = laid_out_manifest(schema, &snapshot, pin, flags, &companions);
+            assert_eq!(issued, Ok((1, sha256(&expected))), "{label}");
+            assert_eq!(fs::read(root.join(MANIFEST_FILE)).unwrap(), expected);
+            assert_eq!(fs::read(root.join(SNAPSHOT_FILE)).unwrap(), snapshot);
+            for (file, body) in [
+                (CA_PRESET_FILE, ca),
+                (PVER_CATALOG_FILE, pver),
+                (FINAL_MONITOR_FILE, fm),
+            ] {
+                assert_eq!(
+                    fs::read(root.join(file)).ok().as_deref(),
+                    body,
+                    "{label} {file}"
+                );
+            }
+            let _ = fs::remove_dir_all(root);
+        }
+        let _ = fs::remove_dir_all(previous_root);
+    }
+
     // Mutation killed: skip the facility or schema check on the companion at issue or at verify.
     // REQ: OA-RWY-014, OA-ADAPT-004
     #[test]
@@ -2293,7 +2161,7 @@ pub(crate) mod tests {
         let (previous_root, previous_pin) = make_package();
         let components = |body: &'static [u8]| IssueComponents {
             snapshot: &snapshot,
-            final_monitor: body,
+            final_monitor: Some(body),
             ca_preset: None,
             pver_catalog: None,
         };
@@ -2320,20 +2188,20 @@ pub(crate) mod tests {
         ] {
             let root = temp_root("v5-refused");
             assert_eq!(
-                issue_new_package_with_final_monitor(&root, &components(body), &request("ZAU")),
+                issue_new_package(&root, &components(body), &request("ZAU")),
                 Err(VerifyError::InvalidField(expected))
             );
             assert!(!root.exists(), "a refused issue writes no directory");
         }
         let root = temp_root("v5-empty");
         assert_eq!(
-            issue_new_package_with_final_monitor(&root, &components(empty), &request("ZAU")),
+            issue_new_package(&root, &components(empty), &request("ZAU")),
             Err(VerifyError::Oversize("final-monitor adaptation"))
         );
         let big = vec![b'x'; oa_runway::adaptation::FINAL_ADAPTATION_MAX_BYTES + 1];
         let big: &'static [u8] = Box::leak(big.into_boxed_slice());
         assert_eq!(
-            issue_new_package_with_final_monitor(&root, &components(big), &request("ZAU")),
+            issue_new_package(&root, &components(big), &request("ZAU")),
             Err(VerifyError::Oversize("final-monitor adaptation"))
         );
         assert!(!root.exists());
@@ -2436,16 +2304,21 @@ pub(crate) mod tests {
         let first_root = temp_root("issue-first");
         let (first_version, first_pin) = issue_new_package(
             &first_root,
-            &bytes,
-            "adapt-1",
-            "ZAU",
-            "CHG-1",
-            &previous_root,
-            previous_pin,
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "initial issue",
+            &IssueComponents {
+                snapshot: &bytes,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-1",
+                facility: "ZAU",
+                change_ref: "CHG-1",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "initial issue",
+            },
         )
         .expect("initial issue is version one");
         assert_eq!(first_version, 1);
@@ -2480,16 +2353,21 @@ pub(crate) mod tests {
         let second_root = temp_root("issue-second");
         let (second_version, second_pin) = issue_new_package(
             &second_root,
-            &changed_bytes,
-            "adapt-2",
-            "ZAU",
-            "FIELD-1",
-            &first_root,
-            first_pin,
-            ChangeClass::FieldChange,
-            "issuer-3",
-            "approver-4",
-            "sector field correction",
+            &IssueComponents {
+                snapshot: &changed_bytes,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-2",
+                facility: "ZAU",
+                change_ref: "FIELD-1",
+                previous_root: &first_root,
+                previous_manifest_sha256: first_pin,
+                change_class: ChangeClass::FieldChange,
+                issuer_principal_id: "issuer-3",
+                approver_principal_id: "approver-4",
+                reason: "sector field correction",
+            },
         )
         .expect("field change uses the same issue command at the next version");
         assert_eq!(second_version, 2);
@@ -2531,48 +2409,63 @@ pub(crate) mod tests {
         let wrong_class_root = temp_root("issue-refusal-class");
         assert!(issue_new_package(
             &wrong_class_root,
-            &bytes,
-            "adapt-2",
-            "ZAU",
-            "CHG-2",
-            &previous_root,
-            pin,
-            ChangeClass::Routine,
-            "issuer-1",
-            "approver-2",
-            "initial class required for first issue",
+            &IssueComponents {
+                snapshot: &bytes,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-2",
+                facility: "ZAU",
+                change_ref: "CHG-2",
+                previous_root: &previous_root,
+                previous_manifest_sha256: pin,
+                change_class: ChangeClass::Routine,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "initial class required for first issue"
+            }
         )
         .is_err());
         assert!(!wrong_class_root.exists());
         let same_principal_root = temp_root("issue-refusal-principal");
         assert!(issue_new_package(
             &same_principal_root,
-            &bytes,
-            "adapt-1",
-            "ZAU",
-            "CHG-3",
-            &previous_root,
-            pin,
-            ChangeClass::Initial,
-            "same",
-            "same",
-            "distinct principals required",
+            &IssueComponents {
+                snapshot: &bytes,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-1",
+                facility: "ZAU",
+                change_ref: "CHG-3",
+                previous_root: &previous_root,
+                previous_manifest_sha256: pin,
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "same",
+                approver_principal_id: "same",
+                reason: "distinct principals required"
+            }
         )
         .is_err());
         assert!(!same_principal_root.exists());
         let wrong_pin_root = temp_root("issue-refusal-pin");
         assert!(issue_new_package(
             &wrong_pin_root,
-            &bytes,
-            "adapt-1",
-            "ZAU",
-            "CHG-4",
-            &previous_root,
-            [0; 32],
-            ChangeClass::Initial,
-            "issuer-1",
-            "approver-2",
-            "pin must match",
+            &IssueComponents {
+                snapshot: &bytes,
+                ..IssueComponents::default()
+            },
+            &IssueRequest {
+                release: "adapt-1",
+                facility: "ZAU",
+                change_ref: "CHG-4",
+                previous_root: &previous_root,
+                previous_manifest_sha256: [0; 32],
+                change_class: ChangeClass::Initial,
+                issuer_principal_id: "issuer-1",
+                approver_principal_id: "approver-2",
+                reason: "pin must match"
+            }
         )
         .is_err());
         assert!(!wrong_pin_root.exists());

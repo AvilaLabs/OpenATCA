@@ -3174,6 +3174,7 @@ mod tests {
     )]
 
     use super::*;
+    use oa_adapt::manifest::write_new_package;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -3763,9 +3764,8 @@ mod tests {
             oa_airspace::snapshot::encode(&model).expect("current canonical synthetic snapshot");
         let root = std::env::temp_dir().join(format!("oa-cert-no-catalog-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let pin =
-            oa_adapt::manifest::write_new_package(&root, &snapshot, "release", "ZAU", "change")
-                .expect("canonical legacy package fixture");
+        let pin = write_new_package(&root, &snapshot, "release", "ZAU", "change")
+            .expect("canonical legacy package fixture");
         let verified = oa_adapt::manifest::verify_current(&root, pin)
             .expect("canonical package without catalog verifies");
         assert!(verified.pver_catalog_bytes().is_none());
@@ -3796,28 +3796,27 @@ mod tests {
         let issued_root = root.join("issued");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir(&root).expect("synthetic package test root");
-        let previous_pin = oa_adapt::manifest::write_new_package(
-            &previous_root,
-            &snapshot,
-            "release",
-            "ZAU",
-            "previous-synthetic-package",
-        )
-        .expect("previous synthetic package");
-        let (version, manifest_pin) = oa_adapt::manifest::issue_new_package_with_pver_catalog(
+        let previous_pin =
+            write_new_package(&previous_root, &snapshot, "release", "ZAU", "previous")
+                .expect("previous synthetic package");
+        let (version, manifest_pin) = oa_adapt::manifest::issue_new_package(
             &issued_root,
-            &snapshot,
-            CATALOG_BYTES,
-            None,
-            "release",
-            "ZAU",
-            "issued-synthetic-PVER-map",
-            &previous_root,
-            previous_pin,
-            oa_adapt::manifest::ChangeClass::Initial,
-            "issuer-claim",
-            "approver-claim",
-            "fixed synthetic registration and QC targets",
+            &oa_adapt::manifest::IssueComponents {
+                snapshot: &snapshot,
+                pver_catalog: Some(CATALOG_BYTES),
+                ..oa_adapt::manifest::IssueComponents::default()
+            },
+            &oa_adapt::manifest::IssueRequest {
+                release: "release",
+                facility: "ZAU",
+                change_ref: "issued-synthetic-PVER-map",
+                previous_root: &previous_root,
+                previous_manifest_sha256: previous_pin,
+                change_class: oa_adapt::manifest::ChangeClass::Initial,
+                issuer_principal_id: "issuer-claim",
+                approver_principal_id: "approver-claim",
+                reason: "fixed synthetic registration and QC targets",
+            },
         )
         .expect("issued v4 package with fixed PVER catalog");
         assert_eq!(version, 1);
