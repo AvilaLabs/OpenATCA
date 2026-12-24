@@ -1564,11 +1564,11 @@
       "what": "oa-dis-adapter serves displays the picture of the dissimilar backup in place of the engine's.",
       "file": "tools/oa-dis-adapter/src/main.rs",
       "function": "run",
-      "record": "standard error, for a block it drops",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "It changes what a controller sees. No program of this repository starts it; a person or a drill does, and nothing says who or when. The frames say that they are the backup's (status kind 23)."
+      "record": "no chain: the adapter's own text file, --log or <socket>.log, a line at the start and one at the end",
+      "when": "after",
+      "named": "the operating system's user who started it, in that file",
+      "on_failure": "The picture goes on, and standard error says START NOT LOGGED or END NOT LOGGED.",
+      "reason": "The adapter has none of the engine's code on purpose, so its lines are on no chain and a changed one does not show (OA-AUDIT-024). What is left of the gap: a tool on the engine's side could put the file on a chain later. The frames say that they are the backup's (status kind 23)."
     },
     {
       "name": "offline_tools_loosened",

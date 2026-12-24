@@ -158,7 +158,7 @@ Requirements: OA-DIF-037 to OA-DIF-041. Decided with Connor on 13 Dec (the finis
   (`Z`, a block that does not agree, the heartbeat), and the adapter refuses a stream that is not `DIS2`.
 - **Published.** A small adapter, `tools/oa-dis-adapter` (a crate of its own, outside `dissimilar/`), reads only the
   backup's documented stream (`dissimilar/FORMAT.md`) and writes frames from its tracks and conflict alert
-  pairs, serving them on the local stream (`oa-dis-adapter --socket PATH [FILE]`). Kind 23, written
+  pairs, serving them on the local stream (`oa-dis-adapter --socket PATH [--log FILE] [FILE]`). Kind 23, written
   only by the adapter, says whose picture it is: subject 0 `BACKUP TRACKING - MAIN SYSTEM LOST - REPORT TO
   TECHNICIAN` (message 645), subject 1 `BACKUP PROVIDES TRACKS AND CONFLICT ALERT ONLY` (646), subject 2
   `BACKUP CONFLICT ALERT INCOMPLETE - REPORT TO TECHNICIAN` (647, only in a cycle whose alert work was

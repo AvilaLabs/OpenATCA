@@ -357,6 +357,13 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     unless `--no-audit` is given, which both of those lines then say. Beside any of the three `--no-audit` is refused.
   - **After a crash.** A last record that a crash cut short is moved to a file beside the chain and the chain goes on,
     since whatever starts the feed again has nobody to do it. A chain that is broken is left as it is.
+- **OA-AUDIT-024** Each run of the backup's adapter, `oa-dis-adapter` (OA-DIF-041), appends a line at its start and one at its
+  end to a plain text file of its own: `--log FILE`, or `<socket>.log`. The start has the time, the process, who the
+  operating system says runs it and who logged in, the socket and the source of the stream. The end has the frames served and why.
+  - **No chain.** The adapter shares no code with the engine's records, so a fault there cannot take the backup's picture.
+    The file has no digest: a changed or missing line does not show.
+  - **The picture does not wait.** A line that cannot be written is said on standard error, `START NOT LOGGED` or
+    `END NOT LOGGED`, and the frames go on. The end of the program waits for its last line for half a second at most.
 
 ## Release build (A1)
 

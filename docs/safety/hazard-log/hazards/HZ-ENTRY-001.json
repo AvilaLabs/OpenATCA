@@ -56,7 +56,8 @@
     "OA-AUDIT-020",
     "OA-AUDIT-021",
     "OA-AUDIT-022",
-    "OA-AUDIT-023"
+    "OA-AUDIT-023",
+    "OA-AUDIT-024"
   ],
   "source_refs": [
     {
@@ -65,7 +66,7 @@
     },
     {
       "document": "docs/requirements/operations.md",
-      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-023"
+      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-024"
     }
   ],
   "verification_refs": [
@@ -963,6 +964,11 @@
       "requirement_id": "OA-AUDIT-023",
       "file": "crates/oa-feed/tests/stdin.rs",
       "test_name": "a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one"
+    },
+    {
+      "requirement_id": "OA-AUDIT-024",
+      "file": "tools/oa-dis-adapter/tests/run_log.rs",
+      "test_name": "each_run_appends_its_start_and_its_end"
     }
   ],
   "proof_refs": []
