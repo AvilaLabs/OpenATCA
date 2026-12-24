@@ -428,8 +428,11 @@ fn an_expired_take_whose_record_waits_at_the_stop_is_not_a_command_with_no_outco
     session.pass_until("the offer", |s| nothing_waits(&s.runner));
     run_line(&mut session.runner, "SELECT ABC101");
     run_line(&mut session.runner, "ACTOR 2");
-    // Its record is written before the next is held.
-    session.pass_until("the position's record", |s| s.chain_says("from\tunit 1\n"));
+    // Its record is on the chain, and the log says so, before the next is held: the count of records
+    // after the log's end is of those that follow.
+    session.pass_until("the position's record", |s| {
+        s.chain_says("from\tunit 1\n") && nothing_waits(&s.runner)
+    });
     let mut at = |millis: u64, line: &str| {
         let stamp = ClockStamp {
             wall_ms: 1_000,
