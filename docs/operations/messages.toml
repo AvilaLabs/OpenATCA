@@ -8363,6 +8363,46 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-870"
+text = "package not approved: a person with the configure role runs oa-adapt approve once, then start again"
+condition = "a live session is started on an issued adaptation package whose chain has no approval of it (OA-AUDIT-025); the command follows"
+next_action = "the text says what to run and who may run it; the whole command follows it"
+source = "tools/oa-regional-session/src/runtime/package_approval.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-871"
+text = "package approval unreadable: move its chain away; a person with the configure role runs oa-adapt approve"
+condition = "a live session is started on an issued adaptation package and the chain beside it does not verify or cannot be read (OA-AUDIT-025); the cause follows in brackets, then the command"
+next_action = "the text says what to run and who may run it; the whole command follows it"
+source = "tools/oa-regional-session/src/runtime/package_approval.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-872"
+text = "this program did not look for the package's approval and does not start; REPORT TO TECHNICIAN"
+condition = "a program starts a standby, a rebuild or a restart on an issued adaptation package and has not looked for its approval (OA-AUDIT-025)"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/runtime/package_approval.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the program lacks a step that only its maker can add, so the text sends the user to the technician"
+
+[[message]]
 id = "MSG-837"
 text = "a live session needs --controllers FILE for its sign-in; give it, or --no-sign-in to start without one"
 condition = "a live session at a display is started with neither --controllers nor --no-sign-in"

@@ -37,6 +37,7 @@ use crate::stage_clock::{self, Stage};
 mod hold_entries;
 mod host_power;
 mod neighbours;
+pub(crate) mod package_approval;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
@@ -50,6 +51,7 @@ pub use hold_entries::{
 pub use host_power::{regional_set_node, regional_set_power};
 pub use neighbours::regional_set_peer_links;
 pub(crate) use neighbours::with_flights;
+pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
@@ -603,6 +605,7 @@ pub struct RegionalRuntime {
     model: Model,
     adaptation_sha256: [u8; 32],
     issued_manifest_sha256: Option<[u8; 32]>,
+    package_approval: Option<oa_adapt::approval::Approval>,
     flights: FlightDriver,
     surveillance: Surveillance,
     routes: RouteStore,
@@ -1001,6 +1004,7 @@ impl RegionalRuntime {
             model: self.model.clone(),
             adaptation_sha256: self.adaptation_sha256,
             issued_manifest_sha256: self.issued_manifest_sha256,
+            package_approval: self.package_approval,
             flights: flight::checkpoint_clone(&self.flights)?,
             surveillance: surveillance::checkpoint_clone(&self.surveillance)?,
             routes: route::checkpoint_clone(&self.routes)?,
@@ -5849,9 +5853,7 @@ fn regional_new_with_source_identity_and_checkpoint(
     } = source;
     start_refusal(&centre, session_namespace, &profile)?;
     let refusal = issued_manifest_sha256.and_then(|_| operational_profile_refusal(&profile));
-    if let Some(refusal) = refusal {
-        return Err(refusal);
-    }
+    refusal.map_or(Ok(()), Err)?;
     if profile.max_flights == 0
         || profile.max_flights > crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS
         || profile.max_route_revisions == 0
@@ -5950,6 +5952,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         log_stopped: None,
         entries_unrecorded: 0,
         entries_acknowledged: 0,
+        package_approval: None,
         unaudited_entries_ok: false,
         entry_rule: crate::input_log_audit::EntryRule::Now,
         log_on_disk: None,
@@ -6054,11 +6057,6 @@ pub fn regional_adaptation_sha256(runtime: &RegionalRuntime) -> [u8; 32] {
 /// The summary identifies element counts by source/type and contains no flight-level data.
 pub fn regional_map_evidence(runtime: &RegionalRuntime) -> Result<String, String> {
     crate::map::render_inventory(&runtime.model, &runtime.adaptation_sha256)
-}
-
-/// Independent issued manifest pin retained with this runtime, if startup used an issued package.
-pub fn regional_issued_manifest_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
-    runtime.issued_manifest_sha256
 }
 
 /// Values the pre-pass derives while it checks a cutoff, handed to the step that applies it.

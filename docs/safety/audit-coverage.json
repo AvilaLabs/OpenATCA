@@ -994,19 +994,20 @@
       "named": "the operating system's user who started it",
       "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-adapt/src/local_inventory.rs::startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it",
-      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not). Who put it in force on this machine is the row package_put_in_force. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
+      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not). Who approved it for this machine is the row package_put_in_force. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "package_put_in_force",
-      "class": "GAP",
-      "what": "Who put an issued adaptation package in force on this machine: the person who chose it for a console or a run.",
-      "file": "tools/oa-regional-session/src/operator_session.rs",
-      "function": "start_of",
-      "record": "the package and the operating system's user who started the session on it are on the entry chain (issued_package_activated); that this user may put it in force is checked and written nowhere",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "No option names a person who may put a package in force, and none is checked against a registry: the user the chain names is an account of the machine. The package's own issue record names its issuer and approver, who need not be who started it."
+      "class": "RECORDED",
+      "what": "A person approves an issued adaptation package, or is refused, before a live session can start on it.",
+      "file": "tools/oa-adapt/src/approval.rs",
+      "function": "run_approve",
+      "record": "the chain beside the package, <package>.audit: PACKAGE APPROVED, or PACKAGE NOT APPROVED with why; the entry chain's SESSION START says which approval a session runs on",
+      "when": "before",
+      "named": "the person given by --audit-principal, checked for the configure role in the principal registry; and the operating system's user who ran the command",
+      "on_failure": "The package is not approved, and a live session does not start on it.",
+      "reason": "The approval has no key: it shows who was named, and proves nothing against someone who can write the files. Scripts, runs, replays, training and unissued models need none (OA-AUDIT-025).",
+      "test": "tools/oa-adapt/tests/approval.rs::a_person_with_the_role_approves_once_and_another_is_refused_and_recorded"
     },
     {
       "name": "unissued_model",

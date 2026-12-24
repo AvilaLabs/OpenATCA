@@ -5,7 +5,7 @@
 //! variable, which whoever starts the program can set. It is a number of the machine's and not a
 //! controller's name.
 
-use crate::shell::{append, chain_end, LogError};
+use crate::shell::{append, chain_end, cut_torn_tail, LogError};
 use oa_audit_core::{details, genesis, target, Action, Checkpoint, Event, Role};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -97,6 +97,18 @@ pub fn chain_beside(made: &Path) -> Result<PathBuf, String> {
         .to_owned();
     name.push(".audit");
     Ok(made.with_file_name(name))
+}
+
+/// Cuts off a last record of the chain at `path` that a crash cut short, kept beside the chain, for a
+/// program that has nobody to do it by hand. A chain that is broken is an error and is left as it is.
+pub fn mend(path: &Path) -> Result<(), String> {
+    let failed = |error: LogError| format!("{}: {error:?}", path.display());
+    match chain_end(path) {
+        Ok(end) if end.torn_bytes > 0 => cut_torn_tail(path).map(|_| ()).map_err(failed),
+        Ok(_) => Ok(()),
+        Err(LogError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(failed(error)),
+    }
 }
 
 /// Records `what` with its `fields` on the chain at `path` and then does it. When it fails, a second

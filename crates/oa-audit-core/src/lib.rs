@@ -76,6 +76,8 @@ pub const BUNDLE_SIGNED: &str = "BUNDLE SIGNED";
 pub const KEYS_MADE: &str = "KEYS MADE";
 pub const FEED_STARTED: &str = "FEED STARTED";
 pub const FEED_ENDED: &str = "FEED ENDED";
+pub const PACKAGE_APPROVED: &str = "PACKAGE APPROVED";
+pub const PACKAGE_NOT_APPROVED: &str = "PACKAGE NOT APPROVED";
 /// What the record it names says was made could then not be written.
 pub const NOT_DONE: &str = "NOT DONE";
 

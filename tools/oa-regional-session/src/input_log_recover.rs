@@ -247,6 +247,7 @@ pub fn resume(
     mut log: crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
 ) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
+    crate::runtime::package_approval::regional_may_go_on(runtime)?;
     // The restart is of a live run: the log of a training run is simulated input (OA-TRN-008),
     // refused before anything is written beside it.
     let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);

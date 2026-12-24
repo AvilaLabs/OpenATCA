@@ -4866,7 +4866,7 @@ impl Loaded<'_> {
         if let Some(setup) = self.signin {
             crate::runtime::regional_enable_signin(runtime, &setup.registry)?;
         }
-        Ok(())
+        self.given.enable(runtime)
     }
 }
 
@@ -6356,7 +6356,7 @@ pub fn run_device_session(
     holds: Option<oa_hold::Config>,
     files: &ConsoleFiles<'_>,
 ) -> Result<(), String> {
-    session::sign_in_settled(files)?;
+    let approval = session::start_settled(files, model_source)?;
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
@@ -6403,7 +6403,7 @@ pub fn run_device_session(
             return Err(error);
         }
     };
-    let given = session::Given::of(files, &started, Some(idle_limit_seconds));
+    let given = session::Given::of(files, &started, Some(idle_limit_seconds)).on(approval);
     let init = init_runner_with_holds(
         output,
         model_source,

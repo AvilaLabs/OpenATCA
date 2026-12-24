@@ -364,6 +364,21 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     The file has no digest: a changed or missing line does not show.
   - **The picture does not wait.** A line that cannot be written is said on standard error, `START NOT LOGGED` or
     `END NOT LOGGED`, and the frames go on. The end of the program waits for its last line for half a second at most.
+- **OA-AUDIT-025** An authorized person approves each new or changed issued adaptation package once, and a live session
+  does not start on one that has not been approved.
+  - **The approval.** `oa-adapt approve` verifies the package under the digest given, checks that the person named has the
+    configure role in the principal registry, and writes `PACKAGE APPROVED` on the chain `<package>.audit` beside the
+    package: the SHA-256 of its manifest, which has that of each of its files, the person and the time. A person without
+    the role is refused, and `PACKAGE NOT APPROVED` says who asked and why not. Approved again, it is the same approval.
+  - **The start.** The console looks for the approval before it opens anything. A start, a restart, a rebuild and a
+    standby on an approved digest ask nobody. `SESSION START` (OA-AUDIT-019) says which approval the session runs on.
+  - **No approval.** With none, with one of another digest, or with a chain that cannot be read, the start is refused with
+    one line: the reason, who may approve, and the command to run. Nothing looks for the approval once a session runs, so none is stopped by it.
+  - **A standby** is refused when it starts to follow, never at the switch.
+  - **Exempt.** Scripted sessions, `oa-regional-session` runs, replays, training, and sessions on a synthetic model or a
+    snapshot. Their start record says that none was asked for.
+  - **What it is not.** The approval has no key and is not a signature. It shows who was named, and proves nothing
+    against someone who can write the files beside the package.
 
 ## Release build (A1)
 

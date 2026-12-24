@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-025",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "The package decides the airspace, limits and airports of every session on it. Who let it into use is asked after an event, and a package nobody approved must not reach a live position."
+}

@@ -400,6 +400,9 @@ pub fn rebuild(
     mode: Mode,
     lines: Option<&Path>,
 ) -> Result<Rebuilt, String> {
+    if mode == Mode::Live {
+        crate::runtime::package_approval::regional_may_go_on(&runtime)?;
+    }
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, mode)?;
     let live = crate::input_log_file::open_evidence(evidence)?;

@@ -28,7 +28,7 @@ impl SessionRunner {
 
 /// The synthetic session's first two seconds, then a position report for each aircraft every
 /// second up to `seconds`, so the console has frames to go through.
-fn long_recording(seconds: u64) -> String {
+pub(super) fn long_recording(seconds: u64) -> String {
     let source = String::from_utf8(
         oa_sealed::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),

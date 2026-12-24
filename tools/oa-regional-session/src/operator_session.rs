@@ -26,6 +26,8 @@ pub(super) struct Given {
     idle_limit_seconds: Option<u64>,
     no_sign_in: bool,
     simulated_neighbour: bool,
+    /// The approval of the issued package of a live session.
+    approval: Option<oa_adapt::approval::Approval>,
 }
 
 impl Given {
@@ -47,7 +49,18 @@ impl Given {
             idle_limit_seconds: idle,
             no_sign_in: files.no_sign_in,
             simulated_neighbour: files.simulated_neighbour.is_some(),
+            approval: None,
         }
+    }
+
+    /// The same, for a session that runs on `approval`.
+    pub(super) fn on(self, approval: Option<oa_adapt::approval::Approval>) -> Self {
+        Self { approval, ..self }
+    }
+
+    /// Gives a new runtime the approval it runs on.
+    pub(super) fn enable(&self, runtime: &mut RegionalRuntime) -> Result<(), String> {
+        crate::runtime::package_approval::regional_set_package_approval(runtime, self.approval)
     }
 }
 
@@ -75,6 +88,10 @@ pub(super) fn start_of(
         holds,
         power_status: given.power_status,
         given: vec![
+            (
+                "package_approval",
+                rt::package_approval::regional_approval_text(runtime),
+            ),
             (
                 "sector_config",
                 digest(rt::regional_sector_config_sha256(runtime)),
@@ -112,7 +129,7 @@ pub(super) fn start_of(
 
 /// A live session at a display has a controller in front of it, who signs in: it is given the
 /// registry, or the option that says it goes without. A script and a training session need neither.
-pub(super) fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
+fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
     match (files.controllers, files.no_sign_in, files.training) {
         (Some(_), true, _) => {
             Err("--controllers and --no-sign-in were both given; give one and start again".into())
@@ -164,6 +181,19 @@ pub(super) fn admit_training_start(
     crate::training::LinkGuard::new(crate::training::SessionMode::Training)
         .admit_all(&links)
         .map_err(|refused| crate::training::refusals_text(&refused))
+}
+
+/// What a session at a display settles before it opens anything: its sign-in, and the approval of its
+/// package (OA-AUDIT-025). A training session is no live one, and needs none.
+pub(super) fn start_settled(
+    files: &ConsoleFiles<'_>,
+    model: &crate::cli::ModelSource,
+) -> Result<Option<oa_adapt::approval::Approval>, String> {
+    sign_in_settled(files)?;
+    match files.training {
+        None => crate::runtime::package_approval::live_approval(model),
+        Some(_) => Ok(None),
+    }
 }
 
 /// Closes a session that `error` ended: the end is recorded with it, and the close's own errors are
