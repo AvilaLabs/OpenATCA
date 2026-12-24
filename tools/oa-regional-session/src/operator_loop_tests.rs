@@ -862,10 +862,14 @@ fn a_session_that_settles_its_entries_logs_the_deferral_before_its_first_cutoff(
     let first_cutoff = tags.iter().position(|t| *t == "cutoff").unwrap();
     assert!(audit < defer && defer < first_cutoff, "{tags:?}");
     assert_eq!(tags.iter().filter(|t| **t == "defer").count(), 1);
+    // The first session's writers are done before its folder goes.
+    drop(runner);
     let _ = fs::remove_file(&log);
     let _ = fs::remove_file(crate::input_log_file::evidence_path(&log));
     let _ = fs::remove_dir_all(&output);
-    // No log: the session does not start.
+    // No log: the session does not start. It is given a folder of its own, which is not there.
+    let output = std::env::temp_dir().join(format!("oa-loop-no-log-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&output);
     let batches = parse_recording(long_recording(8).as_bytes()).unwrap();
     let refused = init_runner_with_holds(
         &output,
@@ -878,9 +882,10 @@ fn a_session_that_settles_its_entries_logs_the_deferral_before_its_first_cutoff(
             ..Loaded::default()
         },
     );
+    let why = refused.err().unwrap_or_default();
     assert!(
-        refused.is_err_and(|e| e.contains("needs an input log")),
-        "no log, no start"
+        why.contains("needs an input log"),
+        "no log, no start: {why}"
     );
     let _ = fs::remove_dir_all(&output);
 }
